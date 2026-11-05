@@ -265,7 +265,6 @@ export function cardReply(text: string, header: string): string {
   return text.startsWith(prefix) ? text.slice(prefix.length) : text;
 }
 
-/** A child run that settled with its work accepted (`review` is the gate, not a failure). */
 /** The settled error of a monitoring hand-off nobody picked up (#1945): why it stopped and whose
  *  move it is — never "reply", because no question was asked. */
 export function monitorHandoffClosedError(handoff: NonNullable<RunRecord['monitorHandoff']>): string {
@@ -277,6 +276,7 @@ export function monitorHandoffClosedError(handoff: NonNullable<RunRecord['monito
     : `${why}; no question was asked — continue to resume it`;
 }
 
+/** A child run that settled with its work accepted (`review` is the gate, not a failure). */
 function childSucceeded(status: string): boolean {
   return status === 'done' || status === 'review';
 }
@@ -7795,7 +7795,7 @@ export class RunManager {
             if (ask) {
               state.askPark = 'waiting';
               state.monitorHandoff = false;
-              this.store.updateRun(runId, { monitorHandoff: undefined });
+              if (this.store.getRun(runId)?.monitorHandoff) this.store.updateRun(runId, { monitorHandoff: undefined });
             }
             if (monitoring) {
               this.store.updateRun(runId, { status: 'running', activity: 'monitoring' });
@@ -8212,6 +8212,8 @@ export class RunManager {
           currentStepId: undefined,
           // A session that crashed while parked on a question leaves that question unanswered.
           ...(state.askPark === 'waiting' && state.monitorHandoff !== true ? { awaitingAnswerSince: failedAt } : {}),
+          // A crash is a failure, not the hand-off's quiet outcome (#1945).
+          monitorHandoff: undefined,
         });
         if (!parked) this.store.appendEvent(runId, { type: 'lifecycle', message: `continue failed — ${message}` });
       }
@@ -8676,6 +8678,8 @@ export class RunManager {
         ...(askPark === 'waiting' && !monitorHandoff ? { awaitingAnswerSince: finishedAt } : {}),
         // Keyed on where the walk failed, never the message (spec 2026-11-04-idle-closed-attention-state).
         ...(idleClosed ? { idleClosedAt: finishedAt } : {}),
+        // A crash is a failure, not the hand-off's quiet outcome.
+        monitorHandoff: undefined,
       });
       if (!parked) emit({ type: 'lifecycle', message: idleClosed ? IDLE_CLOSED_LIFECYCLE : `run failed — ${runError}` });
     } else if (this.idleParks(runId, state)) {
@@ -10563,7 +10567,7 @@ export class RunManager {
           if (ask) {
             state.askPark = 'waiting';
             state.monitorHandoff = false;
-            this.store.updateRun(runId, { monitorHandoff: undefined });
+            if (this.store.getRun(runId)?.monitorHandoff) this.store.updateRun(runId, { monitorHandoff: undefined });
           }
           if (monitoring) {
             this.store.updateRun(runId, { status: 'running', activity: 'monitoring' });
