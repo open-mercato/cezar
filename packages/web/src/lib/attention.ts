@@ -84,6 +84,7 @@ export type AttentionInput = Pick<
   | 'autoResumeAt'
   | 'awaitingAnswerSince'
   | 'idleClosedAt'
+  | 'monitorHandoff'
   | 'dispatch'
   | 'costUsd'
   | 'worktreeLifecycle'
@@ -202,6 +203,11 @@ export function deriveAttention(run: AttentionInput): Attention {
   if (isIdleClosed(run)) {
     return { bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' }
   }
+  // A monitoring hand-off whose session closed (#1945) asked nothing: it is an outcome to look
+  // at, amber rather than red because no work failed — never a pending question.
+  if (run.status === 'failed' && run.monitorHandoff) {
+    return { bucket: 'error', tone: 'pending', pulse: false, label: 'monitoring stopped' }
+  }
   if (run.status === 'failed') {
     return { bucket: 'error', tone: 'danger', pulse: false, label: 'failed' }
   }
@@ -215,7 +221,11 @@ export function deriveAttention(run: AttentionInput): Attention {
       bucket: 'waiting',
       tone: 'info',
       pulse: true,
-      label: budgetStop(run)?.ceiling !== undefined ? 'budget reached' : 'needs you',
+      label: budgetStop(run)?.ceiling !== undefined
+        ? 'budget reached'
+        : run.monitorHandoff
+          ? run.monitorHandoff.owner === 'parent' ? 'waiting on parent' : 'monitoring paused'
+          : 'needs you',
     }
   }
   if (run.status === 'review') {

@@ -291,6 +291,29 @@ describe('closingStepId — the step that closed the run (#2022, #2025)', () => 
   })
 })
 
+describe('a monitoring hand-off (#1945)', () => {
+  const since = '2026-11-05T10:00:00.000Z'
+
+  it('a closed hand-off is an amber outcome, never an unanswered question', () => {
+    const settled = run({ status: 'failed', monitorHandoff: { reason: 'wake-cap', owner: 'user', since } })
+    expect(deriveAttention(settled)).toEqual({ bucket: 'error', tone: 'pending', pulse: false, label: 'monitoring stopped' })
+    expect(isNeedsYouStatus(settled)).toBe(false)
+  })
+
+  it('a live hand-off names its owner instead of "needs you"', () => {
+    expect(deriveAttention(run({ status: 'waiting', monitorHandoff: { reason: 'liveness', owner: 'user', since } })).label)
+      .toBe('monitoring paused')
+    expect(deriveAttention(run({ status: 'waiting', monitorHandoff: { reason: 'wake-cap', owner: 'parent', since } })).label)
+      .toBe('waiting on parent')
+  })
+
+  it('a legacy unanswered stamp without the field still reads as a question', () => {
+    const legacy = run({ status: 'failed', awaitingAnswerSince: since })
+    expect(deriveAttention(legacy).label).toBe('needs you')
+    expect(isNeedsYouStatus(legacy)).toBe(true)
+  })
+})
+
 describe('wantsAttention', () => {
   it.each(ALL_STATUSES)('%s', (status) => {
     // The spec's notification trigger (Phase R6): "waiting/review/failed".
