@@ -17,7 +17,7 @@ type TruthValue = Pick<DashboardTaskRow, TruthFields>
 const truthValue = (run: Pick<DashboardTaskRow, TruthFields>): TruthValue => ({
   status: run.status,
   archived: run.archived,
-  // Always present (possibly undefined) so spreading the overlay over a staged row also CLEARS a
+  // Always present (possibly undefined) so spreading the overlay over a staged row also CLEARS
   // stale values after a question is answered or monitoring resumes.
   awaitingAnswerSince: run.awaitingAnswerSince,
   idleClosedAt: run.idleClosedAt,
