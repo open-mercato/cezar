@@ -25,6 +25,7 @@ export type InsightRow = {
   autoResumeAt?: string;
   awaitingAnswerSince?: string;
   idleClosedAt?: string;
+  monitorHandoff?: RunRecord['monitorHandoff'];
   archived: boolean;
   diff?: { adds: number; dels: number; files: number };
   prs: { number: number; created: boolean }[];
@@ -74,6 +75,7 @@ export function projectInsightRow(projectId: string, run: RunRecord): InsightRow
     ...(run.autoResumeAt !== undefined ? { autoResumeAt: run.autoResumeAt } : {}),
     ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
     ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
+    ...(run.monitorHandoff !== undefined ? { monitorHandoff: run.monitorHandoff } : {}),
     archived: run.archived ?? false,
     ...(run.diffStat
       ? { diff: { adds: run.diffStat.adds, dels: run.diffStat.dels, files: run.diffStat.files } }
