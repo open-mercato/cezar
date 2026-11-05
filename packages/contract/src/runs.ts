@@ -116,6 +116,15 @@ export type RunStatus = z.infer<typeof runStatusSchema>;
 export const runActivitySchema = z.enum(['monitoring']);
 export type RunActivity = z.infer<typeof runActivitySchema>;
 
+/** Why a monitoring park was handed off (#1945): its wake-up cap or its liveness bound, and who
+ *  owns the next move — the user, or the parent task that dispatched it. Not a question. */
+export const runMonitorHandoffSchema = z.object({
+  reason: z.enum(['wake-cap', 'liveness']),
+  owner: z.enum(['user', 'parent']),
+  since: z.string(),
+});
+export type RunMonitorHandoff = z.infer<typeof runMonitorHandoffSchema>;
+
 export const stepStatusSchema = z.enum([
   'pending',
   'running',
@@ -408,6 +417,10 @@ export const runRecordSchema = z.object({
   monitoringWakeAt: z.string().optional(),
   /** The current live monitoring epoch exhausted its 40 automatic checks. */
   monitoringWakeCapReached: z.boolean().optional(),
+  /** A monitoring park handed off at its wake-up cap or liveness bound (#1945). Present only on
+   *  the `waiting` hand-off and the `failed` run its closed session leaves — which then carries
+   *  no `awaitingAnswerSince`: there is no question to answer. Absent on older records. */
+  monitorHandoff: runMonitorHandoffSchema.optional(),
   /** Exact ISO-8601 instant this run resumes itself after a provider usage limit stopped it
    *  (spec 2026-08-03-auto-resume-after-usage-limit). Present only on a `failed` run with a
    *  pending automatic resume — its absence is what "no resume is scheduled" looks like. */
@@ -659,6 +672,8 @@ export const runIndexEntrySchema = z.object({
   /** The run waits on an expired agent login, so a cross-project row can say "needs sign-in"
    *  (spec 2026-11-18-inline-account-reconnect). */
   parked: runParkedSchema.optional(),
+  /** A monitoring hand-off (#1945) — `deriveAttention` reads it for the row's label. */
+  monitorHandoff: runMonitorHandoffSchema.optional(),
   /** The workflow the run executes — the global Tasks page shows it in a column and groups by
    *  it. Always present on the record (`RunRecord.workflow`), so required here; the display
    *  refinement `workflowLabel` applies needs `steps[]`, which this row deliberately omits, so
