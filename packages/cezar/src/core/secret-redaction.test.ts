@@ -288,4 +288,6 @@ describe('credential-aware publication', () => {
     expect(peer.redactText('synthetic_fixture_value')).toBe('synthetic_fixture_value');
     expect(JSON.stringify(publication)).toBe('{}');
   });
+it.each(['xapp-example-token-123', 'xoxe.xapp-example-token-123', 'xoxe.xoxb-example-token-123', 'xoxe-refresh-token-123'])('redacts Slack credential %s without environment registration', token => {
+ expect(redactSecrets(`credential: ${token}`, [])).toBe(`credential: ${REDACTED}`);
 });
