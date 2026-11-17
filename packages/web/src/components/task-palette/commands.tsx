@@ -371,6 +371,8 @@ function stripViews(run: ApiRun, workspace: TaskWorkspaceBridge | null, terminal
   return (
     workspace?.views ??
     FIXED_VIEW_ORDER.filter((view) => (view !== 'graph' || hasWorkflowGraph(run)) && (view !== 'terminal' || terminalAvailable))
+    // Off the workspace the project's extension placements are unknown, so Extensions is not offered.
+    FIXED_VIEW_ORDER.filter((view) => (view !== 'graph' || Boolean(run.workflowDef)) && (view !== 'terminal' || terminalAvailable) && view !== 'extensions')
   )
 }
 
