@@ -26,7 +26,7 @@ export const outsideRelayScope = <T>(fn: () => T): T => storage.exit(fn);
 export function narrowForRelay(capabilities: Capabilities, env: NodeJS.ProcessEnv = process.env): Capabilities {
   if (!inRelayScope()) return capabilities;
   // `designPicker` goes with `designMode`: the preview routes gate on it.
-  // A relay request is a hosted request: extensions stay off, as on a hosted cockpit.
+  // Extensions follow the hosted gate (spec 2026-11-12-hosted-extensions): off unless CEZ_REMOTE_EXTENSIONS=1.
   const extensionsOff = extensionsOffReason(env, false);
   const { designPicker: _designPicker, extensionsUnavailableReason: _reason, ...rest } = capabilities;
   return {
