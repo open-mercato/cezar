@@ -2,7 +2,7 @@ import { trackerAccessSchema } from './tracker-operations.ts';
 import { deferredBindingSchema, queueWaitReasonSchema } from './deferred-start-state.ts';
 import { z } from 'zod';
 import { reasoningEffortSchema } from './agent.ts';
-import { webhookAttentionRequestSchema, webhookCompletionReasonSchema } from './webhooks.ts';
+import { runAttentionRequestSchema, webhookCompletionReasonSchema } from './webhooks.ts';
 import { worktreeLifecycleProjectionSchema } from './worktree-lifecycle.ts';
 import { runnerSchema } from './health.ts';
 import { runSubjectSchema } from './artifacts.ts';
@@ -64,6 +64,7 @@ export type WorkspaceEventsQuery = z.infer<typeof workspaceEventsQuerySchema>;
 // `contract-parity.runs.test.ts` cannot drift apart by construction.
 import { dispatchIntentSchema, dispatchSchema } from './dispatch.ts';
 import { trackerAssociationSchema, trackerAutomationEventSchema } from './tracker.ts';
+import { chatSourceProvenanceSchema } from './chat-tasks.ts';
 
 /**
  * The RUNS family of `/api/v1` — a task's record, its lifecycle mutations, and the artifacts
@@ -385,6 +386,8 @@ export const runRecordSchema = z.object({
       url: z.string(),
     })
     .optional(),
+  /** Redacted provenance for a task launched from a chat integration. */
+  chatSource: chatSourceProvenanceSchema.optional(),
   /**
    * This run's place in a dispatch tree (spec `.ai/specs/2026-09-10-dispatch.md`): its root,
    * its parent, its budget, its report. Absent on a plain task, which behaves exactly as it
@@ -395,7 +398,7 @@ export const runRecordSchema = z.object({
    *  ordinary task. */
   subject: runSubjectSchema.optional(),
   status: runStatusSchema,
-  attentionRequest: webhookAttentionRequestSchema.optional(),
+  attentionRequest: runAttentionRequestSchema.optional(),
   completionReason: webhookCompletionReasonSchema.optional(),
   /** The run's `CEZ:ASK` questions, newest last, at most `TASK_ASKS_MAX` (Questions inbox spec). */
   asks: z.array(taskAskRecordSchema).optional(),
@@ -433,6 +436,8 @@ export const runRecordSchema = z.object({
    *  question was still unanswered. Present only on a `failed` run; the cockpit keeps such a run
    *  under "needs you" until the answer reopens it. Absent on records written before it existed. */
   awaitingAnswerSince: z.string().optional(),
+  /** A waiting run parked mid-workflow on an unanswered CEZ:ASK question. */
+  askParked: z.boolean().optional(),
   /** ISO-8601 instant the inactivity timer closed the session (spec 2026-11-04-idle-closed-attention-state).
    *  On a `waiting` run: housekeeping, no live process, and a message reopens it. On a `failed` run
    *  (older records, dispatched children): it settled the run, and the cockpit shows a quiet "idle". */

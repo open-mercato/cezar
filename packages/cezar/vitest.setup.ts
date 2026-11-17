@@ -95,6 +95,9 @@ delete process.env.CEZ_DISCLAIM_EXEC
 delete process.env.CEZ_SUPERVISED
 delete process.env.CEZ_SUPERVISOR_PID
 
+// Feature flags and supervisor state a cockpit's own session carries; health/route cases assert their defaults.
+for (const name of ['CEZ_WEBHOOKS', 'CEZ_CHAT_INBOUND', 'CEZ_SUPERVISED', 'CEZ_SUPERVISOR_PID']) delete process.env[name]
+
 // `gh`'s signed-in hosts decide which remotes count as GitHub Enterprise (`src/github-hosts.ts`);
 // a developer's own `hosts.yml` must not change what the suite classifies. A case that wants
 // a host sets `GH_CONFIG_DIR` itself.
