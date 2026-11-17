@@ -539,6 +539,15 @@ async function respond(userText, imageCount) {
   // `mock:ask-prose` → `CEZ:ASK {…}` mentioned mid-sentence: prose, not a card, so no refusal note.
   const askMarker = userText.includes('mock:ask-prose')
     ? '\n\nLast time I wrote CEZ:ASK {"questions":[]} by mistake; nothing to ask now.'
+  // `mock:ask-multi` → one single-choice and one multi-select question, so the record keeps `multiSelect`.
+  const askMarker = userText.includes('mock:ask-multi')
+    ? '\n\nCEZ:ASK ' +
+      JSON.stringify({
+        questions: [
+          { header: 'Library', question: 'Which library?', multiSelect: false, options: [{ label: 'zod' }, { label: 'valibot' }] },
+          { header: 'Targets', question: 'Which targets?', multiSelect: true, options: [{ label: 'web' }, { label: 'cli' }] },
+        ],
+      })
     : userText.includes('mock:ask-many')
     ? '\n\nCEZ:ASK ' +
       JSON.stringify({

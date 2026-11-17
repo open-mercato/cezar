@@ -48,6 +48,8 @@ import { workflowDefSchema } from '../workflows/types.ts';
 import type { DispatchReport, RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
 import { RUN_TAGS_MAX, runTagSchema } from '@open-mercato/cezar-contract';
 import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
+import type { RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
+import { dispatchSchema, runSubjectSchema, chatSourceRecordSchema, trackerAssociationSchema, trackerAutomationEventSchema, runAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
 import { foldReportedModel, foldRunModels } from './reported-model.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
@@ -349,8 +351,9 @@ export const runRecordSchema = z.object({
   dispatchAuthorized: z.boolean().optional().catch(false),
   /** What this run assessed (spec 2026-10-22-html-artifacts-and-impact, Q10); a bad one drops the field. */
   subject: runSubjectSchema.optional().catch(undefined),
+  chatSource: chatSourceRecordSchema.optional().catch(undefined),
   status: z.enum(['queued', 'running', 'waiting', 'review', 'done', 'failed', 'cancelled']),
-  attentionRequest: webhookAttentionRequestSchema.optional().catch(undefined),
+  attentionRequest: runAttentionRequestSchema.optional().catch(undefined),
   completionReason: webhookCompletionReasonSchema.optional().catch(undefined),
   /** The run's `CEZ:ASK` questions (Questions inbox spec). An older cezar's `z.object` strips the
    *  unknown key rather than rejecting the run, so this lives on the record, not in a sidecar. */
@@ -1599,8 +1602,11 @@ export class RunStore extends EventEmitter {
     worktree?: false;
     groupId?: string;
     variant?: string;
+    chatSource?: RunRecord['chatSource'];
     steps: Array<Pick<StepState, 'id' | 'name' | 'kind'>>;
   }): RunRecord {
+    // A chat source or schedule chooses its own id, and a repeat must not replace the run.
+    if (input.id && (this.runs.has(input.id) || this.salvaged.has(input.id))) throw new Error(`run ${input.id} already exists`);
     const run: RunRecord = {
       id: input.id ?? randomUUID(),
       // Scrubbed on the way in, exactly as `updateRun` scrubs it on the way
@@ -1626,6 +1632,7 @@ export class RunStore extends EventEmitter {
       worktree: input.worktree,
       groupId: input.groupId,
       variant: input.variant,
+      chatSource: input.chatSource,
       status: 'queued',
       createdAt: new Date().toISOString(),
       tokensUsed: 0,
