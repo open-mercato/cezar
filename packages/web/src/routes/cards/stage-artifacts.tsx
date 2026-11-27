@@ -1,11 +1,14 @@
 import type { RunRecord, WorktreeEntry } from '@open-mercato/cezar-api-client'
 import { useQuery } from '@tanstack/react-query'
+import * as React from 'react'
 
 import { getRunFile } from '@/api/client'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import type { CardRun } from '@/lib/cards'
 import { useNavigate } from '@/lib/project-router'
 import { queueFileOpen } from '@/lib/task-workspace-bridge'
 import { runRoute } from '@/lib/task-route'
+import { Markdown } from '../task-thread/markdown'
 
 /**
  * A stage's "must leave" artifacts as real paths (spec 2026-11-15-framework-board D14): the
@@ -79,31 +82,86 @@ function useStageArtifacts(run: CardRun, stage: string, globs: readonly string[]
   return rendered.map((glob, i) => ({ glob, path: query.data?.[i] ?? null }))
 }
 
-/** One row per artifact: the real path, opened in the task view's Files tab. */
+/** One row per artifact: the real path, read in a side sheet without leaving the wizard. */
 export function StageArtifactRows({ run, stage, globs }: { run: CardRun; stage: string; globs: readonly string[] }) {
   const produced = useStageArtifacts(run, stage, globs)
+  const [reading, setReading] = React.useState<string | null>(null)
+  return (
+    <>
+      {produced.map(({ glob, path }) => (
+        <li key={glob} data-slot="card-artifact" className="flex items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
+          📄{' '}
+          {path ? (
+            <button
+              type="button"
+              data-action="open-artifact"
+              className="font-mono text-label text-primary hover:underline"
+              title={`Read ${path}`}
+              onClick={() => setReading(path)}
+            >
+              {path}
+            </button>
+          ) : (
+            <span className="font-mono text-label text-muted-foreground" title="Not found in the card’s worktree yet">
+              {glob}
+            </span>
+          )}
+        </li>
+      ))}
+      <ArtifactSheet run={run} path={reading} onClose={() => setReading(null)} />
+    </>
+  )
+}
+
+type FileEntry = Extract<WorktreeEntry, { type: 'file' }>
+const asFile = (entry: WorktreeEntry | undefined): FileEntry | undefined => (entry?.type === 'file' ? entry : undefined)
+
+function ArtifactSheet({ run, path, onClose }: { run: CardRun; path: string | null; onClose: () => void }) {
   const navigate = useNavigate()
-  return produced.map(({ glob, path }) => (
-    <li key={glob} data-slot="card-artifact" className="flex items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
-      📄{' '}
-      {path ? (
-        <button
-          type="button"
-          data-action="open-artifact"
-          className="font-mono text-label text-primary hover:underline"
-          title={`Open ${path} in the task view`}
-          onClick={() => {
-            queueFileOpen(run.id, path)
-            navigate(runRoute(run, { taskView: true }))
-          }}
-        >
-          {path}
-        </button>
-      ) : (
-        <span className="font-mono text-label text-muted-foreground" title="Not found in the card’s worktree yet">
-          {glob}
-        </span>
-      )}
-    </li>
-  ))
+  const file = useQuery({
+    queryKey: ['card-artifact-file', run.id, path],
+    enabled: path !== null,
+    staleTime: 10_000,
+    queryFn: ({ signal }) => getRunFile(run.id, path!, { signal }),
+  })
+  const entry = asFile(file.data)
+  return (
+    <Sheet open={path !== null} onOpenChange={(open) => { if (!open) onClose() }}>
+      <SheetContent data-slot="card-artifact-sheet" side="right" className="flex min-h-0 w-full gap-0 p-0 sm:max-w-3xl">
+        <SheetHeader className="border-b border-border">
+          <SheetTitle className="font-mono text-label break-all">{path}</SheetTitle>
+          <SheetDescription className="flex items-center gap-3">
+            <span>From the card’s worktree</span>
+            <button
+              type="button"
+              data-action="open-artifact-in-task-view"
+              className="text-primary hover:underline"
+              onClick={() => {
+                if (!path) return
+                queueFileOpen(run.id, path)
+                navigate(runRoute(run, { taskView: true }))
+              }}
+            >
+              Open in task view
+            </button>
+          </SheetDescription>
+        </SheetHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {file.isPending ? (
+            <p className="text-label text-muted-foreground">Loading…</p>
+          ) : file.isError ? (
+            <p className="text-label text-destructive">Could not read this file: {file.error.message}</p>
+          ) : !entry ? (
+            <p className="text-label text-muted-foreground">This path is a directory.</p>
+          ) : entry.content === undefined ? (
+            <p className="text-label text-muted-foreground">{entry.binary ? 'A binary file — open it in the task view.' : 'Too large to show here — open it in the task view.'}</p>
+          ) : /\.(md|markdown)$/i.test(entry.path) ? (
+            <Markdown variant="document">{entry.content}</Markdown>
+          ) : (
+            <pre className="font-mono text-meta whitespace-pre-wrap">{entry.content}</pre>
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
 }

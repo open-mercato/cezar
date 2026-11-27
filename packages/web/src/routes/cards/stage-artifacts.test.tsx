@@ -37,3 +37,28 @@ describe('stage artifacts (framework-board D14)', () => {
     expect(recordedStageFiles(run, 'build')).toBeUndefined()
   })
 })
+
+describe('StageArtifactRows', () => {
+  it('reads a produced file in a sheet, without leaving the wizard', async () => {
+    const { render, screen, fireEvent } = await import('@testing-library/react')
+    const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
+    const { MemoryRouter } = await import('react-router')
+    const client = await import('@/api/client')
+    const { vi } = await import('vitest')
+    const { StageArtifactRows } = await import('./stage-artifacts')
+    const React = await import('react')
+    vi.spyOn(client, 'getRunFile').mockResolvedValue({ type: 'file', path: 'a/spec.md', size: 9, binary: false, tooLarge: false, content: '# The spec' })
+    const run = {
+      id: 'r1',
+      worktreePath: '/w',
+      card: { fields: {} },
+      graphState: { outputs: { 'spec-exit': { files: 'a/spec.md' } } },
+    } as never
+    render(
+      React.createElement(QueryClientProvider, { client: new QueryClient() },
+        React.createElement(MemoryRouter, null, React.createElement('ul', null, React.createElement(StageArtifactRows, { run, stage: 'spec', globs: ['a/*.md'] })))),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'a/spec.md' }))
+    expect(await screen.findByRole('heading', { name: 'The spec' })).toBeTruthy()
+  })
+})
