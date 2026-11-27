@@ -65,16 +65,19 @@ stages:
     skill: om-sdd-mockup
     precheck: ${SDD} gate mockup
     skipUnless: ui
+    artifacts: [ '.ai/specs/*-{{card.slug}}/mockup/README.md', '.ai/specs/*-{{card.slug}}/mockup/screenshots' ]
     gate: { kind: framework, approve: mockup }
   - id: secure
     name: Secure
     skill: om-sdd-secure
     precheck: ${SDD} gate secure
+    artifacts: [ '.ai/specs/*-{{card.slug}}/security.md' ]
     gate: { kind: framework, approve: secure }
   - id: validate
     name: Validate
     skill: om-sdd-validate
     precheck: ${SDD} gate validate
+    artifacts: [ '.ai/specs/*-{{card.slug}}/validation.md' ]
     verdicts: [ go, conditional, no-go ]
     onVerdict: { no-go: spec }
   - id: implement
@@ -87,6 +90,7 @@ stages:
     name: Verify
     skill: om-sdd-verify
     precheck: ${SDD} gate verify
+    artifacts: [ '.ai/specs/*-{{card.slug}}/verify.md' ]
     review: true
     verdicts: [ pass, fail ]
     onVerdict: { fail: implement }

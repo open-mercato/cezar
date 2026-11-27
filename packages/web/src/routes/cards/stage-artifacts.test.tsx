@@ -62,3 +62,25 @@ describe('StageArtifactRows', () => {
     expect(await screen.findByRole('heading', { name: 'The spec' })).toBeTruthy()
   })
 })
+
+describe('StageArtifactRows — a produced folder', () => {
+  it('lists screenshots as thumbnails and opens one in the same sheet', async () => {
+    const { render, screen, fireEvent } = await import('@testing-library/react')
+    const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
+    const { MemoryRouter } = await import('react-router')
+    const client = await import('@/api/client')
+    const { vi } = await import('vitest')
+    const { StageArtifactRows } = await import('./stage-artifacts')
+    const React = await import('react')
+    vi.spyOn(client, 'getRunFile').mockResolvedValue({ type: 'dir', path: 'm/screenshots', entries: [{ name: 'ready.png', type: 'file' }] })
+    const run = { id: 'r1', worktreePath: '/w', card: { fields: {} }, graphState: { outputs: { 'mockup-exit': { files: 'm/screenshots' } } } } as never
+    render(
+      React.createElement(QueryClientProvider, { client: new QueryClient() },
+        React.createElement(MemoryRouter, null, React.createElement('ul', null, React.createElement(StageArtifactRows, { run, stage: 'mockup', globs: ['m/screenshots'] })))),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'm/screenshots' }))
+    fireEvent.click(await screen.findByRole('button', { name: /ready\.png/ }))
+    expect((await screen.findByRole('img', { name: 'm/screenshots/ready.png' })).getAttribute('src')).toContain('raw=1')
+    expect(screen.getByRole('button', { name: '← Back' })).toBeTruthy()
+  })
+})

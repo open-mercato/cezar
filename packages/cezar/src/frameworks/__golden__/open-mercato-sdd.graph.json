@@ -72,8 +72,17 @@
       "type": "agent",
       "stage": "mockup",
       "name": "Mockup",
-      "prompt": "# Tax rules engine v2\n\nRates per region.\n\nYou are working on stage 3/8 \"Mockup\" of the Open Mercato SDD framework; follow the `om-sdd-mockup` skill.\n\nOpen Mercato SDD needs `.ai/sdd/sdd.mjs`, `.ai/sdd/CONVENTIONS.md` on this branch. If a framework file this stage relies on is missing, stop and report it with CEZ:ASK — never improvise the framework's steps or files by hand.\n\nCard fields:\n- slug: tax-rules-engine-v2\n- ui: true\n\nA person approves this stage. Never run the framework's approve command yourself.",
+      "prompt": "# Tax rules engine v2\n\nRates per region.\n\nYou are working on stage 3/8 \"Mockup\" of the Open Mercato SDD framework; follow the `om-sdd-mockup` skill.\n\nOpen Mercato SDD needs `.ai/sdd/sdd.mjs`, `.ai/sdd/CONVENTIONS.md` on this branch. If a framework file this stage relies on is missing, stop and report it with CEZ:ASK — never improvise the framework's steps or files by hand.\n\nCard fields:\n- slug: tax-rules-engine-v2\n- ui: true\n\nThis stage must leave these files (checked when you finish):\n- .ai/specs/*-tax-rules-engine-v2/mockup/README.md\n- .ai/specs/*-tax-rules-engine-v2/mockup/screenshots\n\nA person approves this stage. Never run the framework's approve command yourself.",
       "skill": "om-sdd-mockup"
+    },
+    {
+      "id": "mockup-exit",
+      "type": "stage.exit",
+      "stage": "mockup",
+      "artifacts": [
+        ".ai/specs/*-tax-rules-engine-v2/mockup/README.md",
+        ".ai/specs/*-tax-rules-engine-v2/mockup/screenshots"
+      ]
     },
     {
       "id": "mockup-gate",
@@ -92,8 +101,16 @@
       "type": "agent",
       "stage": "secure",
       "name": "Secure",
-      "prompt": "# Tax rules engine v2\n\nRates per region.\n\nYou are working on stage 4/8 \"Secure\" of the Open Mercato SDD framework; follow the `om-sdd-secure` skill.\n\nOpen Mercato SDD needs `.ai/sdd/sdd.mjs`, `.ai/sdd/CONVENTIONS.md` on this branch. If a framework file this stage relies on is missing, stop and report it with CEZ:ASK — never improvise the framework's steps or files by hand.\n\nCard fields:\n- slug: tax-rules-engine-v2\n- ui: true\n\nA person approves this stage. Never run the framework's approve command yourself.",
+      "prompt": "# Tax rules engine v2\n\nRates per region.\n\nYou are working on stage 4/8 \"Secure\" of the Open Mercato SDD framework; follow the `om-sdd-secure` skill.\n\nOpen Mercato SDD needs `.ai/sdd/sdd.mjs`, `.ai/sdd/CONVENTIONS.md` on this branch. If a framework file this stage relies on is missing, stop and report it with CEZ:ASK — never improvise the framework's steps or files by hand.\n\nCard fields:\n- slug: tax-rules-engine-v2\n- ui: true\n\nThis stage must leave these files (checked when you finish):\n- .ai/specs/*-tax-rules-engine-v2/security.md\n\nA person approves this stage. Never run the framework's approve command yourself.",
       "skill": "om-sdd-secure"
+    },
+    {
+      "id": "secure-exit",
+      "type": "stage.exit",
+      "stage": "secure",
+      "artifacts": [
+        ".ai/specs/*-tax-rules-engine-v2/security.md"
+      ]
     },
     {
       "id": "secure-gate",
@@ -112,7 +129,7 @@
       "type": "agent",
       "stage": "validate",
       "name": "Validate",
-      "prompt": "# Tax rules engine v2\n\nRates per region.\n\nYou are working on stage 5/8 \"Validate\" of the Open Mercato SDD framework; follow the `om-sdd-validate` skill.\n\nOpen Mercato SDD needs `.ai/sdd/sdd.mjs`, `.ai/sdd/CONVENTIONS.md` on this branch. If a framework file this stage relies on is missing, stop and report it with CEZ:ASK — never improvise the framework's steps or files by hand.\n\nCard fields:\n- slug: tax-rules-engine-v2\n- ui: true",
+      "prompt": "# Tax rules engine v2\n\nRates per region.\n\nYou are working on stage 5/8 \"Validate\" of the Open Mercato SDD framework; follow the `om-sdd-validate` skill.\n\nOpen Mercato SDD needs `.ai/sdd/sdd.mjs`, `.ai/sdd/CONVENTIONS.md` on this branch. If a framework file this stage relies on is missing, stop and report it with CEZ:ASK — never improvise the framework's steps or files by hand.\n\nCard fields:\n- slug: tax-rules-engine-v2\n- ui: true\n\nThis stage must leave these files (checked when you finish):\n- .ai/specs/*-tax-rules-engine-v2/validation.md",
       "skill": "om-sdd-validate",
       "verdicts": [
         "go",
@@ -125,6 +142,14 @@
       "type": "loop",
       "stage": "validate",
       "max": 2
+    },
+    {
+      "id": "validate-exit",
+      "type": "stage.exit",
+      "stage": "validate",
+      "artifacts": [
+        ".ai/specs/*-tax-rules-engine-v2/validation.md"
+      ]
     },
     {
       "id": "implement-enter",
@@ -164,7 +189,7 @@
       "type": "agent",
       "stage": "verify",
       "name": "Verify",
-      "prompt": "# Tax rules engine v2\n\nRates per region.\n\nYou are working on stage 7/8 \"Verify\" of the Open Mercato SDD framework; follow the `om-sdd-verify` skill.\n\nOpen Mercato SDD needs `.ai/sdd/sdd.mjs`, `.ai/sdd/CONVENTIONS.md` on this branch. If a framework file this stage relies on is missing, stop and report it with CEZ:ASK — never improvise the framework's steps or files by hand.\n\nCard fields:\n- slug: tax-rules-engine-v2\n- ui: true\n\nYou are the reviewer: judge the work on this branch. Do not change the implementation.",
+      "prompt": "# Tax rules engine v2\n\nRates per region.\n\nYou are working on stage 7/8 \"Verify\" of the Open Mercato SDD framework; follow the `om-sdd-verify` skill.\n\nOpen Mercato SDD needs `.ai/sdd/sdd.mjs`, `.ai/sdd/CONVENTIONS.md` on this branch. If a framework file this stage relies on is missing, stop and report it with CEZ:ASK — never improvise the framework's steps or files by hand.\n\nCard fields:\n- slug: tax-rules-engine-v2\n- ui: true\n\nThis stage must leave these files (checked when you finish):\n- .ai/specs/*-tax-rules-engine-v2/verify.md\n\nYou are the reviewer: judge the work on this branch. Do not change the implementation.",
       "skill": "om-sdd-verify",
       "verdicts": [
         "pass",
@@ -176,6 +201,14 @@
       "type": "loop",
       "stage": "verify",
       "max": 2
+    },
+    {
+      "id": "verify-exit",
+      "type": "stage.exit",
+      "stage": "verify",
+      "artifacts": [
+        ".ai/specs/*-tax-rules-engine-v2/verify.md"
+      ]
     },
     {
       "id": "archive-enter",
@@ -241,6 +274,10 @@
     },
     {
       "from": "mockup-agent.done",
+      "to": "mockup-exit"
+    },
+    {
+      "from": "mockup-exit.pass",
       "to": "mockup-gate"
     },
     {
@@ -253,6 +290,10 @@
     },
     {
       "from": "secure-agent.done",
+      "to": "secure-exit"
+    },
+    {
+      "from": "secure-exit.pass",
       "to": "secure-gate"
     },
     {
@@ -273,10 +314,14 @@
     },
     {
       "from": "validate-agent.go",
-      "to": "implement-enter"
+      "to": "validate-exit"
     },
     {
       "from": "validate-agent.conditional",
+      "to": "validate-exit"
+    },
+    {
+      "from": "validate-exit.pass",
       "to": "implement-enter"
     },
     {
@@ -313,6 +358,10 @@
     },
     {
       "from": "verify-agent.pass",
+      "to": "verify-exit"
+    },
+    {
+      "from": "verify-exit.pass",
       "to": "archive-enter"
     },
     {

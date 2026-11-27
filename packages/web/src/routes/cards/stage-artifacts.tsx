@@ -2,7 +2,8 @@ import type { RunRecord, WorktreeEntry } from '@open-mercato/cezar-api-client'
 import { useQuery } from '@tanstack/react-query'
 import * as React from 'react'
 
-import { getRunFile } from '@/api/client'
+import { getRunFile, runFileRawUrl } from '@/api/client'
+import { repoUrlTransform } from '@/components/diff/markdown-preview'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import type { CardRun } from '@/lib/cards'
 import { useNavigate } from '@/lib/project-router'
@@ -113,32 +114,39 @@ export function StageArtifactRows({ run, stage, globs, compact = false }: { run:
   )
 }
 
-type FileEntry = Extract<WorktreeEntry, { type: 'file' }>
-const asFile = (entry: WorktreeEntry | undefined): FileEntry | undefined => (entry?.type === 'file' ? entry : undefined)
+const IMAGE_PATH = /\.(png|jpe?g|gif|webp|svg)$/i
+const MARKDOWN_PATH = /\.(md|markdown)$/i
 
+/**
+ * A produced file read in place: Markdown rendered (its relative images served from the
+ * worktree), images shown, a folder listed with thumbnails. Entries open in the same sheet;
+ * Back walks the trail.
+ */
 function ArtifactSheet({ run, path, onClose }: { run: CardRun; path: string | null; onClose: () => void }) {
   const navigate = useNavigate()
-  const file = useQuery({
-    queryKey: ['card-artifact-file', run.id, path],
-    enabled: path !== null,
-    staleTime: 10_000,
-    queryFn: ({ signal }) => getRunFile(run.id, path!, { signal }),
-  })
-  const entry = asFile(file.data)
+  const [trail, setTrail] = React.useState<string[]>([])
+  React.useEffect(() => setTrail(path ? [path] : []), [path])
+  const current = trail[trail.length - 1] ?? null
+  const open = (next: string) => setTrail((t) => [...t, next])
   return (
-    <Sheet open={path !== null} onOpenChange={(open) => { if (!open) onClose() }}>
+    <Sheet open={path !== null} onOpenChange={(isOpen) => { if (!isOpen) onClose() }}>
       <SheetContent data-slot="card-artifact-sheet" side="right" className="flex min-h-0 w-full gap-0 p-0 sm:max-w-3xl">
         <SheetHeader className="border-b border-border">
-          <SheetTitle className="font-mono text-label break-all">{path}</SheetTitle>
+          <SheetTitle className="font-mono text-label break-all">{current}</SheetTitle>
           <SheetDescription className="flex items-center gap-3">
+            {trail.length > 1 ? (
+              <button type="button" data-action="artifact-back" className="text-primary hover:underline" onClick={() => setTrail((t) => t.slice(0, -1))}>
+                ← Back
+              </button>
+            ) : null}
             <span>From the card’s worktree</span>
             <button
               type="button"
               data-action="open-artifact-in-task-view"
               className="text-primary hover:underline"
               onClick={() => {
-                if (!path) return
-                queueFileOpen(run.id, path)
+                if (!current) return
+                queueFileOpen(run.id, current)
                 navigate(runRoute(run, { taskView: true }))
               }}
             >
@@ -147,21 +155,62 @@ function ArtifactSheet({ run, path, onClose }: { run: CardRun; path: string | nu
           </SheetDescription>
         </SheetHeader>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          {file.isPending ? (
-            <p className="text-label text-muted-foreground">Loading…</p>
-          ) : file.isError ? (
-            <p className="text-label text-destructive">Could not read this file: {file.error.message}</p>
-          ) : !entry ? (
-            <p className="text-label text-muted-foreground">This path is a directory.</p>
-          ) : entry.content === undefined ? (
-            <p className="text-label text-muted-foreground">{entry.binary ? 'A binary file — open it in the task view.' : 'Too large to show here — open it in the task view.'}</p>
-          ) : /\.(md|markdown)$/i.test(entry.path) ? (
-            <Markdown variant="document">{entry.content}</Markdown>
-          ) : (
-            <pre className="font-mono text-meta whitespace-pre-wrap">{entry.content}</pre>
-          )}
+          {current ? <ArtifactBody runId={run.id} path={current} onOpen={open} /> : null}
         </div>
       </SheetContent>
     </Sheet>
   )
+}
+
+function ArtifactBody({ runId, path, onOpen }: { runId: string; path: string; onOpen: (path: string) => void }) {
+  const isImage = IMAGE_PATH.test(path)
+  const file = useQuery({
+    queryKey: ['card-artifact-file', runId, path],
+    enabled: !isImage,
+    staleTime: 10_000,
+    queryFn: ({ signal }) => getRunFile(runId, path, { signal }),
+  })
+  const transform = React.useMemo(() => repoUrlTransform(path, (target) => (IMAGE_PATH.test(target) ? runFileRawUrl(runId, target) : undefined)), [runId, path])
+  if (isImage) return <img src={runFileRawUrl(runId, path)} alt={path} className="max-w-full rounded-md border border-border" />
+  if (file.isPending) return <p className="text-label text-muted-foreground">Loading…</p>
+  if (file.isError) return <p className="text-label text-destructive">Could not read this file: {file.error.message}</p>
+  const entry = file.data
+  if (entry.type === 'dir') {
+    const join = (name: string) => (entry.path ? `${entry.path}/${name}` : name)
+    const images = entry.entries.filter((e) => e.type === 'file' && IMAGE_PATH.test(e.name))
+    const others = entry.entries.filter((e) => !images.includes(e))
+    return (
+      <div className="flex flex-col gap-4">
+        {others.length ? (
+          <ul className="flex flex-col gap-1 text-label">
+            {others.map((e) => (
+              <li key={e.name}>
+                <button type="button" className="font-mono text-primary hover:underline" onClick={() => onOpen(join(e.name))}>
+                  {e.type === 'dir' ? '📁' : '📄'} {e.name}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {images.length ? (
+          <ul data-slot="artifact-thumbnails" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {images.map((e) => (
+              <li key={e.name}>
+                <button type="button" title={e.name} className="flex w-full flex-col gap-1 text-left" onClick={() => onOpen(join(e.name))}>
+                  <img src={runFileRawUrl(runId, join(e.name))} alt={e.name} loading="lazy" className="aspect-video w-full rounded-md border border-border bg-muted object-cover object-top" />
+                  <span className="truncate font-mono text-meta text-muted-foreground">{e.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {!entry.entries.length ? <p className="text-label text-muted-foreground">This folder is empty.</p> : null}
+      </div>
+    )
+  }
+  if (entry.content === undefined) {
+    return <p className="text-label text-muted-foreground">{entry.binary ? 'A binary file — open it in the task view.' : 'Too large to show here — open it in the task view.'}</p>
+  }
+  if (MARKDOWN_PATH.test(entry.path)) return <Markdown variant="document" urlTransform={transform}>{entry.content}</Markdown>
+  return <pre className="font-mono text-meta whitespace-pre-wrap">{entry.content}</pre>
 }
