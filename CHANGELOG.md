@@ -162,6 +162,7 @@
 - 🐛 PR and issue chips known only by number link to GitHub on the Tasks page instead of opening the task (fixes #2678). (#2690) *(@pat-lewczuk)*
 - 🐛 The automations stats strip counts time from a run's start, not its queue wait, keeps the runs of removed automations, and says "elapsed" (fixes #1957, #1988). (#2714) *(@HusnainMaroof, via @pat-lewczuk)*
 - 🐛 A reply that withdraws a question with `CEZ:ASK-CLOSE` renders once, without the protocol line. (#2648) *(@kmrosiek)*
+- 🐛 Signing an agent's profile into another account no longer leaves every project's queue held behind the old login's usage limit: the hold lifts for the new login (also after a restart), queued tasks start the moment a resumed task sees its usage window open, cancelling a running resume frees the queue in every project, a project not opened yet still holds an account at boot, and a waiting task offers **Resume now** to lift an account's hold everywhere. *(@pelkamarcin)*
 
 ## 👥 Contributors
 
