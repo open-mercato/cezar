@@ -37,7 +37,7 @@ import { useRunRecordReconcile } from '../task-thread/run-reconcile'
 import { reduceThread, trackedAsks, type ThreadState } from '../task-thread/thread-state'
 import { CardConfirmDialog, useCardActions } from './card-actions'
 import { CardChat } from './card-chat'
-import { renderCardGlob, StageArtifactRows } from './stage-artifacts'
+import { LivePreviewRow, renderCardGlob, StageArtifactRows } from './stage-artifacts'
 
 
 /**
@@ -465,6 +465,7 @@ function StageBody({
           <SectionTitle>Stage {order.indexOf(gate.stage) + 1} · {name(gate.stage)} — produced</SectionTitle>
           <ul className="flex flex-col rounded-lg border border-border bg-card text-label">
             {stage?.artifacts?.length ? <StageArtifactRows run={run} stage={gate.stage} globs={stage.artifacts} /> : null}
+            {stage?.preview ? <LivePreviewRow run={run} /> : null}
             {run.diffStat ? (
               <li className="flex items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
                 Changes on the branch <span className="ml-auto"><DiffStatLabel stat={run.diffStat} /></span>
@@ -583,6 +584,16 @@ function StageFacts({ run, stageId, stage }: { run: CardRun; stageId: string; st
           '—'
         )}
       </dd>
+      {stage.preview ? (
+        <>
+          <dt className="text-muted-foreground">Live mockup</dt>
+          <dd>
+            <ul>
+              <LivePreviewRow run={run} compact />
+            </ul>
+          </dd>
+        </>
+      ) : null}
       {stage.checks?.length ? (
         <>
           <dt className="text-muted-foreground">Checks</dt>

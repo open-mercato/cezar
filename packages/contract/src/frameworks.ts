@@ -40,6 +40,9 @@ export const frameworkStageSchema = z.object({
   session: z.union([z.literal('fresh'), z.object({ continue: stageId })]).optional(),
   /** Globs the stage must leave (D14); may contain `{{card.<field>}}`. */
   artifacts: z.array(z.string().min(1)).optional(),
+  /** Where the stage writes its mockup launch file (`mockupLaunchSchema`); may hold `*` and
+   *  `{{card.<field>}}`. Not an artifact: a stage without it still passes. */
+  preview: z.string().min(1).optional(),
   gate: frameworkGateSchema.optional(),
   model: z.string().min(1).optional(),
   runner: runnerSchema.optional(),

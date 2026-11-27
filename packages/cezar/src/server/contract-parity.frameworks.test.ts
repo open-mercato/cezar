@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import type {
   cardOkResponseSchema,
+  cardPreviewStartResponseSchema,
+  cardPreviewStatusResponseSchema,
   cardRunResponseSchema,
   duplicateFrameworkResponseSchema,
   frameworkDetailResponseSchema,
@@ -33,6 +35,9 @@ describe('frameworks/cards routes and contract agree in both directions', () => 
     Assert<Mutual<z.infer<typeof cardOkResponseSchema>, InferResponseType<Card['finish-stage']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof cardOkResponseSchema>, InferResponseType<Card['approve']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof cardOkResponseSchema>, InferResponseType<Cards['recheck']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof cardPreviewStatusResponseSchema>, InferResponseType<Card['preview']['$get'], 200>>>,
+    Assert<Mutual<z.infer<typeof cardPreviewStartResponseSchema>, InferResponseType<Card['preview']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof cardOkResponseSchema>, InferResponseType<Card['preview']['$delete'], 200>>>,
   ];
   type Schema = ExtractSchema<AppType>;
   type HasJson<P extends keyof Schema, M extends PropertyKey> = Schema[P] extends Record<M, { input: { json: unknown } }> ? true : false;
@@ -50,6 +55,9 @@ describe('frameworks/cards routes and contract agree in both directions', () => 
     Assert<HasJson<'/api/v1/cards/:runId/rerun', '$post'>>,
     Assert<HasJson<'/api/v1/cards/:runId/finish-stage', '$post'>>,
     Assert<HasJson<'/api/v1/cards/:runId/approve', '$post'>>,
+    Assert<HasJson<'/api/v1/cards/:runId/preview', '$post'>>,
+    Assert<HasParam<'/api/v1/cards/:runId/preview', '$get'>>,
+    Assert<HasParam<'/api/v1/cards/:runId/preview', '$delete'>>,
   ];
   it('pins the compile-time comparator', () => {
     const wider: Mutual<{ a: string }, { a: string; b: number }> = 'schema-is-wider';

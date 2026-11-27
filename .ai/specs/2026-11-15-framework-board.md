@@ -356,3 +356,56 @@ Below `md` (768px, `PHONE_QUERY` — the cockpit's phone breakpoint) `?view=boar
   go through the desktop's confirm dialog. Open card / Open task view close the sheet.
 - **New card**: a 56px FAB above the phone bar (`--phone-bar`) and the home indicator; the dialog
   takes the full screen below `md`.
+
+## Live mockup preview (2026-11-27)
+
+A stage's produced files show what it left. A mockup is an app: Open Mercato SDD's
+`om-sdd-mockup` builds it as a dev-only route inside the application, plus an SDD review server
+(comments with `C`) on a fixed `127.0.0.1:4747`. Its screenshots are the lasting reference, but
+the reviewer approving the stage wants the live thing. How to start it lives only in prose
+(`mockup/README.md` § How to open it), so cezar cannot run it today.
+
+**Launch file.** A framework stage may declare `preview: <path>` (worktree-relative, may hold
+`*` and `{{card.<field>}}`, like `artifacts`). Compile adds one paragraph to that stage's prompt:
+write that file as JSON `{ "command": string, "path"?: string, "sidecars"?: string[] }` —
+`command` starts the mockup on the port in `$PORT`, bound to `127.0.0.1`; `path` is what to open
+(default `/`); each `sidecar` is started alongside (the SDD review server). Schema:
+`mockupLaunchSchema` in `packages/contract/src/cards.ts`; an invalid file is reported, never run.
+Open Mercato SDD declares `preview: .ai/specs/*-{{card.slug}}/mockup/preview.json` on `mockup`.
+The file is NOT an artifact: a stage without it still passes (portable mockups, old cards).
+
+**Start only on a click.** `POST /cards/:runId/preview` → `{ url }` (409 `{ error }` when the
+card has no launch file, the file is invalid, the worktree is gone, or `!localHandoff` — a hosted
+cockpit cannot frame a loopback port, the same rule as approve). The server picks a free loopback
+port, spawns `command` with `PORT`/`HOST=127.0.0.1` through `scrubbedEnv()` in the worktree (its
+own process group, output to a capped ring for the error), plus the sidecars, waits up to 60 s
+for the port to answer, and returns `http://127.0.0.1:<port><path>`. A second POST for a running
+preview returns the same url and refreshes its idle clock. `DELETE /cards/:runId/preview` → `{ ok }`.
+`GET /cards/:runId/preview` → `{ running: boolean, url?, command? }`.
+
+**At most one live preview per cezar process.** Starting one stops the previous: the SDD review
+server's port is fixed, and two dev servers of one app are rarely what anyone wants.
+
+**Every exit (who stops it):** the Stop button; another card's preview starting; the card leaving
+the stage it was opened in, or settling (`review`/`done`/`failed`/`cancelled`/archived/deleted);
+30 minutes without a POST (idle); the server shutting down (`dispose`, SIGINT/SIGTERM); and boot
+— the pids are written to `.ai/cezar/previews.json` (gitignore allowlist) and any still alive
+under that process group are killed before the server listens. A child that exits on its own
+clears the record and the panel shows its last output lines.
+
+**UI.** Under the stage's "produced" list (gate panel and past-stage facts), when the stage
+declares `preview`: `▶ Open live mockup` → spinner "Starting the mockup…" → opens the url in a
+new browser tab and the row turns into `● Live at 127.0.0.1:<port> · Open · Stop`. Absent launch
+file: no button, and a one-line hint that this card's mockup stage predates live previews.
+
+**Default path diff.** No card with a `preview` stage: nothing changes. With one: nothing runs
+until a person clicks; every process is bound to loopback and has five exits above.
+
+**As built.** `src/frameworks/preview.ts` (`MockupPreviews`, one per server, wired in `createApp`).
+`GET` also answers `launch: ready|missing|invalid|unavailable` with `error?` (so the row knows
+whether to offer the button before a click) and `output?` (a self-exited preview's last lines).
+A mockup that exits or stays silent past 60 s answers `POST` with 422 and its output tail. The
+previewed stage is the card's current stage when it declares `preview`, else the latest earlier
+one that does; the framework is read at click time. Sidecars get `HOST` but not `PORT`, so they
+never race the mockup for its port. `previews.json` records its owner pid, and boot leaves a
+still-running owner's previews alone.

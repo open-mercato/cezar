@@ -59,3 +59,33 @@ export type EmptyCardBody = z.infer<typeof emptyCardBodySchema>;
 
 export const cardOkResponseSchema = z.object({ ok: z.literal(true) });
 export type CardOkResponse = z.infer<typeof cardOkResponseSchema>;
+
+// ---- live mockup preview (spec 2026-11-15-framework-board § Live mockup preview) ----------
+
+/** The launch file a stage with `preview` writes; an invalid one is reported, never run. */
+export const mockupLaunchSchema = z.object({
+  /** Starts the mockup on `$PORT`, bound to 127.0.0.1. */
+  command: z.string().trim().min(1),
+  /** What to open, default `/`. */
+  path: z.string().regex(/^\/(?!\/)/, 'path starts with a single "/"').optional(),
+  /** Started alongside `command` (the SDD review server). */
+  sidecars: z.array(z.string().trim().min(1)).max(8).optional(),
+});
+export type MockupLaunch = z.infer<typeof mockupLaunchSchema>;
+
+/** `POST /cards/:runId/preview`. */
+export const cardPreviewStartResponseSchema = z.object({ url: z.string() });
+export type CardPreviewStartResponse = z.infer<typeof cardPreviewStartResponseSchema>;
+
+/** `GET /cards/:runId/preview`: `launch` says whether the card's launch file can run. */
+export const cardPreviewStatusResponseSchema = z.object({
+  running: z.boolean(),
+  launch: z.enum(['ready', 'missing', 'invalid', 'unavailable']),
+  url: z.string().optional(),
+  command: z.string().optional(),
+  /** Why the launch file cannot run (`invalid`, `unavailable`). */
+  error: z.string().optional(),
+  /** The last output lines of a preview that exited on its own. */
+  output: z.string().optional(),
+});
+export type CardPreviewStatusResponse = z.infer<typeof cardPreviewStatusResponseSchema>;

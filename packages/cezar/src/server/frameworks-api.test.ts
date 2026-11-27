@@ -6,6 +6,7 @@ import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunCard } from '@open-mercato/cezar-contract';
 import { CardOperationError } from '../frameworks/card-runtime.ts';
+import { MockupPreviews } from '../frameworks/preview.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -305,5 +306,69 @@ describe('the frameworks and cards API', () => {
     const res = await send('POST', `/cards/${run.id}/approve`, {});
     expect(res.status).toBe(409);
     expect(manager.approveCardGate).not.toHaveBeenCalled();
+  });
+
+  describe('live mockup preview (spec § Live mockup preview)', () => {
+    const SDD_CARD: RunCard = {
+      framework: 'open-mercato-sdd',
+      frameworkHash: 'h',
+      title: 'Demo',
+      stage: 'mockup',
+      stages: {},
+      stageOrder: ['discover', 'spec', 'mockup', 'secure', 'validate', 'implement', 'verify', 'archive'],
+      fields: { slug: 'demo', ui: true },
+    };
+    let previews: MockupPreviews;
+    let worktree: string;
+    let runId: string;
+    beforeEach(() => {
+      previews = new MockupPreviews({ startTimeoutMs: 15_000 });
+      app = createApp({ repoRoot, store, manager: manager as unknown as RunManager, version: '0.0.0-test', mockupPreviews: previews });
+      worktree = join(repoRoot, 'wt');
+      mkdirSync(join(worktree, '.ai/specs/2026-11-27-demo/mockup'), { recursive: true });
+      const run = store.createRun({ title: 'Demo', workflow: 'framework:open-mercato-sdd', task: 'Demo', steps: [] });
+      store.updateRun(run.id, { card: SDD_CARD, worktreePath: worktree, status: 'waiting' });
+      runId = run.id;
+    });
+    afterEach(() => previews.dispose());
+    const launchFile = (text: string) => writeFileSync(join(worktree, '.ai/specs/2026-11-27-demo/mockup/preview.json'), text);
+
+    it('409 without a launch file or with an invalid one; GET says which', async () => {
+      expect(await getJson(`/cards/${runId}/preview`)).toMatchObject({ running: false, launch: 'missing', error: expect.stringContaining('predates live previews') });
+      expect((await send('POST', `/cards/${runId}/preview`, {})).status).toBe(409);
+      launchFile('{"cmd":1}');
+      expect(await getJson(`/cards/${runId}/preview`)).toMatchObject({ running: false, launch: 'invalid' });
+      const res = await send('POST', `/cards/${runId}/preview`, {});
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(/invalid/);
+    });
+
+    it('starts on POST, reports it on GET, stops on DELETE', async () => {
+      const command = `${JSON.stringify(process.execPath)} -e "require('http').createServer((q,s)=>s.end('mockup')).listen(+process.env.PORT,process.env.HOST)"`;
+      launchFile(JSON.stringify({ command, path: '/backend/demo' }));
+      expect(await getJson(`/cards/${runId}/preview`)).toEqual({ running: false, launch: 'ready', command });
+      const res = await send('POST', `/cards/${runId}/preview`, {});
+      expect(res.status).toBe(200);
+      const { url } = (await res.json()) as { url: string };
+      expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/backend\/demo$/);
+      expect(await (await fetch(url)).text()).toBe('mockup');
+      expect(await getJson(`/cards/${runId}/preview`)).toEqual({ running: true, launch: 'ready', url, command });
+      expect(await (await send('DELETE', `/cards/${runId}/preview`)).json()).toEqual({ ok: true });
+      expect(await getJson(`/cards/${runId}/preview`)).toMatchObject({ running: false });
+    }, 30_000);
+
+    it('is local-only: 409 in hosted mode, and GET reports it unavailable', async () => {
+      launchFile('{"command":"true"}');
+      process.env.CEZ_REMOTE = '1';
+      expect((await send('POST', `/cards/${runId}/preview`, {})).status).toBe(409);
+      expect(await getJson(`/cards/${runId}/preview`)).toMatchObject({ running: false, launch: 'unavailable' });
+    });
+
+    it('404 for an ad-hoc run', async () => {
+      const adHoc = store.createRun({ title: 'ad-hoc', workflow: 'quick-task', task: 'ad-hoc', steps: [] }).id;
+      expect((await send('POST', `/cards/${adHoc}/preview`, {})).status).toBe(404);
+      expect((await send('GET', `/cards/${adHoc}/preview`)).status).toBe(404);
+      expect((await send('DELETE', `/cards/${adHoc}/preview`)).status).toBe(404);
+    });
   });
 });

@@ -66,6 +66,7 @@ stages:
     precheck: ${SDD} gate mockup
     skipUnless: ui
     artifacts: [ '.ai/specs/*-{{card.slug}}/mockup/README.md', '.ai/specs/*-{{card.slug}}/mockup/screenshots' ]
+    preview: '.ai/specs/*-{{card.slug}}/mockup/preview.json'
     gate: { kind: framework, approve: mockup }
   - id: secure
     name: Secure

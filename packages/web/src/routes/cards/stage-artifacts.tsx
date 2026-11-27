@@ -3,10 +3,12 @@ import { useQuery } from '@tanstack/react-query'
 import * as React from 'react'
 
 import { getRunFile, runFileRawUrl } from '@/api/client'
+import { useCardPreview, useStartCardPreview, useStopCardPreview } from '@/api/frameworks'
 import { repoUrlTransform } from '@/components/diff/markdown-preview'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import type { CardRun } from '@/lib/cards'
 import { useNavigate } from '@/lib/project-router'
+import { cn } from '@/lib/utils'
 import { queueFileOpen } from '@/lib/task-workspace-bridge'
 import { runRoute } from '@/lib/task-route'
 import { Markdown } from '../task-thread/markdown'
@@ -111,6 +113,70 @@ export function StageArtifactRows({ run, stage, globs, compact = false }: { run:
       ))}
       <ArtifactSheet run={run} path={reading} onClose={() => setReading(null)} />
     </>
+  )
+}
+
+/**
+ * The stage's live mockup (spec § Live mockup preview): started only on a click, opened in a new
+ * tab, and shown as live until one of its exits stops it.
+ */
+export function LivePreviewRow({ run, compact = false }: { run: CardRun; compact?: boolean }) {
+  const status = useCardPreview(run)
+  const start = useStartCardPreview()
+  const stop = useStopCardPreview()
+  const rowClass = compact ? 'flex flex-wrap items-center gap-1.5' : 'flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0'
+  const open = () => {
+    // Opened before the request so the browser treats it as the click's own tab, not a popup.
+    const tab = window.open('about:blank', '_blank')
+    start.mutate(run.id, {
+      onSuccess: ({ url }) => {
+        if (tab) {
+          tab.opener = null
+          tab.location.href = url
+        } else window.open(url, '_blank', 'noopener')
+      },
+      onError: () => tab?.close(),
+    })
+  }
+  const data = status.data
+  if (!data) return null
+  const hint = (text: string, tone: 'muted' | 'danger' = 'muted') => (
+    <li data-slot="card-live-preview" className={cn(rowClass, 'text-label', tone === 'danger' ? 'text-destructive' : 'text-muted-foreground')}>
+      {text}
+    </li>
+  )
+  if (data.launch === 'missing') return hint('No live mockup: this card’s mockup stage predates live previews.')
+  if (data.launch === 'unavailable') return hint('The live mockup opens on the machine that runs cezar.')
+  if (data.launch === 'invalid') return hint(`The mockup’s launch file is invalid — ${data.error ?? ''}`, 'danger')
+  const host = data.url ? new URL(data.url).host : ''
+  return (
+    <li data-slot="card-live-preview" className={cn(rowClass, 'text-label')}>
+      {data.running && !start.isPending ? (
+        <>
+          <span className="text-success">●</span> Live at <span className="font-mono">{host}</span> ·
+          <button type="button" data-action="open-live-preview" className="text-primary hover:underline" onClick={open}>
+            Open
+          </button>
+          ·
+          <button type="button" data-action="stop-live-preview" className="text-primary hover:underline" disabled={stop.isPending} onClick={() => stop.mutate(run.id)}>
+            Stop
+          </button>
+        </>
+      ) : start.isPending ? (
+        <span data-slot="live-preview-starting" className="text-muted-foreground" role="status">
+          <span className="mr-1 inline-block size-3 animate-spin rounded-full border-2 border-current border-t-transparent align-[-2px]" aria-hidden />
+          Starting the mockup…
+        </span>
+      ) : (
+        <button type="button" data-action="start-live-preview" className="font-medium text-primary hover:underline" title={data.command} onClick={open}>
+          ▶ Open live mockup
+        </button>
+      )}
+      {start.isError ? <pre className="w-full font-mono text-meta whitespace-pre-wrap text-destructive">{start.error.message}</pre> : null}
+      {!data.running && !start.isPending && !start.isError && data.output ? (
+        <pre data-slot="live-preview-output" className="w-full font-mono text-meta whitespace-pre-wrap text-muted-foreground">{data.output}</pre>
+      ) : null}
+    </li>
   )
 }
 

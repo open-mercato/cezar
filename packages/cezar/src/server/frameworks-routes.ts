@@ -12,6 +12,7 @@ import {
   patchCardBodySchema,
   putProjectFrameworkBodySchema,
   rerunCardBodySchema,
+  type CardPreviewStatusResponse,
   type CardRunResponse,
   type FrameworkDetailResponse,
   type FrameworkSummary,
@@ -29,6 +30,7 @@ import { compileFramework, resolveCardFields } from '../frameworks/compile.ts';
 import { resolveProjectFramework } from '../frameworks/detect.ts';
 import { dryRunInstall, installFramework, installTarget } from '../frameworks/install.ts';
 import { FRAMEWORKS_SUBDIR, getFramework, listFrameworks, parseFrameworkYaml } from '../frameworks/load.ts';
+import { MockupPreviews, PreviewError, previewStage, readLaunchFile, type LaunchFile } from '../frameworks/preview.ts';
 import { cardForkBase, frameworkRequires, missingOnRef } from '../frameworks/requires.ts';
 import { discoverLocalSkills } from '../skills.ts';
 import type { ProjectContext } from './project-context.ts';
@@ -43,6 +45,8 @@ export interface FrameworksRoutesDeps {
   approverName?: (repoRoot: string) => Promise<string>;
   /** Runs a built-in's pinned installer; tests stub it. Defaults to `installFramework`, or a no-op under `CEZ_DRY_RUN=1`. */
   installFramework?: typeof installFramework;
+  /** The process's one live mockup preview (spec § Live mockup preview); tests inject their own. */
+  previews?: MockupPreviews;
 }
 
 const FALLBACK_APPROVER = 'cezar user';
@@ -83,12 +87,24 @@ function cardRun(c: Context<ProjectApiEnv>, runId: string) {
   return run?.card ? run : undefined;
 }
 
+const HOSTED_PREVIEW = 'a live mockup runs on the machine that owns the checkout — a hosted cockpit cannot open its loopback port';
+
+/** The card's launch file, or why there is none (spec § Live mockup preview). */
+async function cardLaunch(project: ProjectContext, run: RunRecord): Promise<LaunchFile & { stage?: string }> {
+  const f = run.card ? await getFramework(project.root, project.dataDir, run.card.framework) : undefined;
+  const stage = f?.framework ? previewStage(f.framework, run) : undefined;
+  if (!f?.framework || !stage) return { state: 'missing', error: 'this card has no stage with a live preview' };
+  if (!run.worktreePath || !existsSync(run.worktreePath)) return { state: 'missing', error: "the card's worktree is gone" };
+  return { ...(await readLaunchFile(run.worktreePath, f.framework, run, stage)), stage: stage.id };
+}
+
 /**
  * The `/frameworks` and `/cards` families (spec 2026-11-15-framework-board § API), one chain so
  * every route reaches `AppType`. Detection is computed per request (D6), never polled.
  */
 export function frameworksRoutes(deps: FrameworksRoutesDeps) {
   const approverName = deps.approverName ?? gitUserName;
+  const previews = deps.previews ?? new MockupPreviews();
   return (
     new Hono<ProjectApiEnv>()
       .get('/frameworks', async (c) => {
@@ -282,6 +298,56 @@ export function frameworksRoutes(deps: FrameworksRoutesDeps) {
         } catch (err) {
           return c.json({ error: message(err) }, failStatus(err, 409));
         }
+      })
+
+      .get('/cards/:runId/preview', paramZodValidator(cardRunIdParamSchema), async (c) => {
+        const { runId } = c.req.valid('param');
+        const run = cardRun(c, runId);
+        if (!run) return c.json({ error: 'not found' }, 404);
+        const project = c.get('project');
+        const status = previews.status(project.dataDir, runId);
+        const launch = deps.localHandoff() ? await cardLaunch(project, run) : { state: 'unavailable' as const, error: HOSTED_PREVIEW };
+        const body: CardPreviewStatusResponse = {
+          running: status.running,
+          launch: launch.state,
+          ...(status.url !== undefined ? { url: status.url } : {}),
+          ...(status.command !== undefined ? { command: status.command } : launch.state === 'ready' ? { command: launch.launch.command } : {}),
+          ...(launch.state !== 'ready' ? { error: launch.error } : {}),
+          ...(status.output !== undefined ? { output: status.output } : {}),
+        };
+        return c.json(body);
+      })
+
+      // Starts only on a click; the 409s mirror approve's local-only rule (spec § Live mockup preview).
+      .post('/cards/:runId/preview', paramZodValidator(cardRunIdParamSchema), jsonZodValidator(emptyCardBodySchema, { absent: {} }), async (c) => {
+        if (!deps.localHandoff()) return c.json({ error: HOSTED_PREVIEW }, 409);
+        const { runId } = c.req.valid('param');
+        const run = cardRun(c, runId);
+        if (!run?.card) return c.json({ error: 'not found' }, 404);
+        const project = c.get('project');
+        const launch = await cardLaunch(project, run);
+        if (launch.state !== 'ready') return c.json({ error: launch.error }, 409);
+        try {
+          const { url } = await previews.start({
+            project: project.dataDir,
+            runId,
+            dataDir: project.dataDir,
+            cwd: run.worktreePath!,
+            stage: run.card.stage,
+            launch: launch.launch,
+            store: project.store,
+          });
+          return c.json({ url });
+        } catch (err) {
+          return c.json({ error: message(err) }, err instanceof PreviewError ? err.status : 422);
+        }
+      })
+
+      .delete('/cards/:runId/preview', paramZodValidator(cardRunIdParamSchema), async (c) => {
+        const { runId } = c.req.valid('param');
+        if (!cardRun(c, runId)) return c.json({ error: 'not found' }, 404);
+        await previews.stop(c.get('project').dataDir, runId);
+        return c.json({ ok: true as const });
       })
   );
 }

@@ -1,6 +1,7 @@
 import {
   queryScope,
   type ApiRun,
+  type CardPreviewStatusResponse,
   type CreateCardBody,
   type FrameworkDetailResponse,
   type FrameworksResponse,
@@ -25,6 +26,7 @@ export const frameworkKeys = {
   all: () => [queryScope(), 'frameworks'] as const,
   list: () => [queryScope(), 'frameworks', 'list'] as const,
   detail: (id: string) => [queryScope(), 'frameworks', 'detail', id] as const,
+  preview: (runId: string) => [queryScope(), 'card-preview', runId] as const,
 }
 
 const scoped = () => cez.api.v1.p[':projectId']
@@ -86,6 +88,20 @@ export async function approveCardGate(runId: string): Promise<void> {
   await unwrap(await scoped().cards[':runId'].approve.$post({ param: cardParam(runId), json: {} }), `/cards/${runId}/approve`)
 }
 
+/** Live mockup preview (spec § Live mockup preview): whether the card's launch file can run, and whether it is. */
+export async function getCardPreview(runId: string, signal?: AbortSignal): Promise<CardPreviewStatusResponse> {
+  return unwrap(await scoped().cards[':runId'].preview.$get({ param: cardParam(runId) }, signalInit(signal)), `/cards/${runId}/preview`)
+}
+
+/** Starts the card's mockup (or reuses it) and answers its url once the port answers. */
+export async function startCardPreview(runId: string): Promise<{ url: string }> {
+  return unwrap(await scoped().cards[':runId'].preview.$post({ param: cardParam(runId), json: {} }), `/cards/${runId}/preview`)
+}
+
+export async function stopCardPreview(runId: string): Promise<void> {
+  await unwrap(await scoped().cards[':runId'].preview.$delete({ param: cardParam(runId) }), `/cards/${runId}/preview`)
+}
+
 /** Ask the framework's state again (engine step 3) — the cockpit-focus half of the watcher. */
 export async function recheckCards(): Promise<void> {
   await unwrap(await scoped().cards.recheck.$post({ param: { projectId: projectId() }, json: {} }), '/cards/recheck')
@@ -113,6 +129,15 @@ export function useFramework(id: string | undefined) {
     queryKey: frameworkKeys.detail(id ?? ''),
     queryFn: ({ signal }) => getFramework(id!, signal),
     enabled: Boolean(id),
+  })
+}
+
+/** Keyed on the card's stage and status too: the server stops a preview when either moves. */
+export function useCardPreview(run: CardRun, enabled = true) {
+  return useQuery({
+    queryKey: [...frameworkKeys.preview(run.id), run.card.stage, run.status, run.archived],
+    queryFn: ({ signal }) => getCardPreview(run.id, signal),
+    enabled,
   })
 }
 
@@ -211,5 +236,22 @@ export function useInstallFramework() {
     mutationFn: ({ id, commit }: { id: string; commit: boolean }) => installFramework(id, commit),
     // Availability (and detection, once `.ai/sdd/sdd.mjs` lands) changes with the files.
     onSettled: () => queryClient.invalidateQueries({ queryKey: frameworkKeys.all() }),
+  })
+}
+
+export function useStartCardPreview() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: startCardPreview,
+    // Another card's preview stopped too (one at a time), so every card's status is stale.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [queryScope(), 'card-preview'] }),
+  })
+}
+
+export function useStopCardPreview() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: stopCardPreview,
+    onSettled: (_data, _err, runId) => queryClient.invalidateQueries({ queryKey: frameworkKeys.preview(runId) }),
   })
 }

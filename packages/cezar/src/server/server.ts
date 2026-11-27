@@ -441,6 +441,7 @@ import { ensureLaunchKey } from './launch-key.ts';
 import { openInTerminal } from './open-in-terminal.ts';
 import { agentSetupRoutes } from './agent-setup-routes.ts';
 import { frameworksRoutes } from './frameworks-routes.ts';
+import { MockupPreviews, reapPreviews } from '../frameworks/preview.ts';
 import type { installFramework } from '../frameworks/install.ts';
 import type { InstallEnv } from './agent-setup.ts';
 import {
@@ -613,6 +614,8 @@ export interface ServerDeps {
   /** Runs a built-in framework's pinned installer (`POST /frameworks/:id/install`); tests stub it
    *  so no suite reaches the network. */
   frameworkInstaller?: typeof installFramework;
+  /** The process's live mockup preview (spec 2026-11-15-framework-board § Live mockup preview); tests inject one. */
+  mockupPreviews?: MockupPreviews;
   /** cezar's own GitHub star count behind `GET /api/v1/star-count` (the cockpit's ⭐ ask).
    *  Defaults to a reader that asks github.com at most once per ten seconds, paced to GitHub's rate limit, and caches the answer
    *  under `~/.cache/cez/`; tests inject their own so no suite ever reaches the network. */
@@ -1801,6 +1804,15 @@ export function createApp(deps: ServerDeps) {
     return () => webhooks?.detach(context);
   });
   const offWebhookReady = contexts.onContextBuilt(context => webhooks?.ready(context.root, context));
+  // Live mockup previews: what a previous cezar left running dies before this one serves, and a
+  // removed project or a stopped server takes its preview along (spec 2026-11-15 § Live mockup preview).
+  const mockupPreviews = deps.mockupPreviews ?? new MockupPreviews();
+  reapPreviews(bootDataDir);
+  const offPreviewPrepare = contexts.onBeforeRecover(async (context) => {
+    reapPreviews(context.dataDir);
+    return () => void mockupPreviews.stopProject(context.dataDir);
+  });
+  deps.onDispose?.(() => { offPreviewPrepare(); mockupPreviews.dispose(); });
   deps.onDispose?.(() => { offWebhookPrepare(); offWebhookReady(); void webhooks?.dispose(); });
   // A receiver's delivery timers outlive the request that first opened its service.
   const webhookRoutes = createWebhookRoutes(context => outsideRelayScope(async () => {
@@ -8898,7 +8910,7 @@ export function createApp(deps: ServerDeps) {
     .route('/', configRoutes)
     .route('/', agentConfigRoutes)
     .route('/', terminalRoutes)
-    .route('/', frameworksRoutes({ localHandoff: () => capabilities().localHandoff, ...(deps.frameworkInstaller ? { installFramework: deps.frameworkInstaller } : {}) }));
+    .route('/', frameworksRoutes({ localHandoff: () => capabilities().localHandoff, previews: mockupPreviews, ...(deps.frameworkInstaller ? { installFramework: deps.frameworkInstaller } : {}) }));
 
   // ---- chained family: the cross-project run index (workspace-level) -------
   /**

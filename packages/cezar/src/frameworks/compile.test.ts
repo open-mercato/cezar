@@ -31,6 +31,13 @@ describe('compileFramework — golden graphs per built-in', () => {
 });
 
 describe('compileFramework — shape', () => {
+  it('asks for the mockup launch file only on a stage that declares preview', () => {
+    const graph = compileFramework(builtin('open-mercato-sdd'), CARD);
+    const prompts = new Map(graph.nodes.flatMap((n) => (n.type === 'agent' ? [[n.stage!, n.prompt ?? '']] : [])));
+    expect(prompts.get('mockup')).toContain('also write `.ai/specs/*-tax-rules-engine-v2/mockup/preview.json` as JSON');
+    for (const [stage, prompt] of prompts) if (stage !== 'mockup') expect(prompt, stage).not.toContain('live mockup');
+  });
+
   it('generic: Plan approve gate rejects back into Plan; Review changes loops to Build', () => {
     const graph = compileFramework(builtin('generic'), CARD);
     const ids = graph.nodes.map((n) => n.id);

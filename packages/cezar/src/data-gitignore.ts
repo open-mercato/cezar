@@ -45,6 +45,8 @@ export const DATA_GITIGNORE_ENTRIES = [
   'tracker.json.*.tmp',
   'tracker-association.lock/',
   'launch-key',
+  'previews.json', // live mockup pids for the boot reap (spec 2026-11-15-framework-board)
+  'previews.json.tmp',
   'automations.json',
   'automations.json.tmp',
   'automation-state.json',

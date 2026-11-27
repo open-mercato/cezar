@@ -216,6 +216,15 @@ function stagePrompt(
   const fieldLines = Object.entries(fields).map(([k, v]) => `- ${k}: ${String(v)}`);
   if (fieldLines.length) parts.push(`Card fields:\n${fieldLines.join('\n')}`);
   if (s.artifacts?.length) parts.push(`This stage must leave these files (checked when you finish):\n${s.artifacts.map((a) => `- ${render(a)}`).join('\n')}`);
+  if (s.preview) {
+    // Spec § Live mockup preview: the reviewer starts it from the board with one click.
+    parts.push(
+      `So a reviewer can open the live mockup from the board, also write \`${render(s.preview)}\` as JSON ` +
+        '`{ "command": string, "path"?: string, "sidecars"?: string[] }`: `command` starts the mockup on the port in `$PORT`, ' +
+        'bound to 127.0.0.1; `path` is the page to open (default `/`); each `sidecars` entry is a command started alongside it ' +
+        "(e.g. a review server). cezar runs it only when a person clicks; don't leave it running yourself.",
+    );
+  }
   if (s.checks?.length) {
     parts.push(`These checks run after you finish:\n${s.checks.map((c) => `- ${render(c)}`).join('\n')}`);
     parts.push(`If a check failed on the previous attempt, its output:\n{{nodes.${checkId(s.id, 0)}.output}}`);
