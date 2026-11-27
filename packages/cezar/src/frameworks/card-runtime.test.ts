@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunCard } from '@open-mercato/cezar-contract';
 import { buildChildEnv } from '../core/agent-env.ts';
 import { terminalEnv } from '../server/terminal/sessions.ts';
-import { globMatches, missingArtifacts } from './artifacts.ts';
+import { globMatches, missingArtifacts, resolveArtifacts } from './artifacts.ts';
 import { endsWithStageDoneMarker, runPrecheck, stripStageDoneMarker, tagCardStage, takeNextQueued } from './card-runtime.ts';
 import { SDD_APPROVAL_ENV } from './state.ts';
 
@@ -93,6 +93,10 @@ describe('artifacts (D14)', () => {
     expect(await missingArtifacts(root, ['.ai/specs/*-tax/brief.md', '.ai/specs/*-tax/spec.md', '**/brief.md', '../x', '/etc/hosts'])).toEqual([
       '.ai/specs/*-tax/spec.md', '../x', '/etc/hosts',
     ]);
+    expect(await resolveArtifacts(root, ['.ai/specs/*-tax/brief.md', '**/brief.md', '.ai/specs/*-tax/spec.md'])).toEqual({
+      files: ['.ai/specs/2026-11-23-tax/brief.md', '.ai/specs/2026-11-23-tax/brief.md'],
+      missing: ['.ai/specs/*-tax/spec.md'],
+    });
     expect(globMatches('.ai/specs/*/change.json', '.ai/specs/2026-11-23-tax/change.json')).toBe(true);
     expect(globMatches('.ai/specs/*/change.json', '.ai/specs/a/b/change.json')).toBe(false);
   });

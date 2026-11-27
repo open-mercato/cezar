@@ -23,46 +23,61 @@ function segmentsOf(glob: string): string[] | null {
   return segments.some((s) => s === '..') ? null : segments;
 }
 
-async function anyMatch(root: string, segments: string[]): Promise<boolean> {
+/** The first worktree-relative path matching `segments`, or null. */
+async function firstMatch(root: string, segments: string[]): Promise<string | null> {
   let visits = 0;
-  const walk = async (dir: string, i: number): Promise<boolean> => {
-    if (++visits > MAX_VISITS) return false;
-    if (i === segments.length) return true;
+  const walk = async (dir: string, rel: string[], i: number): Promise<string | null> => {
+    if (++visits > MAX_VISITS) return null;
+    if (i === segments.length) return rel.join('/');
     const segment = segments[i]!;
     if (segment === '**') {
-      if (await walk(dir, i + 1)) return true;
+      const here = await walk(dir, rel, i + 1);
+      if (here !== null) return here;
       const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
       for (const e of entries) {
-        if (e.isDirectory() && !SKIP_DIRS.has(e.name) && (await walk(join(dir, e.name), i))) return true;
+        if (!e.isDirectory() || SKIP_DIRS.has(e.name)) continue;
+        const found = await walk(join(dir, e.name), [...rel, e.name], i);
+        if (found !== null) return found;
       }
-      return false;
+      return null;
     }
     if (!/[*?]/.test(segment)) {
       const path = join(dir, segment);
       const info = await stat(path).catch(() => null);
-      if (!info) return false;
-      return i === segments.length - 1 ? true : info.isDirectory() && walk(path, i + 1);
+      if (!info) return null;
+      if (i === segments.length - 1) return [...rel, segment].join('/');
+      return info.isDirectory() ? walk(path, [...rel, segment], i + 1) : null;
     }
     const re = segmentRegex(segment);
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const e of entries) {
       if (!re.test(e.name)) continue;
-      if (i === segments.length - 1) return true;
-      if (e.isDirectory() && (await walk(join(dir, e.name), i + 1))) return true;
+      if (i === segments.length - 1) return [...rel, e.name].join('/');
+      if (!e.isDirectory()) continue;
+      const found = await walk(join(dir, e.name), [...rel, e.name], i + 1);
+      if (found !== null) return found;
     }
-    return false;
+    return null;
   };
-  return walk(root, 0);
+  return walk(root, [], 0);
+}
+
+/** Each glob resolved against `root`: the path it matched (first match), or listed as missing. Never throws. */
+export async function resolveArtifacts(root: string, globs: readonly string[]): Promise<{ missing: string[]; files: string[] }> {
+  const missing: string[] = [];
+  const files: string[] = [];
+  for (const glob of globs) {
+    const segments = segmentsOf(glob);
+    const found = segments ? await firstMatch(root, segments) : null;
+    if (found === null) missing.push(glob);
+    else files.push(found);
+  }
+  return { missing, files };
 }
 
 /** The globs (as written) that match no file or directory under `root`. Never throws. */
 export async function missingArtifacts(root: string, globs: readonly string[]): Promise<string[]> {
-  const missing: string[] = [];
-  for (const glob of globs) {
-    const segments = segmentsOf(glob);
-    if (!segments || !(await anyMatch(root, segments))) missing.push(glob);
-  }
-  return missing;
+  return (await resolveArtifacts(root, globs)).missing;
 }
 
 /** Whether a worktree-relative path matches a glob (the state watcher's event filter). */

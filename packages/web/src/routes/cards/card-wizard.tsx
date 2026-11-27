@@ -37,6 +37,7 @@ import { useRunRecordReconcile } from '../task-thread/run-reconcile'
 import { reduceThread, trackedAsks, type ThreadState } from '../task-thread/thread-state'
 import { CardConfirmDialog, useCardActions } from './card-actions'
 import { CardChat } from './card-chat'
+import { renderCardGlob, StageArtifactRows } from './stage-artifacts'
 
 
 /**
@@ -396,7 +397,7 @@ function StageBody({
   if (!isCurrent) {
     return (
       <Panel title={`Stage ${order.indexOf(selected) + 1} · ${name(selected)} · ${displayStageStatus(run, selected) ?? 'pending'}`}>
-        <StageFacts stage={stage} />
+        <StageFacts stage={stage} fields={run.card.fields} />
         {rerunButton ? <div className="mt-3">{rerunButton}</div> : null}
       </Panel>
     )
@@ -463,11 +464,7 @@ function StageBody({
         <section data-slot="card-produced">
           <SectionTitle>Stage {order.indexOf(gate.stage) + 1} · {name(gate.stage)} — produced</SectionTitle>
           <ul className="flex flex-col rounded-lg border border-border bg-card text-label">
-            {(stage?.artifacts ?? []).map((glob) => (
-              <li key={glob} className="flex items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
-                📄 <span className="font-mono text-meta text-foreground">{glob}</span>
-              </li>
-            ))}
+            {stage?.artifacts?.length ? <StageArtifactRows run={run} stage={gate.stage} globs={stage.artifacts} /> : null}
             {run.diffStat ? (
               <li className="flex items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
                 Changes on the branch <span className="ml-auto"><DiffStatLabel stat={run.diffStat} /></span>
@@ -566,7 +563,7 @@ function StageBody({
 
 const stageDefOf = (framework: FrameworkFile | undefined, id: string) => framework?.stages.find((s) => s.id === id)
 
-function StageFacts({ stage }: { stage?: FrameworkStage }) {
+function StageFacts({ stage, fields }: { stage?: FrameworkStage; fields: CardRun['card']['fields'] }) {
   if (!stage) return <p className="text-label text-muted-foreground">The framework’s detail is loading.</p>
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-label">
@@ -577,7 +574,7 @@ function StageFacts({ stage }: { stage?: FrameworkStage }) {
         </>
       ) : null}
       <dt className="text-muted-foreground">Must leave</dt>
-      <dd className="font-mono text-meta">{stage.artifacts?.join(', ') || '—'}</dd>
+      <dd className="font-mono text-meta">{stage.artifacts?.map((g) => renderCardGlob(g, fields)).join(', ') || '—'}</dd>
       {stage.checks?.length ? (
         <>
           <dt className="text-muted-foreground">Checks</dt>
@@ -617,7 +614,7 @@ function CardSidePanel({ run, stage, stageId, names }: { run: CardRun; stage?: F
         ['Mode', conversation ? '💬 Conversation' : '🤖 Autonomous'],
         ['Skill', <span className="font-mono text-meta">{stage.skill ?? stage.command ?? 'generated prompt'}</span>],
         ['Session', !stage.session || stage.session === 'fresh' ? 'Fresh' : `Continues ${stageName(names, stage.session.continue)}`],
-        ...(stage.artifacts?.length ? ([['Must leave', <span className="font-mono text-meta">{stage.artifacts.join(', ')}</span>]] as [string, React.ReactNode][]) : []),
+        ...(stage.artifacts?.length ? ([['Must leave', <span className="font-mono text-meta">{stage.artifacts.map((g) => renderCardGlob(g, run.card.fields)).join(', ')}</span>]] as [string, React.ReactNode][]) : []),
         ...(conversation && !stage.gate
           ? []
           : ([

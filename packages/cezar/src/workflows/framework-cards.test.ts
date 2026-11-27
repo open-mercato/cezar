@@ -232,6 +232,17 @@ describe('framework cards (spec 2026-11-15-framework-board, engine)', () => {
     expect(final.card?.stages.write).toBe('failed');
   }, 40_000);
 
+  it('stage.exit records the paths it matched, for the wizard to link', async () => {
+    mkdirSync(join(repoRoot, 'docs'), { recursive: true });
+    writeFileSync(join(repoRoot, 'docs/2026-11-24-release-notes.md'), '# notes\n');
+    await sh('git', ['add', '-A'], { cwd: repoRoot });
+    await sh('git', ['commit', '-q', '-m', 'notes'], { cwd: repoRoot });
+    const created = await card({ framework: 'texit', title: 'Release notes' });
+    const final = await until(created.id, terminal);
+    expect(final.status).not.toBe('failed');
+    expect(final.graphState?.outputs?.['write-exit']).toEqual({ files: 'docs/2026-11-24-release-notes.md' });
+  }, 40_000);
+
   describe('framework state (SDD)', () => {
     it('a stage whose precheck exits non-zero never starts, until the blocker clears', async () => {
       writeChange(repoRoot, { stages: { spec: 'pending', build: 'pending' }, blockers: { spec: 'brief.md is not confirmed' } });

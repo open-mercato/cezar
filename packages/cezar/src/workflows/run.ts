@@ -229,7 +229,7 @@ import { cardNotStarted } from '@open-mercato/cezar-contract';
 import { compileFramework, compiledStages, resolveCardFields, type CompileCard } from '../frameworks/compile.ts';
 import { resolveProjectFramework } from '../frameworks/detect.ts';
 import { approveSdd, isStageApproved, readFrameworkState, scrubbedEnv } from '../frameworks/state.ts';
-import { missingArtifacts } from '../frameworks/artifacts.ts';
+import { resolveArtifacts } from '../frameworks/artifacts.ts';
 import { cardForkBase, frameworkRequires, missingInTree, missingInWorktreeDetail, missingOnRef, notInstalledOnRefMessage } from '../frameworks/requires.ts';
 import {
   CardOperationError,
@@ -8712,8 +8712,12 @@ export class RunManager {
       case 'stage.enter':
         return this.runStageEnter(runId, state, node, note);
       case 'stage.exit': {
-        const missing = await missingArtifacts(state.cwd, node.artifacts);
-        if (!missing.length) return 'pass';
+        const { missing, files } = await resolveArtifacts(state.cwd, node.artifacts);
+        // The paths the stage left: the card wizard links them under "produced".
+        if (!missing.length) {
+          if (files.length) outputs.set(node.id, { files: files.join('\n') });
+          return 'pass';
+        }
         outputs.set(node.id, { missing: missing.join(', ') });
         note(`stage "${node.stage}" did not leave ${missing.join(', ')}`, 'danger');
         return 'missing';
