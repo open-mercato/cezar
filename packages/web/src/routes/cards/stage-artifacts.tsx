@@ -90,7 +90,7 @@ export function StageArtifactRows({ run, stage, globs }: { run: CardRun; stage: 
         <button
           type="button"
           data-action="open-artifact"
-          className="font-mono text-meta text-primary hover:underline"
+          className="font-mono text-label text-primary hover:underline"
           title={`Open ${path} in the task view`}
           onClick={() => {
             queueFileOpen(run.id, path)
@@ -100,7 +100,7 @@ export function StageArtifactRows({ run, stage, globs }: { run: CardRun; stage: 
           {path}
         </button>
       ) : (
-        <span className="font-mono text-meta text-muted-foreground" title="Not found in the card’s worktree yet">
+        <span className="font-mono text-label text-muted-foreground" title="Not found in the card’s worktree yet">
           {glob}
         </span>
       )}
