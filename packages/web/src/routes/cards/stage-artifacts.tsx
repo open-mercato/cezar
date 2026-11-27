@@ -83,14 +83,14 @@ function useStageArtifacts(run: CardRun, stage: string, globs: readonly string[]
 }
 
 /** One row per artifact: the real path, read in a side sheet without leaving the wizard. */
-export function StageArtifactRows({ run, stage, globs }: { run: CardRun; stage: string; globs: readonly string[] }) {
+export function StageArtifactRows({ run, stage, globs, compact = false }: { run: CardRun; stage: string; globs: readonly string[]; compact?: boolean }) {
   const produced = useStageArtifacts(run, stage, globs)
   const [reading, setReading] = React.useState<string | null>(null)
   return (
     <>
       {produced.map(({ glob, path }) => (
-        <li key={glob} data-slot="card-artifact" className="flex items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
-          📄{' '}
+        <li key={glob} data-slot="card-artifact" className={compact ? 'flex items-center gap-1.5' : 'flex items-center gap-2 border-b border-border px-3 py-2 last:border-b-0'}>
+          {compact ? null : '📄 '}
           {path ? (
             <button
               type="button"

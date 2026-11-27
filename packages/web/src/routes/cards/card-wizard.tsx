@@ -397,7 +397,7 @@ function StageBody({
   if (!isCurrent) {
     return (
       <Panel title={`Stage ${order.indexOf(selected) + 1} · ${name(selected)} · ${displayStageStatus(run, selected) ?? 'pending'}`}>
-        <StageFacts stage={stage} fields={run.card.fields} />
+        <StageFacts run={run} stageId={selected} stage={stage} />
         {rerunButton ? <div className="mt-3">{rerunButton}</div> : null}
       </Panel>
     )
@@ -563,7 +563,7 @@ function StageBody({
 
 const stageDefOf = (framework: FrameworkFile | undefined, id: string) => framework?.stages.find((s) => s.id === id)
 
-function StageFacts({ stage, fields }: { stage?: FrameworkStage; fields: CardRun['card']['fields'] }) {
+function StageFacts({ run, stageId, stage }: { run: CardRun; stageId: string; stage?: FrameworkStage }) {
   if (!stage) return <p className="text-label text-muted-foreground">The framework’s detail is loading.</p>
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-label">
@@ -574,7 +574,15 @@ function StageFacts({ stage, fields }: { stage?: FrameworkStage; fields: CardRun
         </>
       ) : null}
       <dt className="text-muted-foreground">Must leave</dt>
-      <dd className="font-mono text-meta">{stage.artifacts?.map((g) => renderCardGlob(g, fields)).join(', ') || '—'}</dd>
+      <dd>
+        {stage.artifacts?.length ? (
+          <ul className="flex flex-col gap-0.5">
+            <StageArtifactRows run={run} stage={stageId} globs={stage.artifacts} compact />
+          </ul>
+        ) : (
+          '—'
+        )}
+      </dd>
       {stage.checks?.length ? (
         <>
           <dt className="text-muted-foreground">Checks</dt>
