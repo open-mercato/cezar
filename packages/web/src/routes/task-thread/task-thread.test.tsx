@@ -178,7 +178,7 @@ describe('ThreadView', () => {
       ]
       renderView(<ThreadView run={run('running')} thread={reduceThread(events, { activeTurn: true })} />)
       expect(document.querySelector('[data-slot="working-elapsed"]')?.textContent).toBe('1m 00s')
-      expect(document.querySelector('[data-slot="working-last-activity"]')?.textContent).toContain('(20s ago)')
+      expect(document.querySelector('[data-slot="working-last-activity"]')?.textContent).toContain('last activity 20s ago')
 
       cleanup()
       renderView(<ThreadView run={run('done')} thread={reduceThread(events)} />)
@@ -201,41 +201,6 @@ describe('ThreadView', () => {
     expect(issueLink?.getAttribute('href')).toBe('https://github.com/o/r/issues/524')
     // Defect B: the incidental PR is not linked in the footer.
     expect(document.querySelector('[data-slot="thread-footer"] [data-slot="pr-link"]')).toBeNull()
-  })
-
-  it('on touch, the composer offers "Quote selection" for a transcript selection and quotes it', async () => {
-    renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query === '(pointer: coarse)', media: query, addEventListener: () => {}, removeEventListener: () => {},
-    }))
-    const changed = () => act(async () => {
-      document.dispatchEvent(new Event('selectionchange'))
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
-    })
-    expect(screen.queryByRole('button', { name: 'Quote selection' })).toBeNull()
-    const body = await waitFor(() => {
-      const found = [...document.querySelectorAll<HTMLElement>('[data-quote-body]')].find((el) => el.textContent?.includes('Summarize'))
-      expect(found).toBeTruthy()
-      return found!
-    })
-    const text = [...body.querySelectorAll('*')].flatMap((el) => [...el.childNodes]).find((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.includes('Summarize'))!
-    const range = document.createRange()
-    range.setStart(text, 0)
-    range.setEnd(text, 9)
-    window.getSelection()!.removeAllRanges()
-    window.getSelection()!.addRange(range)
-    await changed()
-
-    const chip = await screen.findByRole('button', { name: 'Quote selection' })
-    expect(chip.closest('[data-slot="composer"]')).not.toBeNull()
-    // The tap collapses the selection before click; on touch the capture survives it.
-    fireEvent.pointerDown(chip)
-    window.getSelection()!.removeAllRanges()
-    await changed()
-    fireEvent.click(screen.getByRole('button', { name: 'Quote selection' }))
-    expect(await screen.findByRole('button', { name: /Edit note on quote: Summarize/ })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Quote selection' })).toBeNull()
-    window.getSelection()!.removeAllRanges()
   })
 
   it('renders the task as the leading user bubble and the v1 reply as another', () => {
@@ -305,8 +270,11 @@ describe('ThreadView', () => {
     expect(bubble?.textContent).not.toContain('**')
   })
 
-  it('dims lifecycle lines and shows the tool card + folded reasoning', () => {
+  it('folds lifecycle lines into one setup row and shows the tool card + folded reasoning', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
+    expect(document.querySelector('[data-slot="note-group-summary"]')?.textContent)
+      .toBe('Set up: worktree cez/r1 from main · runner Claude')
+    fireEvent.click(screen.getByRole('button', { name: /^Set up: / }))
     const notes = [...document.querySelectorAll('[data-slot="note-line"]')]
     expect(notes.map((n) => n.getAttribute('data-tone'))).toEqual(['dim', 'dim'])
     expect(notes[1]!.textContent).toContain('worktree ready')
@@ -1254,6 +1222,42 @@ describe('ThreadView', () => {
       expect(await screen.findByText(/Diff comments kept — \/compact is a command/)).not.toBeNull()
       expect(screen.getByText('page.tsx +11')).not.toBeNull()
       expect(commentWrites()).toEqual([])
+    })
+
+    it('adds a passage of the reply as ONE quote chip, however often Add to chat is pressed', async () => {
+      const { commentWrites, posted, composer, sendButton } = withDiffCommentDraft(ok)
+      await screen.findByText('page.tsx +11')
+      const box = Range.prototype.getBoundingClientRect
+      Range.prototype.getBoundingClientRect = () =>
+        ({ top: 300, bottom: 320, left: 100, width: 200, height: 20, right: 300, x: 100, y: 300, toJSON: () => ({}) }) as DOMRect
+      try {
+        const paragraph = screen.getByText('cockpit').closest('p')!
+        const addTwice = async () => {
+          for (let i = 0; i < 2; i++) {
+            const range = document.createRange()
+            range.selectNodeContents(paragraph)
+            window.getSelection()!.removeAllRanges()
+            window.getSelection()!.addRange(range)
+            await act(async () => {
+              fireEvent.pointerUp(paragraph)
+              await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+            fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+          }
+        }
+        await addTwice()
+        await waitFor(() => expect(document.querySelectorAll('[data-slot="diff-comment-chip"][data-kind="quote"]')).toHaveLength(1))
+        await waitFor(() => expect(commentWrites().at(-1)).toContain('"kind":"quote"'))
+        expect(JSON.parse(commentWrites().at(-1)!).filter((c: { kind?: string }) => c.kind === 'quote')).toHaveLength(1)
+
+        // Held back from a backend command with the line comments — and named for what they are.
+        fireEvent.change(composer(), { target: { value: '/compact' } })
+        fireEvent.click(sendButton())
+        await waitFor(() => expect(posted()).toMatchObject({ text: '/compact' }))
+        expect(await screen.findByText(/^Comments kept — \/compact is a command/)).not.toBeNull()
+      } finally {
+        Range.prototype.getBoundingClientRect = box
+      }
     })
 
     it('lets the diff comments ride a registry skill, which the server expands', async () => {

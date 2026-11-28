@@ -16,6 +16,9 @@ import { toast } from '@/components/ui/toaster'
  * entry's `text`, so they survive the route change between Changes and the thread (the whole
  * point), a reload, and another browser. See `useDiffComments` for why they live in one shared
  * in-memory list per run (merged with the server's on every save) rather than in `useDraft`.
+ *
+ * The same list also holds comments pinned to elements of an HTML asset (`AssetComment`, left on
+ * the Assets tab), so both kinds ride one review message.
  */
 
 export const DIFF_COMMENTS_SURFACE = 'diff-comments'
@@ -27,8 +30,127 @@ export interface DiffComment extends DiffLineComment {
   oldPath?: string
 }
 
+/**
+ * A comment pinned to an element of an HTML asset (the Assets tab's comment mode). It lives in the
+ * SAME stored list as the line comments and rides the same review, so the agent gets both in one
+ * message. `selector` is the picker's stable CSS path; `excerpt` the element's markup when picked.
+ */
+export interface AssetComment {
+  kind: 'asset'
+  id: string
+  /** The artifact's listed name (`mockup.html`, `shots/a.html`). */
+  asset: string
+  selector: string
+  /** A short human name for the element — its visible text, when it has any. */
+  label: string
+  excerpt: string
+  body: string
+}
+
+export type NewAssetComment = Omit<AssetComment, 'id' | 'kind'>
+
+/**
+ * A comment on a passage of the agent's own reply: the user selected text in an assistant message
+ * of the thread and chose Reply. Same list, same review message as the other two kinds.
+ */
+export interface QuoteComment {
+  kind: 'quote'
+  id: string
+  /** The selected text, as selected. */
+  excerpt: string
+  body: string
+}
+
+export type NewQuoteComment = Omit<QuoteComment, 'id' | 'kind'>
+
+/** Everything the review carries: a diff line comment, an asset element comment or a reply quote. */
+export type ReviewComment = DiffComment | AssetComment | QuoteComment
+
+export function isAssetComment(comment: ReviewComment): comment is AssetComment {
+  return (comment as { kind?: unknown }).kind === 'asset'
+}
+
+export function isQuoteComment(comment: ReviewComment): comment is QuoteComment {
+  return (comment as { kind?: unknown }).kind === 'quote'
+}
+
+/** A diff LINE comment — neither an asset nor a quote. */
+export function isLineComment(comment: ReviewComment): comment is DiffComment {
+  return !isAssetComment(comment) && !isQuoteComment(comment)
+}
+
+/** How much of a reply a quote comment keeps — bounded for `EXCERPT_MAX`'s reason. */
+export const QUOTE_EXCERPT_MAX = 1000
+
+/** The passage as a quote comment stores it. */
+export function quoteExcerpt(excerpt: string): string {
+  return capExcerpt(excerpt, QUOTE_EXCERPT_MAX)
+}
+
+/** Is this passage already held as a bare quote (Add to chat, no note)? Compared as stored, so a
+ *  passage past the cap still matches its own earlier quote. */
+export function holdsBareQuote(comments: readonly ReviewComment[], excerpt: string): boolean {
+  const stored = quoteExcerpt(excerpt)
+  return comments.some((c) => isQuoteComment(c) && c.body === '' && c.excerpt === stored)
+}
+
+/** How much of an element's markup an asset comment keeps — see `EXCERPT_MAX` for why bounded. */
+export const ASSET_EXCERPT_MAX = 600
+export const ASSET_LABEL_MAX = 80
+const SELECTOR_MAX = 400
+
+/** One line, no backticks: the label sits inside the review item's header line. */
+export function cleanAssetLabel(label: string): string {
+  const flat = label.replace(/[`\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return flat.length <= ASSET_LABEL_MAX ? flat : `${flat.slice(0, ASSET_LABEL_MAX)}…`
+}
+
+function parseAssetComment(c: Record<string, unknown>): AssetComment | null {
+  if (
+    typeof c.id !== 'string' ||
+    typeof c.asset !== 'string' ||
+    c.asset === '' ||
+    typeof c.selector !== 'string' ||
+    c.selector === '' ||
+    c.selector.includes('`') ||
+    typeof c.body !== 'string'
+  ) {
+    return null
+  }
+  return {
+    kind: 'asset',
+    id: c.id,
+    asset: c.asset,
+    selector: c.selector.slice(0, SELECTOR_MAX),
+    label: typeof c.label === 'string' ? cleanAssetLabel(c.label) : '',
+    excerpt: typeof c.excerpt === 'string' ? c.excerpt : '',
+    body: c.body,
+  }
+}
+
+/**
+ * Entries of a `kind` this cockpit does not know — written by a NEWER cockpit (another tab, another
+ * browser). They are not shown and not sent, but every save carries them back, so an older tab
+ * never deletes another's comments. A cockpit from before this rule (before `quote`) still drops
+ * them; the build-skew banner is what asks that tab to reload.
+ */
+export function foreignEntries(text: string): unknown[] {
+  if (text === '') return []
+  try {
+    const raw: unknown = JSON.parse(text)
+    if (!Array.isArray(raw)) return []
+    return raw.filter((item) => {
+      if (item === null || typeof item !== 'object') return false
+      const kind = (item as { kind?: unknown }).kind
+      return typeof kind === 'string' && kind !== 'asset' && kind !== 'quote'
+    })
+  } catch {
+    return []
+  }
+}
+
 /** Defensive: the stored text is whatever the wire carried. Anything malformed is dropped. */
-export function parseDiffComments(text: string): DiffComment[] {
+export function parseDiffComments(text: string): ReviewComment[] {
   if (text === '') return []
   let raw: unknown
   try {
@@ -37,10 +159,21 @@ export function parseDiffComments(text: string): DiffComment[] {
     return []
   }
   if (!Array.isArray(raw)) return []
-  const out: DiffComment[] = []
+  const out: ReviewComment[] = []
   for (const item of raw as unknown[]) {
     if (item === null || typeof item !== 'object') continue
     const c = item as Record<string, unknown>
+    if (c.kind === 'asset') {
+      const asset = parseAssetComment(c)
+      if (asset) out.push(asset)
+      continue
+    }
+    if (c.kind === 'quote') {
+      if (typeof c.id === 'string' && typeof c.excerpt === 'string' && c.excerpt !== '' && typeof c.body === 'string') {
+        out.push({ kind: 'quote', id: c.id, excerpt: c.excerpt, body: c.body })
+      }
+      continue
+    }
     if (
       typeof c.id !== 'string' ||
       typeof c.path !== 'string' ||
@@ -86,8 +219,43 @@ export function sortDiffComments(comments: readonly DiffComment[]): DiffComment[
   )
 }
 
+/** Reply quotes first, in the order they were left (the conversation leads), then line comments
+ *  in reading order, then asset comments by asset — each asset's in the order they were left,
+ *  which is also the number its marker wears in the page. */
+export function sortReviewComments(comments: readonly ReviewComment[]): ReviewComment[] {
+  const quotes = comments.filter(isQuoteComment)
+  const lines = sortDiffComments(comments.filter(isLineComment))
+  const assets = comments.filter(isAssetComment)
+  const order = [...new Set(assets.map((c) => c.asset))].sort((a, b) => a.localeCompare(b))
+  return [...quotes, ...lines, ...order.flatMap((name) => assets.filter((c) => c.asset === name))]
+}
+
 /** The line that opens the review block — what `parseReviewMessage` finds it by. */
 export const REVIEW_HEADING = 'Review comments on the diff:'
+export const REVIEW_ASSETS_HEADING = 'Review comments on assets:'
+export const REVIEW_MIXED_HEADING = 'Review comments on the diff and assets:'
+/** Only reply quotes. Any mix that includes them uses the generic heading. */
+export const REVIEW_REPLY_HEADING = 'Comments on your reply:'
+export const REVIEW_GENERIC_HEADING = 'Review comments:'
+const REVIEW_HEADINGS = [REVIEW_HEADING, REVIEW_ASSETS_HEADING, REVIEW_MIXED_HEADING, REVIEW_REPLY_HEADING, REVIEW_GENERIC_HEADING]
+
+/** A reply quote's item header — no file, so it is its own line rather than `ITEM_HEADER`'s shape. */
+const QUOTE_ITEM_HEADER = '- On this passage of your reply:'
+
+function reviewHeading(comments: readonly ReviewComment[]): string {
+  const quotes = comments.filter(isQuoteComment).length
+  const assets = comments.filter(isAssetComment).length
+  if (quotes > 0) return quotes === comments.length ? REVIEW_REPLY_HEADING : REVIEW_GENERIC_HEADING
+  return assets === 0 ? REVIEW_HEADING : assets === comments.length ? REVIEW_ASSETS_HEADING : REVIEW_MIXED_HEADING
+}
+
+/** What an asset comment's item header says after the file name — `parseReviewMessage` reads it back. */
+const ASSET_ITEM = /^\(HTML asset\) element `([^`]+)`(?: — "(.*)")?$/
+
+function assetWhere(comment: AssetComment): string {
+  const label = comment.label ? ` — "${comment.label.replace(/"/g, "'")}"` : ''
+  return `\`${comment.asset}\` (HTML asset) element \`${comment.selector}\`${label}`
+}
 
 /**
  * What the agent receives: one review block, every comment anchored to file + line, its code in a
@@ -95,9 +263,19 @@ export const REVIEW_HEADING = 'Review comments on the diff:'
  * `> quote` form let Markdown fold the note into the quote (a lazy continuation), so the agent and
  * the transcript both read the user's words as more of the code.
  */
-export function formatDiffComments(comments: readonly DiffComment[]): string {
+export function formatDiffComments(comments: readonly ReviewComment[]): string {
   if (comments.length === 0) return ''
-  const blocks = sortDiffComments(comments).map((comment) => {
+  const heading = reviewHeading(comments)
+  const blocks = sortReviewComments(comments).map((comment) => {
+    if (isQuoteComment(comment)) {
+      // Add to chat leaves no note: the passage alone is the context.
+      const note = comment.body.trim() === '' ? '' : `\n\n${indent(comment.body)}`
+      return `${QUOTE_ITEM_HEADER}\n\n${indent(fence(comment.excerpt))}${note}`
+    }
+    if (isAssetComment(comment)) {
+      // The asset's file name and the element's selector: what the agent needs to find it again.
+      return `- ${assetWhere(comment)}:\n\n${indent(fence(comment.excerpt))}\n\n${indent(comment.body)}`
+    }
     // A removed line is numbered in the OLD file, so a renamed file names the old path with it.
     const where =
       comment.side === 'old' ?
@@ -107,7 +285,7 @@ export function formatDiffComments(comments: readonly DiffComment[]): string {
     // never be read back as the commented line.
     return `- ${comment.start ? rangeWhere(comment) : where}:\n\n${indent(fence(comment.excerpt))}\n\n${indent(comment.body)}`
   })
-  return `${REVIEW_HEADING}\n\n${blocks.join('\n\n')}`
+  return `${heading}\n\n${blocks.join('\n\n')}`
 }
 
 /** One comment of a review block, as read back out of a sent message. */
@@ -121,9 +299,14 @@ export interface ReviewItem {
   side: 'old' | 'new'
   excerpt: string
   body: string
+  /** An asset element comment: `path` is the asset's name, `selector` the element. */
+  asset?: { selector: string }
+  /** A comment on a passage of the agent's reply: `path` and `label` are empty, `excerpt` the passage. */
+  quote?: true
 }
 
 const ITEM_HEADER = /^- `([^`]+)` (.+):$/
+const isItemHeader = (line: string) => line === QUOTE_ITEM_HEADER || ITEM_HEADER.test(line)
 
 /**
  * Read a review block back out of a sent message, so the transcript can render it as comment
@@ -132,17 +315,22 @@ const ITEM_HEADER = /^- `([^`]+)` (.+):$/
  * review answers `undefined`, and the message renders as the plain Markdown it always was.
  */
 export function parseReviewMessage(text: string): { lead: string; items: ReviewItem[] } | undefined {
-  const at = text.indexOf(`${REVIEW_HEADING}\n\n`)
+  const found = REVIEW_HEADINGS.map((heading) => ({ heading, at: text.indexOf(`${heading}\n\n`) }))
+    .filter(({ at }) => at !== -1)
+    .sort((a, b) => a.at - b.at)[0]
+  if (!found) return undefined
+  const { heading, at } = found
   // At the start of a line: after the typed message (blank line), or straight under a Send back's
   // `Review feedback:` line when no notes were typed.
-  if (at === -1 || (at > 0 && text[at - 1] !== '\n')) return undefined
+  if (at > 0 && text[at - 1] !== '\n') return undefined
   const lead = text.slice(0, at).trim()
-  const lines = text.slice(at + REVIEW_HEADING.length + 2).split('\n')
+  const lines = text.slice(at + heading.length + 2).split('\n')
   const items: ReviewItem[] = []
   let index = 0
   while (index < lines.length) {
-    const header = ITEM_HEADER.exec(lines[index] ?? '')
-    if (!header) {
+    const quote = lines[index] === QUOTE_ITEM_HEADER
+    const header = quote ? null : ITEM_HEADER.exec(lines[index] ?? '')
+    if (!header && !quote) {
       if ((lines[index] ?? '').trim() === '') {
         index++
         continue
@@ -151,11 +339,15 @@ export function parseReviewMessage(text: string): { lead: string; items: ReviewI
     }
     index++
     const content: string[] = []
-    while (index < lines.length && !ITEM_HEADER.test(lines[index] ?? '')) {
+    while (index < lines.length && !isItemHeader(lines[index] ?? '')) {
       content.push((lines[index] ?? '').replace(/^ {2}/, ''))
       index++
     }
-    items.push(readItem(header[1]!, header[2]!, content))
+    if (header) items.push(readItem(header[1]!, header[2]!, content))
+    else {
+      const { excerpt, body } = readContent(content)
+      items.push({ path: '', label: '', side: 'new', excerpt, body, quote: true })
+    }
   }
   return items.length > 0 ? { lead, items } : undefined
 }
@@ -163,10 +355,25 @@ export function parseReviewMessage(text: string): { lead: string; items: ReviewI
 function readItem(headerPath: string, label: string, content: string[]): ReviewItem {
   // A renamed file's removed line is headed by its OLD path; the diff lists the file by the new one.
   const renamed = /renamed to `([^`]+)`/.exec(label)?.[1]
-  const first = /lines? (\d+)/.exec(label)
+  const first = ASSET_ITEM.test(label) ? null : /lines? (\d+)/.exec(label)
   // Old side when the label leads with it (`removed line 11 – line 14`) or notes it
   // (`line 3 (removed line)`). Two plain checks rather than one half-anchored regex.
   const side: 'old' | 'new' = label.startsWith('removed ') || label.includes('(removed line') ? 'old' : 'new'
+  const { excerpt, body } = readContent(content)
+  const asset = ASSET_ITEM.exec(label)
+  return {
+    path: asset ? headerPath : (renamed ?? headerPath),
+    label,
+    ...(asset ? { asset: { selector: asset[1]! } } : {}),
+    ...(first ? { line: Number(first[1]) } : {}),
+    side,
+    excerpt,
+    body,
+  }
+}
+
+/** An item's body: the fenced (or older `> quoted`) excerpt, then the note. */
+function readContent(content: string[]): { excerpt: string; body: string } {
   let rest = content
   while (rest[0]?.trim() === '') rest = rest.slice(1)
   let excerpt = ''
@@ -183,14 +390,7 @@ function readItem(headerPath: string, label: string, content: string[]): ReviewI
     }
     excerpt = quoted.join('\n')
   }
-  return {
-    path: renamed ?? headerPath,
-    label,
-    ...(first ? { line: Number(first[1]) } : {}),
-    side,
-    excerpt,
-    body: rest.join('\n').trim(),
-  }
+  return { excerpt, body: rest.join('\n').trim() }
 }
 
 /**
@@ -198,7 +398,7 @@ function readItem(headerPath: string, label: string, content: string[]): ReviewI
  * leads because its first character is load-bearing — a `/skill` message is only expanded when it
  * STARTS with the slash (`expandRegistrySlashSkillText`), and so are the backends' own commands.
  */
-export function withDiffComments(text: string, comments: readonly DiffComment[]): string {
+export function withDiffComments(text: string, comments: readonly ReviewComment[]): string {
   const review = formatDiffComments(comments)
   if (review === '') return text
   return text.trim() === '' ? review : `${text}\n\n${review}`
@@ -232,7 +432,7 @@ function rangeWhere(comment: DiffComment): string {
 
 /** The excerpt as a fenced code block — a range quotes all the code it covers. The fence is
  *  longer than any backtick run inside, so code that contains ``` cannot close it early. */
-export function fence(excerpt: string): string {
+function fence(excerpt: string): string {
   const longest = Math.max(0, ...(excerpt.match(/`+/g) ?? []).map((run) => run.length))
   const ticks = '`'.repeat(Math.max(3, longest + 1))
   const code = trimBlankEdges(excerpt)
@@ -242,7 +442,7 @@ export function fence(excerpt: string): string {
   return `${ticks}\n${code}\n${ticks}`
 }
 
-export function indent(body: string): string {
+function indent(body: string): string {
   return body
     .split('\n')
     .map((line) => `  ${line}`)
@@ -276,11 +476,12 @@ export const MESSAGE_TEXT_MAX = 100_000
 /** The send with the review attached, refused HERE with a reason the user can act on when it would
  *  be too long — the server's own refusal names a schema field. Throws, so the host keeps both the
  *  typed message and the comments (a failed send drops neither). */
-export function messageWithReview(text: string, comments: readonly DiffComment[]): string {
+export function messageWithReview(text: string, comments: readonly ReviewComment[]): string {
   const message = withDiffComments(text, comments)
   if (message.length > MESSAGE_TEXT_MAX) {
+    const noun = comments.every(isLineComment) ? 'diff comment' : 'comment'
     throw new Error(
-      `Too long with the ${comments.length === 1 ? 'diff comment' : `${comments.length} diff comments`} attached — shorten the message or remove some comments.`,
+      `Too long with the ${comments.length === 1 ? noun : `${comments.length} ${noun}s`} attached — shorten the message or remove some comments.`,
     )
   }
   return message
@@ -296,15 +497,24 @@ export interface DiffComments {
    *  either, for the same reason — the server may still hold a list this cockpit never saw.
    *  Hosts offer "add" only once ready. */
   ready: boolean
+  /** The diff LINE comments — what the Changes tab draws. */
   comments: DiffComment[]
+  /** The comments pinned to elements of HTML assets — what the Assets tab draws. */
+  assetComments: AssetComment[]
+  /** Every kind, as stored — what the composer shows as chips and a send carries. */
+  all: ReviewComment[]
   /** `false` when the comment could not be kept (the list would outgrow the draft cap). */
   add: (comment: DiffNewLineComment) => boolean
+  /** The new comment's id, or `undefined` when it could not be kept. */
+  addAsset: (comment: NewAssetComment) => string | undefined
+  /** A passage of the agent's reply, with a note (Reply) or without (Add to chat); `false` when it could not be kept. */
+  addQuote: (comment: NewQuoteComment) => boolean
   update: (id: string, body: string) => boolean
   remove: (id: string) => void
   clear: () => void
   /** Hand the comments to a send. Once it lands, exactly the comments it carried are dropped —
    *  one added, or edited, while it was in flight stays a draft. A failed send keeps them all. */
-  submit: <T>(action: (comments: DiffComment[]) => Promise<T>) => Promise<T>
+  submit: <T>(action: (comments: ReviewComment[]) => Promise<T>) => Promise<T>
 }
 
 /**
@@ -318,7 +528,7 @@ export interface DiffComments {
  * Deliberately NOT read live from the query cache: a send invalidates the run's queries, and a
  * refetch answered before the clearing write landed would put the sent comments straight back.
  * Each write still mirrors into the cache, so a fresh load reads what was written. Keyed by the
- * query client and the surface, so every client (and every test) has its own lists.
+ * query client, so every client (and every test) has its own lists.
  *
  * Every save is a THREE-WAY merge against the server's list: another window (or browser) on the
  * same task keeps a list of its own. `base` is the server list as this window last read or wrote
@@ -329,63 +539,53 @@ export interface DiffComments {
  * so a chip the other window already sent disappears here too. Two windows editing the SAME
  * comment: an edit made here wins; otherwise the server's version is taken.
  */
-interface ListStore {
-  lists: Map<string, DraftItem[]>
+interface CommentsStore {
+  lists: Map<string, ReviewComment[]>
   listeners: Map<string, Set<() => void>>
   /** One write chain per run: two quick edits on two tabs still land in order. */
   chains: Map<string, Promise<unknown>>
   /** Per run: ids this window removed or sent — never merged back in from the server. */
   removed: Map<string, Set<string>>
   /** Per run: the server's list as this window last read or wrote it — the merge's common base. */
-  base: Map<string, DraftItem[]>
+  base: Map<string, ReviewComment[]>
   /** Per run: saves queued or in flight. A listing that arrives meanwhile is left to them. */
   pending: Map<string, number>
+  /** Per run: the server's entries of a kind this cockpit does not know — re-saved untouched. */
+  foreign: Map<string, unknown[]>
 }
-type DraftItem = { id: string; body: string }
-const stores = new WeakMap<object, Map<string, ListStore>>()
-function storeFor(client: object, surface: string): ListStore {
-  let bySurface = stores.get(client)
-  if (!bySurface) stores.set(client, (bySurface = new Map()))
-  let store = bySurface.get(surface)
+const stores = new WeakMap<object, CommentsStore>()
+function storeFor(client: object): CommentsStore {
+  let store = stores.get(client)
   if (!store) {
-    store = { lists: new Map(), listeners: new Map(), chains: new Map(), removed: new Map(), base: new Map(), pending: new Map() }
-    bySurface.set(surface, store)
+    store = {
+      lists: new Map(),
+      listeners: new Map(),
+      chains: new Map(),
+      removed: new Map(),
+      base: new Map(),
+      pending: new Map(),
+      foreign: new Map(),
+    }
+    stores.set(client, store)
   }
   return store
 }
 
-const NO_ITEMS: never[] = []
+const NO_COMMENTS: ReviewComment[] = []
 
-/** A JSON list draft surface (diff comments, message quotes — spec 2026-11-20 §4). */
-export interface DraftList<T extends DraftItem> {
-  ready: boolean
-  items: T[]
-  /** The list as it stands NOW — never a render's snapshot, which a send outlives. */
-  current: () => T[]
-  /** Size-checked save of `next`; `dropped` ids are never merged back. `false` when refused. */
-  write: (next: T[], dropped?: readonly string[]) => boolean
-  remove: (id: string) => void
-  clear: () => void
-  submit: <R>(action: (items: T[]) => Promise<R>) => Promise<R>
-}
-
-export function useDraftList<T extends DraftItem>(
-  runId: string,
-  surface: string,
-  parse: (text: string) => T[],
-  tooMany: string,
-  /** What one send may carry. A cross-window merge can exceed a host's own cap, and a send must
-   *  drop only what it carried. */
-  sendable?: (items: T[]) => T[],
-): DraftList<T> {
+export function useDiffComments(runId: string): DiffComments {
   const queryClient = useQueryClient()
-  const store = storeFor(queryClient, surface) as unknown as Omit<ListStore, 'lists' | 'base'> & {
-    lists: Map<string, T[]>
-    base: Map<string, T[]>
-  }
+  const store = storeFor(queryClient)
   const drafts = useRunDrafts(runId === '' ? undefined : runId)
-  const storedText = drafts.data?.surfaces?.[surface]?.text
-  const serverItems = useMemo(() => parse(typeof storedText === 'string' ? storedText : ''), [parse, storedText])
+  const storedText = drafts.data?.surfaces?.[DIFF_COMMENTS_SURFACE]?.text
+  const serverComments = useMemo(
+    () => parseDiffComments(typeof storedText === 'string' ? storedText : ''),
+    [storedText],
+  )
+  // Whatever a newer cockpit stored beside these, kept for every save of this run.
+  useEffect(() => {
+    if (drafts.isSuccess) store.foreign.set(runId, foreignEntries(typeof storedText === 'string' ? storedText : ''))
+  }, [drafts.isSuccess, runId, storedText, store])
 
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -405,19 +605,19 @@ export function useDraftList<T extends DraftItem>(
     if (!drafts.isSuccess) return
     const local = store.lists.get(runId)
     if (local === undefined) {
-      store.lists.set(runId, serverItems)
-      store.base.set(runId, serverItems)
+      store.lists.set(runId, serverComments)
+      store.base.set(runId, serverComments)
       store.listeners.get(runId)?.forEach((listener) => listener())
       return
     }
     if ((store.pending.get(runId) ?? 0) > 0) return
-    const merged = mergeDraftItems(local, serverItems, store.base.get(runId) ?? [], store.removed.get(runId))
-    store.base.set(runId, serverItems)
+    const merged = mergeComments(local, serverComments, store.base.get(runId) ?? [], store.removed.get(runId))
+    store.base.set(runId, serverComments)
     if (merged !== local) {
       store.lists.set(runId, merged)
       store.listeners.get(runId)?.forEach((listener) => listener())
     }
-  }, [drafts.isSuccess, runId, serverItems, store])
+  }, [drafts.isSuccess, runId, serverComments, store])
 
   // Coming back to this window re-reads the listing, so what another window sent or removed
   // meanwhile is merged in (above) before the user acts on a stale chip.
@@ -436,33 +636,40 @@ export function useDraftList<T extends DraftItem>(
     }
   }, [queryClient, runId])
 
-  const items: T[] = live ?? (drafts.isSuccess ? serverItems : NO_ITEMS)
+  const all = live ?? (drafts.isSuccess ? serverComments : NO_COMMENTS)
+  const comments = useMemo(() => all.filter(isLineComment), [all])
+  const assetComments = useMemo(() => all.filter(isAssetComment), [all])
 
-  const current = useCallback((): T[] => store.lists.get(runId) ?? serverItems, [runId, serverItems, store])
+  /** The list as it stands NOW — never a render's snapshot, which a send outlives. */
+  const current = useCallback(
+    (): ReviewComment[] => store.lists.get(runId) ?? serverComments,
+    [runId, serverComments, store],
+  )
 
   /** Put `next` in the store, tell every host, and mirror it into the cached listing (so a later
    *  mount, or a reload's first read, agrees). */
   const publish = useCallback(
-    (next: T[]) => {
+    (next: ReviewComment[]) => {
       store.lists.set(runId, next)
       store.listeners.get(runId)?.forEach((listener) => listener())
-      const text = serialize(next)
+      const text = serialize(next, store.foreign.get(runId))
       queryClient.setQueryData<RunDraftsResponse>(queryKeys.runs.drafts(runId), (listing) => {
         const surfaces = { ...(listing?.surfaces ?? {}) }
-        if (text === '') delete surfaces[surface]
-        else surfaces[surface] = { text, images: [], updatedAt: new Date().toISOString() }
+        if (text === '') delete surfaces[DIFF_COMMENTS_SURFACE]
+        else surfaces[DIFF_COMMENTS_SURFACE] = { text, images: [], updatedAt: new Date().toISOString() }
         return { surfaces }
       })
     },
-    [queryClient, runId, store, surface],
+    [queryClient, runId, store],
   )
 
   /** Every write is size-checked HERE: the store refuses an over-cap entry, and a refused draft
-   *  write is silent by design — so the items would look kept and be gone after a reload. */
+   *  write is silent by design — so the comments would look kept and be gone after a reload.
+   *  `dropped` are the ids this change removes, remembered so no later merge restores them. */
   const write = useCallback(
-    (next: T[], dropped: readonly string[] = []): boolean => {
-      if (serialize(next).length > DRAFT_TEXT_MAX) {
-        toast(tooMany, { tone: 'danger' })
+    (next: ReviewComment[], dropped: readonly string[] = []): boolean => {
+      if (serialize(next, store.foreign.get(runId)).length > DRAFT_TEXT_MAX) {
+        toast('Too many comments to keep as a draft — send the ones you have first.', { tone: 'danger' })
         return false
       }
       if (dropped.length > 0) {
@@ -471,9 +678,10 @@ export function useDraftList<T extends DraftItem>(
         store.removed.set(runId, removed)
       }
       publish(next)
-      // In order, and silent on failure, like every draft write. Each step saves the list as it
-      // stands WHEN IT RUNS, three-way merged with the server's, so a burst of edits coalesces and
-      // nothing another window saved — or removed — is undone.
+      // In order, and silent on failure, like every draft write — it must never be louder than
+      // the review it carries. Each step saves the list as it stands WHEN IT RUNS, three-way merged
+      // with the server's, so a burst of edits coalesces and nothing another window saved — or
+      // removed — is undone.
       store.pending.set(runId, (store.pending.get(runId) ?? 0) + 1)
       const chained = (store.chains.get(runId) ?? Promise.resolve())
         .catch(() => {})
@@ -482,16 +690,17 @@ export function useDraftList<T extends DraftItem>(
           let merged = local
           try {
             const listing = await getRunDrafts(runId)
-            const text = listing.surfaces?.[surface]?.text
-            const server = parse(typeof text === 'string' ? text : '')
-            merged = mergeDraftItems(local, server, store.base.get(runId) ?? [], store.removed.get(runId))
+            const text = listing.surfaces?.[DIFF_COMMENTS_SURFACE]?.text
+            const server = parseDiffComments(typeof text === 'string' ? text : '')
+            store.foreign.set(runId, foreignEntries(typeof text === 'string' ? text : ''))
+            merged = mergeComments(local, server, store.base.get(runId) ?? [], store.removed.get(runId))
           } catch {
             // Unreadable: save what this window has — no worse than before the merge existed.
           }
           if (merged !== local) publish(merged)
-          const text = serialize(merged)
-          if (text.length > DRAFT_TEXT_MAX) return // the other window's items pushed it over; keep what's stored
-          await putRunDraft(runId, surface, { text, images: [] })
+          const text = serialize(merged, store.foreign.get(runId))
+          if (text.length > DRAFT_TEXT_MAX) return // the other window's comments pushed it over; keep what's stored
+          await putRunDraft(runId, DIFF_COMMENTS_SURFACE, { text, images: [] })
           store.base.set(runId, merged)
         })
         .catch(() => {})
@@ -501,47 +710,9 @@ export function useDraftList<T extends DraftItem>(
       store.chains.set(runId, chained)
       return true
     },
-    [parse, publish, runId, store, surface, tooMany],
+    [publish, runId, store],
   )
 
-  const remove = useCallback((id: string) => void write(current().filter((c) => c.id !== id), [id]), [current, write])
-  const clear = useCallback(() => void write([], current().map((c) => c.id)), [current, write])
-
-  // Not cleared up front (unlike the composer's optimistic clear): a rejected send must leave
-  // every item exactly where it was, and the chips staying put during the send says so.
-  const submit = useCallback(
-    async <R>(action: (held: T[]) => Promise<R>): Promise<R> => {
-      const held = sendable ? sendable(current()) : current()
-      const result = await action(held)
-      if (held.length > 0) {
-        // Drop what was SENT, as it was sent: an item added meanwhile, or edited after it was
-        // captured, is not what the agent read — it stays a draft for the next message.
-        const sent = new Map(held.map((c) => [c.id, c.body]))
-        const now = current()
-        write(
-          now.filter((c) => sent.get(c.id) !== c.body),
-          now.filter((c) => sent.get(c.id) === c.body).map((c) => c.id),
-        )
-      }
-      return result
-    },
-    [current, sendable, write],
-  )
-
-  // Ready once the list has loaded ONCE: a later background refetch that fails (every send
-  // invalidates the run's queries) turns `isSuccess` false while the list is long since in hand,
-  // and must not take the "+" away.
-  return { ready: live !== undefined || drafts.isSuccess, items, current, write, remove, clear, submit }
-}
-
-export function useDiffComments(runId: string): DiffComments {
-  const list = useDraftList(
-    runId,
-    DIFF_COMMENTS_SURFACE,
-    parseDiffComments,
-    'Too many comments to keep as a draft — send the ones you have first.',
-  )
-  const { current, write } = list
   const add = useCallback(
     (comment: DiffNewLineComment) =>
       write([
@@ -555,16 +726,94 @@ export function useDiffComments(runId: string): DiffComments {
       ]),
     [current, write],
   )
+  const addAsset = useCallback(
+    (comment: NewAssetComment): string | undefined => {
+      const id = newId()
+      const kept = write([
+        ...current(),
+        {
+          kind: 'asset',
+          id,
+          asset: comment.asset,
+          selector: comment.selector.slice(0, SELECTOR_MAX),
+          label: cleanAssetLabel(comment.label),
+          excerpt: capExcerpt(comment.excerpt, ASSET_EXCERPT_MAX),
+          body: comment.body.slice(0, COMMENT_MAX),
+        },
+      ])
+      return kept ? id : undefined
+    },
+    [current, write],
+  )
+  const addQuote = useCallback(
+    (comment: NewQuoteComment) =>
+      write([
+        ...current(),
+        {
+          kind: 'quote',
+          id: newId(),
+          excerpt: quoteExcerpt(comment.excerpt),
+          body: comment.body.slice(0, COMMENT_MAX),
+        },
+      ]),
+    [current, write],
+  )
   const update = useCallback(
     (id: string, body: string) =>
       write(current().map((c) => (c.id === id ? { ...c, body: body.slice(0, COMMENT_MAX) } : c))),
     [current, write],
   )
-  return { ready: list.ready, comments: list.items, add, update, remove: list.remove, clear: list.clear, submit: list.submit }
+  const remove = useCallback(
+    (id: string) => void write(current().filter((c) => c.id !== id), [id]),
+    [current, write],
+  )
+  const clear = useCallback(
+    () => void write([], current().map((c) => c.id)),
+    [current, write],
+  )
+
+  // Not cleared up front (unlike the composer's optimistic clear): a rejected send must leave
+  // every comment exactly where it was, and the chips staying put during the send says so.
+  const submit = useCallback(
+    async <T>(action: (held: ReviewComment[]) => Promise<T>): Promise<T> => {
+      const held = current()
+      const result = await action(held)
+      if (held.length > 0) {
+        // Drop what was SENT, as it was sent: a comment added meanwhile, or edited after it was
+        // captured, is not what the agent read — it stays a draft for the next message.
+        const sent = new Map(held.map((c) => [c.id, c.body]))
+        const now = current()
+        write(
+          now.filter((c) => sent.get(c.id) !== c.body),
+          now.filter((c) => sent.get(c.id) === c.body).map((c) => c.id),
+        )
+      }
+      return result
+    },
+    [current, write],
+  )
+
+  // Ready once the list has loaded ONCE: a later background refetch that fails (every send
+  // invalidates the run's queries) turns `isSuccess` false while the list is long since in hand,
+  // and must not take the "+" away.
+  return {
+    ready: live !== undefined || drafts.isSuccess,
+    comments,
+    assetComments,
+    all,
+    add,
+    addAsset,
+    addQuote,
+    update,
+    remove,
+    clear,
+    submit,
+  }
 }
 
-function serialize(items: readonly unknown[]): string {
-  return items.length === 0 ? '' : JSON.stringify(items)
+function serialize(comments: readonly ReviewComment[], foreign: readonly unknown[] = []): string {
+  const entries = [...comments, ...foreign]
+  return entries.length === 0 ? '' : JSON.stringify(entries)
 }
 
 /**
@@ -575,18 +824,17 @@ function serialize(items: readonly unknown[]): string {
  * - a comment only on the server was added elsewhere — taken, unless this window removed it;
  * - a comment in both: this window's version when it edited it (its body differs from `base`),
  *   else the server's (another window's edit).
- * Returns `local` itself when nothing changes, so callers can tell a no-op merge. Shared by every
- * JSON list draft surface (diff comments, message quotes): only the id/body contract matters.
+ * Returns `local` itself when nothing changes, so callers can tell a no-op merge.
  */
-export function mergeDraftItems<T extends { id: string; body: string }>(
-  local: readonly T[],
-  server: readonly T[],
-  base: readonly T[],
+export function mergeComments<C extends { id: string; body: string }>(
+  local: readonly C[],
+  server: readonly C[],
+  base: readonly C[],
   removed: ReadonlySet<string> | undefined,
-): T[] {
+): C[] {
   const baseById = new Map(base.map((c) => [c.id, c]))
   const serverById = new Map(server.map((c) => [c.id, c]))
-  const out: T[] = []
+  const out: C[] = []
   for (const comment of local) {
     const atBase = baseById.get(comment.id)
     const onServer = serverById.get(comment.id)
@@ -600,5 +848,5 @@ export function mergeDraftItems<T extends { id: string; body: string }>(
   }
   const same =
     out.length === local.length && out.every((c, i) => c === local[i] || JSON.stringify(c) === JSON.stringify(local[i]))
-  return same ? (local as T[]) : out
+  return same ? (local as C[]) : out
 }

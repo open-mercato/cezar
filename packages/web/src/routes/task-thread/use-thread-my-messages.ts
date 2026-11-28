@@ -61,37 +61,22 @@ export function loadedThreadMessages(sections: readonly TranscriptSection[]): My
   return out
 }
 
+/** The loaded user row closest to `order`, preferring the one at or before it. */
+export function nearestUserRowKey(keys: readonly string[], order: number): string | undefined {
+  let before: { key: string; order: number } | undefined
+  let after: { key: string; order: number } | undefined
+  for (const key of keys) {
+    const o = userRowOrder(key)
+    if (o === undefined) continue
+    if (o <= order) { if (!before || o > before.order) before = { key, order: o } }
+    else if (!after || o < after.order) after = { key, order: o }
+  }
+  return (before ?? after)?.key
+}
+
 const rowSelector = (key: string) => {
   const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(key) : key.replace(/["\\]/g, '\\$&')
   return `[data-slot="thread-row"][data-row-key="${escaped}"]`
-}
-
-/** The part of the scroller the reader sees: below a sticky run header, above the dock. */
-function threadViewport(box: HTMLElement): { top: number; bottom: number } {
-  const rect = box.getBoundingClientRect()
-  // On md+ the run header sticks to the scroller's top, and the dock always sticks to its bottom.
-  const header = box.querySelector<HTMLElement>('[data-slot="run-header"]')
-  const top = header && getComputedStyle(header).position === 'sticky' ? Math.max(rect.top, header.getBoundingClientRect().bottom) : rect.top
-  const dock = box.querySelector<HTMLElement>('[data-slot="thread-dock"]')
-  const bottom = dock ? Math.min(rect.bottom, dock.getBoundingClientRect().top) : rect.bottom
-  return { top, bottom }
-}
-
-/** Scrolls a LOADED row to the jump band and resolves to it once rendered (#2218, quote jumps). */
-export async function revealThreadRow(
-  scroll: Pick<ThreadScrollControls, 'scrollElRef' | 'revealRow'>,
-  key: string,
-): Promise<HTMLElement | undefined> {
-  const box = scroll.scrollElRef.current
-  if (!box) return undefined
-  const inset = threadViewport(box).top - box.getBoundingClientRect().top + JUMP_OFFSET_PX
-  if (!scroll.revealRow(key, inset)) {
-    // Virtualized: the row exists only once virtua renders it.
-    await untilFrame(() => box.querySelector(rowSelector(key)) !== null)
-    scroll.revealRow(key, inset)
-  }
-  await untilFrame(() => box.querySelector(rowSelector(key)) !== null)
-  return box.querySelector<HTMLElement>(rowSelector(key)) ?? undefined
 }
 
 /**
@@ -132,7 +117,14 @@ export function useThreadMyMessages({
   const scroller = useCallback(() => scrollElRef.current, [scrollElRef])
   const viewport = useCallback(() => {
     const box = scrollElRef.current
-    return box ? threadViewport(box) : { top: 0, bottom: 0 }
+    if (!box) return { top: 0, bottom: 0 }
+    const rect = box.getBoundingClientRect()
+    // On md+ the run header sticks to the scroller's top, and the dock always sticks to its bottom.
+    const header = box.querySelector<HTMLElement>('[data-slot="run-header"]')
+    const top = header && getComputedStyle(header).position === 'sticky' ? Math.max(rect.top, header.getBoundingClientRect().bottom) : rect.top
+    const dock = box.querySelector<HTMLElement>('[data-slot="thread-dock"]')
+    const bottom = dock ? Math.min(rect.bottom, dock.getBoundingClientRect().top) : rect.bottom
+    return { top, bottom }
   }, [scrollElRef])
 
   const place = useCallback((item: MyMessage): MyMessagePlace => {
@@ -153,24 +145,42 @@ export function useThreadMyMessages({
   }, [scrollElRef])
 
   const reveal = useCallback(async (item: MyMessage): Promise<HTMLElement | undefined> => {
-    const loaded = () => rowKeysRef.current.includes(item.id)
+    let key = item.id
+    let loadFailed = false
+    const loaded = () => rowKeysRef.current.includes(key)
     while (!loaded() && historyRef.current?.hasOlder) {
       const before = rowKeysRef.current
       try {
         await historyRef.current.loadOlder()
       } catch {
+        loadFailed = true
         break
       }
       // The page resolves before its rows render.
       await untilFrame(() => rowKeysRef.current !== before)
     }
     if (!loaded() && !(await untilFrame(loaded))) {
-      toast('Could not load that message', { tone: 'danger' })
-      return undefined
+      // Whole history paged in and the message still has no row of its own (it folded into
+      // another turn): land on the nearest user row instead of an error. Only a failed page is one.
+      const near = loadFailed ? undefined : nearestUserRowKey(rowKeysRef.current, item.order)
+      if (!near) {
+        toast('Could not load that message', { tone: 'danger' })
+        return undefined
+      }
+      key = near
     }
-    const row = await revealThreadRow({ scrollElRef, revealRow }, item.id)
-    return row?.querySelector<HTMLElement>('[data-slot="user-bubble"]') ?? row
-  }, [revealRow, scrollElRef])
+    const box = scrollElRef.current
+    if (!box) return undefined
+    const inset = viewport().top - box.getBoundingClientRect().top + JUMP_OFFSET_PX
+    if (!revealRow(key, inset)) {
+      // Virtualized: the row exists only once virtua renders it.
+      await untilFrame(() => box.querySelector(rowSelector(key)) !== null)
+      revealRow(key, inset)
+    }
+    await untilFrame(() => box.querySelector(rowSelector(key)) !== null)
+    const row = box.querySelector<HTMLElement>(rowSelector(key))
+    return row?.querySelector<HTMLElement>('[data-slot="user-bubble"]') ?? row ?? undefined
+  }, [revealRow, scrollElRef, viewport])
 
   const adapter = useMemo<MyMessagesAdapter>(
     () => ({ items, scroller, viewport, place, reveal }),

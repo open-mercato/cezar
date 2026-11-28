@@ -6,13 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { applyManagerEvent, managerKeys, type ManagerEventName } from '@/api/managers'
 import { planUsageKeys } from '@/api/plan-usage'
 import { __clearRememberedStatusesForTests, queryKeys, workspaceQueryKeys } from '@/api/queries'
-import { withMessageQuotes } from '@/lib/message-quotes'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 import { runnerSchema } from '@open-mercato/cezar-api-client'
 
 import { AppShell } from '@/components/app-shell'
 import { ThemeProvider } from '@/components/theme-provider'
-import { resetToasts, Toaster } from '@/components/ui/toaster'
 
 import { ManagerChatRoute, forgetChatPlaces } from './manager-chat'
 import { actionMessage, assistantMessage, managerFixture, userMessage } from './manager-fixtures'
@@ -360,207 +358,6 @@ describe('/manager/:id', () => {
     expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull()
     expect((screen.getByRole('button', { name: 'Attach files' }) as HTMLButtonElement).disabled).toBe(false)
     expect(composer().getAttribute('placeholder')).toBe('Message Global Manager, or / for commands')
-  })
-
-  /** Selects `text` inside the message body that renders it and presses the toolbar's Quote. */
-  async function quote(text: string) {
-    const node = [...document.querySelectorAll('[data-quote-body]')]
-      .flatMap((body) => { const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT); const out: Node[] = []; while (walker.nextNode()) out.push(walker.currentNode); return out })
-      .find((candidate) => candidate.textContent?.includes(text))!
-    const start = node.textContent!.indexOf(text)
-    const range = document.createRange()
-    range.setStart(node, start)
-    range.setEnd(node, start + text.length)
-    window.getSelection()!.removeAllRanges()
-    window.getSelection()!.addRange(range)
-    await act(async () => {
-      document.dispatchEvent(new Event('selectionchange'))
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
-    })
-    fireEvent.click(await screen.findByRole('button', { name: 'Quote' }))
-    window.getSelection()!.removeAllRanges()
-  }
-  const quoted = (excerpt: string) => withMessageQuotes('', [{ id: 'x', ref: 2, role: 'assistant', excerpt, code: false, body: '' }])
-
-  it('sends quotes alone, and a command goes without them and keeps them', async () => {
-    seedChat()
-    renderAt('/manager/global')
-    await screen.findByText('Reply body')
-    await quote('Reply')
-    expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('Reply')
-
-    send('/status')
-    await waitFor(() => expect(posted('/messages')).toHaveLength(1))
-    expect(posted('/messages')[0]!.body).toMatchObject({ text: 'Give me a short status of my connected projects.' })
-    expect(document.querySelector('[data-slot="quote-chips"]')).not.toBeNull()
-
-    fireEvent.keyDown(composer(), { key: 'Enter' })
-    await waitFor(() => expect(posted('/messages')).toHaveLength(2))
-    expect(posted('/messages')[1]!.body).toMatchObject({ text: quoted('Reply') })
-    await waitFor(() => expect(document.querySelector('[data-slot="quote-chips"]')).toBeNull())
-  })
-
-  it('on touch, quotes a collapsed selection from the composer chip', async () => {
-    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {} }))
-    seedChat()
-    renderAt('/manager/global')
-    await screen.findByText('Reply body')
-    const node = [...document.querySelectorAll('[data-quote-body]')]
-      .flatMap((body) => { const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT); const out: Node[] = []; while (walker.nextNode()) out.push(walker.currentNode); return out })
-      .find((candidate) => candidate.textContent?.includes('Reply'))!
-    const range = document.createRange()
-    range.setStart(node, 0)
-    range.setEnd(node, 'Reply'.length)
-    window.getSelection()!.removeAllRanges()
-    window.getSelection()!.addRange(range)
-    const flush = () => act(async () => {
-      document.dispatchEvent(new Event('selectionchange'))
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
-    })
-    await flush()
-    // The tap on the chip collapses the native selection first; the capture must survive it.
-    window.getSelection()!.removeAllRanges()
-    await flush()
-    const chip = await screen.findByRole('button', { name: 'Quote selection' })
-    fireEvent.click(chip)
-    await waitFor(() => expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('Reply'))
-    expect(screen.queryByRole('button', { name: 'Quote selection' })).toBeNull()
-    expect(document.querySelector('[data-slot="quote-selection-toolbar"]')).toBeNull()
-    clearQuotes()
-  })
-
-  it('keeps a quote added while the send was in flight', async () => {
-    seedChat()
-    let release!: () => void
-    const held = new Promise<void>((resolve) => { release = resolve })
-    const plain = globalThis.fetch
-    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
-      if (init?.method === 'POST' && input.endsWith('/messages')) await held
-      return plain(input, init)
-    }))
-    renderAt('/manager/global')
-    await screen.findByText('Reply body')
-    await quote('Reply')
-    send('see this')
-    await quote('body')
-    release()
-    await waitFor(() => expect(posted('/messages')).toHaveLength(1))
-    expect(posted('/messages')[0]!.body).toMatchObject({ text: withMessageQuotes('see this', [{ id: 'x', ref: 2, role: 'assistant', excerpt: 'Reply', code: false, body: '' }]) })
-    await waitFor(() => expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).not.toContain('Reply'))
-    expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('body')
-    // Quote drafts live for the session, like typed drafts: leave none for the next case.
-    fireEvent.click(screen.getByRole('button', { name: /^Remove quote: / }))
-  })
-
-  it('keeps a quote whose note was edited while the send was in flight', async () => {
-    seedChat()
-    let release!: () => void
-    const held = new Promise<void>((resolve) => { release = resolve })
-    const plain = globalThis.fetch
-    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
-      if (init?.method === 'POST' && input.endsWith('/messages')) await held
-      return plain(input, init)
-    }))
-    renderAt('/manager/global')
-    await screen.findByText('Reply body')
-    await quote('Reply')
-    send('see this')
-    fireEvent.click(await screen.findByRole('button', { name: /Edit note on quote/ }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Note on quote' }), { target: { value: 'added later' } })
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Note on quote' }), { key: 'Enter' })
-    release()
-    await waitFor(() => expect(posted('/messages')).toHaveLength(1))
-    expect(posted('/messages')[0]!.body).toMatchObject({ text: withMessageQuotes('see this', [{ id: 'x', ref: 2, role: 'assistant', excerpt: 'Reply', code: false, body: '' }]) })
-    // The send landed, but what it carried is not what the chip holds now: the edit survives.
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
-    expect(screen.getByRole('button', { name: /Edit note on quote: Reply/ })).not.toBeNull()
-    clearQuotes()
-  })
-
-  /** Toasts render outside renderAt's tree; the store is global. */
-  function withToaster() {
-    resetToasts()
-    render(<Toaster />)
-    onTestFinished(() => resetToasts())
-  }
-  const clearQuotes = () => {
-    // One at a time: each removal re-renders the row.
-    let button: HTMLElement | undefined
-    while ((button = screen.queryAllByRole('button', { name: /^Remove quote: / })[0])) fireEvent.click(button)
-  }
-
-  it('a quick prompt sends exactly its prompt and keeps the quotes', async () => {
-    seedChat({ quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] })
-    renderAt('/manager/global')
-    await screen.findByText('Reply body')
-    await quote('Reply')
-    fireEvent.click(await screen.findByRole('button', { name: 'Standup' }))
-    await waitFor(() => expect(posted('/messages')).toHaveLength(1))
-    expect(posted('/messages')[0]!.body).toMatchObject({ text: 'Write my standup.' })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('Reply')
-    clearQuotes()
-  })
-
-  it('says the quotes are kept when a / command is sent', async () => {
-    withToaster()
-    seedChat()
-    renderAt('/manager/global')
-    await screen.findByText('Reply body')
-    await quote('Reply')
-    send('/status')
-    expect(await screen.findByText('Quotes kept — /status is a command, so they go with your next message.')).not.toBeNull()
-    clearQuotes()
-  })
-
-  it('refuses a message too long with its quotes, sends nothing and keeps them', async () => {
-    withToaster()
-    seedChat()
-    renderAt('/manager/global')
-    await screen.findByText('Reply body')
-    await quote('Reply')
-    send('x'.repeat(99_990))
-    expect(await screen.findByText(/^Too long with the quote attached/)).not.toBeNull()
-    expect(posted('/messages')).toHaveLength(0)
-    expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('Reply')
-    expect(composer().value).toHaveLength(99_990)
-    fireEvent.change(composer(), { target: { value: '' } })
-    clearQuotes()
-  })
-
-  it('says so instead of dropping a 13th quote, and ignores a duplicate', async () => {
-    withToaster()
-    const words = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliet', 'kilo', 'lima', 'mike']
-    server.managers = [managerFixture()]
-    server.messages = [userMessage(1), assistantMessage(2, { text: words.join(' ') })]
-    renderAt('/manager/global')
-    await screen.findByText(words.join(' '))
-    await quote('alpha')
-    await quote('alpha')
-    expect(screen.getAllByRole('button', { name: /^Remove quote: / })).toHaveLength(1)
-    expect(screen.queryByText(/^Up to 12 quotes/)).toBeNull()
-    for (const word of words.slice(1, 12)) await quote(word)
-    expect(screen.getAllByRole('button', { name: /^Remove quote: / })).toHaveLength(12)
-    await quote('mike')
-    expect(await screen.findByText('Up to 12 quotes per message — send these first.')).not.toBeNull()
-    expect(screen.getAllByRole('button', { name: /^Remove quote: / })).toHaveLength(12)
-    clearQuotes()
-  })
-
-  it('jumps to a quoted message while paging older transcript pages', async () => {
-    const quoted = withMessageQuotes('Please inspect this.', [{ id: 'q1', ref: 1, role: 'user', excerpt: 'Original source', code: false, body: '' }])
-    server.messages = [userMessage(3, quoted), assistantMessage(4, { text: 'I will inspect it.' })]
-    server.hasMore = true
-    server.pages = (path) => {
-      const before = new URL(path, 'http://x').searchParams.get('before')
-      return before === '3' ? { messages: [userMessage(1, 'Original source')], hasMore: false } : { messages: server.messages, hasMore: true }
-    }
-    renderAt('/manager/global')
-    fireEvent.click(await screen.findByRole('button', { name: /^Jump to message/ }))
-    await waitFor(() => expect(calls.some((call) => call.path.includes('before=3'))).toBe(true))
-    await waitFor(() => expect(screen.getAllByText('Original source').length).toBeGreaterThan(0))
-    // The landing ring the task thread gives a quote's source (#2218).
-    await waitFor(() => expect(document.querySelector('[data-jump-highlight]')?.textContent).toContain('Original source'))
   })
 
   it('puts the manager list in a rail beside the chat, with the open one marked', async () => {
@@ -948,6 +745,8 @@ describe('/manager/:id', () => {
     expect(screen.queryByRole('button', { name: 'Model and effort' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Manager agent…' }))
     const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+    // The chain's #1 row opens on its pickers (spec 2026-11-25-manager-agent-chain).
+    fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
     for (const name of ['Model and effort', 'Agent for new tasks', 'Agent account']) {
       expect(dialog.contains(screen.getByRole('button', { name }))).toBe(true)
     }
@@ -1538,6 +1337,7 @@ describe('/manager/:id', () => {
     expect(screen.queryByRole('button', { name: 'Agent account' })).toBeNull()
     fireEvent.click(within(menu).getByRole('button', { name: 'Manager agent…' }))
     const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+    fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
     for (const name of ['Model and effort', 'Agent account', 'Agent for new tasks']) {
       expect(dialog.contains(screen.getByRole('button', { name }))).toBe(true)
     }
@@ -1986,6 +1786,304 @@ describe('/manager/:id', () => {
     const menu = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)
     fireEvent.click(within(menu).getByRole('button', { name: 'Check now' }))
     await waitFor(() => expect(posted('/global/check')).toHaveLength(1))
+  })
+
+  describe('new-task routing (spec 2026-11-25-manager-task-routing)', () => {
+    const patches = () => calls.filter((call) => call.method === 'PATCH').map((call) => call.body)
+    const openDialog = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      return screen.findByRole('dialog', { name: 'Manager agent' })
+    }
+
+    it('Automatic shows no roles or routing settings', async () => {
+      seedChat()
+      renderAt('/manager/global')
+      const dialog = await openDialog()
+      expect(dialog.querySelector('[data-slot="manager-task-agent-row"]')).toBeNull()
+      expect(dialog.querySelector('[data-slot="manager-task-backup-when"]')).toBeNull()
+      expect(within(dialog).getByRole('button', { name: 'Agent for new tasks' })).toBeTruthy()
+    })
+
+    it('a role, the busy rule and the mid-task setting each save as one PATCH', async () => {
+      seedChat({ taskAgents: [{ runner: 'claude', agentProfile: 'default' }, { runner: 'codex', agentProfile: 'default' }] })
+      renderAt('/manager/global')
+      const dialog = await openDialog()
+      expect(dialog.querySelectorAll('[data-slot="manager-task-agent-row"]')).toHaveLength(2)
+      fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'Role of codex · Default' })).getByRole('radio', { name: 'Backup' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        taskRunner: null,
+        taskAgents: [{ runner: 'claude', agentProfile: 'default', role: 'main' }, { runner: 'codex', agentProfile: 'default', role: 'backup' }],
+      }))
+      fireEvent.click(within(dialog).getByRole('radio', { name: /Out of limits or busy/ }))
+      await waitFor(() => expect(patches()).toContainEqual(expect.objectContaining({ taskBusyAt: 2 })))
+      fireEvent.click(within(dialog).getByRole('radio', { name: /Wait for the reset/ }))
+      await waitFor(() => expect(patches()).toContainEqual({ taskLimitSwitch: 'wait' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove claude · Default' }))
+      await waitFor(() => expect(patches()).toContainEqual({ taskRunner: null, taskAgents: [{ runner: 'codex', agentProfile: 'default' }] }))
+    })
+
+    it('a list without roles says it keeps the original order, and Move up reorders without dragging', async () => {
+      seedChat({ taskAgents: [{ runner: 'claude', agentProfile: 'default' }, { runner: 'codex', agentProfile: 'default' }] })
+      renderAt('/manager/global')
+      const dialog = await openDialog()
+      expect(within(dialog).getByText(/first account with capacity/)).toBeTruthy()
+      expect(within(dialog).queryByText(/share new tasks evenly/)).toBeNull()
+      expect(within(dialog).queryByRole('button', { name: 'Move claude · Default up' })).toBeNull()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move codex · Default up' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        taskRunner: null,
+        taskAgents: [{ runner: 'codex', agentProfile: 'default' }, { runner: 'claude', agentProfile: 'default' }],
+      }))
+    })
+
+    it('lets each task-agent row pick a default model and saves it in taskAgents', async () => {
+      seedChat({ taskAgents: [{ runner: 'antigravity', agentProfile: 'default', role: 'main' }] })
+      renderAt('/manager/global')
+      const dialog = await openDialog()
+      const trigger = within(dialog).getByRole('button', { name: 'Model for antigravity · Default' })
+      expect(trigger.textContent).toContain('auto')
+    })
+  })
+
+  describe('agent chain (spec 2026-11-25-manager-agent-chain)', () => {
+    const ref = (slot: number, runner: string, label: string) => ({ slot, runner, profileId: label.toLowerCase(), label })
+    const patches = () => calls.filter((call) => call.method === 'PATCH').map((call) => call.body)
+
+    it('a manager without backups shows no (i), no reply labels, and one #1 row', async () => {
+      seedChat()
+      renderAt('/manager/global')
+      await screen.findByRole('heading', { name: 'Global Manager' })
+      expect(document.querySelector('[data-slot="manager-active-agent"]')).toBeNull()
+      expect(document.querySelector('[data-slot="manager-reply-agent"]')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')).toHaveLength(1)
+      expect(dialog.querySelector('[data-slot="manager-chain-failback"]')).toBeNull()
+      expect(within(dialog).getByRole('button', { name: 'Add backup agent' })).toBeTruthy()
+    })
+
+    it('#1 that follows the default agent can still pin it, with the same single-field PATCH', async () => {
+      seedChat()
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.providerStatus, { providers: ['claude', 'codex'].map((provider) => ({ provider, status: 'connected', enabled: true })) })
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+      fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'Manager agent' }))
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'claude' }))
+      await waitFor(() => expect(patches()).toContainEqual({ runner: 'claude' }))
+    })
+
+    it('lists the chain, swaps a backup into #1 in one PATCH, and sets failback', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }] })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      const rows = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain-row"]')
+      expect(rows).toHaveLength(2)
+      expect(rows[0]!.textContent).toContain('claude')
+      expect(rows[1]!.textContent).toContain('codex')
+      expect(rows[0]!.textContent).toContain('answering')
+      fireEvent.click(rows[1]!)
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Make primary' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'codex', agentProfile: null, model: 'gpt-5.5', effort: null,
+        backups: [{ runner: 'claude', model: 'opus' }],
+      }))
+      fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'When it’s available' }))
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Only when I switch' }))
+      await waitFor(() => expect(patches()).toContainEqual({ failback: 'manual' }))
+    })
+
+    it('a backup answering shows a quiet (i) whose popover explains it and switches back', async () => {
+      seedChat({
+        backups: [{ runner: 'codex' }],
+        runner: 'claude',
+        agentProfile: 'automations',
+        activeAgent: { agent: ref(1, 'codex', 'Work'), reason: 'usage-limit', since: '2026-11-25T16:12:00.000Z', primaryBackAt: '2026-11-25T18:40:00.000Z' },
+      })
+      server.messages = [
+        { id: 'n1', seq: 1, at: '2026-11-25T16:12:00.000Z', kind: 'notice', text: 'switched', agentSwitch: { from: ref(0, 'claude', 'Automations'), to: ref(1, 'codex', 'Work'), reason: 'usage-limit', until: '2026-11-25T18:40:00.000Z' } },
+        assistantMessage(2, { text: 'From the backup', agent: ref(1, 'codex', 'Work') }),
+        assistantMessage(3, { text: 'From #1', agent: ref(0, 'claude', 'Automations') }),
+      ]
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.agentProfiles, { profiles: [{ provider: 'claude', id: 'automations', label: 'Automations' }] })
+      })
+      const info = await screen.findByRole('button', { name: 'Answering with backup #2' })
+      expect(info.className).toContain('pointer-coarse:size-11')
+      await screen.findByText('From the backup')
+      expect(document.querySelectorAll('[data-slot="manager-reply-agent"]')).toHaveLength(1)
+      expect(document.querySelector('[data-slot="manager-reply-agent"]')?.textContent).toBe('#2 · codex Work')
+      expect(document.querySelector('[data-slot="manager-agent-switch"]')?.textContent).toContain('#1 · claude Automations is out of usage limits until')
+      fireEvent.click(info)
+      const popover = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-active-agent-popover"]')!)
+      expect(popover.textContent).toContain('#1 claude · Automations is out of usage limits until')
+      fireEvent.click(within(popover).getByRole('button', { name: 'Switch back now' }))
+      await waitFor(() => expect(patches()).toContainEqual({ switchToPrimary: true }))
+    })
+
+    it('replaces the non-Claude "no connectors" pill with an accessible info popover that opens on hover, focus, and tap', async () => {
+      // jsdom lacks PointerEvent, so fireEvent.pointerEnter drops pointerType; polyfill it for this test.
+      const OrigPointerEvent = globalThis.PointerEvent
+      class TestPointerEvent extends MouseEvent {
+        readonly pointerType: string
+        constructor(type: string, init: PointerEventInit = {}) {
+          super(type, init)
+          this.pointerType = init.pointerType ?? ''
+        }
+      }
+      globalThis.PointerEvent = TestPointerEvent as unknown as typeof PointerEvent
+      try {
+        seedChat({
+          runner: 'claude',
+          backups: [{ runner: 'codex' }],
+          connectors: { github: { level: 'read' } },
+        })
+        renderAt('/manager/global')
+        fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+        fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+        const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+
+        expect(dialog.textContent).not.toContain('no connectors')
+        const items = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain"] ol > li')
+        expect(items).toHaveLength(2)
+        expect(items[0]!.querySelector('[data-slot="manager-chain-no-connectors"]')).toBeNull()
+        expect(items[1]!.querySelector('[data-slot="manager-chain-status"]')).toBeNull()
+
+        const info = within(items[1]!).getByRole('button', { name: 'No connectors on this agent' })
+        // Hidden accessible description exposes the explanation to screen readers without reading twice.
+        const describedBy = info.getAttribute('aria-describedby')
+        expect(describedBy).toBeTruthy()
+        const description = document.getElementById(describedBy!)
+        expect(description?.hidden).toBe(true)
+        expect(description?.textContent).toBe('Connectors are Claude-only. While this agent answers, the Manager works without them.')
+        // Dragging belongs to the row button, not the info icon.
+        expect(info.closest('[draggable="true"]')).toBeNull()
+
+        const popover = () => document.querySelector<HTMLElement>('[data-slot="manager-chain-no-connectors-popover"]')
+
+        // Touch pointerenter does not hover-open the popover.
+        fireEvent(info, new TestPointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }))
+        expect(popover()).toBeNull()
+
+        // Tap / Chrome Android sequence (pointerdown -> focus -> click) opens and keeps it open without opening the row editor.
+        fireEvent(info, new TestPointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+        fireEvent.focus(info)
+        fireEvent.click(info)
+        await waitFor(() => expect(popover()?.textContent).toBe('Connectors are Claude-only. While this agent answers, the Manager works without them.'))
+        expect(dialog.querySelector('[data-slot="manager-chain-editor"]')).toBeNull()
+
+        // Touch pointerleave does not close an open popover.
+        fireEvent(info, new TestPointerEvent('pointerout', { bubbles: true, pointerType: 'touch' }))
+        await new Promise((resolve) => setTimeout(resolve, 130))
+        expect(popover()).not.toBeNull()
+
+        // Escape closes it.
+        fireEvent.keyDown(info, { key: 'Escape' })
+        await waitFor(() => expect(popover()).toBeNull())
+
+        // Hover then click stays open, and mouse pointerleave closes it even when the click focused the button.
+        fireEvent(info, new TestPointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        await waitFor(() => expect(popover()).not.toBeNull())
+        fireEvent(info, new TestPointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+        info.focus()
+        fireEvent.click(info)
+        expect(popover()).not.toBeNull()
+        fireEvent(info, new TestPointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+        await waitFor(() => expect(popover()).toBeNull())
+        info.blur()
+
+        // Clicking text inside PopoverContent (tabIndex=-1) does not block hover-close when the pointer leaves.
+        fireEvent(info, new TestPointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        const content = await waitFor(() => popover()!)
+        fireEvent(content, new TestPointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+        content.focus()
+        fireEvent(content, new TestPointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+        await waitFor(() => expect(popover()).toBeNull())
+
+        // Safari / Firefox on macOS: pointerdown + click without focus must not poison a subsequent keyboard focus.
+        fireEvent(info, new TestPointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+        fireEvent.click(info)
+        await waitFor(() => expect(popover()).not.toBeNull())
+        fireEvent.keyDown(info, { key: 'Escape' })
+        await waitFor(() => expect(popover()).toBeNull())
+
+        // Keyboard focus opens it, pointerleave while focused does not close it, activating the button keeps it open (browsers synthesize click on Enter/Space), and blur closes it.
+        info.focus()
+        fireEvent.focus(info)
+        await waitFor(() => expect(popover()).not.toBeNull())
+        fireEvent(info, new TestPointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        fireEvent(info, new TestPointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+        await new Promise((resolve) => setTimeout(resolve, 130))
+        expect(popover()).not.toBeNull()
+        fireEvent.click(info)
+        expect(popover()).not.toBeNull()
+        info.blur()
+        fireEvent.blur(info)
+        await waitFor(() => expect(popover()).toBeNull())
+
+        // Clicking the row button itself opens the editor (proves the earlier editor-absent check is meaningful).
+        fireEvent.click(items[1]!.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+        expect(dialog.querySelector('[data-slot="manager-chain-editor"]')).not.toBeNull()
+      } finally {
+        globalThis.PointerEvent = OrigPointerEvent
+      }
+    })
+
+    it('reorders chain rows by dragging the row button', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }] })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      const items = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain"] ol > li')
+      const rows = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain-row"]')
+      expect(rows).toHaveLength(2)
+      expect(rows[0]!.getAttribute('draggable')).toBe('true')
+      expect(rows[1]!.getAttribute('draggable')).toBe('true')
+
+      fireEvent.dragStart(rows[1]!)
+      fireEvent.dragOver(items[0]!)
+      fireEvent.drop(items[0]!)
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'codex', agentProfile: null, model: 'gpt-5.5', effort: null,
+        backups: [{ runner: 'claude', model: 'opus' }],
+      }))
+    })
+
+    it('shows the no-connectors info icon on an answering non-Claude row and hides it when no grants are enabled', async () => {
+      seedChat({
+        runner: 'claude',
+        backups: [{ runner: 'codex' }],
+        connectors: { github: { level: 'read' } },
+        activeAgent: { agent: ref(1, 'codex', 'Work'), reason: 'usage-limit', since: '2026-11-25T16:12:00.000Z' },
+      })
+      const first = renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      const items = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain"] ol > li')
+      expect(items[1]!.textContent).toContain('answering')
+      expect(within(items[1]!).getByRole('button', { name: 'No connectors on this agent' })).toBeTruthy()
+      first.unmount()
+
+      seedChat({
+        runner: 'claude',
+        backups: [{ runner: 'codex' }],
+        connectors: { github: { level: 'off' } },
+      })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const secondDialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      expect(secondDialog.querySelector('[data-slot="manager-chain-no-connectors"]')).toBeNull()
+    })
   })
 })
 
