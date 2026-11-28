@@ -147,8 +147,8 @@ the history into every call.
   280-character limit enforces it.
 * **Writing it:** `cez-manager memory list|set <key> --kind … "<text>"|remove <key>`. This goes
   through the same CLI and approval-free route family the manager already uses on every runner,
-  so every runner that can run a manager writes it the same way (a Codex manager turn is refused
-  before it starts since #2330). The user's own edits come from **Manager
+  so every runner that can run a manager writes it the same way (a Codex manager's command runs
+  through cezar's broker since #2458). The user's own edits come from **Manager
   settings → Memory**: a list with inline edit, delete, add, and a budget meter.
 * **Reading it:** the memory is rendered into the system prompt of every new session, as a short
   "What the user asked you to remember" block. As built (#2386), the system prompt carries it on

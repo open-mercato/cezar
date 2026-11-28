@@ -867,7 +867,7 @@ session negotiates afresh, since either side may update later.
 | `LEASE` from cezar | 45 s | Phone | Close socket, reconnect |
 | Rekey | 1 hour or 2^32 messages, per direction | Each sender | `REKEY` |
 | Grant life, renewal | 90 days, under 30 days left | Relay, phone | |
-| Push replay window | 10 minutes | Relay | 409 `replay` |
+| Push replay window | 10 minutes (an hour for a `count` push) | Relay | 409 `replay` |
 | Room expiry | 90 days | Relay's daily cron | Storage deleted |
 
 ## 16. Crypto requirements
