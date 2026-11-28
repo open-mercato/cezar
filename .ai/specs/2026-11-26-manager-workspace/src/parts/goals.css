@@ -776,3 +776,73 @@ svg.i.s20{width:20px;height:20px}
 .pmore{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border);background:transparent;padding:13px 4px;cursor:pointer;color:var(--foreground);font-size:15px}
 .pmore.ph{cursor:default;color:var(--muted-foreground)}
 .pmore.ph .soft{white-space:nowrap}
+/* ---------- round 3: chat-first workspace and goal, task panel, first run ---------- */
+.side-empty{font-size:13px;color:var(--soft-foreground);padding:4px 8px}
+.grow-btn.gdone{opacity:.6}
+.gkind{display:inline-flex;color:var(--soft-foreground);margin-right:8px;vertical-align:-1px}
+.gjobs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 6px;font-size:12.5px;color:var(--muted-foreground)}
+.gctl .iconbtn.on{color:var(--foreground)}
+.wshead{padding-bottom:10px}
+.wshead .hstatus{margin:0 0 6px}
+.wsproj{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px}
+.wsproj .pj{border:1px solid var(--border);border-radius:999px;padding:1px 8px;font-size:12px}
+.wsproj .tbtn{font-size:12.5px;padding:2px 4px}
+.projpop{min-width:330px}
+.projpop .prow{display:flex;align-items:center;gap:8px;padding:4px 8px}
+.projpop .seg button{padding:2px 8px;font-size:12px}
+.firstcard{border:1px dashed color-mix(in srgb,var(--foreground) 22%,var(--border));border-radius:14px;padding:14px 16px;max-width:600px}
+.fc-t{margin:0 0 2px;font-weight:650;font-size:15px}
+.firstcard .soft{margin:0 0 10px;font-size:13.5px}
+.fc-sug{display:flex;gap:8px;flex-wrap:wrap}
+.chipbtn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:transparent;border-radius:999px;padding:5px 12px;font-size:13px;color:var(--muted-foreground);cursor:pointer}
+.chipbtn:hover{color:var(--foreground);background:var(--muted)}
+.chipbtn.on{border-color:var(--violet);color:var(--foreground);background:color-mix(in srgb,var(--violet) 12%,transparent)}
+.firstrun{flex:1;display:flex}
+.fr-in{max-width:620px;margin:auto;padding:40px 30px}
+.fr-in h2{font-size:26px;letter-spacing:-.02em;margin:4px 0 8px}
+.fr-box{padding:6px 6px 6px 14px;margin:6px 0 18px}
+.fr-box input{font-size:16px}
+.fr-l{font-size:12.5px;color:var(--soft-foreground);margin:14px 0 8px}
+.fr-n{margin-top:26px}
+.firstrun .err{color:var(--danger-strong);font-size:13px;margin:8px 0 0}
+/* the task panel */
+.rail{gap:14px}
+.pnl-h{display:flex;align-items:center;gap:8px;margin:-6px 0 0}
+.pnl-h b{font-size:14px}
+.pnl-q{padding:5px 10px;border-radius:10px}
+.pnl-q input{font-size:13px}
+.rsec.pinned h4{display:flex;align-items:center;gap:6px}
+.ritem.stacked{padding-left:22px}
+.ritem[aria-pressed="true"],.ritem.on{background:var(--muted)}
+.stk{font:12px var(--mono);color:var(--muted-foreground)}
+.yours{font-size:11px;font-weight:600;color:var(--violet);border:1px solid color-mix(in srgb,var(--violet) 45%,transparent);border-radius:999px;padding:0 6px}
+.rall .soft{font-size:12px}
+.addjob{font-size:13px;padding:4px 0}
+.jobform{display:flex;flex-direction:column;gap:8px;padding:6px 0}
+.jobform .inp{height:32px;font-size:13px}
+/* the task preview: a back arrow, the model only on hover */
+.tv-head{align-items:flex-start}
+.tv-back{flex:none;margin:-2px 0 0 -6px}
+.tv-t{margin:0 0 2px;font-size:15px;font-weight:650}
+.tv-model{opacity:0;transition:opacity .15s;margin-left:4px;color:var(--soft-foreground)}
+.tv-head:hover .tv-model,.tv-st:focus-within .tv-model{opacity:1}
+.at-head{align-items:flex-start;gap:10px}
+/* smaller task cards in the chat */
+.mt{padding:6px 10px;gap:9px;border-radius:10px;max-width:480px}
+.mt .tt{font-size:13px}
+.mt .ts{font-size:12px;line-height:1.4}
+.mt .tt .chip-ref{height:18px;font-size:11.5px}
+.mt .tt .vd{height:18px;font-size:11px}
+/* phone */
+.pframe .tv-back,.pframe .tv-t,.pframe .pnl-x{display:none}
+.pframe .pghead .wsproj{margin-top:6px}
+.pgoals{margin:0 0 6px 22px;border-left:1px solid var(--border);padding-left:8px}
+.pgoal.sub{padding:9px 4px}
+.pgoal.sub .pg-t{font-size:14px}
+.ptasks-btn{width:auto;padding:0 8px;gap:4px;display:inline-flex;align-items:center;font-size:12.5px}
+.ptasks-btn.is-new{color:var(--foreground);font-weight:700}
+.ptitle-c span svg{vertical-align:-2px}
+.pframe .firstrun .fr-in{padding:22px 16px}
+.pframe .fr-in h2{font-size:22px}
+.pframe .projpop{min-width:0;width:300px;left:0}
+.pframe .pnl-h{display:none}

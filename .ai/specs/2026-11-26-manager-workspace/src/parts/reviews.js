@@ -10,7 +10,7 @@ function draft(o) { return Object.assign({ verdict: o.suggest, comments: [], thr
 function buildReviews() {
   const rv = mgr('rv', { name: 'Reviews', role: 'Drafts the reviews waiting on you', color: '#2a1f3a', projects: [['billing-api', 'read'], ['admin-web', 'read']], agents: { main: 'Claude Code · Sonnet 5.5', mainAcct: 'Work', backup: '', backupAcct: '' }, usage: { h5: 26, week: 19 }, checked: '12:08',
     memory: ['Money is integer cents; round once, at the end.', 'Tables need keyboard access and labels.', 'You write short comments: one point each, no greetings.'],
-    rules: [['Run the changed tests locally before drafting.', true], ['Draft nits only when they are cheap to fix.', true], ['Never post on GitHub without my send.', 'lock']],
+    rules: [['Run the changed tests locally before drafting.', true], ['Draft nits only when they are cheap to fix.', true], ['Post on GitHub only after I accept the draft, unless its project sends automatically.', 'lock']], sendMode: { 'billing-api': 'review', 'admin-web': 'review' },
     handled: ['Skipped #811: the review request was withdrawn at 10:40.', 'Ran the changed tests for #812 and #815 on a clean checkout.', 'Left #806 to “Watch changes to payments code”: you were not asked to review it.'] });
   say(rv.ws, { who: 'day', text: 'Monday' });
   say(rv.ws, { who: 'you', at: '09:30', text: 'When someone asks me for a review, check it out, run the tests and draft my comments. Never post anything yourself.' });
@@ -195,7 +195,7 @@ function draftTab(m, t) {
   const dd = drafted(d); const acc = outgoing(d).filter((c) => !c.mine).length; const dis = dd.filter((c) => c.st === 'dismissed').length; const k = toDecide(d).length; const mine = live(d).filter((c) => c.mine).length;
   const sumBox = ro ? `<div class="rv-summary"><p class="kick">Summary · posted as the review’s body</p><p class="rv-sumtext">${esc(d.summary)}</p></div>`
     : `<div class="rv-summary"><label class="kick" for="rv-sum-${t.id}">Summary · posted as the review’s body</label><textarea id="rv-sum-${t.id}" data-bind="rv-sum" data-id="${t.id}" data-uc="rv-sum" rows="3">${esc(d.summary)}</textarea><div class="rv-ran">${d.ran.map((x) => `<div>${esc(x)}</div>`).join('')}</div></div>`;
-  const sentHead = d.sent ? `<div class="rv-verdict v-${SENT_PILL[d.sent.verdict][0]}">${I('send', 's14')}<span class="grow"><b>Sent under your name: ${esc(SENT_PILL[d.sent.verdict][1].toLowerCase())}, ${word(d.sent.n, true)} ${d.sent.n === 1 ? 'comment' : 'comments'}.</b><span class="soft"> · ${esc(d.sent.at)}</span></span>${prChip(m.prs[t.pr])}</div>` : '';
+  const sentHead = d.sent ? `<div class="rv-verdict v-${SENT_PILL[d.sent.verdict][0]}">${I('send', 's14')}<span class="grow"><b>${d.sent.auto ? 'Sent automatically' : 'Sent under your name'}: ${esc(SENT_PILL[d.sent.verdict][1].toLowerCase())}, ${word(d.sent.n, true)} ${d.sent.n === 1 ? 'comment' : 'comments'}.</b><span class="soft"> · ${esc(d.sent.at)}</span></span>${prChip(m.prs[t.pr])}</div>` : '';
   const upd = d.updated && !d.sent ? `<p class="rv-upd">${I('refresh', 's12')}${esc(d.updated)}</p>` : '';
   const thN = d.threads.length, thR = d.threads.filter((x) => x.resolve).length;
   const bar = ro ? '' : `<div class="rv-bar" data-uc="rv-bar">${thN ? `<span><b>${thN}</b> earlier ${thN === 1 ? 'thread' : 'threads'} · ${thR} to resolve</span>` : ''}${dd.length ? `<span><b>${dd.length}</b> proposed · <b class="${k ? 'todo' : ''}">${k}</b> to decide · ${acc} accepted · ${dis} dismissed${mine ? ` · ${mine} yours` : ''}</span>` : thN ? '' : '<span>No comments drafted.</span>'}<span class="grow"></span>${k ? `<button class="btn btn-quiet btn-sm" data-act="rv-accept-rest" data-id="${t.id}" data-uc="rv-accept-rest">Accept the rest</button>` : ''}</div>`;
@@ -359,4 +359,17 @@ function armFor(key) { S.armed = key; clearTimeout(armTimer); armTimer = setTime
 function keptBlock(k) {
   const tot = k.asIs + k.edited + k.dismissed; const pc = (x) => Math.round((x / tot) * 100);
   return `<div class="kept" data-uc="rv-kept"><p class="kick">What you kept of its drafts · ${tot} comments since October</p><div class="keptbar" aria-hidden="true"><i class="k1" style="width:${pc(k.asIs)}%"></i><i class="k2" style="width:${pc(k.edited)}%"></i><i class="k3" style="width:${pc(k.dismissed)}%"></i></div><dl class="facts"><dt><i class="sw k1"></i>As drafted</dt><dd>${k.asIs} · ${pc(k.asIs)}%</dd><dt><i class="sw k2"></i>Edited</dt><dd>${k.edited} · ${pc(k.edited)}%</dd><dt><i class="sw k3"></i>Dismissed</dt><dd>${k.dismissed} · ${pc(k.dismissed)}%</dd></dl></div>`;
+}
+
+/* Round 3: a project set to "Send automatically" posts its drafts as they are, with no question. */
+function autoReview(m, proj) {
+  if (m.sendMode[proj] !== 'auto' || m.tasks.d819 || proj !== 'admin-web') return;
+  pr(m, 819, { goal: 'waiting', t: 'Roles: filter the audit log', proj: 'admin-web', st: 'open', checks: '9 of 9 checks pass', by: 'jun-h', size: '2 files · +41 −5' });
+  const c = cmt({ f: 0, at: 2, sev: 'sug', st: 'accepted', text: 'Give the filter a visible label, not only a placeholder.', sugg: [['-', '  <input placeholder="Filter by role" value={q} onChange={setQ} />'], ['+', '  <label>Role <input value={q} onChange={setQ} /></label>']], why: 'From your memory: tables need keyboard access and labels.' });
+  task(m, 'd819', { goal: 'waiting', t: 'Review #819', st: 'done', at: now(), proj: 'admin-web', pr: 819, branch: 'jun-h:audit-filter', summary: 'Sent automatically: approved, one comment.', log: ['git fetch && git checkout jun-h:audit-filter', 'npm test -- audit  ✓ 9 passed', 'drafted 1 comment', 'admin-web sends automatically: posted'],
+    gh: [{ who: 'jun-h', at: now(), text: 'A role filter for the audit log.' }],
+    draft: draft({ suggest: 'approve', summary: 'Reads well and tests pass. One suggestion about the filter’s label.', ran: ['npm test -- audit  ✓ 9 passed'], sent: { at: now(), verdict: 'approve', n: 1, auto: true },
+      files: [{ f: 'src/audit/AuditFilter.tsx', s: '+41 −5', start: [10, 10], h: [[' ', 'export function AuditFilter({ q, setQ }: Props) {'], [' ', '  return <div className="filters">'], ['+', '  <input placeholder="Filter by role" value={q} onChange={setQ} />'], [' ', '  </div>']] }], comments: [c] }) });
+  post(m, 'waiting', { who: 'task', task: 'd819', text: '#819 (audit filter, admin-web): reviewed and sent automatically. Approved, one comment.' });
+  const r = m.recs.find; if (r) { r.last = `${now()} · #819 · sent automatically`; r.runs.unshift(r.last); }
 }

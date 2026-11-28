@@ -34,6 +34,11 @@ PHONE = 'manager-goals-phone.html'
 
 # Mirrors UC in goals.js; the smoke test fails when an id here is unknown there, or the reverse.
 USE_CASES = [
+    ('Start', [
+        ('first', 'Start from nothing', 'No workspace and no goal yet. Describe the first outcome and pick its projects; the goal opens on its own chat.'),
+        ('existing', 'An existing user’s default workspace', 'Every project in one default workspace, opening on its chat, with the first goal one tap away.'),
+        ('wsprojects', 'Manage a workspace’s projects', 'A regular workspace sees only its own projects: add, remove or switch to read only, from the workspace itself.'),
+    ]),
     ('Decide', [
         ('merge', 'Approve a merge', 'Delivery › Ship the checkout redesign. The reply box names the pull request with its chip; merging takes a second click.'),
         ('reject', 'Send a merge back with a note', 'Write what should change in the reply box. A task works on it and the merge question comes back.'),
@@ -47,11 +52,14 @@ USE_CASES = [
         ('handoff', 'Hand work to another workspace', 'Triage found the login email bug but cannot write to storefront; it becomes a goal in Delivery.'),
     ]),
     ('Follow the work', [
-        ('taskview', 'Open a task and see its code changes', 'Tasks on the right carry their PR chips; one opens in a tab next to Chat, on its changes.'),
-        ('single', 'A goal with one task', 'Its tab sits next to Chat from the start, so the changes are one click away.'),
+        ('taskview', 'Open a task and see its code changes', 'The task panel on the right; a task opens on its changes in place of the chat, and closes with the back arrow or another click.'),
+        ('pinned', 'Find your pull request stack', 'Code changes are pinned at the top of the panel, yours first, with #2341 stacked on #2318. Reviews are not code changes.'),
+        ('single', 'A goal with one task', 'Its task sits in the panel, one click from its changes.'),
         ('evidence', 'From a question to its evidence and back', '“See the changes” opens the diff with the question still below it.'),
+        ('jobs', 'Add a job to a recurring goal', '“Keep main green” runs nightly tests and an hourly smoke test; add a third job at its own interval.'),
+        ('tokens', 'Run out of tokens', 'With no backup agent, Mobile app sleeps until its limit resets; the message links to the agent settings.'),
         ('recurring', 'A recurring job reports in', 'The hourly smoke test turns its goal white; its runs live under Recurring.'),
-        ('manytasks', 'A goal with hundreds of tasks', 'Hundreds of reviews in one goal: the list keeps to what is running and the latest three; All tasks holds the rest, with filters and search.'),
+        ('manytasks', 'A goal with hundreds of tasks', 'Hundreds of reviews in one goal: the panel keeps to what is running and the latest three; “All tasks” keeps the full record, with filters and search.'),
         ('limit', 'Hit a usage limit and keep going', 'A quiet (i) by the workspace name; the backup carries on, and you can switch back.'),
         ('notify', 'Something new needs you while you work', 'Docs site turns bold in the sidebar while you read another goal. Nothing pops up.'),
         ('pause', 'Pause a workspace', 'For an hour, until tomorrow, or until you resume; updates wait for you.'),
@@ -75,6 +83,7 @@ USE_CASES = [
         ('ar-rereview', 'Re-review: resolve what was handled', '#809 comes back with your three comments answered; resolve the threads and approve.'),
         ('ar-ask', 'Ask the draft to check something', '“Check the migration too” adds a comment marked New under the migration’s line.'),
         ('ar-teach', 'Teach it what not to suggest', 'Dismiss a nit and choose “Don’t suggest this again”: it becomes a rule.'),
+        ('ar-mode', 'Send one project’s reviews automatically', 'Per project: admin-web sends as drafted, billing-api still waits for your accept.'),
         ('ar-auto', 'The automation drafts a new request', '#817 is checked out, tested and drafted while you watch; its page shows how much of its drafts you kept.'),
     ]),
     ('Notes: changes go straight to main', [
@@ -134,7 +143,7 @@ if (/theme=light/.test(location.hash)) { document.documentElement.classList.add(
 def proto_page(phone=False):
     body = topbar(PHONE if phone else PROTO) + '''<main class="wrapdoc%s">''' % (' phonedoc' if phone else '') + '''
 <h1 class="ptitle">Workspaces, goals, and a chat for each</h1>
-<p class="lede">Six workspaces on one afternoon. Every goal holds its tasks, pull requests, files and recurring work, and has its own chat; questions wait in its reply box. Click anything: what you do sticks, and new things arrive while you work, about one every twenty seconds. Pick a scenario for a one-line hint.</p>
+<p class="lede">Six workspaces on one afternoon; “Start from nothing” shows the first run. Every goal holds its tasks, pull requests, files and recurring work, and has its own chat; questions wait in its reply box. Click anything: what you do sticks, and new things arrive while you work, about one every twenty seconds. Pick a scenario for a one-line hint.</p>
 <div class="ctl"><span>Time</span><span class="clock" id="clock">12:10</span><button class="btn btn-quiet" id="next" type="button">Next event</button><button class="btn btn-ghost" id="auto" type="button" aria-pressed="true">Stop the clock</button><button class="btn btn-ghost" id="reset" type="button">Start the afternoon over</button><span id="left"></span></div>
 <button class="btn btn-quiet uc-toggle" id="uc-toggle" type="button" aria-expanded="false">Scenarios</button>
 <div class="uc" id="uc" aria-label="Scenarios"></div>
@@ -158,7 +167,19 @@ def index_page():
 <h1>Workspaces, goals, and a chat for each</h1>
 <p>One deep, clickable desktop prototype. A workspace has a manager, a workspace chat for setting things up, and goals. Every task, pull request, file, recurring job and question belongs to a goal, and each goal has its own chat, so updates about one thing never bury another.</p>
 <p class="bigs"><a class="big" href="%s">Open the desktop prototype →</a> <a class="big ghost" href="manager-goals-phone.html">Open the phone prototype →</a></p>
-<h2>New in this round: assisted review</h2>
+<h2>New in this round: chat first, tasks to the side</h2>
+<ul>
+<li><b>A first run.</b> With no workspace and no goal, cezar asks for one outcome and its projects; a workspace is made for them and the goal opens on its chat. An existing user instead lands in one default workspace with every project.</li>
+<li><b>No workspace overview.</b> A workspace opens on its chat; the sidebar lists its goals. A regular workspace sees only its own projects, managed right there (Manage, next to them).</li>
+<li><b>A goal is its chat.</b> No tabs and no “Chat” label. Its tasks sit in a panel on the right that folds away and scrolls; code changes are pinned on top, your pull requests first, with stacks shown, and a search finds a task or pull request. Reviews are not code changes.</li>
+<li><b>A task opens in place of the chat,</b> on its changes with their comments. The back arrow or another click on the task closes it. “Open in cezar” is now “Open full task”, and the model it ran on shows only on hover.</li>
+<li><b>Task cards in the chat are smaller.</b></li>
+<li><b>One-off or recurring, at a glance.</b> An icon by every goal; recurring is set per goal (⋯ → Kind), and a recurring goal can run several jobs at their own intervals: “Keep main green” has nightly tests and an hourly smoke test, and you can add more. “All tasks” keeps the full record of what ran.</li>
+<li><b>Reviews send per project.</b> Drafted comments go to GitHub only after you accept them, unless a project is set to send automatically.</li>
+<li><b>Out of tokens</b> says what happens next (sleep, or switch to the backup) and links to the agent settings where that is chosen.</li>
+<li>Kept for later, as discussed: the full task view, choosing a model from the chat, and the status dots.</li>
+</ul>
+<h2>Earlier in round 2: assisted review</h2>
 <ul>
 <li><b>A phone version.</b> The same prototype, the same afternoon and the same scenarios, drawn as stacked screens: workspaces, then a workspace’s goals, then a goal’s chat with Tasks one tap away. Questions still wait in the reply box at the bottom. On a phone, the desktop link opens it too.</li>
 <li><b>A sixth workspace, Reviews.</b> An automation finds the reviews requested from you, checks each branch out, runs the changed tests and drafts a summary, line comments and a verdict. It posts nothing: “Never post on GitHub without my send” is a locked rule.</li>

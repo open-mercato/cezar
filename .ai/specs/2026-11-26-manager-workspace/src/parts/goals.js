@@ -23,7 +23,8 @@ const gh = (d) => !!d && d.how === 'github';
 
 /* ============================== world helpers ============================== */
 function mgr(id, o) {
-  const m = Object.assign({ id, goals: {}, gorder: [], tasks: {}, prs: {}, assets: {}, recs: {}, decs: {}, handled: [], paused: null, onBackup: false, autonomy: 'routine', notify: 'decisions', every: 15, checked: '12:05', usage: { h5: 40, week: 30 }, starting: false, memory: [], rules: [], commits: {}, trunk: false, connectors: [] }, o);
+  const m = Object.assign({ id, goals: {}, gorder: [], tasks: {}, prs: {}, assets: {}, recs: {}, decs: {}, handled: [], paused: null, onBackup: false, autonomy: 'routine', notify: 'decisions', every: 15, checked: '12:05', usage: { h5: 40, week: 30 }, starting: false, memory: [], rules: [], commits: {}, trunk: false, connectors: [], sleeping: '', all: false }, o);
+  if (!m.onLimit) m.onLimit = m.agents && m.agents.backup ? 'backup' : 'sleep';
   m.ws = { id: '__ws', title: 'Workspace chat', chat: [], unread: false, lastAt: '', qDone: 0 };
   W.mgrs[id] = m; W.morder.push(id); return m;
 }
@@ -34,7 +35,7 @@ function task(m, id, o) {
   if (t.pr && m.prs[t.pr] && !m.prs[t.pr].tasks.includes(id)) m.prs[t.pr].tasks.push(id);
   return t;
 }
-function pr(m, n, o) { m.prs[n] = Object.assign({ n, files: [], tasks: [] }, o); return m.prs[n]; }
+function pr(m, n, o) { m.prs[n] = Object.assign({ n, files: [], tasks: [] }, o); if (o.by === m.name) m.prs[n].mine = true; return m.prs[n]; }
 function dec(m, id, o) { m.decs[id] = Object.assign({ id, state: 'open', ev: [] }, o); return m.decs[id]; }
 function rec(m, id, o) { m.recs[id] = Object.assign({ id, runs: [], report: 'Every result', on: true }, o); return m.recs[id]; }
 function say(g, o) { g.chat.push(Object.assign({ id: 'c' + (++W.seq) }, o)); if (o.at) g.lastAt = o.at; }
@@ -42,7 +43,7 @@ function say(g, o) { g.chat.push(Object.assign({ id: 'c' + (++W.seq) }, o)); if 
 /* ============================== the world ============================== */
 function build() {
   epoch++;
-  W = { clock: T0, seq: 0, prSeq: 2349, mgrs: {}, morder: [], events: [], held: {}, created: 0, flags: {}, notes: {} };
+  W = { clock: T0, seq: 0, prSeq: 2349, mgrs: {}, morder: [], events: [], held: {}, created: 0, flags: {}, notes: {}, kind: 'full' };
 
   /* ---------- Delivery ---------- */
   const dl = mgr('dl', { name: 'Delivery', role: 'Lands work on storefront, orders-api and mobile-app', color: '#2d2443', projects: [['storefront', 'write'], ['orders-api', 'write'], ['mobile-app', 'write']], agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Work', backup: 'Codex · gpt-5.5', backupAcct: 'Backup' }, usage: { h5: 78, week: 41 },
@@ -65,6 +66,8 @@ function build() {
     { f: 'tests/retry.idempotency.test.ts', s: '+64 −0', h: [['+', "it('never charges twice when a retry races the first call', async () => {"], ['+', '  expect(charges).toHaveLength(1)']] }] });
   task(dl, 'rv2318', { inline: [{ f: 'src/checkout/useRetry.ts', l: 42, code: "return fetch(url, { method: 'POST', body })", text: 'A retry here can charge the card twice. Send an Idempotency-Key with every attempt.', st: 'posted on GitHub' }, { f: 'src/checkout/CartSummary.tsx', l: 17, code: 'const tmpTotal = sum(lines)', text: 'Nit: name this subtotal.', st: 'dropped: nits only when you ask' }], gh: [{ who: 'ana-m', at: '10:02', text: 'Good catch on the retry. Fixing it now.' }, { who: 'ci-bot', at: '10:40', text: '14 of 14 checks passed.' }], goal: 'checkout', t: 'Review #2318', st: 'done', at: '09:41', proj: 'storefront', pr: 2318, diffOf: 2318, summary: 'Reviewed 23 files. One real problem: a retry could charge a card twice. One nitpick, skipped.', log: ['$ review #2318 (23 files)', 'important: retry without an idempotency key', 'nit: rename tmpTotal in CartSummary', 'done in 38 min'], findings: [['imp', 'A retry without an idempotency key can charge a card twice.', 'Fixed by “Fix review findings on #2318”.'], ['nit', 'Rename tmpTotal in CartSummary.', 'Skipped: nits only when you ask.']] });
   task(dl, 'fx2318', { goal: 'checkout', t: 'Fix review findings on #2318', st: 'done', at: '10:48', proj: 'storefront', pr: 2318, diff: '+38 −9', summary: 'Added an idempotency key to both retry paths, with a test that fails without it. Two commits.', log: ['edit src/checkout/useRetry.ts', 'add tests/retry.idempotency.test.ts', 'npm test -- retry  ✓ 14 passed', 'git push  2 commits'], files: [{ f: 'src/checkout/useRetry.ts', s: '+14 −9', h: [['-', "  return fetch(url, { method: 'POST', body })"], ['+', '  const key = idempotencyKey(cart.id, attempt)'], ['+', "  return fetch(url, { method: 'POST', body, headers: { 'Idempotency-Key': key } })"]] }, { f: 'tests/retry.idempotency.test.ts', s: '+24 −0', h: [['+', "it('never charges twice when a retry races the first call', async () => {"], ['+', '  await Promise.all([pay(cart), retry(cart)])'], ['+', '  expect(charges).toHaveLength(1)'], ['+', '})']] }] });
+  pr(dl, 2341, { goal: 'checkout', t: 'Checkout: remove the legacy steps', proj: 'storefront', st: 'open', checks: 'Waits for #2318', by: 'you', mine: true, base: 2318, size: '4 files · +6 −98', files: [{ f: 'src/checkout/legacy/ (3 files)', s: '+0 −98', h: [['-', 'export function CheckoutStepOne() {'], ['-', 'export function CheckoutStepTwo() {']] }, { f: 'src/checkout/index.ts', s: '+6 −0', h: [['+', "export { OnePage as Checkout } from './OnePage'"]] }] });
+  task(dl, 'legacy', { goal: 'checkout', t: 'Remove the legacy checkout steps', st: 'done', at: '11:30', proj: 'storefront', pr: 2341, diff: '+6 −98', summary: 'Removed the three old steps in a pull request stacked on #2318, so each can be reviewed alone.', files: dl.prs[2341].files, log: ['git checkout -b cez/legacy-steps cez/checkout-onepage', 'remove src/checkout/legacy/*', 'npm test -- checkout  ✓', 'opened #2341 on top of #2318'] });
   task(dl, 'rr2318', { inline: [], gh: [{ who: 'ana-m', at: '11:55', text: 'Thanks. Ready when you are.' }], goal: 'checkout', t: 'Re-review #2318', st: 'done', at: '11:52', proj: 'storefront', pr: 2318, diffOf: 2318, summary: 'Clean. The idempotency fix covers both retry paths.', findings: [], log: ['$ review #2318 (changes since 09:41)', 'no findings', 'checks: 14 of 14 pass'] });
   dec(dl, 'merge2318', { goal: 'checkout', kind: 'merge', at: '11:52', q: 'Merge the checkout redesign?', why: 'Two reviews, the second one clean, and all 14 checks pass. Merging finishes this goal.', yes: 'Merge', confirm: 'Press again to merge into main', ev: [['See the changes', 'diff:2318'], ['The first review', 'task:rv2318']], h: 'merge2318', pr: 2318 });
   say(checkout, { who: 'day', text: 'Today' });
@@ -302,7 +305,7 @@ function build() {
   W.events = [
     { id: 'rv2331', at: T0 + 2, mgr: 'dl', fn: () => { const t = dl.tasks.rv2331; t.st = 'done'; t.at = now(); t.findings = []; t.summary = 'Clean.'; dl.goals.reviews.state = 'Six reviewed today, all clean but #424, whose fix waits on the flaky test.'; dl.goals.reviews.next = 'On the next request'; dl.recs.reviews.last = `${now()} · #2331 · clean`; dl.recs.reviews.runs[0] = `${now()} · #2331 · clean`; post(dl, 'reviews', { who: 'task', task: 'rv2331', text: '#2331 (search suggestions): clean.' }); } },
     { id: 'beta', at: T0 + 4, mgr: 'ma', fn: () => { const t = ma.tasks.build013; t.st = 'done'; t.at = now(); t.summary = 'Built and checked on 6 devices. All checks pass.'; ma.goals.beta.steps = [['Build', 'done'], ['Checks', 'done'], ['Send', 'you']]; ma.goals.beta.state = 'Built and checked. Ready to send to testers.'; ma.goals.beta.next = 'Your yes'; post(ma, 'beta', { who: 'task', task: 'build013', text: 'Built and checked on 6 devices. All checks pass.' }); ask(ma, 'beta', { id: 'send013', kind: 'approve', q: 'Send build 0.13 to testers?', why: 'All checks pass on 6 devices, and 0.12 had no crashes in a week. 214 testers would get it.', yes: 'Send', confirm: 'Press again to send it', ev: [['What changed in 0.13', 'note:build013'], ['The build', 'task:build013']], h: 'send013' }); } },
-    { id: 'limit', at: T0 + 6, mgr: 'dl', fn: () => { dl.onBackup = true; dl.usage.h5 = 100; const t = dl.tasks.profile; if (t.st === 'running') { t.agent = 'Codex · gpt-5.5'; t.account = 'Backup'; } post(dl, 'search', { who: 'quiet', text: `The Work account reached its 5-hour limit at ${now()}. Profiling carries on with the Backup account (Codex) until Work resets at 15:00.` }); } },
+    { id: 'limit', at: T0 + 6, mgr: 'dl', fn: () => { dl.onBackup = true; dl.usage.h5 = 100; const t = dl.tasks.profile; if (t.st === 'running') { t.agent = 'Codex · gpt-5.5'; t.account = 'Backup'; } post(dl, 'search', { who: 'quiet', cfg: true, text: `The Work account ran out of tokens at ${now()}. Profiling carries on with the Backup account (Codex) until Work resets at 15:00, as set in the agent settings.` }); } },
     { id: 'handoff', at: T0 + 8, mgr: 'tb', fn: () => { const t = tb.tasks.repro; t.st = 'done'; t.at = now(); t.summary = 'Found it: when a mail provider answers 451 (try again later), the reset email is dropped instead of retried.'; t.log.push('C: 451 try again later → dropped, never retried'); tb.goals.login.steps = [['Reproduce', 'done'], ['Find the cause', 'done'], ['Hand over', 'you']]; tb.goals.login.state = 'Found the cause: a 451 from the mail provider drops the email.'; tb.goals.login.next = 'Your call on who fixes it'; post(tb, 'login', { who: 'task', task: 'repro', text: 'Found it: a 451 (try again later) from the mail provider drops the email instead of retrying.' }); ask(tb, 'login', { id: 'handoff', kind: 'handoff', q: 'Hand the fix to Delivery?', why: 'The fix is a retry in storefront’s mailer. Triage can only read storefront; Delivery can write there and already watches it.', yes: 'Hand it over', alt: 'Keep it here', ev: [['See what I found', 'task:repro']], h: 'handoff' }); } },
     { id: 'smoke', at: T0 + 10, mgr: 'dl', fn: () => smokeReport(dl) },
     { id: 'searchq', at: T0 + 12, mgr: 'dl', fn: () => { const t = dl.tasks.profile; t.st = 'done'; t.at = now(); t.summary = 'p95 is 640 ms; 61% of it is a sequential scan in products_fulltext.'; dl.goals.search.steps = [['Measure', 'done'], ['Propose', 'you'], ['Fix', 'todo'], ['Verify', 'todo']]; dl.goals.search.state = 'Measured: 61% of the time is one slow query. Two ways to fix it.'; dl.goals.search.next = 'Your call'; post(dl, 'search', { who: 'task', task: 'profile', text: 'p95 is 640 ms. 61% of it is a sequential scan in products_fulltext.' }); ask(dl, 'search', { id: 'searchq', kind: 'question', q: 'Add a search index, or cache the results?', why: 'An index brings p95 to about 210 ms and needs a migration. Caching gets to about 290 ms with no schema change, but slow searches stay slow when the cache is cold.', opts: ['Add the index', 'Cache the results'], ev: [['See the profile', 'task:profile']], h: 'searchq' }); } },
@@ -361,7 +364,7 @@ const streak = (h) => `<span class="streak" title="The last ${Math.min(30, h.len
 function smokeReport(m) { const r = m.recs.smoke; r.last = `${now()} · 38 checks passed`; r.runs.unshift(`${now()} · passed`); if (r.hist) r.hist.unshift('p'); if (r.total) r.total++; post(m, 'green', { who: 'rec', rec: 'smoke', text: 'Smoke test passed: 38 checks in 41 seconds.' }); }
 
 /* ============================== state ============================== */
-function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {}, pList: false, pws: false, ptab: 'manager', rvOpen: {}, rvWhy: {}, rvEdit: null, rvOwn: null, rvJump: null }; }
+function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {}, pList: false, pws: false, ptab: 'manager', panel: true, sideDone: false, pnlQ: '', addJob: null, jobName: '', jobEvery: 0, first: null, firstErr: '', rvOpen: {}, rvWhy: {}, rvEdit: null, rvOwn: null, rvJump: null }; }
 
 /* ============================== derived ============================== */
 const RANK = { connector: 0, merge: 0, approve: 0, job: 0, signin: 1, failure: 2, handoff: 3, question: 3, go: 3, review: 4, enable: 5 };
@@ -383,6 +386,7 @@ function taskForPr(m, n) { const ts = Object.values(m.tasks).filter((t) => Strin
 function needHeads(m) { const gids = [...new Set(loudDecs(m).map((d) => d.goal))]; return gids.map((gid) => loudDecs(m, gid)[0]).sort((a, b) => ((RANK[a.kind] ?? 3) - (RANK[b.kind] ?? 3)) || byAt(a, b)); }
 function mgrLine(m) {
   if (m.starting) return 'Getting started…';
+  if (m.sleeping) return `Out of tokens · sleeps ${m.sleeping}`;
   if (m.paused) return `Paused ${m.paused}`;
   const n = loudDecs(m).length;
   if (n) return n === 1 ? 'One thing needs you' : `${word(n)} things need you`;
@@ -400,6 +404,9 @@ function invStat(s) { const pa = /\+(\d+)/.exec(s), pr2 = /[−-](\d+)/.exec(s);
 function commitChip(c) { return `<button class="chip-ref ${c.reverted ? 't-closed' : 't-neutral'}" data-act="toast" data-v="In cezar this opens commit ${c.sha} on GitHub." title="Commit ${c.sha} on main · ${esc(c.msg)}${c.reverted ? ' · reverted' : ''}" aria-label="Open commit ${c.sha}">${I('commit')}${c.sha}${I('ext')}</button>`; }
 const diffBlock = (f) => `<div class="diff"><div class="fh"><span>${esc(f.f)}</span><span>${f.isNew ? 'new · ' : ''}${esc(f.s)}</span></div>${f.h.map(([s, l]) => `<div class="ln ${s === '+' ? 'a' : s === '-' ? 'd' : ''}"><span class="s">${s}</span>${esc(l)}</div>`).join('')}</div>`;
 const isReview = (t) => /^(re-)?review #/i.test(t.t);
+/* Pinned at the top of the panel: tasks that change code. A review changes none (round 3). */
+const isCode = (m, t) => !isReview(t) && !t.draft && !!(t.pr || t.commit || t.diff || (t.files && t.files.length));
+const ALLKNOWN = ['storefront', 'orders-api', 'mobile-app', 'docs-site', 'billing-api', 'admin-web'];
 function verdict(t) {
   if (t.draft) return draftVerdict(t);
   if (LIVE.includes(t.st)) return { tone: 'run', short: 'Reviewing', long: 'Reviewing now. The result will be here.' };
@@ -812,22 +819,22 @@ function sidebar() {
     if (!cur) return row;
     const dn = doneGoals(m);
     const wsCls = loudDecs(m, '__ws').length ? 'is-need' : m.ws.unread ? 'is-new' : '';
-    return row + `<div class="gnav"><button class="grow-btn ${S.view === 'home' ? '' : wsCls}" aria-current="${S.view === 'home'}" data-act="home" data-uc="nav-home"><span class="soft">${I('home', 's12')}</span><span class="t">Overview</span></button>${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done" data-act="show-done" data-uc="nav-done"><span class="soft">${I('check', 's12')}</span><span class="t">${word(dn.length)} done</span></button>` : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
+    return row + `<div class="gnav"><button class="grow-btn ${S.view === 'home' ? '' : wsCls}" aria-current="${S.view === 'home'}" data-act="home" data-uc="nav-home"><span class="soft">${I('msg', 's12')}</span><span class="t">Workspace chat</span></button>${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done" data-act="side-done" data-uc="nav-done"><span class="soft">${I(S.sideDone ? 'down' : 'chev', 's12')}</span><span class="t">${word(dn.length)} done</span></button>${S.sideDone ? dn.map((gid) => navGoal(m, gid)).join('') : ''}` : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
   }).join('');
-  return `<aside class="side"><div class="side-top"><span class="wordmark">cezar</span><span class="clk" title="Time in this prototype">${now()}</span></div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab">Workspaces</div>${rows}</div><div class="side-foot"><button class="mrow" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button><div class="foot-icons"><button class="iconbtn" data-act="toast" data-v="In cezar this opens Global settings." aria-label="Settings" title="Settings" data-uc="global-settings">${I('gear')}</button><button class="iconbtn" data-act="toast" data-v="In cezar this opens your phone: paired, notifications on." aria-label="Your phone" title="Your phone" data-uc="phone">${I('phone')}</button></div></div></aside>`;
+  return `<aside class="side"><div class="side-top"><span class="wordmark">cezar</span><span class="clk" title="Time in this prototype">${now()}</span></div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab">Workspaces</div>${rows || '<p class="side-empty">No workspaces yet.</p>'}</div><div class="side-foot"><button class="mrow" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button><div class="foot-icons"><button class="iconbtn" data-act="toast" data-v="In cezar this opens Global settings." aria-label="Settings" title="Settings" data-uc="global-settings">${I('gear')}</button><button class="iconbtn" data-act="toast" data-v="In cezar this opens your phone: paired, notifications on." aria-label="Your phone" title="Your phone" data-uc="phone">${I('phone')}</button></div></div></aside>`;
 }
 function navGoal(m, gid) {
   const g = m.goals[gid];
   const cur = S.view === 'goal' && S.goal === gid;
   const cls = cur ? '' : goalNeeds(m, gid) ? 'is-need' : g.unread ? 'is-new' : '';
-  return `<button class="grow-btn ${cls}" aria-current="${cur}" data-act="goal" data-id="${gid}" data-uc="nav-goal-${gid}" title="${esc(g.title)}"><span class="soft">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's12')}</span><span class="t">${esc(g.title)}</span></button>`;
+  return `<button class="grow-btn ${cls} ${g.done ? 'gdone' : ''}" aria-current="${cur}" data-act="goal" data-id="${gid}" data-uc="nav-goal-${gid}" title="${esc(g.title)} · ${g.kind === 'ongoing' ? 'recurring' : 'one-off'}"><span class="soft kindic" aria-label="${g.kind === 'ongoing' ? 'Recurring' : 'One-off'}">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's12')}</span><span class="t">${esc(g.title)}</span></button>`;
 }
 function header() {
   const m = M();
   const chips = [];
   if (m.paused) chips.push(`<button class="chip" data-act="resume" data-uc="resume">Paused ${esc(m.paused)} · Resume</button>`);
   const info = m.onBackup ? `<span class="anchor"><button class="ibtn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account" title="Answering with the backup account">${I('info')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
-  const back = `<span class="bk">${I('back', 's12')}Overview</span>`;
+  const back = `<span class="bk">${I('back', 's12')}Workspace chat</span>`;
   const sub = S.view === 'settings' ? `${back} · Settings` : S.view === 'goal' || S.view === 'ws' ? back : esc(m.role);
   const tools = S.view === 'home' ? `<button class="btn btn-ghost btn-sm" data-act="check-now" data-uc="check-now">${I('refresh', 's14')}Check now</button>${m.paused ? '' : `<span class="anchor"><button class="btn btn-ghost btn-sm" data-act="pause-menu" data-uc="pause-btn">${I('pause', 's14')}Pause</button>${S.menu === 'pause' ? pauseMenu() : ''}</span>`}` : '';
   return `<div class="mhead"><button class="whobtn" data-act="home" data-uc="who">${avatar(30, m.color)}<span class="who"><b>${esc(m.name)}</b><span>${sub}</span></span></button>${info}<div class="hright">${chips.join('')}${tools}<button class="iconbtn" data-act="settings" aria-label="Settings for ${esc(m.name)}" title="Workspace settings" data-uc="settings">${I('set')}</button></div></div>`;
@@ -860,24 +867,7 @@ function decAction(m, d, primary) {
   const armed = S.armed === d.id;
   return `<button class="btn ${cls} btn-sm ${armed ? 'armed' : ''}" data-act="decide" data-id="${d.id}" ${uc}>${esc(armed ? d.confirm : d.yes)}</button>`;
 }
-function overview() {
-  const m = M();
-  const act = activeGoals(m).slice().sort((a, b) => (goalNeeds(m, b) ? 1 : 0) - (goalNeeds(m, a) ? 1 : 0));
-  const dn = doneGoals(m);
-  const projs = m.projects.map((p) => p[0]).join(', ');
-  const calm = !loudDecs(m).length;
-  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(projs)}…</p>` : `<p class="hstatus">${m.paused ? `Paused ${esc(m.paused)}: running tasks finish, nothing new starts. ` : ''}${calm ? '<b class="calm">Nothing needs you.</b> ' : ''}${act.length ? `Working on ${word(act.length, true)} ${act.length === 1 ? 'goal' : 'goals'} in ${esc(projs)}.${m.trunk ? ' Changes go straight to main, no pull requests.' : ''}` : `Connected to ${esc(projs)}. Tell me about the first goal in the chat.`} Last check ${esc(m.checked)}.</p>`;
-  const held = (W.held[m.id] || []).length;
-  const heldLine = held ? `<p class="hstatus held">${word(held)} ${held === 1 ? 'update is' : 'updates are'} waiting until you resume.</p>` : '';
-  const row = (gid) => { const g = m.goals[gid]; const nd = goalNeeds(m, gid); return `<tr class="${nd ? 'is-need' : ''} ${g.unread ? 'is-new' : ''} ${g.done ? 'done' : ''}" data-act="goal" data-id="${gid}" data-uc="row-${gid}"><td class="g"><span class="in"><span class="kindic">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span><span>${esc(g.title)}</span></span></td><td>${esc(g.state)}</td><td>${workCell(m, g)}</td><td class="next">${esc(g.next || '')}</td><td class="when">${esc(g.lastAt || '')}</td></tr>`; };
-  const table = act.length || dn.length ? `<div class="h2">Goals<span class="r"><button class="tbtn" data-act="new-goal">${I('plus', 's12')}New goal</button></span></div><table class="gt"><thead><tr><th style="width:27%">Goal</th><th>Where it stands</th><th style="width:19%">Work</th><th style="width:15%">Next</th><th style="width:9%">Updated</th></tr></thead><tbody>${act.map(row).join('')}${!S.doneFold ? dn.map(row).join('') : ''}</tbody></table>${dn.length ? `<button class="fold" data-act="fold-done" data-uc="fold-done">${I(S.doneFold ? 'chev' : 'down', 's12')}${word(dn.length)} done</button>` : ''}` : '';
-  const n = m.handled.length;
-  const foot = n ? `<div class="hfoot"><span>I took care of ${word(n, true)} ${n === 1 ? 'thing' : 'things'} today without asking you. <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">See them</button></span></div>` : '';
-  const chat = `<aside class="ovchat" aria-label="Workspace chat"><div class="ovh"><b>Workspace chat</b><span>${m.trunk ? 'Rules, records and recurring work. Facts go straight to main.' : 'Projects, rules and recurring work. New work becomes a goal.'}</span></div><div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div><div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></aside>`;
-  return `<div class="ovw"><div class="scroll" data-keep="home-${m.id}"><div class="home">${status}${heldLine}${table}${foot}</div></div>${chat}</div>`;
-}
 
-/* ============================== rendering: goal and workspace chat ============================== */
 const KLABEL = { connector: 'Needs your approval', merge: 'Needs your approval', enable: 'Needs your approval', approve: 'Needs your approval', job: 'Needs your approval', question: 'Needs your answer', review: 'Ready for your review', failure: 'A task failed', signin: 'Needs a sign-in', handoff: 'Needs your call', go: 'Needs your go-ahead', route: 'Where should this go?', send: 'Ready to send' };
 const PH = { connector: 'Or say what you want instead…', merge: 'Or say what should change before it merges…', review: 'Or say what should change…', enable: 'Or say what you want instead…', approve: 'Or say what you want instead…', job: 'Or say what you want instead…', failure: 'Or tell it what to try instead…', handoff: 'Or say what to do instead…', signin: 'Or write to the workspace…', go: 'Or add a note…', question: 'Or answer in your own words…', route: 'Or say something else…' };
 function responseArea(m, gid, mode, t) {
@@ -922,7 +912,7 @@ function msgHTML(m, c, inTask) {
   if (c.who === 'day') return `<div class="day">${esc(c.text)}</div>`;
   if (c.who === 'you') return `<div class="mu" id="m-${c.id}">${c.to && !inTask ? `<span class="to">To ${esc(c.to)}</span>` : ''}${esc(c.text)}</div>`;
   if (c.who === 'mgr') { const lg = c.link && m.goals[c.link]; return `<div class="mm" id="m-${c.id}"><span class="meta">${esc(m.name)} · ${esc(c.at || '')}</span>${esc(c.text)}${lg ? `<button class="golink" data-act="goal" data-id="${c.link}">${I(lg.kind === 'ongoing' ? 'repeat' : 'target', 's12')}${esc(lg.title)}${I('chev', 's12')}</button>` : ''}</div>`; }
-  if (c.who === 'quiet') { const lg = c.link && m.goals[c.link]; return `<div class="mq" id="m-${c.id}"><span>${esc(c.at || '')}</span><span>${esc(c.text)}${lg ? ` <button class="linkbtn" data-act="goal" data-id="${c.link}">Open it</button>` : ''}${c.all ? ` <button class="linkbtn" data-act="tab" data-v="all" data-uc="mq-all">All tasks</button>` : ''}</span></div>`; }
+  if (c.who === 'quiet') { const lg = c.link && m.goals[c.link]; return `<div class="mq" id="m-${c.id}"><span>${esc(c.at || '')}</span><span>${esc(c.text)}${lg ? ` <button class="linkbtn" data-act="goal" data-id="${c.link}">Open it</button>` : ''}${c.all ? ` <button class="linkbtn" data-act="tab" data-v="all" data-uc="mq-all">All tasks</button>` : ''}${c.cfg ? ` <button class="linkbtn" data-act="cfg-link" data-uc="cfg-link">Agent settings</button>` : ''}</span></div>`; }
   if (c.who === 'dec') { const d = m.decs[c.dec]; if (!d || (d.state === 'open' && openDecs(m, d.goal)[0] !== d)) return ''; const p = d.pr && m.prs[d.pr]; const chip = p ? ' ' + prChip(p) : ''; return `<div class="mq ${d.state === 'open' ? 'askq' : ''}" id="m-${d.id}"><span>${esc(c.at || '')}</span><span>${d.state === 'open' ? `Asked you: <b>${esc(d.kind === 'send' ? chatQ(m, d) : d.q)}</b>${chip} <span class="soft">· in the reply box</span>` : `Asked: ${esc(d.q)}${chip}${gh(d) ? ' <span class="soft">· merged on GitHub</span>' : ''}`}</span></div>`; }
   if (c.who === 'change') {
     const k = m.commits[c.commit]; if (!k) return '';
@@ -939,24 +929,23 @@ function msgHTML(m, c, inTask) {
 function goalMenu(m, g) {
   const aut = { '': 'Like the workspace', ask: 'Asks first', routine: 'Handles the routine', all: 'Handles all it may' };
   const nt = { '': 'Like the workspace', decisions: 'Decisions only', everything: 'Everything', off: 'Off' };
-  return `<div class="pop wide" role="menu"><div class="ph">This goal</div><label class="prow2"><span>Does alone</span><select class="sel" data-act-change="goal-autonomy">${Object.keys(aut).map((k) => `<option value="${k}" ${g.autonomy === k ? 'selected' : ''}>${aut[k]}</option>`).join('')}</select></label><label class="prow2"><span>Notify me</span><select class="sel" data-act-change="goal-notify">${Object.keys(nt).map((k) => `<option value="${k}" ${g.notify === k ? 'selected' : ''}>${nt[k]}</option>`).join('')}</select></label><div class="psep"></div>${g.done ? '<button data-act="goal-reopen" data-uc="goal-reopen">Reopen this goal</button>' : '<button data-act="goal-close" data-uc="goal-close">Close this goal</button>'}</div>`;
+  return `<div class="pop wide" role="menu"><div class="ph">This goal</div><label class="prow2"><span>Kind</span><select class="sel" data-act-change="goal-kind" data-uc="goal-kind"><option value="once" ${g.kind !== 'ongoing' ? 'selected' : ''}>One-off</option><option value="ongoing" ${g.kind === 'ongoing' ? 'selected' : ''}>Recurring</option></select></label><label class="prow2"><span>Does alone</span><select class="sel" data-act-change="goal-autonomy">${Object.keys(aut).map((k) => `<option value="${k}" ${g.autonomy === k ? 'selected' : ''}>${aut[k]}</option>`).join('')}</select></label><label class="prow2"><span>Notify me</span><select class="sel" data-act-change="goal-notify">${Object.keys(nt).map((k) => `<option value="${k}" ${g.notify === k ? 'selected' : ''}>${nt[k]}</option>`).join('')}</select></label><div class="psep"></div>${g.done ? '<button data-act="goal-reopen" data-uc="goal-reopen">Reopen this goal</button>' : '<button data-act="goal-close" data-uc="goal-close">Close this goal</button>'}</div>`;
 }
 function goalHead(m, g, slim) {
   const nd = goalNeeds(m, g.id);
   const menu = S.menu === 'goal' ? goalMenu(m, g) : '';
-  const ctl = `<div class="gctl">${g.done ? '' : `<button class="btn btn-ghost btn-sm" data-act="goal-pause" data-uc="goal-pause">${I(g.paused ? 'play' : 'pause', 's14')}${g.paused ? 'Resume goal' : 'Pause goal'}</button>`}<span class="anchor"><button class="iconbtn" data-act="goal-menu" aria-label="More for this goal" title="Goal settings, close" data-uc="goal-menu">${I('more')}</button>${menu}</span></div>`;
-  const title = `<div class="ghr"><h2>${esc(g.title)}${g.paused ? '<span class="pz">Paused</span>' : ''}${g.done ? `<span class="pz">Done ${esc(lc(g.done))}</span>` : ''}</h2>${ctl}</div>`;
+  const has = goalTasks(m, g.id).length || goalRecs(m, g.id).length || g.kind === 'ongoing';
+  const pnl = has ? `<button class="iconbtn ${S.panel === false ? '' : 'on'}" data-act="panel-toggle" data-uc="panel-toggle" aria-pressed="${S.panel !== false}" aria-label="${S.panel === false ? 'Show' : 'Hide'} the task panel" title="${S.panel === false ? 'Show' : 'Hide'} tasks">${I('list')}</button>` : '';
+  const ctl = `<div class="gctl">${g.done ? '' : `<button class="btn btn-ghost btn-sm" data-act="goal-pause" data-uc="goal-pause">${I(g.paused ? 'play' : 'pause', 's14')}${g.paused ? 'Resume goal' : 'Pause goal'}</button>`}<span class="anchor"><button class="iconbtn" data-act="goal-menu" aria-label="More for this goal" title="Goal settings, close" data-uc="goal-menu">${I('more')}</button>${menu}</span>${pnl}</div>`;
+  const kind = `<span class="gkind" title="${g.kind === 'ongoing' ? 'Recurring goal' : 'One-off goal'}" aria-label="${g.kind === 'ongoing' ? 'Recurring goal' : 'One-off goal'}">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span>`;
+  const title = `<div class="ghr"><h2>${kind}${esc(g.title)}${g.paused ? '<span class="pz">Paused</span>' : ''}${g.done ? `<span class="pz">Done ${esc(lc(g.done))}</span>` : ''}</h2>${ctl}</div>`;
   if (slim) return `<div class="ghead slim">${title}</div>`;
-  return `<div class="ghead">${title}<p class="purpose">${esc(g.purpose)}</p><div class="now"><span class="st">${esc(g.state)}</span>${g.next && !g.done ? `<span class="nx ${nd ? 'you' : ''}">Next: ${esc(lc(g.next))}</span>` : ''}</div></div>`;
+  const jobs = goalRecs(m, g.id);
+  const jl = g.kind === 'ongoing' ? `<p class="gjobs">${I('repeat', 's12')}Recurring${jobs.length ? ` · ${jobs.map((r) => `${esc(r.t)} <span class="soft">${esc(lc(r.how))}</span>`).join(' · ')}` : ` · ${esc(lc(g.cadence || 'on a schedule'))}`}</p>` : '';
+  return `<div class="ghead">${title}${jl}<div class="now"><span class="st">${esc(g.state)}</span>${g.next && !g.done ? `<span class="nx ${nd ? 'you' : ''}">Next: ${esc(lc(g.next))}</span>` : ''}</div></div>`;
 }
-function tabBar(m, g, ts) {
-  const pinned = ts.length === 1 ? ts[0] : null;
-  const openT = S.tab !== 'chat' && S.tab !== 'all' ? m.tasks[S.tab] : null;
-  const allTab = ts.length > 8 ? `<span class="tab ${S.tab === 'all' ? 'on' : ''}"><button role="tab" aria-selected="${S.tab === 'all'}" data-act="tab" data-v="all" data-uc="tab-all">${I('list', 's12')}All tasks<span class="tstat">${ts.length}</span></button></span>` : '';
-  const tab = (t, closable) => { const sel = S.tab === t.id; const st = isReview(t) ? verdict(t).short : taskStat(m, t); return `<span class="tab ${sel ? 'on' : ''}"><button role="tab" aria-selected="${sel}" data-act="tab" data-v="${t.id}" data-uc="tab-${t.id}" title="${esc(t.t)}"><span class="dot ${tdot(t)}"></span><span class="tl">${esc(t.t)}</span>${st ? `<span class="tstat">${esc(st)}</span>` : ''}</button>${closable ? `<button class="tx" data-act="tab-close" aria-label="Close this task" data-uc="tab-close">${I('x', 's12')}</button>` : ''}</span>`; };
-  const chat = `<span class="tab ${S.tab === 'chat' ? 'on' : ''}"><button role="tab" aria-selected="${S.tab === 'chat'}" data-act="tab" data-v="chat" data-uc="tab-chat" class="${g.tabNew && S.tab !== 'chat' ? 'is-new' : ''}">${I('msg', 's12')}Chat</button></span>`;
-  return `<div class="tabs" role="tablist">${chat}${allTab}${pinned ? tab(pinned, false) : ''}${openT && (!pinned || openT.id !== pinned.id) ? tab(openT, true) : ''}</div>`;
-}
+
+
 function taskView(m, g, t) {
   const files = taskFiles(m, t); const st = taskStat(m, t);
   const asset = t.asset && m.assets[t.asset];
@@ -973,8 +962,9 @@ function taskView(m, g, t) {
   const sub = subs.some(([k]) => k === S.sub) ? S.sub : subs[0][0];
   S.shownSub = sub;
   const p = t.pr && m.prs[t.pr];
-  const acts = `${t.st === 'failed' ? `<button class="btn btn-quiet btn-sm" data-act="task-retry" data-id="${t.id}" data-uc="task-retry">Retry</button>` : ''}${t.st === 'running' ? `<button class="btn btn-quiet btn-sm" data-act="task-stop" data-id="${t.id}" data-uc="task-stop">Stop</button>` : ''}<button class="btn btn-ghost btn-sm" data-act="toast" data-v="In cezar this opens the task’s own page: its full thread, diff and files.">${I('ext', 's14')}Open in cezar</button>`;
-  const head = `<div class="tv-head"><div class="grow"><p class="tv-st"><span class="dot ${tdot(t)}"></span>${tlabel(t)} ${LIVE.includes(t.st) ? 'since' : '·'} ${t.day ? esc(t.day) + ' ' : ''}${esc(t.at)}<span class="soft">·</span>${esc(t.agent)}<span class="soft">·</span>${esc(t.account)} account</p><p class="tv-meta">${p ? prChip(p) : ''}${cmt ? commitChip(cmt) : ''}${asset ? assetChip(asset) : ''}${rv ? vdPill(t) : ''}${st && !rv ? `<span class="mono">${esc(st)}</span>` : ''}<span class="mono soft">${I('branch', 's12')} ${m.trunk ? 'main' : esc(t.branch)}</span></p></div><div class="acts">${acts}</div></div>`;
+  const acts = `${t.st === 'failed' ? `<button class="btn btn-quiet btn-sm" data-act="task-retry" data-id="${t.id}" data-uc="task-retry">Retry</button>` : ''}${t.st === 'running' ? `<button class="btn btn-quiet btn-sm" data-act="task-stop" data-id="${t.id}" data-uc="task-stop">Stop</button>` : ''}<button class="btn btn-ghost btn-sm" data-act="toast" data-v="In cezar this opens the full task: its whole thread, diff and files." data-uc="open-full">${I('ext', 's14')}Open full task</button>`;
+  const back = `<button class="iconbtn tv-back" data-act="tab-close" data-uc="tab-close" aria-label="Back to the chat" title="Back to the chat">${I('back')}</button>`;
+  const head = `<div class="tv-head">${back}<div class="grow"><p class="tv-t">${esc(t.t)}</p><p class="tv-st"><span class="dot ${tdot(t)}"></span>${tlabel(t)} ${LIVE.includes(t.st) ? 'since' : '·'} ${t.day ? esc(t.day) + ' ' : ''}${esc(t.at)}<span class="tv-model">· ran on ${esc(t.agent)} · ${esc(t.account)} account</span></p><p class="tv-meta">${p ? prChip(p) : ''}${cmt ? commitChip(cmt) : ''}${asset ? assetChip(asset) : ''}${rv ? vdPill(t) : ''}${st && !rv ? `<span class="mono">${esc(st)}</span>` : ''}<span class="mono soft">${I('branch', 's12')} ${m.trunk ? 'main' : esc(t.branch)}</span></p></div><div class="acts">${acts}</div></div>`;
   const subbar = `<div class="subtabs" role="tablist">${subs.map(([k, l]) => `<button role="tab" aria-selected="${sub === k}" data-act="sub" data-v="${k}" data-uc="sub-${k}">${l}</button>`).join('')}</div>`;
   let body = '';
   if (sub === 'draft') {
@@ -1005,23 +995,41 @@ function reviewBody(m, t) {
 function goalPage() {
   const m = M(); const g = m.goals[S.goal];
   const ts = goalTasks(m, g.id); const recs = goalRecs(m, g.id);
-  const showRail = ts.length > 1 || recs.length > 0;
-  const t = S.tab !== 'chat' && S.tab !== 'all' ? m.tasks[S.tab] : null;
+  const showPanel = (ts.length || recs.length || g.kind === 'ongoing') && S.panel !== false;
+  const t = !['chat', 'all', 'tasks'].includes(S.tab) ? m.tasks[S.tab] : null;
   const body = S.tab === 'all' ? allTasksView(m, g, ts) : t ? taskView(m, g, t) : `<div class="conv" data-keep="conv-${g.id}">${g.chat.map((c) => msgHTML(m, c)).join('')}</div>`;
-  return `<div class="gpage ${showRail ? '' : 'norail'}"><div class="gmain">${goalHead(m, g, !!t || S.tab === 'all')}${tabBar(m, g, ts)}${body}<div class="gcompose">${responseArea(m, g.id, S.tab === 'all' ? 'all' : t ? 'task' : 'goal', t)}</div></div>${showRail ? rail(m, g, ts, recs) : ''}</div>`;
+  return `<div class="gpage ${showPanel ? '' : 'norail'}"><div class="gmain">${goalHead(m, g, !!t || S.tab === 'all')}${body}<div class="gcompose">${responseArea(m, g.id, S.tab === 'all' ? 'all' : t ? 'task' : 'goal', t)}</div></div>${showPanel ? rail(m, g, ts, recs) : ''}</div>`;
 }
+
 function rail(m, g, ts, recs) {
-  const live = ts.filter((t) => LIVE.includes(t.st));
-  const fin = ts.filter((t) => !LIVE.includes(t.st)).sort((a, b) => b.ord - a.ord);
-  const many = ts.length > 8;
-  const shown = many ? fin.slice(0, 3) : fin;
-  const sec = (title, body) => `<div class="rsec"><h4>${title}</h4>${body}</div>`;
-  const row = (t) => { const p = t.pr && m.prs[t.pr]; const cmt = t.commit && m.commits[t.commit]; const rv = isReview(t); const st = rv ? '' : taskStat(m, t); return `<div class="ritem ${S.tab === t.id ? 'on' : ''}" role="button" tabindex="0" data-act="tab" data-v="${t.id}" data-uc="rail-task-${t.id}"><span class="dot ${tdot(t)}"></span><span class="grow"><span class="rt">${esc(t.t)}</span><span class="sub">${p ? prChip(p) : ''}${cmt ? commitChip(cmt) : ''}${rv ? vdPill(t) : ''}${t.asset && m.assets[t.asset] ? assetChip(m.assets[t.asset]) : ''}${st ? `<span class="mono">${esc(st)}</span>` : ''}<span>${tlabel(t)} ${t.day ? esc(t.day) + ' ' : ''}${esc(t.at)}</span></span></span></div>`; };
-  const more = many ? `<button class="rall" data-act="tab" data-v="all" data-uc="rail-all"><span>${fin.length - shown.length} earlier</span><span class="grow"></span><span>All tasks</span>${I('chev', 's12')}</button>` : '';
-  const rows = [...live, ...shown].map(row).join('') + more;
+  const q = (S.pnlQ || '').trim().toLowerCase();
+  const hay = (t) => { const p = t.pr && m.prs[t.pr]; return `${t.t} ${p ? `#${p.n} ${p.t} ${p.by}` : ''}`.toLowerCase(); };
+  const match = (t) => !q || hay(t).includes(q);
+  const mine = (p) => !!p && (p.mine || p.by === 'you');
+  const code = ts.filter((t) => isCode(m, t));
+  const rootOf = (p) => p.base || p.n;
+  const myRoots = new Set(code.map((t) => t.pr && m.prs[t.pr]).filter((p) => mine(p)).map(rootOf));
+  const prKey = (t) => { const p = t.pr && m.prs[t.pr]; if (!p) return [2, 0, -t.ord]; return [myRoots.has(rootOf(p)) ? 0 : 1, rootOf(p), p.base ? 1 : 0, -t.ord]; };
+  const cmp = (a, b) => { const x = prKey(a), y = prKey(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1; } return 0; };
+  const codeShown = code.filter(match).sort(cmp);
+  const other = ts.filter((t) => !isCode(m, t));
+  const live = other.filter((t) => LIVE.includes(t.st));
+  const fin = other.filter((t) => !LIVE.includes(t.st)).sort((a, b) => b.ord - a.ord);
+  const many = other.length > 8 && !q;
+  const otherShown = q ? other.filter(match).sort((a, b) => b.ord - a.ord) : [...live, ...(many ? fin.slice(0, 3) : fin)];
+  const row = (t) => { const p = t.pr && m.prs[t.pr]; const cmt = t.commit && m.commits[t.commit]; const rv = isReview(t); const st = rv ? '' : taskStat(m, t); const stack = p && p.base ? `<span class="stk" title="Stacked on #${p.base}">↳ on #${p.base}</span>` : ''; return `<div class="ritem ${S.tab === t.id ? 'on' : ''} ${p && p.base ? 'stacked' : ''}" role="button" tabindex="0" data-act="tab" data-v="${t.id}" data-uc="rail-task-${t.id}" aria-pressed="${S.tab === t.id}"><span class="dot ${tdot(t)}"></span><span class="grow"><span class="rt">${esc(t.t)}</span><span class="sub">${p ? prChip(p) : ''}${stack}${mine(p) ? '<span class="yours">Yours</span>' : ''}${cmt ? commitChip(cmt) : ''}${rv ? vdPill(t) : ''}${t.asset && m.assets[t.asset] ? assetChip(m.assets[t.asset]) : ''}${st ? `<span class="mono">${esc(st)}</span>` : ''}<span>${tlabel(t)} ${t.day ? esc(t.day) + ' ' : ''}${esc(t.at)}</span></span></span></div>`; };
+  const sec = (cls, title, body) => `<div class="rsec ${cls}"><h4>${title}</h4>${body}</div>`;
   const recRows = recs.map((r) => `<div class="ritem static"><span class="ic">${I('repeat', 's14')}</span><span class="grow"><button class="linkbtn rlink" data-act="drawer" data-v="rec:${r.id}" data-uc="rail-rec-${r.id}">${esc(r.t)}</button><span class="sub">${esc(r.how)} · ${r.pending ? 'waiting for your yes' : r.on ? 'last ' + esc(r.last) : 'paused'}</span>${r.hist ? streak(r.hist) : ''}</span>${r.pending ? '' : `<button class="switch" role="switch" aria-checked="${r.on}" aria-label="${esc(r.t)} on or paused" data-act="rec-toggle" data-id="${r.id}" data-uc="toggle-${r.id}"><span class="track"></span></button>`}</div>`).join('');
-  return `<aside class="rail" data-keep="rail-${g.id}">${ts.length ? sec(`Tasks <span class="cnt">${ts.length}</span>`, rows) : ''}${recs.length ? sec('Recurring', recRows) : ''}</aside>`;
+  const jobForm = S.addJob === g.id ? `<div class="jobform"><input class="inp" id="job-name" placeholder="What runs, e.g. Visual regression check" data-bind="job-name" data-uc="job-name" value="${esc(S.jobName || '')}" autocomplete="off"><div class="acts"><select class="sel" id="job-every" data-act-change="job-every" aria-label="How often" data-uc="job-every">${JOB_EVERY.map((x, i) => `<option value="${i}" ${(S.jobEvery || 0) === i ? 'selected' : ''}>${esc(x[0])}</option>`).join('')}</select><button class="btn btn-primary btn-sm" data-act="job-add" data-uc="job-add">Add the job</button><button class="tbtn" data-act="job-cancel">Cancel</button></div></div>` : '';
+  const jobs = g.kind === 'ongoing' || recs.length ? sec('', `Recurring <span class="cnt">${recs.length} ${recs.length === 1 ? 'job' : 'jobs'}</span>`, recRows + (g.kind === 'ongoing' ? jobForm || `<button class="tbtn addjob" data-act="add-job" data-uc="add-job">${I('plus', 's12')}Add a job</button>` : '')) : '';
+  const search = ts.length > 3 ? `<div class="compose pnl-q"><span class="soft">${I('search', 's14')}</span><input id="pnl-q" placeholder="Find a task or pull request" value="${esc(S.pnlQ || '')}" data-bind="pnlq" data-uc="pnl-q" autocomplete="off"></div>` : '';
+  const head = `<div class="pnl-h"><b>Tasks</b><span class="cnt">${ts.length}</span><span class="grow"></span><button class="iconbtn pnl-x" data-act="panel-toggle" data-uc="panel-hide" aria-label="Hide the task panel" title="Hide tasks">${I('x', 's14')}</button></div>`;
+  const all = ts.length ? `<button class="rall" data-act="tab" data-v="all" data-uc="rail-all"><span>${many ? `${fin.length - 3} earlier · ` : ''}All ${ts.length} tasks</span><span class="grow"></span><span class="soft">the full record</span>${I('chev', 's12')}</button>` : '';
+  const codeSec = codeShown.length ? sec('pinned', `${I('pin', 's12')}Code changes <span class="cnt">${codeShown.length}</span>`, codeShown.map(row).join('')) : '';
+  const otherSec = otherShown.length ? sec('', `${code.length ? 'Other tasks' : 'Tasks'} <span class="cnt">${other.length}</span>`, otherShown.map(row).join('')) : q ? '<p class="rempty">No task matches.</p>' : '';
+  return `<aside class="rail" data-keep="rail-${g.id}" aria-label="Tasks of this goal">${head}${search}${codeSec}${otherSec}${all}${jobs}</aside>`;
 }
+
 function allTasksView(m, g, ts) {
   const all = ts.slice().sort((a, b) => b.ord - a.ord);
   const found = (t) => isReview(t) && t.st === 'done' && (t.findings || []).length > 0;
@@ -1038,15 +1046,54 @@ function allTasksView(m, g, ts) {
   const lim = S.atLimit || 40; let lastDay = null;
   const rows = list.slice(0, lim).map((t) => { const day = t.day || 'Today'; const head = day !== lastDay ? `<div class="at-day">${esc(day)}</div>` : ''; lastDay = day; const p = t.pr && m.prs[t.pr]; const c = t.commit && m.commits[t.commit]; return `${head}<div class="at-row" role="button" tabindex="0" data-act="at-open" data-id="${t.id}" data-uc="at-${t.id}"><span class="dot ${tdot(t)}"></span><span class="grow at-t">${esc(title(t))}</span>${p ? prChip(p) : ''}${c ? commitChip(c) : ''}${isReview(t) ? vdPill(t) : ''}<span class="soft at-at">${esc(t.at)}</span></div>`; }).join('');
   const oldest = all.length ? all[all.length - 1].day || 'Today' : '';
-  return `<div class="tv" data-keep="all-${g.id}-${f}"><div class="at-head"><div class="grow"><b>${all.length} tasks</b><span class="soft"> · since ${esc(oldest)}</span></div><div class="compose at-q"><span class="soft">${I('search', 's14')}</span><input id="at-q" placeholder="Find a task or pull request" value="${esc(S.atQ || '')}" data-bind="atq" data-uc="at-q" autocomplete="off"></div></div><div class="subtabs">${filters.filter(([k, , n]) => n || k === 'all' || k === f).map(([k, l, n]) => `<button aria-selected="${f === k}" data-act="at-filter" data-v="${k}" data-uc="at-f-${k}">${l} <span class="cnt">${n}</span></button>`).join('')}</div>${rows || '<p class="rempty">No task matches.</p>'}${list.length > lim ? `<button class="fold" data-act="at-more" data-uc="at-more">${I('down', 's12')}Show ${Math.min(40, list.length - lim)} more of ${list.length - lim}</button>` : ''}</div>`;
+  return `<div class="tv" data-keep="all-${g.id}-${f}"><div class="at-head"><button class="iconbtn tv-back" data-act="tab-close" data-uc="tab-close" aria-label="Back to the chat" title="Back to the chat">${I('back')}</button><div class="grow"><b>${all.length} tasks</b><span class="soft"> · everything this goal ran, for the record</span><br><span class="soft small">Since ${esc(oldest)}</span></div><div class="compose at-q"><span class="soft">${I('search', 's14')}</span><input id="at-q" placeholder="Find a task or pull request" value="${esc(S.atQ || '')}" data-bind="atq" data-uc="at-q" autocomplete="off"></div></div><div class="subtabs">${filters.filter(([k, , n]) => n || k === 'all' || k === f).map(([k, l, n]) => `<button aria-selected="${f === k}" data-act="at-filter" data-v="${k}" data-uc="at-f-${k}">${l} <span class="cnt">${n}</span></button>`).join('')}</div>${rows || '<p class="rempty">No task matches.</p>'}${list.length > lim ? `<button class="fold" data-act="at-more" data-uc="at-more">${I('down', 's12')}Show ${Math.min(40, list.length - lim)} more of ${list.length - lim}</button>` : ''}</div>`;
 }
 function wsPage() {
-  const m = M();
-  const head = `<div class="ghead"><div class="ghr"><h2>Talk to ${esc(m.name)}</h2></div><p class="purpose">${m.trunk ? 'About the workspace itself: rules, records and recurring work. Facts you tell me are saved straight to main; sums stay in the chat unless you ask.' : 'About the workspace itself: projects, rules, recurring work. Work with an outcome becomes a goal with its own chat.'}</p></div>`;
-  return `<div class="gpage norail"><div class="gmain">${head}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div><div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`;
+  const m = M(); const act = activeGoals(m); const calm = !loudDecs(m).length; const held = (W.held[m.id] || []).length; const n = m.handled.length;
+  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="hstatus">${m.paused ? `Paused ${esc(m.paused)}: running tasks finish, nothing new starts. ` : ''}${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${calm ? '<b class="calm">Nothing needs you.</b> ' : ''}${act.length ? `Working on ${word(act.length, true)} ${act.length === 1 ? 'goal' : 'goals'}.` : 'No goals yet.'}${m.trunk ? ' Changes go straight to main.' : ''} Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} until you resume.` : ''}${n ? ` <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">Took care of ${word(n, true)} ${n === 1 ? 'thing' : 'things'} without asking</button>` : ''}</p>`;
+  const first = !m.gorder.length ? firstGoalCard(m) : '';
+  return `<div class="gpage norail wspage"><div class="gmain"><div class="ghead wshead">${status}${projLine(m)}</div><div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}${first}</div><div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`;
+}
+function projLine(m) {
+  return `<div class="wsproj"><span class="soft">${m.all ? 'Every project' : 'Projects'}</span>${m.projects.map(([p, a]) => `<span class="pj mono">${esc(p)}${a === 'read' ? '<span class="soft"> · read</span>' : ''}</span>`).join('')}<span class="anchor"><button class="tbtn" data-act="proj-menu" data-uc="ws-projects">Manage</button>${S.menu === 'projects' ? projMenu(m) : ''}</span></div>`;
+}
+function projMenu(m) {
+  const left = ALLKNOWN.filter((p) => !m.projects.some((x) => x[0] === p));
+  return `<div class="pop wide projpop" role="dialog" aria-label="Projects of ${esc(m.name)}"><div class="ph">${m.all ? 'This workspace sees every project on this computer.' : `Projects ${esc(m.name)} can see`}</div>${m.projects.map(([p, a], i) => `<div class="prow"><span class="mono grow">${esc(p)}</span><span class="seg"><button aria-pressed="${a === 'read'}" data-act="set-access" data-i="${i}" data-v="read" data-uc="pj-read-${p}">Read</button><button aria-pressed="${a === 'write'}" data-act="set-access" data-i="${i}" data-v="write" data-uc="pj-write-${p}">Write</button></span>${m.projects.length > 1 ? `<button class="iconbtn" data-act="proj-remove" data-i="${i}" aria-label="Remove ${esc(p)}" data-uc="pj-remove-${p}">${I('x', 's12')}</button>` : ''}</div>`).join('')}${left.length ? `<div class="prow"><select class="sel wide" data-act-change="proj-add" aria-label="Add a project" data-uc="pj-add"><option value="">Add a project…</option>${left.map((p) => `<option value="${p}">${p}</option>`).join('')}</select></div>` : ''}<div class="ph">Write lets it start work there; read only lets it look and propose.</div></div>`;
+}
+const SUGGEST = ['Keep main green', 'Review every pull request within an hour', 'Fix the flaky checkout test', 'Make search faster'];
+function firstGoalCard(m) {
+  return `<div class="firstcard" data-uc="first-card"><p class="fc-t">Start with one goal</p><p class="soft">Say what should be true when it is done, in the box below. Or start from one of these:</p><div class="fc-sug">${SUGGEST.map((x, i) => `<button class="chipbtn" data-act="ws-suggest" data-v="${esc(x)}" data-uc="sug-${i}">${I(/^keep|^review every/i.test(x) ? 'repeat' : 'target', 's12')}${esc(x)}</button>`).join('')}</div></div>`;
+}
+function firstRun(phone) {
+  const f = S.first || (S.first = { text: '', projects: ['storefront'] });
+  return `<div class="scroll firstrun" data-keep="first"><div class="fr-in"><p class="kick">cezar · first run</p><h2>What should cezar work on first?</h2><p class="lead">Describe one outcome. It becomes your first goal, with a chat of its own; a workspace is made for the projects it needs.</p><div class="compose fr-box"><input id="first-input" placeholder="For example: Ship the checkout redesign" value="${esc(f.text)}" data-bind="first-text" data-enter="first-go" data-uc="first-input" autocomplete="off"><button class="btn btn-primary btn-sm" data-act="first-go" data-uc="first-go">Start</button></div><p class="fr-l">Projects on this computer</p><div class="fc-sug">${ALLKNOWN.map((p) => `<button class="chipbtn ${f.projects.includes(p) ? 'on' : ''}" aria-pressed="${f.projects.includes(p)}" data-act="first-proj" data-v="${p}" data-uc="first-proj-${p}"><span class="mono">${p}</span></button>`).join('')}</div>${S.firstErr ? `<p class="err">${esc(S.firstErr)}</p>` : ''}<p class="fr-l">Or start from an example</p><div class="fc-sug">${SUGGEST.map((x, i) => `<button class="chipbtn" data-act="first-ex" data-v="${esc(x)}" data-uc="first-ex-${i}">${I(/^keep|^review every/i.test(x) ? 'repeat' : 'target', 's12')}${esc(x)}</button>`).join('')}</div>${phone ? '' : '<p class="soft small fr-n">You can add workspaces, projects and more goals any time.</p>'}</div></div>`;
+}
+function emptyWorld() { epoch++; W = { clock: T0, seq: 0, prSeq: 2349, mgrs: {}, morder: [], events: [], held: {}, created: 0, flags: {}, notes: {}, kind: 'empty' }; S.mgr = null; S.view = 'home'; S.goal = null; S.pList = false; S.ptab = 'manager'; S.first = { text: '', projects: ['storefront'] }; S.firstErr = ''; }
+function existingWorld() {
+  emptyWorld();
+  const m = mgr('all', { name: 'All projects', role: 'Every project on this computer', all: true, color: '#2d2443', projects: ALLKNOWN.map((p) => [p, 'write']), agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Work', backup: 'Codex · gpt-5.5', backupAcct: 'Backup' }, checked: now(), rules: [['Never merge, turn on automations or write through a connector without me.', 'lock']] });
+  say(m.ws, { who: 'day', text: 'Today' });
+  say(m.ws, { who: 'mgr', at: now(), text: `Welcome back. Your ${ALLKNOWN.length} projects are in this workspace, so I can work on any of them. What should we start with? Say what should be true when it is done.` });
+  S.mgr = 'all'; S.view = 'home';
+}
+function startFirst(text) {
+  const f = S.first; const t = (text || f.text || '').trim();
+  if (!t) { S.firstErr = 'Describe the goal in a few words first.'; return; }
+  if (!f.projects.length) { S.firstErr = 'Pick at least one project.'; return; }
+  const m = mgr('w' + (++W.seq), { name: 'My work', role: `Works on ${f.projects.join(', ')}`, color: '#2d2443', projects: f.projects.map((p) => [p, 'write']), agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Work', backup: '', backupAcct: '' }, checked: now(), rules: [['Never merge, turn on automations or write through a connector without me.', 'lock']] });
+  say(m.ws, { who: 'day', text: 'Today' });
+  say(m.ws, { who: 'mgr', at: now(), text: `Made this workspace for ${f.projects.join(' and ')}. Your first goal has its own chat; I am starting on it now.` });
+  S.mgr = m.id; S.firstErr = ''; S.flags.firstGoal = true;
+  startGoal(m, t);
+}
+function outOfTokens(m) {
+  if (m.sleeping) return; m.sleeping = 'until 15:00'; m.usage.h5 = 100;
+  const gid = m.goals.beta ? 'beta' : m.gorder[0];
+  const t = Object.values(m.tasks).find((x) => x.st === 'running'); if (t) { t.st = 'waiting'; t.summary = 'Paused: out of tokens until 15:00.'; }
+  post(m, gid, { who: 'quiet', cfg: true, text: `${m.name} ran out of tokens on the ${m.agents.mainAcct} account at ${now()}. It sleeps until the limit resets at 15:00, as set in its agent settings; nothing new starts until then. To keep going, add a backup agent there.` });
 }
 
-/* ============================== rendering: drawer, settings, overlays ============================== */
 function openDrawer(ref, push) { if (push) S.drawer.push(ref); else S.drawer = [ref]; S.flags['saw-' + ref.split(':')[0]] = true; }
 function refOk(m, ref) { const [k, id] = ref.split(':'); return !!({ rec: () => m.recs[id], commit: () => m.commits[id], note: () => W.notes[id], account: () => true, handled: () => true }[k] || (() => false))(); }
 function drawer() {
@@ -1074,6 +1121,7 @@ function drawer() {
   }
   return `<div class="drawer" role="dialog" aria-label="${esc(title)}"><div class="dr-h"><span class="crumb"><b>${esc(title)}</b></span><button class="iconbtn" data-act="drawer-close" aria-label="Close" data-uc="dr-close">${I('x', 's14')}</button></div><div class="dr-b" data-keep="drawer-${ref}">${b}</div></div>`;
 }
+const JOB_EVERY = [['Every hour', 'Every hour', 'At the top of the hour'], ['Every night at 02:00', 'Every day at 02:00', 'Tonight at 02:00'], ['Every weekday at 09:00', 'Every weekday at 09:00', 'Tomorrow at 09:00'], ['Every Monday at 07:00', 'Every Monday at 07:00', 'Monday at 07:00']];
 const AUT = [['ask', 'Asks me first', 'Proposes every task; you start it.'], ['routine', 'Handles the routine, asks about the rest', 'Starts, follows and steers tasks. Asks about anything new.'], ['all', 'Handles everything it is allowed to', 'Also retries and stops work, and tells you after.']];
 function settingsPage() {
   const m = M();
@@ -1084,7 +1132,8 @@ function settingsPage() {
   <div class="sblock"><div><h4>How much it does alone</h4><p class="d">A goal can override this.</p></div><div><div class="radio" role="radiogroup">${AUT.map(([v, l, d]) => `<button role="radio" aria-checked="${m.autonomy === v}" data-act="set-autonomy" data-v="${v}" data-uc="set-aut-${v}"><span class="dotr"></span><span>${l}<span class="rd">${d}</span></span></button>`).join('')}</div><div class="rules">${m.rules.map(([t, on], i) => `<div class="prow">${on === 'lock' ? `<span class="soft">${I('lock', 's14')}</span><span class="grow">${esc(t)}</span>` : `<span class="grow">${esc(t)}</span><button class="switch" role="switch" aria-checked="${on}" aria-label="${esc(t)}" data-act="set-rule" data-i="${i}"><span class="track"></span></button>`}</div>`).join('')}</div></div></div>
   <div class="sblock"><div><h4>Notifications</h4><p class="d">On your phone or desktop, outside cezar. Inside cezar nothing pops up; the sidebar shows what needs you. Each goal can differ.</p></div><div><span class="seg"><button aria-pressed="${m.notify === 'decisions'}" data-act="set-notify" data-v="decisions">Decisions only</button><button aria-pressed="${m.notify === 'everything'}" data-act="set-notify" data-v="everything">Everything</button><button aria-pressed="${m.notify === 'off'}" data-act="set-notify" data-v="off">Off</button></span></div></div>
   <div class="sblock"><div><h4>Checks</h4><p class="d">How often its manager looks for something new. No change, no model call.</p></div><div class="prow"><select class="sel" data-act-change="set-every" aria-label="Check every">${[5, 15, 30, 60].map((v) => `<option value="${v}" ${m.every === v ? 'selected' : ''}>Every ${v} minutes</option>`).join('')}</select></div></div>
-  <div class="sblock"><div><h4>Manager agent</h4><p class="d">The backup takes over at a limit.</p></div><div><div class="prow"><span class="grow">${esc(m.agents.main)} · ${esc(m.agents.mainAcct)}</span><span class="soft">${m.usage.h5}% of 5 h</span></div>${m.agents.backup ? `<div class="prow"><span class="grow">${esc(m.agents.backup)} · ${esc(m.agents.backupAcct)}</span><span class="soft">${m.onBackup ? 'in use now' : 'backup'}</span></div>` : '<div class="prow soft">No backup account.</div>'}<button class="linkbtn" data-act="drawer" data-v="account">See usage</button></div></div>
+  ${m.sendMode ? `<div class="sblock" id="set-send"><div><h4>Sending reviews</h4><p class="d">Per project: send each draft only after you accept it, or send the reviews as drafted.</p></div><div>${Object.keys(m.sendMode).map((p) => `<div class="prow"><span class="mono grow">${esc(p)}</span><span class="seg"><button aria-pressed="${m.sendMode[p] === 'review'}" data-act="set-send" data-i="${p}" data-v="review" data-uc="set-send-${p}-review">Review before sending</button><button aria-pressed="${m.sendMode[p] === 'auto'}" data-act="set-send" data-i="${p}" data-v="auto" data-uc="set-send-${p}-auto">Send automatically</button></span></div>`).join('')}</div></div>` : ''}
+  <div class="sblock" id="set-agent"><div><h4>Manager agent</h4><p class="d">What it runs on, and what happens when it runs out of tokens.</p></div><div><div class="prow"><span class="grow">When it runs out of tokens</span><span class="seg"><button aria-pressed="${m.onLimit === 'sleep'}" data-act="set-onlimit" data-v="sleep" data-uc="set-onlimit-sleep">Sleep until it resets</button><button aria-pressed="${m.onLimit === 'backup'}" data-act="set-onlimit" data-v="backup" data-uc="set-onlimit-backup">Switch to the backup</button></span></div><div class="prow"><span class="grow">${esc(m.agents.main)} · ${esc(m.agents.mainAcct)}</span><span class="soft">${m.usage.h5}% of 5 h</span></div>${m.agents.backup ? `<div class="prow"><span class="grow">${esc(m.agents.backup)} · ${esc(m.agents.backupAcct)}</span><span class="soft">${m.onBackup ? 'in use now' : 'backup'}</span></div>` : '<div class="prow soft">No backup account.</div>'}<button class="linkbtn" data-act="drawer" data-v="account">See usage</button></div></div>
   <div class="sblock"><div><h4>Memory</h4><p class="d">What its manager keeps in mind between sessions.</p></div><div>${m.memory.map((x, i) => `<div class="prow"><span class="grow">${esc(x)}</span><button class="linkbtn" data-act="forget" data-i="${i}">Forget</button></div>`).join('') || '<p class="soft">Nothing yet.</p>'}</div></div>
   <div class="sblock"><div><h4>Pause or delete</h4></div><div class="acts">${m.paused ? '<button class="btn btn-quiet btn-sm" data-act="resume">Resume</button>' : '<button class="btn btn-quiet btn-sm" data-act="pause" data-v="until you resume">Pause</button>'}<button class="btn btn-ghost btn-sm" data-act="toast" data-v="Delete asks first. The tasks it started stay where they are.">Delete…</button></div></div></div></div>`;
 }
@@ -1110,7 +1159,8 @@ function newWsModal() {
 function palItems() {
   const it = [];
   W.morder.forEach((mid) => { const m = W.mgrs[mid]; it.push({ g: 'Workspaces', l: m.name, h: mgrLine(m), a: 'mgr', id: mid }); m.gorder.forEach((gid) => it.push({ g: 'Goals', l: m.goals[gid].title, h: m.name + (m.goals[gid].done ? ' · done' : ''), a: 'pal-goal', id: mid + ':' + gid })); Object.values(m.tasks).sort((a, b) => b.ord - a.ord).forEach((t) => it.push({ g: 'Tasks', l: t.t, h: `${m.name} · ${tlabel(t)}`, a: 'pal-task', id: `${mid}:${t.id}` })); Object.values(m.prs).sort((a, b) => b.n - a.n).forEach((p) => it.push({ g: 'Pull requests', l: `#${p.n} ${p.t}`, h: `${m.name} · ${CHIP[prStatus(p)][2]}`, a: 'pal-pr', id: `${mid}:${p.n}` })); Object.values(m.recs).forEach((r) => it.push({ g: 'Recurring', l: r.t, h: m.name, a: 'pal-rec', id: `${mid}:${r.id}` })); });
-  it.push({ g: 'Do', l: 'New workspace', a: 'new-ws' }, { g: 'Do', l: 'New goal in ' + M().name, a: 'new-goal' }, { g: 'Do', l: 'Workspace chat for ' + M().name, a: 'wschat' }, { g: 'Do', l: 'Settings for ' + M().name, a: 'settings' });
+  it.push({ g: 'Do', l: 'New workspace', a: 'new-ws' });
+  if (M()) it.push({ g: 'Do', l: 'New goal in ' + M().name, a: 'new-goal' }, { g: 'Do', l: 'Workspace chat for ' + M().name, a: 'wschat' }, { g: 'Do', l: 'Settings for ' + M().name, a: 'settings' });
   const q = S.pq.trim().toLowerCase();
   const order = ['Workspaces', 'Goals', 'Tasks', 'Pull requests', 'Recurring', 'Do'];
   const list = q ? it.filter((x) => (x.l + ' ' + (x.h || '')).toLowerCase().includes(q)) : it.filter((x) => x.g === 'Workspaces' || x.g === 'Do');
@@ -1128,9 +1178,13 @@ function toasts() {
 /* ============================== render ============================== */
 function render() {
   const root = $('#proto'); if (!root) return;
+  const phone = isPhone();
+  if (!W.morder.length) {
+    root.innerHTML = phone ? `<div class="frame pframe"><div class="main pmain"><div class="pscreen">${firstRun(true)}</div>${phoneBar()}${toasts()}</div></div>` : `<div class="frame"><div class="app">${sidebar()}<div class="main">${firstRun()}${toasts()}</div></div></div>`;
+    lastVkey = ''; chrome(); return;
+  }
   if (!W.mgrs[S.mgr]) S.mgr = W.morder[0];
   if (S.view === 'goal' && !M().goals[S.goal]) { S.view = 'home'; S.goal = null; }
-  if (S.view === 'goal' && S.tab === 'all' && (!M().goals[S.goal] || goalTasks(M(), S.goal).length <= 8)) S.tab = 'chat';
   if (S.view === 'goal' && !['chat', 'all', 'tasks'].includes(S.tab)) { const t = M().tasks[S.tab]; if (!t || t.goal !== S.goal) S.tab = 'chat'; }
   const keep = {};
   root.querySelectorAll('[data-keep]').forEach((e) => { keep[e.dataset.keep] = e.scrollTop; });
@@ -1142,8 +1196,7 @@ function render() {
   const ae = document.activeElement;
   const fid = ae && root.contains(ae) && ae.id ? ae.id : null;
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
-  const phone = isPhone();
-  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'ws' ? wsPage() : S.view === 'settings' ? settingsPage() : overview();
+  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : wsPage();
   if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
   else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
   for (const id in vals) { const e = document.getElementById(id); if (e) e.value = vals[id]; }
@@ -1151,7 +1204,7 @@ function render() {
   const conv = root.querySelector('.conv');
   if (conv && (keep[conv.dataset.keep] == null || S.forceBottom || (S.toBottom && nearBottom))) conv.scrollTop = conv.scrollHeight;
   S.toBottom = false; S.forceBottom = false;
-  if (S.rvJump) { const e = document.getElementById(S.rvJump); const sc = e && e.closest('.tv'); if (sc) sc.scrollTop += e.getBoundingClientRect().top - sc.getBoundingClientRect().top - 90; S.rvJump = null; }
+  if (S.rvJump) { const e = document.getElementById(S.rvJump); const sc = e && (e.closest('.tv') || e.closest('.scroll')); if (sc) sc.scrollTop += e.getBoundingClientRect().top - sc.getBoundingClientRect().top - 90; S.rvJump = null; }
   if (S.scrollDone) { const sc = root.querySelector('.main > .scroll'); const tr = root.querySelector('tr.done'); if (sc && tr) sc.scrollTop = Math.max(0, tr.offsetTop - sc.offsetTop - 160); S.scrollDone = false; }
   if (fid) { const f = document.getElementById(fid); if (f && f.focus) { f.focus({ preventScroll: true }); try { if (caret != null) f.setSelectionRange(caret, caret); } catch (e) { /* not a text field */ } } }
   lastVkey = vkey;
@@ -1170,7 +1223,7 @@ function go(view, mgr, goal) {
   if (view === 'ws') view = 'home';
   if (mgr) S.mgr = mgr;
   S.view = view; S.goal = goal || null; S.tab = 'chat'; S.sub = '';
-  S.drawer = []; S.armed = null; S.respNote = null; S.menu = null; S.palette = false; S.moreNeeds = false; S.composeHint = ''; S.atFilter = 'all'; S.atQ = ''; S.atLimit = 40; S.prevTab = null; S.rvEdit = null; S.rvOwn = null;
+  S.drawer = []; S.armed = null; S.respNote = null; S.menu = null; S.palette = false; S.moreNeeds = false; S.composeHint = ''; S.atFilter = 'all'; S.atQ = ''; S.atLimit = 40; S.prevTab = null; S.rvEdit = null; S.rvOwn = null; S.pnlQ = ''; S.addJob = null;
   if (view === 'goal') { const g = M().goals[S.goal]; if (g) { g.unread = false; g.tabNew = false; } }
   if (view === 'home') M().ws.unread = false;
   S.flags['visit_' + S.mgr] = true;
@@ -1201,13 +1254,27 @@ function act(el) {
     case 'open-dec': { const d = m.decs[id]; if (!d) break; if (d.goal === '__ws') go('ws'); else go('goal', null, d.goal); break; }
     case 'ev': openRef(m, v); break;
     case 'p-back': phoneBack(); break;
+    case 'panel-toggle': S.panel = S.panel === false; S.flags.panelToggled = true; break;
+    case 'side-done': S.sideDone = !S.sideDone; break;
+    case 'add-job': S.addJob = S.goal; S.jobName = ''; S.jobEvery = 0; setTimeout(() => { const i = $('#job-name'); if (i) i.focus(); }, 20); break;
+    case 'job-cancel': S.addJob = null; break;
+    case 'job-add': { const name = (S.jobName || '').trim(); const g = m.goals[S.goal]; if (!name || !g) break; const [, how, next] = JOB_EVERY[S.jobEvery || 0]; const id = 'j' + (++W.seq); rec(m, id, { goal: g.id, t: tidyTitle(name), how, last: 'Not run yet', next, report: 'Only problems' }); S.addJob = null; post(m, g.id, { who: 'quiet', text: `Added a job to this goal: ${tidyTitle(name)}, ${lc(how)}. It reports only problems.` }); S.flags.jobAdded2 = true; break; }
+    case 'proj-menu': S.menu = S.menu === 'projects' ? null : 'projects'; break;
+    case 'proj-remove': { const [p] = m.projects[+el.dataset.i]; m.projects.splice(+el.dataset.i, 1); post(m, '__ws', { who: 'quiet', text: `You removed ${p} from ${m.name}. Goals that used it keep their history.` }); S.flags.projRemoved = true; break; }
+    case 'first-go': startFirst(); break;
+    case 'first-ex': S.first.text = v; startFirst(v); break;
+    case 'first-proj': { const f = S.first; const i = f.projects.indexOf(v); if (i >= 0) f.projects.splice(i, 1); else f.projects.push(v); S.firstErr = ''; break; }
+    case 'ws-suggest': { post(m, '__ws', { who: 'you', text: v }); const g = startGoal(m, v); post(m, '__ws', { who: 'quiet', text: `Started a goal: ${g.title}.`, link: g.id }); S.flags.firstGoal = true; break; }
+    case 'cfg-link': go('settings'); S.rvJump = 'set-agent'; S.flags.agentCfg = true; break;
+    case 'set-onlimit': m.onLimit = v; toast(v === 'sleep' ? 'Saved: it sleeps until the limit resets.' : m.agents.backup ? 'Saved: it switches to the backup.' : 'Saved. Add a backup agent so it has one to switch to.'); break;
+    case 'set-send': { const p = el.dataset.i; m.sendMode[p] = v; const gid = m.goals.waiting ? 'waiting' : '__ws'; post(m, gid, { who: 'quiet', text: v === 'auto' ? `${p} now sends reviews as drafted, without asking. Drafts already waiting stay for you.` : `${p} sends reviews only after you accept them.` }); S.flags.sendMode = true; if (v === 'auto' && m.id === 'rv') later(2500, () => autoReview(m, p)); break; }
     case 'p-wschat': go('ws'); break;
     case 'p-tasks': S.tab = 'tasks'; S.prevTab = null; break;
     case 'p-tab': phoneTab(v); S.flags['ptab_' + v] = true; break;
     case 'p-settings': go('settings'); break;
     case 'p-open-dec': { const [mid, did] = id.split(':'); const d = W.mgrs[mid].decs[did]; if (!d) break; if (d.goal === '__ws') go('ws', mid); else go('goal', mid, d.goal); if (d.kind === 'send' && d.task) openTask(W.mgrs[mid], d.task, 'draft'); S.flags.nowOpened = true; break; }
     case 'p-open-task': { const [mid, tid] = id.split(':'); const mm = W.mgrs[mid]; openTask(mm, tid); S.ptab = 'manager'; S.prevTab = null; S.flags.ptaskOpened = true; break; }
-    case 'tab': { const from = S.tab; S.prevTab = null; if (v === 'chat') { S.tab = 'chat'; S.forceBottom = true; const g = m.goals[S.goal]; if (g) g.tabNew = false; } else if (v === 'all') { S.tab = 'all'; S.flags.atList = true; } else { openTask(m, v); if (from === 'tasks') S.prevTab = 'tasks'; } break; }
+    case 'tab': { const from = S.tab; S.prevTab = null; if (v === from && v !== 'chat' && v !== 'tasks') { S.tab = from === 'all' ? 'chat' : 'chat'; S.forceBottom = true; break; } if (v === 'chat') { S.tab = 'chat'; S.forceBottom = true; const g = m.goals[S.goal]; if (g) g.tabNew = false; } else if (v === 'all') { S.tab = 'all'; S.flags.atList = true; } else { openTask(m, v); if (from === 'tasks') S.prevTab = 'tasks'; } break; }
     case 'tab-close': S.tab = S.prevTab || 'chat'; S.prevTab = null; S.forceBottom = S.tab === 'chat'; break;
     case 'at-open': openTask(m, id); S.prevTab = 'all'; S.flags.atOpened = true; break;
     case 'at-filter': S.atFilter = v; S.atLimit = 40; S.flags.atFiltered = true; break;
@@ -1264,7 +1331,7 @@ function act(el) {
     case 'nm-notify': S.nm.notify = v; break;
     case 'nm-create': createWorkspace(); break;
     case 'set-save': { const n = $('#set-name'), r = $('#set-role'); if (n && n.value.trim()) m.name = n.value.trim(); if (r) m.role = r.value.trim(); toast('Saved.'); break; }
-    case 'set-access': m.projects[+el.dataset.i][1] = v; toast(v === 'read' ? 'Read only: it can look and propose, not start work there.' : 'Write: it can start work there.'); break;
+    case 'set-access': m.projects[+el.dataset.i][1] = v; S.flags.projAccess = true; if (S.menu === 'projects') break; toast(v === 'read' ? 'Read only: it can look and propose, not start work there.' : 'Write: it can start work there.'); break;
     case 'set-autonomy': m.autonomy = v; S.flags.autonomy = true; toast('Saved. Goals with their own setting keep it.'); break;
     case 'set-rule': { const r = m.rules[+el.dataset.i]; r[1] = !r[1]; break; }
     case 'set-notify': m.notify = v; toast(v === 'off' ? 'No notifications. Its goals still show what needs you.' : 'Saved.'); break;
@@ -1323,20 +1390,20 @@ const UC = [
   { id: 'retry', grp: 'Decide', label: 'Retry a failed task', hint: 'Retry it on the CI image and watch the task report back in this goal’s chat.', need: () => isOpen('dl', 'retrycart'), setup: () => go('goal', 'dl', 'green'), done: () => W.mgrs.dl.tasks.fxcart.st === 'done' },
   { id: 'signin', grp: 'Decide', label: 'Sign in again', hint: 'Click Sign in. The upload that was waiting for it picks up again.', need: () => isOpen('ma', 'signin'), setup: () => go('goal', 'ma', 'crash'), done: () => ['running', 'done'].includes(W.mgrs.ma.tasks.symbols.st) },
   { id: 'handoff', grp: 'Decide', label: 'Hand work to another workspace', hint: 'Triage cannot write to storefront. Hand the fix over, then open Delivery in the sidebar: it is a new goal there, already working.', need: () => pending('handoff') || isOpen('tb', 'handoff'), setup: () => { if (pending('handoff')) runEvent('handoff'); go('goal', 'tb', 'login'); }, done: () => !!W.flags['done-handoff'] && S.mgr === 'dl' },
-  { id: 'taskview', grp: 'Follow the work', label: 'Open a task and see its code changes', hint: 'Pick “Fix review findings on #2318” under Tasks on the right. It opens in a tab next to Chat, on its changes.', need: () => true, setup: () => go('goal', 'dl', 'checkout'), done: () => S.tab === 'fx2318' && S.shownSub === 'changes' },
-  { id: 'single', grp: 'Follow the work', label: 'A goal with one task', hint: 'This goal has one task, so its tab sits next to Chat and there is no list to dig through. Open it to see the changes.', need: () => goalTasks(W.mgrs.ma, 'push').length === 1, setup: () => go('goal', 'ma', 'push'), done: () => S.tab === 'pushandroid' && S.shownSub === 'changes' },
-  { id: 'evidence', grp: 'Follow the work', label: 'From a question to its evidence and back', hint: 'In the reply box, open “See the changes”. The diff opens with the question still below it; click Chat to go back.', need: () => isOpen('dl', 'merge2318'), setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.ev && S.tab === 'chat' && S.view === 'goal' },
-  { id: 'recurring', grp: 'Follow the work', label: 'A recurring job reports in', hint: '“Keep main green” turned white in the sidebar: the smoke test reported. Open the goal, then the smoke test under Recurring.', need: () => true, setup: () => { if (!runEvent('smoke')) smokeReport(W.mgrs.dl); go('home', 'dl'); }, done: () => !!S.flags['saw-rec'] },
+  { id: 'taskview', grp: 'Follow the work', label: 'Open a task and see its code changes', hint: 'Pick “Fix review findings on #2318” in the task panel on the right. Its changes open in place of the chat; the back arrow returns to the chat.', need: () => true, setup: () => go('goal', 'dl', 'checkout'), done: () => S.tab === 'fx2318' && S.shownSub === 'changes' },
+  { id: 'single', grp: 'Follow the work', label: 'A goal with one task', hint: 'This goal has one task. Open it from the task panel to see the changes.', need: () => goalTasks(W.mgrs.ma, 'push').length === 1, setup: () => go('goal', 'ma', 'push'), done: () => S.tab === 'pushandroid' && S.shownSub === 'changes' },
+  { id: 'evidence', grp: 'Follow the work', label: 'From a question to its evidence and back', hint: 'In the reply box, open “See the changes”. The diff opens with the question still below it; the back arrow returns to the chat.', need: () => isOpen('dl', 'merge2318'), setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.ev && S.tab === 'chat' && S.view === 'goal' },
+  { id: 'recurring', grp: 'Follow the work', label: 'A recurring job reports in', hint: '“Keep main green” turned white in the sidebar: the smoke test reported. Open the goal, then the smoke test under Recurring in the task panel.', need: () => true, setup: () => { if (!runEvent('smoke')) smokeReport(W.mgrs.dl); go('home', 'dl'); }, done: () => !!S.flags['saw-rec'] },
   { id: 'limit', grp: 'Follow the work', label: 'Hit a usage limit and keep going', hint: 'Work hit its limit, so a quiet (i) sits by Delivery’s name. Open it: switch back now, or close it and let the backup carry on.', need: () => pending('limit') || W.mgrs.dl.onBackup, setup: () => { if (pending('limit')) runEvent('limit'); go('home', 'dl'); }, done: () => !!S.flags['saw-acct'] && S.menu !== 'acct' },
   { id: 'notify', grp: 'Follow the work', label: 'Something new needs you while you work', hint: 'Keep reading this goal. In a moment Docs site turns bold in the sidebar: its release notes are ready. Nothing pops up; open it when you are ready.', need: () => pending('notes') || isOpen('dk', 'notesq'), setup: () => { go('goal', 'dl', 'search'); later(1500, () => { if (pending('notes')) runEvent('notes'); }); }, done: () => S.mgr === 'dk' && S.view === 'goal' && S.goal === 'notes215' },
   { id: 'pause', grp: 'Follow the work', label: 'Pause a workspace', hint: 'Click Pause in the header and pick “For an hour”. Updates wait until you resume.', need: () => !W.mgrs.dl.paused, setup: () => go('home', 'dl'), done: () => !!W.mgrs.dl.paused || !!S.flags.resumed },
   { id: 'pausegoal', grp: 'Follow the work', label: 'Pause or close a goal', hint: 'The goal’s own controls sit at its top: Pause goal, and ⋯ for its settings and Close.', need: () => !W.mgrs.dl.goals.search.done && !W.mgrs.dl.goals.search.paused, setup: () => go('goal', 'dl', 'search'), done: () => !!(S.flags.goalPaused || S.flags.goalClosed) },
   { id: 'goalchat', grp: 'Talk', label: 'Ask a goal how it is going', hint: 'Type “How is it going?” and press Enter. The answer stays in this goal’s chat.', need: () => !W.mgrs.dl.goals.search.done, setup: () => go('goal', 'dl', 'search'), done: () => !!S.flags.goalReply },
-  { id: 'taskchat', grp: 'Talk', label: 'Talk to a running task', hint: 'Open the running task’s tab next to Chat and write to it. It answers in its Activity.', need: () => running(W.mgrs.dl, 'search').length > 0, setup: () => go('goal', 'dl', 'search'), done: () => !!S.flags.taskReply },
-  { id: 'addproject', grp: 'Talk', label: 'Ask the workspace to add a project', hint: 'In the chat beside the goals, type “Add the storefront-admin repo” and answer in the reply box.', need: () => !W.mgrs.dl.projects.some((p) => p[0] === 'storefront-admin'), setup: () => go('ws', 'dl'), done: () => !!S.flags.projectAdded },
-  { id: 'setup', grp: 'Talk', label: 'Set up recurring work from the chat', hint: 'In the chat beside the goals, type “Every morning, summarize open pull requests” and confirm with two clicks. It becomes an ongoing goal of its own.', need: () => true, setup: () => go('ws', 'dl'), done: () => !!S.flags.jobAdded },
-  { id: 'sentence', grp: 'Talk', label: 'Start a goal from a sentence', hint: 'In the chat beside the goals, type “Make product pages load faster” and choose Start the goal. Its own chat opens; stay to see it plan, work, ask and bring a merge.', need: () => true, setup: () => go('ws', 'dl'), done: () => !!S.flags.goalPlanned },
-  { id: 'route', grp: 'Talk', label: 'A loose message finds its goal', hint: 'In the chat beside the goals, type “What did the search profile show?” and choose Post it there.', need: () => !W.mgrs.dl.goals.search.done, setup: () => go('ws', 'dl'), done: () => !!S.flags.routed && S.view === 'goal' },
+  { id: 'taskchat', grp: 'Talk', label: 'Talk to a running task', hint: 'Open the running task in the task panel and write to it. It answers in its Activity.', need: () => running(W.mgrs.dl, 'search').length > 0, setup: () => go('goal', 'dl', 'search'), done: () => !!S.flags.taskReply },
+  { id: 'addproject', grp: 'Talk', label: 'Ask the workspace to add a project', hint: 'In the workspace chat, type “Add the storefront-admin repo” and answer in the reply box.', need: () => !W.mgrs.dl.projects.some((p) => p[0] === 'storefront-admin'), setup: () => go('ws', 'dl'), done: () => !!S.flags.projectAdded },
+  { id: 'setup', grp: 'Talk', label: 'Set up recurring work from the chat', hint: 'In the workspace chat, type “Every morning, summarize open pull requests” and confirm with two clicks. It becomes an ongoing goal of its own.', need: () => true, setup: () => go('ws', 'dl'), done: () => !!S.flags.jobAdded },
+  { id: 'sentence', grp: 'Talk', label: 'Start a goal from a sentence', hint: 'In the workspace chat, type “Make product pages load faster” and choose Start the goal. Its own chat opens; stay to see it plan, work, ask and bring a merge.', need: () => true, setup: () => go('ws', 'dl'), done: () => !!S.flags.goalPlanned },
+  { id: 'route', grp: 'Talk', label: 'A loose message finds its goal', hint: 'In the workspace chat, type “What did the search profile show?” and choose Post it there.', need: () => !W.mgrs.dl.goals.search.done, setup: () => go('ws', 'dl'), done: () => !!S.flags.routed && S.view === 'goal' },
   { id: 'tour', grp: 'Workspaces', label: 'Visit all six workspaces', hint: 'Open Reviews, Notes, Mobile app, Triage and Docs site in the sidebar, then come back to Delivery. Each keeps its own goals and chats.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.visit_rv && S.flags.visit_nt && S.flags.visit_ma && S.flags.visit_tb && S.flags.visit_dk && S.mgr === 'dl') },
   { id: 'newws', grp: 'Workspaces', label: 'Create a new workspace', hint: 'Click New workspace at the bottom left, pick what it is for and create it. Watch its manager start; when its first question arrives, its goal turns bold in the sidebar.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.newAsked },
   { id: 'settings', grp: 'Workspaces', label: 'Change how much a workspace does alone', hint: 'Open settings (top right) and pick another level. Projects, rules, notifications and memory are on the same page.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.autonomy },
@@ -1344,13 +1411,13 @@ const UC = [
   { id: 'empty', grp: 'Workspaces', label: 'Nothing needs you', hint: 'Docs site on a calm afternoon: nothing waits for you, and its goals keep moving.', need: () => W.morder.some((x) => !loudDecs(W.mgrs[x]).length && !W.mgrs[x].starting), setup: () => { const x = !loudDecs(W.mgrs.dk).length ? 'dk' : W.morder.find((y) => !loudDecs(W.mgrs[y]).length && !W.mgrs[y].starting); go('home', x); }, done: () => true },
 ];
 UC.push(
-  { id: 'manytasks', grp: 'Follow the work', label: 'A goal with hundreds of tasks', hint: '“Keep pull requests reviewed” has run 382 reviews. The list on the right keeps to what is running and the latest three; All tasks holds the rest, with filters, search and paging. Open one from there.', need: () => true, setup: () => go('goal', 'dl', 'reviews'), done: () => !!S.flags.atOpened },
+  { id: 'manytasks', grp: 'Follow the work', label: 'A goal with hundreds of tasks', hint: '“Keep pull requests reviewed” has run 382 reviews. The panel keeps to what is running and the latest three; “All 383 tasks” holds the full record, with filters, search and paging. Open one from there.', need: () => true, setup: () => go('goal', 'dl', 'reviews'), done: () => !!S.flags.atOpened },
   { id: 'reviewtab', grp: 'Follow the work', label: 'See a review’s result and comments', hint: 'Open “Review #424” under Tasks. Its Review tab shows the result and findings first, then the inline comments it proposes and the comments on GitHub, both marked Planned.', need: () => true, setup: () => go('goal', 'dl', 'reviews'), done: () => S.tab === 'rv424' && S.shownSub === 'review' },
   { id: 'nt-landed', grp: 'Notes', label: 'See what changed on main', hint: 'Notes pushes straight to main. Each card says which docs changed; click a doc to read its diff. No pull request, no merge.', need: () => true, setup: () => { if (pending('nt-ingest')) runEvent('nt-ingest'); go('goal', 'nt', 'meet'); }, done: () => !!S.flags.docOpened },
   { id: 'nt-owners', grp: 'Notes', label: 'Give action items an owner, one by one', hint: 'The design sync left two action items without an owner. Answer both in the reply box; todo.md updates on main.', need: () => pending('nt-ingest') || isOpen('nt', 'own1') || isOpen('nt', 'own2'), setup: () => { if (pending('nt-ingest')) runEvent('nt-ingest'); go('goal', 'nt', 'meet'); }, done: () => !!S.flags.ownersLanded },
   { id: 'nt-calendar', grp: 'Notes', label: 'Approve a calendar reminder', hint: 'Calendar changes always ask first. Click Add to calendar, then again to confirm.', need: () => isOpen('nt', 'holcal'), setup: () => go('goal', 'nt', 'holiday'), done: () => !!W.flags['done-holcal'] },
-  { id: 'nt-calc', grp: 'Notes', label: 'A quick sum stays in the chat', hint: 'In the chat beside the goals, ask “How much do I save if I overpay 2,000 now?”. The answer stays in the chat; say “save it” and it goes into finance/mortgage.md on main.', need: () => true, setup: () => go('ws', 'nt'), done: () => !!S.flags.calcSaved },
-  { id: 'nt-capture', grp: 'Notes', label: 'Save a fact in one sentence', hint: 'In the chat beside the goals, type “Pixel weighs 12.4 kg today”. It lands on main in personal/pixel.md, filed under Keep personal records.', need: () => true, setup: () => go('ws', 'nt'), done: () => !!S.flags.captured },
+  { id: 'nt-calc', grp: 'Notes', label: 'A quick sum stays in the chat', hint: 'In the workspace chat, ask “How much do I save if I overpay 2,000 now?”. The answer stays in the chat; say “save it” and it goes into finance/mortgage.md on main.', need: () => true, setup: () => go('ws', 'nt'), done: () => !!S.flags.calcSaved },
+  { id: 'nt-capture', grp: 'Notes', label: 'Save a fact in one sentence', hint: 'In the workspace chat, type “Pixel weighs 12.4 kg today”. It lands on main in personal/pixel.md, filed under Keep personal records.', need: () => true, setup: () => go('ws', 'nt'), done: () => !!S.flags.captured },
   { id: 'nt-revert', grp: 'Notes', label: 'Undo a change on main', hint: 'With no merge gate, every change can be undone. Click Revert on the platform weekly card; a revert lands on main.', need: () => !W.mgrs.nt.commits['3f1c2aa'].reverted, setup: () => go('goal', 'nt', 'meet'), done: () => !!S.flags.reverted },
   { id: 'nt-prep', grp: 'Notes', label: 'Get a one-page meeting prep', hint: 'The prep for next week’s release sync is on main and summed up in the chat. Answer whether to add the open risks; the page updates and the goal finishes.', need: () => pending('nt-prep') || isOpen('nt', 'risks'), setup: () => { if (pending('nt-prep')) runEvent('nt-prep'); go('goal', 'nt', 'prep'); }, done: () => !!W.mgrs.nt.goals.prep.done },
   { id: 'nt-pick', grp: 'Notes', label: 'Choose from a comparison', hint: 'The comparison of two voice recorders is on main. Pick one in the reply box; the pick is written into the doc.', need: () => isOpen('nt', 'recpick'), setup: () => go('goal', 'nt', 'recorder'), done: () => !!W.flags['done-recpick'] },
@@ -1367,7 +1434,16 @@ UC.push(
   { id: 'ar-teach', grp: 'Assisted review', label: 'Teach it what not to suggest', hint: 'Dismiss the let-versus-const nit at the bottom of #812, then choose “Don’t suggest this again”. It becomes a rule in this workspace’s settings.', need: () => isOpen('rv', 'send812') && d812().comments.some((c) => c.sev === 'nit' && !c.ruled), setup: () => { openTask(W.mgrs.rv, 'd812', 'draft'); const c = d812().comments.find((x) => x.sev === 'nit'); S.rvJump = 'rvc-' + c.id; }, done: () => !!S.flags.rvRule },
   { id: 'ar-auto', grp: 'Assisted review', label: 'The automation drafts a new request', hint: 'Your review of #817 was requested: it is checked out, tested and drafted while you watch. Then open “Find reviews requested from you” under Recurring to see how much of its drafts you kept.', need: () => W.mgrs.rv.tasks.d817.st === 'running', setup: () => { go('goal', 'rv', 'waiting'); later(1500, () => { if (pending('rv817')) runEvent('rv817'); }); }, done: () => W.mgrs.rv.tasks.d817.st === 'waiting' && !!S.flags['saw-rec'] },
 );
-const GROUPS = ['Decide', 'Follow the work', 'Talk', 'Assisted review', 'Notes', 'Workspaces'];
+UC.push(
+  { id: 'first', grp: 'Start', label: 'Start from nothing', hint: 'No workspace and no goal yet. Describe the first outcome, pick its projects and press Start: a workspace is made for them, and the goal opens on its own chat.', need: () => false, setup: () => emptyWorld(), done: () => !!S.flags.firstGoal && S.view === 'goal' },
+  { id: 'existing', grp: 'Start', label: 'An existing user’s default workspace', hint: 'You already use cezar: every project lands in one default workspace, which opens on its chat. Start the first goal from a suggestion, or type it.', need: () => false, setup: () => existingWorld(), done: () => !!S.flags.firstGoal },
+  { id: 'wsprojects', grp: 'Start', label: 'Manage a workspace’s projects', hint: 'A regular workspace sees only its own projects. Open Manage next to them: switch one to read only, add one or remove one, right there.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.projAccess || S.flags.projectAdded || S.flags.projRemoved) },
+  { id: 'pinned', grp: 'Follow the work', label: 'Find your pull request stack', hint: 'Code changes are pinned at the top of the task panel, your own pull requests first, with #2341 stacked on #2318. Open one; close the preview with the back arrow or by clicking the task again.', need: () => true, setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.tab_legacy && S.tab === 'chat' },
+  { id: 'jobs', grp: 'Follow the work', label: 'Add a job to a recurring goal', hint: '“Keep main green” is recurring, with nightly tests and an hourly smoke test. Add a third job under Recurring in the task panel, at its own interval.', need: () => true, setup: () => go('goal', 'dl', 'green'), done: () => !!S.flags.jobAdded2 },
+  { id: 'tokens', grp: 'Follow the work', label: 'Run out of tokens', hint: 'Mobile app has no backup agent, so when it runs out of tokens it sleeps. The message links to its agent settings, where you choose what happens next time.', need: () => !W.mgrs.ma.sleeping, setup: () => { go('goal', 'ma', 'beta'); later(1200, () => outOfTokens(W.mgrs.ma)); }, done: () => !!S.flags.agentCfg },
+  { id: 'ar-mode', grp: 'Assisted review', label: 'Send one project’s reviews automatically', hint: 'In Reviews’ settings, switch admin-web to “Send automatically”. billing-api still waits for you. The next admin-web request is reviewed and sent without asking.', need: () => !W.mgrs.rv.tasks.d819, setup: () => go('settings', 'rv'), done: () => !!(W.mgrs.rv.tasks.d819 && W.mgrs.rv.tasks.d819.draft.sent) },
+);
+const GROUPS = ['Start', 'Decide', 'Follow the work', 'Talk', 'Assisted review', 'Notes', 'Workspaces'];
 function hintBar() {
   document.querySelectorAll('[data-uc-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ucBtn === S.scn)));
   const h = $('#hint'); if (!h) return;
@@ -1381,7 +1457,7 @@ function resetWorld() { build(); const a = S ? S.auto : true; S = freshState(); 
 function startUC(id) {
   const u = UC.find((x) => x.id === id); if (!u) return;
   let fresh = false;
-  if (!u.need()) { resetWorld(); fresh = true; }
+  if (W.kind !== 'full' || !u.need()) { resetWorld(); fresh = W.kind === 'full' && !['first', 'existing'].includes(id); }
   S.flags = {}; S.modal = null; S.menu = null; S.palette = false;
   S.scn = id; S.scnDone = false; S.scnFresh = fresh;
   u.setup();
@@ -1411,6 +1487,9 @@ function boot() {
     if (a === 'goal-notify') { m.goals[S.goal].notify = el.value; toast('Saved for this goal.'); }
     if (a === 'set-every') { m.every = +el.value; toast('Saved.'); }
     if (a === 'nm-agent') S.nm.agent = el.value;
+    if (a === 'goal-kind') { const g = m.goals[S.goal]; g.kind = el.value; if (g.kind === 'ongoing') { g.short = g.short || 'Recurring'; g.cadence = g.cadence || 'On the jobs below'; } S.menu = null; post(m, g.id, { who: 'quiet', text: g.kind === 'ongoing' ? 'You made this goal recurring. Add its jobs in the task panel.' : 'You made this goal one-off.' }); S.flags.goalKind = true; }
+    if (a === 'job-every') S.jobEvery = +el.value;
+    if (a === 'proj-add' && el.value) { m.projects.push([el.value, 'write']); post(m, '__ws', { who: 'quiet', text: `You added ${el.value} to ${m.name}, with write access.` }); S.flags.projectAdded = true; }
     if (a === 'rv-verdict') { const t = m.tasks[el.dataset.id]; if (t) t.draft.verdict = el.value; S.armed = null; }
     if (a === 'route-to' && el.value) { const d = m.decs[el.dataset.id]; if (d && d.state === 'open') { closeAs(m, d, 'Added to a goal', `Add it to “${m.goals[el.value].title}”.`); routeTo(m, el.value, d.text); } }
     render();
@@ -1424,6 +1503,9 @@ function boot() {
     if (b === 'rv-sum') { const t = M().tasks[ev.target.dataset.id]; if (t) t.draft.summary = ev.target.value; }
     if (b === 'rv-edit' && S.rvEdit) S.rvEdit.text = ev.target.value;
     if (b === 'rv-own' && S.rvOwn) S.rvOwn.text = ev.target.value;
+    if (b === 'pnlq') { S.pnlQ = ev.target.value; render(); }
+    if (b === 'job-name') S.jobName = ev.target.value;
+    if (b === 'first-text') { S.first.text = ev.target.value; S.firstErr = ''; }
     if (b === 'atq') { S.atQ = ev.target.value; S.atLimit = 40; render(); }
   });
   document.addEventListener('keydown', (ev) => {
