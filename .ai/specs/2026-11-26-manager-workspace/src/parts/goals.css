@@ -846,3 +846,24 @@ svg.i.s20{width:20px;height:20px}
 .pframe .fr-in h2{font-size:22px}
 .pframe .projpop{min-width:0;width:300px;left:0}
 .pframe .pnl-h{display:none}
+/* onboarding an existing user */
+.ob-found{font-size:13.5px;color:var(--muted-foreground);margin:0 0 10px}
+.ob-found b{color:var(--foreground);font-weight:600}
+.ob-more{border-left:2px solid var(--border);margin:2px 0 8px 10px;padding:4px 0 4px 14px;font-size:13px;color:var(--muted-foreground)}
+.ob-more p{margin:0 0 6px}
+.ob-card{border:1px solid var(--border);border-radius:14px;background:var(--card);padding:6px 14px 8px;margin:6px 0 18px}
+.ob-h{font-size:12.5px;color:var(--soft-foreground);margin:6px 0 2px}
+.ob-row{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-top:1px solid var(--border)}
+.ob-h+.ob-row{border-top:0}
+.ob-ic{color:var(--soft-foreground);margin-top:2px}
+.ob-t{display:block;font-size:14.5px}
+.ob-t b{font-weight:650}
+.ob-s{display:block;font-size:12.5px;color:var(--soft-foreground);line-height:1.45}
+.ob-row .tbtn{font-size:13px;padding:0;flex:none}
+.ob-chk{display:flex;align-items:flex-start;gap:10px;padding:5px 0;cursor:pointer;color:var(--foreground);font-size:13.5px}
+.ob-chk input{margin-top:3px;accent-color:var(--violet)}
+.ob-map{display:flex;align-items:center;gap:8px}
+.ob-acts{display:flex;gap:10px;align-items:center;margin:0 0 10px}
+.fr-note{font-size:13.5px;color:var(--muted-foreground);border-left:2px solid var(--violet);padding-left:10px}
+.pframe .onboard .fr-in{padding:18px 16px 30px}
+.pframe .ob-acts{flex-direction:column;align-items:stretch}

@@ -19,6 +19,8 @@ assert JS.count('/*@REVIEWS@*/') == 1
 JS = JS.replace('/*@REVIEWS@*/', (P / 'reviews.js').read_text())
 assert JS.count('/*@PHONE@*/') == 1
 JS = JS.replace('/*@PHONE@*/', (P / 'phone.js').read_text())
+assert JS.count('/*@ONBOARD@*/') == 1
+JS = JS.replace('/*@ONBOARD@*/', (P / 'onboard.js').read_text())
 ROUND1 = (P / 'round1-index.html').read_text()
 DEVBAR = (P / 'devbar.html').read_text()
 assert '</script' not in JS.lower(), 'inline script must not close itself'
@@ -36,6 +38,9 @@ PHONE = 'manager-goals-phone.html'
 USE_CASES = [
     ('Start', [
         ('first', 'Start from nothing', 'No workspace and no goal yet. Describe the first outcome and pick its projects; the goal opens on its own chat.'),
+        ('ob-tasks', 'Existing user, first visit: tasks and projects', 'cezar proposes arranging your projects and tasks into one default workspace. Set it up, or set it up yourself.'),
+        ('ob-auto', 'Existing user, first visit: with automations', 'Automations become jobs in recurring goals; untick one before you accept.'),
+        ('ob-managers', 'Existing user, first visit: with managers', 'A manager you had becomes a goal, another its own workspace.'),
         ('existing', 'An existing user’s default workspace', 'Every project in one default workspace, opening on its chat, with the first goal one tap away.'),
         ('wsprojects', 'Manage a workspace’s projects', 'A regular workspace sees only its own projects: add, remove or switch to read only, from the workspace itself.'),
     ]),
@@ -169,6 +174,7 @@ def index_page():
 <p class="bigs"><a class="big" href="%s">Open the desktop prototype →</a> <a class="big ghost" href="manager-goals-phone.html">Open the phone prototype →</a></p>
 <h2>New in this round: chat first, tasks to the side</h2>
 <ul>
+<li><b>Onboarding an existing user.</b> On a first visit to the manager view, cezar shows what it found (projects, tasks, automations, managers) and what it would create: one default workspace with every project, goals made from your managers and automations, open tasks in “Finish open work” and the rest kept in “Earlier work”. One click sets it up; “Set it up myself” leads to the empty start. Adjust any line first.</li>
 <li><b>A first run.</b> With no workspace and no goal, cezar asks for one outcome and its projects; a workspace is made for them and the goal opens on its chat. An existing user instead lands in one default workspace with every project.</li>
 <li><b>No workspace overview.</b> A workspace opens on its chat; the sidebar lists its goals. A regular workspace sees only its own projects, managed right there (Manage, next to them).</li>
 <li><b>A goal is its chat.</b> No tabs and no “Chat” label. Its tasks sit in a panel on the right that folds away and scrolls; code changes are pinned on top, your pull requests first, with stacks shown, and a search finds a task or pull request. Reviews are not code changes.</li>

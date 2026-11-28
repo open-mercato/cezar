@@ -809,6 +809,7 @@ function createWorkspace() {
 
 /*@REVIEWS@*/
 /*@PHONE@*/
+/*@ONBOARD@*/
 
 /* ============================== rendering: sidebar & header ============================== */
 function sidebar() {
@@ -1067,7 +1068,7 @@ function firstGoalCard(m) {
 }
 function firstRun(phone) {
   const f = S.first || (S.first = { text: '', projects: ['storefront'] });
-  return `<div class="scroll firstrun" data-keep="first"><div class="fr-in"><p class="kick">cezar · first run</p><h2>What should cezar work on first?</h2><p class="lead">Describe one outcome. It becomes your first goal, with a chat of its own; a workspace is made for the projects it needs.</p><div class="compose fr-box"><input id="first-input" placeholder="For example: Ship the checkout redesign" value="${esc(f.text)}" data-bind="first-text" data-enter="first-go" data-uc="first-input" autocomplete="off"><button class="btn btn-primary btn-sm" data-act="first-go" data-uc="first-go">Start</button></div><p class="fr-l">Projects on this computer</p><div class="fc-sug">${ALLKNOWN.map((p) => `<button class="chipbtn ${f.projects.includes(p) ? 'on' : ''}" aria-pressed="${f.projects.includes(p)}" data-act="first-proj" data-v="${p}" data-uc="first-proj-${p}"><span class="mono">${p}</span></button>`).join('')}</div>${S.firstErr ? `<p class="err">${esc(S.firstErr)}</p>` : ''}<p class="fr-l">Or start from an example</p><div class="fc-sug">${SUGGEST.map((x, i) => `<button class="chipbtn" data-act="first-ex" data-v="${esc(x)}" data-uc="first-ex-${i}">${I(/^keep|^review every/i.test(x) ? 'repeat' : 'target', 's12')}${esc(x)}</button>`).join('')}</div>${phone ? '' : '<p class="soft small fr-n">You can add workspaces, projects and more goals any time.</p>'}</div></div>`;
+  return `<div class="scroll firstrun" data-keep="first"><div class="fr-in"><p class="kick">cezar · first run</p><h2>What should cezar work on first?</h2><p class="lead">Describe one outcome. It becomes your first goal, with a chat of its own; a workspace is made for the projects it needs.</p>${f.note ? `<p class="fr-note">${esc(f.note)} Set up workspaces and goals at your own pace.</p>` : ''}<div class="compose fr-box"><input id="first-input" placeholder="For example: Ship the checkout redesign" value="${esc(f.text)}" data-bind="first-text" data-enter="first-go" data-uc="first-input" autocomplete="off"><button class="btn btn-primary btn-sm" data-act="first-go" data-uc="first-go">Start</button></div><p class="fr-l">Projects on this computer</p><div class="fc-sug">${ALLKNOWN.map((p) => `<button class="chipbtn ${f.projects.includes(p) ? 'on' : ''}" aria-pressed="${f.projects.includes(p)}" data-act="first-proj" data-v="${p}" data-uc="first-proj-${p}"><span class="mono">${p}</span></button>`).join('')}</div>${S.firstErr ? `<p class="err">${esc(S.firstErr)}</p>` : ''}<p class="fr-l">Or start from an example</p><div class="fc-sug">${SUGGEST.map((x, i) => `<button class="chipbtn" data-act="first-ex" data-v="${esc(x)}" data-uc="first-ex-${i}">${I(/^keep|^review every/i.test(x) ? 'repeat' : 'target', 's12')}${esc(x)}</button>`).join('')}</div>${phone ? '' : '<p class="soft small fr-n">You can add workspaces, projects and more goals any time.</p>'}</div></div>`;
 }
 function emptyWorld() { epoch++; W = { clock: T0, seq: 0, prSeq: 2349, mgrs: {}, morder: [], events: [], held: {}, created: 0, flags: {}, notes: {}, kind: 'empty' }; S.mgr = null; S.view = 'home'; S.goal = null; S.pList = false; S.ptab = 'manager'; S.first = { text: '', projects: ['storefront'] }; S.firstErr = ''; }
 function existingWorld() {
@@ -1180,7 +1181,8 @@ function render() {
   const root = $('#proto'); if (!root) return;
   const phone = isPhone();
   if (!W.morder.length) {
-    root.innerHTML = phone ? `<div class="frame pframe"><div class="main pmain"><div class="pscreen">${firstRun(true)}</div>${phoneBar()}${toasts()}</div></div>` : `<div class="frame"><div class="app">${sidebar()}<div class="main">${firstRun()}${toasts()}</div></div></div>`;
+    const first = W.ob && !W.ob.done ? onboarding() : firstRun(phone);
+    root.innerHTML = phone ? `<div class="frame pframe"><div class="main pmain"><div class="pscreen">${first}</div>${phoneBar()}${toasts()}</div>${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>` : `<div class="frame"><div class="app">${sidebar()}<div class="main">${first}${toasts()}</div></div>${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
     lastVkey = ''; chrome(); return;
   }
   if (!W.mgrs[S.mgr]) S.mgr = W.morder[0];
@@ -1261,6 +1263,10 @@ function act(el) {
     case 'job-add': { const name = (S.jobName || '').trim(); const g = m.goals[S.goal]; if (!name || !g) break; const [, how, next] = JOB_EVERY[S.jobEvery || 0]; const id = 'j' + (++W.seq); rec(m, id, { goal: g.id, t: tidyTitle(name), how, last: 'Not run yet', next, report: 'Only problems' }); S.addJob = null; post(m, g.id, { who: 'quiet', text: `Added a job to this goal: ${tidyTitle(name)}, ${lc(how)}. It reports only problems.` }); S.flags.jobAdded2 = true; break; }
     case 'proj-menu': S.menu = S.menu === 'projects' ? null : 'projects'; break;
     case 'proj-remove': { const [p] = m.projects[+el.dataset.i]; m.projects.splice(+el.dataset.i, 1); post(m, '__ws', { who: 'quiet', text: `You removed ${p} from ${m.name}. Goals that used it keep their history.` }); S.flags.projRemoved = true; break; }
+    case 'ob-open': S.obOpen = S.obOpen === v ? null : v; break;
+    case 'ob-toggle': { const [k, x] = v.split(':'); const list = k === 'p' ? W.ob.projects.filter((y) => y.p === x) : (k === 'm' ? W.ob.mgrs : W.ob.autos).filter((y) => y.id === x); list.forEach((y) => { y.on = !y.on; }); S.flags.obAdjusted = true; break; }
+    case 'ob-accept': obAccept(); break;
+    case 'ob-manual': obManual(); break;
     case 'first-go': startFirst(); break;
     case 'first-ex': S.first.text = v; startFirst(v); break;
     case 'first-proj': { const f = S.first; const i = f.projects.indexOf(v); if (i >= 0) f.projects.splice(i, 1); else f.projects.push(v); S.firstErr = ''; break; }
@@ -1436,6 +1442,9 @@ UC.push(
 );
 UC.push(
   { id: 'first', grp: 'Start', label: 'Start from nothing', hint: 'No workspace and no goal yet. Describe the first outcome, pick its projects and press Start: a workspace is made for them, and the goal opens on its own chat.', need: () => false, setup: () => emptyWorld(), done: () => !!S.flags.firstGoal && S.view === 'goal' },
+  { id: 'ob-tasks', grp: 'Start', label: 'Existing user, first visit: tasks and projects', hint: 'You have used cezar before. It proposes arranging your 6 projects and 71 tasks into one workspace. Look at what it would create; “Set it up” lands you in that workspace, “Set it up myself” in the empty start. Pick this scenario again to replay it.', need: () => false, setup: () => legacyWorld('tasks'), done: () => !!(W.ob && W.ob.done) },
+  { id: 'ob-auto', grp: 'Start', label: 'Existing user, first visit: with automations', hint: 'Your four automations become jobs in three recurring goals. Adjust to leave one out, then Set it up.', need: () => false, setup: () => legacyWorld('auto'), done: () => !!(W.ob && W.ob.done) },
+  { id: 'ob-managers', grp: 'Start', label: 'Existing user, first visit: with managers', hint: 'Two managers you already had carry on: one becomes a goal in All projects, the other its own workspace. Adjust any line before you accept.', need: () => false, setup: () => legacyWorld('managers'), done: () => !!(W.ob && W.ob.done) },
   { id: 'existing', grp: 'Start', label: 'An existing user’s default workspace', hint: 'You already use cezar: every project lands in one default workspace, which opens on its chat. Start the first goal from a suggestion, or type it.', need: () => false, setup: () => existingWorld(), done: () => !!S.flags.firstGoal },
   { id: 'wsprojects', grp: 'Start', label: 'Manage a workspace’s projects', hint: 'A regular workspace sees only its own projects. Open Manage next to them: switch one to read only, add one or remove one, right there.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.projAccess || S.flags.projectAdded || S.flags.projRemoved) },
   { id: 'pinned', grp: 'Follow the work', label: 'Find your pull request stack', hint: 'Code changes are pinned at the top of the task panel, your own pull requests first, with #2341 stacked on #2318. Open one; close the preview with the back arrow or by clicking the task again.', need: () => true, setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.tab_legacy && S.tab === 'chat' },
@@ -1541,7 +1550,7 @@ function boot() {
   render();
   if (h.get('uc')) startUC(h.get('uc'));
   window.addEventListener('hashchange', () => { const q = new URLSearchParams(location.hash.replace(/^#/, '')); if (q.get('uc')) startUC(q.get('uc')); });
-  window.__proto = { get W() { return W; }, get S() { return S; }, tick, reveal, isPhone, UC: UC.map((u) => u.id), UCL: GROUPS.flatMap((gr) => UC.filter((u) => u.grp === gr).map((u) => [u.id, gr, u.label])), done: (id) => { const u = UC.find((x) => x.id === id); return !!(u && u.done()); } };
+  window.__proto = { get W() { return W; }, get S() { return S; }, tick, reveal, isPhone, start: (id) => startUC(id), UC: UC.map((u) => u.id), UCL: GROUPS.flatMap((gr) => UC.filter((u) => u.grp === gr).map((u) => [u.id, gr, u.label])), done: (id) => { const u = UC.find((x) => x.id === id); return !!(u && u.done()); } };
 }
 document.addEventListener('DOMContentLoaded', boot);
 })();
