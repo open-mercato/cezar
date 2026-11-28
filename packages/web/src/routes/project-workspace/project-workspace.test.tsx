@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -54,6 +54,15 @@ describe('ProjectWorkspaceRoute', () => {
     const { container } = mount(`?preview=${encodeURIComponent(bad)}`)
     expect(container.querySelector('iframe')).toBeNull()
     expect(container.querySelector('[data-slot="preview-rejected"]')?.textContent).toContain('http://')
+  })
+
+  it('waits for a click before framing a non-loopback address', () => {
+    const { container } = mount(`?preview=${encodeURIComponent('https://example.test/a')}`)
+    expect(container.querySelector('iframe')).toBeNull()
+    expect(container.querySelector('[data-slot="preview-confirm"]')?.textContent).toContain('https://example.test/a')
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(container.querySelector('iframe')?.getAttribute('src')).toBe('https://example.test/a')
+    expect(container.querySelector('[data-slot="preview-confirm"]')).toBeNull()
   })
 
   it('opens an empty preview when no address was given', () => {

@@ -89,10 +89,11 @@ const WorkflowGraphRoute = lazyRoute('workflow-graph', () =>
   import('./routes/workflow-graph/workflow-graph').then((m) => ({ default: m.WorkflowGraphRoute })),
 )
 
-/** Lazy: xterm is the heaviest chunk a page can pull in (#1526). */
+/** #1608: the Preview beside the project terminal; lazy for the same xterm weight. */
 const ProjectWorkspaceRoute = lazyRoute('workspace', () =>
   import('./routes/project-workspace/project-workspace').then((m) => ({ default: m.ProjectWorkspaceRoute })),
 )
+/** Lazy: xterm is the heaviest chunk a page can pull in (#1526). */
 const ProjectTerminalRoute = lazyRoute('terminal', () =>
   import('./routes/project-terminal/project-terminal').then((m) => ({ default: m.ProjectTerminalRoute })),
 )

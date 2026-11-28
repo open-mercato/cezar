@@ -385,6 +385,7 @@ async function serveCommand(
       return;
     }
     // Without a registered project there is no scope to put a workspace in.
+    if (previewUrl) console.warn('  --preview-url ignored: this folder cannot be registered as a project');
     const url = launchPageUrl(runtime.origin);
     console.log(`  cockpit already running (pid ${runtime.owner.pid}) — launch root is not registrable`);
     console.log(`  cockpit → ${url}`);

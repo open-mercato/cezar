@@ -773,7 +773,8 @@ new-server path; it does not request a second interactive cockpit.
 project checkout, before any task exists. Nothing is started — no task, worktree, prompt or app
 command — and the address keeps its port, path and query exactly. Only `http:`/`https:` without
 credentials is accepted (anything else exits 1), the terminal keeps its own policy (`CEZ_TERMINAL`,
-hosted mode), and an app that is not up yet stays retryable in the Preview. A launcher can detect
+hosted mode), and an app that is not up yet stays retryable in the Preview. A loopback address
+loads at once; any other host waits for an **Open** click, so a crafted link cannot frame a remote page. A launcher can detect
 support from `capabilities.projectWorkspace` on `/api/v1/health`; an older cockpit rejects the flag.
 
 The disposable ownership records live under `~/.cezar/runtime/cockpits/` with user-only
