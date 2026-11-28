@@ -661,3 +661,97 @@ div.mt,div.ritem{user-select:none}
 .resp.compact.rvsend .rw{margin:0 0 0 auto;font-size:12.5px;color:var(--soft-foreground);white-space:nowrap}
 .diff.rvdiff .rv-sugg .ln{display:block;padding:0 10px}
 .diff.rvdiff .rvc{font:14px/1.5 var(--sans)}
+/* ---------- phone layout (round 2): the same prototype drawn as stacked screens ---------- */
+.uc-toggle{display:none}
+.bigs{display:flex;gap:12px;flex-wrap:wrap}
+.ix .big.ghost{background:transparent;border:1px solid var(--border);color:var(--foreground)}
+.phonedoc{max-width:760px}
+.phonedoc #proto{display:flex;justify-content:center}
+.frame.pframe{width:390px;height:844px;border-radius:34px;border-width:8px;border-color:color-mix(in srgb,var(--foreground) 14%,var(--border))}
+.pmain{height:100%}
+.pscreen{display:flex;flex-direction:column;height:100%;min-height:0}
+.ptop{display:flex;align-items:center;gap:8px;padding:12px 12px 10px;border-bottom:1px solid var(--border);flex:none;min-height:58px}
+.pback{display:inline-flex;align-items:center;gap:2px;border:0;background:transparent;cursor:pointer;color:var(--muted-foreground);font-size:14px;padding:6px 4px;max-width:34%;flex:none;border-radius:8px}
+.pback span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pback.is-need{color:var(--foreground);font-weight:700}
+.ptitle-c{display:flex;flex-direction:column;min-width:0;flex:1}
+.ptitle-c b{font-size:16px;font-weight:650;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ptitle-c span{font-size:12px;color:var(--soft-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pright{display:flex;align-items:center;gap:2px;flex:none}
+.pright .pop{right:0;left:auto;top:100%}
+.pright .popcard{right:0;left:auto;width:300px}
+.pbody{flex:1;padding:12px 14px 24px}
+.plist{display:flex;flex-direction:column;gap:2px;margin:0 0 8px}
+.mrow.prow-w{width:100%;padding:10px 8px;border-radius:12px}
+.mrow.prow-w .nm{font-size:15.5px}
+.mrow.prow-w .ln{font-size:13px}
+.pstatus{font-size:13.5px;color:var(--muted-foreground);margin:2px 2px 12px;line-height:1.5}
+.pstatus .pop{left:0;top:100%}
+.pcard{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:1px solid var(--border);border-radius:12px;background:var(--card);padding:11px 12px;cursor:pointer;margin:0 0 14px}
+.pc-t{display:block;font-weight:600;font-size:14.5px}
+.pc-s{display:block;font-size:12.5px;color:var(--soft-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:270px}
+.pcard.is-need .pc-t,.pcard.is-new .pc-t{color:var(--foreground);font-weight:750}
+.plab{font-size:12px;color:var(--soft-foreground);margin:4px 4px 4px}
+.pgoal{display:flex;align-items:flex-start;gap:11px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border);background:transparent;padding:12px 4px;cursor:pointer;color:var(--muted-foreground)}
+.pgoal .soft{margin-top:3px}
+.pg-t{display:block;font-size:15px;color:var(--muted-foreground);font-weight:500}
+.pgoal.is-need .pg-t,.pgoal.is-new .pg-t{color:var(--foreground);font-weight:700}
+.pg-s{display:block;font-size:13px;color:var(--soft-foreground);line-height:1.45;margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pg-n{display:block;font-size:12.5px;color:var(--soft-foreground);margin-top:3px}
+.pg-n.you{color:var(--foreground);font-weight:600}
+.pgoal .tm{font-size:12px;white-space:nowrap}
+.pgoal.done{opacity:.7}
+.pgoal.add{border-bottom:0;color:var(--soft-foreground)}
+.pfootnote{font-size:12.5px;color:var(--soft-foreground);margin:14px 4px 0}
+.pghead{padding:10px 16px 8px;flex:none}
+.pg-st{margin:0;font-size:13.5px;color:var(--muted-foreground);line-height:1.45}
+.pghead .pg-n{margin:2px 0 0}
+.pseg{display:flex;gap:4px;margin:0 14px 6px;padding:3px;border-radius:10px;background:var(--muted);flex:none}
+.pseg button{flex:1;border:0;background:transparent;border-radius:8px;padding:6px 8px;font-size:13.5px;color:var(--muted-foreground);cursor:pointer}
+.pseg button[aria-selected="true"]{background:var(--background);color:var(--foreground);font-weight:600}
+.pseg button.is-new{color:var(--foreground);font-weight:700}
+.pseg .cnt{color:var(--soft-foreground);font-weight:400}
+.pframe .conv{padding:14px 14px 8px;gap:12px}
+.pframe .gcompose.pfoot{padding:8px 10px 14px;border-top:1px solid var(--border)}
+.pframe .resp{padding:11px 12px 9px}
+.pframe .resp .rq{font-size:15px}
+.pframe .resp .rw{font-size:13px}
+.pframe .resp.compact .rrow{flex-wrap:wrap;gap:2px 10px}
+.pframe .resp.compact .rq{white-space:normal}
+.pframe .resp.compact .rrow2{flex-wrap:wrap}
+.pframe .resp.compact.rvsend .rw{margin:0}
+.pframe .ptasks{flex:1;padding:6px 0 20px}
+.pframe .ptasks .rail{padding:10px 16px;background:transparent;overflow:visible}
+.pframe .tv{padding:12px 14px 16px}
+.pframe .tv-head{flex-direction:column;gap:8px}
+.pframe .tv-head .acts{display:none}
+.pframe .subtabs{flex-wrap:wrap}
+.pframe .at-head{flex-direction:column;align-items:stretch;gap:8px}
+.pframe .rvc{margin:6px 8px 10px 8px}
+.pframe .diff.rvdiff .ln{grid-template-columns:58px 14px minmax(0,1fr)}
+.pframe .lnum{gap:2px;padding-right:4px;font-size:11px}
+.pframe .rv-bar{top:-12px;gap:8px}
+.pframe .rv-files button{font-size:12px}
+.pframe .drawer{width:100%;max-width:100%;border-left:0}
+.pframe .toasts{top:auto;bottom:96px;left:12px;right:12px;width:auto}
+.pframe .settings{padding:18px 16px 40px}
+.pframe .sblock{grid-template-columns:minmax(0,1fr);gap:8px}
+.pframe .scrim{padding-top:20px}
+.pframe .modal{max-width:calc(100% - 16px)}
+.pframe .modal .checks,.pframe .modal .two,.pframe .tpls{grid-template-columns:minmax(0,1fr)}
+.pframe .palette{max-width:calc(100% - 16px)}
+.pframe .mt{max-width:100%}
+.pframe .mu{max-width:88%}
+.pframe .popcard{width:300px}
+@media (max-width:720px){
+  .doc-top{padding:8px 12px}.doc-top nav a{padding:4px 6px}.doc-top .brand{display:none}
+  .wrapdoc{padding:8px 0 0}
+  .wrapdoc .ptitle,.wrapdoc .lede{display:none}
+  .ctl{padding:0 10px;margin:0 0 6px;gap:6px}.ctl #left{display:none}
+  .uc-toggle{display:inline-flex;height:30px;font-size:12.5px;margin:0 10px 6px}
+  .uc{display:none;padding:0 10px}.uc.open{display:block}
+  .hint{margin:0 8px 8px;flex-wrap:wrap}
+  .phonedoc #proto{display:block}
+  .frame,.frame.pframe{width:100%;height:calc(100dvh - 4px);border-radius:0;border:0;box-shadow:none}
+}
+.pframe .diff.rvdiff,.pframe .rv-sugg{font-size:11.5px}

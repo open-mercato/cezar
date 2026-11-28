@@ -266,7 +266,14 @@ function sendBox(m, dc, where, pos, total) {
   const armed = S.armed === dc.id + ':all';
   const n = outgoing(d).length + k;
   const allLabel = armed ? 'Press again to post it under your name' : k ? `Accept all and send` : 'Send as drafted';
-  return `<div class="${cls}" data-dec="${dc.id}"><p class="rk">${label}</p><p class="rsub">${prChip(p)}<span class="rpt">${esc(p.t)}</span><span class="soft">· ${esc(p.by)} · ${esc(p.proj)}</span></p><p class="rq">${esc(k ? (d.verdict === 'changes' ? `Send ${word(n, true)} ${n === 1 ? 'comment' : 'comments'} and request changes?` : d.verdict === 'approve' ? `Approve with ${word(n, true)} ${n === 1 ? 'comment' : 'comments'}?` : `Send ${word(n, true)} ${n === 1 ? 'comment' : 'comments'}?`) : q)}</p><p class="rw">${esc(d.summary)}</p><div class="acts"><button class="btn btn-primary btn-sm" data-act="tab" data-v="${t.id}" data-uc="resp-open">Open the draft</button><button class="btn btn-quiet btn-sm ${armed ? 'armed' : ''}" data-act="rv-send-all" data-id="${dc.id}" data-uc="resp-all">${allLabel}</button></div>${input}</div>`;
+  return `<div class="${cls}" data-dec="${dc.id}"><p class="rk">${label}</p><p class="rsub">${prChip(p)}<span class="rpt">${esc(p.t)}</span><span class="soft">· ${esc(p.by)} · ${esc(p.proj)}</span></p><p class="rq">${esc(chatQ(m, dc))}</p><p class="rw">${esc(d.summary)}</p><div class="acts"><button class="btn btn-primary btn-sm" data-act="tab" data-v="${t.id}" data-uc="resp-open">Open the draft</button><button class="btn btn-quiet btn-sm ${armed ? 'armed' : ''}" data-act="rv-send-all" data-id="${dc.id}" data-uc="resp-all">${allLabel}</button></div>${input}</div>`;
+}
+
+/* In the chat the question is about sending the draft as it stands, every undecided comment included. */
+function chatQ(m, dc) {
+  const d = m.tasks[dc.task].draft; const k = toDecide(d).length; if (!k) return sendQ(m, dc);
+  const n = outgoing(d).length + k; const cs = `${word(n, true)} ${n === 1 ? 'comment' : 'comments'}`;
+  return d.verdict === 'changes' ? `Send ${cs} and request changes?` : d.verdict === 'approve' ? `Approve with ${cs}?` : `Send ${cs}?`;
 }
 
 /* ---------- actions ---------- */

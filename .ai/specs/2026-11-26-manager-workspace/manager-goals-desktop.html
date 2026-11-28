@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Workspaces and goals · desktop prototype · design (2026-11-26)</title>
 <style>
-/* Tokens from packages/web/src/styles/index.css ("Violet only", dark default, .light flips). */
 :root{color-scheme:dark;--background:#0d0d0d;--foreground:#fff;--card:#171717;--card-2:#1c1c1c;--sidebar:#141414;--muted:#262626;--muted-foreground:#a3a3a3;--soft-foreground:#8a8a8a;--border:#2a2a2a;--primary:#6457e8;--primary-foreground:#fff;--violet:#8f86e8;--ring:#8f86e8;--danger-strong:#f87171;--success-strong:#34d399;--pending:#fbbf24;--pending-strong:#fbbf24;--info:#93c5fd;--merged:#a371f7;
 --sans:'Inter Variable','Inter',system-ui,-apple-system,'Segoe UI',sans-serif;--mono:'JetBrains Mono Variable','JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;
 --shadow-modal:0 16px 48px 0 rgba(0,0,0,.45);--shadow-pop:0 12px 32px rgba(0,0,0,.5);--diff-add:rgba(16,185,129,.12);--diff-del:rgba(239,68,68,.12)}
@@ -22,7 +21,6 @@ svg.i.s12{width:12px;height:12px}svg.i.s14{width:14px;height:14px}svg.i.s18{widt
 .ellip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .kbd{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 4px;border-radius:5px;border:1px solid var(--border);font:500 11px var(--mono);color:var(--soft-foreground);line-height:1}
 
-/* ---------- doc chrome ---------- */
 .doc-top{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:12px;padding:10px 24px;border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--background) 92%,transparent);backdrop-filter:blur(8px);flex-wrap:wrap}
 .doc-top .brand{font-weight:700;white-space:nowrap;text-decoration:none}
 .doc-top nav{display:flex;gap:2px;flex-wrap:wrap}
@@ -42,7 +40,6 @@ svg.i.s12{width:12px;height:12px}svg.i.s14{width:14px;height:14px}svg.i.s18{widt
 .uc button:hover{color:var(--foreground);border-color:color-mix(in srgb,var(--violet) 55%,var(--border))}
 .uc button[aria-pressed="true"]{border-style:solid;border-color:var(--violet);color:var(--foreground)}
 
-/* ---------- frame ---------- */
 .frame{border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--background);box-shadow:var(--shadow-modal);position:relative}
 .app{display:grid;grid-template-columns:252px minmax(0,1fr);height:860px}
 .side{background:var(--sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
@@ -100,7 +97,6 @@ svg.i.s12{width:12px;height:12px}svg.i.s14{width:14px;height:14px}svg.i.s18{widt
 .iconbtn:hover{background:var(--muted);color:var(--foreground)}
 .scroll{overflow:auto;min-height:0}
 
-/* ---------- manager home ---------- */
 .home{max-width:1040px;margin:0 auto;padding:30px 30px 40px}
 .hstatus{font-size:15px;color:var(--muted-foreground);margin:0 0 30px}
 .h2{display:flex;align-items:baseline;gap:10px;margin:0 0 10px;font-size:13px;color:var(--soft-foreground);font-weight:500}
@@ -145,7 +141,6 @@ table.gt tr.done td{opacity:.6}
 .route .acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .answer{margin:14px 0 0;padding:12px 16px;border-left:2px solid var(--violet);font-size:15px;color:var(--muted-foreground)}
 
-/* ---------- goal page ---------- */
 .gpage{display:grid;grid-template-columns:minmax(0,1fr) 320px;min-height:0;flex:1}
 .gmain{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border)}
 .ghead{padding:22px 30px 16px;border-bottom:1px solid var(--border);flex:none}
@@ -203,7 +198,6 @@ table.gt tr.done td{opacity:.6}
 .scope button[aria-pressed="true"]{background:var(--muted);color:var(--foreground);border-color:color-mix(in srgb,var(--foreground) 20%,var(--border))}
 .newbar{align-self:center;font-size:12.5px;color:var(--info);border:0;background:transparent;cursor:pointer}
 
-/* rail */
 .rail{overflow:auto;min-height:0;padding:20px 20px 30px;display:flex;flex-direction:column;gap:22px;background:color-mix(in srgb,var(--card) 35%,transparent)}
 .rsec h4{margin:0 0 8px;font-size:12px;color:var(--soft-foreground);font-weight:500;display:flex;align-items:center;gap:6px}
 .ritem{display:flex;align-items:flex-start;gap:10px;width:100%;border:0;background:transparent;text-align:left;padding:7px 8px;margin:0 -8px;border-radius:9px;cursor:pointer;color:var(--foreground);font-size:13.5px;line-height:1.4}
@@ -216,7 +210,6 @@ table.gt tr.done td{opacity:.6}
 .rset .row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .sel{height:28px;border:1px solid var(--border);border-radius:8px;background:var(--background);padding:0 8px;font-size:12.5px;color:var(--foreground)}
 
-/* drawer */
 .drawer{position:absolute;top:0;right:0;bottom:0;width:560px;max-width:92%;background:var(--card-2);border-left:1px solid var(--border);box-shadow:var(--shadow-modal);z-index:20;display:flex;flex-direction:column}
 .dr-h{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--border)}
 .dr-b{flex:1;overflow:auto;padding:22px 24px 30px}
@@ -246,7 +239,6 @@ table.gt tr.done td{opacity:.6}
 .meter i{display:block;height:100%;background:var(--violet)}
 .meter.full i{background:var(--pending)}
 
-/* overlays */
 .scrim{position:absolute;inset:0;background:rgba(0,0,0,.5);z-index:30;display:flex;justify-content:center;align-items:flex-start;padding-top:70px}
 .light .scrim{background:rgba(0,0,0,.2)}
 .modal{width:640px;max-width:calc(100% - 40px);max-height:calc(100% - 100px);overflow:auto;background:var(--card-2);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-modal)}
@@ -304,7 +296,6 @@ table.gt tr.done td{opacity:.6}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
-/* index (overview) */
 .ix{max-width:980px;margin:0 auto;padding:30px 28px 80px}
 .ix h1{font-size:32px;letter-spacing:-.025em;margin:10px 0 10px}
 .ix p{color:var(--muted-foreground);font-size:15.5px;line-height:1.6}
@@ -322,7 +313,6 @@ table.gt tr.done td{opacity:.6}
 .ucl a b{display:block;font-size:14.5px;font-weight:600;color:var(--foreground)}
 .ucl a span{display:block;font-size:13px;color:var(--muted-foreground);line-height:1.45}
 
-/* ---------- goals prototype: additions ---------- */
 .ptitle{font-size:22px;letter-spacing:-.02em;margin:6px 0 2px;font-weight:650}
 .uc{display:block}
 .ucg{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 6px}
@@ -404,10 +394,8 @@ table.gt tr.done td{opacity:.6}
 @media (max-width:1240px){.gpage{grid-template-columns:minmax(0,1fr) 280px}.home{padding:24px 22px 30px}.hcompose{padding:12px 22px}.conv,.ghead,.gcompose{padding-left:22px;padding-right:22px}}
 
 
-/* ---------- v3: workspaces, task tabs, reply box ---------- */
 :root{--success:#10b981;--danger:#ef4444;--closed:#858585}
 .light{--closed:#3d3d3d}
-/* Needs you = bold white, something new = white, the rest muted. No dots. */
 .grow-btn{color:var(--muted-foreground)}
 .grow-btn.is-new{color:var(--foreground)}
 .grow-btn.is-need{color:var(--foreground);font-weight:650}
@@ -425,7 +413,6 @@ table.gt tr.is-need td.next{color:var(--foreground);font-weight:650}
 .step.you{color:var(--foreground);border-color:color-mix(in srgb,var(--foreground) 40%,var(--border));font-weight:600}
 .step.you .dotc{border-color:var(--foreground);background:var(--foreground)}
 .ghead .nx.you{color:var(--foreground);font-weight:650}
-/* goal header and its controls */
 .ghead{padding:14px 30px 12px}
 .ghead h2{font-size:22px}
 .ghead .purpose{margin:0 0 8px}
@@ -437,7 +424,6 @@ table.gt tr.is-need td.next{color:var(--foreground);font-weight:650}
 .pop.wide{min-width:290px}
 .prow2{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 10px;font-size:13px;color:var(--muted-foreground)}
 .psep{height:1px;background:var(--border);margin:6px 4px}
-/* tabs: Chat, then the task you opened (or the only task) */
 .tabs{display:flex;gap:2px;padding:0 22px;border-bottom:1px solid var(--border);flex:none;min-width:0;overflow:hidden}
 .tab{display:inline-flex;align-items:center;min-width:0;border-bottom:2px solid transparent;margin-bottom:-1px}
 .tab.on{border-bottom-color:var(--foreground)}
@@ -448,7 +434,6 @@ table.gt tr.is-need td.next{color:var(--foreground);font-weight:650}
 .tstat{font:12px var(--mono);color:var(--soft-foreground)}
 .tab .tx{border:0;background:transparent;color:var(--soft-foreground);cursor:pointer;padding:4px;border-radius:6px;display:inline-flex}
 .tab .tx:hover{background:var(--muted);color:var(--foreground)}
-/* task view */
 .tv{flex:1;overflow:auto;min-height:0;padding:16px 30px 18px}
 .tv-head{display:flex;gap:16px;align-items:flex-start;margin:0 0 12px}
 .tv-st{margin:0 0 7px;font-size:13.5px;color:var(--muted-foreground);display:flex;align-items:center;gap:7px;flex-wrap:wrap}
@@ -460,7 +445,6 @@ table.gt tr.is-need td.next{color:var(--foreground);font-weight:650}
 .cnt{font:500 11.5px var(--mono);color:var(--soft-foreground)}
 .tv-b .doc .dt{font-size:18px;margin:2px 0 4px}
 .tmsgs{display:flex;flex-direction:column;gap:10px;margin:6px 0 0}
-/* PR and file chips, as the cockpit's ReferenceChip draws them */
 .chip-ref{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:999px;border:1px solid var(--border);background:transparent;font:500 12px var(--mono);color:var(--muted-foreground);white-space:nowrap;vertical-align:middle;line-height:1}
 button.chip-ref{cursor:pointer}
 .chip-ref svg.i{width:10px;height:10px;stroke-width:2.4}
@@ -472,10 +456,8 @@ button.chip-ref{cursor:pointer}
 .t-info{border-color:color-mix(in srgb,var(--info) 40%,transparent);color:var(--info)}
 .t-neutral{color:var(--muted-foreground)}
 .mt .tt .chip-ref{margin-left:6px}
-/* rail: tasks with their PR chips, then recurring work */
 .ritem.on{background:var(--muted)}
 .ritem .sub{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px}
-/* the reply box: a question waits here until it is answered, one at a time */
 .resp{border:1px solid color-mix(in srgb,var(--foreground) 24%,var(--border));border-radius:14px;padding:13px 14px 10px;background:var(--card)}
 .resp .rk{font-size:12px;color:var(--soft-foreground);margin:0 0 3px}
 .resp .rq{font-size:16px;font-weight:650;margin:0 0 3px;letter-spacing:-.01em}
@@ -488,17 +470,14 @@ button.chip-ref{cursor:pointer}
 .mm{display:flex;flex-direction:column;align-items:flex-start}
 .golink{display:inline-flex;align-items:center;gap:6px;margin:6px 0 0;border:1px solid var(--border);border-radius:999px;background:transparent;padding:3px 10px;font-size:13px;color:var(--foreground);cursor:pointer}
 .golink:hover{background:var(--muted)}
-/* goals without a rail read in one centred column */
 .gpage.norail{grid-template-columns:minmax(0,1fr)}
 .gpage.norail .gmain{border-right:0}
 .gpage.norail .ghead,.gpage.norail .tabs,.gpage.norail .conv,.gpage.norail .gcompose,.gpage.norail .tv{padding-left:max(30px,calc((100% - 880px)/2));padding-right:max(30px,calc((100% - 880px)/2))}
-/* scenario hint: prototype instructions, outside the product frame */
 .hint{display:flex;align-items:center;gap:12px;border:1px solid var(--border);border-radius:12px;padding:7px 8px 7px 14px;margin:0 0 12px;font-size:13.5px;color:var(--muted-foreground);background:var(--card);scroll-margin-top:62px}
 .hint[hidden]{display:none}
 .hint .hl{font-weight:600;color:var(--foreground);white-space:nowrap}
 .hint .ok{color:var(--success-strong);font-weight:600;white-space:nowrap}
 @media (max-width:1240px){.tabs{padding:0 14px}.tv{padding-left:22px;padding-right:22px}}
-/* on a task tab the goal header slims down and the reply box goes compact, so the work has room */
 .ghead.slim{padding-bottom:10px}
 .ghead.slim h2{font-size:17px;margin:0}
 .resp.compact{padding:9px 12px 9px}
@@ -508,33 +487,26 @@ button.chip-ref{cursor:pointer}
 .resp.compact .rrow2{display:flex;align-items:center;gap:10px}
 .resp.compact .acts{margin:0;flex:none;flex-wrap:nowrap}
 .resp.compact .compose.in{flex:1;min-width:0}
-/* review 3: the title carries the goal's controls; no type line, no step chips */
 .ghr{align-items:center}
 .ghr h2{margin:0;font-size:22px;display:flex;align-items:center;gap:10px;min-width:0}
 .pz{font-size:12px;font-weight:500;letter-spacing:0;color:var(--soft-foreground);border:1px solid var(--border);border-radius:999px;padding:1px 8px;white-space:nowrap}
-/* the reply box names the pull request it is about */
 .rsub{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted-foreground);margin:2px 0 6px}
 .rsub .rpt{color:var(--foreground)}
 .resp.compact .rrow .chip-ref,.need .nl .chip-ref{flex:none;align-self:center}
-/* the goals table: Work instead of Progress */
 .work{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:13px}
 .work.soft{color:var(--soft-foreground)}
-/* the quiet (i) by the workspace name while a backup answers */
 .ibtn{border:0;background:transparent;width:24px;height:24px;border-radius:99px;display:inline-flex;align-items:center;justify-content:center;color:var(--pending-strong);cursor:pointer;margin-left:-6px;flex:none}
 .ibtn:hover{background:var(--muted)}
 .popcard{position:absolute;left:0;top:calc(100% + 6px);z-index:41;width:330px;background:var(--card-2);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-pop);padding:12px 14px}
 .popcard p{margin:0 0 6px;font-size:13.5px;line-height:1.5}
 .popcard .pt{font-weight:600}
 .popcard .acts{margin-top:10px}
-/* sidebar footer: New workspace, then Settings and the phone */
 .foot-icons{display:flex;gap:2px;padding:4px 2px 0}
-/* review 4: one chip everywhere, sized as the cockpit's ReferenceChip (h-5, px-2, text-ui mono, medium) */
 .chip-ref{font:500 13px var(--mono);padding:0 8px;cursor:pointer}
 button.chip-ref:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
 .chip-ref.t-neutral:hover{background:var(--muted)}
 .chip-ref svg.i:last-child{opacity:.85}
 div.mt,div.ritem{user-select:none}
-/* review 5: review results, and trunk-based notes */
 .t-closed{border-color:color-mix(in srgb,var(--closed) 45%,transparent);color:var(--closed)}
 .vd{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;vertical-align:middle;background:var(--muted);color:var(--muted-foreground)}
 .vd.v-ok{color:var(--success-strong);background:color-mix(in srgb,var(--success) 13%,transparent)}
@@ -554,7 +526,6 @@ div.mt,div.ritem{user-select:none}
 .ghc{border-left:2px solid var(--border);padding:2px 0 2px 12px;margin:0 0 10px;font-size:13.5px}
 .ghc-who{font-weight:600}
 .ghc p{margin:2px 0 0;color:var(--muted-foreground)}
-/* trunk-based: what landed on main, doc by doc */
 .chg{border:1px solid var(--border);border-radius:12px;max-width:600px;width:100%;background:var(--card);overflow:hidden}
 .chg-h{display:flex;align-items:center;gap:10px;padding:9px 12px;font-size:13.5px;font-weight:600;border-bottom:1px solid var(--border)}
 .chg-h .soft{font-weight:400}
@@ -564,7 +535,6 @@ div.mt,div.ritem{user-select:none}
 .chg-a{display:flex;align-items:center;gap:10px;padding:4px 12px 6px;border-top:1px solid var(--border)}
 .landed{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13.5px;margin:0 0 12px}
 .conv>*,.tmsgs>*{flex-shrink:0}
-/* review 6: the overview is the goals, with the workspace chat beside them (a third of the width) */
 .ovw{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,2fr) minmax(320px,1fr)}
 .ovw>.scroll{min-height:0}
 .ovw .home{padding:26px 28px 32px}
@@ -576,7 +546,6 @@ div.mt,div.ritem{user-select:none}
 .ovchat .mu{max-width:88%}
 .hstatus .calm{color:var(--foreground);font-weight:650}
 .work.soft{flex-wrap:nowrap;white-space:nowrap}
-/* review 7: no pop-ups; goals with hundreds of tasks */
 .rall{display:flex;align-items:center;gap:6px;width:calc(100% + 16px);border:0;background:transparent;text-align:left;padding:7px 8px;margin:2px -8px 0;border-radius:9px;cursor:pointer;color:var(--muted-foreground);font-size:13px}
 .rall:hover{background:var(--muted);color:var(--foreground)}
 .streak{display:flex;gap:2px;margin-top:7px}
@@ -598,6 +567,168 @@ div.mt,div.ritem{user-select:none}
 .at-row .chip-ref,.at-row .vd{flex:none}
 .at-row .vd{margin-left:0}
 .at-at{font:12px var(--mono);width:44px;text-align:right;flex:none}
+.rvd{max-width:980px}
+.vd.v-draft{color:var(--violet);background:color-mix(in srgb,var(--violet) 11%,transparent)}
+.vd.v-nit{color:var(--muted-foreground);background:var(--muted)}
+.rv-summary{border:1px solid var(--border);border-radius:12px;padding:10px 14px 10px;margin:0 0 12px;background:var(--card)}
+.rv-summary .kick{display:block}
+.rv-summary textarea{display:block;width:100%;border:0;background:transparent;font-size:14.5px;line-height:1.55;resize:vertical;outline:none;padding:0;min-height:48px}
+.rv-summary textarea:focus-visible{box-shadow:none}
+.rv-summary:focus-within{border-color:color-mix(in srgb,var(--violet) 55%,var(--border))}
+.rv-sumtext{margin:0;font-size:14.5px;line-height:1.55}
+.rv-ran{font:12px/1.7 var(--mono);color:var(--soft-foreground);margin:8px 0 0;padding:7px 0 0;border-top:1px solid var(--border)}
+.rv-upd{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--violet);margin:0 0 10px}
+.rv-bar{display:flex;align-items:center;gap:14px;position:sticky;top:-16px;z-index:2;background:var(--background);padding:8px 0;margin:0 0 8px;font-size:13px;color:var(--muted-foreground);flex-wrap:wrap}
+.rv-bar b{color:var(--foreground);font-weight:600}
+.rv-bar b.todo{color:var(--violet)}
+.rv-files{display:flex;flex-direction:column;margin:0 0 14px;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.rv-files button{display:flex;gap:12px;align-items:center;padding:6px 12px;border:0;background:transparent;font:12.5px var(--mono);color:var(--muted-foreground);cursor:pointer;text-align:left}
+.rv-files button+button{border-top:1px solid var(--border)}
+.rv-files button:hover{background:var(--muted);color:var(--foreground)}
+.rv-n{display:inline-flex;align-items:center;gap:4px;color:var(--foreground)}
+.diff.rvdiff .fh{align-items:center}
+.diff.rvdiff.folded .fh{border-bottom:0}
+.fhr{display:inline-flex;align-items:center;gap:12px}
+.fhr .tbtn{font:12px var(--sans);padding:0}
+.diff.rvdiff .ln{display:grid;grid-template-columns:72px 16px minmax(0,1fr);padding:0;align-items:start}
+.diff.rvdiff .code{white-space:pre-wrap;padding-right:12px}
+.lnum{border:0;background:transparent;font:inherit;color:var(--soft-foreground);display:grid;grid-template-columns:1fr 1fr;gap:6px;text-align:right;padding:0 8px 0 0;cursor:pointer;border-radius:0}
+.lnum:hover{color:var(--foreground);background:color-mix(in srgb,var(--violet) 22%,transparent)}
+.lnum.ro{cursor:default}
+.rvc{margin:6px 12px 10px 88px;border:1px solid var(--border);border-radius:10px;padding:9px 12px 8px;background:var(--card);font:14px/1.5 var(--sans);white-space:normal}
+.rvc.proposed{border-color:color-mix(in srgb,var(--foreground) 22%,var(--border))}
+.rvc.accepted{background:var(--card-2)}
+.rvc.accepted .rvc-t{color:var(--muted-foreground)}
+.rvc.dismissed{display:flex;align-items:center;gap:12px;padding:5px 12px;font-size:13px;color:var(--soft-foreground);background:transparent;border-style:dashed}
+.rvc.dismissed .tbtn{font-size:12.5px;padding:2px 0}
+.rvc.flat{margin:0 0 8px}
+.rvc.thread{background:var(--card-2)}
+.rvc-h{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:12.5px}
+.rvc-t{margin:0 0 6px}
+.rvc .acts{gap:12px}
+.rvc .acts .tbtn{font-size:13px;padding:2px 0}
+.rvc textarea,.rvsend textarea{display:block;width:100%;border:1px solid var(--border);border-radius:8px;background:var(--background);padding:8px 10px;font-size:14px;line-height:1.5;resize:vertical;margin:2px 0 8px}
+.sev.sug{background:color-mix(in srgb,var(--violet) 16%,transparent);color:var(--violet)}
+.sev.q{background:color-mix(in srgb,var(--info) 16%,transparent);color:var(--info)}
+.sev.test{background:color-mix(in srgb,var(--success-strong) 14%,transparent);color:var(--success-strong)}
+.sev.mine{background:var(--muted);color:var(--foreground);text-transform:none;letter-spacing:0;font-size:11.5px}
+.newtag{font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--pending-strong);border:1px solid color-mix(in srgb,var(--pending-strong) 45%,transparent);border-radius:5px;padding:0 5px}
+.rvst{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted-foreground)}
+.rvst.ok{color:var(--success-strong)}
+.rv-sugg{border:1px solid var(--border);border-radius:8px;overflow:hidden;margin:0 0 8px;font:12.5px/1.6 var(--mono)}
+.rv-sugg .kick{font:11.5px var(--sans);margin:0;padding:3px 10px;background:var(--muted)}
+.rv-sugg .ln{padding:0 10px;white-space:pre-wrap;display:block}
+.rv-sugg .ln.a{background:var(--diff-add)}.rv-sugg .ln.d{background:var(--diff-del)}
+.rv-sugg .ln .s{display:inline-block;width:14px;color:var(--soft-foreground)}
+.rv-why{border-left:2px solid color-mix(in srgb,var(--violet) 60%,transparent);padding:2px 0 2px 10px;margin:0 0 8px;font-size:13px;color:var(--muted-foreground)}
+.rv-why p{margin:0}
+.rv-reply{margin:0;font-size:13px;color:var(--muted-foreground)}
+.rv-reply b{color:var(--foreground);font-weight:600}
+.rv-res{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted-foreground);cursor:pointer}
+.ghc.mine{border-left:2px solid var(--violet);padding-left:10px}
+.ghl{display:flex;flex-direction:column;margin:6px 0 0;font-size:13.5px}
+.kept{border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin:0 0 16px}
+.keptbar{display:flex;height:8px;border-radius:99px;overflow:hidden;margin:6px 0 10px;background:var(--muted)}
+.keptbar i,.sw{display:block}
+.k1{background:var(--violet)}.k2{background:color-mix(in srgb,var(--violet) 45%,var(--muted))}.k3{background:color-mix(in srgb,var(--foreground) 18%,var(--muted))}
+.sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}
+.kept .facts{margin:0}
+.resp.compact.rvsend .rw{margin:0 0 0 auto;font-size:12.5px;color:var(--soft-foreground);white-space:nowrap}
+.diff.rvdiff .rv-sugg .ln{display:block;padding:0 10px}
+.diff.rvdiff .rvc{font:14px/1.5 var(--sans)}
+.uc-toggle{display:none}
+.bigs{display:flex;gap:12px;flex-wrap:wrap}
+.ix .big.ghost{background:transparent;border:1px solid var(--border);color:var(--foreground)}
+.phonedoc{max-width:760px}
+.phonedoc #proto{display:flex;justify-content:center}
+.frame.pframe{width:390px;height:844px;border-radius:34px;border-width:8px;border-color:color-mix(in srgb,var(--foreground) 14%,var(--border))}
+.pmain{height:100%}
+.pscreen{display:flex;flex-direction:column;height:100%;min-height:0}
+.ptop{display:flex;align-items:center;gap:8px;padding:12px 12px 10px;border-bottom:1px solid var(--border);flex:none;min-height:58px}
+.pback{display:inline-flex;align-items:center;gap:2px;border:0;background:transparent;cursor:pointer;color:var(--muted-foreground);font-size:14px;padding:6px 4px;max-width:34%;flex:none;border-radius:8px}
+.pback span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pback.is-need{color:var(--foreground);font-weight:700}
+.ptitle-c{display:flex;flex-direction:column;min-width:0;flex:1}
+.ptitle-c b{font-size:16px;font-weight:650;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ptitle-c span{font-size:12px;color:var(--soft-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pright{display:flex;align-items:center;gap:2px;flex:none}
+.pright .pop{right:0;left:auto;top:100%}
+.pright .popcard{right:0;left:auto;width:300px}
+.pbody{flex:1;padding:12px 14px 24px}
+.plist{display:flex;flex-direction:column;gap:2px;margin:0 0 8px}
+.mrow.prow-w{width:100%;padding:10px 8px;border-radius:12px}
+.mrow.prow-w .nm{font-size:15.5px}
+.mrow.prow-w .ln{font-size:13px}
+.pstatus{font-size:13.5px;color:var(--muted-foreground);margin:2px 2px 12px;line-height:1.5}
+.pstatus .pop{left:0;top:100%}
+.pcard{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:1px solid var(--border);border-radius:12px;background:var(--card);padding:11px 12px;cursor:pointer;margin:0 0 14px}
+.pc-t{display:block;font-weight:600;font-size:14.5px}
+.pc-s{display:block;font-size:12.5px;color:var(--soft-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:270px}
+.pcard.is-need .pc-t,.pcard.is-new .pc-t{color:var(--foreground);font-weight:750}
+.plab{font-size:12px;color:var(--soft-foreground);margin:4px 4px 4px}
+.pgoal{display:flex;align-items:flex-start;gap:11px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border);background:transparent;padding:12px 4px;cursor:pointer;color:var(--muted-foreground)}
+.pgoal .soft{margin-top:3px}
+.pg-t{display:block;font-size:15px;color:var(--muted-foreground);font-weight:500}
+.pgoal.is-need .pg-t,.pgoal.is-new .pg-t{color:var(--foreground);font-weight:700}
+.pg-s{display:block;font-size:13px;color:var(--soft-foreground);line-height:1.45;margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pg-n{display:block;font-size:12.5px;color:var(--soft-foreground);margin-top:3px}
+.pg-n.you{color:var(--foreground);font-weight:600}
+.pgoal .tm{font-size:12px;white-space:nowrap}
+.pgoal.done{opacity:.7}
+.pgoal.add{border-bottom:0;color:var(--soft-foreground)}
+.pfootnote{font-size:12.5px;color:var(--soft-foreground);margin:14px 4px 0}
+.pghead{padding:10px 16px 8px;flex:none}
+.pg-st{margin:0;font-size:13.5px;color:var(--muted-foreground);line-height:1.45}
+.pghead .pg-n{margin:2px 0 0}
+.pseg{display:flex;gap:4px;margin:0 14px 6px;padding:3px;border-radius:10px;background:var(--muted);flex:none}
+.pseg button{flex:1;border:0;background:transparent;border-radius:8px;padding:6px 8px;font-size:13.5px;color:var(--muted-foreground);cursor:pointer}
+.pseg button[aria-selected="true"]{background:var(--background);color:var(--foreground);font-weight:600}
+.pseg button.is-new{color:var(--foreground);font-weight:700}
+.pseg .cnt{color:var(--soft-foreground);font-weight:400}
+.pframe .conv{padding:14px 14px 8px;gap:12px}
+.pframe .gcompose.pfoot{padding:8px 10px 14px;border-top:1px solid var(--border)}
+.pframe .resp{padding:11px 12px 9px}
+.pframe .resp .rq{font-size:15px}
+.pframe .resp .rw{font-size:13px}
+.pframe .resp.compact .rrow{flex-wrap:wrap;gap:2px 10px}
+.pframe .resp.compact .rq{white-space:normal}
+.pframe .resp.compact .rrow2{flex-wrap:wrap}
+.pframe .resp.compact.rvsend .rw{margin:0}
+.pframe .ptasks{flex:1;padding:6px 0 20px}
+.pframe .ptasks .rail{padding:10px 16px;background:transparent;overflow:visible}
+.pframe .tv{padding:12px 14px 16px}
+.pframe .tv-head{flex-direction:column;gap:8px}
+.pframe .tv-head .acts{display:none}
+.pframe .subtabs{flex-wrap:wrap}
+.pframe .at-head{flex-direction:column;align-items:stretch;gap:8px}
+.pframe .rvc{margin:6px 8px 10px 8px}
+.pframe .diff.rvdiff .ln{grid-template-columns:58px 14px minmax(0,1fr)}
+.pframe .lnum{gap:2px;padding-right:4px;font-size:11px}
+.pframe .rv-bar{top:-12px;gap:8px}
+.pframe .rv-files button{font-size:12px}
+.pframe .drawer{width:100%;max-width:100%;border-left:0}
+.pframe .toasts{top:auto;bottom:96px;left:12px;right:12px;width:auto}
+.pframe .settings{padding:18px 16px 40px}
+.pframe .sblock{grid-template-columns:minmax(0,1fr);gap:8px}
+.pframe .scrim{padding-top:20px}
+.pframe .modal{max-width:calc(100% - 16px)}
+.pframe .modal .checks,.pframe .modal .two,.pframe .tpls{grid-template-columns:minmax(0,1fr)}
+.pframe .palette{max-width:calc(100% - 16px)}
+.pframe .mt{max-width:100%}
+.pframe .mu{max-width:88%}
+.pframe .popcard{width:300px}
+@media (max-width:720px){
+  .doc-top{padding:8px 12px}.doc-top nav a{padding:4px 6px}.doc-top .brand{display:none}
+  .wrapdoc{padding:8px 0 0}
+  .wrapdoc .ptitle,.wrapdoc .lede{display:none}
+  .ctl{padding:0 10px;margin:0 0 6px;gap:6px}.ctl #left{display:none}
+  .uc-toggle{display:inline-flex;height:30px;font-size:12.5px;margin:0 10px 6px}
+  .uc{display:none;padding:0 10px}.uc.open{display:block}
+  .hint{margin:0 8px 8px;flex-wrap:wrap}
+  .phonedoc #proto{display:block}
+  .frame,.frame.pframe{width:100%;height:calc(100dvh - 4px);border-radius:0;border:0;box-shadow:none}
+}
+.pframe .diff.rvdiff,.pframe .rv-sugg{font-size:11.5px}
 
 </style>
 </head>
@@ -636,11 +767,12 @@ div.mt,div.ritem{user-select:none}
   <symbol id="i-phone" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></symbol>
   <symbol id="i-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/></symbol>
 </svg>
-<header class="doc-top"><a class="brand" href="index.html">Workspaces and goals</a><nav aria-label="Pages"><a href="index.html">Overview</a><a href="manager-goals-desktop.html" aria-current="page">Desktop prototype</a></nav><span class="grow"></span><span class="seg" role="group" aria-label="Theme"><button type="button" data-theme="dark" aria-pressed="true">Dark</button><button type="button" data-theme="light" aria-pressed="false">Light</button></span></header>
+<header class="doc-top"><a class="brand" href="index.html">Workspaces and goals</a><nav aria-label="Pages"><a href="index.html">Overview</a><a href="manager-goals-desktop.html" aria-current="page">Desktop prototype</a><a href="manager-goals-phone.html">Phone prototype</a></nav><span class="grow"></span><span class="seg" role="group" aria-label="Theme"><button type="button" data-theme="dark" aria-pressed="true">Dark</button><button type="button" data-theme="light" aria-pressed="false">Light</button></span></header>
 <main class="wrapdoc">
 <h1 class="ptitle">Workspaces, goals, and a chat for each</h1>
-<p class="lede">Five workspaces on one afternoon. Every goal holds its tasks, pull requests, files and recurring work, and has its own chat; questions wait in its reply box. Click anything: what you do sticks, and new things arrive while you work, about one every twenty seconds. Pick a scenario for a one-line hint.</p>
+<p class="lede">Six workspaces on one afternoon. Every goal holds its tasks, pull requests, files and recurring work, and has its own chat; questions wait in its reply box. Click anything: what you do sticks, and new things arrive while you work, about one every twenty seconds. Pick a scenario for a one-line hint.</p>
 <div class="ctl"><span>Time</span><span class="clock" id="clock">12:10</span><button class="btn btn-quiet" id="next" type="button">Next event</button><button class="btn btn-ghost" id="auto" type="button" aria-pressed="true">Stop the clock</button><button class="btn btn-ghost" id="reset" type="button">Start the afternoon over</button><span id="left"></span></div>
+<button class="btn btn-quiet uc-toggle" id="uc-toggle" type="button" aria-expanded="false">Scenarios</button>
 <div class="uc" id="uc" aria-label="Scenarios"></div>
 <div class="hint" id="hint" hidden></div>
 <div id="proto"></div>
@@ -669,7 +801,6 @@ const M = (id) => W.mgrs[id || S.mgr];
 const G = (m, gid) => (gid === '__ws' ? m.ws : m.goals[gid]);
 const gh = (d) => !!d && d.how === 'github';
 
-/* ============================== world helpers ============================== */
 function mgr(id, o) {
   const m = Object.assign({ id, goals: {}, gorder: [], tasks: {}, prs: {}, assets: {}, recs: {}, decs: {}, handled: [], paused: null, onBackup: false, autonomy: 'routine', notify: 'decisions', every: 15, checked: '12:05', usage: { h5: 40, week: 30 }, starting: false, memory: [], rules: [], commits: {}, trunk: false, connectors: [] }, o);
   m.ws = { id: '__ws', title: 'Workspace chat', chat: [], unread: false, lastAt: '', qDone: 0 };
@@ -687,12 +818,10 @@ function dec(m, id, o) { m.decs[id] = Object.assign({ id, state: 'open', ev: [] 
 function rec(m, id, o) { m.recs[id] = Object.assign({ id, runs: [], report: 'Every result', on: true }, o); return m.recs[id]; }
 function say(g, o) { g.chat.push(Object.assign({ id: 'c' + (++W.seq) }, o)); if (o.at) g.lastAt = o.at; }
 
-/* ============================== the world ============================== */
 function build() {
   epoch++;
   W = { clock: T0, seq: 0, prSeq: 2349, mgrs: {}, morder: [], events: [], held: {}, created: 0, flags: {}, notes: {} };
 
-  /* ---------- Delivery ---------- */
   const dl = mgr('dl', { name: 'Delivery', role: 'Lands work on storefront, orders-api and mobile-app', color: '#2d2443', projects: [['storefront', 'write'], ['orders-api', 'write'], ['mobile-app', 'write']], agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Work', backup: 'Codex · gpt-5.5', backupAcct: 'Backup' }, usage: { h5: 78, week: 41 },
     memory: ['Squash-merge on storefront.', 'The payment sandbox times out under load.', 'Offline edits: last write wins, per field.', 'Never restart a task more than twice without asking.'],
     rules: [['Fix important review findings without asking me.', true], ['Ask me before starting anything in orders-api.', true], ['Retry a flaky check once before asking me.', true], ['Never merge on Fridays after 15:00.', true], ['Never merge, turn on automations or write through a connector without me.', 'lock']],
@@ -802,7 +931,8 @@ function build() {
   W.notes.deps = { t: '41 packages behind', lines: ['storefront: 19 (react 18.3.1 → 18.3.4, vite 5.4.2 → 5.4.11, and 17 more)', 'orders-api: 14 (stripe 16.2 → 16.12, zod 3.23.4 → 3.23.8, and 12 more)', 'mobile-app: 8 (expo-router 3.5.1 → 3.5.24, and 7 more)', 'Listed for you, never applied: react-router 6 → 7, eslint 8 → 9 (major versions).'] };
   W.notes.build013 = { t: 'What changed in 0.13', lines: ['New onboarding: two screens instead of four.', 'Cold start 1.9 s → 1.2 s.', 'Fixes the two crashes testers reported on 0.12.'] };
 
-  /* ---------- Notes: trunk-based, changes go straight to main ---------- */
+  const rvEvents = buildReviews();
+
   const nt = mgr('nt', { name: 'Notes', role: 'Keeps my notes in sync', color: '#2b2f45', trunk: true, projects: [['notes', 'write']], agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Personal', backup: 'Claude Code · Sonnet 5.5', backupAcct: 'Spare' }, usage: { h5: 22, week: 18 }, every: 240, checked: '12:00',
     connectors: [['Google Calendar', 'write', 'always asks first']],
     memory: ['Meeting notes go to meetings/<date>-<name>.md.', 'Action items go to todo.md with an owner and a date.', 'People pages live in people/; link every meeting to them.', 'Money goes to finance/, never into daily notes.'],
@@ -870,7 +1000,6 @@ function build() {
   say(recs, { who: 'change', at: '17:05', commit: 'c45e2d8' });
   recs.lastAt = 'Yesterday';
 
-  /* ---------- Mobile app ---------- */
   const ma = mgr('ma', { name: 'Mobile app', role: 'Ships the phone apps', color: '#3a2a1f', projects: [['mobile-app', 'write']], agents: { main: 'Claude Code · Sonnet 5.5', mainAcct: 'Mobile CI', backup: '', backupAcct: '' }, usage: { h5: 34, week: 22 }, checked: '12:02',
     memory: ['Testers get builds on Tuesdays and Thursdays.', 'Crash symbols need the mobile-ci account.'], rules: [['Send builds to testers only after all checks pass.', true], ['Never submit to the App Store without me.', 'lock']],
     handled: ['Answered “Bump the build number?”: yes, always.', 'Closed “Retry the flaky snapshot test?”: it passed on its own.'] });
@@ -904,7 +1033,6 @@ function build() {
   say(store, { who: 'day', text: 'Today' });
   say(store, { who: 'rec', at: '10:00', rec: 'store', text: 'Answered 5 new reviews with your saved replies. None was angry.' });
 
-  /* ---------- Triage ---------- */
   const tb = mgr('tb', { name: 'Triage', role: 'Keeps the issue trackers tidy', color: '#1f2a3a', projects: [['storefront', 'read'], ['orders-api', 'read']], agents: { main: 'Claude Code · Haiku 5.5', mainAcct: 'Work', backup: '', backupAcct: '' }, usage: { h5: 12, week: 9 }, checked: '12:00',
     memory: ['Label “needs-repro” when a bug has no steps.'], rules: [['Close duplicates without asking.', true], ['Never close a bug that has a linked pull request.', 'lock']],
     handled: ['Closed two duplicates of “Login email never arrives”.', 'Labeled 9 new issues.'] });
@@ -926,7 +1054,6 @@ function build() {
   say(login, { who: 'mgr', at: '11:45', text: 'Four people reported the reset email never arrives. Reproducing it first.' });
   say(login, { who: 'task', at: '11:50', task: 'repro', text: 'Sending reset emails through three providers.' });
 
-  /* ---------- Docs ---------- */
   const dk = mgr('dk', { name: 'Docs site', role: 'Keeps the docs in step with the code', color: '#1f3a33', projects: [['docs-site', 'write'], ['storefront', 'read']], agents: { main: 'Claude Code · Sonnet 5.5', mainAcct: 'Work', backup: 'Codex · gpt-5.5', backupAcct: 'Backup' }, usage: { h5: 20, week: 15 }, checked: '12:00',
     memory: ['Release notes group changes by area.'], rules: [['Update the API guide when an API pull request merges.', true], ['Never publish without me.', 'lock']], handled: ['Answered “Link the SDK migration guide?”: yes.'] });
   say(dk.ws, { who: 'day', text: 'Monday' });
@@ -944,7 +1071,6 @@ function build() {
   say(notes, { who: 'mgr', at: '12:00', text: 'Collecting what changed since 2.14. I will bring you a draft.' });
   say(notes, { who: 'task', at: '12:00', task: 'collect', text: 'Reading 38 merged pull requests.' });
 
-  /* ---------- the afternoon, as it happens ---------- */
   W.events = [
     { id: 'rv2331', at: T0 + 2, mgr: 'dl', fn: () => { const t = dl.tasks.rv2331; t.st = 'done'; t.at = now(); t.findings = []; t.summary = 'Clean.'; dl.goals.reviews.state = 'Six reviewed today, all clean but #424, whose fix waits on the flaky test.'; dl.goals.reviews.next = 'On the next request'; dl.recs.reviews.last = `${now()} · #2331 · clean`; dl.recs.reviews.runs[0] = `${now()} · #2331 · clean`; post(dl, 'reviews', { who: 'task', task: 'rv2331', text: '#2331 (search suggestions): clean.' }); } },
     { id: 'beta', at: T0 + 4, mgr: 'ma', fn: () => { const t = ma.tasks.build013; t.st = 'done'; t.at = now(); t.summary = 'Built and checked on 6 devices. All checks pass.'; ma.goals.beta.steps = [['Build', 'done'], ['Checks', 'done'], ['Send', 'you']]; ma.goals.beta.state = 'Built and checked. Ready to send to testers.'; ma.goals.beta.next = 'Your yes'; post(ma, 'beta', { who: 'task', task: 'build013', text: 'Built and checked on 6 devices. All checks pass.' }); ask(ma, 'beta', { id: 'send013', kind: 'approve', q: 'Send build 0.13 to testers?', why: 'All checks pass on 6 devices, and 0.12 had no crashes in a week. 214 testers would get it.', yes: 'Send', confirm: 'Press again to send it', ev: [['What changed in 0.13', 'note:build013'], ['The build', 'task:build013']], h: 'send013' }); } },
@@ -960,6 +1086,7 @@ function build() {
     { id: 'nt-ingest', at: T0 + 3, mgr: 'nt', fn: () => { const t = nt.tasks.ing3; Object.assign(t, { st: 'done', at: now(), summary: 'Notes and two decisions. Two action items have no owner yet.' }); t.log.push('write meetings/2026-11-26-design-sync.md', 'update projects/checkout.md and todo.md', 'git commit && git push origin main'); post(nt, 'meet', { who: 'task', task: 'ing3', text: 'Filed the design sync. Two action items have no owner yet.' }); landCommit(nt, 'meet', { task: 'ing3', msg: 'Design sync, 26 Nov', files: [{ f: 'meetings/2026-11-26-design-sync.md', s: '+48', isNew: true, h: [['+', '# Design sync with Mara · 26 Nov'], ['+', '## Decisions'], ['+', '- The empty cart shows two suggestions, not four.'], ['+', '- Keep the badge count; QA checks it after reload.'], ['+', '## Action items'], ['+', '- [ ] ?: update the empty-cart copy'], ['+', '- [ ] ?: check the cart badge with QA']] }, { f: 'projects/checkout.md', s: '+5 −2', h: [['-', 'Empty cart: four suggestions'], ['+', 'Empty cart: two suggestions (design sync, 26 Nov)']] }, { f: 'todo.md', s: '+2', h: [['+', '- [ ] ?: update the empty-cart copy · design sync'], ['+', '- [ ] ?: check the cart badge with QA · design sync']] }] }); const g = nt.goals.meet; g.state = 'Filed five meetings today. Two action items need an owner.'; g.next = 'Your answers'; ask(nt, 'meet', { id: 'own1', kind: 'question', q: 'Who takes “Update the empty-cart copy”?', why: 'Nobody took it in the design sync. Mara wrote the copy it replaces.', opts: ['Me', 'Mara', 'Leave it open'], h: 'owner', item: 'update the empty-cart copy' }); ask(nt, 'meet', { id: 'own2', kind: 'question', q: 'Who takes “Check the cart badge with QA”?', why: 'It came up at the end with no name on it. Ines runs QA this week.', opts: ['Me', 'Ines', 'Leave it open'], h: 'owner', item: 'check the cart badge with QA' }); } },
     { id: 'nt-prep', at: T0 + 13, mgr: 'nt', fn: () => { const t = nt.tasks.sum1; Object.assign(t, { st: 'done', at: now(), summary: 'One page from 9 meeting notes: what ships, what slipped, who to ask.' }); t.log.push('write meetings/2026-12-03-release-sync-prep.md', 'git commit && git push origin main'); post(nt, 'prep', { who: 'task', task: 'sum1', text: 'The page is on main.' }); landCommit(nt, 'prep', { task: 'sum1', msg: 'Prep for the release sync', files: [{ f: 'meetings/2026-12-03-release-sync-prep.md', s: '+31', isNew: true, h: [['+', '# Release sync · Thu 3 Dec · prep'], ['+', '- Ships: one-page checkout behind a flag on 2 Dec.'], ['+', '- Slipped: refund webhooks, waiting on the flaky test.'], ['+', '- Ask Tomas: the SDK freeze note.']] }] }); post(nt, 'prep', { who: 'mgr', text: 'In short: checkout ships behind a flag on 2 Dec; refund webhooks slipped a week; ask Tomas about the SDK freeze.' }); const g = nt.goals.prep; g.state = 'The page is on main. One question about the risks.'; g.next = 'Your call'; ask(nt, 'prep', { id: 'risks', kind: 'question', q: 'Add the two open risks from the platform weekly?', why: 'The load-test window is not booked, and the SDK freeze has no owner yet. It makes the page a little longer.', opts: ['Yes, add them', 'No, keep it short'], h: 'risks' }); } },
   ];
+  W.events.push(...rvEvents);
   W.events.sort((a, b) => a.at - b.at);
   return W;
 }
@@ -1005,10 +1132,8 @@ const recCount = (m, r) => (r.match ? goalTasks(m, r.goal).filter((t) => r.match
 const streak = (h) => `<span class="streak" title="The last ${Math.min(30, h.length)} runs, newest on the right">${h.slice(0, 30).reverse().map((x) => `<i class="s-${x}"></i>`).join('')}</span>`;
 function smokeReport(m) { const r = m.recs.smoke; r.last = `${now()} · 38 checks passed`; r.runs.unshift(`${now()} · passed`); if (r.hist) r.hist.unshift('p'); if (r.total) r.total++; post(m, 'green', { who: 'rec', rec: 'smoke', text: 'Smoke test passed: 38 checks in 41 seconds.' }); }
 
-/* ============================== state ============================== */
-function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {} }; }
+function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {}, pList: false, pws: false, rvOpen: {}, rvWhy: {}, rvEdit: null, rvOwn: null, rvJump: null }; }
 
-/* ============================== derived ============================== */
 const RANK = { connector: 0, merge: 0, approve: 0, job: 0, signin: 1, failure: 2, handoff: 3, question: 3, go: 3, review: 4, enable: 5 };
 const byAt = (a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
 const openDecs = (m, gid) => Object.values(m.decs).filter((d) => d.state === 'open' && (gid === undefined || d.goal === gid)).sort(byAt);
@@ -1046,6 +1171,7 @@ function commitChip(c) { return `<button class="chip-ref ${c.reverted ? 't-close
 const diffBlock = (f) => `<div class="diff"><div class="fh"><span>${esc(f.f)}</span><span>${f.isNew ? 'new · ' : ''}${esc(f.s)}</span></div>${f.h.map(([s, l]) => `<div class="ln ${s === '+' ? 'a' : s === '-' ? 'd' : ''}"><span class="s">${s}</span>${esc(l)}</div>`).join('')}</div>`;
 const isReview = (t) => /^(re-)?review #/i.test(t.t);
 function verdict(t) {
+  if (t.draft) return draftVerdict(t);
   if (LIVE.includes(t.st)) return { tone: 'run', short: 'Reviewing', long: 'Reviewing now. The result will be here.' };
   const f = t.findings || []; const imp = f.filter((x) => x[0] === 'imp').length, nit = f.filter((x) => x[0] === 'nit').length;
   if (!imp && !nit) return { tone: 'ok', short: 'Clean', long: 'Clean: no findings.' };
@@ -1061,7 +1187,6 @@ function landCommit(m, gid, o) {
   return c;
 }
 
-/* ============================== world mutations ============================== */
 function post(m, gid, msg) {
   const g = G(m, gid);
   if (!g) return;
@@ -1107,7 +1232,6 @@ function workThenMerge(m, gid, spec) {
   });
 }
 
-/* ============================== decision handlers ============================== */
 const H = {
   merge2318(m, d) {
     const g = m.goals.checkout;
@@ -1201,7 +1325,6 @@ const H = {
     if (d.goal === 'push' && m.id === 'ma') pushNext(m);
     if (d.finish && (!d.finishIf || d.finishIf(label))) later(d.finish.ms || 7000, () => { if (!g) return; post(m, d.goal, { who: 'mgr', text: d.finish.text }); if (d.finish.done && g.kind !== 'ongoing') { if (g.steps) g.steps = g.steps.map(([l]) => [l, 'done']); g.done = `Today ${now()}`; g.next = ''; } else { g.next = g.short || 'The next run'; } g.state = d.finish.state || d.finish.text; });
   },
-  /* Notes */
   owner(m, d, label) {
     const g = m.goals.meet; g.owners = g.owners || {}; g.owners[d.item] = label;
     if (loudDecs(m, 'meet').some((x) => x.h === 'owner')) return;
@@ -1227,7 +1350,6 @@ const H = {
     if (/neither|keep looking/i.test(label || '')) { later(700, () => post(m, 'recorder', { who: 'mgr', text: 'I will keep looking and come back before the prices change on Monday.' })); g.state = 'Looking for a third option.'; g.next = 'Before Monday'; return; }
     later(800, () => { landCommit(m, 'recorder', { msg: 'Research: the pick', files: [{ f: 'research/voice-recorders.md', s: '+1 −1', h: [['-', 'Pick: (yours)'], ['+', `Pick: ${label} (26 Nov)`]] }] }); post(m, 'recorder', { who: 'mgr', text: `Noted ${label} as the pick on main.` }); g.done = `Today ${now()}`; g.state = `Done. The pick is ${label}.`; g.next = ''; });
   },
-  /* workspace chat */
   addProject(m, d, label) { const ro = /read/i.test(label || ''); m.projects.push([d.proj, ro ? 'read' : 'write']); later(700, () => post(m, '__ws', { who: 'mgr', text: `Added ${d.proj}${ro ? ', read only: I can look and propose there, not change code' : ' with write access'}. I check it every ${m.every} minutes with the others.` })); S.flags.projectAdded = true; },
   addJob(m, d) {
     const g = newGoal(m, d.title, { kind: 'ongoing', cadence: 'Every weekday at 09:00', short: 'Weekdays', steps: null, purpose: 'One short summary each weekday morning, and nothing else.', state: 'Set up. The first run is tomorrow at 9:00.', next: 'Tomorrow at 09:00', projects: m.projects.map((p) => p[0]).slice(0, 2) });
@@ -1275,6 +1397,7 @@ function respondFree(m, d, text) {
   S.forceBottom = true;
   switch (d.kind) {
     case 'question': decide(m, d, text); return;
+    case 'send': askDraft(m, d, text); return;
     case 'route': closeAs(m, d, 'Something else', text); wsHandle(m, text); return;
     case 'merge': closeAs(m, d, 'Sent back', text); (d.h === 'merge2318' ? H.merge2318reject : H.sendBack)(m, d, text); return;
     case 'review': reviewAnswer(m, d, false, text); return;
@@ -1304,7 +1427,6 @@ function afterAsset(m, as, how, note) {
   }
 }
 
-/* ============================== talking ============================== */
 function summaryAnswer(m) {
   const n = loudDecs(m).length, a = activeGoals(m).length;
   const r = Object.values(m.tasks).filter((t) => t.st === 'running').length;
@@ -1443,7 +1565,465 @@ function createWorkspace() {
   });
 }
 
-/* ============================== rendering: sidebar & header ============================== */
+const SEV = { imp: 'Important', sug: 'Suggestion', q: 'Question', test: 'Test', nit: 'Nit', mine: 'Yours' };
+const VERB = { changes: 'Request changes', approve: 'Approve', comment: 'Comment' };
+const SENT_PILL = { changes: ['bad', 'Changes requested'], approve: ['ok', 'Approved'], comment: ['nit', 'Commented'] };
+let cSeq = 0;
+function cmt(o) { return Object.assign({ id: 'k' + (++cSeq), st: 'proposed', edited: false, mine: false, isNew: false, sugg: null, why: '', rule: '' }, o); }
+function draft(o) { return Object.assign({ verdict: o.suggest, comments: [], threads: [], files: [], ran: [], sent: null, kept: null, updated: '', sentList: [] }, o); }
+
+function buildReviews() {
+  const rv = mgr('rv', { name: 'Reviews', role: 'Drafts the reviews waiting on you', color: '#2a1f3a', projects: [['billing-api', 'read'], ['admin-web', 'read']], agents: { main: 'Claude Code · Sonnet 5.5', mainAcct: 'Work', backup: '', backupAcct: '' }, usage: { h5: 26, week: 19 }, checked: '12:08',
+    memory: ['Money is integer cents; round once, at the end.', 'Tables need keyboard access and labels.', 'You write short comments: one point each, no greetings.'],
+    rules: [['Run the changed tests locally before drafting.', true], ['Draft nits only when they are cheap to fix.', true], ['Never post on GitHub without my send.', 'lock']],
+    handled: ['Skipped #811: the review request was withdrawn at 10:40.', 'Ran the changed tests for #812 and #815 on a clean checkout.', 'Left #806 to “Watch changes to payments code”: you were not asked to review it.'] });
+  say(rv.ws, { who: 'day', text: 'Monday' });
+  say(rv.ws, { who: 'you', at: '09:30', text: 'When someone asks me for a review, check it out, run the tests and draft my comments. Never post anything yourself.' });
+  say(rv.ws, { who: 'mgr', at: '09:31', text: 'Set up as an automation in its own goal. It drafts; you read, decide and send. Posting is locked to your send.', link: 'waiting' });
+  say(rv.ws, { who: 'you', at: '09:40', text: 'Also tell me about anything that touches payments, even when I am not asked.' });
+  say(rv.ws, { who: 'mgr', at: '09:40', text: 'A second, lighter goal: it looks and reports, and drafts nothing.', link: 'payments' });
+
+  const wt = goal(rv, 'waiting', { title: 'Review what is waiting on me', purpose: 'Every review requested from you has a draft ready within the hour. Nothing is posted until you send it.', kind: 'ongoing', cadence: 'When your review is requested', short: 'Each request', projects: ['billing-api', 'admin-web'], state: 'Three drafts ready for you; drafting #817.', next: 'Your sends', keys: /\breviews?\b|\bdrafts?\b|\b8[01]\d\b|\bcomments?\b/ });
+  const pay = goal(rv, 'payments', { title: 'Watch changes to payments code', purpose: 'You hear about every pull request that touches payments. It only reports.', kind: 'ongoing', cadence: 'When a pull request touches payments', short: 'Each payments change', projects: ['billing-api'], state: 'Two changes today, nothing worrying.', next: 'On the next change', keys: /\bpayments?\b|\bcharges?\b|\bdeclin/ });
+
+  const hist = genSentReviews(rv, 40);
+  const kept = { asIs: 96, edited: 31, dismissed: 23 };
+  rec(rv, 'find', { goal: 'waiting', t: 'Find reviews requested from you', how: 'When your review is requested', report: 'Every draft', since: 'October', match: /^(re-)?review #/i, find: 'Review #', hist, kept, posts: 'Posts nothing. Each draft waits for your send.', last: '12:02 · drafting #817', next: 'On the next request', runs: ['12:02 · #817 · drafting', '11:58 · #809 · re-review drafted', '11:52 · #812 · drafted, 5 comments', '11:40 · #815 · drafted, 2 comments'] });
+
+  pr(rv, 815, { goal: 'waiting', t: 'Users: bulk actions', proj: 'admin-web', st: 'open', checks: '9 of 9 checks pass', by: 'jun-h', size: '2 files · +64 −6' });
+  task(rv, 'd815', { goal: 'waiting', t: 'Review #815', st: 'waiting', at: '11:40', proj: 'admin-web', pr: 815, branch: 'jun-h:users-bulk', summary: 'Drafted: two suggestions. Suggests Comment.', log: ['git fetch && git checkout jun-h:users-bulk', 'npm test -- users  ✓ 18 passed', 'read 2 changed files', 'drafted 2 comments'],
+    gh: [{ who: 'jun-h', at: '11:12', text: 'Select rows and delete or deactivate them in one go. Keyboard works with space and shift.' }, { who: 'ci-bot', at: '11:20', text: '9 of 9 checks passed.' }],
+    draft: draft({ suggest: 'comment', summary: 'Bulk actions read well. Two suggestions: label the row checkbox, and confirm before a bulk delete.', ran: ['Checked out jun-h:users-bulk at 7d2e0c4', 'npm test -- users  ✓ 18 passed'],
+      files: [
+        { f: 'src/users/UsersTable.tsx', s: '+38 −4', start: [52, 52], h: [[' ', '  {users.map((u) => ('], ['-', '    <tr key={u.id}>'], ['+', '    <tr key={u.id} aria-selected={sel.has(u.id)}>'], ['+', '      <td><input type="checkbox" checked={sel.has(u.id)} onChange={() => toggle(u.id)} /></td>'], [' ', '      <td>{u.name}</td>'], [' ', '      <td>{u.role}</td>']] },
+        { f: 'src/users/BulkBar.tsx', s: '+26 −2', start: [1, 1], h: [[' ', 'export function BulkBar({ sel }: Props) {'], ['+', '  return <div role="toolbar" aria-label="Bulk actions">'], ['+', '    <button onClick={() => deleteUsers([...sel])}>Delete {sel.size}</button>'], ['+', '    <button onClick={() => deactivate([...sel])}>Deactivate</button>'], ['+', '  </div>']] }],
+      comments: [
+        cmt({ f: 0, at: 3, sev: 'sug', text: 'The row checkbox has no label, so a screen reader says “checkbox, not checked” on every row. Label it with the user’s name.', sugg: [['-', '      <td><input type="checkbox" checked={sel.has(u.id)} onChange={() => toggle(u.id)} /></td>'], ['+', '      <td><input type="checkbox" aria-label={`Select ${u.name}`} checked={sel.has(u.id)} onChange={() => toggle(u.id)} /></td>']], why: 'From your memory: tables need keyboard access and labels. Ran axe on the users page locally: 25 unlabeled form controls, one per row.', rule: 'labels on table checkboxes' }),
+        cmt({ f: 1, at: 2, sev: 'sug', text: 'One click deletes every selected user. The single-user delete asks first; ask here too.', sugg: [['-', '    <button onClick={() => deleteUsers([...sel])}>Delete {sel.size}</button>'], ['+', '    <button onClick={() => confirmDelete(sel.size).then((ok) => ok && deleteUsers([...sel]))}>Delete {sel.size}</button>']], why: 'src/users/UserRow.tsx:88 confirms a single delete. The bulk bar can hold up to 200 users and has no undo.', rule: 'confirm dialogs for destructive actions' })] }) });
+
+  pr(rv, 812, { goal: 'waiting', t: 'Invoices: prorate plan changes', proj: 'billing-api', st: 'open', checks: '23 of 24 checks pass, invoices failed', by: 'mara-k', size: '5 files · +97 −19' });
+  task(rv, 'd812', { goal: 'waiting', t: 'Review #812', st: 'waiting', at: '11:52', proj: 'billing-api', pr: 812, branch: 'mara-k:invoices-prorate', summary: 'Drafted: five comments, one important. Suggests Request changes.', log: ['git fetch && git checkout mara-k:invoices-prorate', 'npm test -- invoices  ✗ 1 failed, 23 passed', 'npm run typecheck  ✓', 'read 5 changed files', 'drafted 5 comments'],
+    gh: [{ who: 'mara-k', at: '11:20', text: 'Prorates plan changes per day and per seat. The migration adds seats to invoice lines.' }, { who: 'ci-bot', at: '11:31', text: '23 of 24 checks passed. invoices / prorate failed.' }],
+    draft: draft({ suggest: 'changes', summary: 'Prorating per day is the right idea, but the local test fails: the new + 1 bills one extra day. Rounding per seat also drifts by a few cents. One question about two changes in one month, a test to add, and a nit.', ran: ['Checked out mara-k:invoices-prorate at 4c1e9a2', 'npm test -- invoices  ✗ 1 failed, 23 passed', 'npm run typecheck  ✓'],
+      files: [
+        { f: 'src/invoices/prorate.ts', s: '+38 −12', start: [40, 40], h: [[' ', 'export function prorate(plan: Plan, change: PlanChange, seats: number): Cents {'], [' ', '  const days = daysInMonth(change.at)'], ['-', '  const used = differenceInDays(change.at, startOfMonth(change.at))'], ['+', '  const used = differenceInDays(change.at, startOfMonth(change.at)) + 1'], ['+', '  const remaining = days - used'], ['+', '  const perSeat = Math.round((plan.priceCents * remaining) / days)'], ['+', '  return perSeat * seats'], [' ', '}']] },
+        { f: 'src/invoices/lines.ts', s: '+22 −4', start: [12, 12], h: [[' ', 'export function invoiceLines(changes: PlanChange[]): Line[] {'], ['-', '  return changes.map(toLine)'], ['+', '  const byMonth = groupBy(changes, (c) => monthKey(c.at))'], ['+', '  return Object.values(byMonth).map((cs) => toLine(cs[cs.length - 1]))'], [' ', '}']] },
+        { f: 'tests/invoices/prorate.test.ts', s: '+31', isNew: true, start: [0, 1], h: [['+', "describe('prorate', () => {"], ['+', "  it('bills the remaining days of the month', () => {"], ['+', "    expect(prorate(pro, changeOn('2026-11-15'), 1)).toBe(1033)"], ['+', '  })'], ['+', '})']] },
+        { f: 'src/invoices/format.ts', s: '+3 −3', start: [8, 8], h: [[' ', 'export function invoiceTotal(lines: Line[]): string {'], ['-', '  let total = 0'], ['+', '  let total = sum(lines.map((l) => l.cents))'], [' ', '  return formatCents(total)'], [' ', '}']] },
+        { f: 'db/migrations/0087_invoice_seats.sql', s: '+3', isNew: true, start: [0, 1], h: [['+', '-- seats per invoice line, for proration'], ['+', 'ALTER TABLE invoice_lines ADD COLUMN seats integer NOT NULL;'], ['+', 'CREATE INDEX invoice_lines_seats_idx ON invoice_lines (seats);']] }],
+      comments: [
+        cmt({ f: 0, at: 3, sev: 'imp', text: 'This + 1 counts the change day as used, so the customer pays for one extra day. The test in this pull request fails on it locally.', sugg: [['-', '  const used = differenceInDays(change.at, startOfMonth(change.at)) + 1'], ['+', '  const used = differenceInDays(change.at, startOfMonth(change.at))']], why: 'Ran npm test -- invoices on the branch: “bills the remaining days of the month” expected 1033, got 1100. Without the + 1 it passes, and CI fails on the same test.', rule: 'off-by-one checks' }),
+        cmt({ f: 0, at: 6, sev: 'sug', text: 'Round once, after multiplying by seats. Rounding per seat drifts by up to a cent a seat.', sugg: [['-', '  const perSeat = Math.round((plan.priceCents * remaining) / days)'], ['-', '  return perSeat * seats'], ['+', '  return Math.round((plan.priceCents * remaining * seats) / days)']], why: 'From your memory: money is integer cents, round once. With 7 seats at 1,999 cents on the 15th, per-seat rounding bills 7,231 instead of 7,229.', rule: 'rounding suggestions' }),
+        cmt({ f: 1, at: 3, sev: 'q', text: 'Two plan changes in one month keep only the last line. Is the first change meant to drop off the invoice?', why: 'A customer who upgrades on the 3rd and again on the 20th would see one line; the days between are billed but not shown. Checked with the fixture “two-upgrades”: one line out of two.', rule: 'questions about invoice lines' }),
+        cmt({ f: 2, at: 3, sev: 'test', text: 'Add a case for a change on the 31st, where the remaining days are easy to get wrong.', sugg: [['+', "  it('handles a change on the 31st', () => {"], ['+', "    expect(prorate(pro, changeOn('2026-12-31'), 1)).toBe(64)"], ['+', '  })']], why: 'December has 31 days and the change day is the last one: 1 remaining day, 64 cents for a 1,999-cent plan. No test covers a month’s last day.', rule: 'suggested tests' }),
+        cmt({ f: 3, at: 2, sev: 'nit', text: 'Nit: total is never reassigned, so this can be const.', sugg: [['-', '  let total = sum(lines.map((l) => l.cents))'], ['+', '  const total = sum(lines.map((l) => l.cents))']], why: 'The linter allows let here, so nothing fails. Cheap to fix, which is why it is in the draft.', rule: 'let-versus-const nits' })] }) });
+
+  pr(rv, 809, { goal: 'waiting', t: 'Credit notes', proj: 'billing-api', st: 'open', checks: '24 of 24 checks pass', by: 'oli-b', size: '4 files · +142 −30' });
+  task(rv, 'd809', { goal: 'waiting', t: 'Re-review #809', st: 'waiting', at: '11:58', proj: 'billing-api', pr: 809, branch: 'oli-b:credit-notes', summary: 'Re-review drafted: your three comments are handled. Suggests Approve.', log: ['git fetch && git checkout oli-b:credit-notes', 'npm test -- credit  ✓ 31 passed', 'render the largest credit note: 41 ms', 'matched your 3 earlier comments'],
+    gh: [{ who: 'oli-b', at: 'Yesterday', text: 'Credit notes for refunds and goodwill credits, with a PDF.' }, { who: 'you', at: 'Yesterday', text: 'Your review: changes requested, 3 comments.' }, { who: 'oli-b', at: '11:30', text: 'Addressed the first two, answered the third. Ready for another look.' }, { who: 'ci-bot', at: '11:36', text: '24 of 24 checks passed.' }],
+    draft: draft({ suggest: 'approve', summary: 'All three earlier comments are handled: two fixed, one answered with a reason that holds (the largest note renders in 41 ms locally). Tests pass.', ran: ['Checked out oli-b:credit-notes at 9be1f20', 'npm test -- credit  ✓ 31 passed', 'Rendered the largest fixture note: 41 ms'],
+      files: [
+        { f: 'src/credit/notes.ts', s: '+64 −22', start: [18, 18], h: [[' ', 'export function creditNote(invoice: Invoice, amount: Cents): CreditNote {'], ['-', '  return { invoiceId: invoice.id, amount, isCredit: true }'], ['+', '  if (amount > invoice.totalCents) throw new CreditTooLarge(invoice.id)'], ['+', '  return { invoiceId: invoice.id, amount: -amount }'], [' ', '}']] },
+        { f: 'tests/credit/notes.test.ts', s: '+40', isNew: true, start: [0, 1], h: [['+', "it('refuses a credit larger than the invoice', () => {"], ['+', '  expect(() => creditNote(inv(1000), 1200)).toThrow(CreditTooLarge)'], ['+', '})']] },
+        { f: 'src/credit/pdf.ts', s: '+38 −8', start: [5, 5], h: [[' ', 'export function renderCreditNote(note: CreditNote): Buffer {'], [' ', '  return renderSync(template, note)'], [' ', '}']] }],
+      threads: [
+        { id: 'th1', f: 0, at: 3, at0: 'Yesterday', text: 'Credit notes should be negative cents, not a separate flag.', reply: ['oli-b', 'Switched to negative amounts in 9be1f20.'], st: 'Addressed', resolve: true },
+        { id: 'th2', f: 0, at: 2, at0: 'Yesterday', text: 'What happens with a credit larger than the invoice? Needs a test.', reply: ['oli-b', 'It throws now, with a test.'], st: 'Addressed', resolve: true },
+        { id: 'th3', f: 2, at: 1, at0: 'Yesterday', text: 'Why render the PDF synchronously?', reply: ['oli-b', 'It takes under 50 ms for our largest note. I would rather keep it simple for now.'], st: 'Answered', resolve: true }] }) });
+
+  pr(rv, 817, { goal: 'waiting', t: 'Webhooks: retry with jitter', proj: 'billing-api', st: 'open', checks: 'Checks running', by: 'ines-v', size: '2 files · +29 −6' });
+  task(rv, 'd817', { goal: 'waiting', t: 'Review #817', st: 'running', at: '12:02', proj: 'billing-api', pr: 817, branch: 'ines-v:webhook-jitter', summary: 'Drafting: checked out the branch, running the changed tests.', log: ['git fetch && git checkout ines-v:webhook-jitter', 'npm test -- webhooks  …'],
+    gh: [{ who: 'ines-v', at: '11:55', text: 'Adds jitter to webhook retries so they do not all fire at once after an outage.' }],
+    draft: draft({ suggest: 'approve', drafting: true, summary: '', ran: ['Checked out ines-v:webhook-jitter at b81f3d0'],
+      files: [{ f: 'src/webhooks/retry.ts', s: '+12 −3', start: [20, 20], h: [[' ', 'export function nextDelay(attempt: number): number {'], ['-', '  return 1000 * 2 ** attempt'], ['+', '  const base = 1000 * 2 ** attempt'], ['+', '  return base / 2 + Math.random() * base'], [' ', '}']] },
+        { f: 'tests/webhooks/retry.test.ts', s: '+17 −3', start: [4, 4], h: [['+', "it('spreads retries between half and one and a half times the base', () => {"], ['+', '  for (let i = 0; i < 100; i++) expect(nextDelay(3)).toBeLessThan(12000)'], ['+', '})']] }] }) });
+
+  dec(rv, 'send815', { goal: 'waiting', kind: 'send', at: '11:40', task: 'd815', pr: 815, q: '', h: 'send' });
+  dec(rv, 'send812', { goal: 'waiting', kind: 'send', at: '11:52', task: 'd812', pr: 812, q: '', h: 'send' });
+  dec(rv, 'send809', { goal: 'waiting', kind: 'send', at: '11:58', task: 'd809', pr: 809, q: '', h: 'send' });
+
+  say(wt, { who: 'quiet', at: 'Earlier', all: true, text: `${hist.length} reviews sent before today, since October. You kept ${Math.round(((kept.asIs + kept.edited) / (kept.asIs + kept.edited + kept.dismissed)) * 100)}% of the drafted comments.` });
+  say(wt, { who: 'day', text: 'Today' });
+  say(wt, { who: 'task', at: '11:40', task: 'd815', text: '#815 (bulk actions, admin-web): two suggestions. Tests pass. Suggests Comment.' });
+  say(wt, { who: 'dec', at: '11:40', dec: 'send815' });
+  say(wt, { who: 'task', at: '11:52', task: 'd812', text: '#812 (prorating, billing-api): five comments, one important. A local test fails. Suggests Request changes.' });
+  say(wt, { who: 'dec', at: '11:52', dec: 'send812' });
+  say(wt, { who: 'task', at: '11:58', task: 'd809', text: '#809 (credit notes): your three comments are handled. Suggests Approve.' });
+  say(wt, { who: 'dec', at: '11:58', dec: 'send809' });
+  say(wt, { who: 'task', at: '12:02', task: 'd817', text: '#817 (webhook jitter): drafting.' });
+
+  pr(rv, 806, { goal: 'payments', t: 'Payments: retry declined cards once', proj: 'billing-api', st: 'merged', checks: 'Merged at 10:20', by: 'kai-r', size: '2 files · +31 −4' });
+  pr(rv, 810, { goal: 'payments', t: 'Payments: webhook secret from the vault', proj: 'billing-api', st: 'open', checks: '24 of 24 checks pass', by: 'ren-t', size: '3 files · +18 −9' });
+  task(rv, 'pw806', { goal: 'payments', t: 'Look at #806', st: 'done', at: '10:05', proj: 'billing-api', pr: 806, summary: 'A declined card now retries once after 2 s. No problems spotted. Reported only.', log: ['read src/payments/charge.ts', 'no findings'], files: [{ f: 'src/payments/charge.ts', s: '+31 −4', h: [['+', '  if (res.code === "card_declined" && !retried) return later(2000, () => charge(card, amount, true))']] }] });
+  task(rv, 'pw810', { goal: 'payments', t: 'Look at #810', st: 'done', at: '11:15', proj: 'billing-api', pr: 810, summary: 'Reads the webhook secret from the vault instead of an env var. Looks right. Reported only.', log: ['read src/payments/webhook.ts, config/vault.ts', 'no findings'], files: [{ f: 'src/payments/webhook.ts', s: '+12 −6', h: [['-', '  const secret = process.env.WEBHOOK_SECRET'], ['+', "  const secret = await vault.read('payments/webhook-secret')"]] }] });
+  rec(rv, 'payw', { goal: 'payments', t: 'Watch payments code', how: 'When a pull request touches src/payments/', report: 'Every change', posts: 'Reports only. Drafts nothing and posts nothing.', last: '11:15 · #810 · looks right', next: 'On the next change', runs: ['11:15 · #810 · looks right', '10:05 · #806 · looks right'] });
+  say(pay, { who: 'day', text: 'Today' });
+  say(pay, { who: 'task', at: '10:05', task: 'pw806', text: '#806: a declined card retries once after 2 s. Looks right.' });
+  say(pay, { who: 'task', at: '11:15', task: 'pw810', text: '#810: the webhook secret comes from the vault now. Looks right.' });
+
+  return [
+    { id: 'rv815push', at: T0 + 5, mgr: 'rv', fn: () => rv815push(rv) },
+    { id: 'rv817', at: T0 + 9, mgr: 'rv', fn: () => rv817ready(rv) },
+  ];
+}
+function genSentReviews(m, n) {
+  const titles = [['billing-api', 'Invoices: PDF footer'], ['admin-web', 'Users: search by email'], ['billing-api', 'Taxes: reverse charge'], ['admin-web', 'Roles: read-only admin'], ['billing-api', 'Refunds: partial amounts'], ['admin-web', 'Audit log: export'], ['billing-api', 'Plans: annual discount'], ['admin-web', 'Settings: keyboard shortcuts'], ['billing-api', 'Coupons: expiry dates'], ['admin-web', 'Dashboard: empty states'], ['billing-api', 'Dunning: third reminder'], ['admin-web', 'Users: deactivate'], ['billing-api', 'Invoices: credit balance'], ['admin-web', 'Tables: sticky header']];
+  const who = ['mara-k', 'oli-b', 'jun-h', 'ines-v', 'ren-t', 'kai-r'];
+  const lines = ['Round once, at the end.', 'Label this control.', 'Add a test for an empty list.', 'This query runs per row; batch it.', 'Return early instead of nesting.', 'Confirm before deleting.'];
+  const days = pastDays(Math.ceil(n / 3) + 1, true);
+  const hist = []; const taken = new Set([806, 809, 810, 811, 812, 815, 817]); const nums = []; let x = 808;
+  while (nums.length < n) { if (!taken.has(x)) nums.push(x); x--; }
+  for (let i = n - 1; i >= 0; i--) {
+    const num = nums[i];
+    const [proj, t] = titles[i % titles.length];
+    const v = i % 5 === 0 ? 'changes' : i % 3 === 0 ? 'comment' : 'approve';
+    const k = v === 'approve' ? i % 2 : 1 + (i % 3);
+    const day = days[Math.floor(i / 3)]; const at = hm(16 * 60 + 30 - (i % 3) * 140 - ((i * 7) % 40));
+    pr(m, num, { goal: 'waiting', t, proj, st: 'merged', checks: `Merged ${day === 'Yesterday' ? 'yesterday' : day}`, by: who[i % who.length], size: `${2 + (i % 5)} files · +${20 + ((i * 11) % 140)} −${2 + ((i * 3) % 30)}` });
+    const sl = Array.from({ length: k }, (_, j) => [`src/${t.split(':')[0].toLowerCase().replace(/\s+/g, '-')}/${j ? 'view' : 'index'}.ts`, 12 + j * 17 + (i % 9), lines[(i + j) % lines.length]]);
+    task(m, 'h' + num, { goal: 'waiting', t: `Review #${num}`, st: 'done', at, day, proj, pr: num, branch: `${who[i % who.length]}:${t.split(': ')[1].toLowerCase().replace(/[^a-z]+/g, '-')}`, summary: `Sent: ${VERB[v].toLowerCase()}${k ? `, ${k} ${k === 1 ? 'comment' : 'comments'}` : ''}.`, log: [`$ review #${num}`, `drafted ${k + (i % 2)} comments`, `you sent ${k}`], gh: [], findings: v === 'approve' ? [] : [['imp', lines[i % lines.length], '']],
+      draft: draft({ suggest: v, summary: v === 'approve' ? 'Reads well. Tests pass.' : 'A few things to look at before this merges.', sent: { at, day, verdict: v, n: k }, sentList: sl }) });
+    hist.unshift(v === 'changes' ? 'n' : 'p');
+  }
+  return hist;
+}
+function rv815push(m) {
+  const t = m.tasks.d815; const d = t.draft; if (d.sent) return;
+  const f = d.files[0]; f.h[3] = ['+', '      <td><input type="checkbox" aria-label={`Select ${u.name}`} checked={sel.has(u.id)} onChange={() => toggle(u.id)} /></td>'];
+  const c = d.comments[0]; if (c.st === 'proposed' || c.st === 'accepted') { c.st = 'resolved'; c.resolvedBy = `Fixed by jun-h’s push at ${now()}. Dropped from the draft.`; }
+  d.updated = `Updated at ${now()} after a new push: the checkbox is labeled now, so that suggestion is dropped.`;
+  d.summary = 'Bulk actions read well. One suggestion: confirm before a bulk delete.';
+  d.ran.push(`New push at ${now()}: 3a90b17 “Label row checkboxes”`, 'npm test -- users  ✓ 18 passed');
+  t.summary = 'Drafted: one suggestion left after a new push. Suggests Comment.';
+  t.log.push(`new push 3a90b17 at ${now()}`, 'checkbox labeled: dropped that suggestion');
+  t.gh.push({ who: 'jun-h', at: now(), text: 'Pushed 3a90b17: label row checkboxes.' });
+  m.handled.unshift('Refreshed the #815 draft after a new push and dropped the suggestion it fixed.');
+  post(m, 'waiting', { who: 'task', task: 'd815', text: '#815 got a new push: the checkbox is labeled now. One suggestion left.' });
+}
+function rv817ready(m) {
+  const t = m.tasks.d817; if (!t || t.st !== 'running') return;
+  t.log.push('npm test -- webhooks  ✓ 12 passed', 'read 2 changed files');
+  t.summary = 'Drafting: tests pass, reading the changes.';
+  post(m, 'waiting', { who: 'task', task: 'd817', text: '#817: tests pass, reading the changes.' });
+  later(2500, () => {
+    const d = t.draft; d.drafting = false;
+    d.summary = 'Jitter spreads the retries out, and tests pass. One suggestion: cap the delay, which grows past an hour by attempt 12.';
+    d.ran.push('npm test -- webhooks  ✓ 12 passed');
+    d.comments = [cmt({ f: 0, at: 3, sev: 'sug', text: 'Cap the delay. By attempt 12 it waits over an hour, and the receiver gives up after 30 minutes.', sugg: [['-', '  const base = 1000 * 2 ** attempt'], ['+', '  const base = Math.min(1000 * 2 ** attempt, 15 * 60_000)']], why: 'nextDelay(12) is 4,096 s at its middle. docs/webhooks.md says receivers drop events older than 30 minutes.', rule: 'retry caps' })];
+    Object.assign(t, { st: 'waiting', at: now(), summary: 'Drafted: one suggestion. Suggests Approve.' }); t.log.push('drafted 1 comment');
+    const r = m.recs.find; r.last = `${now()} · #817 · drafted, 1 comment`; r.runs[0] = `${now()} · #817 · drafted, 1 comment`;
+    m.goals.waiting.state = 'Four drafts ready for you.';
+    post(m, 'waiting', { who: 'task', task: 'd817', text: '#817 (webhook jitter): one suggestion, cap the delay. Suggests Approve.' });
+    ask(m, 'waiting', { id: 'send817', kind: 'send', task: 'd817', pr: 817, q: '', h: 'send' });
+    S.flags.rv817 = true;
+  });
+}
+
+const live = (d) => d.comments.filter((c) => c.st !== 'resolved');
+const drafted = (d) => live(d).filter((c) => !c.mine);
+const toDecide = (d) => drafted(d).filter((c) => c.st === 'proposed');
+const outgoing = (d) => live(d).filter((c) => c.st === 'accepted');
+function sendQ(m, dc) {
+  const t = m.tasks[dc.task]; const d = t.draft; const n = outgoing(d).length; const th = d.threads.filter((x) => x.resolve).length;
+  const cs = n ? `${word(n, true)} ${n === 1 ? 'comment' : 'comments'}` : '';
+  let q;
+  if (d.verdict === 'changes') q = n ? `Send ${cs} and request changes?` : 'Request changes with only the summary?';
+  else if (d.verdict === 'approve') q = n ? `Approve with ${cs}?` : th ? `Approve and resolve ${word(th, true)} ${th === 1 ? 'thread' : 'threads'}?` : `Approve #${dc.pr}?`;
+  else q = n ? `Send ${cs}?` : 'Send the summary as a comment?';
+  dc.q = q; return q;
+}
+function draftVerdict(t) {
+  const d = t.draft;
+  if (d.sent) { const [tone, short] = SENT_PILL[d.sent.verdict]; return { tone, short, long: `Sent: ${short.toLowerCase()}.` }; }
+  if (d.drafting || t.st === 'running') return { tone: 'run', short: 'Drafting', long: 'Drafting.' };
+  const k = toDecide(d).length;
+  return { tone: 'draft', short: k ? `Draft · ${k} to decide` : 'Draft · ready', long: 'Draft ready.' };
+}
+const sendDecFor = (m, t) => Object.values(m.decs).find((x) => x.kind === 'send' && x.task === t.id && x.state === 'open');
+
+function lineNos(f) { let o = f.start[0], n = f.start[1]; return f.h.map(([s]) => { const r = [s === '+' ? '' : o, s === '-' ? '' : n]; if (s !== '+') o++; if (s !== '-') n++; return r; }); }
+function draftTab(m, t) {
+  const d = t.draft; const ro = !!d.sent || d.drafting;
+  if (d.drafting) return `<div class="rvd"><div class="rv-verdict v-run">${I('refresh', 's14')}<span class="grow"><b>Drafting.</b><span class="soft"> Checked out ${esc(t.branch)}; the comments will appear under their lines.</span></span>${prChip(m.prs[t.pr])}</div><div class="log">${t.log.map(esc).join('\n')}</div></div>`;
+  if (d.sent && !d.files.length) {
+    const [tone, label] = SENT_PILL[d.sent.verdict];
+    return `<div class="rvd"><div class="rv-verdict v-${tone === 'nit' ? 'nit' : tone}">${I(tone === 'ok' ? 'check-c' : 'send', 's14')}<span class="grow"><b>You sent: ${esc(label.toLowerCase())}.</b><span class="soft"> · ${esc(d.sent.day || 'Today')} ${esc(d.sent.at)}</span></span>${prChip(m.prs[t.pr])}</div><p class="lead">${esc(d.summary)}</p>${d.sentList.length ? `<p class="kick">Comments you sent</p>${d.sentList.map(([f, l, x]) => `<div class="rvc sent flat"><span class="mono soft small">${esc(f)}:${l}</span><p>${esc(x)}</p></div>`).join('')}` : '<p class="rempty">No line comments: the summary said it all.</p>'}</div>`;
+  }
+  const dd = drafted(d); const acc = outgoing(d).filter((c) => !c.mine).length; const dis = dd.filter((c) => c.st === 'dismissed').length; const k = toDecide(d).length; const mine = live(d).filter((c) => c.mine).length;
+  const sumBox = ro ? `<div class="rv-summary"><p class="kick">Summary · posted as the review’s body</p><p class="rv-sumtext">${esc(d.summary)}</p></div>`
+    : `<div class="rv-summary"><label class="kick" for="rv-sum-${t.id}">Summary · posted as the review’s body</label><textarea id="rv-sum-${t.id}" data-bind="rv-sum" data-id="${t.id}" data-uc="rv-sum" rows="3">${esc(d.summary)}</textarea><div class="rv-ran">${d.ran.map((x) => `<div>${esc(x)}</div>`).join('')}</div></div>`;
+  const sentHead = d.sent ? `<div class="rv-verdict v-${SENT_PILL[d.sent.verdict][0]}">${I('send', 's14')}<span class="grow"><b>Sent under your name: ${esc(SENT_PILL[d.sent.verdict][1].toLowerCase())}, ${word(d.sent.n, true)} ${d.sent.n === 1 ? 'comment' : 'comments'}.</b><span class="soft"> · ${esc(d.sent.at)}</span></span>${prChip(m.prs[t.pr])}</div>` : '';
+  const upd = d.updated && !d.sent ? `<p class="rv-upd">${I('refresh', 's12')}${esc(d.updated)}</p>` : '';
+  const thN = d.threads.length, thR = d.threads.filter((x) => x.resolve).length;
+  const bar = ro ? '' : `<div class="rv-bar" data-uc="rv-bar">${thN ? `<span><b>${thN}</b> earlier ${thN === 1 ? 'thread' : 'threads'} · ${thR} to resolve</span>` : ''}${dd.length ? `<span><b>${dd.length}</b> proposed · <b class="${k ? 'todo' : ''}">${k}</b> to decide · ${acc} accepted · ${dis} dismissed${mine ? ` · ${mine} yours` : ''}</span>` : thN ? '' : '<span>No comments drafted.</span>'}<span class="grow"></span>${k ? `<button class="btn btn-quiet btn-sm" data-act="rv-accept-rest" data-id="${t.id}" data-uc="rv-accept-rest">Accept the rest</button>` : ''}</div>`;
+  const cnt = (fi) => live(d).filter((c) => c.f === fi && (!ro || c.st === 'accepted')).length + d.threads.filter((x) => x.f === fi).length;
+  const flist = `<div class="rv-files">${d.files.map((f, fi) => `<button data-act="rv-jump" data-id="${t.id}" data-v="${fi}" data-uc="rv-file-${fi}"><span class="grow">${esc(f.f)}</span>${cnt(fi) ? `<span class="rv-n">${I('msg', 's12')}${cnt(fi)}</span>` : ''}<span class="soft">${f.isNew ? 'new · ' : ''}${esc(f.s)}</span></button>`).join('')}</div>`;
+  const files = d.files.map((f, fi) => fileBlock(m, t, f, fi, ro)).join('');
+  return `<div class="rvd">${sentHead}${upd}${sumBox}${bar}${flist}${files}</div>`;
+}
+function fileBlock(m, t, f, fi, ro) {
+  const d = t.draft; const key = t.id + ':' + fi;
+  const has = live(d).some((c) => c.f === fi && (!ro || c.st === 'accepted')) || d.threads.some((x) => x.f === fi) || (S.rvOwn && S.rvOwn.t === t.id && S.rvOwn.f === fi);
+  const open = S.rvOpen[key] != null ? S.rvOpen[key] : has;
+  const head = `<div class="fh"><span>${esc(f.f)}</span><span class="fhr"><span>${f.isNew ? 'new · ' : ''}${esc(f.s)}</span><button class="tbtn" data-act="rv-fold" data-id="${t.id}" data-v="${fi}" data-uc="rv-fold-${fi}">${open ? 'Fold' : `Show ${f.h.length} lines`}</button></span></div>`;
+  if (!open) return `<div class="diff rvdiff folded" id="rvf-${t.id}-${fi}">${head}</div>`;
+  const nos = lineNos(f);
+  const body = f.h.map(([s, l], li) => {
+    const cs = live(d).filter((c) => c.f === fi && c.at === li && (!ro || c.st === 'accepted'));
+    const ths = d.threads.filter((x) => x.f === fi && x.at === li);
+    const own = !ro && S.rvOwn && S.rvOwn.t === t.id && S.rvOwn.f === fi && S.rvOwn.at === li;
+    const gut = ro ? `<span class="lnum ro"><span>${nos[li][0]}</span><span>${nos[li][1]}</span></span>` : `<button class="lnum" data-act="rv-line" data-id="${t.id}" data-v="${fi}:${li}" data-uc="rv-ln-${fi}-${li}" title="Add a comment on this line" aria-label="Comment on line ${nos[li][1] || nos[li][0]}"><span>${nos[li][0]}</span><span>${nos[li][1]}</span></button>`;
+    return `<div class="ln ${s === '+' ? 'a' : s === '-' ? 'd' : ''}">${gut}<span class="s">${s === ' ' ? '' : s}</span><span class="code">${esc(l)}</span></div>${ths.map((x) => threadCard(t, x, ro)).join('')}${cs.map((c) => commentCard(t, c, ro)).join('')}${own ? ownEditor(t) : ''}`;
+  }).join('');
+  return `<div class="diff rvdiff" id="rvf-${t.id}-${fi}">${head}${body}</div>`;
+}
+function suggBlock(c) { return c.sugg ? `<div class="rv-sugg"><p class="kick">Suggested change</p>${c.sugg.map(([s, l]) => `<div class="ln ${s === '+' ? 'a' : 'd'}"><span class="s">${s}</span>${esc(l)}</div>`).join('')}</div>` : ''; }
+function commentCard(t, c, ro) {
+  const id = `rvc-${c.id}`; const sev = c.mine ? 'mine' : c.sev;
+  const tag = `<span class="sev ${sev}">${SEV[sev]}</span>${c.isNew ? '<span class="newtag">New</span>' : ''}`;
+  if (c.st === 'dismissed') {
+    const ruled = c.ruled ? `<span class="soft">Rule added: “Don’t suggest ${esc(c.rule)}.”</span>` : `<button class="tbtn" data-act="rv-teach" data-id="${t.id}" data-v="${c.id}" data-uc="rv-teach-${c.id}">Don’t suggest this again</button>`;
+    return `<div class="rvc dismissed" id="${id}" data-uc="rvc-${c.id}"><span class="grow"><span class="soft">Dismissed · </span>${esc(cut(c.text, 70))}</span><button class="tbtn" data-act="rv-undo" data-id="${t.id}" data-v="${c.id}" data-uc="rv-undo-${c.id}">Undo</button>${c.rule ? ruled : ''}</div>`;
+  }
+  if (S.rvEdit && S.rvEdit.c === c.id) return `<div class="rvc editing" id="${id}"><p class="rvc-h">${tag}<span class="soft">Editing what will be posted</span></p><textarea id="rv-edit-input" data-bind="rv-edit" rows="3" data-uc="rv-edit-input">${esc(S.rvEdit.text)}</textarea><div class="acts"><button class="btn btn-primary btn-sm" data-act="rv-edit-save" data-id="${t.id}" data-v="${c.id}" data-uc="rv-edit-save">Save and accept</button><button class="tbtn" data-act="rv-edit-cancel" data-uc="rv-edit-cancel">Cancel</button></div></div>`;
+  const why = S.rvWhy[c.id] ? `<div class="rv-why"><p class="kick">Why</p><p>${esc(c.why)}</p></div>` : '';
+  const state = c.st === 'accepted' ? `<span class="rvst ok">${I('check', 's12')}${c.mine ? 'Yours' : c.edited ? 'Edited · accepted' : 'Accepted'}</span>` : '';
+  const acts = ro ? '' : c.st === 'proposed'
+    ? `<div class="acts"><button class="btn btn-quiet btn-sm" data-act="rv-accept" data-id="${t.id}" data-v="${c.id}" data-uc="rv-accept-${c.id}">${I('check', 's12')}Accept</button><button class="tbtn" data-act="rv-edit" data-id="${t.id}" data-v="${c.id}" data-uc="rv-edit-${c.id}">Edit</button><button class="tbtn" data-act="rv-dismiss" data-id="${t.id}" data-v="${c.id}" data-uc="rv-dismiss-${c.id}">Dismiss</button>${c.why ? `<span class="grow"></span><button class="tbtn" data-act="rv-why" data-v="${c.id}" data-uc="rv-why-${c.id}">${S.rvWhy[c.id] ? 'Hide why' : 'Why?'}</button>` : ''}</div>`
+    : `<div class="acts"><button class="tbtn" data-act="rv-edit" data-id="${t.id}" data-v="${c.id}" data-uc="rv-edit-${c.id}">Edit</button><button class="tbtn" data-act="${c.mine ? 'rv-remove' : 'rv-undo'}" data-id="${t.id}" data-v="${c.id}" data-uc="rv-undo-${c.id}">${c.mine ? 'Remove' : 'Undo'}</button>${c.why ? `<span class="grow"></span><button class="tbtn" data-act="rv-why" data-v="${c.id}" data-uc="rv-why-${c.id}">${S.rvWhy[c.id] ? 'Hide why' : 'Why?'}</button>` : ''}</div>`;
+  return `<div class="rvc ${c.st} ${ro ? 'sent' : ''}" id="${id}" data-uc="rvc-${c.id}"><p class="rvc-h">${tag}${state}${ro ? '<span class="soft">Posted</span>' : ''}</p><p class="rvc-t">${esc(c.text)}</p>${suggBlock(c)}${why}${acts}</div>`;
+}
+function threadCard(t, x, ro) {
+  const res = ro ? `<span class="rvst ok">${x.resolve ? 'Resolved' : 'Left open'}</span>` : `<label class="rv-res"><input type="checkbox" ${x.resolve ? 'checked' : ''} data-act="rv-resolve" data-id="${t.id}" data-v="${x.id}" data-uc="rv-res-${x.id}">Resolve thread</label>`;
+  return `<div class="rvc thread" id="rvt-${x.id}"><p class="rvc-h"><span class="sev mine">You · ${esc(x.at0)}</span><span class="rvst ${x.st === 'Addressed' ? 'ok' : ''}">${esc(x.st)}</span><span class="grow"></span>${res}</p><p class="rvc-t">${esc(x.text)}</p><p class="rv-reply"><b>${esc(x.reply[0])}</b> ${esc(x.reply[1])}</p></div>`;
+}
+function ownEditor(t) { return `<div class="rvc editing own"><p class="rvc-h"><span class="sev mine">Yours</span><span class="soft">A comment of your own on this line</span></p><textarea id="rv-own-input" data-bind="rv-own" rows="2" placeholder="Write a short comment" data-uc="rv-own-input">${esc(S.rvOwn.text || '')}</textarea><div class="acts"><button class="btn btn-primary btn-sm" data-act="rv-own-save" data-id="${t.id}" data-uc="rv-own-save">Add comment</button><button class="tbtn" data-act="rv-own-cancel" data-uc="rv-own-cancel">Cancel</button></div></div>`; }
+function githubTab(m, t) {
+  const p = m.prs[t.pr]; const d = t.draft;
+  const conv = (t.gh || []).filter((c) => !c.after).map(ghRow).join('') || '<p class="rempty">No conversation yet.</p>';
+  const mine = d.sent ? `<div class="ghc mine"><span class="ghc-who">you</span><span class="soft"> · ${esc(d.sent.at)} · </span>${(() => { const [tone, l] = SENT_PILL[d.sent.verdict]; return `<span class="vd v-${tone}">${l}</span>`; })()}<p>${esc(d.summary)}</p>${(d.files.length ? outgoing(d).map((c) => [d.files[c.f].f, lineNos(d.files[c.f])[c.at][1] || lineNos(d.files[c.f])[c.at][0], c.text]) : d.sentList).map(([f, l, x]) => `<div class="ghl"><span class="mono soft small">${esc(f)}:${l}</span><span>${esc(x)}</span></div>`).join('')}${d.threads.filter((x) => x.resolve).length ? `<p class="soft small">Resolved ${d.threads.filter((x) => x.resolve).length} threads.</p>` : ''}</div>` : '<p class="rempty">Your review is not posted. It goes out only when you send it.</p>';
+  const after = (t.gh || []).filter((c) => c.after).map(ghRow).join('');
+  return `<p class="soft small">${p ? `${prChip(p)} ${esc(p.t)} · by ${esc(p.by)} · ${esc(p.checks)}` : ''}</p><p class="kick">The pull request’s conversation</p>${conv}<p class="kick">Your review</p>${mine}${after}`;
+}
+const ghRow = (c) => `<div class="ghc"><span class="ghc-who">${esc(c.who)}</span><span class="soft"> · ${esc(c.at)}</span><p>${esc(c.text)}</p></div>`;
+
+function sendBox(m, dc, where, pos, total) {
+  const t = m.tasks[dc.task]; const d = t.draft; const p = m.prs[dc.pr];
+  const q = sendQ(m, dc); const k = toDecide(d).length;
+  const label = `Ready to send${total > 1 ? ` · ${pos} of ${total}` : ''}`;
+  const input = `<div class="compose in"><input id="resp-input" placeholder="Or ask the draft to check something…" data-enter="resp-send" data-id="${dc.id}" data-uc="resp-input" autocomplete="off"><button class="iconbtn" data-act="resp-send" data-id="${dc.id}" aria-label="Send" data-uc="resp-send">${I('send', 's14')}</button></div>`;
+  const cls = dc.anim ? 'resp enter' : 'resp'; dc.anim = false;
+  if (where === 'tab') {
+    const armed = S.armed === dc.id;
+    const note = k ? `<span class="rw">${word(k)} undecided, not sent</span>` : '';
+    const sel = `<select class="sel" data-act-change="rv-verdict" data-id="${t.id}" aria-label="Verdict" data-uc="rv-verdict">${Object.keys(VERB).map((v) => `<option value="${v}" ${d.verdict === v ? 'selected' : ''}>${VERB[v]}${v === d.suggest ? ' (suggested)' : ''}</option>`).join('')}</select>`;
+    return `<div class="${cls} compact rvsend" data-dec="${dc.id}"><p class="rrow"><span class="rk">${label}</span><span class="rq" title="${esc(q)}">${esc(q)}</span>${note}</p><div class="rrow2"><div class="acts">${sel}<button class="btn btn-primary btn-sm ${armed ? 'armed' : ''}" data-act="rv-send" data-id="${dc.id}" data-uc="resp-yes">${armed ? 'Press again to post it under your name' : 'Send review'}</button></div>${input}</div></div>`;
+  }
+  const armed = S.armed === dc.id + ':all';
+  const n = outgoing(d).length + k;
+  const allLabel = armed ? 'Press again to post it under your name' : k ? `Accept all and send` : 'Send as drafted';
+  return `<div class="${cls}" data-dec="${dc.id}"><p class="rk">${label}</p><p class="rsub">${prChip(p)}<span class="rpt">${esc(p.t)}</span><span class="soft">· ${esc(p.by)} · ${esc(p.proj)}</span></p><p class="rq">${esc(chatQ(m, dc))}</p><p class="rw">${esc(d.summary)}</p><div class="acts"><button class="btn btn-primary btn-sm" data-act="tab" data-v="${t.id}" data-uc="resp-open">Open the draft</button><button class="btn btn-quiet btn-sm ${armed ? 'armed' : ''}" data-act="rv-send-all" data-id="${dc.id}" data-uc="resp-all">${allLabel}</button></div>${input}</div>`;
+}
+
+function chatQ(m, dc) {
+  const d = m.tasks[dc.task].draft; const k = toDecide(d).length; if (!k) return sendQ(m, dc);
+  const n = outgoing(d).length + k; const cs = `${word(n, true)} ${n === 1 ? 'comment' : 'comments'}`;
+  return d.verdict === 'changes' ? `Send ${cs} and request changes?` : d.verdict === 'approve' ? `Approve with ${cs}?` : `Send ${cs}?`;
+}
+
+function findC(m, tid, cid) { const t = m.tasks[tid]; return t && t.draft.comments.find((c) => c.id === cid); }
+function sendDraft(m, dc) {
+  if (!dc || dc.state !== 'open') return;
+  const t = m.tasks[dc.task]; const d = t.draft;
+  const out = outgoing(d); const q = sendQ(m, dc);
+  dc.state = 'done'; dc.answer = VERB[d.verdict]; dc.how = 'you'; S.armed = null;
+  post(m, dc.goal, { who: 'you', text: `Send it: ${lc(q.replace(/\?$/, ''))}.` });
+  bumpQ(m, dc.goal); W.flags['done-' + dc.id] = true;
+  d.sent = { at: now(), verdict: d.verdict, n: out.length };
+  const r = m.recs.find;
+  if (r && r.kept) drafted(d).forEach((c) => { if (c.st === 'dismissed') r.kept.dismissed++; else if (c.edited) r.kept.edited++; else if (c.st === 'accepted') r.kept.asIs++; });
+  Object.assign(t, { st: 'done', at: now(), summary: `Sent: ${VERB[d.verdict].toLowerCase()}, ${out.length} ${out.length === 1 ? 'comment' : 'comments'}.` });
+  t.log.push(`posted the review under your name: ${VERB[d.verdict].toLowerCase()}, ${out.length} comments`);
+  const g = m.goals[dc.goal]; const left = Object.values(m.decs).filter((x) => x.kind === 'send' && x.state === 'open').length;
+  g.state = left ? `${word(left)} ${left === 1 ? 'draft' : 'drafts'} ready for you.` : 'Nothing waiting on you.'; g.next = left ? 'Your sends' : 'On the next request';
+  later(700, () => post(m, dc.goal, { who: 'task', task: t.id, text: `Posted on #${dc.pr} under your name: ${SENT_PILL[d.verdict][1].toLowerCase()}, ${out.length} ${out.length === 1 ? 'comment' : 'comments'}.` }));
+  S.flags.rvSent = t.id;
+  if (t.id === 'd812') after812(m, t);
+}
+function after812(m, t) {
+  const p = m.prs[812];
+  later(6000, () => { t.gh.push({ who: 'mara-k', at: now(), after: true, text: 'Thanks. Fixed the off-by-one and the rounding; added the 31st test. On two changes in one month: good catch, both lines show now.' }); p.checks = '24 of 24 checks pass'; post(m, 'waiting', { who: 'quiet', text: `mara-k replied on #812 and pushed two commits at ${now()}.` }); });
+  later(12000, () => {
+    if (m.tasks.rr812) return;
+    const prev = t.draft; const out = outgoing(prev);
+    const nt = task(m, 'rr812', { goal: 'waiting', t: 'Re-review #812', st: 'waiting', at: now(), proj: 'billing-api', pr: 812, branch: 'mara-k:invoices-prorate', summary: 'Re-review drafted: your comments are handled. Suggests Approve.', log: ['git fetch && git checkout mara-k:invoices-prorate', 'npm test -- invoices  ✓ 25 passed', `matched your ${out.length} comments`],
+      gh: t.gh.map((c) => Object.assign({}, c, { after: false })).concat([{ who: 'you', at: prev.sent.at, text: `Your review: ${SENT_PILL[prev.sent.verdict][1].toLowerCase()}, ${out.length} comments.` }, { who: 'mara-k', at: now(), text: 'Asked you to review again.' }]),
+      draft: draft({ suggest: 'approve', summary: `Every comment is handled and the invoices tests pass now (25 of 25). Ready to approve.`, ran: ['Checked out mara-k:invoices-prorate at e07a5c1', 'npm test -- invoices  ✓ 25 passed'],
+        files: [{ f: 'src/invoices/prorate.ts', s: '+3 −4', start: [42, 42], h: [['-', '  const used = differenceInDays(change.at, startOfMonth(change.at)) + 1'], ['+', '  const used = differenceInDays(change.at, startOfMonth(change.at))'], [' ', '  const remaining = days - used'], ['-', '  const perSeat = Math.round((plan.priceCents * remaining) / days)'], ['-', '  return perSeat * seats'], ['+', '  return Math.round((plan.priceCents * remaining * seats) / days)']] }],
+        threads: out.map((c, i) => ({ id: 'rt' + i, f: 0, at: Math.min(5, i * 2), at0: prev.sent.at, text: c.text, reply: ['mara-k', c.sev === 'q' ? 'Both lines show now.' : 'Fixed.'], st: 'Addressed', resolve: true })) }) });
+    post(m, 'waiting', { who: 'task', task: nt.id, text: `mara-k asked again: #812 re-review drafted. All ${out.length} comments are handled. Suggests Approve.` });
+    ask(m, 'waiting', { id: 'send812b', kind: 'send', task: 'rr812', pr: 812, q: '', h: 'send' });
+    m.goals.waiting.state = 'A re-review of #812 is ready.'; m.goals.waiting.next = 'Your send';
+  });
+}
+function askDraft(m, dc, text) {
+  const t = m.tasks[dc.task]; const d = t.draft;
+  post(m, dc.goal, { who: 'you', text, to: t.t, toTask: t.id });
+  t.log.push('you asked: ' + cut(text, 50));
+  later(1600, () => {
+    const mi = d.files.findIndex((f) => /migrations?\//.test(f.f));
+    if (/migrat|schema|sql/i.test(text) && mi >= 0 && !d.comments.some((c) => c.isNew)) {
+      const c = cmt({ f: mi, at: 1, sev: 'imp', isNew: true, text: 'Adding seats as NOT NULL without a default fails on a table that already has rows. Add a default, or backfill first.', sugg: [['-', 'ALTER TABLE invoice_lines ADD COLUMN seats integer NOT NULL;'], ['+', 'ALTER TABLE invoice_lines ADD COLUMN seats integer NOT NULL DEFAULT 1;']], why: 'Ran the migration on a copy of the test database with 1,204 invoice lines: “column seats contains null values”. With DEFAULT 1 it runs in 0.3 s.', rule: 'migration checks' });
+      d.comments.push(c); S.rvOpen[t.id + ':' + mi] = true; S.rvJump = 'rvc-' + c.id;
+      d.summary += ' The migration also fails on existing rows.';
+      t.log.push('ran 0087_invoice_seats.sql on a copy of the test db: fails on existing rows', 'drafted 1 new comment');
+      post(m, dc.goal, { who: 'task', task: t.id, text: 'Checked the migration: it fails on existing rows. Added one comment, marked New.' });
+      S.flags.rvAsked = true;
+    } else {
+      post(m, dc.goal, { who: 'task', task: t.id, text: `Checked “${cut(text, 50)}”: nothing to add to the draft.` });
+      S.flags.rvAsked = true;
+    }
+  });
+}
+function rvAct(a, el, m) {
+  const tid = el.dataset.id, v = el.dataset.v; const t = m.tasks[tid];
+  switch (a) {
+    case 'rv-accept': { const c = findC(m, tid, v); if (c) c.st = 'accepted'; S.flags.rvDecided = true; return true; }
+    case 'rv-dismiss': { const c = findC(m, tid, v); if (c) c.st = 'dismissed'; S.flags.rvDecided = true; return true; }
+    case 'rv-undo': { const c = findC(m, tid, v); if (c) { c.st = 'proposed'; c.edited = false; } return true; }
+    case 'rv-remove': { if (t) t.draft.comments = t.draft.comments.filter((c) => c.id !== v); return true; }
+    case 'rv-why': S.rvWhy[v] = !S.rvWhy[v]; if (S.rvWhy[v]) S.flags.rvWhy = true; return true;
+    case 'rv-edit': { const c = findC(m, tid, v); if (c) { S.rvEdit = { c: v, text: c.text }; setTimeout(() => { const i = $('#rv-edit-input'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 20); } return true; }
+    case 'rv-edit-save': { const c = findC(m, tid, v); const txt = (S.rvEdit && S.rvEdit.text || '').trim(); if (c && txt) { if (txt !== c.text) c.edited = true; c.text = txt; c.st = 'accepted'; S.flags.rvEdited = true; } S.rvEdit = null; return true; }
+    case 'rv-edit-cancel': S.rvEdit = null; return true;
+    case 'rv-accept-rest': { if (t) toDecide(t.draft).forEach((c) => { c.st = 'accepted'; }); S.flags.rvDecided = true; return true; }
+    case 'rv-teach': { const c = findC(m, tid, v); if (!c || c.ruled) return true; c.ruled = true; m.rules.splice(Math.max(0, m.rules.length - 1), 0, [`Don’t suggest ${c.rule}.`, true]); post(m, t.goal, { who: 'quiet', text: `Added a rule: “Don’t suggest ${c.rule}.” It is in settings.` }); S.flags.rvRule = true; return true; }
+    case 'rv-fold': { const key = tid + ':' + v; const f = +v; const d = t.draft; const has = live(d).some((c) => c.f === f) || d.threads.some((x) => x.f === f); const cur = S.rvOpen[key] != null ? S.rvOpen[key] : has; S.rvOpen[key] = !cur; return true; }
+    case 'rv-jump': S.rvOpen[tid + ':' + v] = true; S.rvJump = `rvf-${tid}-${v}`; return true;
+    case 'rv-line': { const [f, at] = v.split(':').map(Number); S.rvOwn = { t: tid, f, at, text: '' }; S.rvOpen[tid + ':' + f] = true; setTimeout(() => { const i = $('#rv-own-input'); if (i) i.focus(); }, 20); return true; }
+    case 'rv-own-save': { const txt = (S.rvOwn && S.rvOwn.text || '').trim(); if (!txt || !t) return true; t.draft.comments.push(cmt({ f: S.rvOwn.f, at: S.rvOwn.at, sev: 'mine', mine: true, st: 'accepted', text: txt })); S.rvOwn = null; S.flags.rvOwn = true; return true; }
+    case 'rv-own-cancel': S.rvOwn = null; return true;
+    case 'rv-resolve': { const x = t && t.draft.threads.find((y) => y.id === v); if (x) x.resolve = !x.resolve; return true; }
+    case 'rv-send': { const dc = m.decs[tid]; if (!dc || dc.state !== 'open') return true; if (S.armed !== dc.id) { armFor(dc.id); return true; } sendDraft(m, dc); return true; }
+    case 'rv-send-all': { const dc = m.decs[tid]; if (!dc || dc.state !== 'open') return true; const k = dc.id + ':all'; if (S.armed !== k) { armFor(k); return true; } toDecide(m.tasks[dc.task].draft).forEach((c) => { c.st = 'accepted'; }); sendDraft(m, dc); return true; }
+    default: return false;
+  }
+}
+function armFor(key) { S.armed = key; clearTimeout(armTimer); armTimer = setTimeout(() => { if (S.armed === key) { S.armed = null; render(); } }, 6000); }
+function keptBlock(k) {
+  const tot = k.asIs + k.edited + k.dismissed; const pc = (x) => Math.round((x / tot) * 100);
+  return `<div class="kept" data-uc="rv-kept"><p class="kick">What you kept of its drafts · ${tot} comments since October</p><div class="keptbar" aria-hidden="true"><i class="k1" style="width:${pc(k.asIs)}%"></i><i class="k2" style="width:${pc(k.edited)}%"></i><i class="k3" style="width:${pc(k.dismissed)}%"></i></div><dl class="facts"><dt><i class="sw k1"></i>As drafted</dt><dd>${k.asIs} · ${pc(k.asIs)}%</dd><dt><i class="sw k2"></i>Edited</dt><dd>${k.edited} · ${pc(k.edited)}%</dd><dt><i class="sw k3"></i>Dismissed</dt><dd>${k.dismissed} · ${pc(k.dismissed)}%</dd></dl></div>`;
+}
+
+const PHONE_MQ = typeof matchMedia === 'function' ? matchMedia('(max-width: 720px)') : null;
+const isPhone = () => window.PROTO_LAYOUT === 'phone' || !!(PHONE_MQ && PHONE_MQ.matches);
+const PHINT = {
+  taskview: 'Open Tasks under the goal’s title and pick “Fix review findings on #2318”. It opens on its changes; the back arrow returns to the list.',
+  single: 'This goal has one task. Open Tasks and pick it to see the changes.',
+  evidence: 'In the reply box, open “See the changes”. The diff opens with the question still below it; the back arrow returns to the chat.',
+  recurring: '“Keep main green” turned white: the smoke test reported. Open the goal, then Tasks, then the smoke test under Recurring.',
+  limit: 'Work hit its limit, so a quiet (i) sits by Delivery’s name. Open it: switch back now, or close it and let the backup carry on.',
+  notify: 'Keep reading this goal. In a moment Docs site turns bold in the workspace list: go back twice to see it. Nothing pops up.',
+  pause: 'Tap Pause under the status line and pick “For an hour”. Updates wait until you resume.',
+  pausegoal: 'The goal’s controls sit in its top bar: the pause button, and ⋯ for its settings and Close.',
+  taskchat: 'Open Tasks, pick the running task and write to it. It answers in its Activity.',
+  addproject: 'In the workspace chat, type “Add the storefront-admin repo” and answer in the reply box.',
+  setup: 'In the workspace chat, type “Every morning, summarize open pull requests” and confirm with two taps.',
+  sentence: 'In the workspace chat, type “Make product pages load faster” and choose Start the goal. Its own chat opens; stay to see it plan, work, ask and bring a merge.',
+  route: 'In the workspace chat, type “What did the search profile show?” and choose Post it there.',
+  tour: 'Go back to the workspace list and open Reviews, Notes, Mobile app, Triage and Docs site, then Delivery again.',
+  newws: 'On the workspace list, tap New workspace, pick what it is for and create it. When its first question arrives, its goal turns bold.',
+  settings: 'Tap the settings icon at the top right of the workspace and pick another level.',
+  palette: 'On the workspace list, tap the search icon and type 2318. It opens the task with the changes.',
+  manytasks: '“Keep pull requests reviewed” has run 382 reviews. Tasks keeps to what is running and the latest three; All tasks holds the rest, with filters and search.',
+  reviewtab: 'Open Tasks and pick “Review #424”. Its Review tab shows the result and findings first.',
+  'ar-draft': 'Open Tasks and pick “Review #812”: the summary, then the diff with each comment under its line. Tap “Why?” on the first comment.',
+  'ar-auto': 'Your review of #817 was requested: it drafts while you watch. Then open Tasks and “Find reviews requested from you” under Recurring.',
+  'nt-capture': 'In the workspace chat, type “Pixel weighs 12.4 kg today”. It lands on main in personal/pixel.md.',
+  'nt-calc': 'In the workspace chat, ask “How much do I save if I overpay 2,000 now?”. Say “save it” to write it into finance/mortgage.md.',
+};
+function ptop(back, title, sub, right, need, uc) {
+  return `<div class="ptop">${back ? `<button class="pback ${need ? 'is-need' : ''}" data-act="p-back" data-uc="${uc || 'p-back'}" aria-label="Back to ${esc(back)}">${I('back', 's18')}<span>${esc(back)}</span></button>` : ''}<div class="ptitle-c"><b>${esc(title)}</b>${sub ? `<span>${sub}</span>` : ''}</div><div class="pright">${right || ''}</div></div>`;
+}
+function phoneList() {
+  const rows = W.morder.map((id) => { const m = W.mgrs[id]; const cls = needsMgr(m) ? 'is-need' : unreadMgr(m) ? 'is-new' : ''; return `<button class="mrow prow-w ${cls}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}">${avatar(36, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span><span class="ln">${esc(mgrLine(m))}</span></span>${I('chev', 's14 soft')}</button>`; }).join('');
+  const right = `<button class="iconbtn" data-act="palette" data-uc="search" aria-label="Search everything">${I('search')}</button>`;
+  return `${ptop('', 'cezar', esc(now()), right)}<div class="scroll pbody"><div class="plist">${rows}</div><button class="mrow prow-w" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button></div>`;
+}
+function phoneWorkspace(m) {
+  const act = activeGoals(m).slice().sort((a, b) => (goalNeeds(m, b) ? 1 : 0) - (goalNeeds(m, a) ? 1 : 0));
+  const dn = doneGoals(m); const calm = !loudDecs(m).length;
+  const others = W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id]));
+  const info = m.onBackup ? `<span class="anchor"><button class="ibtn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account">${I('info')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
+  const right = `${info}<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
+  const held = (W.held[m.id] || []).length;
+  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="pstatus">${calm ? '<b class="calm">Nothing needs you.</b> ' : ''}${m.paused ? `Paused ${esc(m.paused)}. ` : ''}Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} for you.` : ''} ${m.paused ? '<button class="linkbtn" data-act="resume" data-uc="resume">Resume</button>' : `<span class="anchor"><button class="linkbtn" data-act="pause-menu" data-uc="pause-btn">Pause</button>${S.menu === 'pause' ? pauseMenu() : ''}</span>`}</p>`;
+  const lastWs = m.ws.chat.filter((c) => c.text && c.who !== 'day').slice(-1)[0];
+  const wsCls = loudDecs(m, '__ws').length ? 'is-need' : m.ws.unread ? 'is-new' : '';
+  const ws = `<button class="pcard ${wsCls}" data-act="p-wschat" data-uc="p-wschat"><span class="soft">${I('msg', 's14')}</span><span class="grow"><span class="pc-t">Workspace chat</span><span class="pc-s">${esc(lastWs ? cut(lastWs.text, 80) : 'Projects, rules and recurring work')}</span></span>${I('chev', 's14 soft')}</button>`;
+  const row = (gid) => { const g = m.goals[gid]; const nd = goalNeeds(m, gid); return `<button class="pgoal ${nd ? 'is-need' : g.unread ? 'is-new' : ''} ${g.done ? 'done' : ''}" data-act="goal" data-id="${gid}" data-uc="row-${gid}"><span class="soft">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span><span class="grow"><span class="pg-t">${esc(g.title)}</span><span class="pg-s">${esc(g.state)}</span>${g.next && !g.done ? `<span class="pg-n ${nd ? 'you' : ''}">Next: ${esc(lc(g.next))}</span>` : ''}</span><span class="soft tm">${esc(g.lastAt || '')}</span></button>`; };
+  const n = m.handled.length;
+  const body = `<div class="scroll pbody" data-keep="p-home-${m.id}">${status}${ws}<div class="plab">Goals</div>${act.map(row).join('')}${dn.length ? `<button class="fold" data-act="fold-done" data-uc="fold-done">${I(S.doneFold ? 'chev' : 'down', 's12')}${word(dn.length)} done</button>${S.doneFold ? '' : dn.map(row).join('')}` : ''}<button class="pgoal add" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's14')}</span><span class="grow">New goal</span></button>${n ? `<p class="pfootnote">Took care of ${word(n, true)} ${n === 1 ? 'thing' : 'things'} today without asking. <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">See them</button></p>` : ''}</div>`;
+  return `${ptop('Workspaces', m.name, esc(m.role), right, others)}${body}`;
+}
+function phoneGoal(m) {
+  const g = m.goals[S.goal]; const ts = goalTasks(m, g.id); const recs = goalRecs(m, g.id);
+  const t = !['chat', 'all', 'tasks'].includes(S.tab) ? m.tasks[S.tab] : null;
+  const others = activeGoals(m).some((x) => x !== g.id && goalNeeds(m, x)) || W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id]));
+  if (t) {
+    const back = S.prevTab === 'all' ? 'All tasks' : S.prevTab === 'tasks' ? 'Tasks' : 'Chat';
+    return { html: `${ptop(back, t.t, esc(g.title), '', false, 'tab-close')}${taskView(m, g, t)}`, foot: responseArea(m, g.id, 'task', t) };
+  }
+  if (S.tab === 'all') return { html: `${ptop('Tasks', 'All tasks', esc(g.title), '')}${allTasksView(m, g, ts)}`, foot: responseArea(m, g.id, 'all') };
+  const menu = S.menu === 'goal' ? goalMenu(m, g) : '';
+  const right = `${g.done ? '' : `<button class="iconbtn" data-act="goal-pause" data-uc="goal-pause" aria-label="${g.paused ? 'Resume goal' : 'Pause goal'}" title="${g.paused ? 'Resume goal' : 'Pause goal'}">${I(g.paused ? 'play' : 'pause')}</button>`}<span class="anchor"><button class="iconbtn" data-act="goal-menu" data-uc="goal-menu" aria-label="More for this goal">${I('more')}</button>${menu}</span>`;
+  const nd = goalNeeds(m, g.id);
+  const head = `<div class="pghead"><p class="pg-st">${esc(g.state)}${g.paused ? ' <span class="pz">Paused</span>' : ''}${g.done ? ` <span class="pz">Done ${esc(lc(g.done))}</span>` : ''}</p>${g.next && !g.done ? `<p class="pg-n ${nd ? 'you' : ''}">Next: ${esc(lc(g.next))}</p>` : ''}</div>`;
+  const hasTasks = ts.length || recs.length;
+  const live = ts.filter((x) => LIVE.includes(x.st)).length;
+  const seg = hasTasks ? `<div class="pseg" role="tablist"><button role="tab" aria-selected="${S.tab === 'chat'}" data-act="tab" data-v="chat" data-uc="tab-chat" class="${g.tabNew && S.tab !== 'chat' ? 'is-new' : ''}">Chat</button><button role="tab" aria-selected="${S.tab === 'tasks'}" data-act="p-tasks" data-uc="ptab-tasks">Tasks <span class="cnt">${ts.length}${live ? ` · ${live} live` : ''}</span></button></div>` : '';
+  const body = S.tab === 'tasks' ? `<div class="scroll ptasks" data-keep="p-tasks-${g.id}">${rail(m, g, ts, recs)}</div>` : `<div class="conv" data-keep="conv-${g.id}">${g.chat.map((c) => msgHTML(m, c)).join('')}</div>`;
+  return { html: `${ptop(m.name, g.title, '', right, others)}${head}${seg}${body}`, foot: responseArea(m, g.id, S.tab === 'tasks' ? 'all' : 'goal') };
+}
+function phoneView() {
+  const m = M(); let html, foot = '';
+  if (S.pList) html = phoneList();
+  else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
+  else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
+  else if (S.pws) { html = `${ptop(m.name, 'Workspace chat', esc(m.trunk ? 'Rules, records and recurring work' : 'Projects, rules and recurring work'), '')}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`; foot = responseArea(m, '__ws', 'ws'); }
+  else html = phoneWorkspace(m);
+  return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>`;
+}
+function phoneBack() {
+  if (S.pList) return;
+  if (S.view === 'goal') {
+    if (S.tab === 'all') { S.tab = 'tasks'; return; }
+    if (!['chat', 'tasks'].includes(S.tab)) { S.tab = S.prevTab || 'chat'; S.prevTab = S.tab === 'all' ? 'tasks' : null; S.forceBottom = S.tab === 'chat'; return; }
+    go('home'); return;
+  }
+  if (S.view === 'settings' || S.pws) { go('home'); return; }
+  S.pList = true; S.drawer = []; S.menu = null;
+}
+function reveal(uc) {
+  const vis = () => [...document.querySelectorAll(`#proto [data-uc="${uc}"]`)].some((e) => e.getClientRects().length > 0);
+  if (!isPhone() || vis()) return true;
+  const m = M();
+  if (S.view === 'goal') {
+    const tid = uc.replace(/^(tab-|rail-task-)/, '');
+    if (/^(rail-|toggle-|at-|tab-)/.test(uc) && uc !== 'tab-chat' && uc !== 'tab-close') {
+      if (uc === 'tab-all') { act({ dataset: { act: 'p-tasks' } }); return vis(); }
+      if (S.tab !== 'tasks' && !(uc.startsWith('at-') && S.tab === 'all')) { phoneToTasks(); if (vis()) return true; }
+      if (uc.startsWith('tab-') && m.tasks[tid]) { act({ dataset: { act: 'tab', v: tid } }); return 'done'; }
+    }
+    if (uc === 'tab-close') { phoneBack(); render(); return true; }
+  }
+  if (uc === 'nav-home') { go('home'); render(); return true; }
+  for (let i = 0; i < 4 && !vis(); i++) { if (S.pList) break; phoneBack(); render(); }
+  return vis();
+}
+function phoneToTasks() { S.tab = 'tasks'; S.prevTab = null; render(); }
+
+
 function sidebar() {
   const rows = W.morder.map((id) => {
     const m = W.mgrs[id]; const cur = S.mgr === id;
@@ -1475,7 +2055,6 @@ function header() {
 function acctPop(m) { return `<div class="popcard" role="dialog" aria-label="Backup account"><p class="pt">Answering with the backup account</p><p class="soft small">${esc(m.agents.backup)} · ${esc(m.agents.backupAcct)}</p><p>${esc(m.agents.main)} · ${esc(m.agents.mainAcct)} hit its 5-hour limit until <b>15:00</b>. ${esc(m.name)} goes back to it then.</p><div class="acts"><button class="btn btn-quiet btn-sm" data-act="switch-back" data-uc="switch-back">Switch back now</button><button class="btn btn-ghost btn-sm" data-act="settings">Agent settings</button></div></div>`; }
 function pauseMenu() { return `<div class="pop" role="menu"><div class="ph">Pause ${esc(M().name)}</div><button data-act="pause" data-v="until ${hm(W.clock + 60)}" data-uc="pause-hour">For an hour</button><button data-act="pause" data-v="until tomorrow at 9:00" data-uc="pause-tomorrow">Until tomorrow morning</button><button data-act="pause" data-v="until you resume" data-uc="pause-manual">Until I resume</button><div class="ph">Running tasks finish. Nothing new starts, and updates wait for you.</div></div>`; }
 
-/* ============================== rendering: overview ============================== */
 function workCell(m, g) {
   if (m.trunk) { const cs = Object.values(m.commits).filter((c) => c.goal === g.id && !c.revertOf && !c.reverted); if (cs.length) { const last = cs.sort((a, b) => (a.at < b.at ? -1 : 1))[cs.length - 1]; return `<span class="work">${commitChip(last)}<span class="soft">${cs.length} ${cs.length === 1 ? 'change' : 'changes'} on main</span></span>`; } }
   const prs = Object.values(m.prs).filter((p) => p.goal === g.id);
@@ -1517,14 +2096,15 @@ function overview() {
   return `<div class="ovw"><div class="scroll" data-keep="home-${m.id}"><div class="home">${status}${heldLine}${table}${foot}</div></div>${chat}</div>`;
 }
 
-/* ============================== rendering: goal and workspace chat ============================== */
 const KLABEL = { connector: 'Needs your approval', merge: 'Needs your approval', enable: 'Needs your approval', approve: 'Needs your approval', job: 'Needs your approval', question: 'Needs your answer', review: 'Ready for your review', failure: 'A task failed', signin: 'Needs a sign-in', handoff: 'Needs your call', go: 'Needs your go-ahead', route: 'Where should this go?' };
 const PH = { connector: 'Or say what you want instead…', merge: 'Or say what should change before it merges…', review: 'Or say what should change…', enable: 'Or say what you want instead…', approve: 'Or say what you want instead…', job: 'Or say what you want instead…', failure: 'Or tell it what to try instead…', handoff: 'Or say what to do instead…', signin: 'Or write to the workspace…', go: 'Or add a note…', question: 'Or answer in your own words…', route: 'Or say something else…' };
 function responseArea(m, gid, mode, t) {
   const decs = openDecs(m, gid);
+  if (mode === 'task' && t && t.draft) { const dc = sendDecFor(m, t); const g0 = G(m, gid); return dc ? sendBox(m, dc, 'tab', (g0.qDone || 0) + decs.indexOf(dc) + 1, (g0.qDone || 0) + decs.length) : composer(m, gid, mode, t); }
   if (!decs.length) return composer(m, gid, mode, t);
   const d = decs[0]; const g = G(m, gid);
   const pos = (g.qDone || 0) + 1, total = (g.qDone || 0) + decs.length;
+  if (d.kind === 'send') return sendBox(m, d, 'chat', pos, total);
   const armed = S.armed === d.id;
   const p = d.pr && m.prs[d.pr];
   const ev = (d.ev || []).map(([l, r], i) => `<button class="linkbtn" data-act="ev" data-v="${r}" data-uc="resp-ev-${i}">${esc(l)}</button>`).join('');
@@ -1555,13 +2135,13 @@ function composer(m, gid, mode, t) {
   return box('goal-input', `Write about ${lc(G(m, gid).title)}`, 'goal-say');
 }
 const tdot = (t) => ({ running: 'd-run', waiting: 'd-wait', queued: 'd-off', done: 'd-done', failed: 'd-fail', closed: 'd-off' }[t.st] || 'd-off');
-const tlabel = (t) => ({ running: 'Running', waiting: 'Waiting', queued: 'Queued', done: 'Done', failed: 'Failed', closed: 'Stopped' }[t.st] || t.st);
+const tlabel = (t) => ((t.draft ? { running: 'Drafting', waiting: 'Draft ready', done: 'Sent' } : { running: 'Running', waiting: 'Waiting', queued: 'Queued', done: 'Done', failed: 'Failed', closed: 'Stopped' })[t.st] || t.st);
 function msgHTML(m, c, inTask) {
   if (c.who === 'day') return `<div class="day">${esc(c.text)}</div>`;
   if (c.who === 'you') return `<div class="mu" id="m-${c.id}">${c.to && !inTask ? `<span class="to">To ${esc(c.to)}</span>` : ''}${esc(c.text)}</div>`;
   if (c.who === 'mgr') { const lg = c.link && m.goals[c.link]; return `<div class="mm" id="m-${c.id}"><span class="meta">${esc(m.name)} · ${esc(c.at || '')}</span>${esc(c.text)}${lg ? `<button class="golink" data-act="goal" data-id="${c.link}">${I(lg.kind === 'ongoing' ? 'repeat' : 'target', 's12')}${esc(lg.title)}${I('chev', 's12')}</button>` : ''}</div>`; }
   if (c.who === 'quiet') { const lg = c.link && m.goals[c.link]; return `<div class="mq" id="m-${c.id}"><span>${esc(c.at || '')}</span><span>${esc(c.text)}${lg ? ` <button class="linkbtn" data-act="goal" data-id="${c.link}">Open it</button>` : ''}${c.all ? ` <button class="linkbtn" data-act="tab" data-v="all" data-uc="mq-all">All tasks</button>` : ''}</span></div>`; }
-  if (c.who === 'dec') { const d = m.decs[c.dec]; if (!d || (d.state === 'open' && openDecs(m, d.goal)[0] !== d)) return ''; const p = d.pr && m.prs[d.pr]; const chip = p ? ' ' + prChip(p) : ''; return `<div class="mq ${d.state === 'open' ? 'askq' : ''}" id="m-${d.id}"><span>${esc(c.at || '')}</span><span>${d.state === 'open' ? `Asked you: <b>${esc(d.q)}</b>${chip} <span class="soft">· in the reply box</span>` : `Asked: ${esc(d.q)}${chip}${gh(d) ? ' <span class="soft">· merged on GitHub</span>' : ''}`}</span></div>`; }
+  if (c.who === 'dec') { const d = m.decs[c.dec]; if (!d || (d.state === 'open' && openDecs(m, d.goal)[0] !== d)) return ''; const p = d.pr && m.prs[d.pr]; const chip = p ? ' ' + prChip(p) : ''; return `<div class="mq ${d.state === 'open' ? 'askq' : ''}" id="m-${d.id}"><span>${esc(c.at || '')}</span><span>${d.state === 'open' ? `Asked you: <b>${esc(d.kind === 'send' ? chatQ(m, d) : d.q)}</b>${chip} <span class="soft">· in the reply box</span>` : `Asked: ${esc(d.q)}${chip}${gh(d) ? ' <span class="soft">· merged on GitHub</span>' : ''}`}</span></div>`; }
   if (c.who === 'change') {
     const k = m.commits[c.commit]; if (!k) return '';
     return `<div class="chg" id="m-${c.id}"><div class="chg-h">${I('commit', 's14')}<span class="grow">${k.revertOf ? `Reverted ${esc(k.revertOf)} on main` : `Landed on main · ${esc(k.msg)}`}${k.reverted ? ' <span class="soft">· reverted</span>' : ''}</span>${commitChip(k)}<span class="soft tm">${esc(c.at || '')}</span></div><div class="chg-b">${k.files.map((f, i) => `<button class="chg-f" data-act="open-doc" data-id="${k.sha}" data-v="${i}" data-uc="chg-${k.sha}-${i}"><span class="mono grow">${esc(f.f)}</span><span class="mono soft">${f.isNew ? 'new · ' : ''}${esc(f.s)}</span></button>`).join('')}</div>${!inTask && !k.revertOf && !k.reverted ? `<div class="chg-a"><span class="soft small">${k.files.length} ${k.files.length === 1 ? 'doc' : 'docs'} · ${esc(sumStat(k.files))} · no pull request</span><span class="grow"></span><button class="tbtn" data-act="revert" data-id="${k.sha}" data-uc="revert-${k.sha}">Revert</button></div>` : ''}</div>`;
@@ -1574,11 +2154,14 @@ function msgHTML(m, c, inTask) {
   }
   return '';
 }
-function goalHead(m, g, slim) {
-  const nd = goalNeeds(m, g.id);
+function goalMenu(m, g) {
   const aut = { '': 'Like the workspace', ask: 'Asks first', routine: 'Handles the routine', all: 'Handles all it may' };
   const nt = { '': 'Like the workspace', decisions: 'Decisions only', everything: 'Everything', off: 'Off' };
-  const menu = S.menu === 'goal' ? `<div class="pop wide" role="menu"><div class="ph">This goal</div><label class="prow2"><span>Does alone</span><select class="sel" data-act-change="goal-autonomy">${Object.keys(aut).map((k) => `<option value="${k}" ${g.autonomy === k ? 'selected' : ''}>${aut[k]}</option>`).join('')}</select></label><label class="prow2"><span>Notify me</span><select class="sel" data-act-change="goal-notify">${Object.keys(nt).map((k) => `<option value="${k}" ${g.notify === k ? 'selected' : ''}>${nt[k]}</option>`).join('')}</select></label><div class="psep"></div>${g.done ? '<button data-act="goal-reopen" data-uc="goal-reopen">Reopen this goal</button>' : '<button data-act="goal-close" data-uc="goal-close">Close this goal</button>'}</div>` : '';
+  return `<div class="pop wide" role="menu"><div class="ph">This goal</div><label class="prow2"><span>Does alone</span><select class="sel" data-act-change="goal-autonomy">${Object.keys(aut).map((k) => `<option value="${k}" ${g.autonomy === k ? 'selected' : ''}>${aut[k]}</option>`).join('')}</select></label><label class="prow2"><span>Notify me</span><select class="sel" data-act-change="goal-notify">${Object.keys(nt).map((k) => `<option value="${k}" ${g.notify === k ? 'selected' : ''}>${nt[k]}</option>`).join('')}</select></label><div class="psep"></div>${g.done ? '<button data-act="goal-reopen" data-uc="goal-reopen">Reopen this goal</button>' : '<button data-act="goal-close" data-uc="goal-close">Close this goal</button>'}</div>`;
+}
+function goalHead(m, g, slim) {
+  const nd = goalNeeds(m, g.id);
+  const menu = S.menu === 'goal' ? goalMenu(m, g) : '';
   const ctl = `<div class="gctl">${g.done ? '' : `<button class="btn btn-ghost btn-sm" data-act="goal-pause" data-uc="goal-pause">${I(g.paused ? 'play' : 'pause', 's14')}${g.paused ? 'Resume goal' : 'Pause goal'}</button>`}<span class="anchor"><button class="iconbtn" data-act="goal-menu" aria-label="More for this goal" title="Goal settings, close" data-uc="goal-menu">${I('more')}</button>${menu}</span></div>`;
   const title = `<div class="ghr"><h2>${esc(g.title)}${g.paused ? '<span class="pz">Paused</span>' : ''}${g.done ? `<span class="pz">Done ${esc(lc(g.done))}</span>` : ''}</h2>${ctl}</div>`;
   if (slim) return `<div class="ghead slim">${title}</div>`;
@@ -1598,9 +2181,12 @@ function taskView(m, g, t) {
   const cmt = t.commit && m.commits[t.commit];
   const rv = isReview(t);
   const subs = [];
-  if (rv) subs.push(['review', `Review <span class="cnt">${esc(verdict(t).short)}</span>`]);
-  if (files.length) subs.push(['changes', `Changes <span class="cnt">${files.length}</span>`]);
-  if (asset) subs.push(['file', 'File']);
+  if (t.draft) subs.push(['draft', t.draft.sent ? 'Your review' : 'Draft review'], ['github', 'On GitHub']);
+  else {
+    if (rv) subs.push(['review', `Review <span class="cnt">${esc(verdict(t).short)}</span>`]);
+    if (files.length) subs.push(['changes', `Changes <span class="cnt">${files.length}</span>`]);
+    if (asset) subs.push(['file', 'File']);
+  }
   subs.push(['activity', 'Activity']);
   const sub = subs.some(([k]) => k === S.sub) ? S.sub : subs[0][0];
   S.shownSub = sub;
@@ -1609,7 +2195,11 @@ function taskView(m, g, t) {
   const head = `<div class="tv-head"><div class="grow"><p class="tv-st"><span class="dot ${tdot(t)}"></span>${tlabel(t)} ${LIVE.includes(t.st) ? 'since' : '·'} ${t.day ? esc(t.day) + ' ' : ''}${esc(t.at)}<span class="soft">·</span>${esc(t.agent)}<span class="soft">·</span>${esc(t.account)} account</p><p class="tv-meta">${p ? prChip(p) : ''}${cmt ? commitChip(cmt) : ''}${asset ? assetChip(asset) : ''}${rv ? vdPill(t) : ''}${st && !rv ? `<span class="mono">${esc(st)}</span>` : ''}<span class="mono soft">${I('branch', 's12')} ${m.trunk ? 'main' : esc(t.branch)}</span></p></div><div class="acts">${acts}</div></div>`;
   const subbar = `<div class="subtabs" role="tablist">${subs.map(([k, l]) => `<button role="tab" aria-selected="${sub === k}" data-act="sub" data-v="${k}" data-uc="sub-${k}">${l}</button>`).join('')}</div>`;
   let body = '';
-  if (sub === 'review') {
+  if (sub === 'draft') {
+    body = draftTab(m, t);
+  } else if (sub === 'github') {
+    body = githubTab(m, t);
+  } else if (sub === 'review') {
     body = reviewBody(m, t);
   } else if (sub === 'changes') {
     body = `${cmt ? `<p class="landed">${I('commit', 's14')}<span>Landed on main as</span>${commitChip(cmt)}<span class="soft">· ${files.length} ${files.length === 1 ? 'doc' : 'docs'} changed · ${esc(sumStat(files))} · no pull request, no merge</span></p>` : `<p class="soft small">${files.length} ${files.length === 1 ? 'file' : 'files'} changed${st ? ` · ${esc(st)}` : ''}${t.diffOf ? ' · the pull request this task reviewed' : ''}</p>`}${files.map(diffBlock).join('')}<p class="soft small">The parts worth reading. The full diff is in cezar.</p>`;
@@ -1655,10 +2245,13 @@ function allTasksView(m, g, ts) {
   const found = (t) => isReview(t) && t.st === 'done' && (t.findings || []).length > 0;
   const clean = (t) => isReview(t) && t.st === 'done' && !(t.findings || []).length;
   const filters = [['all', 'All', all.length], ['live', 'Running', all.filter((t) => LIVE.includes(t.st)).length], ['failed', 'Failed', all.filter((t) => t.st === 'failed').length]];
-  if (all.some(isReview)) filters.push(['findings', 'With findings', all.filter(found).length], ['clean', 'Clean', all.filter(clean).length]);
+  const sentAs = (t, v) => !!(t.draft && t.draft.sent && t.draft.sent.verdict === v);
+  const tosend = (t) => !!(t.draft && !t.draft.sent && t.st === 'waiting');
+  if (all.some((t) => t.draft)) filters.push(['tosend', 'To send', all.filter(tosend).length], ['changes', 'Changes requested', all.filter((t) => sentAs(t, 'changes')).length], ['approved', 'Approved', all.filter((t) => sentAs(t, 'approve')).length]);
+  else if (all.some(isReview)) filters.push(['findings', 'With findings', all.filter(found).length], ['clean', 'Clean', all.filter(clean).length]);
   const f = S.atFilter || 'all'; const q = (S.atQ || '').trim().toLowerCase();
   const title = (t) => { const p = t.pr && m.prs[t.pr]; return t.t + (p && isReview(t) ? ` · ${p.t}` : ''); };
-  let list = all.filter((t) => f === 'all' || (f === 'live' && LIVE.includes(t.st)) || (f === 'failed' && t.st === 'failed') || (f === 'findings' && found(t)) || (f === 'clean' && clean(t)));
+  let list = all.filter((t) => f === 'all' || (f === 'live' && LIVE.includes(t.st)) || (f === 'failed' && t.st === 'failed') || (f === 'findings' && found(t)) || (f === 'clean' && clean(t)) || (f === 'tosend' && tosend(t)) || (f === 'changes' && sentAs(t, 'changes')) || (f === 'approved' && sentAs(t, 'approve')));
   if (q) list = list.filter((t) => title(t).toLowerCase().includes(q));
   const lim = S.atLimit || 40; let lastDay = null;
   const rows = list.slice(0, lim).map((t) => { const day = t.day || 'Today'; const head = day !== lastDay ? `<div class="at-day">${esc(day)}</div>` : ''; lastDay = day; const p = t.pr && m.prs[t.pr]; const c = t.commit && m.commits[t.commit]; return `${head}<div class="at-row" role="button" tabindex="0" data-act="at-open" data-id="${t.id}" data-uc="at-${t.id}"><span class="dot ${tdot(t)}"></span><span class="grow at-t">${esc(title(t))}</span>${p ? prChip(p) : ''}${c ? commitChip(c) : ''}${isReview(t) ? vdPill(t) : ''}<span class="soft at-at">${esc(t.at)}</span></div>`; }).join('');
@@ -1671,7 +2264,6 @@ function wsPage() {
   return `<div class="gpage norail"><div class="gmain">${head}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div><div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`;
 }
 
-/* ============================== rendering: drawer, settings, overlays ============================== */
 function openDrawer(ref, push) { if (push) S.drawer.push(ref); else S.drawer = [ref]; S.flags['saw-' + ref.split(':')[0]] = true; }
 function refOk(m, ref) { const [k, id] = ref.split(':'); return !!({ rec: () => m.recs[id], commit: () => m.commits[id], note: () => W.notes[id], account: () => true, handled: () => true }[k] || (() => false))(); }
 function drawer() {
@@ -1683,7 +2275,7 @@ function drawer() {
   let title = '', b = '';
   if (k === 'rec') {
     const r = m.recs[id]; title = r.t;
-    b = `<p class="kick">Recurring · ${esc(m.goals[r.goal] ? m.goals[r.goal].title : '')}</p><h3>${esc(r.t)}</h3><p class="sub">${esc(r.how)} · reports ${esc(lc(r.report))}</p>${r.pending ? '<p class="lead">Off until you say yes. The question is in this goal’s reply box.</p>' : `<div class="acts gap"><button class="switch" role="switch" aria-checked="${r.on}" aria-label="On or paused" data-act="rec-toggle" data-id="${id}"><span class="track"></span></button><span class="muted">${r.on ? 'On' : 'Paused'}</span><span class="grow"></span><button class="btn btn-quiet btn-sm" data-act="rec-run" data-id="${id}" data-uc="dr-run">Run it now</button></div>`}${r.hist ? `<div class="streakbox"><p class="kick">The last ${Math.min(30, r.hist.length)} runs, oldest on the left · ${recCount(m, r).toLocaleString('en')} since ${esc(r.since)}</p>${streak(r.hist)}${r.match && goalTasks(m, r.goal).length > 8 ? `<button class="linkbtn" data-act="rec-all" data-id="${id}" data-uc="dr-all">See every run</button>` : r.match ? '' : '<p class="soft small">A check, not a task: only a failure starts one.</p>'}</div>` : ''}<dl class="facts"><dt>Last run</dt><dd>${esc(r.last)}</dd><dt>Next</dt><dd>${r.on ? esc(r.next) : 'Paused'}</dd><dt>Recent</dt><dd>${r.runs.map(esc).join('<br>') || 'None yet'}</dd></dl>`;
+    b = `<p class="kick">Recurring · ${esc(m.goals[r.goal] ? m.goals[r.goal].title : '')}</p><h3>${esc(r.t)}</h3><p class="sub">${esc(r.how)} · reports ${esc(lc(r.report))}</p>${r.posts ? `<p class="lead">${esc(r.posts)}</p>` : ''}${r.kept ? keptBlock(r.kept) : ''}${r.pending ? '<p class="lead">Off until you say yes. The question is in this goal’s reply box.</p>' : `<div class="acts gap"><button class="switch" role="switch" aria-checked="${r.on}" aria-label="On or paused" data-act="rec-toggle" data-id="${id}"><span class="track"></span></button><span class="muted">${r.on ? 'On' : 'Paused'}</span><span class="grow"></span><button class="btn btn-quiet btn-sm" data-act="rec-run" data-id="${id}" data-uc="dr-run">Run it now</button></div>`}${r.hist ? `<div class="streakbox"><p class="kick">The last ${Math.min(30, r.hist.length)} runs, oldest on the left · ${recCount(m, r).toLocaleString('en')} since ${esc(r.since)}</p>${streak(r.hist)}${r.match && goalTasks(m, r.goal).length > 8 ? `<button class="linkbtn" data-act="rec-all" data-id="${id}" data-uc="dr-all">See every run</button>` : r.match ? '' : '<p class="soft small">A check, not a task: only a failure starts one.</p>'}</div>` : ''}<dl class="facts"><dt>Last run</dt><dd>${esc(r.last)}</dd><dt>Next</dt><dd>${r.on ? esc(r.next) : 'Paused'}</dd><dt>Recent</dt><dd>${r.runs.map(esc).join('<br>') || 'None yet'}</dd></dl>`;
   } else if (k === 'commit') {
     const c = m.commits[id]; title = `Commit ${c.sha}`;
     b = `<p class="kick">On main · ${esc(c.at)}</p><h3>${esc(c.msg)}</h3><p class="sub landed">${commitChip(c)}<span>${c.files.length} ${c.files.length === 1 ? 'doc' : 'docs'} · ${esc(sumStat(c.files))} · no pull request</span></p>${c.files.map(diffBlock).join('')}${!c.revertOf && !c.reverted ? `<div class="acts"><button class="btn btn-quiet btn-sm" data-act="revert" data-id="${c.sha}">Revert this change</button></div>` : ''}`;
@@ -1750,13 +2342,12 @@ function toasts() {
   return `<div class="toasts">${S.toasts.map((t) => `<div class="toast info" role="status"><span class="tb">${esc(t.text)}</span><button class="iconbtn" data-act="toast-x" data-id="${t.id}" aria-label="Dismiss">${I('x', 's12')}</button></div>`).join('')}</div>`;
 }
 
-/* ============================== render ============================== */
 function render() {
   const root = $('#proto'); if (!root) return;
   if (!W.mgrs[S.mgr]) S.mgr = W.morder[0];
   if (S.view === 'goal' && !M().goals[S.goal]) { S.view = 'home'; S.goal = null; }
   if (S.view === 'goal' && S.tab === 'all' && (!M().goals[S.goal] || goalTasks(M(), S.goal).length <= 8)) S.tab = 'chat';
-  if (S.view === 'goal' && S.tab !== 'chat' && S.tab !== 'all') { const t = M().tasks[S.tab]; if (!t || t.goal !== S.goal) S.tab = 'chat'; }
+  if (S.view === 'goal' && !['chat', 'all', 'tasks'].includes(S.tab)) { const t = M().tasks[S.tab]; if (!t || t.goal !== S.goal) S.tab = 'chat'; }
   const keep = {};
   root.querySelectorAll('[data-keep]').forEach((e) => { keep[e.dataset.keep] = e.scrollTop; });
   const oldConv = root.querySelector('.conv');
@@ -1767,13 +2358,16 @@ function render() {
   const ae = document.activeElement;
   const fid = ae && root.contains(ae) && ae.id ? ae.id : null;
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
-  const view = S.view === 'goal' ? goalPage() : S.view === 'ws' ? wsPage() : S.view === 'settings' ? settingsPage() : overview();
-  root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
+  const phone = isPhone();
+  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'ws' ? wsPage() : S.view === 'settings' ? settingsPage() : overview();
+  if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
+  else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
   for (const id in vals) { const e = document.getElementById(id); if (e) e.value = vals[id]; }
   root.querySelectorAll('[data-keep]').forEach((e) => { if (keep[e.dataset.keep] != null) e.scrollTop = keep[e.dataset.keep]; });
   const conv = root.querySelector('.conv');
   if (conv && (keep[conv.dataset.keep] == null || S.forceBottom || (S.toBottom && nearBottom))) conv.scrollTop = conv.scrollHeight;
   S.toBottom = false; S.forceBottom = false;
+  if (S.rvJump) { const e = document.getElementById(S.rvJump); const sc = e && e.closest('.tv'); if (sc) sc.scrollTop += e.getBoundingClientRect().top - sc.getBoundingClientRect().top - 90; S.rvJump = null; }
   if (S.scrollDone) { const sc = root.querySelector('.main > .scroll'); const tr = root.querySelector('tr.done'); if (sc && tr) sc.scrollTop = Math.max(0, tr.offsetTop - sc.offsetTop - 160); S.scrollDone = false; }
   if (fid) { const f = document.getElementById(fid); if (f && f.focus) { f.focus({ preventScroll: true }); try { if (caret != null) f.setSelectionRange(caret, caret); } catch (e) { /* not a text field */ } } }
   lastVkey = vkey;
@@ -1786,12 +2380,12 @@ function chrome() {
   hintBar();
 }
 
-/* ============================== actions ============================== */
 function go(view, mgr, goal) {
+  S.pws = view === 'ws'; S.pList = false;
   if (view === 'ws') view = 'home';
   if (mgr) S.mgr = mgr;
   S.view = view; S.goal = goal || null; S.tab = 'chat'; S.sub = '';
-  S.drawer = []; S.armed = null; S.respNote = null; S.menu = null; S.palette = false; S.moreNeeds = false; S.composeHint = ''; S.atFilter = 'all'; S.atQ = ''; S.atLimit = 40; S.prevTab = null;
+  S.drawer = []; S.armed = null; S.respNote = null; S.menu = null; S.palette = false; S.moreNeeds = false; S.composeHint = ''; S.atFilter = 'all'; S.atQ = ''; S.atLimit = 40; S.prevTab = null; S.rvEdit = null; S.rvOwn = null;
   if (view === 'goal') { const g = M().goals[S.goal]; if (g) { g.unread = false; g.tabNew = false; } }
   if (view === 'home') M().ws.unread = false;
   S.flags['visit_' + S.mgr] = true;
@@ -1812,7 +2406,8 @@ function openRef(m, ref) {
 function act(el) {
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
   const m = M();
-  if (a !== 'decide') S.armed = null;
+  if (a !== 'decide' && a !== 'rv-send' && a !== 'rv-send-all') S.armed = null;
+  if (a.startsWith('rv-') && rvAct(a, el, m)) { render(); return; }
   switch (a) {
     case 'mgr': go('home', id); break;
     case 'home': go('home'); break;
@@ -1820,7 +2415,10 @@ function act(el) {
     case 'goal': go('goal', null, id); break;
     case 'open-dec': { const d = m.decs[id]; if (!d) break; if (d.goal === '__ws') go('ws'); else go('goal', null, d.goal); break; }
     case 'ev': openRef(m, v); break;
-    case 'tab': { S.prevTab = null; if (v === 'chat') { S.tab = 'chat'; S.forceBottom = true; const g = m.goals[S.goal]; if (g) g.tabNew = false; } else if (v === 'all') { S.tab = 'all'; S.flags.atList = true; } else openTask(m, v); break; }
+    case 'p-back': phoneBack(); break;
+    case 'p-wschat': go('ws'); break;
+    case 'p-tasks': S.tab = 'tasks'; S.prevTab = null; break;
+    case 'tab': { const from = S.tab; S.prevTab = null; if (v === 'chat') { S.tab = 'chat'; S.forceBottom = true; const g = m.goals[S.goal]; if (g) g.tabNew = false; } else if (v === 'all') { S.tab = 'all'; S.flags.atList = true; } else { openTask(m, v); if (from === 'tasks') S.prevTab = 'tasks'; } break; }
     case 'tab-close': S.tab = S.prevTab || 'chat'; S.prevTab = null; S.forceBottom = S.tab === 'chat'; break;
     case 'at-open': openTask(m, id); S.prevTab = 'all'; S.flags.atOpened = true; break;
     case 'at-filter': S.atFilter = v; S.atLimit = 40; S.flags.atFiltered = true; break;
@@ -1903,7 +2501,6 @@ function act(el) {
   render();
 }
 
-/* ============================== the clock ============================== */
 function fire(e) { const m = W.mgrs[e.mgr]; if (m.paused) { (W.held[m.id] = W.held[m.id] || []).push(e); return; } m.checked = now(); e.fn(); }
 function nextEvent(onlyMgr) {
   const i = onlyMgr ? W.events.findIndex((e) => e.mgr === onlyMgr) : 0;
@@ -1922,7 +2519,6 @@ function tick() {
   if (fired) render(); else chrome();
 }
 
-/* ============================== scenarios ============================== */
 const isOpen = (mid, did) => { const m = W.mgrs[mid]; const d = m && m.decs[did]; return !!d && d.state === 'open'; };
 const pending = (eid) => W.events.some((e) => e.id === eid);
 const UC = [
@@ -1950,7 +2546,7 @@ const UC = [
   { id: 'setup', grp: 'Talk', label: 'Set up recurring work from the chat', hint: 'In the chat beside the goals, type “Every morning, summarize open pull requests” and confirm with two clicks. It becomes an ongoing goal of its own.', need: () => true, setup: () => go('ws', 'dl'), done: () => !!S.flags.jobAdded },
   { id: 'sentence', grp: 'Talk', label: 'Start a goal from a sentence', hint: 'In the chat beside the goals, type “Make product pages load faster” and choose Start the goal. Its own chat opens; stay to see it plan, work, ask and bring a merge.', need: () => true, setup: () => go('ws', 'dl'), done: () => !!S.flags.goalPlanned },
   { id: 'route', grp: 'Talk', label: 'A loose message finds its goal', hint: 'In the chat beside the goals, type “What did the search profile show?” and choose Post it there.', need: () => !W.mgrs.dl.goals.search.done, setup: () => go('ws', 'dl'), done: () => !!S.flags.routed && S.view === 'goal' },
-  { id: 'tour', grp: 'Workspaces', label: 'Visit all five workspaces', hint: 'Open Notes, Mobile app, Triage and Docs site in the sidebar, then come back to Delivery. Each keeps its own goals and chats.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.visit_nt && S.flags.visit_ma && S.flags.visit_tb && S.flags.visit_dk && S.mgr === 'dl') },
+  { id: 'tour', grp: 'Workspaces', label: 'Visit all six workspaces', hint: 'Open Reviews, Notes, Mobile app, Triage and Docs site in the sidebar, then come back to Delivery. Each keeps its own goals and chats.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.visit_rv && S.flags.visit_nt && S.flags.visit_ma && S.flags.visit_tb && S.flags.visit_dk && S.mgr === 'dl') },
   { id: 'newws', grp: 'Workspaces', label: 'Create a new workspace', hint: 'Click New workspace at the bottom left, pick what it is for and create it. Watch its manager start; when its first question arrives, its goal turns bold in the sidebar.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.newAsked },
   { id: 'settings', grp: 'Workspaces', label: 'Change how much a workspace does alone', hint: 'Open settings (top right) and pick another level. Projects, rules, notifications and memory are on the same page.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.autonomy },
   { id: 'palette', grp: 'Workspaces', label: 'Find anything with ⌘K', hint: 'Press ⌘K (or click Search) and type 2318, then Enter. It opens the task with the changes.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.palNav },
@@ -1968,7 +2564,19 @@ UC.push(
   { id: 'nt-prep', grp: 'Notes', label: 'Get a one-page meeting prep', hint: 'The prep for next week’s release sync is on main and summed up in the chat. Answer whether to add the open risks; the page updates and the goal finishes.', need: () => pending('nt-prep') || isOpen('nt', 'risks'), setup: () => { if (pending('nt-prep')) runEvent('nt-prep'); go('goal', 'nt', 'prep'); }, done: () => !!W.mgrs.nt.goals.prep.done },
   { id: 'nt-pick', grp: 'Notes', label: 'Choose from a comparison', hint: 'The comparison of two voice recorders is on main. Pick one in the reply box; the pick is written into the doc.', need: () => isOpen('nt', 'recpick'), setup: () => go('goal', 'nt', 'recorder'), done: () => !!W.flags['done-recpick'] },
 );
-const GROUPS = ['Decide', 'Follow the work', 'Talk', 'Notes', 'Workspaces'];
+const d812 = () => W.mgrs.rv.tasks.d812.draft;
+UC.push(
+  { id: 'ar-draft', grp: 'Assisted review', label: 'Read a drafted review', hint: 'Reviews drafts every review requested from you. Open “Review #812” under Tasks on the right: the summary, then the diff with each comment under its line. Open “Why?” on the first comment for its evidence.', need: () => isOpen('rv', 'send812'), setup: () => go('goal', 'rv', 'waiting'), done: () => S.tab === 'd812' && !!S.flags.rvWhy },
+  { id: 'ar-decide', grp: 'Assisted review', label: 'Accept, edit or dismiss each comment', hint: 'Accept the important one, edit the rounding suggestion, dismiss what you disagree with, or “Accept the rest”. The bar above the files counts what is left to decide.', need: () => isOpen('rv', 'send812') && toDecide(d812()).length === 5, setup: () => openTask(W.mgrs.rv, 'd812', 'draft'), done: () => toDecide(d812()).length === 0 },
+  { id: 'ar-own', grp: 'Assisted review', label: 'Add a comment of your own', hint: 'Click a line number in the diff and write a short comment. It goes out with the others when you send.', need: () => isOpen('rv', 'send812'), setup: () => openTask(W.mgrs.rv, 'd812', 'draft'), done: () => d812().comments.some((c) => c.mine) },
+  { id: 'ar-send', grp: 'Assisted review', label: 'Send the review under your name', hint: 'The reply box asks “Send N comments and request changes?”; undecided comments are not sent. Click Send review, then again to post it. Stay a minute: the author replies, then asks you again.', need: () => isOpen('rv', 'send812'), setup: () => openTask(W.mgrs.rv, 'd812', 'draft'), done: () => !!d812().sent },
+  { id: 'ar-all', grp: 'Assisted review', label: 'Send a small draft from the chat', hint: '#815 waits first in the reply box. A new push arrives and its draft updates: one suggestion is fixed and dropped. Then “Accept all and send”, and click again to post it.', need: () => isOpen('rv', 'send815'), setup: () => { go('goal', 'rv', 'waiting'); later(1500, () => { if (pending('rv815push')) runEvent('rv815push'); }); }, done: () => !!W.mgrs.rv.tasks.d815.draft.sent },
+  { id: 'ar-rereview', grp: 'Assisted review', label: 'Re-review: resolve what was handled', hint: '#809 comes back with your three earlier comments handled. Each thread shows the author’s answer; keep the ones to resolve ticked, then approve.', need: () => isOpen('rv', 'send809'), setup: () => openTask(W.mgrs.rv, 'd809', 'draft'), done: () => !!W.mgrs.rv.tasks.d809.draft.sent },
+  { id: 'ar-ask', grp: 'Assisted review', label: 'Ask the draft to check something', hint: 'Type “Check the migration too” in the reply box and press Enter. The draft checks it and adds a comment marked New under the migration’s line.', need: () => isOpen('rv', 'send812') && !d812().comments.some((c) => c.isNew), setup: () => openTask(W.mgrs.rv, 'd812', 'draft'), done: () => d812().comments.some((c) => c.isNew) },
+  { id: 'ar-teach', grp: 'Assisted review', label: 'Teach it what not to suggest', hint: 'Dismiss the let-versus-const nit at the bottom of #812, then choose “Don’t suggest this again”. It becomes a rule in this workspace’s settings.', need: () => isOpen('rv', 'send812') && d812().comments.some((c) => c.sev === 'nit' && !c.ruled), setup: () => { openTask(W.mgrs.rv, 'd812', 'draft'); const c = d812().comments.find((x) => x.sev === 'nit'); S.rvJump = 'rvc-' + c.id; }, done: () => !!S.flags.rvRule },
+  { id: 'ar-auto', grp: 'Assisted review', label: 'The automation drafts a new request', hint: 'Your review of #817 was requested: it is checked out, tested and drafted while you watch. Then open “Find reviews requested from you” under Recurring to see how much of its drafts you kept.', need: () => W.mgrs.rv.tasks.d817.st === 'running', setup: () => { go('goal', 'rv', 'waiting'); later(1500, () => { if (pending('rv817')) runEvent('rv817'); }); }, done: () => W.mgrs.rv.tasks.d817.st === 'waiting' && !!S.flags['saw-rec'] },
+);
+const GROUPS = ['Decide', 'Follow the work', 'Talk', 'Assisted review', 'Notes', 'Workspaces'];
 function hintBar() {
   document.querySelectorAll('[data-uc-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ucBtn === S.scn)));
   const h = $('#hint'); if (!h) return;
@@ -1976,9 +2584,9 @@ function hintBar() {
   const u = UC.find((x) => x.id === S.scn);
   if (!S.scnDone && u.done()) S.scnDone = true;
   h.hidden = false;
-  h.innerHTML = `<span class="hl">${esc(u.label)}</span><span class="grow">${esc(u.hint)}${S.scnFresh ? ' <span class="soft">(The afternoon started over for this one.)</span>' : ''}</span>${S.scnDone ? '<span class="ok">✓ Done</span>' : ''}<button class="iconbtn" data-scn-end aria-label="Close the hint">${I('x', 's12')}</button>`;
+  h.innerHTML = `<span class="hl">${esc(u.label)}</span><span class="grow">${esc((isPhone() && PHINT[u.id]) || u.hint)}${S.scnFresh ? ' <span class="soft">(The afternoon started over for this one.)</span>' : ''}</span>${S.scnDone ? '<span class="ok">✓ Done</span>' : ''}<button class="iconbtn" data-scn-end aria-label="Close the hint">${I('x', 's12')}</button>`;
 }
-function resetWorld() { build(); const a = S ? S.auto : true; S = freshState(); S.auto = a; lastVkey = ''; }
+function resetWorld() { build(); const a = S ? S.auto : true; S = freshState(); S.auto = a; S.pList = isPhone(); lastVkey = ''; }
 function startUC(id) {
   const u = UC.find((x) => x.id === id); if (!u) return;
   let fresh = false;
@@ -1991,7 +2599,6 @@ function startUC(id) {
   const f = $('#hint'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-/* ============================== boot ============================== */
 function boot() {
   resetWorld();
   const ucBox = $('#uc');
@@ -2012,6 +2619,7 @@ function boot() {
     if (a === 'goal-notify') { m.goals[S.goal].notify = el.value; toast('Saved for this goal.'); }
     if (a === 'set-every') { m.every = +el.value; toast('Saved.'); }
     if (a === 'nm-agent') S.nm.agent = el.value;
+    if (a === 'rv-verdict') { const t = m.tasks[el.dataset.id]; if (t) t.draft.verdict = el.value; S.armed = null; }
     if (a === 'route-to' && el.value) { const d = m.decs[el.dataset.id]; if (d && d.state === 'open') { closeAs(m, d, 'Added to a goal', `Add it to “${m.goals[el.value].title}”.`); routeTo(m, el.value, d.text); } }
     render();
   });
@@ -2021,6 +2629,9 @@ function boot() {
     if (b === 'nm-name') S.nm.name = ev.target.value;
     if (b === 'nm-role') S.nm.role = ev.target.value;
     if (b === 'nm-goal') S.nm.goal = ev.target.value;
+    if (b === 'rv-sum') { const t = M().tasks[ev.target.dataset.id]; if (t) t.draft.summary = ev.target.value; }
+    if (b === 'rv-edit' && S.rvEdit) S.rvEdit.text = ev.target.value;
+    if (b === 'rv-own' && S.rvOwn) S.rvOwn.text = ev.target.value;
     if (b === 'atq') { S.atQ = ev.target.value; S.atLimit = 40; render(); }
   });
   document.addEventListener('keydown', (ev) => {
@@ -2041,20 +2652,22 @@ function boot() {
   document.addEventListener('click', (ev) => {
     const th = ev.target.closest('[data-theme]');
     if (th) { document.documentElement.classList.toggle('light', th.dataset.theme === 'light'); document.querySelectorAll('[data-theme]').forEach((b) => b.setAttribute('aria-pressed', String(b === th))); return; }
-    const u = ev.target.closest('[data-uc-btn]'); if (u) { startUC(u.dataset.ucBtn); return; }
+    const tg = ev.target.closest('#uc-toggle'); if (tg) { const open = $('#uc').classList.toggle('open'); tg.setAttribute('aria-expanded', String(open)); return; }
+    const u = ev.target.closest('[data-uc-btn]'); if (u) { const ub = $('#uc'); if (ub) ub.classList.remove('open'); const tb = $('#uc-toggle'); if (tb) tb.setAttribute('aria-expanded', 'false'); startUC(u.dataset.ucBtn); return; }
     if (ev.target.closest('[data-scn-end]')) { S.scn = null; chrome(); return; }
     if (ev.target.closest('#next')) { if (!nextEvent()) toast('Nothing more is scripted. What happens now follows what you do.'); render(); return; }
     if (ev.target.closest('#auto')) { S.auto = !S.auto; chrome(); return; }
     if (ev.target.closest('#reset')) { const g = S.scn; resetWorld(); render(); if (g) startUC(g); return; }
   });
   setInterval(tick, 10000);
+  if (PHONE_MQ && PHONE_MQ.addEventListener) PHONE_MQ.addEventListener('change', () => render());
   const h = new URLSearchParams(location.hash.replace(/^#/, ''));
   if (h.get('theme') === 'light') { document.documentElement.classList.add('light'); document.querySelectorAll('[data-theme]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.theme === 'light'))); }
   if (h.get('auto') === 'off') S.auto = false;
   render();
   if (h.get('uc')) startUC(h.get('uc'));
   window.addEventListener('hashchange', () => { const q = new URLSearchParams(location.hash.replace(/^#/, '')); if (q.get('uc')) startUC(q.get('uc')); });
-  window.__proto = { get W() { return W; }, get S() { return S; }, tick, UC: UC.map((u) => u.id), done: (id) => { const u = UC.find((x) => x.id === id); return !!(u && u.done()); } };
+  window.__proto = { get W() { return W; }, get S() { return S; }, tick, reveal, isPhone, UC: UC.map((u) => u.id), done: (id) => { const u = UC.find((x) => x.id === id); return !!(u && u.done()); } };
 }
 document.addEventListener('DOMContentLoaded', boot);
 })();

@@ -5,6 +5,7 @@ Usage: python3 build_goals.py <outdir> [<outdir> ...]
 """
 import html
 import pathlib
+import re
 import sys
 
 P = pathlib.Path(__file__).resolve().parent
@@ -13,10 +14,19 @@ SVG = (P / 'svg.html').read_text()
 JS = (P / 'goals.js').read_text()
 assert JS.count('/*@REVIEWS@*/') == 1
 JS = JS.replace('/*@REVIEWS@*/', (P / 'reviews.js').read_text())
+assert JS.count('/*@PHONE@*/') == 1
+JS = JS.replace('/*@PHONE@*/', (P / 'phone.js').read_text())
 ROUND1 = (P / 'round1-index.html').read_text()
 assert '</script' not in JS.lower(), 'inline script must not close itself'
+# Built pages carry no source comments: they name files and paths of this repository.
+JS = re.sub(r'(?m)^[ \t]*/\*.*\*/[ \t]*\n', '', JS)
+CSS = re.sub(r'/\*[\s\S]*?\*/\n?', '', CSS)
+assert 'packages/' not in CSS + JS
+SPEC = P.parent.parent
+HISTORY = sorted(SPEC.glob('concept-*.html'))
 
 PROTO = 'manager-goals-desktop.html'
+PHONE = 'manager-goals-phone.html'
 
 # Mirrors UC in goals.js; the smoke test fails when an id here is unknown there, or the reverse.
 USE_CASES = [
@@ -97,7 +107,7 @@ HEAD = '''<!doctype html>
 
 
 def topbar(current):
-    links = [('index.html', 'Overview'), (PROTO, 'Desktop prototype')]
+    links = [('index.html', 'Overview'), (PROTO, 'Desktop prototype'), (PHONE, 'Phone prototype')]
     nav = ''.join('<a href="%s"%s>%s</a>' % (h, ' aria-current="page"' if h == current else '', t) for h, t in links)
     return ('<header class="doc-top"><a class="brand" href="index.html">Workspaces and goals</a>'
             '<nav aria-label="Pages">%s</nav><span class="grow"></span>'
@@ -116,17 +126,20 @@ if (/theme=light/.test(location.hash)) { document.documentElement.classList.add(
 '''
 
 
-def proto_page():
-    body = topbar(PROTO) + '''<main class="wrapdoc">
+def proto_page(phone=False):
+    body = topbar(PHONE if phone else PROTO) + '''<main class="wrapdoc%s">''' % (' phonedoc' if phone else '') + '''
 <h1 class="ptitle">Workspaces, goals, and a chat for each</h1>
 <p class="lede">Six workspaces on one afternoon. Every goal holds its tasks, pull requests, files and recurring work, and has its own chat; questions wait in its reply box. Click anything: what you do sticks, and new things arrive while you work, about one every twenty seconds. Pick a scenario for a one-line hint.</p>
 <div class="ctl"><span>Time</span><span class="clock" id="clock">12:10</span><button class="btn btn-quiet" id="next" type="button">Next event</button><button class="btn btn-ghost" id="auto" type="button" aria-pressed="true">Stop the clock</button><button class="btn btn-ghost" id="reset" type="button">Start the afternoon over</button><span id="left"></span></div>
+<button class="btn btn-quiet uc-toggle" id="uc-toggle" type="button" aria-expanded="false">Scenarios</button>
 <div class="uc" id="uc" aria-label="Scenarios"></div>
 <div class="hint" id="hint" hidden></div>
 <div id="proto"></div>
 </main>
 '''
-    return (HEAD.format(title='Workspaces and goals · desktop prototype · design (2026-11-26)', css=CSS) + SVG + body
+    title = 'Workspaces and goals · %s prototype · design (2026-11-26)' % ('phone' if phone else 'desktop')
+    pre = "<script>window.PROTO_LAYOUT = 'phone';</script>\n" if phone else ''
+    return (HEAD.format(title=title, css=CSS) + SVG + body + pre
             + '<script>\n' + JS + '\n</script>\n</body>\n</html>\n')
 
 
@@ -139,9 +152,10 @@ def index_page():
 <p class="kicker">Manager design · 26 Nov 2026 · local only</p>
 <h1>Workspaces, goals, and a chat for each</h1>
 <p>One deep, clickable desktop prototype. A workspace has a manager, a workspace chat for setting things up, and goals. Every task, pull request, file, recurring job and question belongs to a goal, and each goal has its own chat, so updates about one thing never bury another.</p>
-<a class="big" href="%s">Open the desktop prototype →</a>
+<p class="bigs"><a class="big" href="%s">Open the desktop prototype →</a> <a class="big ghost" href="manager-goals-phone.html">Open the phone prototype →</a></p>
 <h2>New in this round: assisted review</h2>
 <ul>
+<li><b>A phone version.</b> The same prototype, the same afternoon and the same scenarios, drawn as stacked screens: workspaces, then a workspace’s goals, then a goal’s chat with Tasks one tap away. Questions still wait in the reply box at the bottom. On a phone, the desktop link opens it too.</li>
 <li><b>A sixth workspace, Reviews.</b> An automation finds the reviews requested from you, checks each branch out, runs the changed tests and drafts a summary, line comments and a verdict. It posts nothing: “Never post on GitHub without my send” is a locked rule.</li>
 <li><b>A draft review is a tab of its own.</b> The task opens on “Draft review”: the summary you can edit, a bar that counts what is left to decide, the files, and the diff with each comment under its line. Files without comments stay folded.</li>
 <li><b>Every comment is yours to decide.</b> Accept, edit in place or dismiss; “Why?” shows the evidence (the failing test, the fixture, your memory). Dismissing offers Undo and “Don’t suggest this again”, which adds a rule. Click a line number to add your own.</li>
@@ -207,16 +221,19 @@ def round1_page():
     banner = ('<div style="padding:10px 24px;border-bottom:1px solid #2a2a2a;font:13px/1.5 system-ui,sans-serif;color:#a3a3a3">'
               'Round 1 overview, kept for history. The current design is <a href="index.html" style="color:inherit">the workspaces and goals prototype</a>.</div>')
     assert '<body>' in ROUND1
-    return ROUND1.replace('<body>', '<body>\n' + banner, 1)
+    return re.sub(r'/\*[^*]*packages/[^*]*\*/', '', ROUND1.replace('<body>', '<body>\n' + banner, 1))
 
 
 def main(outs):
-    pages = {PROTO: proto_page(), 'index.html': index_page(), 'round-1-overview.html': round1_page()}
+    pages = {PROTO: proto_page(), PHONE: proto_page(True), 'index.html': index_page(), 'round-1-overview.html': round1_page()}
     for out in outs:
         d = pathlib.Path(out)
         d.mkdir(parents=True, exist_ok=True)
         for name, text in pages.items():
             (d / name).write_text(text)
+        if d.resolve() != SPEC.resolve():
+            for h in HISTORY:
+                (d / h.name).write_text(re.sub(r'/\*[^*]*packages/[^*]*\*/', '', h.read_text()))
         print('wrote', ', '.join(sorted(pages)), 'to', d)
 
 

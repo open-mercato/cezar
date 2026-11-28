@@ -361,7 +361,7 @@ const streak = (h) => `<span class="streak" title="The last ${Math.min(30, h.len
 function smokeReport(m) { const r = m.recs.smoke; r.last = `${now()} · 38 checks passed`; r.runs.unshift(`${now()} · passed`); if (r.hist) r.hist.unshift('p'); if (r.total) r.total++; post(m, 'green', { who: 'rec', rec: 'smoke', text: 'Smoke test passed: 38 checks in 41 seconds.' }); }
 
 /* ============================== state ============================== */
-function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {}, rvOpen: {}, rvWhy: {}, rvEdit: null, rvOwn: null, rvJump: null }; }
+function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {}, pList: false, pws: false, rvOpen: {}, rvWhy: {}, rvEdit: null, rvOwn: null, rvJump: null }; }
 
 /* ============================== derived ============================== */
 const RANK = { connector: 0, merge: 0, approve: 0, job: 0, signin: 1, failure: 2, handoff: 3, question: 3, go: 3, review: 4, enable: 5 };
@@ -801,6 +801,7 @@ function createWorkspace() {
 }
 
 /*@REVIEWS@*/
+/*@PHONE@*/
 
 /* ============================== rendering: sidebar & header ============================== */
 function sidebar() {
@@ -922,7 +923,7 @@ function msgHTML(m, c, inTask) {
   if (c.who === 'you') return `<div class="mu" id="m-${c.id}">${c.to && !inTask ? `<span class="to">To ${esc(c.to)}</span>` : ''}${esc(c.text)}</div>`;
   if (c.who === 'mgr') { const lg = c.link && m.goals[c.link]; return `<div class="mm" id="m-${c.id}"><span class="meta">${esc(m.name)} · ${esc(c.at || '')}</span>${esc(c.text)}${lg ? `<button class="golink" data-act="goal" data-id="${c.link}">${I(lg.kind === 'ongoing' ? 'repeat' : 'target', 's12')}${esc(lg.title)}${I('chev', 's12')}</button>` : ''}</div>`; }
   if (c.who === 'quiet') { const lg = c.link && m.goals[c.link]; return `<div class="mq" id="m-${c.id}"><span>${esc(c.at || '')}</span><span>${esc(c.text)}${lg ? ` <button class="linkbtn" data-act="goal" data-id="${c.link}">Open it</button>` : ''}${c.all ? ` <button class="linkbtn" data-act="tab" data-v="all" data-uc="mq-all">All tasks</button>` : ''}</span></div>`; }
-  if (c.who === 'dec') { const d = m.decs[c.dec]; if (!d || (d.state === 'open' && openDecs(m, d.goal)[0] !== d)) return ''; const p = d.pr && m.prs[d.pr]; const chip = p ? ' ' + prChip(p) : ''; return `<div class="mq ${d.state === 'open' ? 'askq' : ''}" id="m-${d.id}"><span>${esc(c.at || '')}</span><span>${d.state === 'open' ? `Asked you: <b>${esc(d.kind === 'send' ? sendQ(m, d) : d.q)}</b>${chip} <span class="soft">· in the reply box</span>` : `Asked: ${esc(d.q)}${chip}${gh(d) ? ' <span class="soft">· merged on GitHub</span>' : ''}`}</span></div>`; }
+  if (c.who === 'dec') { const d = m.decs[c.dec]; if (!d || (d.state === 'open' && openDecs(m, d.goal)[0] !== d)) return ''; const p = d.pr && m.prs[d.pr]; const chip = p ? ' ' + prChip(p) : ''; return `<div class="mq ${d.state === 'open' ? 'askq' : ''}" id="m-${d.id}"><span>${esc(c.at || '')}</span><span>${d.state === 'open' ? `Asked you: <b>${esc(d.kind === 'send' ? chatQ(m, d) : d.q)}</b>${chip} <span class="soft">· in the reply box</span>` : `Asked: ${esc(d.q)}${chip}${gh(d) ? ' <span class="soft">· merged on GitHub</span>' : ''}`}</span></div>`; }
   if (c.who === 'change') {
     const k = m.commits[c.commit]; if (!k) return '';
     return `<div class="chg" id="m-${c.id}"><div class="chg-h">${I('commit', 's14')}<span class="grow">${k.revertOf ? `Reverted ${esc(k.revertOf)} on main` : `Landed on main · ${esc(k.msg)}`}${k.reverted ? ' <span class="soft">· reverted</span>' : ''}</span>${commitChip(k)}<span class="soft tm">${esc(c.at || '')}</span></div><div class="chg-b">${k.files.map((f, i) => `<button class="chg-f" data-act="open-doc" data-id="${k.sha}" data-v="${i}" data-uc="chg-${k.sha}-${i}"><span class="mono grow">${esc(f.f)}</span><span class="mono soft">${f.isNew ? 'new · ' : ''}${esc(f.s)}</span></button>`).join('')}</div>${!inTask && !k.revertOf && !k.reverted ? `<div class="chg-a"><span class="soft small">${k.files.length} ${k.files.length === 1 ? 'doc' : 'docs'} · ${esc(sumStat(k.files))} · no pull request</span><span class="grow"></span><button class="tbtn" data-act="revert" data-id="${k.sha}" data-uc="revert-${k.sha}">Revert</button></div>` : ''}</div>`;
@@ -935,11 +936,14 @@ function msgHTML(m, c, inTask) {
   }
   return '';
 }
-function goalHead(m, g, slim) {
-  const nd = goalNeeds(m, g.id);
+function goalMenu(m, g) {
   const aut = { '': 'Like the workspace', ask: 'Asks first', routine: 'Handles the routine', all: 'Handles all it may' };
   const nt = { '': 'Like the workspace', decisions: 'Decisions only', everything: 'Everything', off: 'Off' };
-  const menu = S.menu === 'goal' ? `<div class="pop wide" role="menu"><div class="ph">This goal</div><label class="prow2"><span>Does alone</span><select class="sel" data-act-change="goal-autonomy">${Object.keys(aut).map((k) => `<option value="${k}" ${g.autonomy === k ? 'selected' : ''}>${aut[k]}</option>`).join('')}</select></label><label class="prow2"><span>Notify me</span><select class="sel" data-act-change="goal-notify">${Object.keys(nt).map((k) => `<option value="${k}" ${g.notify === k ? 'selected' : ''}>${nt[k]}</option>`).join('')}</select></label><div class="psep"></div>${g.done ? '<button data-act="goal-reopen" data-uc="goal-reopen">Reopen this goal</button>' : '<button data-act="goal-close" data-uc="goal-close">Close this goal</button>'}</div>` : '';
+  return `<div class="pop wide" role="menu"><div class="ph">This goal</div><label class="prow2"><span>Does alone</span><select class="sel" data-act-change="goal-autonomy">${Object.keys(aut).map((k) => `<option value="${k}" ${g.autonomy === k ? 'selected' : ''}>${aut[k]}</option>`).join('')}</select></label><label class="prow2"><span>Notify me</span><select class="sel" data-act-change="goal-notify">${Object.keys(nt).map((k) => `<option value="${k}" ${g.notify === k ? 'selected' : ''}>${nt[k]}</option>`).join('')}</select></label><div class="psep"></div>${g.done ? '<button data-act="goal-reopen" data-uc="goal-reopen">Reopen this goal</button>' : '<button data-act="goal-close" data-uc="goal-close">Close this goal</button>'}</div>`;
+}
+function goalHead(m, g, slim) {
+  const nd = goalNeeds(m, g.id);
+  const menu = S.menu === 'goal' ? goalMenu(m, g) : '';
   const ctl = `<div class="gctl">${g.done ? '' : `<button class="btn btn-ghost btn-sm" data-act="goal-pause" data-uc="goal-pause">${I(g.paused ? 'play' : 'pause', 's14')}${g.paused ? 'Resume goal' : 'Pause goal'}</button>`}<span class="anchor"><button class="iconbtn" data-act="goal-menu" aria-label="More for this goal" title="Goal settings, close" data-uc="goal-menu">${I('more')}</button>${menu}</span></div>`;
   const title = `<div class="ghr"><h2>${esc(g.title)}${g.paused ? '<span class="pz">Paused</span>' : ''}${g.done ? `<span class="pz">Done ${esc(lc(g.done))}</span>` : ''}</h2>${ctl}</div>`;
   if (slim) return `<div class="ghead slim">${title}</div>`;
@@ -1127,7 +1131,7 @@ function render() {
   if (!W.mgrs[S.mgr]) S.mgr = W.morder[0];
   if (S.view === 'goal' && !M().goals[S.goal]) { S.view = 'home'; S.goal = null; }
   if (S.view === 'goal' && S.tab === 'all' && (!M().goals[S.goal] || goalTasks(M(), S.goal).length <= 8)) S.tab = 'chat';
-  if (S.view === 'goal' && S.tab !== 'chat' && S.tab !== 'all') { const t = M().tasks[S.tab]; if (!t || t.goal !== S.goal) S.tab = 'chat'; }
+  if (S.view === 'goal' && !['chat', 'all', 'tasks'].includes(S.tab)) { const t = M().tasks[S.tab]; if (!t || t.goal !== S.goal) S.tab = 'chat'; }
   const keep = {};
   root.querySelectorAll('[data-keep]').forEach((e) => { keep[e.dataset.keep] = e.scrollTop; });
   const oldConv = root.querySelector('.conv');
@@ -1138,8 +1142,10 @@ function render() {
   const ae = document.activeElement;
   const fid = ae && root.contains(ae) && ae.id ? ae.id : null;
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
-  const view = S.view === 'goal' ? goalPage() : S.view === 'ws' ? wsPage() : S.view === 'settings' ? settingsPage() : overview();
-  root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
+  const phone = isPhone();
+  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'ws' ? wsPage() : S.view === 'settings' ? settingsPage() : overview();
+  if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
+  else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
   for (const id in vals) { const e = document.getElementById(id); if (e) e.value = vals[id]; }
   root.querySelectorAll('[data-keep]').forEach((e) => { if (keep[e.dataset.keep] != null) e.scrollTop = keep[e.dataset.keep]; });
   const conv = root.querySelector('.conv');
@@ -1160,6 +1166,7 @@ function chrome() {
 
 /* ============================== actions ============================== */
 function go(view, mgr, goal) {
+  S.pws = view === 'ws'; S.pList = false;
   if (view === 'ws') view = 'home';
   if (mgr) S.mgr = mgr;
   S.view = view; S.goal = goal || null; S.tab = 'chat'; S.sub = '';
@@ -1193,7 +1200,10 @@ function act(el) {
     case 'goal': go('goal', null, id); break;
     case 'open-dec': { const d = m.decs[id]; if (!d) break; if (d.goal === '__ws') go('ws'); else go('goal', null, d.goal); break; }
     case 'ev': openRef(m, v); break;
-    case 'tab': { S.prevTab = null; if (v === 'chat') { S.tab = 'chat'; S.forceBottom = true; const g = m.goals[S.goal]; if (g) g.tabNew = false; } else if (v === 'all') { S.tab = 'all'; S.flags.atList = true; } else openTask(m, v); break; }
+    case 'p-back': phoneBack(); break;
+    case 'p-wschat': go('ws'); break;
+    case 'p-tasks': S.tab = 'tasks'; S.prevTab = null; break;
+    case 'tab': { const from = S.tab; S.prevTab = null; if (v === 'chat') { S.tab = 'chat'; S.forceBottom = true; const g = m.goals[S.goal]; if (g) g.tabNew = false; } else if (v === 'all') { S.tab = 'all'; S.flags.atList = true; } else { openTask(m, v); if (from === 'tasks') S.prevTab = 'tasks'; } break; }
     case 'tab-close': S.tab = S.prevTab || 'chat'; S.prevTab = null; S.forceBottom = S.tab === 'chat'; break;
     case 'at-open': openTask(m, id); S.prevTab = 'all'; S.flags.atOpened = true; break;
     case 'at-filter': S.atFilter = v; S.atLimit = 40; S.flags.atFiltered = true; break;
@@ -1361,9 +1371,9 @@ function hintBar() {
   const u = UC.find((x) => x.id === S.scn);
   if (!S.scnDone && u.done()) S.scnDone = true;
   h.hidden = false;
-  h.innerHTML = `<span class="hl">${esc(u.label)}</span><span class="grow">${esc(u.hint)}${S.scnFresh ? ' <span class="soft">(The afternoon started over for this one.)</span>' : ''}</span>${S.scnDone ? '<span class="ok">✓ Done</span>' : ''}<button class="iconbtn" data-scn-end aria-label="Close the hint">${I('x', 's12')}</button>`;
+  h.innerHTML = `<span class="hl">${esc(u.label)}</span><span class="grow">${esc((isPhone() && PHINT[u.id]) || u.hint)}${S.scnFresh ? ' <span class="soft">(The afternoon started over for this one.)</span>' : ''}</span>${S.scnDone ? '<span class="ok">✓ Done</span>' : ''}<button class="iconbtn" data-scn-end aria-label="Close the hint">${I('x', 's12')}</button>`;
 }
-function resetWorld() { build(); const a = S ? S.auto : true; S = freshState(); S.auto = a; lastVkey = ''; }
+function resetWorld() { build(); const a = S ? S.auto : true; S = freshState(); S.auto = a; S.pList = isPhone(); lastVkey = ''; }
 function startUC(id) {
   const u = UC.find((x) => x.id === id); if (!u) return;
   let fresh = false;
@@ -1430,20 +1440,22 @@ function boot() {
   document.addEventListener('click', (ev) => {
     const th = ev.target.closest('[data-theme]');
     if (th) { document.documentElement.classList.toggle('light', th.dataset.theme === 'light'); document.querySelectorAll('[data-theme]').forEach((b) => b.setAttribute('aria-pressed', String(b === th))); return; }
-    const u = ev.target.closest('[data-uc-btn]'); if (u) { startUC(u.dataset.ucBtn); return; }
+    const tg = ev.target.closest('#uc-toggle'); if (tg) { const open = $('#uc').classList.toggle('open'); tg.setAttribute('aria-expanded', String(open)); return; }
+    const u = ev.target.closest('[data-uc-btn]'); if (u) { const ub = $('#uc'); if (ub) ub.classList.remove('open'); const tb = $('#uc-toggle'); if (tb) tb.setAttribute('aria-expanded', 'false'); startUC(u.dataset.ucBtn); return; }
     if (ev.target.closest('[data-scn-end]')) { S.scn = null; chrome(); return; }
     if (ev.target.closest('#next')) { if (!nextEvent()) toast('Nothing more is scripted. What happens now follows what you do.'); render(); return; }
     if (ev.target.closest('#auto')) { S.auto = !S.auto; chrome(); return; }
     if (ev.target.closest('#reset')) { const g = S.scn; resetWorld(); render(); if (g) startUC(g); return; }
   });
   setInterval(tick, 10000);
+  if (PHONE_MQ && PHONE_MQ.addEventListener) PHONE_MQ.addEventListener('change', () => render());
   const h = new URLSearchParams(location.hash.replace(/^#/, ''));
   if (h.get('theme') === 'light') { document.documentElement.classList.add('light'); document.querySelectorAll('[data-theme]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.theme === 'light'))); }
   if (h.get('auto') === 'off') S.auto = false;
   render();
   if (h.get('uc')) startUC(h.get('uc'));
   window.addEventListener('hashchange', () => { const q = new URLSearchParams(location.hash.replace(/^#/, '')); if (q.get('uc')) startUC(q.get('uc')); });
-  window.__proto = { get W() { return W; }, get S() { return S; }, tick, UC: UC.map((u) => u.id), done: (id) => { const u = UC.find((x) => x.id === id); return !!(u && u.done()); } };
+  window.__proto = { get W() { return W; }, get S() { return S; }, tick, reveal, isPhone, UC: UC.map((u) => u.id), done: (id) => { const u = UC.find((x) => x.id === id); return !!(u && u.done()); } };
 }
 document.addEventListener('DOMContentLoaded', boot);
 })();
