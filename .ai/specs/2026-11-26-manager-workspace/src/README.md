@@ -21,9 +21,13 @@ Publish to the task's assets, this spec folder and the static site:
 
     python3 parts/build_goals.py .. ../site "$CEZ_ARTIFACTS_DIR"
 
-Temporary preview on Cloudflare (static assets only, `../wrangler.jsonc`), from the spec folder:
+Temporary preview on Cloudflare (static assets only, with the prototype control bar from `parts/devbar.html`). `cf` names the Worker after the folder it deploys, so build into a folder called `cezar-manager-prototype`, outside the repository (cf writes `.cloudflare/` into it). Use the global `~/.vite-plus/bin/cf`, the copy that is signed in:
 
-    npx wrangler deploy -c wrangler.jsonc     # https://cezar-manager-prototype.<account>.workers.dev
-    npx wrangler delete -c wrangler.jsonc     # removes the Worker when done
+    D=/tmp/cfdeploy/cezar-manager-prototype
+    python3 parts/build_goals.py --deploy "$D" && (cd "$D" && cf deploy .)
+    # https://cezar-manager-prototype.patzick.workers.dev
+    cf workers delete cezar-manager-prototype   # removes it when done
+
+`../wrangler.jsonc` describes the same Worker for `wrangler deploy` (assets from `../site`); cf does not read it.
 
 The whole suite (no ids, about 2.5 minutes) and `node test/csp-run.mjs /tmp/proto /tmp/proto-csp` are for closing a round.

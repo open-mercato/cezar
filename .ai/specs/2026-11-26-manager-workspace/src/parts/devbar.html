@@ -21,11 +21,11 @@ body.has-devbar .doc-top{top:38px}
 <script>
 (function () {
   document.body.classList.add('has-devbar');
-  var page = location.pathname.split('/').pop() || 'index.html';
-  var onProto = /^manager-goals-(desktop|phone)\.html$/.test(page);
+  var page = (location.pathname.split('/').pop() || 'index').replace(/\.html$/, '');
+  var onProto = /^manager-goals-(desktop|phone)$/.test(page);
   var desk = document.getElementById('db-desk'), phone = document.getElementById('db-phone');
-  if (page === 'manager-goals-desktop.html') desk.setAttribute('aria-current', 'page');
-  if (page === 'manager-goals-phone.html') phone.setAttribute('aria-current', 'page');
+  if (page === 'manager-goals-desktop') desk.setAttribute('aria-current', 'page');
+  if (page === 'manager-goals-phone') phone.setAttribute('aria-current', 'page');
   var sel = document.getElementById('db-uc');
   function fill() {
     var list = (window.__proto && window.__proto.UCL) || window.__DEVBAR_UC || [];
