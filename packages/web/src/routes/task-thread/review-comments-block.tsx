@@ -42,6 +42,7 @@ export function ReviewCommentsBlock({ items }: { items: readonly ReviewItem[] })
               <button
                 type="button"
                 data-slot="review-comment-jump"
+                aria-label={`Jump to the message quoted: ${quoteLabel(item.excerpt)}`}
                 onClick={() => jump(item)}
                 className="ml-auto flex shrink-0 items-center gap-1 rounded px-1 text-foreground underline-offset-2 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
               >
@@ -112,6 +113,12 @@ export function ReviewCommentsBlock({ items }: { items: readonly ReviewItem[] })
       ))}
     </div>
   )
+}
+
+/** The passage's start on one line, so every card's jump button has its own accessible name. */
+function quoteLabel(excerpt: string): string {
+  const flat = excerpt.replace(/\s+/g, ' ').trim()
+  return flat.length <= 40 ? flat : `${flat.slice(0, 40).trimEnd()}…`
 }
 
 function whereLabel(items: readonly ReviewItem[]): string {

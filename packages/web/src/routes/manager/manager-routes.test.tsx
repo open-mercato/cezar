@@ -1341,7 +1341,7 @@ describe('/manager/:id', () => {
       const card = document.querySelector('[data-slot="review-comment"][data-kind="quote"]')!
       expect(card.querySelector('[data-slot="review-comment-quote"]')?.textContent).toBe('Watching it')
       expect(screen.getByText('ok').getAttribute('data-slot')).toBe('manager-user-bubble')
-      fireEvent.click(within(card as HTMLElement).getByRole('button', { name: /Jump to message/ }))
+      fireEvent.click(within(card as HTMLElement).getByRole('button', { name: /Jump to the message quoted/ }))
       await waitFor(() => expect(calls.some((call) => call.path.includes('before=100'))).toBe(true))
       await waitFor(() => expect((document.activeElement as HTMLElement | null)?.getAttribute('data-slot')).toBe('manager-assistant'))
       expect(document.activeElement?.textContent).toContain('Watching it')

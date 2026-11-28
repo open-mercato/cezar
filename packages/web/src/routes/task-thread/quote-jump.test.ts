@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { createElement, useRef, useState } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { quoteTargetRowKey, quoteTurnLoaded } from './quote-jump'
+import { quoteTargetRowKey, quoteTurnLoaded, useQuoteJump } from './quote-jump'
 import type { TranscriptRowModel } from './session-transcript'
 
 const assistant = (scope: string, id: string, text: string): TranscriptRowModel => ({
@@ -27,9 +29,19 @@ describe('quoteTargetRowKey', () => {
     expect(quoteTargetRowKey(rows, 4, 'the pill first')).toBe('turn-seq-4:a')
   })
 
-  it("falls back to the turn's first reply, and answers nothing for a turn not loaded", () => {
+  it("falls back to the turn's first reply, and answers nothing before the oldest loaded turn", () => {
     expect(quoteTargetRowKey(rows, 4, 'reworded since')).toBe('turn-seq-4:a')
-    expect(quoteTargetRowKey(rows, 7, 'anything')).toBeUndefined()
+    expect(quoteTargetRowKey(rows, 2, 'anything')).toBeUndefined()
+  })
+
+  it('finds a turn whose id moved to its earlier user-message seq once the older page loaded', () => {
+    // Quoted as turn 6 (its `turn.started`); the loaded user message renamed it turn 4.
+    expect(quoteTargetRowKey(rows, 6, 'SplitPill beats outline')).toBe('turn-seq-4:b')
+  })
+
+  it('lands on the turn itself when its reply sits nested in a tool row', () => {
+    const tool = { key: 'turn-seq-3:t', scope: 'turn-seq-3', content: { kind: 'block', block: { kind: 'tool' } } } as unknown as TranscriptRowModel
+    expect(quoteTargetRowKey([user(3), tool], 3, 'nested')).toBe('turn-seq-3:t')
   })
 })
 
@@ -39,6 +51,41 @@ describe('quoteTurnLoaded', () => {
     expect(quoteTurnLoaded([assistant('turn-seq-4', 'b', 'tail')], 4)).toBe(false)
     expect(quoteTurnLoaded([user(4), assistant('turn-seq-4', 'b', 'tail')], 4)).toBe(true)
     expect(quoteTurnLoaded([assistant('turn-seq-2', 'x', 'older'), assistant('turn-seq-4', 'b', 'tail')], 4)).toBe(true)
-    expect(quoteTurnLoaded([{ key: 'task', scope: 'task', content: { kind: 'user-message', message: { text: 't' } } as TranscriptRowModel['content'] }], 4)).toBe(true)
+    // The task row comes from the run record, loaded or not: it proves nothing about history.
+    expect(quoteTurnLoaded([{ key: 'task', scope: 'task', content: { kind: 'user-message', message: { text: 't' } } as TranscriptRowModel['content'] }, assistant('turn-seq-9', 'z', 'newest')], 4)).toBe(false)
   })
 })
+
+describe('useQuoteJump', () => {
+  afterEach(cleanup)
+
+  it('pages older history until the quoted turn is in, then rings its reply', async () => {
+    const task: TranscriptRowModel = { key: 'task', scope: 'task', content: { kind: 'user-message', message: { text: 't' } } as TranscriptRowModel['content'] }
+    const newest = [task, user(9), assistant('turn-seq-9', 'c', 'Latest.')]
+    const older = [user(4), assistant('turn-seq-4', 'b', 'Quoted reply.')]
+    let jump: ReturnType<typeof useQuoteJump> = () => {}
+    const loadOlder = vi.fn()
+    function Harness() {
+      const [rows, setRows] = useState(newest)
+      const box = useRef<HTMLDivElement | null>(null)
+      loadOlder.mockImplementation(async () => setRows([task, ...older, ...newest.slice(1)]))
+      jump = useQuoteJump({
+        rows,
+        history: { hasOlder: rows.length === newest.length, loadOlder },
+        scroll: { scrollElRef: box, revealRow: () => true },
+      })
+      return createElement('div', { ref: box }, rows.map((row) =>
+        createElement('div', { key: row.key, 'data-slot': 'thread-row', 'data-row-key': row.key },
+          assistantText(row) ? createElement('div', { 'data-slot': 'assistant-message' }, assistantText(row)) : row.key)))
+    }
+    render(createElement(Harness))
+    await act(async () => jump({ path: '', label: '', side: 'new', excerpt: 'Quoted reply.', body: '', quote: true, ref: 4 }))
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Quoted reply.'))
+    expect(loadOlder).toHaveBeenCalledOnce()
+    expect(document.activeElement?.hasAttribute('data-jump-highlight')).toBe(true)
+  })
+})
+
+function assistantText(row: TranscriptRowModel): string | undefined {
+  return row.content.kind === 'block' && row.content.block.kind === 'entry' && row.content.block.entry.kind === 'message' ? row.content.block.entry.text : undefined
+}

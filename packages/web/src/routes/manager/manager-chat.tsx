@@ -383,12 +383,14 @@ function useManagerQuotes(
   reveal: (find: (box: HTMLElement) => HTMLElement | undefined) => boolean,
 ) {
   const [quotes, setQuotes] = useState<QuoteComment[]>(() => quoteDrafts.get(id) ?? [])
-  const edit = useCallback((change: (current: QuoteComment[]) => QuoteComment[]) => setQuotes((current) => {
-    const next = change(current)
+  // The Map first, synchronously: a send that settles after this chat unmounted must still drop
+  // what it sent, or the chips come back on return.
+  const edit = useCallback((change: (current: QuoteComment[]) => QuoteComment[]) => {
+    const next = change(quoteDrafts.get(id) ?? [])
     if (next.length === 0) quoteDrafts.delete(id)
     else quoteDrafts.set(id, next)
-    return next
-  }), [id])
+    setQuotes(next)
+  }, [id])
   const scope = useMemo(() => managerChatScope(id), [id])
   const focusComposer = useCallback(() => {
     document.querySelector<HTMLTextAreaElement>('[data-route="manager-chat"] [data-slot="composer"] textarea')?.focus()
@@ -413,10 +415,15 @@ function useManagerQuotes(
   // Read through a ref: a fresh `chat` each render would re-render every row the context reaches.
   const latest = useRef({ chat, reveal })
   latest.current = { chat, reveal }
+  // A newer click, or leaving the chat, ends a walk still paging.
+  const generation = useRef(0)
+  useEffect(() => () => { generation.current += 1 }, [])
   const jump = useCallback((item: ReviewItem) => {
     const ref = item.ref
     if (ref === undefined) return
-    const missing = () => toast('That message is no longer in this transcript.', { tone: 'danger' })
+    const mine = ++generation.current
+    const stale = () => mine !== generation.current
+    const missing = () => { if (!stale()) toast('That message is no longer in this transcript.', { tone: 'danger' }) }
     void (async () => {
       const current = latest.current.chat
       let messages = current.messages
@@ -424,6 +431,7 @@ function useManagerQuotes(
       // Pages are newest first: page back until the quoted message is loaded, or history ends.
       while (more && !messages.some((message) => message.seq === ref)) {
         const result = await current.fetchNextPage({ throwOnError: true })
+        if (stale()) return
         messages = managerChat(result.data)
         more = result.hasNextPage
       }
@@ -434,6 +442,7 @@ function useManagerQuotes(
         (found = [...box.querySelectorAll<HTMLElement>('[data-slot="manager-assistant"][data-message-id]')].find((node) => node.dataset.messageId === target.id))
       // A page just fetched mounts on a later frame.
       for (let frame = 0; frame < 10; frame++) {
+        if (stale()) return
         if (latest.current.reveal(find)) {
           if (found) highlightJumpTarget(found)
           return
@@ -441,7 +450,7 @@ function useManagerQuotes(
         await new Promise((resolve) => requestAnimationFrame(resolve))
       }
       missing()
-    })().catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))
+    })().catch((error: unknown) => { if (!stale()) toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }) })
   }, [])
 
   return { quotes, scope, addToChat, addComment, remove, dropSent, jump }
@@ -741,13 +750,13 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     const carried = command === null && via === 'composer' ? quoting.quotes : []
     // Throws when too long, before anything is spent: the composer keeps the text, the chips stay.
     const body = carried.length > 0 ? messageWithReview(text, carried) : command?.prompt ?? text
-    if (command !== null && via === 'composer' && quoting.quotes.length > 0) {
-      toast(`Quotes kept — /${command.name} is a command, so they go with your next message.`)
-    }
     // A message to an inactive manager wakes it, so it asks first; a cancel hands the draft back.
     const reactivate = inactive && command?.name !== 'stop'
     if (reactivate && !(await activity.confirmActivity({ kind: command?.name === 'check' ? 'check' : 'send', manager }))) {
       throw new Error(`Not sent: ${manager.name} is still inactive.`)
+    }
+    if (command !== null && via === 'composer' && quoting.quotes.length > 0) {
+      toast(`Quotes kept — /${command.name} is a command, so they go with your next message.`)
     }
     scroll.jump()
     lastSent.current = Date.now()

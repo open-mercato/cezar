@@ -28,20 +28,29 @@ function assistantText(row: TranscriptRowModel): string | undefined {
 
 /**
  * The row a quote of turn `ref` lands on: the turn's assistant message holding the excerpt's
- * first line (rendered text, so Markdown marks are ignored), else the turn's first one.
+ * first line (rendered text, so Markdown marks are ignored), else the turn's first reply, else its
+ * first row (a reply nested in a tool card). A turn whose id moved once its opening page loaded
+ * (`turn-seq-<turn.started>` → `turn-seq-<user-message>`) is the nearest turn at or before `ref`.
  */
 export function quoteTargetRowKey(rows: readonly TranscriptRowModel[], ref: number, excerpt: string): string | undefined {
-  const scope = `turn-seq-${ref}`
-  const candidates = rows.filter((row) => row.scope === scope && assistantText(row) !== undefined)
+  let seq: number | undefined
+  for (const row of rows) {
+    const at = turnRef(row.scope)
+    if (at !== undefined && at <= ref && (seq === undefined || at > seq)) seq = at
+  }
+  if (seq === undefined) return undefined
+  const turn = rows.filter((row) => row.scope === `turn-seq-${seq}`)
+  const replies = turn.filter((row) => assistantText(row) !== undefined)
   const firstLine = plainText(excerpt.split('\n').find((line) => line.trim() !== '') ?? '')
-  const exact = firstLine === '' ? undefined : candidates.find((row) => plainText(assistantText(row)!).includes(firstLine))
-  return (exact ?? candidates[0])?.key
+  const exact = firstLine === '' ? undefined : replies.find((row) => plainText(assistantText(row)!).includes(firstLine))
+  return (exact ?? replies[0] ?? turn.find((row) => !row.key.endsWith(':user')) ?? turn[0])?.key
 }
 
 /** The quoted turn is loaded from its start: a page that begins mid-turn may hold only its tail,
- *  so only the turn's own user row, the task, or an older turn proves every reply of it is in. */
+ *  so only the turn's own user row or an older turn proves every reply of it is in. (Not the task
+ *  row: it comes from the run record and is there before any older page.) */
 export function quoteTurnLoaded(rows: readonly TranscriptRowModel[], ref: number): boolean {
-  return rows.some((row) => row.key === `turn-seq-${ref}:user` || row.key === 'task' || (turnRef(row.scope) ?? Infinity) < ref)
+  return rows.some((row) => row.key === `turn-seq-${ref}:user` || (turnRef(row.scope) ?? Infinity) < ref)
 }
 
 /**

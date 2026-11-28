@@ -87,16 +87,16 @@ describe('a sent asset comment in the transcript', () => {
   it('offers Jump to message on a quote that names its message, when the view can jump', () => {
     const jump = vi.fn()
     renderBubble(formatDiffComments([{ kind: 'quote', id: 'q', excerpt: 'beats outline', body: '', ref: 5 }]), jump)
-    fireEvent.click(screen.getByRole('button', { name: /Jump to message/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to the message quoted: beats outline' }))
     expect(jump).toHaveBeenCalledWith(expect.objectContaining({ quote: true, ref: 5, excerpt: 'beats outline' }))
   })
 
   it('offers no jump for a quote without a ref, nor in a view that cannot jump', () => {
     renderBubble(formatDiffComments([{ kind: 'quote', id: 'q', excerpt: 'beats outline', body: '' }]), vi.fn())
-    expect(screen.queryByRole('button', { name: /Jump to message/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Jump to the message quoted/ })).toBeNull()
     cleanup()
     renderBubble(formatDiffComments([{ kind: 'quote', id: 'q', excerpt: 'beats outline', body: '', ref: 5 }]))
-    expect(screen.queryByRole('button', { name: /Jump to message/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Jump to the message quoted/ })).toBeNull()
   })
 
   it('renders an Add-to-chat quote without an empty note', () => {
