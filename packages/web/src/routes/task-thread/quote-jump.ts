@@ -46,7 +46,7 @@ export function quoteTurnLoaded(rows: readonly TranscriptRowModel[], ref: number
 
 /**
  * A sent quote card's Jump to message: pages back until the quoted turn is loaded, then reveals
- * the reply with the #2218 landing ring. A source that is gone toasts and does not scroll.
+ * the reply with the landing ring of issue 2218. A source that is gone toasts and does not scroll.
  */
 export function useQuoteJump({
   rows,
