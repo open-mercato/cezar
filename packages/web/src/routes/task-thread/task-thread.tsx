@@ -39,7 +39,9 @@ import { usePromoteRun, useStartRunNow } from './use-start-run-now'
 import { E2eSetupVerdict } from './e2e-setup-verdict'
 import { useDraft } from './thread-draft'
 import { holdsBareQuote, useDiffComments } from './diff-comments'
-import { ReplySelection } from './reply-selection'
+import { ReplySelection, taskThreadScope } from './reply-selection'
+import { QuoteJumpContext } from './review-comments-block'
+import { useQuoteJump } from './quote-jump'
 import { toast } from '@/components/ui/toaster'
 import { TaskComposer, TaskDock } from './task-composer'
 import { WorkingIndicator } from './thread-items'
@@ -355,11 +357,12 @@ export function ThreadView({
   // Text selected in the agent's replies rides the next message as a quote chip — bare (Add to
   // chat) or with a note (Reply), in the same list as the diff comments.
   const { addQuote, all: pendingComments } = diffComments
-  const addQuoteToChat = useCallback((excerpt: string) => {
+  const replyScope = useMemo(() => taskThreadScope(run.id), [run.id])
+  const addQuoteToChat = useCallback(({ excerpt, ref }: { excerpt: string; ref?: number }) => {
     // The same passage twice is one quote: a second Add to chat only refocuses the box.
-    if (holdsBareQuote(pendingComments, excerpt) || addQuote({ excerpt, body: '' })) focusComposer()
+    if (holdsBareQuote(pendingComments, excerpt, ref) || addQuote({ excerpt, body: '', ...(ref !== undefined ? { ref } : {}) })) focusComposer()
   }, [addQuote, focusComposer, pendingComments])
-  const addReplyComment = useCallback((comment: { excerpt: string; body: string }) => {
+  const addReplyComment = useCallback((comment: { excerpt: string; body: string; ref?: number }) => {
     const kept = addQuote(comment)
     if (kept) toast('Comment added — it goes with your next message.')
     return kept
@@ -378,6 +381,8 @@ export function ThreadView({
   })
   // "Your messages" (spec 2026-11-17-my-message-navigation): the jump pill grows into ▲ · 💬 · ▼.
   const myMessages = useThreadMyMessages({ runId: run.id, sections, rowKeys: rows.map(({ key }) => key), history, scroll })
+  // A sent quote card's Jump to message pages back to the quoted turn.
+  const jumpToQuote = useQuoteJump({ rows, history, scroll })
   // The iOS keyboard lifts the dock via `--kb`; once it settles, a pinned reader re-pins
   // (research §7: re-run scrollToEnd after the viewport settles).
   useKeyboardInsetVar(scroll.restickIfStuck)
@@ -403,9 +408,10 @@ export function ThreadView({
 
   return (
     <ReconnectSurfaceContext.Provider value={reconnectSurface}>
+    <QuoteJumpContext.Provider value={jumpToQuote}>
     <div data-route="task-thread" data-run-id={run.id} className="flex min-h-full flex-col">
       <ReplySelection
-        runId={run.id}
+        scope={replyScope}
         onAddToChat={addQuoteToChat}
         onComment={addReplyComment}
         canComment={diffComments.ready}
@@ -630,6 +636,7 @@ export function ThreadView({
         ) : null}
       </TaskDock>
     </div>
+    </QuoteJumpContext.Provider>
     </ReconnectSurfaceContext.Provider>
   )
 }
