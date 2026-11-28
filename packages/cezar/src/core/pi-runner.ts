@@ -1,5 +1,6 @@
 import { spawn as nodeSpawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { disclaimedCommand } from './disclaim-spawn.ts';
+import { spawnableCommand } from './windows-shim.ts';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve as resolvePath } from 'node:path';
 import type {
@@ -316,7 +317,8 @@ export function piSupportsSessionId(bin: string, env: NodeJS.ProcessEnv): boolea
   if (cached !== undefined) return cached;
   let supported = true;
   try {
-    const out = spawnSync(bin, ['--help'], { env, encoding: 'utf8', timeout: 5000, input: '', windowsHide: true });
+    const [file, argv] = spawnableCommand(bin, ['--help'], { env });
+    const out = spawnSync(file, argv, { env, encoding: 'utf8', timeout: 5000, input: '', windowsHide: true });
     const text = `${out.stdout ?? ''}${out.stderr ?? ''}`;
     if (out.status === 0 && text.includes('--session')) supported = text.includes('--session-id');
   } catch {
