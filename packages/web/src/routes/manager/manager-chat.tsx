@@ -52,6 +52,11 @@ import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered, useManagerChatOpened } from '@/lib/manager-telemetry'
 import { isNearBottom } from '@/routes/task-thread/thread-scroll'
+import { highlightJumpTarget } from '@/components/my-messages/use-my-messages-nav'
+import { holdsBareQuote, messageWithReview, newQuoteComment, type QuoteComment, type ReviewItem } from '@/routes/task-thread/diff-comments'
+import { DiffCommentChips } from '@/routes/task-thread/diff-comment-chips'
+import { managerChatScope, ReplySelection } from '@/routes/task-thread/reply-selection'
+import { QuoteJumpContext } from '@/routes/task-thread/review-comments-block'
 import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary, type PlanUsageProvider } from '@open-mercato/cezar-api-client'
 
 import { useDismissStaleMerges, type DecideAction } from './manager-approval'
@@ -82,6 +87,8 @@ const STOP_AFTER_SEND_GUARD_MS = 600
 
 /** Per-manager drafts for the session: switching chats must not eat what was typed. */
 const drafts = new Map<string, string>()
+/** Quotes of the manager's replies waiting for the next message — kept like the typed draft. */
+const quoteDrafts = new Map<string, QuoteComment[]>()
 
 const PENDING_CARD = '[data-slot="manager-action"][data-status="pending"]'
 const OPEN_QUESTION = '[data-slot="manager-ask"][data-resolved="false"]'
@@ -365,6 +372,81 @@ function useNeedsYouJump(
   return { ready: chat.data !== undefined, jump, jumping }
 }
 
+/**
+ * Text selected in the manager's replies, quoted for the next message with #2554's toolbar and
+ * `quote` kind — the same chips, wire format and sent cards as the task thread. The list lives in
+ * memory beside the typed draft (`drafts`): a manager has no run, so no server draft surface.
+ */
+function useManagerQuotes(
+  id: string,
+  chat: ReturnType<typeof useManagerChat>,
+  reveal: (find: (box: HTMLElement) => HTMLElement | undefined) => boolean,
+) {
+  const [quotes, setQuotes] = useState<QuoteComment[]>(() => quoteDrafts.get(id) ?? [])
+  const edit = useCallback((change: (current: QuoteComment[]) => QuoteComment[]) => setQuotes((current) => {
+    const next = change(current)
+    if (next.length === 0) quoteDrafts.delete(id)
+    else quoteDrafts.set(id, next)
+    return next
+  }), [id])
+  const scope = useMemo(() => managerChatScope(id), [id])
+  const focusComposer = useCallback(() => {
+    document.querySelector<HTMLTextAreaElement>('[data-route="manager-chat"] [data-slot="composer"] textarea')?.focus()
+  }, [])
+  const addToChat = useCallback(({ excerpt, ref }: { excerpt: string; ref?: number }) => {
+    // The same passage twice is one quote: a second Add to chat only refocuses the box.
+    edit((current) => holdsBareQuote(current, excerpt, ref) ? current : [...current, newQuoteComment({ excerpt, body: '', ...(ref !== undefined ? { ref } : {}) })])
+    focusComposer()
+  }, [edit, focusComposer])
+  const addComment = useCallback((comment: { excerpt: string; body: string; ref?: number }) => {
+    edit((current) => [...current, newQuoteComment(comment)])
+    toast('Comment added — it goes with your next message.')
+    return true
+  }, [edit])
+  const remove = useCallback((quoteId: string) => edit((current) => current.filter((quote) => quote.id !== quoteId)), [edit])
+  /** Drop what a send carried, as it was sent: a quote added meanwhile stays for the next one. */
+  const dropSent = useCallback((sent: readonly QuoteComment[]) => {
+    const ids = new Set(sent.map((quote) => quote.id))
+    edit((current) => current.filter((quote) => !ids.has(quote.id)))
+  }, [edit])
+
+  // Read through a ref: a fresh `chat` each render would re-render every row the context reaches.
+  const latest = useRef({ chat, reveal })
+  latest.current = { chat, reveal }
+  const jump = useCallback((item: ReviewItem) => {
+    const ref = item.ref
+    if (ref === undefined) return
+    const missing = () => toast('That message is no longer in this transcript.', { tone: 'danger' })
+    void (async () => {
+      const current = latest.current.chat
+      let messages = current.messages
+      let more = current.hasNextPage
+      // Pages are newest first: page back until the quoted message is loaded, or history ends.
+      while (more && !messages.some((message) => message.seq === ref)) {
+        const result = await current.fetchNextPage({ throwOnError: true })
+        messages = managerChat(result.data)
+        more = result.hasNextPage
+      }
+      const target = messages.find((message) => message.seq === ref)
+      if (!target) return missing()
+      let found: HTMLElement | undefined
+      const find = (box: HTMLElement) =>
+        (found = [...box.querySelectorAll<HTMLElement>('[data-slot="manager-assistant"][data-message-id]')].find((node) => node.dataset.messageId === target.id))
+      // A page just fetched mounts on a later frame.
+      for (let frame = 0; frame < 10; frame++) {
+        if (latest.current.reveal(find)) {
+          if (found) highlightJumpTarget(found)
+          return
+        }
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+      }
+      missing()
+    })().catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))
+  }, [])
+
+  return { quotes, scope, addToChat, addComment, remove, dropSent, jump }
+}
+
 /** The chat's anchor for "take me to what is waiting" (manager heads link here). */
 export const NEEDS_YOU_HASH = '#needs-you'
 
@@ -530,6 +612,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage()
   }, [fetchNextPage, hasNextPage, isFetchingNextPage])
   const scroll = useChatScroll(id, chat.messages, loadOlder)
+  const quoting = useManagerQuotes(id, chat, scroll.reveal)
   const returnedDecision = useRef('')
   useEffect(() => {
     if (!location.hash.startsWith('#decision-') || returnedDecision.current === location.key) return
@@ -654,6 +737,13 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const deliver = async (text: string, attachments: AttachmentEntry[], via: 'composer' | 'chip') => {
     // A command takes no files, so a message that has them is a message.
     const command = attachments.length > 0 ? null : parseManagerCommand(text)
+    // Quotes ride a typed message only: a command or a quick prompt leaves them as chips.
+    const carried = command === null && via === 'composer' ? quoting.quotes : []
+    // Throws when too long, before anything is spent: the composer keeps the text, the chips stay.
+    const body = carried.length > 0 ? messageWithReview(text, carried) : command?.prompt ?? text
+    if (command !== null && via === 'composer' && quoting.quotes.length > 0) {
+      toast(`Quotes kept — /${command.name} is a command, so they go with your next message.`)
+    }
     // A message to an inactive manager wakes it, so it asks first; a cancel hands the draft back.
     const reactivate = inactive && command?.name !== 'stop'
     if (reactivate && !(await activity.confirmActivity({ kind: command?.name === 'check' ? 'check' : 'send', manager }))) {
@@ -668,7 +758,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
       toast('Check started')
       return undefined
     }
-    const sent = await sendManagerMessage(id, command?.prompt ?? text, attachments, undefined, reactivate ? { reactivate: true } : undefined)
+    const sent = await sendManagerMessage(id, body, attachments, undefined, reactivate ? { reactivate: true } : undefined)
+    if (carried.length > 0) quoting.dropSent(carried)
     trackManagerMessageSent(via, attachments.length > 0)
     // The next message answers an open card, whatever it says (spec 2026-10-31-managers, Questions).
     if (questionOpen) trackManagerQuestionAnswered('typed')
@@ -690,7 +781,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
     {/* `--kb` is the iOS lift; the shell's bottom safe-area row already sits under the keyboard. */}
-    <div data-route="manager-chat" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col pb-[max(0px,calc(var(--kb,0px)-env(safe-area-inset-bottom)))]">
+    <div data-route="manager-chat" data-manager-id={id} className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col pb-[max(0px,calc(var(--kb,0px)-env(safe-area-inset-bottom)))]">
       {/* One row on a phone (spec, Phones); the sub line, Check now and the panel fold are desktop. */}
       <header className="flex items-center gap-3 border-b border-border bg-card px-3 py-2.5 max-md:box-content max-md:h-13 max-md:gap-1 max-md:px-1 max-md:py-0 max-md:pt-[env(safe-area-inset-top)] md:px-5">
         <BackToList />
@@ -833,6 +924,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             </p>
           ) : null}
           <ManagerChatActionsContext.Provider value={chatActions}>
+            <QuoteJumpContext.Provider value={quoting.jump}>
             <ReconnectSurfaceContext.Provider value={reconnectSurface}>
             <PrTitlesContext.Provider value={prTitles}>
               {chat.messages.map((message, index) => (onCard.has(message.id) ? null : (
@@ -851,10 +943,12 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
               )))}
             </PrTitlesContext.Provider>
             </ReconnectSurfaceContext.Provider>
+            </QuoteJumpContext.Provider>
           </ManagerChatActionsContext.Provider>
         </div>
       </section>
       <ReplyAnnouncer messages={chat.messages} name={manager.name} />
+      <ReplySelection scope={quoting.scope} onAddToChat={quoting.addToChat} onComment={quoting.addComment} canComment />
 
       <div className="relative mx-auto w-full max-w-[860px] px-3 pb-2 md:px-6">
         <div ref={floating.ref} data-slot="manager-floating" className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center gap-2 pb-2 *:pointer-events-auto empty:hidden">
@@ -916,6 +1010,10 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             drafts.set(id, text)
           }}
           onSubmit={submit}
+          {...(quoting.quotes.length > 0 ? {
+            draftItems: <DiffCommentChips runId="" comments={quoting.quotes} onRemove={quoting.remove} />,
+            allowEmptySubmit: true,
+          } : {})}
           slashCommands={MANAGER_COMMANDS}
           placeholder={inactive ? `${manager.name} is inactive — write anyway; sending reactivates it` : `Message ${manager.name}, or / for commands`}
           {...(inactive ? { sendLabel: 'Reactivate and send', sendAriaLabel: 'Reactivate and send' } : {})}

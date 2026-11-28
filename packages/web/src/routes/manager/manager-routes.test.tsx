@@ -17,6 +17,7 @@ import { actionMessage, assistantMessage, managerFixture, userMessage } from './
 import { ManagerIndexRoute } from './manager-index'
 import { ManagerNewRoute, applySetupPatch, MANAGER_PRESETS, managerNameFrom } from './manager-new'
 import { ManagerSidebar } from './manager-sidebar'
+import { formatDiffComments } from '@/routes/task-thread/diff-comments'
 
 interface Page { messages: ManagerMessage[]; hasMore: boolean }
 let server: { managers: ManagerSummary[]; messages: ManagerMessage[]; hasMore: boolean; pending: Page; pages?: (path: string) => Page }
@@ -1277,6 +1278,75 @@ describe('/manager/:id', () => {
     await screen.findByRole('heading', { name: 'Global Manager' })
     send('hello there')
     await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'hello there', idempotencyKey: SEND_KEY }))
+  })
+
+  describe('quoting a reply (#2554 toolbar, #2447)', () => {
+    const selectBody = async (text: string) => {
+      const node = (await screen.findByText(text)).closest('[data-slot="manager-assistant-body"]')!
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      await act(async () => {
+        fireEvent.pointerUp(node)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    beforeEach(() => {
+      const box = Range.prototype.getBoundingClientRect
+      // jsdom lays nothing out: the toolbar needs a box to sit by.
+      Range.prototype.getBoundingClientRect = () => ({ top: 300, bottom: 320, left: 100, width: 200, height: 20, right: 300, x: 100, y: 300, toJSON: () => ({}) }) as DOMRect
+      onTestFinished(() => { Range.prototype.getBoundingClientRect = box })
+    })
+
+    it('quotes a passage of a reply as a chip, sends it with the message under its seq, and clears the chip', async () => {
+      server.messages = [userMessage(20, 'Status?'), assistantMessage(30, { text: 'Release is blocked on CI.' })]
+      renderAt('/manager/global')
+      await selectBody('Release is blocked on CI.')
+      fireEvent.click(screen.getByRole('button', { name: /Add to chat/ }))
+      expect(document.querySelector('[data-slot="diff-comment-chip"][data-kind="quote"]')?.textContent).toContain('Release is blocked on CI.')
+      send('why?')
+      await waitFor(() => expect(posted('/global/messages')).toHaveLength(1))
+      expect(posted('/global/messages')[0]?.body).toEqual({
+        text: `why?\n\n${formatDiffComments([{ kind: 'quote', id: 'x', excerpt: 'Release is blocked on CI.', body: '', ref: 30 }])}`,
+        idempotencyKey: SEND_KEY,
+      })
+      expect((posted('/global/messages')[0]?.body as { text: string }).text).toContain('(message #30)')
+      await waitFor(() => expect(document.querySelector('[data-slot="diff-comment-chip"]')).toBeNull())
+    })
+
+    it('sends quotes alone with an empty composer, and keeps them for a command', async () => {
+      server.messages = [assistantMessage(30, { text: 'Release is blocked on CI.' })]
+      renderAt('/manager/global')
+      await selectBody('Release is blocked on CI.')
+      fireEvent.click(screen.getByRole('button', { name: /Add to chat/ }))
+      send('/check')
+      await waitFor(() => expect(posted('/global/check')).toHaveLength(1))
+      expect(document.querySelector('[data-slot="diff-comment-chip"]')).not.toBeNull()
+      fireEvent.keyDown(composer(), { key: 'Enter' })
+      await waitFor(() => expect(posted('/global/messages')).toHaveLength(1))
+      expect((posted('/global/messages')[0]?.body as { text: string }).text.startsWith('Comments on your reply:')).toBe(true)
+      await waitFor(() => expect(document.querySelector('[data-slot="diff-comment-chip"]')).toBeNull())
+    })
+
+    it('renders a sent quote as a card whose Jump to message pages back to the quoted reply and rings it', async () => {
+      const quoted = formatDiffComments([{ kind: 'quote', id: 'x', excerpt: 'Watching it', body: 'still?', ref: 30 }])
+      server.pages = (path) => {
+        const url = new URL(path, 'http://x')
+        if (url.searchParams.get('before') === '100') return { messages: [userMessage(20, 'Keep an eye on the release'), assistantMessage(30, { text: 'Watching it' })], hasMore: false }
+        return { messages: [userMessage(100, `ok\n\n${quoted}`), assistantMessage(120, { text: 'Reply body' })], hasMore: true }
+      }
+      renderAt('/manager/global')
+      await screen.findByText('Reply body')
+      const card = document.querySelector('[data-slot="review-comment"][data-kind="quote"]')!
+      expect(card.querySelector('[data-slot="review-comment-quote"]')?.textContent).toBe('Watching it')
+      expect(screen.getByText('ok').getAttribute('data-slot')).toBe('manager-user-bubble')
+      fireEvent.click(within(card as HTMLElement).getByRole('button', { name: /Jump to message/ }))
+      await waitFor(() => expect(calls.some((call) => call.path.includes('before=100'))).toBe(true))
+      await waitFor(() => expect((document.activeElement as HTMLElement | null)?.getAttribute('data-slot')).toBe('manager-assistant'))
+      expect(document.activeElement?.textContent).toContain('Watching it')
+      expect(document.activeElement?.hasAttribute('data-jump-highlight')).toBe(true)
+    })
   })
 
   it('expands a prompt command and routes /check and /stop', async () => {
