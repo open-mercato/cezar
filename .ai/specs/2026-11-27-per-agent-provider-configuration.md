@@ -5,7 +5,7 @@ Extends: .ai/specs/2026-07-29-agent-profiles.md
 Extends: .ai/specs/2026-11-24-add-account-in-cockpit.md
 Extends: .ai/specs/2026-11-25-agent-cli-install-and-update.md
 Supersedes: .ai/specs/2026-07-22-provider-authentication.md — sections: Non-goals (the "cezar does not read … provider tokens" line, for keys the user types into cezar only)
-Supersedes: .ai/specs/2026-10-10-project-secrets-vault-options.md — sections: "no agent audience" (one dedicated agent-provider scope is added; workspace and project secrets still never reach agents)
+Supersedes: .ai/specs/2026-10-10-project-secrets-vault-options.md — sections: "no agent audience" (agent-provider keys are sealed as managed records under the same data key; workspace and project secrets still never reach agents)
 
 Proposal (not accepted yet): the clickable mockups in `.ai/specs/assets/2026-11-27-per-agent-provider-configuration/`.
 Open `index.html` there; `settings.html`, `project-agents.html` and `composer.html` are the three screens, and
@@ -42,7 +42,9 @@ Each entry is saved into that agent's method in the same store the cockpit write
 ## 📝 Problem Statement
 
 - An API key reaches an agent only through the host environment (`MULTI_PROVIDER_PREFIXES` and the per-backend
-  allowlists in `packages/cezar/src/core/agent-env.ts`). Nothing in the cockpit shows it, sets it or removes it.
+  allowlists in `packages/cezar/src/core/agent-env.ts`), or, for Codex and OpenCode only, through the vendor's
+  own key sign-in (`POST /api/v1/providers/login` with `method: 'key'`, `core/login-session.ts`), which the CLI
+  stores in its own auth file. Neither path can express OpenRouter or a gateway, and the host-env key is invisible.
 - The workspace secrets store deliberately has no agent audience (`packages/cezar/src/workspace/secrets.ts`),
   because a key exported into the host env once switched Claude Code and Codex to API billing without the user
   noticing. So today there is no safe place for an agent key at all.
@@ -120,6 +122,13 @@ verification is dropped from that agent's list, and the agent still works on wha
 An agent with a single method renders a single row and no radio. That is how "all agents" stays honest without
 inventing support a CLI does not have.
 
+`subscription` means the vendor's own login, whatever it holds. For Codex and OpenCode that login may itself be a
+key saved by the existing key sign-in; cezar never reads it, and the billing guarantee below covers only host-env
+keys and cezar-held keys.
+
+A method id is its kind. An any-mode agent with two vendor logins names them `subscription:anthropic` and
+`subscription:openai`, so pi's two subscription rows never share an id.
+
 ## 📝 Delta
 
 ### Capability: agent-providers
@@ -134,19 +143,28 @@ methods signed in but unused.
 
 ##### Scenario: Removing the active method
 - WHEN the user removes the key of Claude's active method
-- THEN Claude shows "no credential" and no method is selected until the user picks one
+- THEN Claude shows "no credential" and no method is selected until the user picks one (pending O1)
 
 #### ADDED Requirement: Detected logins count without setup
 The system SHALL treat a vendor login that provider status already reports as connected, and a vendor key already
 present in the host environment, as usable methods of that agent, without the user configuring anything.
 
 ##### Scenario: Zero-config Claude
-- WHEN Claude is signed in on the host and the user never opened Settings → Agents
+- WHEN Claude is signed in on the host, no Anthropic key is in the host env, and the user never opened Settings → Agents
 - THEN Claude's subscription row shows as active, the composer offers Claude's models, and Start is enabled
 
 ##### Scenario: Host key only
 - WHEN pi has no login but `OPENROUTER_API_KEY` is set in the host environment
 - THEN pi shows a read-only "OpenRouter · from host environment" row as connected, and runs behave as today
+
+##### Scenario: Host key and login, nothing configured
+- WHEN Claude is signed in, `ANTHROPIC_API_KEY` is set in the host environment, and no `active` is stored
+- THEN the row shown active is "API key · from host environment", because today's env still forwards that key and
+  Claude bills it; the strip rule applies only once the user (or a providers file) stores `active: subscription`
+
+##### Scenario: Host-env methods fetch nothing
+- WHEN a method is detected from the host environment only
+- THEN cezar makes no models request for it; its models come from the runner's own catalog, as today
 
 #### ADDED Requirement: Any combination of methods
 The system SHALL let an any-mode agent use every connected method, and SHALL offer the union of their models,
@@ -157,8 +175,8 @@ each model tagged with the method that serves it.
 - THEN pi's model list shows both groups, and a run on an OpenRouter model receives only the OpenRouter key
 
 #### ADDED Requirement: Subscription runs never carry an API key
-The system SHALL start a run whose method is a subscription with no cezar-held key and with that vendor's host
-API-key and base-URL variables removed.
+The system SHALL start a run whose STORED active method is a subscription with no cezar-held key and with that
+vendor's host API-key and base-URL variables removed, `CEZ_AGENT_ENV_FULL=1` and `CEZ_ENV_PASSTHROUGH` included.
 
 ##### Scenario: Host key present, subscription selected
 - WHEN `ANTHROPIC_API_KEY` is set in the host environment and Claude's active method is its subscription
@@ -297,12 +315,21 @@ any-mode agents, and end the menu with "Manage providers".
   per runner its mode, method kinds, and an `apply(method, key)` that returns `{ env, unsetEnv, overrides }`. It sits
   beside `agent-profiles.ts` and `agent-config/catalog.ts`, the other two single homes of vendor facts.
 - **State**, new: `packages/cezar/src/workspace/agent-providers.ts` owns the metadata file and calls the secrets
-  module for key ciphertext (§ Data Model). Writes follow `mergeWriteWorkspaceConfig` discipline: read-modify-write,
-  atomic tmp/rename, `0600`, cross-process lock, `assertCezarHomeWriteIsSandboxed`.
-- **Run injection**, one helper `agentProviderEnv(runner, selection)` called wherever a child env is built:
-  `execute` and `runContinuation` in the run manager, manager turns, and the check-step namer model call. AGENTS.md
-  § "Find every construction site" applies: grep `buildChildEnv(` and `ActiveRun` and route each through the helper
-  in the same commit. `buildChildEnv` learns an `unset` list so a subscription run can drop host vendor keys.
+  module for key ciphertext (§ Data Model). Writes follow `mergeWriteAgentAccounts` discipline (read-modify-write,
+  atomic tmp/rename, `0600`, `assertCezarHomeWriteIsSandboxed`) plus the mkdir cross-process lock `SecretStore`
+  already uses; `mergeWriteWorkspaceConfig` has no lock to copy.
+- **Run injection**, one helper `agentProviderEnv(runner, selection)` called beside `resolveProfileEnvForRoot`
+  (`workspace/agent-profiles.ts`), which is today's single per-launch env seam. Its callers are the sites:
+  `agentEnvForStep` in `workflows/run.ts` (serving `runAgentStep`, `runContinuation` and `autoNameRun`), the two
+  manager-turn sites in `managers/engine.ts` (which skip profiles for runners without `supportsProfiles`, so the
+  provider call must not sit behind that gate), `workflows/check-instructions.ts`, `workflows/commit-message.ts`,
+  `runs/auto-name.ts`, and the server's account-bearing routes. AGENTS.md § "Find every construction site" applies:
+  grep `resolveProfileEnvForRoot(` and route each through the helper in the same commit.
+- **Unset and overrides travel on `AgentRunSpec`.** `buildChildEnv` is called inside each runner (about 14 sites,
+  grep `buildChildEnv(`), so a new `unsetEnv` on the spec reaches every one of them, and Codex reads the provider
+  overrides from the spec in `codexThreadOverrides`. `unsetEnv` also applies under `CEZ_AGENT_ENV_FULL=1`.
+- **Redaction.** Every injected key is registered with `store.registerRunSecrets(runId, …)` before spawn, so a
+  `printenv` in the transcript is scrubbed. `collectSecretValues` reads only the host env and would miss it.
 - **Model fetch**, server-side only: the key never reaches the browser, and the cockpit's CSP would block the
   request anyway. Ten-second timeout, 2 MB cap, no redirect to another origin, results cached in the metadata file.
 - **Codex** gets its provider through `thread/start` config overrides, which `codex-app-server-runner.ts` already
@@ -343,10 +370,10 @@ method becomes env vars or Codex overrides.
     [runner]: {
       active?: string,                       // one-mode only: the selected method id; absent = none
       methods: {
-        [methodId]: {                        // 'subscription' | 'openrouter' | 'custom' | 'apiKey'
+        [methodId]: {                        // the kind; 'subscription:<vendor>' on any-mode agents
           kind, label?: string,
           baseUrl?: string,                  // openrouter is fixed to https://openrouter.ai/api
-          keyHint?: string,                  // '…9662'; the key itself is in the secrets file
+          keyHint?: string,                  // '…9662'; the key itself is in its .vault file
           models?: { fetchedAt: string, ids: { id: string, label?: string, contextLength?: number }[], error?: string },
           origin?: 'cockpit' | 'file' | 'cli',  // who last wrote it; absent = cockpit
           addedAt: string,
@@ -359,14 +386,23 @@ method becomes env vars or Codex overrides.
 
 - Every field is optional with `.catch`, `.passthrough()` at every level, and per-agent salvage, like the workspace
   config. A corrupt file reads as "nothing configured", which is today's behavior.
-- **Key ciphertext** lives in `~/.cezar/secrets/agent-providers.json`, a new scope holder of the existing
-  `SecretStore` encrypted with the same data key (keychain or `0600` key file). It is addressed `<runner>/<methodId>`
-  and is never listed on the Secrets page. Its only reader is `agentProviderEnv`.
+- **Key ciphertext** lives in `~/.cezar/agent-provider-keys/<runner>.<methodId>.vault`, sealed with the existing
+  `SecretStore.sealManaged('agent-provider', '<runner>/<methodId>', key)` under the same data key (keychain or
+  `0600` key file), the way `tracker-connections/*.vault` already is. Not a file in `~/.cezar/secrets/`: that
+  directory maps `<projectId>.json` to a project, a slug like `agent-providers` is valid, and its secret names
+  must be env-style with an audience. It is never listed on the Secrets page. Its only reader is
+  `agentProviderEnv`.
+- **Data-key safety.** `SecretStore.loadOrCreateDataKey` refuses to mint a new key while ciphertext under the old
+  one remains; its blocker list gains `agent-provider-keys/*.vault`, or a lost key would silently orphan every
+  stored provider key.
 - **Subscription methods** store no key: their state is the vendor's login, and their accounts stay in
   `agent-accounts.json`.
-- **`RunRecord.agentMethod?: string`** (new, optional): the method a run started on, so Continue and restart
-  recovery replay the same method. Old records parse unchanged.
-- **Model option `via?: { methodId, label }`** (new, optional) on `runnerModelOptionSchema`.
+- **`RunRecord.agentMethod?: string`** (new, optional, `packages/contract/src/runs.ts`): the composer's per-task
+  method, applying to steps on `runner`, exactly like `agentProfile` beside it. A workflow mixes runners per step,
+  so the method a step started on is recorded on the step, **`agentMethod?`** beside `profileId` in
+  `runs/store.ts`, and Continue and restart recovery replay the step's value. Old records parse unchanged.
+- **Model option `via?: { methodId, label }`** (new, optional) on `runnerModelOptionSchema`
+  (`packages/contract/src/workspace.ts`).
 
 ```mermaid
 flowchart LR
@@ -374,7 +410,7 @@ flowchart LR
   classDef existingEntity fill:#e5e7eb,color:#111,stroke:#9ca3af
   entity_1["AgentProviders (agent-providers.json)"]:::newEntity
   entity_2["AuthMethod"]:::newEntity
-  entity_3["ProviderKey (secrets/agent-providers.json)"]:::newEntity
+  entity_3["ProviderKey (agent-provider-keys/*.vault)"]:::newEntity
   entity_4["AgentAccount (agent-accounts.json)"]:::existingEntity
   entity_5["RunRecord"]:::existingEntity
   entity_6["SecretStore data key"]:::existingEntity
@@ -392,21 +428,30 @@ middleware with the `validators.ts` trio, schemas in `packages/contract/src/agen
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `GET /api/v1/agent-providers` | — | `{ editable, agents: [{ runner, mode, active?, methods: [{ id, kind, label, state: 'connected'│'disconnected'│'error', keyHint?, baseUrl?, modelCount?, error? }] }] }` |
-| `PUT /api/v1/agent-providers/:runner/active` | `{ methodId: string │ null }` | the agent's entry; 400 for a method the runner does not support |
+| `GET /api/v1/agent-providers` | — | `{ editable, agents: [{ runner, mode, active?, methods: [{ id, kind, label, state: 'connected'│'disconnected'│'error', origin: 'cockpit'│'file'│'cli'│'host', keyHint?, baseUrl?, modelCount?, stale?, error? }] }] }` |
+| `PUT /api/v1/agent-providers/:runner/active` | `{ methodId: string │ null }` | the agent's entry; 400 for a method the runner does not support, a `host` method, or an any-mode runner |
 | `PUT /api/v1/agent-providers/:runner/methods/:methodId` | `{ kind, label?, baseUrl?, apiKey? }` | the method without its key; fetches models before answering |
 | `DELETE /api/v1/agent-providers/:runner/methods/:methodId` | — | 204; clears `active` when it pointed here |
 | `POST /api/v1/agent-providers/:runner/methods/:methodId/models` | — | the refreshed model list or `{ error }` |
 
+- Schemas: `agentProvidersResponseSchema`, `agentProviderEntrySchema`, `agentProviderActiveBodySchema`,
+  `agentProviderMethodBodySchema`, `agentProviderMethodSchema`, `agentProviderModelsResponseSchema`, and the
+  `runnerParamSchema`/`methodIdParamSchema` path params. `origin: 'host'` marks a read-only row detected from the
+  host env; it is never stored.
 - Every write answers 409 when `capabilities().localHandoff` is false (Q7), the same gate as agent-config writes.
+  A paired phone's request runs in the relay scope, where `narrowForRelay` already forces `localHandoff: false`.
 - `apiKey` is write-only: absent on reads, absent from logs, redacted by `secret-redaction.ts`. An empty `apiKey`
   on PUT keeps the stored key.
 - `baseUrl` must be `https:`, or `http:` to a loopback host. Credentials in the URL are rejected.
 - `GET /api/v1/models?runner=…` (existing) adds `via` on each model and lists method-served models for every runner
-  with a connected openrouter or custom method, including pi, OpenCode and OMP. The change is additive.
+  with a connected openrouter or custom method, including pi, OpenCode and OMP. pi and OMP are not in
+  `modelDiscoveryRunnerSchema` today (the query 400s for them), so that enum widens and its 400 message follows.
+  Both changes are additive.
 - `POST /runs` (existing) accepts an optional `agentMethod`. Absent means the agent's active method in one mode,
   or the method that serves the chosen model in any mode.
 - New routes go into `BACKWARD_COMPATIBILITY.md` § 2 and the route inventory test, and `contract-parity*` covers them.
+  `agent-providers.json` and `agent-provider-keys/` join the `~/.cezar` state-file list there, beside
+  `agent-accounts.json`.
 
 ## 📝 Configuring from a file or the CLI
 
@@ -496,7 +541,7 @@ printf '%s' "$PROVIDERS_JSON" | npx cezar-cli --providers -
 
 | Command | What it does |
 | --- | --- |
-| `cezar serve --providers <file│json│->` | Applies the document before the server listens. `serve` is the default command, so `npx cezar-cli --providers …` is the same thing. An invalid file logs one error and the boot continues with the store unchanged (§ Zero config: never fail the boot). Model lists are fetched after listen, in the background. |
+| `cezar serve --providers <file│json│->` | Applies the document before the singleton check, so when `serve` reuses an already-running cockpit and exits, that cockpit still reads the applied store; otherwise before the server listens. `serve` is the default command, so `npx cezar-cli --providers …` is the same thing. An invalid file logs one error and the boot continues with the store unchanged (§ Zero config: never fail the boot). Model lists are fetched after listen, in the background. |
 | `cezar providers apply <file│json│-> [--no-fetch]` | Same apply without a server. It fetches each openrouter or custom method's models (10 s timeout each) and prints one line per method. Exit 1 on an invalid file. A failed models fetch saves the method with `error` and is a warning, not a failure. |
 | `cezar providers set <runner> <kind> [--label <s>] [--base-url <url>] [--key-stdin │ --key-env <NAME> │ --key-file <path>] [--active] [--no-fetch]` | Writes one method by parameters, with the same validation and fetch as `apply`. `--active` selects it for a one-mode agent. |
 | `cezar providers select <runner> <kind│none>` | Sets or clears a one-mode agent's active method. |
@@ -552,6 +597,11 @@ Proposal: the mockups listed at the top. Not accepted yet.
   task's provider was removed. Pick another in Settings → Agents." It never silently falls back to a subscription.
 - **Keychain locked**: key reads throw. Runs on cezar-held methods park with the keychain message, and subscription
   runs are unaffected.
+- **A cezar-held key is refused** (401, no credits, revoked): the run parks with "The {method} key for {agent} was
+  refused. Replace it in Settings → Agents." It never shows the vendor sign-in card, and inline account reconnect
+  never restarts it, because no vendor login is missing.
+- **Fallback to another agent** (Automatic fallback, a manager's backup agents): the next agent runs on its own
+  active method, never on the first agent's key.
 - **Older cezar after downgrade** ignores both new files, and agents run exactly as before.
 - **`CEZ_DRY_RUN=1`**: no models fetch (a fixed fake list) and no keys read. The mock CLI receives the env shape.
 - **Providers file with a world-readable inline key**: the apply is refused, and the error names the file and the
@@ -576,11 +626,23 @@ Proposal: the mockups listed at the top. Not accepted yet.
 - **Hard to reverse:** the store format, the `/agent-providers` routes, the providers file format and the
   `cezar providers` subcommand and `serve --providers` flag are new public surfaces. The file format and the CLI
   go into `BACKWARD_COMPATIBILITY.md` next to the routes. Rollback is
-  deleting `agent-providers.json` and its secrets scope, after which runs behave as today.
+  deleting `agent-providers.json` and `agent-provider-keys/`, after which runs behave as today.
 - **Construction-site risk:** missing one env-building site would make a Continue or a manager turn run on the wrong
   method. Step 1.5 pins every site with a test.
 - **Scope:** three phases, each shippable. A fresh-context scope review on 2026-11-27 found one capability: keys,
   endpoints, the accounts fold and all-agent coverage each need the method store and run injection to mean anything.
+
+## ❓ Open questions (spec review 2026-11-28, owner)
+
+- **O1 Removing the active method.** "Removing the active method" leaves no method, yet "Detected logins count
+  without setup" treats an absent `active` as the detected default. Either (a) removal clears `active` and the agent
+  falls back to its detected login or host key, or (b) removal stores an explicit `none` and Start stays disabled
+  until the user picks, even while signed in.
+- **O2 "Open in → CLI" handoff.** A task on a cezar-held method opened in the user's terminal either (a) gets no key
+  and opens on the vendor login, so the handoff differs from the task, or (b) gets the key in that terminal's env,
+  which then outlives the run.
+- **O3 Inline-key permission check on Windows.** `mode & 0o077` means nothing there: (a) refuse inline `apiKey` in
+  files on Windows, or (b) skip the check.
 
 ## 📋 Phasing
 
@@ -596,16 +658,19 @@ Proposal: the mockups listed at the top. Not accepted yet.
 
 1. **Verify vendor facts.** For each runner in the capability table, confirm how a base URL, key and model reach the
    shipped CLI. Record the result in this spec's table. Drop the unverifiable methods.
-2. **Contract.** Add `packages/contract/src/agent-providers.ts` with the schemas, the optional `via` on model options
-   and `agentMethod` on the run start body and `RunRecord`. Typecheck passes.
-3. **Store.** `workspace/agent-providers.ts` plus the new secrets scope, with tests for salvage, atomic write,
+2. **Contract.** Add `packages/contract/src/agent-providers.ts` with the schemas. Add the optional `via` to
+   `runnerModelOptionSchema` (`workspace.ts`), widen `modelDiscoveryRunnerSchema`, and add `agentMethod` to the run
+   start body and `RunRecord` (`runs.ts`) and to the step record (`runs/store.ts`). Typecheck passes.
+3. **Store.** `workspace/agent-providers.ts` plus the sealed key files and the data-key blocker entry, with tests for salvage, atomic write,
    `0600`, the sandbox guard, write-only keys and a corrupt-file read.
 4. **Vendor table.** `core/agent-auth-methods.ts` with an `apply` per runner and unit tests per method kind.
 5. **Run injection.** Characterize first: a test pins today's child env for every runner with nothing configured.
-   Then add `agentProviderEnv`, the `unset` list in `buildChildEnv`, and wire `execute`, `runContinuation`, manager
-   turns and the namer. Record `agentMethod` on the run, replay it on Continue and restart recovery, and park with
+   Then add `agentProviderEnv`, `unsetEnv` on `AgentRunSpec` honored by every runner's `buildChildEnv` call
+   (`CEZ_AGENT_ENV_FULL` included), `registerRunSecrets` for each injected key, and wire every
+   `resolveProfileEnvForRoot(` caller listed in § Architecture. Record `agentMethod` on the run, replay it on Continue and restart recovery, and park with
    the Edge Cases message when it is gone. Tests cover "Host key present", "Nothing configured", "Zero-config
-   Claude" and the removed-method park on every site.
+   Claude", "Host key and login, nothing configured", the refused-key park, a transcript `printenv` redacted, and
+   the removed-method park on every site.
 6. **Models fetch.** Server-side fetcher with timeout, size cap, redirect policy and the dry-run fake list, with tests
    for OpenAI and Anthropic shapes. Extend `GET /api/v1/models` with method-served models and `via`, including pi,
    OpenCode and OMP, and pin it in the contract-parity test.

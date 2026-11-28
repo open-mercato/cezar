@@ -13,7 +13,7 @@ No product brief or synthetic panel exists for this flow.
   - Claude: Anthropic subscription, OpenRouter, Custom provider
   - Codex: OpenAI subscription, OpenRouter, Custom provider
   - pi: Anthropic subscription, OpenAI subscription, OpenRouter, Custom provider
-- Custom provider opens an inline form: name, base URL, model id, API key.
+- Custom provider opens an inline form: name, base URL, API key (models come from `{base}/v1/models`).
 
 ## Assumptions
 - [ASSUMPTION] OpenCode is "Any combination" with the same four providers as pi. The request listed it without a mode.
@@ -22,7 +22,7 @@ No product brief or synthetic panel exists for this flow.
 - [ASSUMPTION] Custom provider is OpenAI-compatible for Codex, Anthropic-compatible for Claude, either for pi/OpenCode.
 
 ## Verification
-Walked in agent-browser: signing Codex into OpenAI selects it and sets a model; removing pi's OpenRouter key shrinks its model list; configuring and picking a custom provider for Claude switches it and its model. Composer: no badge. The model menu ends with Manage providers. An agent with no provider shows a Configure providers chip in place of the model chip. Both link to `settings.html#agent=<id>`.
+Walked in agent-browser: signing Codex into OpenAI selects it and sets a model; removing pi's OpenRouter key shrinks its model list; configuring and picking a custom provider for Claude switches it and its model. Composer: no badge. The model menu ends with Manage providers. An agent with no provider shows a Configure providers chip in place of the model chip. Both link to `settings.html#agent=<id>` (the mockup's anchor; the real deep link is `/settings/global/agents#agent-{runner}`).
 Screenshots: `shots-settings.png`, `shots-composer-pi.png`, `shots-composer-codex.png`.
 
 ## Where today's Agents settings go
