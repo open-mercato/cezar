@@ -138,6 +138,11 @@ describe('the hosted picker route', () => {
   it.each([
     ['a bad origin', q('not-an-origin', COCKPIT)],
     ['an origin with a path', q(`${UP}/x`, COCKPIT)],
+    ['an origin with a trailing slash', q(`${UP}/`, COCKPIT)],
+    ['an origin with credentials', q('https://user:pw@app.example.com', COCKPIT)],
+    ['a non-canonical (uppercase) origin', q('https://App.Example.com', COCKPIT)],
+    ['a non-http scheme', q('ftp://app.example.com', COCKPIT)],
+    ['a parent with a query', q(UP, `${COCKPIT}?x=1`)],
     ['no parent', q(UP)],
     ['more than four parents', q(UP, ...[1, 2, 3, 4, 5].map((n) => `https://c${n}.example.com`))],
     ['a loopback upstream', q('http://localhost:3000', COCKPIT)],

@@ -25,19 +25,17 @@ export const designProxyResponseSchema = z.object({
 });
 export type DesignProxyResponse = z.infer<typeof designProxyResponseSchema>;
 
-/** One http(s) origin: scheme and host[:port], with no path, query, fragment or credentials. */
+/**
+ * One http(s) origin in canonical form: lowercase scheme and host[:port], with no path, query,
+ * fragment or credentials. A regex, not `new URL`: this package has no DOM or Node lib.
+ */
 const originString = z
   .string()
-  .min(1)
   .max(512)
-  .refine((value) => {
-    try {
-      const url = new URL(value);
-      return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === value;
-    } catch {
-      return false;
-    }
-  }, 'must be an http(s) origin without a path');
+  .regex(
+    /^https?:\/\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::[1-9][0-9]{0,4})?$/,
+    'must be an http(s) origin without a path',
+  );
 
 /**
  * `GET /api/v1/preview/picker.js` — the Design Mode picker for a hosted cockpit (spec
