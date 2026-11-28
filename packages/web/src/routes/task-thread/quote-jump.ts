@@ -43,7 +43,7 @@ export function quoteTargetRowKey(rows: readonly TranscriptRowModel[], ref: numb
   const replies = turn.filter((row) => assistantText(row) !== undefined)
   const firstLine = plainText(excerpt.split('\n').find((line) => line.trim() !== '') ?? '')
   const exact = firstLine === '' ? undefined : replies.find((row) => plainText(assistantText(row)!).includes(firstLine))
-  return (exact ?? replies[0] ?? turn.find((row) => !row.key.endsWith(':user')) ?? turn[0])?.key
+  return (exact ?? replies[0] ?? turn.find((row) => row.content.kind === 'block') ?? turn[0])?.key
 }
 
 /** The quoted turn is loaded from its start: a page that begins mid-turn may hold only its tail,

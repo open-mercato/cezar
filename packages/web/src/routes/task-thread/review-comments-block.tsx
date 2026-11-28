@@ -42,7 +42,7 @@ export function ReviewCommentsBlock({ items }: { items: readonly ReviewItem[] })
               <button
                 type="button"
                 data-slot="review-comment-jump"
-                aria-label={`Jump to the message quoted: ${quoteLabel(item.excerpt)}`}
+                aria-label={`Jump to message: ${quoteLabel(item.excerpt)}`}
                 onClick={() => jump(item)}
                 className="ml-auto flex shrink-0 items-center gap-1 rounded px-1 text-foreground underline-offset-2 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
               >

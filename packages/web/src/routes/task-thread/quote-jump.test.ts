@@ -42,6 +42,9 @@ describe('quoteTargetRowKey', () => {
   it('lands on the turn itself when its reply sits nested in a tool row', () => {
     const tool = { key: 'turn-seq-3:t', scope: 'turn-seq-3', content: { kind: 'block', block: { kind: 'tool' } } } as unknown as TranscriptRowModel
     expect(quoteTargetRowKey([user(3), tool], 3, 'nested')).toBe('turn-seq-3:t')
+    // A turn that opens a new day starts with its date rule: never the landing.
+    const day = { key: 'turn-seq-3:day-separator', scope: 'turn-seq-3', content: { kind: 'day-separator', ts: '2026-11-28' } } as TranscriptRowModel
+    expect(quoteTargetRowKey([day, user(3), tool], 3, 'nested')).toBe('turn-seq-3:t')
   })
 })
 
