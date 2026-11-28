@@ -1,0 +1,186 @@
+// Walks every scenario of the prototype in headless Chrome, then a free exploration pass and the index.
+// usage: node smoke.mjs <base-url-of-dir> <shots-dir> [only-ids,comma,separated]
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { launch, sleep, P } from './cdp.mjs';
+
+const base = process.argv[2];
+const shots = process.argv[3];
+const only = process.argv[4] ? process.argv[4].split(',') : null;
+mkdirSync(shots, { recursive: true });
+const PAGE = `${base}/manager-goals-desktop.html`;
+let reload = 0;
+const results = [];
+
+async function step(h, label, expr, ms = 4000) { if (!(await h.waitFor(expr, ms))) throw new Error(`step failed: ${label}`); }
+const C = (uc) => P.click(uc);
+const W = (expr) => `(() => { const W = window.__proto.W, S = window.__proto.S; return !!(${expr}); })()`;
+const rq = (txt) => `(() => { const e = document.querySelector('#proto .resp .rq'); return !!e && e.textContent.includes(${JSON.stringify(txt)}); })()`;
+async function shotIt(h, name) { await sleep(350); await h.shot(join(shots, `${name}.png`)); }
+
+const FLOWS = {
+  async merge(h) { await step(h, 'question in the reply box', P.resp('merge2318')); await step(h, 'names its PR with a chip', `!!document.querySelector('.resp .rsub .chip-ref') && document.querySelector('.resp .rsub').textContent.includes('#2318')`); await shotIt(h, 'merge-reply-box'); await step(h, 'arm', C('resp-yes')); await step(h, 'armed', `document.querySelector('[data-uc="resp-yes"]').textContent.includes('Press again')`); await step(h, 'confirm', C('resp-yes')); await step(h, 'goal done', P.done('merge'), 12000); },
+  async reject(h) { await step(h, 'note', P.type('resp-input', 'Split the legacy removal out first.')); await step(h, 'comes back reviewed', P.resp('merge2318b'), 14000); },
+  async onebyone(h) { await step(h, '1 of 2', `document.querySelector('.resp .rk').textContent.includes('1 of 2')`); await shotIt(h, 'onebyone-1'); await step(h, 'first answer', C('resp-opt-0')); await step(h, '2 of 2', `!!document.querySelector('.resp[data-dec="pushq2"]') && document.querySelector('.resp .rk').textContent.includes('2 of 2')`); await step(h, 'second answer', C('resp-opt-0')); await step(h, 'done', P.done('onebyone')); await step(h, 'iOS task starts', W('W.mgrs.ma.tasks.pushios'), 3000); },
+  async delegate(h) { await step(h, 'delegate', C('resp-delegate')); await step(h, 'done', P.done('delegate')); },
+  async enable(h) { await step(h, 'arm', C('resp-yes')); await step(h, 'confirm', C('resp-yes')); await step(h, 'done', P.done('enable')); await step(h, 'automation on', W('W.mgrs.dl.recs.deps.on')); },
+  async design(h) { await step(h, 'open the design', C('resp-ev-0')); await step(h, 'file with the question below', `!!document.querySelector('.tv .doc') && !!document.querySelector('.resp[data-dec="offline"]')`); await shotIt(h, 'design-file'); await step(h, 'accept', C('resp-yes')); await step(h, 'done', P.done('design')); await step(h, 'planned', W('W.mgrs.dl.goals.offline.done'), 12000); },
+  async retry(h) { await step(h, 'retry', C('resp-yes')); await step(h, 'done', P.done('retry'), 11000); },
+  async signin(h) { await step(h, 'sign in', C('resp-yes')); await step(h, 'done', P.done('signin'), 4000); },
+  async handoff(h) { await step(h, 'hand over', C('resp-yes')); await step(h, 'open Delivery', C('nav-mgr-dl')); await step(h, 'done', P.done('handoff')); await step(h, 'new goal', W(`Object.values(W.mgrs.dl.goals).some((g) => g.title === 'Fix the login email bug')`)); await step(h, 'its merge arrives', W(`Object.values(W.mgrs.dl.decs).some((d) => d.h === 'mergeGeneric' && d.state === 'open')`), 12000); },
+  async taskview(h) { await step(h, 'rail task', C('rail-task-fx2318')); await step(h, 'diff shown', `!!document.querySelector('.tv .diff')`); await step(h, 'done', P.done('taskview')); await shotIt(h, 'taskview'); await step(h, 'activity', C('sub-activity')); await step(h, 'log', `!!document.querySelector('.tv .log')`); await step(h, 'close tab', C('tab-close')); await step(h, 'back to chat', `!!document.querySelector('.conv')`); await step(h, 'Enter on a task card opens it', `(() => { const c = document.querySelector('#proto [data-uc="mt-fx2318"]'); if (!c) return false; c.focus(); c.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return window.__proto.S.tab === 'fx2318'; })()`); await step(h, 'a chip in a card opens GitHub, not the task', `(() => { document.querySelector('#proto [data-uc="tab-close"]').click(); const chip = document.querySelector('#proto .mt .chip-ref'); chip.click(); return window.__proto.S.tab === 'chat' && !!document.querySelector('.toast.info'); })()`); },
+  async single(h) { await step(h, 'no rail', `!document.querySelector('.rail')`); await step(h, 'pinned tab', C('tab-pushandroid')); await step(h, 'diff', `!!document.querySelector('.tv .diff')`); await step(h, 'done', P.done('single')); await shotIt(h, 'single'); },
+  async evidence(h) { await step(h, 'see the changes', C('resp-ev-0')); await step(h, 'diff and question together', `!!document.querySelector('.tv .diff') && !!document.querySelector('.resp[data-dec="merge2318"]')`); await shotIt(h, 'evidence'); await step(h, 'back to chat', C('tab-chat')); await step(h, 'done', P.done('evidence')); },
+  async recurring(h) { await step(h, 'row', C('row-green')); await step(h, 'recurring job', C('rail-rec-smoke')); await step(h, 'done', P.done('recurring')); },
+  async limit(h) { await step(h, 'no loud chip', `!document.querySelector('.chip.warn')`); await step(h, 'quiet (i)', C('acct-info')); await step(h, 'popover', `!!document.querySelector('.popcard')`); await shotIt(h, 'limit-info'); await step(h, 'switch back', C('switch-back')); await step(h, 'done', P.done('limit')); await step(h, '(i) gone', `!document.querySelector('[data-uc="acct-info"]')`); },
+  async ghmerge(h) { await step(h, 'merge on GitHub', C('resp-gh')); await step(h, 'closes by itself', P.done('ghmerge'), 5000); await step(h, 'reply box free', `!document.querySelector('.resp')`); await step(h, 'goal follows up', W(`W.mgrs.dl.goals.checkout.chat.some((c) => c.who === 'mgr' && /merged on GitHub/.test(c.text))`), 3000); await shotIt(h, 'ghmerge'); },
+  async notify(h) { await step(h, 'Docs site turns bold', `!!document.querySelector('#proto .mrow.is-need[data-id="dk"]')`, 5000); await step(h, 'nothing pops up', `!document.querySelector('#proto .toast')`); await shotIt(h, 'notify-quiet'); await step(h, 'open Docs site', C('nav-mgr-dk')); await step(h, 'open the goal', C('row-notes215')); await step(h, 'question waits in the reply box', P.resp('notesq')); await step(h, 'done', P.done('notify')); },
+  async manytasks(h) {
+    const rows = `document.querySelectorAll('.tv .at-row')`;
+    await step(h, 'the list keeps to a few', `document.querySelectorAll('.rail [data-uc^="rail-task-"]').length <= 6 && /\\d+ earlier/.test((${P.vis('rail-all')} || {}).textContent || '')`);
+    await step(h, 'recurring shows its streak', `!!document.querySelector('.rail .streak i.s-f')`);
+    await shotIt(h, 'manytasks-rail');
+    await step(h, 'All tasks', C('rail-all'));
+    await step(h, 'by day, 40 at a time', `${rows}.length === 40 && document.querySelectorAll('.tv .at-day').length >= 2 && !!${P.vis('at-more')}`);
+    await shotIt(h, 'manytasks-all');
+    await step(h, 'show more', C('at-more')); await step(h, '80 shown', `${rows}.length === 80`);
+    await step(h, 'with findings', C('at-f-findings'));
+    await step(h, 'only findings', `${rows}.length > 0 && [...document.querySelectorAll('.tv .at-row .vd')].every((v) => /v-(bad|nit)/.test(v.className))`);
+    await step(h, 'search', P.fill('at-q', 'refunds'));
+    await step(h, 'search narrows', `${rows}.length > 0 && [...${rows}].every((r) => /refunds/i.test(r.textContent)) && document.activeElement && document.activeElement.id === 'at-q'`);
+    await shotIt(h, 'manytasks-filtered');
+    await step(h, 'open one', `(() => { const e = document.querySelector('.tv .at-row'); if (!e) return false; e.click(); return true; })()`);
+    await step(h, 'task with its day', `!!document.querySelector('.tv .tv-head') && /\\b(Yesterday|Mon|Tue|Wed|Thu|Fri|Today)\\b|\\d\\d:\\d\\d/.test(document.querySelector('.tv-st').textContent)`);
+    await step(h, 'done', P.done('manytasks'));
+    await step(h, 'close returns to the list', C('tab-close'));
+    await step(h, 'back on All tasks, filter kept', `window.__proto.S.tab === 'all' && document.querySelector('#at-q').value === 'refunds'`);
+    await step(h, 'job page', C('rail-rec-reviews'));
+    await step(h, 'streak and count', `!!document.querySelector('.streakbox .streak') && /\\d{3} since/.test(document.querySelector('.streakbox').textContent)`);
+    await shotIt(h, 'manytasks-job');
+    await step(h, 'every run', C('dr-all'));
+    await step(h, 'All tasks for that job', `window.__proto.S.tab === 'all' && document.querySelector('#at-q').value === 'Review #' && ${rows}.length === 40`);
+    await step(h, 'reply returns to the chat', P.type('goal-input', 'How many reviews had findings this month?'));
+    await step(h, 'on the chat', `window.__proto.S.tab === 'chat'`);
+  },
+  async pause(h) { await step(h, 'pause', C('pause-btn')); await step(h, 'for an hour', C('pause-hour')); await step(h, 'done', P.done('pause')); await h.ev(`document.querySelector('#next').click()`); await step(h, 'held', W(`(W.held.dl || []).length > 0 || !W.events.some((e) => e.mgr === 'dl')`)); await step(h, 'resume', C('resume')); await step(h, 'cleared', W('!(W.held.dl || []).length && !W.mgrs.dl.paused')); },
+  async pausegoal(h) { await step(h, 'menu', C('goal-menu')); await shotIt(h, 'goal-menu'); await step(h, 'close menu', `(() => { const s = document.querySelector('#proto [data-act="menu-close"]'); if (!s) return false; s.click(); return true; })()`); await step(h, 'pause goal', C('goal-pause')); await step(h, 'done', P.done('pausegoal')); },
+  async goalchat(h) { await step(h, 'ask', P.type('goal-input', 'How is it going?')); await step(h, 'done', P.done('goalchat'), 3000); },
+  async taskchat(h) { await step(h, 'task tab', C('tab-profile')); await step(h, 'write', P.type('task-input', 'Also measure the autocomplete endpoint.')); await step(h, 'done', P.done('taskchat'), 3000); await step(h, 'answer in activity', `!!document.querySelector('.tv .tmsgs')`); },
+  async addproject(h) { await step(h, 'type', P.type('ws-input', 'Add the storefront-admin repo')); await step(h, 'asked', rq('storefront-admin'), 3000); await shotIt(h, 'ws-addproject'); await step(h, 'answer', C('resp-opt-0')); await step(h, 'done', P.done('addproject')); await step(h, 'added', W(`W.mgrs.dl.projects.some((p) => p[0] === 'storefront-admin')`)); },
+  async setup(h) { await step(h, 'type', P.type('ws-input', 'Every morning, summarize open pull requests')); await step(h, 'asked', rq('Summarize open pull requests'), 3000); await step(h, 'arm', C('resp-yes')); await step(h, 'confirm', C('resp-yes')); await step(h, 'done', P.done('setup')); await step(h, 'ongoing goal', W(`Object.values(W.mgrs.dl.goals).some((g) => g.title === 'Summarize open pull requests' && g.kind === 'ongoing')`)); },
+  async sentence(h) { await step(h, 'type', P.type('ws-input', 'Make product pages load faster')); await step(h, 'asked', rq('Start a new goal'), 3000); await shotIt(h, 'ws-route-new'); await step(h, 'start', C('resp-opt-0')); await step(h, 'done', P.done('sentence'), 3000); await step(h, 'question', rq('biggest win'), 11000); await step(h, 'answer', C('resp-opt-0')); await step(h, 'merge asked', rq('Merge'), 12000); await shotIt(h, 'sentence-merge'); await step(h, 'arm', C('resp-yes')); await step(h, 'confirm', C('resp-yes')); await step(h, 'goal done', W('W.mgrs.dl.goals[S.goal] && W.mgrs.dl.goals[S.goal].done'), 3000); },
+  async route(h) { await step(h, 'type', P.type('ws-input', 'What did the search profile show?')); await step(h, 'asked', rq('Make search faster'), 3000); await step(h, 'post it there', C('resp-opt-0')); await step(h, 'done', P.done('route')); await step(h, 'reply in the goal', W(`W.mgrs.dl.goals.search.chat.slice(-1)[0].who === 'mgr'`), 3000); },
+  async tour(h) { for (const id of ['nt', 'ma', 'tb', 'dk']) { await step(h, id, C('nav-mgr-' + id)); await shotIt(h, 'home-' + id); } await step(h, 'back', C('nav-mgr-dl')); await step(h, 'done', P.done('tour')); },
+  async newws(h) { await step(h, 'open', C('new-ws')); await step(h, 'template', C('tpl-release')); await shotIt(h, 'newws-modal'); await step(h, 'create', C('nm-create')); await step(h, 'starting', W('Object.values(W.mgrs).some((m) => m.starting)'), 1500); await step(h, 'first question', P.done('newws'), 16000); await shotIt(h, 'newws-asks'); await step(h, 'its goal is bold in the sidebar', `!!document.querySelector('#proto .grow-btn.is-need')`); await step(h, 'open it', P.clickPrefix('nav-goal-')); await step(h, 'arm', C('resp-yes')); await step(h, 'confirm', C('resp-yes')); await step(h, 'goal finished', W('Object.values(W.mgrs[S.mgr].goals).some((g) => g.done)'), 9000); },
+  async settings(h) { await step(h, 'open', C('settings')); await step(h, 'level', C('set-aut-ask')); await step(h, 'done', P.done('settings')); await shotIt(h, 'settings'); },
+  async palette(h) { await step(h, 'open', C('search')); await step(h, 'type', P.fill('pal-input', '2318')); await step(h, 'enter', P.key('Enter')); await step(h, 'done', P.done('palette')); await step(h, 'task tab open', `!!document.querySelector('.tv')`); },
+  async reviewtab(h) { await step(h, 'open the review', C('rail-task-rv424')); await step(h, 'result first', `!!document.querySelector('.tv .rv-verdict') && window.__proto.S.shownSub === 'review'`); await step(h, 'planned sections marked', `document.querySelectorAll('.tv .planned').length === 2 && !!document.querySelector('.tv .icm') && !!document.querySelector('.tv .ghc')`); await step(h, 'verdict pills on rows', `document.querySelectorAll('.rail .vd').length >= 3`); await step(h, 'done', P.done('reviewtab')); await shotIt(h, 'reviewtab'); },
+  async 'nt-landed'(h) { await step(h, 'change cards', `document.querySelectorAll('.conv .chg').length >= 3`); await shotIt(h, 'nt-landed'); await step(h, 'open a doc', P.clickPrefix('chg-')); await step(h, 'its diff on main', `!!document.querySelector('.tv .landed') && !!document.querySelector('.tv .diff')`); await step(h, 'done', P.done('nt-landed')); await step(h, 'no PR chips in Notes', `![...document.querySelectorAll('#proto .chip-ref')].some((c) => /#\d/.test(c.textContent))`); },
+  async 'nt-owners'(h) { await step(h, '1 of 2', `!!document.querySelector('.resp[data-dec="own1"]') && document.querySelector('.resp .rk').textContent.includes('1 of 2')`); await step(h, 'first owner', C('resp-opt-1')); await step(h, '2 of 2', `!!document.querySelector('.resp[data-dec="own2"]') && document.querySelector('.resp .rk').textContent.includes('2 of 2')`); await step(h, 'second owner', C('resp-opt-1')); await step(h, 'todo.md on main', P.done('nt-owners'), 3000); await step(h, 'card names todo.md', W(`Object.values(W.mgrs.nt.commits).some((c) => c.msg.startsWith('Owners') && c.files[0].f === 'todo.md')`)); await shotIt(h, 'nt-owners'); },
+  async 'nt-calendar'(h) { await step(h, 'arm', C('resp-yes')); await step(h, 'armed', `document.querySelector('[data-uc="resp-yes"]').textContent.includes('Press again')`); await step(h, 'confirm', C('resp-yes')); await step(h, 'done', P.done('nt-calendar')); await step(h, 'goal done', W('W.mgrs.nt.goals.holiday.done'), 3000); },
+  async 'nt-calc'(h) { await step(h, 'ask', P.type('ws-input', 'How much do I save if I overpay 2,000 now?')); await step(h, 'answer stays in chat', W(`W.mgrs.nt.ws.chat.slice(-1)[0].who === 'mgr' && /save it/.test(W.mgrs.nt.ws.chat.slice(-1)[0].text)`), 3000); await step(h, 'nothing written yet', W(`!Object.values(W.mgrs.nt.commits).some((c) => /now saves/.test(c.msg))`)); await shotIt(h, 'nt-calc'); await step(h, 'save it', P.type('ws-input', 'save it')); await step(h, 'done', P.done('nt-calc'), 3000); await step(h, 'landed in finance/mortgage.md', W(`Object.values(W.mgrs.nt.commits).some((c) => /now saves/.test(c.msg) && c.files[0].f === 'finance/mortgage.md')`)); },
+  async 'nt-capture'(h) { await step(h, 'type', P.type('ws-input', 'Pixel weighs 12.4 kg today')); await step(h, 'done', P.done('nt-capture'), 3000); await step(h, 'personal/pixel.md on main', W(`Object.values(W.mgrs.nt.commits).some((c) => c.files[0].f === 'personal/pixel.md' && c.goal === 'records')`)); await step(h, 'reply links the goal', `!!document.querySelector('.conv .golink')`); },
+  async 'nt-revert'(h) { await step(h, 'revert', C('revert-3f1c2aa')); await step(h, 'done', P.done('nt-revert')); await step(h, 'revert landed', W(`W.mgrs.nt.commits['3f1c2aa'].reverted && Object.values(W.mgrs.nt.commits).some((c) => c.revertOf === '3f1c2aa')`)); await shotIt(h, 'nt-revert'); },
+  async 'nt-prep'(h) { await step(h, 'question', P.resp('risks')); await step(h, 'add them', C('resp-opt-0')); await step(h, 'done', P.done('nt-prep'), 3000); await step(h, 'two changes on main', W(`Object.values(W.mgrs.nt.commits).filter((c) => c.goal === 'prep').length === 2`)); },
+  async 'nt-pick'(h) { await step(h, 'pick', C('resp-opt-0')); await step(h, 'done', P.done('nt-pick')); await step(h, 'written into the doc', W(`Object.values(W.mgrs.nt.commits).some((c) => c.msg === 'Research: the pick')`), 3000); },
+  async empty(h) { await step(h, 'done', P.done('empty')); await step(h, 'calm state', `(document.querySelector('.hstatus .calm') || {}).textContent === 'Nothing needs you.'`); await shotIt(h, 'empty'); },
+};
+
+async function runFlow(h, id) {
+  h.errors.length = 0;
+  await h.go(`${PAGE}?r=${++reload}#uc=${id}&auto=off`);
+  const t0 = Date.now();
+  try {
+    await step(h, 'scenario started', `window.__proto.S.scn === ${JSON.stringify(id)} && !document.querySelector('#hint').hidden`, 3000);
+    await FLOWS[id](h);
+    results.push({ id, ok: h.errors.length === 0, ms: Date.now() - t0, err: h.errors.slice() });
+  } catch (e) {
+    await h.shot(join(shots, `FAIL-${id}.png`)).catch(() => {});
+    results.push({ id, ok: false, ms: Date.now() - t0, err: [e.message, ...h.errors] });
+  }
+}
+
+async function explore(h) {
+  h.errors.length = 0;
+  await h.go(`${PAGE}?r=${++reload}#auto=off`);
+  const t0 = Date.now();
+  try {
+    await shotIt(h, 'home-dl');
+    const mgrs = await h.ev('window.__proto.W.morder.slice()');
+    let views = 0, chips = 0, badChips = 0;
+    const chipCheck = async () => { const r = await h.ev(`(() => { const all = [...document.querySelectorAll('#proto .chip-ref')]; const bad = all.filter((c) => c.tagName !== 'BUTTON' || !c.dataset.act || (!c.classList.contains('t-neutral') && !c.querySelector('use[href="#i-ext"]'))); return [all.length, bad.length]; })()`); chips += r[0]; badChips += r[1]; };
+    for (const mid of mgrs) {
+      await step(h, 'workspace ' + mid, C('nav-mgr-' + mid));
+      const goals = await h.ev(`window.__proto.W.mgrs[${JSON.stringify(mid)}].gorder.slice()`);
+      for (const gid of goals) {
+        await h.ev('window.__proto.S.doneFold = false');
+        await step(h, 'overview', C('nav-home'));
+        await step(h, `goal ${mid}/${gid}`, C('row-' + gid));
+        const tasks = await h.ev(`[...new Set([...document.querySelectorAll('#proto [data-uc^="rail-task-"], #proto .tabs [data-uc^="tab-"]')].map((e) => e.dataset.uc.replace(/^(rail-task-|tab-)/, '')))].filter((x) => !['chat', 'all', 'close'].includes(x))`);
+        for (const tid of tasks) {
+          await h.ev(`(() => { const e = ${P.vis('rail-task-' + tid)} || ${P.vis('tab-' + tid)}; if (e) e.click(); return true; })()`);
+          for (const sub of ['changes', 'file', 'activity']) { await h.ev(C('sub-' + sub)); await chipCheck(); }
+          views++;
+        }
+        if (await h.ev(C('tab-all'))) { await chipCheck(); await h.ev(`(() => { const e = document.querySelector('.tv .at-row'); if (e) e.click(); return true; })()`); await chipCheck(); views++; }
+        await h.ev(C('tab-chat')); await chipCheck();
+        const recs = await h.ev(`Object.values(window.__proto.W.mgrs[${JSON.stringify(mid)}].recs).filter((r) => r.goal === ${JSON.stringify(gid)}).map((r) => r.id)`);
+        for (const rid of recs) { await h.ev(C('rail-rec-' + rid)); await h.ev(C('dr-close')); views++; }
+        if (await h.ev(C('goal-menu'))) await h.ev(`(() => { const s = document.querySelector('#proto [data-act="menu-close"]'); if (s) s.click(); return true; })()`);
+        if (mid === 'dl' && gid === 'checkout') await shotIt(h, 'goal-checkout');
+        if (mid === 'dl' && gid === 'green') await shotIt(h, 'goal-green');
+      }
+      await step(h, 'overview with its chat ' + mid, C('nav-home'));
+      await step(h, 'no Needs you section, chat beside the goals', `!document.querySelector('.needs') && !!document.querySelector('.ovw .ovchat #ws-input, .ovw .ovchat .resp')`);
+      if (mid === 'dl') await shotIt(h, 'ws-chat');
+      await step(h, 'overview again', C('nav-home')); await chipCheck();
+      await h.ev(C('handled')); await h.ev(C('dr-close'));
+      await step(h, 'settings ' + mid, C('settings'));
+    }
+    await step(h, 'back to Delivery', C('nav-mgr-dl'));
+    let n = 0;
+    while (await h.ev('window.__proto.W.events.length')) { await h.ev(`document.querySelector('#next').click()`); n++; await sleep(60); if (n > 30) throw new Error('events never ran out'); }
+    await shotIt(h, 'home-dl-after-events'); await chipCheck();
+    if (await h.ev(`!!document.querySelector('#proto .toast')`)) throw new Error('something popped up while events ran');
+    if (badChips) throw new Error(`${badChips} of ${chips} chips are not the one clickable chip`);
+    await h.ev(`document.querySelector('[data-theme="light"]').click()`);
+    await shotIt(h, 'home-dl-light');
+    await h.ev(`document.querySelector('[data-theme="dark"]').click()`);
+    await step(h, 'palette by key', `(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true })); return !!document.querySelector('.palette'); })()`);
+    await step(h, 'palette closes', `(() => { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return !document.querySelector('.palette'); })()`);
+    const clock = await h.ev('(() => { window.__proto.S.auto = true; for (let i = 0; i < 3; i++) window.__proto.tick(); return window.__proto.W.clock; })()');
+    results.push({ id: 'explore', ok: h.errors.length === 0, ms: Date.now() - t0, err: h.errors.slice(), note: `${views} task and job views opened, ${chips} chips checked (all the same chip), ${n} events fired, clock ${clock}` });
+  } catch (e) {
+    await h.shot(join(shots, 'FAIL-explore.png')).catch(() => {});
+    results.push({ id: 'explore', ok: false, ms: Date.now() - t0, err: [e.message, ...h.errors] });
+  }
+}
+
+async function indexCheck(h) {
+  h.errors.length = 0;
+  await h.go(`${base}/index.html?r=${++reload}`);
+  const t0 = Date.now();
+  try {
+    await h.shot(join(shots, 'index.png'), 'body');
+    const ids = await h.ev(`[...document.querySelectorAll('.ucl a')].map((a) => new URL(a.href).hash.replace('#uc=', ''))`);
+    const hist = await h.ev(`[...document.querySelectorAll('.hist a')].map((a) => a.getAttribute('href'))`);
+    await h.go(`${PAGE}?r=${++reload}#auto=off`);
+    const known = await h.ev('window.__proto.UC');
+    const missing = ids.filter((x) => !known.includes(x));
+    const unlisted = known.filter((x) => !ids.includes(x));
+    for (const href of hist) await h.go(`${base}/${href}?r=${++reload}`);
+    const ok = !missing.length && !unlisted.length && h.errors.length === 0;
+    results.push({ id: 'index', ok, ms: Date.now() - t0, err: [...(missing.length ? ['index links unknown ids: ' + missing] : []), ...(unlisted.length ? ['ids not linked from index: ' + unlisted] : []), ...h.errors], note: `${ids.length} scenario links, ${hist.length} history pages load` });
+  } catch (e) { results.push({ id: 'index', ok: false, ms: Date.now() - t0, err: [e.message, ...h.errors] }); }
+}
+
+const h = await launch();
+try {
+  for (const id of only || Object.keys(FLOWS)) if (FLOWS[id]) await runFlow(h, id);
+  if (!only || only.includes('explore')) await explore(h);
+  if (!only || only.includes('index')) await indexCheck(h);
+} finally { h.close(); }
+for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.id.padEnd(10)} ${String(r.ms).padStart(6)} ms${r.note ? '  ' + r.note : ''}${r.err && r.err.length ? '\n      ' + r.err.join('\n      ') : ''}`);
+const bad = results.filter((r) => !r.ok).length;
+console.log(bad ? `${bad} of ${results.length} FAILED` : `ALL ${results.length} PASSED, NO ERRORS`);
+process.exit(bad ? 1 : 0);

@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Assemble the self-contained desktop prototype, the index, and the round-1 history page.
+
+Usage: python3 build_goals.py <outdir> [<outdir> ...]
+"""
+import html
+import pathlib
+import sys
+
+P = pathlib.Path(__file__).resolve().parent
+CSS = (P / 'goals.css').read_text()
+SVG = (P / 'svg.html').read_text()
+JS = (P / 'goals.js').read_text()
+ROUND1 = (P / 'round1-index.html').read_text()
+assert '</script' not in JS.lower(), 'inline script must not close itself'
+
+PROTO = 'manager-goals-desktop.html'
+
+# Mirrors UC in goals.js; the smoke test fails when an id here is unknown there, or the reverse.
+USE_CASES = [
+    ('Decide', [
+        ('merge', 'Approve a merge', 'Delivery › Ship the checkout redesign. The reply box names the pull request with its chip; merging takes a second click.'),
+        ('reject', 'Send a merge back with a note', 'Write what should change in the reply box. A task works on it and the merge question comes back.'),
+        ('ghmerge', 'Merge on GitHub instead', 'Merge it on GitHub; when the merge lands there, the question here closes by itself.'),
+        ('onebyone', 'Answer two questions, one by one', 'Mobile app › Notifications v2 asks two things; the second takes the first one’s place.'),
+        ('delegate', 'Let the workspace decide', 'Triage asks about 12 stale issues; “You decide” takes its recommendation.'),
+        ('enable', 'Turn on an automation', 'Weekly dependency updates stay off until your second click.'),
+        ('design', 'Review a finished design', 'Open the design in the task’s tab; accept it or write what should change, and a revision comes back.'),
+        ('retry', 'Retry a failed task', 'The cart badge fix failed; retry it on the CI image and watch it report back.'),
+        ('signin', 'Sign in again', 'Mobile app’s App Store Connect session expired; the upload resumes after you sign in.'),
+        ('handoff', 'Hand work to another workspace', 'Triage found the login email bug but cannot write to storefront; it becomes a goal in Delivery.'),
+    ]),
+    ('Follow the work', [
+        ('taskview', 'Open a task and see its code changes', 'Tasks on the right carry their PR chips; one opens in a tab next to Chat, on its changes.'),
+        ('single', 'A goal with one task', 'Its tab sits next to Chat from the start, so the changes are one click away.'),
+        ('evidence', 'From a question to its evidence and back', '“See the changes” opens the diff with the question still below it.'),
+        ('recurring', 'A recurring job reports in', 'The hourly smoke test turns its goal white; its runs live under Recurring.'),
+        ('manytasks', 'A goal with hundreds of tasks', 'Hundreds of reviews in one goal: the list keeps to what is running and the latest three; All tasks holds the rest, with filters and search.'),
+        ('limit', 'Hit a usage limit and keep going', 'A quiet (i) by the workspace name; the backup carries on, and you can switch back.'),
+        ('notify', 'Something new needs you while you work', 'Docs site turns bold in the sidebar while you read another goal. Nothing pops up.'),
+        ('pause', 'Pause a workspace', 'For an hour, until tomorrow, or until you resume; updates wait for you.'),
+        ('pausegoal', 'Pause or close a goal', 'The goal’s own controls sit at its top.'),
+        ('reviewtab', 'See a review’s result and comments', 'A review task opens on its result and findings, with its proposed inline comments and the GitHub comments (planned).'),
+    ]),
+    ('Talk', [
+        ('goalchat', 'Ask a goal how it is going', 'The answer stays in that goal’s chat.'),
+        ('taskchat', 'Talk to a running task', 'Write to it from its tab; it answers in its Activity.'),
+        ('addproject', 'Ask the workspace to add a project', 'The chat beside the goals handles setup: projects, rules, recurring work.'),
+        ('setup', 'Set up recurring work from the chat', 'A morning summary becomes an ongoing goal of its own.'),
+        ('sentence', 'Start a goal from a sentence', 'Its chat opens; the manager plans, works, asks and brings a merge.'),
+        ('route', 'A loose message finds its goal', 'A question about search goes to “Make search faster”, after you confirm.'),
+    ]),
+    ('Notes: changes go straight to main', [
+        ('nt-landed', 'See what changed on main', 'No pull request, no merge: each change lands on main, and its card names every doc it touched.'),
+        ('nt-owners', 'Give action items an owner, one by one', 'Two action items from a filed meeting need owners; todo.md updates on main.'),
+        ('nt-calendar', 'Approve a calendar reminder', 'Calendar changes always ask first, with a second click.'),
+        ('nt-calc', 'A quick sum stays in the chat', 'Worked out in the chat beside the goals, and written into the notes only when you say “save it”.'),
+        ('nt-capture', 'Save a fact in one sentence', 'One line in the chat beside the goals lands in the right doc on main.'),
+        ('nt-revert', 'Undo a change on main', 'Every change can be reverted from its card.'),
+        ('nt-prep', 'Get a one-page meeting prep', 'Two weeks of notes become one page on main, summed up in the chat.'),
+        ('nt-pick', 'Choose from a comparison', 'A research doc on main; your pick is written into it.'),
+    ]),
+    ('Workspaces', [
+        ('tour', 'Visit all five workspaces', 'Delivery, Notes, Mobile app, Triage and Docs site, each with its own goals and chats.'),
+        ('newws', 'Create a new workspace', 'Pick what it is for, a first goal and projects; its manager starts and asks its first question.'),
+        ('settings', 'Change how much a workspace does alone', 'Projects, autonomy, rules, notifications, checks, agent and memory on one page.'),
+        ('palette', 'Find anything with ⌘K', 'Every workspace’s goals, tasks and pull requests.'),
+        ('empty', 'Nothing needs you', 'Docs site on a calm afternoon.'),
+    ]),
+]
+
+HEAD = '''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+{css}
+</style>
+</head>
+<body>
+'''
+
+
+def topbar(current):
+    links = [('index.html', 'Overview'), (PROTO, 'Desktop prototype')]
+    nav = ''.join('<a href="%s"%s>%s</a>' % (h, ' aria-current="page"' if h == current else '', t) for h, t in links)
+    return ('<header class="doc-top"><a class="brand" href="index.html">Workspaces and goals</a>'
+            '<nav aria-label="Pages">%s</nav><span class="grow"></span>'
+            '<span class="seg" role="group" aria-label="Theme"><button type="button" data-theme="dark" aria-pressed="true">Dark</button>'
+            '<button type="button" data-theme="light" aria-pressed="false">Light</button></span></header>\n') % nav
+
+
+THEME_JS = '''<script>
+document.addEventListener('click', function (ev) {
+  var th = ev.target.closest('[data-theme]'); if (!th) return;
+  document.documentElement.classList.toggle('light', th.dataset.theme === 'light');
+  document.querySelectorAll('[data-theme]').forEach(function (b) { b.setAttribute('aria-pressed', String(b === th)); });
+});
+if (/theme=light/.test(location.hash)) { document.documentElement.classList.add('light'); document.querySelectorAll('[data-theme]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.theme === 'light')); }); }
+</script>
+'''
+
+
+def proto_page():
+    body = topbar(PROTO) + '''<main class="wrapdoc">
+<h1 class="ptitle">Workspaces, goals, and a chat for each</h1>
+<p class="lede">Five workspaces on one afternoon. Every goal holds its tasks, pull requests, files and recurring work, and has its own chat; questions wait in its reply box. Click anything: what you do sticks, and new things arrive while you work, about one every twenty seconds. Pick a scenario for a one-line hint.</p>
+<div class="ctl"><span>Time</span><span class="clock" id="clock">12:10</span><button class="btn btn-quiet" id="next" type="button">Next event</button><button class="btn btn-ghost" id="auto" type="button" aria-pressed="true">Stop the clock</button><button class="btn btn-ghost" id="reset" type="button">Start the afternoon over</button><span id="left"></span></div>
+<div class="uc" id="uc" aria-label="Scenarios"></div>
+<div class="hint" id="hint" hidden></div>
+<div id="proto"></div>
+</main>
+'''
+    return (HEAD.format(title='Workspaces and goals · desktop prototype · design (2026-11-26)', css=CSS) + SVG + body
+            + '<script>\n' + JS + '\n</script>\n</body>\n</html>\n')
+
+
+def index_page():
+    groups = []
+    for name, items in USE_CASES:
+        rows = ''.join('<a href="%s#uc=%s"><b>%s</b><span>%s</span></a>' % (PROTO, i, html.escape(l), html.escape(d)) for i, l, d in items)
+        groups.append('<h3>%s</h3>%s' % (html.escape(name), rows))
+    body = topbar('index.html') + '''<div class="ix">
+<p class="kicker">Manager design · 26 Nov 2026 · local only</p>
+<h1>Workspaces, goals, and a chat for each</h1>
+<p>One deep, clickable desktop prototype. A workspace has a manager, a workspace chat for setting things up, and goals. Every task, pull request, file, recurring job and question belongs to a goal, and each goal has its own chat, so updates about one thing never bury another.</p>
+<a class="big" href="%s">Open the desktop prototype →</a>
+<h2>What changed after your latest review</h2>
+<ul>
+<li><b>Nothing pops up.</b> Updates and questions no longer appear as notifications inside cezar. What needs you turns bold in the sidebar and waits there, and questions wait in their goal’s reply box. Phone and desktop notifications, outside cezar, stay a setting per goal.</li>
+<li><b>A goal can hold hundreds of tasks.</b> “Keep pull requests reviewed” now has 385 reviews since August, and “Keep main green” 118 nightly runs. The task list beside the chat shows what is running and the latest three, then “381 earlier · All tasks”.</li>
+<li><b>All tasks</b> is a tab next to Chat once a goal has more than eight tasks: every task by day, newest first, with filters (Running, Failed, With findings, Clean), search and 40 at a time. A task opened from it closes back to the list.</li>
+<li><b>Recurring work shows its last 30 runs</b> as a strip that stays quiet unless a run failed. The job’s page counts every run since it started and opens them all.</li>
+<li><b>The chat stays short.</b> It posts only the runs that need you, and one line at the top says how many came before, with a link to all of them.</li>
+</ul>
+<h2>Earlier in this round</h2>
+<ul>
+<li><b>The overview drops “Needs you”.</b> The sidebar already shows what needs you, in bold. The overview is now the goals table, with the workspace chat beside it at a third of the width, so setup, quick facts and new goals happen next to the goals they touch.</li>
+<li><b>A second kind of workspace: Notes.</b> Its notes repo is trunk-based, so there is no pull request and no merge gate. Each change lands on main, its card in the chat names every doc it touched, and any change can be reverted. Built from the use cases of a real notes manager (filing meetings, preparing summaries, quick facts, research, paperwork, money), with made-up content.</li>
+<li><b>Review results are easy to find.</b> A review task opens on its result and findings, and a verdict pill (Clean, 1 important, Reviewing) sits on the task row, the tab and the chat card. Proposed inline comments and the comments from GitHub have their place there too, marked Planned.</li>
+<li><b>One chip everywhere.</b> Every PR, commit and file chip is the same clickable chip, as in the cockpit, wherever it appears.</li>
+<li><b>The PR-based docs workspace is now “Docs site”,</b> so the two kinds of docs work stay apart.</li>
+<li><b>A merge question names its pull request</b> (chip, title, checks); merging on GitHub closes the question by itself.</li>
+<li><b>No type line and no step chips;</b> the goals table shows Work instead of made-up progress.</li>
+<li><b>The backup account is a quiet (i)</b> by the workspace name; Settings and your phone are back in the sidebar footer.</li>
+<li><b>Questions live in the reply box,</b> one at a time (“1 of 2”). There is no “Not now”: you answer with a button, write your own answer, or let the workspace decide.</li>
+<li><b>Tasks open in tabs next to the chat,</b> with their changes, activity and files. A goal with a single task keeps that tab ready, so its changes are one click away; nothing else is shown until you ask.</li>
+<li><b>The work list is tasks with PR chips,</b> the same chips the cockpit uses today. Pull requests and files no longer have a list of their own.</li>
+<li><b>Needs you is bold white.</b> The dots are gone everywhere.</li>
+<li><b>A goal’s controls sit at its top:</b> Pause goal, and ⋯ for its settings and Close.</li>
+<li><b>Managers are now workspaces,</b> each with a workspace chat for projects, rules and recurring work. New work typed there becomes a goal, after you confirm.</li>
+<li><b>The step-by-step bar is gone.</b> Scenarios show a one-line hint above the frame instead.</li>
+</ul>
+<h2>How it is organised</h2>
+<ul>
+<li><b>A workspace’s overview</b> is its goals table (where each goal stands, its work, the next step, its last update) with the workspace chat beside it. What needs you is bold in the sidebar.</li>
+<li><b>A goal</b> says what it is for, where it stands and what comes next. Below that, its chat and its tasks in tabs; on the right, when there is more than one task, the tasks with their PR chips and the goal’s recurring work.</li>
+<li><b>Two kinds of workspace.</b> Code workspaces work through pull requests, so a merge is your call. A notes workspace is trunk-based: changes land on main, the chat shows which docs changed, and anything can be reverted.</li>
+<li><b>Nothing interrupts you.</b> What needs you is bold in the sidebar, new updates turn their goal white, and questions wait in the reply box until you get to them.</li>
+<li><b>Long-running goals stay light.</b> The task list keeps to what is running and the latest few; All tasks holds everything else, and recurring work shows its recent runs as a strip.</li>
+<li><b>Power stays one step away:</b> ⌘K finds any goal, task or pull request in any workspace.</li>
+</ul>
+<p class="soft">Noted for later, out of scope here: cards a workspace can add to its overview (a GitHub card, say), and switching between a workspace’s repositories.</p>
+<h2>Scenarios to click through</h2>
+<p>Each link opens the prototype at the right place, with a one-line hint above the frame. If the afternoon has already moved past it, that scenario starts over.</p>
+<div class="ucl">%s</div>
+<h2>Earlier rounds</h2>
+<p>Round 1 explored five calm concepts; this prototype grew out of Goals and its table. The phone version and the written spec come later.</p>
+<ul class="hist">
+<li><a href="round-1-overview.html">Round 1 overview</a>: the principles, why Now piles up, the comparison and the round-1 recommendation.</li>
+<li><a href="concept-1-today-recommended.html">Today</a>: one sentence, one decision, five goals. The calm column.</li>
+<li><a href="concept-2-focus.html">Focus</a>: one decision fills the screen; the next appears when you act.</li>
+<li><a href="concept-3-goals.html">Goals</a>: outcomes in plain lines, tasks and pull requests only inside. The seed of this prototype.</li>
+<li><a href="concept-4-brief.html">Brief</a>: a chief of staff’s note, three points with one button each.</li>
+<li><a href="concept-5-quiet.html">Quiet</a>: one line that grows only when needed.</li>
+</ul>
+</div>
+''' % (PROTO, ''.join(groups))
+    return HEAD.format(title='Workspaces and goals · design (2026-11-26)', css=CSS) + body + THEME_JS + '</body>\n</html>\n'
+
+
+def round1_page():
+    banner = ('<div style="padding:10px 24px;border-bottom:1px solid #2a2a2a;font:13px/1.5 system-ui,sans-serif;color:#a3a3a3">'
+              'Round 1 overview, kept for history. The current design is <a href="index.html" style="color:inherit">the workspaces and goals prototype</a>.</div>')
+    assert '<body>' in ROUND1
+    return ROUND1.replace('<body>', '<body>\n' + banner, 1)
+
+
+def main(outs):
+    pages = {PROTO: proto_page(), 'index.html': index_page(), 'round-1-overview.html': round1_page()}
+    for out in outs:
+        d = pathlib.Path(out)
+        d.mkdir(parents=True, exist_ok=True)
+        for name, text in pages.items():
+            (d / name).write_text(text)
+        print('wrote', ', '.join(sorted(pages)), 'to', d)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    main(sys.argv[1:])
