@@ -1012,7 +1012,7 @@ const NO_HOLDS: AccountHolds = { deadline: new Set(), inFlight: new Set() };
  *    it blocks fresh work but not other resumes. Blocking those deadlocked a live workspace.
  */
 function accountHeldFor(
-  run: Pick<RunRecord, 'runner' | 'agentProfile' | 'status' | 'autoResumeAttempts'>,
+  run: Pick<RunRecord, 'runner' | 'agentProfile' | 'status' | 'autoResumeAttempts' | 'autoResumeWindowOpen'>,
   holds: AccountHolds,
   fallbackRunner: RunnerId,
   accounts?: AccountResolution,
@@ -1072,9 +1072,10 @@ export interface AccountResolution {
  *
  * The hold exists to stop NEW work walking into a closed window. A resume is not new work.
  */
-function resumeInFlight(run: Pick<RunRecord, 'status' | 'autoResumeAttempts'>): boolean {
+function resumeInFlight(run: Pick<RunRecord, 'status' | 'autoResumeAttempts' | 'autoResumeWindowOpen'>): boolean {
+  // Once the resumed session has observed the window open, nothing is left to test (#2525).
   return (
-    run.autoResumeAttempts !== undefined && (run.status === 'queued' || run.status === 'running')
+    run.autoResumeAttempts !== undefined && !run.autoResumeWindowOpen && (run.status === 'queued' || run.status === 'running')
   );
 }
 
@@ -1163,6 +1164,8 @@ function formatWakeInstant(at: Date): string {
 }
 
 export interface StartRunInput {
+  /** Resolved task tags (spec 2026-11-23-task-tags). A lens only: the engine never reads them. */
+  tags?: RunRecord['tags'];
   /** Internal scheduled launch identity, persisted before any naming or execution side effect. */
   scheduledLaunch?: { id: string; provenance: NonNullable<RunRecord['automationTrigger']>; binding: NonNullable<RunRecord['deferredBinding']> };
   /** Internal child admission: inherit the launch guard without the scheduler's run identity. */
@@ -2251,6 +2254,7 @@ export class RunManager {
       if (planUsageAccount && !(ledgerProvider === 'codex' && attributionDisabled)) {
         try { recordUsageObservation(planUsageAccount, observation); } catch { /* metadata only */ }
       }
+      this.markResumeWindowOpen(runId, observation);
       if (!usageProvider) return;
       try {
         if (usageProvider === 'codex') {
@@ -2278,6 +2282,16 @@ export class RunManager {
       ...(onUsageWindows ? { onUsageWindows } : {}),
       ...(planUsageAccount ? { planUsageAccount } : {}),
     };
+  }
+
+  /** A resumed run that observes an open window (some `allowed`, none `blocked`) has proven it, so its
+   *  in-flight account hold ends now instead of at turn end (#2525). Deadline holds are untouched. */
+  private markResumeWindowOpen(runId: string, observation: UsageWindowsObservation): void {
+    const run = this.store.getRun(runId);
+    if (!run || !resumeInFlight(run) || run.autoResumeReason === 'transient') return;
+    const w = observation.windows;
+    if (!w.some((x) => x.status === 'allowed') || w.some((x) => x.status === 'blocked')) return;
+    this.store.updateRun(runId, { autoResumeWindowOpen: true });
   }
 
   startRun(
@@ -2312,6 +2326,7 @@ export class RunManager {
       // The composer's per-task account (spec 2026-07-29-agent-profiles). Persisted at creation
       // so a queued run picks it up at dequeue and every later resume reads the same answer.
       agentProfile: input.agentProfile,
+      ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
       // Snapshotted only when on: an absent snapshot already means "this task never uses fallback".
       // A manager's task falls back within the manager's own allowed accounts (spec 2026-10-31-managers).
       // An allowed-accounts list never falls back outside itself, so `[]` means no fallback at all.
@@ -3767,6 +3782,9 @@ export class RunManager {
       /** Live read of the automation store (#1980): an agent's own dispatch under a tree its
        *  automation launched is refused while that automation is paused. Graph nodes are exempt. */
       automationPaused?: (automationId: string) => boolean;
+      /** The child's task tags, resolved by the route from `input.tags` (spec 2026-11-23-task-tags).
+       *  Never the parent's: a child gets tags only through `--tag` (D13). */
+      tags?: RunRecord['tags'];
     } = {},
   ): { id: string; branch?: string } | { refused: string } {
     if (!this.dispatchEnabled()) return { refused: 'dispatch is disabled on this cockpit (CEZ_DISPATCH=0) — the operator turned it off. Do not substitute sub-agents or do the delegated work yourself: stop and report that dispatch is disabled.' };
@@ -3858,6 +3876,7 @@ export class RunManager {
       runner: childRunner,
       ...(childModel ? { model: childModel } : {}),
       ...(childAccount ? { agentProfile: childAccount } : {}),
+      ...(opts.tags && opts.tags.length > 0 ? { tags: opts.tags } : {}),
       autonomous: true,
       dispatch: {
         rootRunId,
@@ -4580,7 +4599,7 @@ export class RunManager {
     }
     // `clearAutoResume` above retired the reason with the deadline; the resume in flight keeps it,
     // so `accountHolds` knows a transient retry holds no account.
-    this.store.updateRun(runId, { autoResumeAttempts: attempts, autoResumeReason: reason });
+    this.store.updateRun(runId, { autoResumeAttempts: attempts, autoResumeReason: reason, autoResumeWindowOpen: undefined });
     this.store.appendEvent(runId, {
       type: 'lifecycle',
       message: reason === 'transient'
@@ -4843,7 +4862,7 @@ export class RunManager {
    *  notification re-derives every participant's queue reasons, so only hold inputs notify (#1340). */
   private readonly holdInputs = new Map<string, string>();
   private readonly onRunHoldInputs = (run: RunRecord) => {
-    const inputs = JSON.stringify([run.status, run.autoResumeAt, run.autoResumeAttempts, run.autoResumeReason, run.runner, run.agentProfile]);
+    const inputs = JSON.stringify([run.status, run.autoResumeAt, run.autoResumeAttempts, run.autoResumeReason, run.autoResumeWindowOpen, run.runner, run.agentProfile]);
     if (this.holdInputs.get(run.id) === inputs) return;
     this.holdInputs.set(run.id, inputs);
     this.onQueueHoldChange();
@@ -5077,7 +5096,7 @@ export class RunManager {
     const run = this.store.getRun(runId);
     if (!run) return;
     if (run.autoResumeAt !== undefined || run.autoResumeAttempts !== undefined || run.autoResumeReason !== undefined) {
-      this.store.updateRun(runId, { autoResumeAt: undefined, autoResumeAttempts: undefined, autoResumeReason: undefined });
+      this.store.updateRun(runId, { autoResumeAt: undefined, autoResumeAttempts: undefined, autoResumeReason: undefined, autoResumeWindowOpen: undefined });
     }
   }
 
@@ -6987,7 +7006,7 @@ export class RunManager {
         // 2026-08-03-auto-resume-after-usage-limit). `settleSuccess` does the same for a run that
         // finishes outright; this covers the far more common "parked for the user" ending.
         if (this.store.getRun(runId)?.autoResumeAttempts !== undefined) {
-          this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined });
+          this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined, autoResumeWindowOpen: undefined });
         }
         // A nudged turn did NOT park, so it must not report that it did: the handoff file is
         // the rolling context the agent reads back on resume (spec 007), not a log, and an
@@ -9745,7 +9764,7 @@ export class RunManager {
         }
         // The window is proven open — see the twin in `runContinuation`.
         if (this.store.getRun(runId)?.autoResumeAttempts !== undefined) {
-          this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined });
+          this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined, autoResumeWindowOpen: undefined });
         }
         // Cez's own heartbeat — the handoff stays current even when the
         // agent forgets to write (spec 007).
@@ -10434,6 +10453,7 @@ export class RunManager {
         currentStepId: undefined,
         autoResumeAttempts: undefined,
         autoResumeReason: undefined,
+        autoResumeWindowOpen: undefined,
       });
       this.store.appendEvent(runId, {
         type: 'lifecycle',
@@ -10465,6 +10485,7 @@ export class RunManager {
       // creep toward the cap forever and stop resuming for no reason anyone could see.
       autoResumeAttempts: undefined,
       autoResumeReason: undefined,
+      autoResumeWindowOpen: undefined,
     });
     this.store.appendEvent(runId, {
       type: 'lifecycle',
