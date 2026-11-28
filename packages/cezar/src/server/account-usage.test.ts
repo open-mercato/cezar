@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentAccountsPath } from '../paths.ts';
+import { recordUsageObservation } from '../usage-ledger/recorder.ts';
 
 const probe = vi.fn();
 vi.mock('../core/codex-usage-probe.ts', () => ({ probeCodexUsageDetailed: (...a: unknown[]) => probe(...a) }));
@@ -45,6 +46,17 @@ describe('account usage (#1745)', () => {
     const row = await find('codex:work', 'codex:work');
     expect(row).toMatchObject({ status: 'ok', source: 'probe', windows: [{ kind: 'five-hour', usedPercent: 42, resetsAt: new Date(1_800_003_600_000).toISOString() }] });
     expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an allowed Claude account from its last ledger reading, never probing', async () => {
+    seed({ 'claude:default': true });
+    const now = Date.now();
+    recordUsageObservation({ key: 'claude:default' }, { provider: 'claude', source: 'claude-stream', observedAt: now, windows: [
+      { id: 'five_hour', kind: 'five-hour', applicability: 'all', models: [], resetsAt: now + 3_600_000, durationMinutes: 300, usedPercent: 63, status: 'allowed', observedAt: now },
+    ] });
+    const row = await find('claude:default');
+    expect(row).toMatchObject({ status: 'ok', source: 'ledger', windows: [{ kind: 'five-hour', usedPercent: 63 }] });
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it.each(['login-expired', 'forbidden', 'rate-limited', 'unreachable', 'unavailable'] as const)('maps %s to its own non-fatal status', async (reason) => {

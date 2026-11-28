@@ -19,7 +19,7 @@ export const USAGE_HELP = `cez usage — which tasks and managers used your Clau
   reset time). Only accounts the user switched on in Settings → Agent accounts ("Allow agents to
   check this account's usage") are queried; the rest say "not allowed". Numbers only, never a
   credential. For an occasional check before a large task, never in a loop. Needs CEZ_API_URL
-  (set inside a task) and, on a multi-project cockpit, CEZ_PROJECT_ID.`;
+  (set inside a task); accounts are workspace-wide, so CEZ_PROJECT_ID is not needed.`;
 
 export interface UsageCliEnv { CEZ_API_URL?: string; CEZ_TASK_ID?: string }
 
