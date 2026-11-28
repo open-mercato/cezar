@@ -361,7 +361,7 @@ const streak = (h) => `<span class="streak" title="The last ${Math.min(30, h.len
 function smokeReport(m) { const r = m.recs.smoke; r.last = `${now()} · 38 checks passed`; r.runs.unshift(`${now()} · passed`); if (r.hist) r.hist.unshift('p'); if (r.total) r.total++; post(m, 'green', { who: 'rec', rec: 'smoke', text: 'Smoke test passed: 38 checks in 41 seconds.' }); }
 
 /* ============================== state ============================== */
-function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {}, pList: false, pws: false, rvOpen: {}, rvWhy: {}, rvEdit: null, rvOwn: null, rvJump: null }; }
+function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {}, pList: false, pws: false, ptab: 'manager', rvOpen: {}, rvWhy: {}, rvEdit: null, rvOwn: null, rvJump: null }; }
 
 /* ============================== derived ============================== */
 const RANK = { connector: 0, merge: 0, approve: 0, job: 0, signin: 1, failure: 2, handoff: 3, question: 3, go: 3, review: 4, enable: 5 };
@@ -878,7 +878,7 @@ function overview() {
 }
 
 /* ============================== rendering: goal and workspace chat ============================== */
-const KLABEL = { connector: 'Needs your approval', merge: 'Needs your approval', enable: 'Needs your approval', approve: 'Needs your approval', job: 'Needs your approval', question: 'Needs your answer', review: 'Ready for your review', failure: 'A task failed', signin: 'Needs a sign-in', handoff: 'Needs your call', go: 'Needs your go-ahead', route: 'Where should this go?' };
+const KLABEL = { connector: 'Needs your approval', merge: 'Needs your approval', enable: 'Needs your approval', approve: 'Needs your approval', job: 'Needs your approval', question: 'Needs your answer', review: 'Ready for your review', failure: 'A task failed', signin: 'Needs a sign-in', handoff: 'Needs your call', go: 'Needs your go-ahead', route: 'Where should this go?', send: 'Ready to send' };
 const PH = { connector: 'Or say what you want instead…', merge: 'Or say what should change before it merges…', review: 'Or say what should change…', enable: 'Or say what you want instead…', approve: 'Or say what you want instead…', job: 'Or say what you want instead…', failure: 'Or tell it what to try instead…', handoff: 'Or say what to do instead…', signin: 'Or write to the workspace…', go: 'Or add a note…', question: 'Or answer in your own words…', route: 'Or say something else…' };
 function responseArea(m, gid, mode, t) {
   const decs = openDecs(m, gid);
@@ -1166,7 +1166,7 @@ function chrome() {
 
 /* ============================== actions ============================== */
 function go(view, mgr, goal) {
-  S.pws = view === 'ws'; S.pList = false;
+  S.pws = view === 'ws'; S.pList = false; S.ptab = 'manager';
   if (view === 'ws') view = 'home';
   if (mgr) S.mgr = mgr;
   S.view = view; S.goal = goal || null; S.tab = 'chat'; S.sub = '';
@@ -1203,6 +1203,10 @@ function act(el) {
     case 'p-back': phoneBack(); break;
     case 'p-wschat': go('ws'); break;
     case 'p-tasks': S.tab = 'tasks'; S.prevTab = null; break;
+    case 'p-tab': phoneTab(v); S.flags['ptab_' + v] = true; break;
+    case 'p-settings': go('settings'); break;
+    case 'p-open-dec': { const [mid, did] = id.split(':'); const d = W.mgrs[mid].decs[did]; if (!d) break; if (d.goal === '__ws') go('ws', mid); else go('goal', mid, d.goal); if (d.kind === 'send' && d.task) openTask(W.mgrs[mid], d.task, 'draft'); S.flags.nowOpened = true; break; }
+    case 'p-open-task': { const [mid, tid] = id.split(':'); const mm = W.mgrs[mid]; openTask(mm, tid); S.ptab = 'manager'; S.prevTab = null; S.flags.ptaskOpened = true; break; }
     case 'tab': { const from = S.tab; S.prevTab = null; if (v === 'chat') { S.tab = 'chat'; S.forceBottom = true; const g = m.goals[S.goal]; if (g) g.tabNew = false; } else if (v === 'all') { S.tab = 'all'; S.flags.atList = true; } else { openTask(m, v); if (from === 'tasks') S.prevTab = 'tasks'; } break; }
     case 'tab-close': S.tab = S.prevTab || 'chat'; S.prevTab = null; S.forceBottom = S.tab === 'chat'; break;
     case 'at-open': openTask(m, id); S.prevTab = 'all'; S.flags.atOpened = true; break;

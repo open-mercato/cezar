@@ -70,14 +70,48 @@ function phoneGoal(m) {
   const body = S.tab === 'tasks' ? `<div class="scroll ptasks" data-keep="p-tasks-${g.id}">${rail(m, g, ts, recs)}</div>` : `<div class="conv" data-keep="conv-${g.id}">${g.chat.map((c) => msgHTML(m, c)).join('')}</div>`;
   return { html: `${ptop(m.name, g.title, '', right, others)}${head}${seg}${body}`, foot: responseArea(m, g.id, S.tab === 'tasks' ? 'all' : 'goal') };
 }
+/* The app's bottom bar (PhoneBottomBar): Now · Tasks · Manager · More, Manager the default here. */
+function phoneBar() {
+  const n = W.morder.reduce((a, id) => a + loudDecs(W.mgrs[id]).length, 0);
+  const tab = (k, label, icon, extra) => `<button class="pbar-i ${S.ptab === k ? 'on' : ''}" data-act="p-tab" data-v="${k}" data-uc="pbar-${k}" ${S.ptab === k ? 'aria-current="page"' : ''}${extra || ''}>${I(icon, 's20')}<span>${label}</span>${k === 'now' && n ? `<b class="pbar-n" aria-hidden="true">${n > 99 ? '99+' : n}</b>` : ''}${k === 'manager' && n && S.ptab !== 'manager' ? '<i class="pbar-dot" aria-hidden="true"></i>' : ''}</button>`;
+  return `<nav class="pbar" aria-label="App">${tab('now', 'Now', 'cdot', n ? ` aria-label="Now, ${n} ${n === 1 ? 'thing needs' : 'things need'} you"` : '')}${tab('tasks', 'Tasks', 'lchecks')}${tab('manager', 'Manager', 'bot')}${tab('more', 'More', 'more')}</nav>`;
+}
+function phoneNow() {
+  const rows = W.morder.flatMap((id) => { const m = W.mgrs[id]; return loudDecs(m).map((d) => ({ m, d })); });
+  const row = ({ m, d }) => { const g = G(m, d.goal); return `<button class="pnow" data-act="p-open-dec" data-id="${m.id}:${d.id}" data-uc="now-${d.id}">${avatar(28, m.color)}<span class="grow"><span class="pn-k">${esc(m.name)} · ${esc(g ? g.title : '')}</span><span class="pn-q">${esc(d.kind === 'send' ? chatQ(m, d) : d.q)}</span><span class="pn-s">${esc(KLABEL[d.kind] || 'Needs you')} · ${esc(d.at)}</span></span>${I('chev', 's14 soft')}</button>`; };
+  return `${ptop('', 'Now', 'What needs you, across your workspaces', '')}<div class="scroll pbody" data-keep="p-now">${rows.length ? rows.map(row).join('') : '<p class="pempty"><b class="calm">Nothing needs you.</b><br>Your workspaces keep working; anything that needs you lands here.</p>'}</div>`;
+}
+function phoneTasks() {
+  const all = W.morder.flatMap((id) => Object.values(W.mgrs[id].tasks).map((t) => ({ m: W.mgrs[id], t })));
+  const liveT = all.filter(({ t }) => t.st === 'running' || t.st === 'queued');
+  const wait = all.filter(({ t }) => t.st === 'waiting' || t.st === 'failed');
+  const recent = all.filter(({ t }) => !LIVE.includes(t.st) && t.st !== 'failed' && !t.day).sort((a, b) => b.t.ord - a.t.ord).slice(0, 12);
+  const row = ({ m, t }) => { const p = t.pr && m.prs[t.pr]; return `<div class="ritem" role="button" tabindex="0" data-act="p-open-task" data-id="${m.id}:${t.id}" data-uc="ptask-${t.id}"><span class="dot ${tdot(t)}"></span><span class="grow"><span class="rt">${esc(t.t)}</span><span class="sub">${p ? prChip(p) : ''}${isReview(t) ? vdPill(t) : ''}<span>${esc(m.name)} · ${tlabel(t)} ${esc(t.at)}</span></span></span></div>`; };
+  const sec = (h, list) => (list.length ? `<div class="rsec"><h4>${h} <span class="cnt">${list.length}</span></h4>${list.map(row).join('')}</div>` : '');
+  return `${ptop('', 'Tasks', 'Started by your managers', '')}<div class="scroll pbody rail ptasks-all" data-keep="p-tasks-all">${sec('Running', liveT)}${sec('Waiting for you', wait)}${sec('Finished today', recent)}</div>`;
+}
+function phoneMore() {
+  const m = M();
+  const real = (act, label, icon, uc) => `<button class="pmore" data-act="${act}" data-uc="${uc}">${I(icon, 's18')}<span class="grow">${label}</span>${I('chev', 's14 soft')}</button>`;
+  const ph = (label, icon) => `<div class="pmore ph">${I(icon, 's18')}<span class="grow">${label}</span><span class="soft small">Not in this prototype</span></div>`;
+  return `${ptop('', 'More', '', '')}<div class="scroll pbody">${real('palette', 'Search everything', 'search', 'more-search')}${real('p-settings', `Settings for ${esc(m.name)}`, 'set', 'more-settings')}${real('new-ws', 'New workspace', 'plus', 'more-new-ws')}<div class="plab">In the app</div>${ph('Projects', 'file')}${ph('Inbox', 'msg')}${ph('Global settings', 'gear')}${ph('Your phone', 'phone')}</div>`;
+}
 function phoneView() {
   const m = M(); let html, foot = '';
+  const bar = S.view === 'settings' && S.ptab === 'manager' ? '' : phoneBar();
+  if (S.ptab === 'now') return `<div class="pscreen">${phoneNow()}</div>${bar}`;
+  if (S.ptab === 'tasks') return `<div class="pscreen">${phoneTasks()}</div>${bar}`;
+  if (S.ptab === 'more') return `<div class="pscreen">${phoneMore()}</div>${bar}`;
   if (S.pList) html = phoneList();
   else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
   else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
   else if (S.pws) { html = `${ptop(m.name, 'Workspace chat', esc(m.trunk ? 'Rules, records and recurring work' : 'Projects, rules and recurring work'), '')}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`; foot = responseArea(m, '__ws', 'ws'); }
   else html = phoneWorkspace(m);
-  return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>`;
+  return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>${bar}`;
+}
+function phoneTab(v) {
+  if (v === 'manager' && S.ptab === 'manager') { if (S.view === 'goal' && !['chat', 'tasks'].includes(S.tab)) S.tab = 'chat'; else if (S.view === 'goal' || S.pws || S.view === 'settings') go('home'); else S.pList = true; }
+  S.ptab = v; S.drawer = []; S.menu = null;
 }
 function phoneBack() {
   if (S.pList) return;
@@ -93,6 +127,7 @@ function phoneBack() {
 function reveal(uc) {
   const vis = () => [...document.querySelectorAll(`#proto [data-uc="${uc}"]`)].some((e) => e.getClientRects().length > 0);
   if (!isPhone() || vis()) return true;
+  if (S.ptab !== 'manager') { S.ptab = 'manager'; render(); if (vis()) return true; }
   const m = M();
   if (S.view === 'goal') {
     const tid = uc.replace(/^(tab-|rail-task-)/, '');
