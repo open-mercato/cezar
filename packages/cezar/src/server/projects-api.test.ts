@@ -1034,6 +1034,7 @@ describe('workspace projects API', () => {
         localHandoff: true,
         terminal: true,
         designMode: true,
+        designPicker: 'mirror',
         followups: false,
         phonePairing: true,
         singleProject: false,

@@ -24,3 +24,29 @@ export const designProxyResponseSchema = z.object({
   origin: z.string(),
 });
 export type DesignProxyResponse = z.infer<typeof designProxyResponseSchema>;
+
+/** One http(s) origin: scheme and host[:port], with no path, query, fragment or credentials. */
+const originString = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === value;
+    } catch {
+      return false;
+    }
+  }, 'must be an http(s) origin without a path');
+
+/**
+ * `GET /api/v1/preview/picker.js` — the Design Mode picker for a hosted cockpit (spec
+ * `.ai/specs/2026-11-28-hosted-design-mode.md`). The host's ingress calls it server-side and serves
+ * the body on the app's own origin. `upstream` is the app's public origin; `parent` repeats, 1–4
+ * cockpit origins the picker will talk to and obey. A single `parent` arrives as a string.
+ */
+export const pickerScriptQuerySchema = z.object({
+  upstream: originString,
+  parent: z.preprocess((v) => (typeof v === 'string' ? [v] : v), z.array(originString).min(1).max(4)),
+});
+export type PickerScriptQuery = z.infer<typeof pickerScriptQuerySchema>;

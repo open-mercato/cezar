@@ -53,7 +53,7 @@ beforeEach(async () => {
   host.addEventListener('message', onMessage)
   page.document.body.innerHTML =
     '<main><h1 id="title">Blue mug</h1><button class="buy" onclick="window.clicked = true">Add to cart</button></main>'
-  page.eval(pickerScript({ parentOrigin: HOST, upstreamOrigin: 'http://localhost:5173' }))
+  page.eval(pickerScript({ parentOrigins: [HOST], upstreamOrigin: 'http://localhost:5173' }))
   tell({ type: 'set-active', active: true })
   await settle()
 })

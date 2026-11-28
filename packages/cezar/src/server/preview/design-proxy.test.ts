@@ -127,7 +127,7 @@ describe('the Design Mode proxy', () => {
     const picker = await get(`${origin}${PICKER_PATH}`);
     expect(picker.status).toBe(200);
     expect(picker.headers['content-type']).toContain('javascript');
-    expect(picker.body).toContain(`"parentOrigin":"${COCKPIT}"`);
+    expect(picker.body).toContain(`"parentOrigins":["${COCKPIT}"]`);
     expect(picker.body).toContain(`"upstreamOrigin":"${upstreamOrigin}"`);
     // Never forwarded: the app has no such file, and must not be asked for it.
     expect(seen.some((entry) => entry.url === PICKER_PATH)).toBe(false);
@@ -308,13 +308,13 @@ describe('injectPicker', () => {
 
 describe('pickerScript', () => {
   it('is syntactically valid JavaScript with the config inlined', () => {
-    const source = pickerScript({ parentOrigin: COCKPIT, upstreamOrigin: 'http://localhost:5173' });
+    const source = pickerScript({ parentOrigins: [COCKPIT], upstreamOrigin: 'http://localhost:5173' });
     expect(source).not.toContain('__CEZAR_DESIGN_CONFIG__');
     expect(() => new Function(source)).not.toThrow();
   });
 
   it('keeps a hostile origin string inert', () => {
-    const source = pickerScript({ parentOrigin: '</script><script>alert(1)', upstreamOrigin: '$&$1' });
+    const source = pickerScript({ parentOrigins: ['</script><script>alert(1)'], upstreamOrigin: '$&$1' });
     expect(source).not.toContain('</script>');
     expect(source).toContain('"upstreamOrigin":"$&$1"');
     expect(() => new Function(source)).not.toThrow();

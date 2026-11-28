@@ -293,7 +293,7 @@ export class DesignProxies {
     if (req.method === 'GET' && (req.url ?? '').split('?')[0] === PICKER_PATH) {
       res
         .writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' })
-        .end(pickerScript({ parentOrigin: entry.parentOrigin, upstreamOrigin: entry.upstream.origin }));
+        .end(pickerScript({ parentOrigins: [entry.parentOrigin], upstreamOrigin: entry.upstream.origin }));
       return;
     }
 
