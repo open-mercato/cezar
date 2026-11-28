@@ -79,7 +79,7 @@ export const automationFiltersSchema = z.object({
   allLabels: z.array(z.string()).optional(),
   anyLabels: z.array(z.string()).optional(),
   excludeLabels: z.array(z.string()).optional(),
-  /** Required for the two label events — the server rejects a definition without it. */
+  /** Required for the four label events — the server rejects a definition without it. */
   changedLabels: z.array(z.string()).optional(),
   /** The GitHub logins a review event must name — the reviewer for `pull_request.reviewed`, the
    *  requested reviewer for the two `review_requested` events. Optional: an empty filter means

@@ -34,7 +34,7 @@ export interface DraftFilters {
   anyLabels: string
   allLabels: string
   excludeLabels: string
-  /** Required by the server for `issue.labeled` / `issue.unlabeled`. */
+  /** Required by the server for the four label events (`issue.*` and `pull_request.*`). */
   changedLabels: string
   /** GitHub logins the three review events narrow to — the reviewer, or the requested one. */
   reviewers: string

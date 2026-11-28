@@ -29,7 +29,7 @@ export const EVENT_LABELS: Record<AutomationEvent, string> = {
 
 /**
  * The "When GitHub changes" half of the When section (spec 2026-09-14-automations-redesign
- * § UI/UX 4.3, worded for people since spec 2026-10-26 § Automations editor): the nine events
+ * § UI/UX 4.3, worded for people since spec 2026-10-26 § Automations editor): the eleven events
  * as plain sentences (multi-select — the contract is `events[]`), the poll line as a sentence,
  * and the filters under a Collapsible the export does not draw.
  */
