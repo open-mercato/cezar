@@ -14,12 +14,14 @@ import {
   NotebookTextIcon,
   PanelBottomIcon,
   PencilIcon,
+  TagIcon,
   PinIcon,
   SquareTerminalIcon,
   TerminalIcon,
   TextCursorInputIcon,
   Trash2Icon,
 } from 'lucide-react'
+import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
 import type { ReactNode } from 'react'
 
 import type { ApiRun } from '@open-mercato/cezar-api-client'
@@ -123,6 +125,8 @@ export interface TaskCommandHandlers {
   pin: (source?: CommandSource) => void
   archive: (source?: CommandSource) => void
   rename: () => void
+  /** Opens the task's tag picker (spec 2026-11-23-task-tags § 7.3); absent where none is mounted. */
+  tags?: () => void
   finish: () => void
   confirmStop: () => void
   confirmDelete: () => void
@@ -227,6 +231,16 @@ function actionCommands({ run, workspace, archivedDeleteDays }: TaskCommandInput
       perform: on.rename,
     },
   )
+  if (on.tags) {
+    commands.push({
+      id: 'tags',
+      group: 'actions',
+      label: 'Tags…',
+      icon: icon(TagIcon),
+      keywords: ['tag', 'label', 'batch'],
+      perform: on.tags,
+    })
+  }
   if (flags.finish && run.status === 'waiting') {
     commands.push({
       id: 'end-session',
@@ -356,7 +370,7 @@ function viewCommands({ run, workspace, terminalAvailable }: TaskCommandInput, o
 function stripViews(run: ApiRun, workspace: TaskWorkspaceBridge | null, terminalAvailable: boolean): readonly ViewId[] {
   return (
     workspace?.views ??
-    FIXED_VIEW_ORDER.filter((view) => (view !== 'graph' || Boolean(run.workflowDef)) && (view !== 'terminal' || terminalAvailable))
+    FIXED_VIEW_ORDER.filter((view) => (view !== 'graph' || hasWorkflowGraph(run)) && (view !== 'terminal' || terminalAvailable))
   )
 }
 

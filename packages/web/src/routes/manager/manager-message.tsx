@@ -50,6 +50,8 @@ import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
 import { ForgeReference, ManagerAskText, ManagerProjectsContext, TaskReference } from './manager-reference'
 import { SessionCard, taskPath } from './manager-session-card'
+import { ReplyUsageNote, type ReplyUsage } from './manager-plan-usage'
+import { AgentSwitchNotice, ReplyAgentLabel } from './manager-agent-chain'
 
 const NO_PROJECTS: readonly ManagerReferenceProject[] = []
 
@@ -322,6 +324,7 @@ function AssistantMessage({
   superseded = false,
   authLive = true,
   onRetry,
+  planUsage,
 }: {
   message: Extract<ManagerMessage, { kind: 'assistant' }>
   origin: ManagerOrigin
@@ -331,6 +334,8 @@ function AssistantMessage({
   /** The newest failure on its account: the live card. Older ones collapse to a quiet line. */
   authLive?: boolean
   onRetry?: (() => void) | undefined
+  /** This reply's plan-limit estimate; absent when the ledger has none (never shown as 0). */
+  planUsage?: ReplyUsage | undefined
 }) {
   const segments = useMemo(
     () => parseManagerText(message.text, message.commands, projects),
@@ -343,6 +348,7 @@ function AssistantMessage({
         {message.turn === 'job' && message.jobName ? <span className="font-medium">{message.automationReport ? 'Automation' : 'Job'}: {message.jobName}</span> : null}
         {message.taskReport ? <span className="font-medium">Task update</span> : message.turn === 'watch' ? <span className="font-medium">Watch check</span> : null}
         <time dateTime={message.at} title={new Date(message.at).toLocaleString()}>{managerMessageTime(message.at)}</time>
+        <ReplyAgentLabel message={message} />
       </p>
       {message.important ? (
         <p data-slot="manager-important" className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-foreground">
@@ -400,6 +406,7 @@ function AssistantMessage({
           </span>
         </p>
       ) : null}
+      {planUsage && !message.streaming ? <ReplyUsageNote usage={planUsage} /> : null}
     </article>
   )
 }
@@ -526,6 +533,7 @@ export const ManagerMessageRow = memo(function ManagerMessageRow({
   superseded = false,
   authLive = true,
   onRetry,
+  planUsage,
 }: {
   message: ManagerMessage
   origin: ManagerOrigin
@@ -539,11 +547,13 @@ export const ManagerMessageRow = memo(function ManagerMessageRow({
   projects?: readonly ManagerReferenceProject[]
   /** Whether this question card is superseded by a newer card with the same header. */
   superseded?: boolean
+  /** This reply's plan-limit estimate (spec 2026-11-20-manager-plan-usage-popover, restored 2026-11-22). */
+  planUsage?: ReplyUsage | undefined
   onDecide: DecideAction
 }) {
   return (
     <ManagerProjectsContext.Provider value={projects}>
-      <MessageBody message={message} origin={origin} onDecide={onDecide} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} />
+      <MessageBody message={message} origin={origin} onDecide={onDecide} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
     </ManagerProjectsContext.Provider>
   )
 })
@@ -557,10 +567,12 @@ function MessageBody({
   superseded,
   authLive,
   onRetry,
+  planUsage,
 }: {
   message: ManagerMessage
   origin: ManagerOrigin
   onRetry: (() => void) | undefined
+  planUsage: ReplyUsage | undefined
   answerOnCard: boolean
   superseded: boolean
   authLive: boolean
@@ -578,11 +590,12 @@ function MessageBody({
         </div>
       )
     case 'assistant':
-      return <AssistantMessage message={message} origin={origin} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} />
+      return <AssistantMessage message={message} origin={origin} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
     case 'action':
       return <ActionCard origin={origin} message={message} onDecide={onDecide} />
     case 'notice':
       if (message.activity) return <ActivityNotice at={message.at} activity={message.activity} />
+      if (message.agentSwitch) return <AgentSwitchNotice message={message} managerId={origin.id} />
       return <p data-slot="manager-notice" className="text-center text-xs text-muted-foreground">{message.text}</p>
   }
 }
