@@ -154,6 +154,8 @@ function build() {
   W.notes.deps = { t: '41 packages behind', lines: ['storefront: 19 (react 18.3.1 → 18.3.4, vite 5.4.2 → 5.4.11, and 17 more)', 'orders-api: 14 (stripe 16.2 → 16.12, zod 3.23.4 → 3.23.8, and 12 more)', 'mobile-app: 8 (expo-router 3.5.1 → 3.5.24, and 7 more)', 'Listed for you, never applied: react-router 6 → 7, eslint 8 → 9 (major versions).'] };
   W.notes.build013 = { t: 'What changed in 0.13', lines: ['New onboarding: two screens instead of four.', 'Cold start 1.9 s → 1.2 s.', 'Fixes the two crashes testers reported on 0.12.'] };
 
+  const rvEvents = buildReviews();
+
   /* ---------- Notes: trunk-based, changes go straight to main ---------- */
   const nt = mgr('nt', { name: 'Notes', role: 'Keeps my notes in sync', color: '#2b2f45', trunk: true, projects: [['notes', 'write']], agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Personal', backup: 'Claude Code · Sonnet 5.5', backupAcct: 'Spare' }, usage: { h5: 22, week: 18 }, every: 240, checked: '12:00',
     connectors: [['Google Calendar', 'write', 'always asks first']],
@@ -312,6 +314,7 @@ function build() {
     { id: 'nt-ingest', at: T0 + 3, mgr: 'nt', fn: () => { const t = nt.tasks.ing3; Object.assign(t, { st: 'done', at: now(), summary: 'Notes and two decisions. Two action items have no owner yet.' }); t.log.push('write meetings/2026-11-26-design-sync.md', 'update projects/checkout.md and todo.md', 'git commit && git push origin main'); post(nt, 'meet', { who: 'task', task: 'ing3', text: 'Filed the design sync. Two action items have no owner yet.' }); landCommit(nt, 'meet', { task: 'ing3', msg: 'Design sync, 26 Nov', files: [{ f: 'meetings/2026-11-26-design-sync.md', s: '+48', isNew: true, h: [['+', '# Design sync with Mara · 26 Nov'], ['+', '## Decisions'], ['+', '- The empty cart shows two suggestions, not four.'], ['+', '- Keep the badge count; QA checks it after reload.'], ['+', '## Action items'], ['+', '- [ ] ?: update the empty-cart copy'], ['+', '- [ ] ?: check the cart badge with QA']] }, { f: 'projects/checkout.md', s: '+5 −2', h: [['-', 'Empty cart: four suggestions'], ['+', 'Empty cart: two suggestions (design sync, 26 Nov)']] }, { f: 'todo.md', s: '+2', h: [['+', '- [ ] ?: update the empty-cart copy · design sync'], ['+', '- [ ] ?: check the cart badge with QA · design sync']] }] }); const g = nt.goals.meet; g.state = 'Filed five meetings today. Two action items need an owner.'; g.next = 'Your answers'; ask(nt, 'meet', { id: 'own1', kind: 'question', q: 'Who takes “Update the empty-cart copy”?', why: 'Nobody took it in the design sync. Mara wrote the copy it replaces.', opts: ['Me', 'Mara', 'Leave it open'], h: 'owner', item: 'update the empty-cart copy' }); ask(nt, 'meet', { id: 'own2', kind: 'question', q: 'Who takes “Check the cart badge with QA”?', why: 'It came up at the end with no name on it. Ines runs QA this week.', opts: ['Me', 'Ines', 'Leave it open'], h: 'owner', item: 'check the cart badge with QA' }); } },
     { id: 'nt-prep', at: T0 + 13, mgr: 'nt', fn: () => { const t = nt.tasks.sum1; Object.assign(t, { st: 'done', at: now(), summary: 'One page from 9 meeting notes: what ships, what slipped, who to ask.' }); t.log.push('write meetings/2026-12-03-release-sync-prep.md', 'git commit && git push origin main'); post(nt, 'prep', { who: 'task', task: 'sum1', text: 'The page is on main.' }); landCommit(nt, 'prep', { task: 'sum1', msg: 'Prep for the release sync', files: [{ f: 'meetings/2026-12-03-release-sync-prep.md', s: '+31', isNew: true, h: [['+', '# Release sync · Thu 3 Dec · prep'], ['+', '- Ships: one-page checkout behind a flag on 2 Dec.'], ['+', '- Slipped: refund webhooks, waiting on the flaky test.'], ['+', '- Ask Tomas: the SDK freeze note.']] }] }); post(nt, 'prep', { who: 'mgr', text: 'In short: checkout ships behind a flag on 2 Dec; refund webhooks slipped a week; ask Tomas about the SDK freeze.' }); const g = nt.goals.prep; g.state = 'The page is on main. One question about the risks.'; g.next = 'Your call'; ask(nt, 'prep', { id: 'risks', kind: 'question', q: 'Add the two open risks from the platform weekly?', why: 'The load-test window is not booked, and the SDK freeze has no owner yet. It makes the page a little longer.', opts: ['Yes, add them', 'No, keep it short'], h: 'risks' }); } },
   ];
+  W.events.push(...rvEvents);
   W.events.sort((a, b) => a.at - b.at);
   return W;
 }
@@ -358,7 +361,7 @@ const streak = (h) => `<span class="streak" title="The last ${Math.min(30, h.len
 function smokeReport(m) { const r = m.recs.smoke; r.last = `${now()} · 38 checks passed`; r.runs.unshift(`${now()} · passed`); if (r.hist) r.hist.unshift('p'); if (r.total) r.total++; post(m, 'green', { who: 'rec', rec: 'smoke', text: 'Smoke test passed: 38 checks in 41 seconds.' }); }
 
 /* ============================== state ============================== */
-function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {} }; }
+function freshState() { return { mgr: 'dl', view: 'home', goal: null, tab: 'chat', sub: '', drawer: [], modal: null, menu: null, palette: false, pq: '', psel: 0, toasts: [], auto: true, armed: null, respNote: null, toBottom: false, forceBottom: false, scn: null, scnDone: false, scnFresh: false, nm: null, nmError: '', doneFold: true, moreNeeds: false, composeHint: '', scrollDone: false, flags: {}, rvOpen: {}, rvWhy: {}, rvEdit: null, rvOwn: null, rvJump: null }; }
 
 /* ============================== derived ============================== */
 const RANK = { connector: 0, merge: 0, approve: 0, job: 0, signin: 1, failure: 2, handoff: 3, question: 3, go: 3, review: 4, enable: 5 };
@@ -398,6 +401,7 @@ function commitChip(c) { return `<button class="chip-ref ${c.reverted ? 't-close
 const diffBlock = (f) => `<div class="diff"><div class="fh"><span>${esc(f.f)}</span><span>${f.isNew ? 'new · ' : ''}${esc(f.s)}</span></div>${f.h.map(([s, l]) => `<div class="ln ${s === '+' ? 'a' : s === '-' ? 'd' : ''}"><span class="s">${s}</span>${esc(l)}</div>`).join('')}</div>`;
 const isReview = (t) => /^(re-)?review #/i.test(t.t);
 function verdict(t) {
+  if (t.draft) return draftVerdict(t);
   if (LIVE.includes(t.st)) return { tone: 'run', short: 'Reviewing', long: 'Reviewing now. The result will be here.' };
   const f = t.findings || []; const imp = f.filter((x) => x[0] === 'imp').length, nit = f.filter((x) => x[0] === 'nit').length;
   if (!imp && !nit) return { tone: 'ok', short: 'Clean', long: 'Clean: no findings.' };
@@ -627,6 +631,7 @@ function respondFree(m, d, text) {
   S.forceBottom = true;
   switch (d.kind) {
     case 'question': decide(m, d, text); return;
+    case 'send': askDraft(m, d, text); return;
     case 'route': closeAs(m, d, 'Something else', text); wsHandle(m, text); return;
     case 'merge': closeAs(m, d, 'Sent back', text); (d.h === 'merge2318' ? H.merge2318reject : H.sendBack)(m, d, text); return;
     case 'review': reviewAnswer(m, d, false, text); return;
@@ -795,6 +800,8 @@ function createWorkspace() {
   });
 }
 
+/*@REVIEWS@*/
+
 /* ============================== rendering: sidebar & header ============================== */
 function sidebar() {
   const rows = W.morder.map((id) => {
@@ -874,9 +881,11 @@ const KLABEL = { connector: 'Needs your approval', merge: 'Needs your approval',
 const PH = { connector: 'Or say what you want instead…', merge: 'Or say what should change before it merges…', review: 'Or say what should change…', enable: 'Or say what you want instead…', approve: 'Or say what you want instead…', job: 'Or say what you want instead…', failure: 'Or tell it what to try instead…', handoff: 'Or say what to do instead…', signin: 'Or write to the workspace…', go: 'Or add a note…', question: 'Or answer in your own words…', route: 'Or say something else…' };
 function responseArea(m, gid, mode, t) {
   const decs = openDecs(m, gid);
+  if (mode === 'task' && t && t.draft) { const dc = sendDecFor(m, t); const g0 = G(m, gid); return dc ? sendBox(m, dc, 'tab', (g0.qDone || 0) + decs.indexOf(dc) + 1, (g0.qDone || 0) + decs.length) : composer(m, gid, mode, t); }
   if (!decs.length) return composer(m, gid, mode, t);
   const d = decs[0]; const g = G(m, gid);
   const pos = (g.qDone || 0) + 1, total = (g.qDone || 0) + decs.length;
+  if (d.kind === 'send') return sendBox(m, d, 'chat', pos, total);
   const armed = S.armed === d.id;
   const p = d.pr && m.prs[d.pr];
   const ev = (d.ev || []).map(([l, r], i) => `<button class="linkbtn" data-act="ev" data-v="${r}" data-uc="resp-ev-${i}">${esc(l)}</button>`).join('');
@@ -907,13 +916,13 @@ function composer(m, gid, mode, t) {
   return box('goal-input', `Write about ${lc(G(m, gid).title)}`, 'goal-say');
 }
 const tdot = (t) => ({ running: 'd-run', waiting: 'd-wait', queued: 'd-off', done: 'd-done', failed: 'd-fail', closed: 'd-off' }[t.st] || 'd-off');
-const tlabel = (t) => ({ running: 'Running', waiting: 'Waiting', queued: 'Queued', done: 'Done', failed: 'Failed', closed: 'Stopped' }[t.st] || t.st);
+const tlabel = (t) => ((t.draft ? { running: 'Drafting', waiting: 'Draft ready', done: 'Sent' } : { running: 'Running', waiting: 'Waiting', queued: 'Queued', done: 'Done', failed: 'Failed', closed: 'Stopped' })[t.st] || t.st);
 function msgHTML(m, c, inTask) {
   if (c.who === 'day') return `<div class="day">${esc(c.text)}</div>`;
   if (c.who === 'you') return `<div class="mu" id="m-${c.id}">${c.to && !inTask ? `<span class="to">To ${esc(c.to)}</span>` : ''}${esc(c.text)}</div>`;
   if (c.who === 'mgr') { const lg = c.link && m.goals[c.link]; return `<div class="mm" id="m-${c.id}"><span class="meta">${esc(m.name)} · ${esc(c.at || '')}</span>${esc(c.text)}${lg ? `<button class="golink" data-act="goal" data-id="${c.link}">${I(lg.kind === 'ongoing' ? 'repeat' : 'target', 's12')}${esc(lg.title)}${I('chev', 's12')}</button>` : ''}</div>`; }
   if (c.who === 'quiet') { const lg = c.link && m.goals[c.link]; return `<div class="mq" id="m-${c.id}"><span>${esc(c.at || '')}</span><span>${esc(c.text)}${lg ? ` <button class="linkbtn" data-act="goal" data-id="${c.link}">Open it</button>` : ''}${c.all ? ` <button class="linkbtn" data-act="tab" data-v="all" data-uc="mq-all">All tasks</button>` : ''}</span></div>`; }
-  if (c.who === 'dec') { const d = m.decs[c.dec]; if (!d || (d.state === 'open' && openDecs(m, d.goal)[0] !== d)) return ''; const p = d.pr && m.prs[d.pr]; const chip = p ? ' ' + prChip(p) : ''; return `<div class="mq ${d.state === 'open' ? 'askq' : ''}" id="m-${d.id}"><span>${esc(c.at || '')}</span><span>${d.state === 'open' ? `Asked you: <b>${esc(d.q)}</b>${chip} <span class="soft">· in the reply box</span>` : `Asked: ${esc(d.q)}${chip}${gh(d) ? ' <span class="soft">· merged on GitHub</span>' : ''}`}</span></div>`; }
+  if (c.who === 'dec') { const d = m.decs[c.dec]; if (!d || (d.state === 'open' && openDecs(m, d.goal)[0] !== d)) return ''; const p = d.pr && m.prs[d.pr]; const chip = p ? ' ' + prChip(p) : ''; return `<div class="mq ${d.state === 'open' ? 'askq' : ''}" id="m-${d.id}"><span>${esc(c.at || '')}</span><span>${d.state === 'open' ? `Asked you: <b>${esc(d.kind === 'send' ? sendQ(m, d) : d.q)}</b>${chip} <span class="soft">· in the reply box</span>` : `Asked: ${esc(d.q)}${chip}${gh(d) ? ' <span class="soft">· merged on GitHub</span>' : ''}`}</span></div>`; }
   if (c.who === 'change') {
     const k = m.commits[c.commit]; if (!k) return '';
     return `<div class="chg" id="m-${c.id}"><div class="chg-h">${I('commit', 's14')}<span class="grow">${k.revertOf ? `Reverted ${esc(k.revertOf)} on main` : `Landed on main · ${esc(k.msg)}`}${k.reverted ? ' <span class="soft">· reverted</span>' : ''}</span>${commitChip(k)}<span class="soft tm">${esc(c.at || '')}</span></div><div class="chg-b">${k.files.map((f, i) => `<button class="chg-f" data-act="open-doc" data-id="${k.sha}" data-v="${i}" data-uc="chg-${k.sha}-${i}"><span class="mono grow">${esc(f.f)}</span><span class="mono soft">${f.isNew ? 'new · ' : ''}${esc(f.s)}</span></button>`).join('')}</div>${!inTask && !k.revertOf && !k.reverted ? `<div class="chg-a"><span class="soft small">${k.files.length} ${k.files.length === 1 ? 'doc' : 'docs'} · ${esc(sumStat(k.files))} · no pull request</span><span class="grow"></span><button class="tbtn" data-act="revert" data-id="${k.sha}" data-uc="revert-${k.sha}">Revert</button></div>` : ''}</div>`;
@@ -950,9 +959,12 @@ function taskView(m, g, t) {
   const cmt = t.commit && m.commits[t.commit];
   const rv = isReview(t);
   const subs = [];
-  if (rv) subs.push(['review', `Review <span class="cnt">${esc(verdict(t).short)}</span>`]);
-  if (files.length) subs.push(['changes', `Changes <span class="cnt">${files.length}</span>`]);
-  if (asset) subs.push(['file', 'File']);
+  if (t.draft) subs.push(['draft', t.draft.sent ? 'Your review' : 'Draft review'], ['github', 'On GitHub']);
+  else {
+    if (rv) subs.push(['review', `Review <span class="cnt">${esc(verdict(t).short)}</span>`]);
+    if (files.length) subs.push(['changes', `Changes <span class="cnt">${files.length}</span>`]);
+    if (asset) subs.push(['file', 'File']);
+  }
   subs.push(['activity', 'Activity']);
   const sub = subs.some(([k]) => k === S.sub) ? S.sub : subs[0][0];
   S.shownSub = sub;
@@ -961,7 +973,11 @@ function taskView(m, g, t) {
   const head = `<div class="tv-head"><div class="grow"><p class="tv-st"><span class="dot ${tdot(t)}"></span>${tlabel(t)} ${LIVE.includes(t.st) ? 'since' : '·'} ${t.day ? esc(t.day) + ' ' : ''}${esc(t.at)}<span class="soft">·</span>${esc(t.agent)}<span class="soft">·</span>${esc(t.account)} account</p><p class="tv-meta">${p ? prChip(p) : ''}${cmt ? commitChip(cmt) : ''}${asset ? assetChip(asset) : ''}${rv ? vdPill(t) : ''}${st && !rv ? `<span class="mono">${esc(st)}</span>` : ''}<span class="mono soft">${I('branch', 's12')} ${m.trunk ? 'main' : esc(t.branch)}</span></p></div><div class="acts">${acts}</div></div>`;
   const subbar = `<div class="subtabs" role="tablist">${subs.map(([k, l]) => `<button role="tab" aria-selected="${sub === k}" data-act="sub" data-v="${k}" data-uc="sub-${k}">${l}</button>`).join('')}</div>`;
   let body = '';
-  if (sub === 'review') {
+  if (sub === 'draft') {
+    body = draftTab(m, t);
+  } else if (sub === 'github') {
+    body = githubTab(m, t);
+  } else if (sub === 'review') {
     body = reviewBody(m, t);
   } else if (sub === 'changes') {
     body = `${cmt ? `<p class="landed">${I('commit', 's14')}<span>Landed on main as</span>${commitChip(cmt)}<span class="soft">· ${files.length} ${files.length === 1 ? 'doc' : 'docs'} changed · ${esc(sumStat(files))} · no pull request, no merge</span></p>` : `<p class="soft small">${files.length} ${files.length === 1 ? 'file' : 'files'} changed${st ? ` · ${esc(st)}` : ''}${t.diffOf ? ' · the pull request this task reviewed' : ''}</p>`}${files.map(diffBlock).join('')}<p class="soft small">The parts worth reading. The full diff is in cezar.</p>`;
@@ -1007,10 +1023,13 @@ function allTasksView(m, g, ts) {
   const found = (t) => isReview(t) && t.st === 'done' && (t.findings || []).length > 0;
   const clean = (t) => isReview(t) && t.st === 'done' && !(t.findings || []).length;
   const filters = [['all', 'All', all.length], ['live', 'Running', all.filter((t) => LIVE.includes(t.st)).length], ['failed', 'Failed', all.filter((t) => t.st === 'failed').length]];
-  if (all.some(isReview)) filters.push(['findings', 'With findings', all.filter(found).length], ['clean', 'Clean', all.filter(clean).length]);
+  const sentAs = (t, v) => !!(t.draft && t.draft.sent && t.draft.sent.verdict === v);
+  const tosend = (t) => !!(t.draft && !t.draft.sent && t.st === 'waiting');
+  if (all.some((t) => t.draft)) filters.push(['tosend', 'To send', all.filter(tosend).length], ['changes', 'Changes requested', all.filter((t) => sentAs(t, 'changes')).length], ['approved', 'Approved', all.filter((t) => sentAs(t, 'approve')).length]);
+  else if (all.some(isReview)) filters.push(['findings', 'With findings', all.filter(found).length], ['clean', 'Clean', all.filter(clean).length]);
   const f = S.atFilter || 'all'; const q = (S.atQ || '').trim().toLowerCase();
   const title = (t) => { const p = t.pr && m.prs[t.pr]; return t.t + (p && isReview(t) ? ` · ${p.t}` : ''); };
-  let list = all.filter((t) => f === 'all' || (f === 'live' && LIVE.includes(t.st)) || (f === 'failed' && t.st === 'failed') || (f === 'findings' && found(t)) || (f === 'clean' && clean(t)));
+  let list = all.filter((t) => f === 'all' || (f === 'live' && LIVE.includes(t.st)) || (f === 'failed' && t.st === 'failed') || (f === 'findings' && found(t)) || (f === 'clean' && clean(t)) || (f === 'tosend' && tosend(t)) || (f === 'changes' && sentAs(t, 'changes')) || (f === 'approved' && sentAs(t, 'approve')));
   if (q) list = list.filter((t) => title(t).toLowerCase().includes(q));
   const lim = S.atLimit || 40; let lastDay = null;
   const rows = list.slice(0, lim).map((t) => { const day = t.day || 'Today'; const head = day !== lastDay ? `<div class="at-day">${esc(day)}</div>` : ''; lastDay = day; const p = t.pr && m.prs[t.pr]; const c = t.commit && m.commits[t.commit]; return `${head}<div class="at-row" role="button" tabindex="0" data-act="at-open" data-id="${t.id}" data-uc="at-${t.id}"><span class="dot ${tdot(t)}"></span><span class="grow at-t">${esc(title(t))}</span>${p ? prChip(p) : ''}${c ? commitChip(c) : ''}${isReview(t) ? vdPill(t) : ''}<span class="soft at-at">${esc(t.at)}</span></div>`; }).join('');
@@ -1035,7 +1054,7 @@ function drawer() {
   let title = '', b = '';
   if (k === 'rec') {
     const r = m.recs[id]; title = r.t;
-    b = `<p class="kick">Recurring · ${esc(m.goals[r.goal] ? m.goals[r.goal].title : '')}</p><h3>${esc(r.t)}</h3><p class="sub">${esc(r.how)} · reports ${esc(lc(r.report))}</p>${r.pending ? '<p class="lead">Off until you say yes. The question is in this goal’s reply box.</p>' : `<div class="acts gap"><button class="switch" role="switch" aria-checked="${r.on}" aria-label="On or paused" data-act="rec-toggle" data-id="${id}"><span class="track"></span></button><span class="muted">${r.on ? 'On' : 'Paused'}</span><span class="grow"></span><button class="btn btn-quiet btn-sm" data-act="rec-run" data-id="${id}" data-uc="dr-run">Run it now</button></div>`}${r.hist ? `<div class="streakbox"><p class="kick">The last ${Math.min(30, r.hist.length)} runs, oldest on the left · ${recCount(m, r).toLocaleString('en')} since ${esc(r.since)}</p>${streak(r.hist)}${r.match && goalTasks(m, r.goal).length > 8 ? `<button class="linkbtn" data-act="rec-all" data-id="${id}" data-uc="dr-all">See every run</button>` : r.match ? '' : '<p class="soft small">A check, not a task: only a failure starts one.</p>'}</div>` : ''}<dl class="facts"><dt>Last run</dt><dd>${esc(r.last)}</dd><dt>Next</dt><dd>${r.on ? esc(r.next) : 'Paused'}</dd><dt>Recent</dt><dd>${r.runs.map(esc).join('<br>') || 'None yet'}</dd></dl>`;
+    b = `<p class="kick">Recurring · ${esc(m.goals[r.goal] ? m.goals[r.goal].title : '')}</p><h3>${esc(r.t)}</h3><p class="sub">${esc(r.how)} · reports ${esc(lc(r.report))}</p>${r.posts ? `<p class="lead">${esc(r.posts)}</p>` : ''}${r.kept ? keptBlock(r.kept) : ''}${r.pending ? '<p class="lead">Off until you say yes. The question is in this goal’s reply box.</p>' : `<div class="acts gap"><button class="switch" role="switch" aria-checked="${r.on}" aria-label="On or paused" data-act="rec-toggle" data-id="${id}"><span class="track"></span></button><span class="muted">${r.on ? 'On' : 'Paused'}</span><span class="grow"></span><button class="btn btn-quiet btn-sm" data-act="rec-run" data-id="${id}" data-uc="dr-run">Run it now</button></div>`}${r.hist ? `<div class="streakbox"><p class="kick">The last ${Math.min(30, r.hist.length)} runs, oldest on the left · ${recCount(m, r).toLocaleString('en')} since ${esc(r.since)}</p>${streak(r.hist)}${r.match && goalTasks(m, r.goal).length > 8 ? `<button class="linkbtn" data-act="rec-all" data-id="${id}" data-uc="dr-all">See every run</button>` : r.match ? '' : '<p class="soft small">A check, not a task: only a failure starts one.</p>'}</div>` : ''}<dl class="facts"><dt>Last run</dt><dd>${esc(r.last)}</dd><dt>Next</dt><dd>${r.on ? esc(r.next) : 'Paused'}</dd><dt>Recent</dt><dd>${r.runs.map(esc).join('<br>') || 'None yet'}</dd></dl>`;
   } else if (k === 'commit') {
     const c = m.commits[id]; title = `Commit ${c.sha}`;
     b = `<p class="kick">On main · ${esc(c.at)}</p><h3>${esc(c.msg)}</h3><p class="sub landed">${commitChip(c)}<span>${c.files.length} ${c.files.length === 1 ? 'doc' : 'docs'} · ${esc(sumStat(c.files))} · no pull request</span></p>${c.files.map(diffBlock).join('')}${!c.revertOf && !c.reverted ? `<div class="acts"><button class="btn btn-quiet btn-sm" data-act="revert" data-id="${c.sha}">Revert this change</button></div>` : ''}`;
@@ -1126,6 +1145,7 @@ function render() {
   const conv = root.querySelector('.conv');
   if (conv && (keep[conv.dataset.keep] == null || S.forceBottom || (S.toBottom && nearBottom))) conv.scrollTop = conv.scrollHeight;
   S.toBottom = false; S.forceBottom = false;
+  if (S.rvJump) { const e = document.getElementById(S.rvJump); const sc = e && e.closest('.tv'); if (sc) sc.scrollTop += e.getBoundingClientRect().top - sc.getBoundingClientRect().top - 90; S.rvJump = null; }
   if (S.scrollDone) { const sc = root.querySelector('.main > .scroll'); const tr = root.querySelector('tr.done'); if (sc && tr) sc.scrollTop = Math.max(0, tr.offsetTop - sc.offsetTop - 160); S.scrollDone = false; }
   if (fid) { const f = document.getElementById(fid); if (f && f.focus) { f.focus({ preventScroll: true }); try { if (caret != null) f.setSelectionRange(caret, caret); } catch (e) { /* not a text field */ } } }
   lastVkey = vkey;
@@ -1143,7 +1163,7 @@ function go(view, mgr, goal) {
   if (view === 'ws') view = 'home';
   if (mgr) S.mgr = mgr;
   S.view = view; S.goal = goal || null; S.tab = 'chat'; S.sub = '';
-  S.drawer = []; S.armed = null; S.respNote = null; S.menu = null; S.palette = false; S.moreNeeds = false; S.composeHint = ''; S.atFilter = 'all'; S.atQ = ''; S.atLimit = 40; S.prevTab = null;
+  S.drawer = []; S.armed = null; S.respNote = null; S.menu = null; S.palette = false; S.moreNeeds = false; S.composeHint = ''; S.atFilter = 'all'; S.atQ = ''; S.atLimit = 40; S.prevTab = null; S.rvEdit = null; S.rvOwn = null;
   if (view === 'goal') { const g = M().goals[S.goal]; if (g) { g.unread = false; g.tabNew = false; } }
   if (view === 'home') M().ws.unread = false;
   S.flags['visit_' + S.mgr] = true;
@@ -1164,7 +1184,8 @@ function openRef(m, ref) {
 function act(el) {
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
   const m = M();
-  if (a !== 'decide') S.armed = null;
+  if (a !== 'decide' && a !== 'rv-send' && a !== 'rv-send-all') S.armed = null;
+  if (a.startsWith('rv-') && rvAct(a, el, m)) { render(); return; }
   switch (a) {
     case 'mgr': go('home', id); break;
     case 'home': go('home'); break;
@@ -1302,7 +1323,7 @@ const UC = [
   { id: 'setup', grp: 'Talk', label: 'Set up recurring work from the chat', hint: 'In the chat beside the goals, type “Every morning, summarize open pull requests” and confirm with two clicks. It becomes an ongoing goal of its own.', need: () => true, setup: () => go('ws', 'dl'), done: () => !!S.flags.jobAdded },
   { id: 'sentence', grp: 'Talk', label: 'Start a goal from a sentence', hint: 'In the chat beside the goals, type “Make product pages load faster” and choose Start the goal. Its own chat opens; stay to see it plan, work, ask and bring a merge.', need: () => true, setup: () => go('ws', 'dl'), done: () => !!S.flags.goalPlanned },
   { id: 'route', grp: 'Talk', label: 'A loose message finds its goal', hint: 'In the chat beside the goals, type “What did the search profile show?” and choose Post it there.', need: () => !W.mgrs.dl.goals.search.done, setup: () => go('ws', 'dl'), done: () => !!S.flags.routed && S.view === 'goal' },
-  { id: 'tour', grp: 'Workspaces', label: 'Visit all five workspaces', hint: 'Open Notes, Mobile app, Triage and Docs site in the sidebar, then come back to Delivery. Each keeps its own goals and chats.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.visit_nt && S.flags.visit_ma && S.flags.visit_tb && S.flags.visit_dk && S.mgr === 'dl') },
+  { id: 'tour', grp: 'Workspaces', label: 'Visit all six workspaces', hint: 'Open Reviews, Notes, Mobile app, Triage and Docs site in the sidebar, then come back to Delivery. Each keeps its own goals and chats.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.visit_rv && S.flags.visit_nt && S.flags.visit_ma && S.flags.visit_tb && S.flags.visit_dk && S.mgr === 'dl') },
   { id: 'newws', grp: 'Workspaces', label: 'Create a new workspace', hint: 'Click New workspace at the bottom left, pick what it is for and create it. Watch its manager start; when its first question arrives, its goal turns bold in the sidebar.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.newAsked },
   { id: 'settings', grp: 'Workspaces', label: 'Change how much a workspace does alone', hint: 'Open settings (top right) and pick another level. Projects, rules, notifications and memory are on the same page.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.autonomy },
   { id: 'palette', grp: 'Workspaces', label: 'Find anything with ⌘K', hint: 'Press ⌘K (or click Search) and type 2318, then Enter. It opens the task with the changes.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.palNav },
@@ -1320,7 +1341,19 @@ UC.push(
   { id: 'nt-prep', grp: 'Notes', label: 'Get a one-page meeting prep', hint: 'The prep for next week’s release sync is on main and summed up in the chat. Answer whether to add the open risks; the page updates and the goal finishes.', need: () => pending('nt-prep') || isOpen('nt', 'risks'), setup: () => { if (pending('nt-prep')) runEvent('nt-prep'); go('goal', 'nt', 'prep'); }, done: () => !!W.mgrs.nt.goals.prep.done },
   { id: 'nt-pick', grp: 'Notes', label: 'Choose from a comparison', hint: 'The comparison of two voice recorders is on main. Pick one in the reply box; the pick is written into the doc.', need: () => isOpen('nt', 'recpick'), setup: () => go('goal', 'nt', 'recorder'), done: () => !!W.flags['done-recpick'] },
 );
-const GROUPS = ['Decide', 'Follow the work', 'Talk', 'Notes', 'Workspaces'];
+const d812 = () => W.mgrs.rv.tasks.d812.draft;
+UC.push(
+  { id: 'ar-draft', grp: 'Assisted review', label: 'Read a drafted review', hint: 'Reviews drafts every review requested from you. Open “Review #812” under Tasks on the right: the summary, then the diff with each comment under its line. Open “Why?” on the first comment for its evidence.', need: () => isOpen('rv', 'send812'), setup: () => go('goal', 'rv', 'waiting'), done: () => S.tab === 'd812' && !!S.flags.rvWhy },
+  { id: 'ar-decide', grp: 'Assisted review', label: 'Accept, edit or dismiss each comment', hint: 'Accept the important one, edit the rounding suggestion, dismiss what you disagree with, or “Accept the rest”. The bar above the files counts what is left to decide.', need: () => isOpen('rv', 'send812') && toDecide(d812()).length === 5, setup: () => openTask(W.mgrs.rv, 'd812', 'draft'), done: () => toDecide(d812()).length === 0 },
+  { id: 'ar-own', grp: 'Assisted review', label: 'Add a comment of your own', hint: 'Click a line number in the diff and write a short comment. It goes out with the others when you send.', need: () => isOpen('rv', 'send812'), setup: () => openTask(W.mgrs.rv, 'd812', 'draft'), done: () => d812().comments.some((c) => c.mine) },
+  { id: 'ar-send', grp: 'Assisted review', label: 'Send the review under your name', hint: 'The reply box asks “Send N comments and request changes?”; undecided comments are not sent. Click Send review, then again to post it. Stay a minute: the author replies, then asks you again.', need: () => isOpen('rv', 'send812'), setup: () => openTask(W.mgrs.rv, 'd812', 'draft'), done: () => !!d812().sent },
+  { id: 'ar-all', grp: 'Assisted review', label: 'Send a small draft from the chat', hint: '#815 waits first in the reply box. A new push arrives and its draft updates: one suggestion is fixed and dropped. Then “Accept all and send”, and click again to post it.', need: () => isOpen('rv', 'send815'), setup: () => { go('goal', 'rv', 'waiting'); later(1500, () => { if (pending('rv815push')) runEvent('rv815push'); }); }, done: () => !!W.mgrs.rv.tasks.d815.draft.sent },
+  { id: 'ar-rereview', grp: 'Assisted review', label: 'Re-review: resolve what was handled', hint: '#809 comes back with your three earlier comments handled. Each thread shows the author’s answer; keep the ones to resolve ticked, then approve.', need: () => isOpen('rv', 'send809'), setup: () => openTask(W.mgrs.rv, 'd809', 'draft'), done: () => !!W.mgrs.rv.tasks.d809.draft.sent },
+  { id: 'ar-ask', grp: 'Assisted review', label: 'Ask the draft to check something', hint: 'Type “Check the migration too” in the reply box and press Enter. The draft checks it and adds a comment marked New under the migration’s line.', need: () => isOpen('rv', 'send812') && !d812().comments.some((c) => c.isNew), setup: () => openTask(W.mgrs.rv, 'd812', 'draft'), done: () => d812().comments.some((c) => c.isNew) },
+  { id: 'ar-teach', grp: 'Assisted review', label: 'Teach it what not to suggest', hint: 'Dismiss the let-versus-const nit at the bottom of #812, then choose “Don’t suggest this again”. It becomes a rule in this workspace’s settings.', need: () => isOpen('rv', 'send812') && d812().comments.some((c) => c.sev === 'nit' && !c.ruled), setup: () => { openTask(W.mgrs.rv, 'd812', 'draft'); const c = d812().comments.find((x) => x.sev === 'nit'); S.rvJump = 'rvc-' + c.id; }, done: () => !!S.flags.rvRule },
+  { id: 'ar-auto', grp: 'Assisted review', label: 'The automation drafts a new request', hint: 'Your review of #817 was requested: it is checked out, tested and drafted while you watch. Then open “Find reviews requested from you” under Recurring to see how much of its drafts you kept.', need: () => W.mgrs.rv.tasks.d817.st === 'running', setup: () => { go('goal', 'rv', 'waiting'); later(1500, () => { if (pending('rv817')) runEvent('rv817'); }); }, done: () => W.mgrs.rv.tasks.d817.st === 'waiting' && !!S.flags['saw-rec'] },
+);
+const GROUPS = ['Decide', 'Follow the work', 'Talk', 'Assisted review', 'Notes', 'Workspaces'];
 function hintBar() {
   document.querySelectorAll('[data-uc-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ucBtn === S.scn)));
   const h = $('#hint'); if (!h) return;
@@ -1364,6 +1397,7 @@ function boot() {
     if (a === 'goal-notify') { m.goals[S.goal].notify = el.value; toast('Saved for this goal.'); }
     if (a === 'set-every') { m.every = +el.value; toast('Saved.'); }
     if (a === 'nm-agent') S.nm.agent = el.value;
+    if (a === 'rv-verdict') { const t = m.tasks[el.dataset.id]; if (t) t.draft.verdict = el.value; S.armed = null; }
     if (a === 'route-to' && el.value) { const d = m.decs[el.dataset.id]; if (d && d.state === 'open') { closeAs(m, d, 'Added to a goal', `Add it to “${m.goals[el.value].title}”.`); routeTo(m, el.value, d.text); } }
     render();
   });
@@ -1373,6 +1407,9 @@ function boot() {
     if (b === 'nm-name') S.nm.name = ev.target.value;
     if (b === 'nm-role') S.nm.role = ev.target.value;
     if (b === 'nm-goal') S.nm.goal = ev.target.value;
+    if (b === 'rv-sum') { const t = M().tasks[ev.target.dataset.id]; if (t) t.draft.summary = ev.target.value; }
+    if (b === 'rv-edit' && S.rvEdit) S.rvEdit.text = ev.target.value;
+    if (b === 'rv-own' && S.rvOwn) S.rvOwn.text = ev.target.value;
     if (b === 'atq') { S.atQ = ev.target.value; S.atLimit = 40; render(); }
   });
   document.addEventListener('keydown', (ev) => {

@@ -11,6 +11,8 @@ P = pathlib.Path(__file__).resolve().parent
 CSS = (P / 'goals.css').read_text()
 SVG = (P / 'svg.html').read_text()
 JS = (P / 'goals.js').read_text()
+assert JS.count('/*@REVIEWS@*/') == 1
+JS = JS.replace('/*@REVIEWS@*/', (P / 'reviews.js').read_text())
 ROUND1 = (P / 'round1-index.html').read_text()
 assert '</script' not in JS.lower(), 'inline script must not close itself'
 
@@ -50,6 +52,17 @@ USE_CASES = [
         ('sentence', 'Start a goal from a sentence', 'Its chat opens; the manager plans, works, asks and brings a merge.'),
         ('route', 'A loose message finds its goal', 'A question about search goes to “Make search faster”, after you confirm.'),
     ]),
+    ('Assisted review', [
+        ('ar-draft', 'Read a drafted review', 'Reviews › Review what is waiting on me. #812 opens on its draft: summary, diff, and each comment under its line, with “Why?” one click away.'),
+        ('ar-decide', 'Accept, edit or dismiss each comment', 'Five drafted comments on #812; the bar counts what is left, and “Accept the rest” takes them all.'),
+        ('ar-own', 'Add a comment of your own', 'Click a line number in the diff; your comment goes out with the drafted ones.'),
+        ('ar-send', 'Send the review under your name', '“Send 3 comments and request changes?” waits in the reply box; posting takes a second click. The author replies, then asks again.'),
+        ('ar-all', 'Send a small draft from the chat', 'A new push on #815 drops a suggestion it fixed; “Accept all and send” posts the rest.'),
+        ('ar-rereview', 'Re-review: resolve what was handled', '#809 comes back with your three comments answered; resolve the threads and approve.'),
+        ('ar-ask', 'Ask the draft to check something', '“Check the migration too” adds a comment marked New under the migration’s line.'),
+        ('ar-teach', 'Teach it what not to suggest', 'Dismiss a nit and choose “Don’t suggest this again”: it becomes a rule.'),
+        ('ar-auto', 'The automation drafts a new request', '#817 is checked out, tested and drafted while you watch; its page shows how much of its drafts you kept.'),
+    ]),
     ('Notes: changes go straight to main', [
         ('nt-landed', 'See what changed on main', 'No pull request, no merge: each change lands on main, and its card names every doc it touched.'),
         ('nt-owners', 'Give action items an owner, one by one', 'Two action items from a filed meeting need owners; todo.md updates on main.'),
@@ -61,7 +74,7 @@ USE_CASES = [
         ('nt-pick', 'Choose from a comparison', 'A research doc on main; your pick is written into it.'),
     ]),
     ('Workspaces', [
-        ('tour', 'Visit all five workspaces', 'Delivery, Notes, Mobile app, Triage and Docs site, each with its own goals and chats.'),
+        ('tour', 'Visit all six workspaces', 'Delivery, Reviews, Notes, Mobile app, Triage and Docs site, each with its own goals and chats.'),
         ('newws', 'Create a new workspace', 'Pick what it is for, a first goal and projects; its manager starts and asks its first question.'),
         ('settings', 'Change how much a workspace does alone', 'Projects, autonomy, rules, notifications, checks, agent and memory on one page.'),
         ('palette', 'Find anything with ⌘K', 'Every workspace’s goals, tasks and pull requests.'),
@@ -106,7 +119,7 @@ if (/theme=light/.test(location.hash)) { document.documentElement.classList.add(
 def proto_page():
     body = topbar(PROTO) + '''<main class="wrapdoc">
 <h1 class="ptitle">Workspaces, goals, and a chat for each</h1>
-<p class="lede">Five workspaces on one afternoon. Every goal holds its tasks, pull requests, files and recurring work, and has its own chat; questions wait in its reply box. Click anything: what you do sticks, and new things arrive while you work, about one every twenty seconds. Pick a scenario for a one-line hint.</p>
+<p class="lede">Six workspaces on one afternoon. Every goal holds its tasks, pull requests, files and recurring work, and has its own chat; questions wait in its reply box. Click anything: what you do sticks, and new things arrive while you work, about one every twenty seconds. Pick a scenario for a one-line hint.</p>
 <div class="ctl"><span>Time</span><span class="clock" id="clock">12:10</span><button class="btn btn-quiet" id="next" type="button">Next event</button><button class="btn btn-ghost" id="auto" type="button" aria-pressed="true">Stop the clock</button><button class="btn btn-ghost" id="reset" type="button">Start the afternoon over</button><span id="left"></span></div>
 <div class="uc" id="uc" aria-label="Scenarios"></div>
 <div class="hint" id="hint" hidden></div>
@@ -127,7 +140,16 @@ def index_page():
 <h1>Workspaces, goals, and a chat for each</h1>
 <p>One deep, clickable desktop prototype. A workspace has a manager, a workspace chat for setting things up, and goals. Every task, pull request, file, recurring job and question belongs to a goal, and each goal has its own chat, so updates about one thing never bury another.</p>
 <a class="big" href="%s">Open the desktop prototype →</a>
-<h2>What changed after your latest review</h2>
+<h2>New in this round: assisted review</h2>
+<ul>
+<li><b>A sixth workspace, Reviews.</b> An automation finds the reviews requested from you, checks each branch out, runs the changed tests and drafts a summary, line comments and a verdict. It posts nothing: “Never post on GitHub without my send” is a locked rule.</li>
+<li><b>A draft review is a tab of its own.</b> The task opens on “Draft review”: the summary you can edit, a bar that counts what is left to decide, the files, and the diff with each comment under its line. Files without comments stay folded.</li>
+<li><b>Every comment is yours to decide.</b> Accept, edit in place or dismiss; “Why?” shows the evidence (the failing test, the fixture, your memory). Dismissing offers Undo and “Don’t suggest this again”, which adds a rule. Click a line number to add your own.</li>
+<li><b>Sending sits in the reply box.</b> On the draft it asks “Send 3 comments and request changes?”, notes what is undecided and will not be sent, and lets you change the verdict; posting takes a second click. From the chat it offers Open the draft, or Accept all and send.</li>
+<li><b>Ask the draft to check more.</b> Free text in the reply box goes to the draft: “Check the migration too” comes back as a new comment, marked New.</li>
+<li><b>After you send,</b> the task turns into Sent with its verdict pill, On GitHub shows your posted review, and when the author asks again a re-review arrives with your threads ready to resolve.</li>
+</ul>
+<h2>From the round before</h2>
 <ul>
 <li><b>Nothing pops up.</b> Updates and questions no longer appear as notifications inside cezar. What needs you turns bold in the sidebar and waits there, and questions wait in their goal’s reply box. Phone and desktop notifications, outside cezar, stay a setting per goal.</li>
 <li><b>A goal can hold hundreds of tasks.</b> “Keep pull requests reviewed” now has 385 reviews since August, and “Keep main green” 118 nightly runs. The task list beside the chat shows what is running and the latest three, then “381 earlier · All tasks”.</li>

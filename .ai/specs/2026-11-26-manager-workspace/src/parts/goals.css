@@ -591,3 +591,73 @@ div.mt,div.ritem{user-select:none}
 .at-row .chip-ref,.at-row .vd{flex:none}
 .at-row .vd{margin-left:0}
 .at-at{font:12px var(--mono);width:44px;text-align:right;flex:none}
+/* ---------- assisted review (round 2) ---------- */
+.rvd{max-width:980px}
+.vd.v-draft{color:var(--violet);background:color-mix(in srgb,var(--violet) 11%,transparent)}
+.vd.v-nit{color:var(--muted-foreground);background:var(--muted)}
+.rv-summary{border:1px solid var(--border);border-radius:12px;padding:10px 14px 10px;margin:0 0 12px;background:var(--card)}
+.rv-summary .kick{display:block}
+.rv-summary textarea{display:block;width:100%;border:0;background:transparent;font-size:14.5px;line-height:1.55;resize:vertical;outline:none;padding:0;min-height:48px}
+.rv-summary textarea:focus-visible{box-shadow:none}
+.rv-summary:focus-within{border-color:color-mix(in srgb,var(--violet) 55%,var(--border))}
+.rv-sumtext{margin:0;font-size:14.5px;line-height:1.55}
+.rv-ran{font:12px/1.7 var(--mono);color:var(--soft-foreground);margin:8px 0 0;padding:7px 0 0;border-top:1px solid var(--border)}
+.rv-upd{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--violet);margin:0 0 10px}
+.rv-bar{display:flex;align-items:center;gap:14px;position:sticky;top:-16px;z-index:2;background:var(--background);padding:8px 0;margin:0 0 8px;font-size:13px;color:var(--muted-foreground);flex-wrap:wrap}
+.rv-bar b{color:var(--foreground);font-weight:600}
+.rv-bar b.todo{color:var(--violet)}
+.rv-files{display:flex;flex-direction:column;margin:0 0 14px;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.rv-files button{display:flex;gap:12px;align-items:center;padding:6px 12px;border:0;background:transparent;font:12.5px var(--mono);color:var(--muted-foreground);cursor:pointer;text-align:left}
+.rv-files button+button{border-top:1px solid var(--border)}
+.rv-files button:hover{background:var(--muted);color:var(--foreground)}
+.rv-n{display:inline-flex;align-items:center;gap:4px;color:var(--foreground)}
+.diff.rvdiff .fh{align-items:center}
+.diff.rvdiff.folded .fh{border-bottom:0}
+.fhr{display:inline-flex;align-items:center;gap:12px}
+.fhr .tbtn{font:12px var(--sans);padding:0}
+.diff.rvdiff .ln{display:grid;grid-template-columns:72px 16px minmax(0,1fr);padding:0;align-items:start}
+.diff.rvdiff .code{white-space:pre-wrap;padding-right:12px}
+.lnum{border:0;background:transparent;font:inherit;color:var(--soft-foreground);display:grid;grid-template-columns:1fr 1fr;gap:6px;text-align:right;padding:0 8px 0 0;cursor:pointer;border-radius:0}
+.lnum:hover{color:var(--foreground);background:color-mix(in srgb,var(--violet) 22%,transparent)}
+.lnum.ro{cursor:default}
+.rvc{margin:6px 12px 10px 88px;border:1px solid var(--border);border-radius:10px;padding:9px 12px 8px;background:var(--card);font:14px/1.5 var(--sans);white-space:normal}
+.rvc.proposed{border-color:color-mix(in srgb,var(--foreground) 22%,var(--border))}
+.rvc.accepted{background:var(--card-2)}
+.rvc.accepted .rvc-t{color:var(--muted-foreground)}
+.rvc.dismissed{display:flex;align-items:center;gap:12px;padding:5px 12px;font-size:13px;color:var(--soft-foreground);background:transparent;border-style:dashed}
+.rvc.dismissed .tbtn{font-size:12.5px;padding:2px 0}
+.rvc.flat{margin:0 0 8px}
+.rvc.thread{background:var(--card-2)}
+.rvc-h{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:12.5px}
+.rvc-t{margin:0 0 6px}
+.rvc .acts{gap:12px}
+.rvc .acts .tbtn{font-size:13px;padding:2px 0}
+.rvc textarea,.rvsend textarea{display:block;width:100%;border:1px solid var(--border);border-radius:8px;background:var(--background);padding:8px 10px;font-size:14px;line-height:1.5;resize:vertical;margin:2px 0 8px}
+.sev.sug{background:color-mix(in srgb,var(--violet) 16%,transparent);color:var(--violet)}
+.sev.q{background:color-mix(in srgb,var(--info) 16%,transparent);color:var(--info)}
+.sev.test{background:color-mix(in srgb,var(--success-strong) 14%,transparent);color:var(--success-strong)}
+.sev.mine{background:var(--muted);color:var(--foreground);text-transform:none;letter-spacing:0;font-size:11.5px}
+.newtag{font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--pending-strong);border:1px solid color-mix(in srgb,var(--pending-strong) 45%,transparent);border-radius:5px;padding:0 5px}
+.rvst{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted-foreground)}
+.rvst.ok{color:var(--success-strong)}
+.rv-sugg{border:1px solid var(--border);border-radius:8px;overflow:hidden;margin:0 0 8px;font:12.5px/1.6 var(--mono)}
+.rv-sugg .kick{font:11.5px var(--sans);margin:0;padding:3px 10px;background:var(--muted)}
+.rv-sugg .ln{padding:0 10px;white-space:pre-wrap;display:block}
+.rv-sugg .ln.a{background:var(--diff-add)}.rv-sugg .ln.d{background:var(--diff-del)}
+.rv-sugg .ln .s{display:inline-block;width:14px;color:var(--soft-foreground)}
+.rv-why{border-left:2px solid color-mix(in srgb,var(--violet) 60%,transparent);padding:2px 0 2px 10px;margin:0 0 8px;font-size:13px;color:var(--muted-foreground)}
+.rv-why p{margin:0}
+.rv-reply{margin:0;font-size:13px;color:var(--muted-foreground)}
+.rv-reply b{color:var(--foreground);font-weight:600}
+.rv-res{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted-foreground);cursor:pointer}
+.ghc.mine{border-left:2px solid var(--violet);padding-left:10px}
+.ghl{display:flex;flex-direction:column;margin:6px 0 0;font-size:13.5px}
+.kept{border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin:0 0 16px}
+.keptbar{display:flex;height:8px;border-radius:99px;overflow:hidden;margin:6px 0 10px;background:var(--muted)}
+.keptbar i,.sw{display:block}
+.k1{background:var(--violet)}.k2{background:color-mix(in srgb,var(--violet) 45%,var(--muted))}.k3{background:color-mix(in srgb,var(--foreground) 18%,var(--muted))}
+.sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}
+.kept .facts{margin:0}
+.resp.compact.rvsend .rw{margin:0 0 0 auto;font-size:12.5px;color:var(--soft-foreground);white-space:nowrap}
+.diff.rvdiff .rv-sugg .ln{display:block;padding:0 10px}
+.diff.rvdiff .rvc{font:14px/1.5 var(--sans)}
