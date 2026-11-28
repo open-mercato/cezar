@@ -1455,7 +1455,7 @@ function boot() {
   render();
   if (h.get('uc')) startUC(h.get('uc'));
   window.addEventListener('hashchange', () => { const q = new URLSearchParams(location.hash.replace(/^#/, '')); if (q.get('uc')) startUC(q.get('uc')); });
-  window.__proto = { get W() { return W; }, get S() { return S; }, tick, reveal, isPhone, UC: UC.map((u) => u.id), done: (id) => { const u = UC.find((x) => x.id === id); return !!(u && u.done()); } };
+  window.__proto = { get W() { return W; }, get S() { return S; }, tick, reveal, isPhone, UC: UC.map((u) => u.id), UCL: GROUPS.flatMap((gr) => UC.filter((u) => u.grp === gr).map((u) => [u.id, gr, u.label])), done: (id) => { const u = UC.find((x) => x.id === id); return !!(u && u.done()); } };
 }
 document.addEventListener('DOMContentLoaded', boot);
 })();

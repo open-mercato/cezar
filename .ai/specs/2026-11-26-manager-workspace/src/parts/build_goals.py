@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Assemble the self-contained desktop prototype, the index, and the round-1 history page.
 
-Usage: python3 build_goals.py <outdir> [<outdir> ...]
+Usage: python3 build_goals.py <outdir> [<outdir> ...] [--deploy <outdir> ...]
+
+Outdirs after --deploy get the prototype control bar (parts/devbar.html): the deployed preview only.
+To drop the bar, delete devbar.html, DEVBAR and with_devbar.
 """
 import html
 import pathlib
@@ -17,6 +20,7 @@ JS = JS.replace('/*@REVIEWS@*/', (P / 'reviews.js').read_text())
 assert JS.count('/*@PHONE@*/') == 1
 JS = JS.replace('/*@PHONE@*/', (P / 'phone.js').read_text())
 ROUND1 = (P / 'round1-index.html').read_text()
+DEVBAR = (P / 'devbar.html').read_text()
 assert '</script' not in JS.lower(), 'inline script must not close itself'
 # Built pages carry no source comments: they name files and paths of this repository.
 JS = re.sub(r'(?m)^[ \t]*/\*.*\*/[ \t]*\n', '', JS)
@@ -97,6 +101,7 @@ HEAD = '''<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>{title}</title>
 <style>
 {css}
@@ -224,13 +229,23 @@ def round1_page():
     return re.sub(r'/\*[^*]*packages/[^*]*\*/', '', ROUND1.replace('<body>', '<body>\n' + banner, 1))
 
 
-def main(outs):
+def with_devbar(text):
+    import json
+    ucs = json.dumps([[i, g, l] for g, items in USE_CASES for i, l, _ in items])
+    bar = '<script>window.__DEVBAR_UC = %s;</script>\n%s' % (ucs, DEVBAR)
+    assert text.count('</body>') == 1
+    return text.replace('</body>', bar + '</body>')
+
+
+def main(args):
     pages = {PROTO: proto_page(), PHONE: proto_page(True), 'index.html': index_page(), 'round-1-overview.html': round1_page()}
+    deploy = args[args.index('--deploy') + 1:] if '--deploy' in args else []
+    outs = (args[:args.index('--deploy')] if '--deploy' in args else args) + deploy
     for out in outs:
         d = pathlib.Path(out)
         d.mkdir(parents=True, exist_ok=True)
         for name, text in pages.items():
-            (d / name).write_text(text)
+            (d / name).write_text(with_devbar(text) if out in deploy and name != 'round-1-overview.html' else text)
         if d.resolve() != SPEC.resolve():
             for h in HISTORY:
                 (d / h.name).write_text(re.sub(r'/\*[^*]*packages/[^*]*\*/', '', h.read_text()))

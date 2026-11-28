@@ -755,3 +755,4 @@ div.mt,div.ritem{user-select:none}
   .frame,.frame.pframe{width:100%;height:calc(100dvh - 4px);border-radius:0;border:0;box-shadow:none}
 }
 .pframe .diff.rvdiff,.pframe .rv-sugg{font-size:11.5px}
+@media (max-width:720px){.hint{display:block;font-size:12.5px;padding:7px 34px 7px 12px;position:relative}.hint .hl{display:block;white-space:normal;margin:0 0 2px}.hint .iconbtn{position:absolute;top:4px;right:4px}.hint .ok{display:inline-block;margin-top:2px}}
