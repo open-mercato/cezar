@@ -10,7 +10,9 @@ import { managerFallbackPolicy, putAgentFallbackPolicy, setManagerTaskAccountsLo
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager, setFallbackProviderCheck } from './run.ts';
 import { managerAccountLimit } from '../managers/account-limit.ts';
+import { REVIEW_PR } from './templates.ts';
 import type { WorkflowDef } from './types.ts';
+import { setAntigravityEffortCatalog } from '../core/antigravity-effort.ts';
 
 const run = promisify(execFile);
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
@@ -122,6 +124,42 @@ describe('automatic agent fallback', () => {
     const record = store.getRun(started.id);
     expect(record?.reasoningEffort).toBeUndefined();
     expect(record?.steps.find((step) => step.id === record.fallbackEpisode?.current?.stepId)?.reasoningEffort).toBeUndefined();
+  }, 40_000);
+
+  it('a handover onto antigravity carries the effort as the closest model variant, with a note', async () => {
+    setAntigravityEffortCatalog({ get: async () => ({ runner: 'antigravity', source: 'live', stale: false, models: ['gemini-4-neon-low', 'gemini-4-neon-high'].map((id) => ({ id, label: id, description: '' })) }) });
+    try {
+      await enable([{ provider: 'antigravity', profileId: 'default', model: 'gemini-4-neon-high' }]);
+      manager = new RunManager(store, repoRoot);
+      const started = manager.startRun(workflow, { task: 'fix the bug mock:limit', worktree: false });
+      store.updateRun(started.id, { reasoningEffort: 'medium' });
+      await until(() => (store.getRun(started.id)?.fallbackEpisode?.current !== undefined), 'fallback to reserve its successor');
+      expect(messages(started.id)).toContain('effort medium: no exact variant on antigravity, using gemini-4-neon-low');
+      expect(messages(started.id).some((m) => m.includes('gemini-4-neon-low continues this task'))).toBe(true);
+    } finally {
+      setAntigravityEffortCatalog(undefined);
+    }
+  }, 40_000);
+
+  it('re-checks fallback consent after the antigravity model lookup, and starts nothing once it is off', async () => {
+    const policy = await enable([{ provider: 'antigravity', profileId: 'default', model: 'gemini-4-neon-high' }]);
+    // The user switches fallback off while the model list is being read.
+    setAntigravityEffortCatalog({
+      get: async () => {
+        await putAgentFallbackPolicy(repoRoot, { expectedRevision: policy.revision, expectedIncarnation: policy.incarnation, enabled: false, candidates: policy.candidates });
+        return { runner: 'antigravity', source: 'live', stale: false, models: ['gemini-4-neon-low', 'gemini-4-neon-high'].map((id) => ({ id, label: id, description: '' })) };
+      },
+    });
+    try {
+      manager = new RunManager(store, repoRoot);
+      const started = manager.startRun(workflow, { task: 'fix the bug mock:limit', worktree: false });
+      store.updateRun(started.id, { reasoningEffort: 'medium' });
+      await until(() => messages(started.id).some((m) => m.includes('automatic fallback was switched off before the next agent started')), 'admission to stop');
+      expect(store.getRun(started.id)?.runner).not.toBe('antigravity');
+      expect(messages(started.id).some((m) => m.includes('continues this task') || m.includes('no exact variant'))).toBe(false);
+    } finally {
+      setAntigravityEffortCatalog(undefined);
+    }
   }, 40_000);
 
   it('uses the project checkout default and retains it across fallback after the trunk-based merge', async () => {
@@ -909,6 +947,85 @@ describe('automatic agent fallback', () => {
       await until(() => store.getRun(plain.id)?.status !== 'queued', 'the task to start');
       expect(store.getRun(plain.id)?.agentProfile).toBe('default');
       expect(messages(plain.id).some((m) => m.startsWith('Routed to'))).toBe(false);
+    }, 40_000);
+
+    it('never re-routes a queued read-only workflow onto an incompatible runner when its own account is held', async () => {
+      setManagerTaskAccountsLookup(() => ({
+        agents: [
+          { runner: 'claude', agentProfile: 'default', role: 'main' },
+          { runner: 'opencode', agentProfile: 'default', role: 'main' },
+        ],
+      }));
+      manager = new RunManager(store, repoRoot);
+      // Hold claude:default on a usage limit.
+      const held = manager.startRun(workflow, { task: 'mock:limit', worktree: false, agentProfile: 'default' });
+      await until(() => store.getRun(held.id)?.autoResumeAt !== undefined, 'claude:default held');
+      const queued = manager.startRun(REVIEW_PR, {
+        task: 'Review PR #1',
+        worktree: false,
+        runner: 'claude',
+        agentProfile: 'default',
+        startedByManager,
+        managerAgent: { note: 'chosen', fallback: [{ provider: 'claude', profileId: 'default' }], routed: true },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const record = store.getRun(queued.id);
+      expect(record?.status).toBe('queued');
+      expect(record?.runner).toBe('claude');
+      expect(record?.queueWaitReason?.kind).toBe('usage-reset');
+    }, 40_000);
+  });
+
+  describe('read-only workflow mid-run fallback', () => {
+    const startedByManager = { id: 'm1', name: 'Coding Manager' };
+    const readOnlyWorkflow: WorkflowDef = {
+      name: 'custom-review',
+      source: 'file',
+      steps: [{ id: 'review', name: 'Review', prompt: '{{task}}', allowedTools: ['Read', 'Grep', 'Glob', 'Bash'], bashAllowlist: ['gh pr diff'] }],
+    };
+
+    it('skips incompatible runners in mid-run fallback and continues on the next compatible account', async () => {
+      registerAccounts(['second']);
+      manager = new RunManager(store, repoRoot);
+      const started = manager.startRun(readOnlyWorkflow, {
+        task: 'review PR mock:limit',
+        worktree: false,
+        runner: 'claude',
+        agentProfile: 'default',
+        startedByManager,
+        managerAgent: {
+          note: 'chosen',
+          fallback: [
+            { provider: 'opencode', profileId: 'default' },
+            { provider: 'claude', profileId: 'second' },
+          ],
+        },
+      });
+      await until(() => store.getRun(started.id)?.fallbackEpisode?.current !== undefined, 'fallback to reserve compatible successor');
+      const record = store.getRun(started.id);
+      expect(record?.runner).toBe('claude');
+      expect(record?.agentProfile).toBe('second');
+      expect(messages(started.id).some((m) => m.includes('fallback skipped opencode') && m.includes('does not enforce'))).toBe(true);
+    }, 40_000);
+
+    it('keeps reset-time auto-resume when only incompatible runners remain in a manager fallback list', async () => {
+      manager = new RunManager(store, repoRoot);
+      const started = manager.startRun(readOnlyWorkflow, {
+        task: 'review PR mock:limit',
+        worktree: false,
+        runner: 'claude',
+        agentProfile: 'default',
+        startedByManager,
+        managerAgent: {
+          note: 'chosen',
+          fallback: [{ provider: 'opencode', profileId: 'default' }],
+        },
+      });
+      await until(() => store.getRun(started.id)?.autoResumeAt !== undefined, 'reset-time auto-resume armed');
+      const record = store.getRun(started.id);
+      expect(record?.runner).toBe('claude');
+      expect(record?.fallbackEpisode).toBeUndefined();
+      expect(record?.steps.some((step) => step.id.startsWith('continue-'))).toBe(false);
     }, 40_000);
   });
 });

@@ -87,6 +87,8 @@ import { isRunnerId, type AgentEvent, type AgentRunner, type AgentRunSpec, type 
 import { supportsProfiles } from '../core/agent-profiles.ts';
 import { readOnlyEnv } from '../core/read-only-env.ts';
 import { canEnforceReadOnly, createRunner } from '../core/runner-factory.ts';
+import { noCompatibleRunnerRefusal, readOnlyWorkflowRefusal, workflowSupportsBackend } from '../workflows/capabilities.ts';
+import { loadWorkflows } from '../workflows/load.ts';
 import { parseUsageLimit } from '../core/usage-limit.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
@@ -129,6 +131,8 @@ import {
   type ObservedConnectors,
 } from './connectors.ts';
 import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
+import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
+import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
 import { chatPrompt, followupPrompt, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, sessionPreamble, watchPrompt } from './prompts.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
@@ -3129,6 +3133,8 @@ export class ManagerEngine {
     try {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
         userPrompt: 'Reply with OK.',
+        // A connector probe: it answers nothing the user reads, so nothing can steer it.
+        globalInstructions: false,
         cwd: this.deps.store.workdir(id),
         allowedTools: [],
         env: { ...profile.env, CEZ_MANAGER_ID: id },
@@ -3182,6 +3188,8 @@ export class ManagerEngine {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
         systemPrompt: 'You run one tool call the user approved in cezar, exactly as approved, and nothing else.',
         userPrompt: connectorCallPrompt(tool, action.args),
+        // The user approved this exact call; instructions must not rewrite it after the fact.
+        globalInstructions: false,
         cwd: store.workdir(id),
         allowedTools: [tool],
         env: { ...profile.env, CEZ_MANAGER_ID: id },
@@ -3356,14 +3364,25 @@ export class ManagerEngine {
     const composed = this.composed(id, input.task, input);
     if ('error' in composed) return composed;
     const { forward } = composed;
+    const workflowName = input.workflow ?? 'quick-task';
+    const root = scope.source?.root;
+    const workflowCatalog = root ? (await loadWorkflows(root)).workflows : [];
+    const workflowDef = workflowCatalog.find((w) => w.name === workflowName);
+    const workflowCompatible = (candidateRunner: RunnerId) =>
+      readOnly || workflowSupportsBackend(workflowDef, candidateRunner, workflowCatalog);
     const agents = scope.manager.taskAgents?.filter((agent): agent is ManagerTaskAgent & { runner: RunnerId } => isRunnerId(agent.runner));
     const preferred = await this.runnerOf(scope.manager);
-    const candidates = agents?.filter((agent) => (!input.runner || agent.runner === input.runner)
+    const matching = agents?.filter((agent) => (!input.runner || agent.runner === input.runner)
       && (input.agentProfile === undefined || agent.agentProfile === input.agentProfile));
-    if (candidates?.length === 0) {
+    if (matching?.length === 0) {
       return { error: 'Choose an agent account from the manager’s selected accounts for new tasks', status: 403 };
     }
-    const root = scope.source?.root;
+    const compatibleAgents = agents?.filter((agent) => workflowCompatible(agent.runner));
+    const candidates = matching?.filter((agent) => workflowCompatible(agent.runner));
+    if (matching && candidates?.length === 0) {
+      const refusal = noCompatibleRunnerRefusal(workflowDef, matching.map((agent) => agent.runner), workflowCatalog);
+      return { error: refusal ?? `No allowed agent supports workflow "${workflowName}"`, status: 400 };
+    }
     const now = this.now();
     let choice: TaskAgentChoice | undefined;
     let fallbackOptions: AccountOption[] | undefined;
@@ -3371,13 +3390,13 @@ export class ManagerEngine {
     let firstRunner: string | undefined;
     // Roles on the list switch on routing (spec 2026-11-25-manager-task-routing); none keeps the original order.
     const roles = agents && routedByRoles(scope.manager) ? roleRouting(scope.manager) : undefined;
-    if (agents && candidates) {
+    if (compatibleAgents && candidates) {
       // The manager's settings are the default: a retried task's own account, then its own runner, then list order.
       // With roles, list order is the order (Backup rows are used top to bottom).
       const rank = (agent: ManagerTaskAgent) => (roles ? 0 : retry?.allowed && agent.runner === retry.runner && agent.agentProfile === retry.agentProfile ? 0 : agent.runner === preferred ? 1 : 2);
       const ordered = [...candidates].sort((a, b) => rank(a) - rank(b));
       const load = roles ? this.deps.accountLoad?.() : undefined;
-      const allowed = await Promise.all([...agents].sort((a, b) => rank(a) - rank(b)).map(async (agent) => {
+      const allowed = await Promise.all([...compatibleAgents].sort((a, b) => rank(a) - rank(b)).map(async (agent) => {
         const option = await this.accountOption(agent.runner, agent.agentProfile, root);
         if (!roles) return option;
         const usage = fiveHourUsedPercent(option.runner, option.account, now);
@@ -3392,7 +3411,7 @@ export class ManagerEngine {
       choice = ownOpen ? { chosen: own, reason: `retry: its own account ${own.runner} · ${own.label}` } : chooseTaskAgent(options, {
         explicitAccount: input.agentProfile !== undefined, fromSettings: true, allowed, now,
         ...(roles ? { roles } : {}),
-        ...(input.runner && candidates.length < agents.length ? { narrowedBy: `--runner ${input.runner}` } : {}),
+        ...(input.runner && candidates.length < compatibleAgents.length ? { narrowedBy: `--runner ${input.runner}` } : {}),
       });
       firstRunner = options[0]?.runner;
       const picked = choice.chosen;
@@ -3407,6 +3426,10 @@ export class ManagerEngine {
     const runner = choice?.chosen.runner ?? scope.manager.taskRunner ?? input.runner ?? preferred;
     const agentProfile = choice ? choice.chosen.agentProfile : input.agentProfile;
     if (!isRunnerId(runner)) return { error: `unknown runner: ${runner}`, status: 400 };
+    if (!readOnly) {
+      const workflowRefusal = readOnlyWorkflowRefusal(workflowDef, runner, workflowCatalog);
+      if (workflowRefusal) return { error: workflowRefusal, status: 400 };
+    }
     const accountIssue = await this.accountIssue(runner, agentProfile);
     if (accountIssue) return accountIssue;
     choice ??= chooseTaskAgent([await this.accountOption(runner, agentProfile, root)], { explicitAccount: agentProfile !== undefined, fromSettings: false, now });
@@ -3415,6 +3438,38 @@ export class ManagerEngine {
     // there; anywhere else a bad flag is refused with the valid choices, as before.
     const unpinned = (firstRunner !== undefined && !input.runner && firstRunner !== runner)
       || (retry?.runner !== undefined && retry.runner !== runner);
+    // Default models from Settings → Agents (when not locked) and per-row pins on `taskAgents`.
+    const modelsLocked = agentModelsLocked(root);
+    const projectConfig = !modelsLocked && root ? await loadConfig(root).catch(() => undefined) : undefined;
+    const defaultModelFor = (candidateRunner: RunnerId, candidateProfile?: string): string | undefined => {
+      if (modelsLocked) return undefined;
+      const row = agents?.find((agent) => agent.runner === candidateRunner && agent.agentProfile === candidateProfile);
+      if (row?.model) return row.model;
+      if (projectConfig?.defaultModelsAuto?.[candidateRunner]) return undefined;
+      return projectConfig?.defaultModels?.[candidateRunner];
+    };
+    // Antigravity's effort is a model variant: --effort becomes the matching model id. Asked for
+    // explicitly (--runner antigravity, an antigravity --model, the first listed agent) a missing
+    // variant is refused; reached by a limit fallback it takes the closest variant, or is dropped.
+    let effortNote: string | undefined;
+    // The flags as typed: fallback entries on other runners carry these, not antigravity's variant.
+    const requested = input;
+    if (runner === 'antigravity' && input.effort) {
+      const models = await this.antigravityModels();
+      const viaFallback = unpinned && input.runner !== 'antigravity' && !(input.model && isAntigravityModel(input.model, models ?? []));
+      if (viaFallback) {
+        const mapped = closestAntigravityEffort({ effort: input.effort, model: await this.antigravityDefault(defaultModelFor(runner, agentProfile), root), models });
+        effortNote = mapped.note;
+        input = { ...input, ...(mapped.model ? { model: mapped.model } : {}), effort: undefined };
+      } else {
+        const mapped = await this.antigravityEffort(input.model, input.effort, defaultModelFor(runner, agentProfile), root, models);
+        if ('error' in mapped && !retry) return mapped;
+        // A retry's flags are the old run's, so one that cannot apply here is dropped, as below.
+        effortNote = 'error' in mapped ? `--effort ${input.effort} dropped: ${mapped.error}` : mapped.note;
+        input = { ...input, ...('error' in mapped ? {} : { model: mapped.model }), effort: undefined };
+      }
+      choice = { ...choice, reason: `${choice.reason}; ${effortNote}` };
+    }
     let carried = input;
     if (input.model || input.effort) {
       const issue = await this.modelIssue(runner, input.model, input.effort);
@@ -3423,7 +3478,7 @@ export class ManagerEngine {
         // Dropped only when another allowed runner can use it: a flag the manager typed that no listed
         // runner accepts (a typo) is refused with the valid choices, as when nothing moved. A retry's
         // flags are the old run's, so they are only ever dropped.
-        const runners = retry ? [] as RunnerId[] : [...new Set((agents ?? []).map((agent) => agent.runner))].filter((other) => other !== runner);
+        const runners = retry ? [] as RunnerId[] : [...new Set((compatibleAgents ?? []).map((agent) => agent.runner))].filter((other) => other !== runner);
         const usable = async (check: (other: RunnerId) => Promise<ManagerRefusal | undefined>) => {
           for (const other of runners) if (!(await check(other))) return true;
           return false;
@@ -3444,12 +3499,16 @@ export class ManagerEngine {
         choice = { ...choice, reason: `${choice.reason}; ${dropped} dropped: not valid on ${runner}` };
       }
     }
-    // A fallback entry carries the requested model only where that runner accepts it.
+    const effectiveModel = carried.model ?? defaultModelFor(runner, agentProfile);
+    // A fallback entry carries the requested model only where that runner accepts it, else its row/settings default.
     const modelValidOn = new Map<string, boolean>();
     const fallback: Array<{ provider: RunnerId; profileId: string; model?: string }> | undefined = fallbackOptions && [];
     for (const option of fallbackOptions ?? []) {
-      if (input.model && !modelValidOn.has(option.runner)) modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, input.model, undefined)));
-      fallback!.push({ provider: option.runner, profileId: option.account, ...(input.model && modelValidOn.get(option.runner) ? { model: input.model } : {}) });
+      if (requested.model && !modelValidOn.has(option.runner)) modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, requested.model, undefined)));
+      const entryModel = requested.model
+        ? (modelValidOn.get(option.runner) ? requested.model : undefined)
+        : defaultModelFor(option.runner, option.agentProfile);
+      fallback!.push({ provider: option.runner, profileId: option.account, ...(entryModel ? { model: entryModel } : {}) });
     }
     const agentNote = `Agent chosen by manager ${scope.manager.name}: ${choice.chosen.runner} · ${choice.chosen.label} — ${choice.reason}`;
     const prefix = `/p/${encodeURIComponent(input.projectId)}`;
@@ -3468,7 +3527,7 @@ export class ManagerEngine {
         ...(readOnly ? { readOnly: true, enforceReadOnly: true } : {}),
         runner,
         ...(agentProfile !== undefined ? { agentProfile } : {}),
-        ...(carried.model ? { model: carried.model } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(carried.effort ? { reasoningEffort: carried.effort } : {}),
         ...(dispatch ? { dispatch: {} } : {}),
         startedByManager: { id: scope.manager.id, name: scope.manager.name },
@@ -3495,7 +3554,7 @@ export class ManagerEngine {
       projectId: input.projectId,
       runId: run.id,
       ...(forward ? { forwarded: forward.forwarded } : {}),
-      ...(dispatchIgnored ? { notice: `dispatch ignored: ${input.projectId} runs tasks in place` } : {}),
+      ...(dispatchIgnored || effortNote ? { notice: [dispatchIgnored && `dispatch ignored: ${input.projectId} runs tasks in place`, effortNote].filter(Boolean).join('; ') } : {}),
       agent: {
         runner: choice.chosen.runner,
         ...(choice.chosen.agentProfile !== undefined ? { agentProfile: choice.chosen.agentProfile } : {}),
@@ -3552,30 +3611,65 @@ export class ManagerEngine {
     const { forward } = composed;
     const body = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
     this.rememberTaskSource(id, input.projectId, input.runId);
-    const sent = { ok: true as const, ...(forward ? { forwarded: forward.forwarded } : {}) };
-    this.managerActed(id, { tasks: [followKey(input.projectId, input.runId)] }, 'you messaged that task since');
+    // Recorded only once the task took the message: a refusal changed nothing to report.
+    const sent = () => {
+      this.managerActed(id, { tasks: [followKey(input.projectId, input.runId)] }, 'you messaged that task since');
+      return { ok: true as const, ...(forward ? { forwarded: forward.forwarded } : {}) };
+    };
     const path = `/p/${encodeURIComponent(input.projectId)}/runs/${encodeURIComponent(input.runId)}`;
-    if (input.model || input.effort) {
-      // A live session cannot change engine mid-turn: only a Continue takes a model.
+    if (input.model || input.effort || input.freshContext) {
+      // A live session cannot change engine or drop its conversation mid-turn: only a Continue can.
       const run = scope.source?.runs().find((candidate) => candidate.id === input.runId);
       if (!run) return { error: 'task not found', status: 404 };
       // An idle park has no live session, so a Continue may change its engine like a finished task's.
       if (LIVE_STATUSES.has(run.status) && !isIdleParked(run)) {
-        return { error: `task ${input.runId} is ${run.status}: --model and --effort apply only when continuing a finished task. Send the message without them, or wait for it to finish`, status: 409 };
+        const flags = [input.model || input.effort ? '--model and --effort' : '', input.freshContext ? '--fresh' : ''].filter(Boolean).join(' and ');
+        return { error: `task ${input.runId} is ${run.status}: ${flags} apply only when continuing a finished task. Send the message without them, or wait for it to finish`, status: 409 };
       }
-      const issue = await this.modelIssue(run.runner ?? 'claude', input.model, input.effort);
+      let { model, effort } = input;
+      let notice: string | undefined;
+      if (effort && run.runner === 'antigravity') {
+        const mapped = await this.antigravityEffort(model, effort, model ? undefined : run.model, scope.source?.root);
+        if ('error' in mapped) return mapped;
+        ({ model, note: notice } = mapped);
+        effort = undefined;
+      }
+      const issue = model || effort ? await this.modelIssue(run.runner ?? 'claude', model, effort) : undefined;
       if (issue) return issue;
       const continued = await this.forward(`${path}/continue`, {
         method: 'POST',
-        body: { ...body, ...(input.model ? { model: input.model } : {}), ...(input.effort ? { reasoningEffort: input.effort } : {}) },
+        body: {
+          ...body,
+          ...(model ? { model } : {}),
+          ...(effort ? { reasoningEffort: effort } : {}),
+          ...(input.freshContext ? { freshContext: true } : {}),
+        },
       });
-      return continued.ok ? sent : ManagerEngine.refusalOf(continued);
+      return continued.ok ? { ...sent(), ...(notice ? { notice } : {}) } : ManagerEngine.refusalOf(continued);
     }
     const delivered = await this.forward(`${path}/messages`, { method: 'POST', body });
-    if (delivered.ok) return sent;
+    if (delivered.ok) return sent();
     if (delivered.status !== 409) return ManagerEngine.refusalOf(delivered);
     const continued = await this.forward(`${path}/continue`, { method: 'POST', body });
-    return continued.ok ? sent : ManagerEngine.refusalOf(continued);
+    return continued.ok ? sent() : ManagerEngine.refusalOf(continued);
+  }
+
+  /** `--effort` on antigravity as the model variant that carries it (core/antigravity-effort.ts); a 400 naming the valid ones. */
+  private async antigravityEffort(model: string | undefined, effort: string, defaultModel: string | undefined, root: string | undefined, models?: string[]): Promise<{ model: string; note: string } | ManagerRefusal> {
+    models ??= await this.antigravityModels();
+    const resolved = resolveAntigravityEffort({ effort, model, defaultModel: model ? undefined : await this.antigravityDefault(defaultModel, root), models });
+    return 'error' in resolved ? { error: resolved.error, status: 400 } : resolved;
+  }
+
+  private async antigravityModels(): Promise<string[] | undefined> {
+    const response = await this.forward(`/models?${new URLSearchParams({ runner: 'antigravity' })}`).catch(() => undefined);
+    const catalog = response?.ok ? (await response.json().catch(() => undefined)) as TaskModelCatalog | undefined : undefined;
+    return catalog?.models.map((entry) => entry.id);
+  }
+
+  /** With no Settings default, the family is the one agy itself would run. */
+  private async antigravityDefault(defaultModel: string | undefined, root: string | undefined): Promise<string | undefined> {
+    return defaultModel ?? (root ? (await readAgentModelSettings('antigravity', root).catch(() => undefined))?.model : undefined);
   }
 
   /** `--model`/`--effort` against the runner and the host's model catalog; a 400 naming the valid ones. */
@@ -3664,7 +3758,15 @@ export class ManagerEngine {
     const accountIssue = await this.accountIssue(runner, agentProfile);
     if (accountIssue) return accountIssue;
     // Send only explicit pins. The workflow resolves inherited pins independently for each step.
-    const { model, effort } = input;
+    let { model, effort } = input;
+    let effortNote: string | undefined;
+    if (effort && runner === 'antigravity') {
+      // The family is the task's own model when it stays on antigravity.
+      const mapped = await this.antigravityEffort(model, effort, model || run.runner !== 'antigravity' ? undefined : run.model, repoRoot);
+      if ('error' in mapped) return mapped;
+      ({ model, note: effortNote } = mapped);
+      effort = undefined;
+    }
     const issue = model || effort ? await this.modelIssue(runner, model, effort) : undefined;
     if (issue) return issue;
     const response = await this.forward(`/p/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(run.id)}/switch-agent`, {
@@ -3679,7 +3781,7 @@ export class ManagerEngine {
     const { summary } = (await response.json()) as SwitchRunAgentResponse;
     this.rememberTaskSource(manager.id, projectId, run.id);
     this.managerActed(manager.id, { tasks: [followKey(projectId, run.id)] }, 'you switched that task’s agent since');
-    return { projectId, runId: run.id, notice: summary };
+    return { projectId, runId: run.id, notice: effortNote ? `${summary} (${effortNote})` : summary };
   }
 
   /** With agent flags, reopen the same failed task. A plain retry repeats the workflow from scratch. */

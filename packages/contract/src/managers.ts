@@ -28,6 +28,8 @@ export const managerTaskAgentSchema = z.object({
   runner: runnerSchema,
   /** Absent follows the task's account default; an id pins that exact account. */
   agentProfile: z.string().min(1).max(64).optional(),
+  /** Optional default model to pass when this account starts or takes over a task. */
+  model: z.string().min(1).max(200).optional(),
   /** Main accounts share new tasks; Backup ones are used in order (spec 2026-11-25-manager-task-routing).
    *  Absent on every entry = the original order: the manager's own runner, then list order. */
   role: z.enum(['main', 'backup']).optional(),
@@ -857,6 +859,8 @@ export const managerTaskMessageInputSchema = z.object({
   /** Only for a finished task, which the message continues on this model and effort. */
   model: modelInput.optional(),
   effort: managerTaskEffortSchema.optional(),
+  /** Only for a finished task: continue it in a new session with no prior conversation. */
+  freshContext: z.boolean().optional(),
   ...forwardFields,
 }).refine((input) => Boolean(input.text) || input.fromMessage !== undefined, {
   message: 'write a message or forward one (fromMessage)',
@@ -875,7 +879,12 @@ export type ManagerFollowTaskInput = z.infer<typeof managerFollowTaskInputSchema
 export const managerFollowTaskResponseSchema = z.object({ projectId: z.string(), runId: z.string(), following: z.boolean() });
 export type ManagerFollowTaskResponse = z.infer<typeof managerFollowTaskResponseSchema>;
 
-export const managerTaskMessageResponseSchema = z.object({ ok: z.literal(true), forwarded: managerForwardedSchema.optional() });
+export const managerTaskMessageResponseSchema = z.object({
+  ok: z.literal(true),
+  forwarded: managerForwardedSchema.optional(),
+  /** How a flag was applied, e.g. antigravity's `effort max -> <model>`. */
+  notice: z.string().optional(),
+});
 export type ManagerTaskMessageResponse = z.infer<typeof managerTaskMessageResponseSchema>;
 
 /** `cez manager task cancel`: the run and every task it dispatched. Worktree and branch stay. */
