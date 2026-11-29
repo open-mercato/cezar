@@ -10,8 +10,8 @@ function legacyWorld(variant) {
     { id: 'a3', t: 'Review new pull requests', how: 'When a review is requested', proj: 'storefront, orders-api', goal: 'Keep pull requests reviewed', on: true },
     { id: 'a4', t: 'Weekly dependency updates', how: 'Every Monday at 07:00', proj: 'all projects', goal: 'Keep dependencies current', on: true }];
   const mgrs = variant === 'managers' ? [
-    { id: 'm1', t: 'Release manager', projects: ['storefront', 'orders-api'], does: 'Cuts releases and writes their notes', into: 'goal', goal: 'Ship each release with notes', on: true },
-    { id: 'm2', t: 'Mobile builds', projects: ['mobile-app'], does: 'Builds and sends tester builds', into: 'goal', goal: 'Send tester builds twice a week', on: true }] : [];
+    { id: 'm1', t: 'Release manager', projects: ['storefront', 'orders-api'], memory: ['Release notes group changes by area.', 'Releases go out on Thursdays.'], does: 'Cuts releases and writes their notes', into: 'goal', goal: 'Ship each release with notes', on: true },
+    { id: 'm2', t: 'Mobile builds', projects: ['mobile-app'], memory: ['Testers get builds on Tuesdays and Thursdays.'], does: 'Builds and sends tester builds', into: 'goal', goal: 'Send tester builds twice a week', on: true }] : [];
   W.ob = { variant, done: '', projects: ALLKNOWN.map((p) => ({ p, n: OB_TASKS[p], on: true })), autos, mgrs };
   S.obOpen = null; S.mgr = null; S.view = 'home';
 }
@@ -29,8 +29,8 @@ function onboarding() {
   rows.push(obRow('projects', 'home', 'One workspace, <b>All projects</b>', `${ps.length === o.projects.length ? `All ${ps.length} projects` : `${ps.length} of ${o.projects.length} projects`}, write access. Its goals share them, with its rules and agent`, true));
   if (S.obOpen === 'projects') rows.push(`<div class="ob-more">${o.projects.map((x) => obCheck('p', x.p, x.on, `<span class="mono">${esc(x.p)}</span>`, `${x.n} tasks`)).join('')}</div>`);
   if (o.mgrs.length) {
-    rows.push(obRow('mgrs', 'bot', `${ms.length ? `${word(ms.length)} ${ms.length === 1 ? 'manager becomes a goal' : 'managers become goals'}` : 'No managers carried over'}`, ms.length ? `${ms.map((x) => esc(x.t)).join(', ')}: recurring goals in All projects, which sees their projects. Each keeps its rules and memory.` : 'You can start goals later', true));
-    if (S.obOpen === 'mgrs') rows.push(`<div class="ob-more">${o.mgrs.map((x) => obCheck('m', x.id, x.on && can(x), esc(x.t), can(x) ? `${esc(x.does)}. Becomes the recurring goal “${esc(x.goal)}”, working in ${esc(x.projects.join(', '))}.` : `Needs ${esc(x.projects.filter((p) => !ps.some((y) => y.p === p)).join(', '))}, which you left out. Tick ${x.projects.length === 1 ? 'it' : 'them'} under the workspace to bring this manager over.`, !can(x))).join('')}</div>`);
+    rows.push(obRow('mgrs', 'bot', `${ms.length ? `${word(ms.length)} ${ms.length === 1 ? 'manager becomes a goal' : 'managers become goals'}` : 'No managers carried over'}`, ms.length ? `${ms.map((x) => esc(x.t)).join(', ')}: recurring goals in the smallest workspace that sees their projects (All projects here). Each keeps its own memory.` : 'You can start goals later', true));
+    if (S.obOpen === 'mgrs') rows.push(`<div class="ob-more">${o.mgrs.map((x) => obCheck('m', x.id, x.on && can(x), esc(x.t), can(x) ? `${esc(x.does)}. Becomes the recurring goal “${esc(x.goal)}” in All projects, working in ${esc(x.projects.join(', '))}, with its memory as the goal’s own.` : `Needs ${esc(x.projects.filter((p) => !ps.some((y) => y.p === p)).join(', '))}, which you left out. Tick ${x.projects.length === 1 ? 'it' : 'them'} under the workspace to bring this manager over.`, !can(x))).join('')}</div>`);
   }
   if (o.autos.length) {
     const gs = [...new Set(as.map((a) => a.goal))];
@@ -61,6 +61,8 @@ function obAccept() {
     rec(m, 'r' + a.id, { goal: g.id, t: a.t, how: a.how, last: 'Before the move', next: 'As before' });
     gs[a.goal] = true;
   });
+  /* Smallest match: the workspace with the fewest projects that still covers the manager's, else All projects. */
+  const home = (x) => W.morder.map((id) => W.mgrs[id]).filter((w) => x.projects.every((p) => w.projects.some((q) => q[0] === p))).sort((a, b) => a.projects.length - b.projects.length)[0] || m;
   o.mgrs.filter((x) => x.on && x.projects.every((p) => ps.includes(p))).forEach((x) => {
     if (x.into === 'workspace') {
       const w = mgr('m' + x.id, { name: x.t, role: x.does, color: x.id === 'm1' ? '#1f2a3a' : '#3a2a1f', projects: x.projects.map((p) => [p, 'write']), agents: { main: 'Claude Code · Sonnet 5.5', mainAcct: 'Work', backup: '', backupAcct: '' }, checked: now(), rules: [['Never merge, turn on a job or write through a connector without me.', 'lock']] });
@@ -69,8 +71,8 @@ function obAccept() {
       say(g, { who: 'day', text: 'Today' }); say(g, { who: 'quiet', at: now(), text: `Carried over from the “${x.t}” manager.` });
       wss.push(x.t);
     } else {
-      const g = goal(m, 'g' + (++W.seq), { title: x.goal, purpose: x.does + '.', kind: 'ongoing', cadence: x.id === 'm1' ? 'When main is ready' : 'Tuesdays and Thursdays', short: x.id === 'm1' ? 'Each release' : 'Twice a week', projects: x.projects, state: `Carried over from the “${x.t}” manager, with its rules and memory.`, next: x.id === 'm1' ? 'The next release' : 'Thursday', lastAt: now() });
-      say(g, { who: 'day', text: 'Today' }); say(g, { who: 'mgr', at: now(), text: `I was the “${x.t}” manager. I carry on as this goal, working in ${x.projects.join(' and ')}, with the same rules and memory.` });
+      const w = home(x); const g = goal(w, 'g' + (++W.seq), { memory: x.memory || [], title: x.goal, purpose: x.does + '.', kind: 'ongoing', cadence: x.id === 'm1' ? 'When main is ready' : 'Tuesdays and Thursdays', short: x.id === 'm1' ? 'Each release' : 'Twice a week', projects: x.projects, state: `Carried over from the “${x.t}” manager, with its rules and memory.`, next: x.id === 'm1' ? 'The next release' : 'Thursday', lastAt: now() });
+      say(g, { who: 'day', text: 'Today' }); say(g, { who: 'mgr', at: now(), text: `I was the “${x.t}” manager. I carry on as this goal, working in ${x.projects.join(' and ')}. What I remembered is this goal’s own memory now.` });
       made.push(x.goal);
     }
   });

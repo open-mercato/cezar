@@ -41,7 +41,7 @@ USE_CASES = [
         ('first', 'Start from nothing', 'No workspace and no goal yet. Describe the first outcome and pick its projects; the goal opens on its own chat.'),
         ('ob-tasks', 'Existing user, first visit: tasks and projects', 'cezar proposes arranging your projects and tasks into one default workspace. Set it up, or set it up yourself.'),
         ('ob-auto', 'Existing user, first visit: with automations', 'Each automation becomes a job of a recurring goal; untick one before you accept.'),
-        ('ob-managers', 'Existing user, first visit: with managers', 'Each manager you had becomes a recurring goal in the workspace that can see its projects.'),
+        ('ob-managers', 'Existing user, first visit: with managers', 'Each manager you had becomes a recurring goal in the smallest workspace that sees its projects, keeping its memory as the goal’s own.'),
         ('newproject', 'A new project appears', 'The default workspace asks before adding a project that appears later.'),
         ('existing', 'An existing user’s default workspace', 'Every project in one default workspace, opening on its chat, with the first goal one tap away.'),
         ('wsprojects', 'Manage a workspace’s projects', 'A regular workspace sees only its own projects: add, remove or switch to read only, from the workspace itself.'),
@@ -64,6 +64,7 @@ USE_CASES = [
         ('single', 'A goal with one task', 'Its task sits in the panel, one click from its changes.'),
         ('evidence', 'From a question to its evidence and back', '“See the changes” opens the diff with the question still below it.'),
         ('jobs', 'Add a job to a recurring goal', '“Keep main green” runs nightly tests and an hourly smoke test; add a third job at its own interval.'),
+        ('goalmemory', 'A goal’s own memory', 'A goal keeps facts of its own, shown apart from what it shares with the workspace.'),
         ('tempjob', 'A temporary job on a one-off goal', 'The checkout goal checks #2318 every hour; the job ends when the goal does.'),
         ('tokens', 'Run out of tokens', 'With no backup agent, Mobile app sleeps until its limit resets; the message links to the agent settings.'),
         ('recurring', 'A recurring job reports in', 'The hourly smoke test turns its goal white; its runs live under Recurring.'),
@@ -117,29 +118,31 @@ USE_CASES = [
 TERMS = [
     ('Workspace', 'A group of goals that share settings. It does not own work itself.', 'Shared settings: project access, rules, notifications, the agent and accounts, memory', 'Top level. Contains goals and the workspace chat.', 'You create it, pick its projects and change its settings.'),
     ('Workspace chat', 'The workspace’s own chat, for setup and quick questions.', 'Adding projects, rules and jobs; turning new work into a goal', 'Inside a workspace', 'Its manager answers a question itself and starts no task; new work becomes a goal after you confirm.'),
-    ('Goal', 'An outcome you want. It owns the work and acts like a manager for it.', 'Its chat, its questions, its tasks and its jobs; talking to you; starting tasks and jobs', 'Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.', 'Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.'),
+    ('Goal', 'An outcome you want. It owns the work and acts like a manager for it.', 'Its chat, its questions, its tasks and jobs, and its own memory; talking to you; starting tasks and jobs', 'Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.', 'Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.'),
     ('Manager', 'The agent behind a chat: the one that plans, decides and talks to you.', 'Nothing of its own: it acts for its goal, or for the workspace chat', 'Every goal has one; so does the workspace chat. All run on the workspace’s agent setting.', 'It acts within the workspace’s rules and the goal’s settings.'),
     ('Project', 'A repository a workspace can see, with read or write access.', 'Nothing; it is code', 'Can be in several workspaces. A new project is never added on its own: the workspace asks you.', 'You add or remove it (Manage, or the question when it appears).'),
     ('Job', 'A schedule or trigger that starts work again without you: “every night at 02:00”, “when a review is requested”.', 'When the next run starts', 'Inside one goal. Recurring goals keep their jobs; on a one-off goal a job is temporary and ends with the goal.', 'The job starts runs; you add, pause or turn it on.'),
     ('Task', 'One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.', 'Its changes, its pull request or change on main, its log', 'Inside exactly one goal; listed in All tasks', 'Its agent does the work; started by the goal or one of its jobs.'),
     ('Light check', 'A job run that needs no agent, like the hourly smoke test.', 'A pass or fail', 'Shows only in its job’s runs, not in All tasks', 'The job runs it.'),
-    ('Question', 'Something a goal or the workspace chat waits on you for, in its reply box, one at a time.', 'Nothing moves on that point until you answer', 'Inside a goal or the workspace chat', 'You answer, write your own answer, or let the manager decide.'),
+    ('Question', 'Something a goal or the workspace chat waits on you for, in its reply box, one at a time. Everywhere it shows (the sidebar, Now, a notification) it is named by the goal that asks.', 'Nothing moves on that point until you answer', 'Inside a goal or the workspace chat', 'You answer, write your own answer, or let the manager decide.'),
     ('Approval', 'A question whose yes changes something outside cezar: merge, send a review, turn on a job, write through a connector.', 'The last step before anything leaves cezar', 'A kind of question', 'Only you; it always takes a second click.'),
     ('Review task', 'A task that reads a pull request and reports findings. In Reviews it drafts the review you send.', 'Findings, draft comments, a suggested verdict', 'A task, inside a goal', 'Its agent drafts; you accept, edit or dismiss each comment.'),
     ('Sending reviews', 'A per-project workspace setting: “Ask before sending” or “Send automatically”.', 'Whether a drafted review needs your approval', 'A workspace setting, per project', 'You choose; with “Send automatically” the goal sends.'),
     ('Rule', 'A standing instruction for every goal in a workspace. A locked rule cannot be switched off.', 'What the goals may do alone', 'Inside a workspace', 'You add it; every goal follows it.'),
-    ('Memory', 'Facts kept between sessions, shared by the goals of a workspace.', 'Context for the next decisions', 'Inside a workspace', 'Goals write it; you can make it forget.'),
+    ('Memory', 'Facts kept between sessions, at two levels: shared memory every goal of a workspace keeps, and a goal’s own facts, used only there.', 'Context for the next decisions', 'Shared: in the workspace’s settings. Own: in each goal (⋯ › Memory).', 'Goals write it; you add or make it forget at either level.'),
     ('Earlier work', 'A done goal that holds what cezar did before the manager view.', 'The pre-manager history, for the record', 'Inside the default workspace', 'Nobody: nothing in it re-runs.'),
     ('Automation, manager (today)', 'What cezar has today: automations launch tasks; managers watch projects.', '—', 'On a first visit an automation becomes a job of a recurring goal, and a manager becomes a goal, in the workspace that can see its projects.', 'Onboarding moves them; how they run does not change.'),
 ]
 CHOICES = [
     'The goal is the unit that owns work: it talks to you, starts tasks and jobs. A workspace only groups goals and shares settings.',
     '“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.',
-    'An existing manager becomes a goal, in the workspace whose project access covers its projects.',
+    'An existing manager becomes a goal in the smallest workspace whose projects cover its own, else All projects. What it remembered becomes the goal’s own memory.',
     'A workspace never adds a project by itself. When a new one appears, it asks you.',
     'A one-off goal can have a temporary job (“check every hour until #2318 merges”); the job ends with the goal, and the goal stays one-off.',
     'Light checks show only as job runs. Everything else a job starts is a task, listed in All tasks.',
     'A question in the workspace chat that belongs to no goal is answered by its manager, with no task.',
+    'What needs you is named by the goal that asks: in the sidebar (“Ship the checkout redesign” asks you), in Now and in notifications.',
+    'Memory has two levels: shared by a workspace’s goals, and a goal’s own. The goal’s own facts are shown apart from the shared ones.',
     '“Approval” is a yes that changes something outside cezar, always with a second click. A document is “accepted”. “Review” is only a review task and the review you send.',
 ]
 def concepts_html():
@@ -329,9 +332,10 @@ def with_devbar(text):
     import json
     ucs = json.dumps([[i, g, l] for g, items in USE_CASES for i, l, _ in items])
     bar = '<script>window.__DEVBAR_UC = %s;</script>\n%s' % (ucs, DEVBAR)
-    if 'id="proto"' in text:
-        bar += DESIGN
+    bar += DESIGN
     assert text.count('</body>') == 1
+    if 'rel="icon"' not in text:
+        text = text.replace('</head>', '<link rel="icon" href="data:,">\n</head>', 1)
     return text.replace('</body>', bar + '</body>')
 
 
@@ -343,10 +347,14 @@ def main(args):
         d = pathlib.Path(out)
         d.mkdir(parents=True, exist_ok=True)
         for name, text in pages.items():
-            (d / name).write_text(with_devbar(text) if out in deploy and name != 'round-1-overview.html' else text)
+            (d / name).write_text(with_devbar(text) if out in deploy else text)
         if d.resolve() != SPEC.resolve():
             for h in HISTORY:
-                (d / h.name).write_text(re.sub(r'/\*[^*]*packages/[^*]*\*/', '', h.read_text()))
+                page = re.sub(r'/\*[^*]*packages/[^*]*\*/', '', h.read_text())
+                (d / h.name).write_text(with_devbar(page) if out in deploy else page)
+        if out in deploy:
+            # Always revalidate: a stale page must never hide a change.
+            (d / '_headers').write_text('/*\n  Cache-Control: no-cache\n')
         print('wrote', ', '.join(sorted(pages)), 'to', d)
 
 

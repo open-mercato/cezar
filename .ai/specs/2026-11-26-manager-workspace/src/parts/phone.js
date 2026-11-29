@@ -82,7 +82,7 @@ function phoneBar() {
 }
 function phoneNow() {
   const rows = W.morder.flatMap((id) => { const m = W.mgrs[id]; return loudDecs(m).map((d) => ({ m, d })); });
-  const row = ({ m, d }) => { const g = G(m, d.goal); return `<button class="pnow" data-act="p-open-dec" data-id="${m.id}:${d.id}" data-uc="now-${d.id}">${avatar(28, m.color)}<span class="grow"><span class="pn-k">${esc(m.name)} · ${esc(g ? g.title : '')}</span><span class="pn-q">${esc(d.kind === 'send' ? chatQ(m, d) : d.q)}</span><span class="pn-s">${esc(KLABEL[d.kind] || 'Needs you')} · ${esc(d.at)}</span></span>${I('chev', 's14 soft')}</button>`; };
+  const row = ({ m, d }) => { const g = G(m, d.goal); return `<button class="pnow" data-act="p-open-dec" data-id="${m.id}:${d.id}" data-uc="now-${d.id}">${avatar(28, m.color)}<span class="grow"><span class="pn-k"><b>${esc(g ? (g.id === '__ws' ? 'Workspace chat' : g.title) : '')}</b> asks · ${esc(m.name)}</span><span class="pn-q">${esc(d.kind === 'send' ? chatQ(m, d) : d.q)}</span><span class="pn-s">${esc(KLABEL[d.kind] || 'Needs you')} · ${esc(d.at)}</span></span>${I('chev', 's14 soft')}</button>`; };
   return `${ptop('', 'Now', 'What needs you, across your workspaces', '')}<div class="scroll pbody" data-keep="p-now">${rows.length ? rows.map(row).join('') : '<p class="pempty"><b class="calm">Nothing needs you.</b><br>Your workspaces keep working; anything that needs you lands here.</p>'}</div>`;
 }
 function phoneTasks() {

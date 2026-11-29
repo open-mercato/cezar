@@ -893,3 +893,11 @@ body.has-devbar .concepts{top:38px}
 .cx-ch li{margin:0 0 6px}
 @media (max-width:720px){.cx-line{padding:0 10px}.concepts{padding:14px 14px 40px}body.has-devbar .cx-line{display:none}}
 @media (max-width:720px){.cx-tree{font-size:10.5px;padding:8px}}
+/* goal memory: own facts apart from shared ones */
+.gmem{display:flex;flex-direction:column;gap:2px;margin:0 0 10px}
+.gmem .prow{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:13.5px}
+.gm-tag{flex:none;font-size:11px;font-weight:600;border-radius:999px;padding:1px 8px;color:var(--violet);border:1px solid color-mix(in srgb,var(--violet) 45%,transparent)}
+.gm-tag.shared{color:var(--muted-foreground);border-color:var(--border)}
+.gm-add{margin-top:8px;padding:5px 6px 5px 12px}
+.gm-h2{margin-top:22px}
+.pn-k b{color:var(--foreground);font-weight:600}

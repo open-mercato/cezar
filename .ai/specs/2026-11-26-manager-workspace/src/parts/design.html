@@ -37,14 +37,15 @@ body.dm-on.has-devbar .concepts{top:76px}
 <script>
 (function () {
   var KEY = 'cezar-proto-design-comments-v1';
-  var page = /phone/.test(location.pathname) ? 'Phone' : /desktop/.test(location.pathname) ? 'Desktop' : 'Overview';
+  var page = /phone/.test(location.pathname) ? 'Phone' : /desktop/.test(location.pathname) ? 'Desktop' : /concept|round-1/.test(location.pathname) ? 'History page' : 'Overview';
   var mem = [], stored = true;
   function load() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { stored = false; return mem; } }
   function save(list) { mem = list; try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { stored = false; } }
   var $ = function (id) { return document.getElementById(id); };
-  var proto = $('proto'), strip = $('dm-strip'), hover = $('dm-hover'), pins = $('dm-pins'), pop = $('dm-pop'), list = $('dm-list'), btn = $('db-design');
+  var proto = $('proto') || document.querySelector('main, .ix') || document.body, strip = $('dm-strip'), hover = $('dm-hover'), pins = $('dm-pins'), pop = $('dm-pop'), list = $('dm-list'), btn = $('db-design');
   var on = false, editing = null, draft = null;
   try { on = sessionStorage.getItem(KEY + ':on') === '1'; } catch (e) { on = false; }
+  if (/[?&#]design=1\b/.test(location.search + location.hash)) on = true;
 
   var AREAS = [['dm-', ''], ['palette', 'search palette'], ['modal', 'new-workspace dialog'], ['drawer', 'side drawer'], ['popcard', 'popover'], ['pop', 'menu'], ['concepts', 'Concepts panel'], ['onboard', 'onboarding screen'], ['firstrun', 'first-run screen'], ['firstcard', 'first-goal card'], ['pbar', 'bottom bar'], ['ptop', 'top bar'], ['resp', 'reply box'], ['gcompose', 'composer'], ['rail', 'task panel'], ['tv', 'task preview'], ['conv', 'chat'], ['ghead', 'goal header'], ['wshead', 'workspace header'], ['mhead', 'page header'], ['side', 'sidebar'], ['settings', 'settings page'], ['pghead', 'goal header'], ['plist', 'workspace list'], ['hint', 'scenario hint']];
   function area(el) { for (var e = el; e && e !== document.body; e = e.parentElement) { for (var i = 0; i < AREAS.length; i++) if (e.classList && e.classList.contains(AREAS[i][0])) return AREAS[i][1]; } return 'page'; }
@@ -73,7 +74,7 @@ body.dm-on.has-devbar .concepts{top:76px}
     return { desc: kind(el) + (name ? ' “' + name + '”' : '') + ' in the ' + area(el), sel: cssPath(el), uc: uc || '', text: name };
   }
   function view() {
-    var P = window.__proto; if (!P) return { key: page, label: page, scn: '' };
+    var P = window.__proto; if (!P) { var l = page + ' · ' + (document.title.split(' · ')[0] || 'page'); return { key: l, label: l, scn: '' }; }
     var S = P.S, W = P.W, phone = P.isPhone(), parts = [];
     var m = W.mgrs[S.mgr];
     if (!W.morder.length) parts.push(W.ob && !W.ob.done ? 'Onboarding (existing user)' : 'First run');
@@ -168,7 +169,7 @@ body.dm-on.has-devbar .concepts{top:76px}
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(md).then(function () { flash('Copied ' + load().length + ' comments as Markdown'); }, fallback); else fallback();
   }
   function flash(t) { var h = strip.querySelector('.dm-hint'); var o = h.innerHTML; h.textContent = t; setTimeout(function () { h.innerHTML = o; }, 2200); }
-  function inUi(e) { return !!e.closest('#devbar,#dm-strip,#dm-pop,#dm-list,.dm-pin,#concepts'); }
+  function inUi(e) { return !!e.closest('#devbar,#dm-strip,#dm-pop,#dm-list,.dm-pin,#concepts,.doc-top'); }
   document.addEventListener('mousedown', function (ev) { if (on && proto.contains(ev.target) && !inUi(ev.target)) ev.preventDefault(); }, true);
   document.addEventListener('click', function (ev) {
     if (!on || inUi(ev.target) || !proto.contains(ev.target)) return;
