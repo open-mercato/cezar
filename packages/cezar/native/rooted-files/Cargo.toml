@@ -1,0 +1,17 @@
+[package]
+name = "cezar-rooted-files"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cap-std = "=4.0.3"
+cap-fs-ext = "=4.0.3"
+napi = { version = "3", default-features = false, features = ["napi8"] }
+napi-derive = "3"
+
+[build-dependencies]
+napi-build = "2"

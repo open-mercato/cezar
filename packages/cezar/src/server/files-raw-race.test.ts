@@ -9,6 +9,8 @@ import { apiRequest } from './loopback-request.testkit.ts';
 
 const boundary = vi.hoisted(() => ({ target: '', replace: undefined as (() => void) | undefined }));
 
+vi.mock('./rooted-files.ts', () => ({ readRootedFilePreview: async () => undefined }));
+
 // Replace the real path only after the validated reader closes its real descriptor.
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();

@@ -11,6 +11,8 @@ const boundary = vi.hoisted(() => ({
   handles: [] as FileHandle[],
 }));
 
+vi.mock('./rooted-files.ts', () => ({ readRootedFilePreview: async () => undefined }));
+
 // Real files and handles, with deterministic replacement at filesystem boundaries.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();

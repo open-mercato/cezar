@@ -10,6 +10,7 @@ import { isSafeGitRef } from '../git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef } from '../git-remotes.ts';
 import { branchesCheckedOutElsewhere, gitHasIdentity, unresolvedConflicts } from '../git-worktree.ts';
 import { FILESYSTEM_LISTING_CONCURRENCY, mapWithConcurrency } from './concurrency.ts';
+import { readRootedFilePreview } from './rooted-files.ts';
 
 /**
  * Session git plumbing for the cockpit's Changes & Files tabs (redesign spec
@@ -765,6 +766,20 @@ export async function readWorktreePath(
 
   if (!info.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
 
+  const rawImage = includeImageBytes && imageMimeType(display) !== null;
+  const rooted = await readRootedFilePreview(realRoot, display, contentCap, rawImage).catch(() => null);
+  if (rooted === null) return { kind: 'invalid', error: `file changed or is unreadable: ${display}` };
+  if (rooted !== undefined) {
+    const { bytes, binary, size, tooLarge } = rooted;
+    return {
+      kind: 'file', path: display, size, binary, tooLarge,
+      ...(bytes !== undefined && !binary ? { content: bytes.toString('utf8') } : {}),
+      ...(bytes !== undefined && rawImage ? { bytes } : {}),
+    };
+  }
+
+  // Source builds without a native artifact still use the bounded descriptor reader.
+  // The native reader must be shipped on all supported targets before removing this fallback.
   let handle: FileHandle;
   try {
     // No-follow guards the leaf; nonblocking avoids hanging on a replacement FIFO.
@@ -782,7 +797,6 @@ export async function readWorktreePath(
     const binary = await sniffBinary(handle, opened.size).catch(() => true);
     const tooLarge = opened.size > contentCap;
     // The raw-image routes must not reopen the pathname after this handle closes (#2006).
-    const rawImage = includeImageBytes && imageMimeType(display) !== null;
     if (tooLarge || (binary && !rawImage)) {
       return { kind: 'file', path: display, size: opened.size, binary, tooLarge };
     }
