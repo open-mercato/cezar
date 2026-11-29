@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AgentBrowser, cezarCli, fixtureServeEnv, stopFixtureServer } from './agent-browser'
+import { AgentBrowser, cezarCli, fixtureServeEnv, getJson, stopFixtureServer } from './agent-browser'
 
 /**
  * The review gate (R3 Step 2.2) end-to-end, against a LIVE dry run — cezar's core promise
@@ -136,24 +136,43 @@ describe('the review gate against a live parked run', () => {
     // The panel sits below the transcript in an inner scroll region — bring it into the
     // viewport so the capture shows the review surface, not the top of the thread.
     browser.evaluate(`document.querySelector('[data-slot="review-banner"]').scrollIntoView() ?? true`)
-    browser.screenshot(`${artifactsDir}/review-gate-desktop.png`)
+    browser.screenshot(`${artifactsDir}/review-gate-desktop.png`, { viewport: true })
   })
 
   it('reads well on an iPhone viewport', () => {
-    browser.setViewport(390, 844)
-    browser.waitForFunction(`document.querySelector('[data-slot="review-banner"]') !== null`)
-    expect(browser.isVisible('[data-slot="review-notes"]')).toBe(true)
-    browser.evaluate(`document.querySelector('[data-slot="review-banner"]').scrollIntoView() ?? true`)
-    browser.screenshot(`${artifactsDir}/review-gate-iphone.png`)
-    browser.setViewport(1440, 900)
+    const phone = AgentBrowser.open(`${sessionId}-phone`)
+    try {
+      phone.setViewport(390, 844)
+      phone.goto(`${baseUrl}/tasks/${runId}`)
+      phone.waitForFunction(`document.querySelector('[data-slot="review-notes"]') !== null && document.querySelector('[data-slot="diff-file"]') !== null`)
+      expect(phone.isVisible('[data-slot="review-notes"]')).toBe(true)
+      phone.evaluate(`document.querySelector('[data-slot="review-banner"]').scrollIntoView() ?? true`)
+      phone.screenshot(`${artifactsDir}/review-gate-iphone.png`, { viewport: true })
+    } finally {
+      phone.close()
+    }
   })
 
   it('Send back delivers the notes into the SAME session — the transcript grows', async () => {
-    browser.fill('[data-slot="review-notes"]', 'Please also mention the port in the notes.')
+    const recordUrl = `${baseUrl}/api/v1/runs/${runId}`
+    const readSession = async () => (await getJson<{ steps: Array<{ sessionId?: string }> }>(recordUrl)).steps[0]?.sessionId
+    const parkedSession = await readSession()
+    expect(parkedSession).toBeTruthy()
+    const feedback = 'Please also mention the port in the notes.'
+    const box = '[data-slot="review-notes"]'
+    browser.click(box)
+    browser.waitForFunction(`document.activeElement === document.querySelector('${box}')`)
+    browser.fill(box, feedback)
+    browser.waitForFunction(`document.querySelector('${box}').value === ${JSON.stringify(feedback)}`)
     browser.click('[data-slot="review-send-back"]')
 
-    // The run leaves review and works again (legacy continue semantics)…
+    // Observe the POST made by that click before waiting for the worker's state transition.
+    const continuation = `performance.getEntriesByType('resource').find(entry =>
+      entry.initiatorType === 'fetch' && new URL(entry.name).pathname.endsWith('/runs/${runId}/continue'))`
+    browser.waitForFunction(`Boolean(${continuation})`)
+    expect(browser.evaluate(`(${continuation}).responseStatus`)).toBe(200)
     await waitForStatus(baseUrl, runId, ['running', 'waiting'])
+    expect(await readSession()).toBe(parkedSession)
     // …and the feedback itself shows up in the thread as the continuation's user message.
     browser.waitForFunction(
       `[...document.querySelectorAll('[data-slot="user-bubble"]')].some((el) =>
@@ -184,12 +203,13 @@ describe('the review gate against a live parked run', () => {
       }).observe(document.body, { childList: true, subtree: true })
       return true
     })()`)
-    // Since 2.4 the thread is a pinned chat surface: content that is merely NEAR the bottom
-    // can sit in the band the sticky composer dock floats over. Scroll fully down so the
-    // accept row is clear of it, like a reader would.
-    browser.evaluate(
-      `(() => { const m = document.querySelector('[data-slot="main"]'); m.scrollTop = m.scrollHeight })()`,
-    )
+    // The gate sits in the task's own scroll region. Bring its control clear of the sticky dock.
+    browser.evaluate(`document.querySelector('[data-slot="review-accept"]').scrollIntoView({ block: 'center', behavior: 'instant' })`)
+    browser.waitForFunction(`(() => {
+      const button = document.querySelector('[data-slot="review-accept"]')
+      const bounds = button.getBoundingClientRect()
+      return button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))
+    })()`)
     browser.click('[data-slot="review-accept"]')
 
     await waitForStatus(baseUrl, runId, ['done'])

@@ -133,10 +133,21 @@ describe('the Assets view against a live dry run', () => {
 
   it('the chat shows the published page as a card that opens it', () => {
     browser.goto(`${baseUrl}${scoped(`/tasks/${runId}/chat`)}`)
-    browser.waitForFunction(`document.querySelector('[data-slot="thread-artifact-card"][data-artifact="demo.html"]') !== null`)
-    browser.click('[data-slot="thread-artifact-card"][data-artifact="demo.html"] [data-action="open-artifact"]')
-    browser.waitForFunction(`location.pathname.endsWith('/assets/demo.html')`)
-    browser.waitForFunction(`document.querySelector('[data-slot="assets-frame"]') !== null`)
+    const link = '[data-slot="thread-artifact-card"][data-artifact="demo.html"] [data-action="open-artifact"]'
+    // The transcript opens at its tail. Bring the card above the sticky composer before
+    // clicking: a link can be mounted and inside the viewport while the textarea covers it.
+    browser.waitForFunction(`(() => {
+      const open = document.querySelector('${link}')
+      if (!open) return false
+      const scroller = open.closest('[data-slot="main"]')
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
+      open.scrollIntoView({ block: 'center' })
+      const rect = open.getBoundingClientRect()
+      return open.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+    })()`)
+    browser.click(link)
+    browser.waitForFunction(`location.pathname === '${scoped(`/tasks/${runId}/assets/demo.html`)}'`)
+    browser.waitForFunction(`document.querySelector('[data-slot="assets-frame"]')?.title === 'Dry-run demo report'`)
   })
 })
 
