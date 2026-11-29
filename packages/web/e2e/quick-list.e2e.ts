@@ -50,7 +50,7 @@ const FIXTURE = [
     createdAt: ago(40 * 60_000),
     finishedAt: ago(26 * 60_000),
     tokensUsed: 128_400,
-    // The quick-list and table show directional IN/OUT usage (#742), not the lump `tokensUsed`.
+    // The table shows directional IN/OUT usage (#742), not the lump `tokensUsed`.
     inputTokens: 100_000,
     outputTokens: 28_400,
     diffStat: { adds: 128, dels: 14, files: 6 },
@@ -157,7 +157,6 @@ async function waitForHealth(url: string): Promise<void> {
   throw new Error(`cezar e2e: the fixture server never answered at ${url}`)
 }
 
-
 let browser: AgentBrowser
 let server: ChildProcess
 let dataRoot: string
@@ -165,7 +164,6 @@ let baseUrl: string
 let bootProject: string
 
 const ROW = '[data-slot="task-row"]'
-const TILE = '[data-slot="group-tile"]'
 
 /** A flat route target under this server's own project prefix (multi-project spec, step 3.2).
  *  Every in-app link the cockpit renders is scoped, so every href assertion below is too. */
@@ -175,14 +173,6 @@ const scoped = (path: string) => `/p/${bootProject}${path}`
  *  flex row comes back newline-separated and every assertion here would be about whitespace. */
 const textOf = (selector: string) =>
   browser.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`) as string
-
-/** The rendered rows/tiles under one bucket header, in DOM order. */
-const rowsIn = (label: string) =>
-  browser.evaluate(`(() => {
-    const bucket = document.querySelector('[data-bucket=${JSON.stringify(label)}]')
-    if (!bucket) return null
-    return [...bucket.querySelectorAll('${ROW}, ${TILE}')].map((el) => el.textContent.trim())
-  })()`) as string[] | null
 
 beforeAll(async () => {
   dataRoot = mkdtempSync(join(tmpdir(), 'cezar-e2e-'))
@@ -213,7 +203,7 @@ describe('task quick-list', () => {
   beforeAll(() => {
     browser.goto(`${baseUrl}${scoped('/')}`)
     // The list is async — it renders once `/api/v1/runs` answers.
-    browser.waitForFunction(`document.querySelector('[data-slot="quick-list"]') !== null`)
+    browser.waitForFunction(`document.querySelector('[data-slot="current-tasks"]') !== null`)
   })
 
   it('serves the fixture through the real API', async () => {
@@ -225,39 +215,13 @@ describe('task quick-list', () => {
     )
   })
 
-  it('groups the runs under Needs you / Recent, in that order', () => {
-    expect(
-      browser.evaluate(`[...document.querySelectorAll('[data-slot="quick-list-bucket"] h2')].map((h) => h.textContent)`)
-    ).toEqual(['Needs you', 'Recent'])
-
-    // The review runs are what wants you; the terminal ones are history. The variant pair is one
-    // tile, not two rows — so "Needs you" holds two things, not three.
-    // Both are `review`, so the tie breaks on recency: the variant group started 30 minutes ago,
-    // the PR review 40 — newest first. The PR row reads title (the auto-SUMMARY, not the raw
-    // fixture title), then its `+128 −14` diff pair; the PR chip (`#396`) leads the row.
-    expect(rowsIn('Needs you')).toEqual([
-      'Add skills autocomplete to composer×2',
-      '#396Structured changes endpoint for the git view+128 −14',
+  it('orders the current tasks by attention and recency and omits the archived task', () => {
+    expect(browser.evaluate(`[...document.querySelectorAll('${ROW}')].map(row => row.dataset.runId)`)).toEqual([
+      'fix-failed', 'fix-var-b', 'fix-var-a', 'fix-review-pr', 'fix-done',
     ])
-    // fix-done recorded a diff on its last turn; fix-failed predates diffStat and shows none.
-    expect(rowsIn('Recent')).toEqual(['README parallel-agents tagline+9 −22h, unread', 'Bump zod to v43h, unread'])
-  })
-
-  it('renders the diff pair through the success/danger tokens, not as plain text', () => {
-    const pair = browser.evaluate(`(() => {
-      const el = document.querySelector('[data-slot="task-row"][data-run-id="fix-review-pr"] [data-slot="diff-stat"]')
-      if (!el) return null
-      const [adds, dels] = el.querySelectorAll('span')
-      return {
-        adds: adds.textContent, dels: dels.textContent,
-        // Resolved by the real CSS: green ≠ red proves the two tokens actually applied.
-        addsColor: getComputedStyle(adds).color, delsColor: getComputedStyle(dels).color,
-      }
-    })()`) as { adds: string; dels: string; addsColor: string; delsColor: string } | null
-
-    expect(pair?.adds).toBe('+128')
-    expect(pair?.dels).toBe('−14')
-    expect(pair?.addsColor).not.toBe(pair?.delsColor)
+    expect(textOf(`${ROW}[data-run-id="fix-review-pr"] [data-slot="task-row-title"]`)).toBe(
+      'Structured changes endpoint for the git view',
+    )
   })
 
   it('paints one dot per row, in the tone deriveAttention picked', () => {
@@ -269,7 +233,7 @@ describe('task quick-list', () => {
       return { review: of('fix-review-pr'), done: of('fix-done'), failed: of('fix-failed') }
     })()`) as Record<string, { tone: string; pulses: boolean }>
 
-    expect(tones.review).toEqual({ tone: 'violet', pulses: true })
+    expect(tones.review).toEqual({ tone: 'info', pulses: true })
     // Terminal rows are still — the pulse means "transitioning", and these are not.
     expect(tones.done).toEqual({ tone: 'success', pulses: false })
     expect(tones.failed).toEqual({ tone: 'danger', pulses: false })
@@ -298,25 +262,13 @@ describe('task quick-list', () => {
     expect(browser.count('[data-run-id="fix-done"] [data-slot="pr-chip"]')).toBe(0)
   })
 
-  it('expands the variant group into per-variant rows, and collapses it again', () => {
-    // Scoped to the quick-list's rows: the Tasks table (Step 3.4) legitimately lists each
-    // variant as its own row, so a bare data-run-id would match the table too.
-    expect(browser.count(`${ROW}[data-run-id="fix-var-a"]`)).toBe(0)
-
-    browser.click(TILE)
-    browser.waitForFunction(`document.querySelector('${ROW}[data-run-id="fix-var-a"]') !== null`)
-    // What actually differs between A and B — the backend and the spend.
-    expect(textOf(`${ROW}[data-run-id="fix-var-a"]`)).toBe('Aclaude · IN 80.0k · OUT 16.2k')
-    expect(textOf(`${ROW}[data-run-id="fix-var-b"]`)).toBe('Bcodex · IN 30.0k · OUT 11.8k')
-    // Each variant is still its own deep link.
-    expect(
-      browser.evaluate(`document.querySelector('${ROW}[data-run-id="fix-var-b"] a').getAttribute('href')`)
-    ).toBe(scoped('/tasks/fix-var-b'))
-
-    browser.screenshot(`${artifactsDir}/quick-list-expanded.png`)
-
-    browser.click(TILE)
-    browser.waitForFunction(`document.querySelector('${ROW}[data-run-id="fix-var-a"]') === null`)
+  it('links each variant independently and the More action opens the full task list', () => {
+    for (const id of ['fix-var-a', 'fix-var-b']) {
+      expect(browser.evaluate(`document.querySelector('${ROW}[data-run-id="${id}"] [data-slot="task-row-link"]').getAttribute('href')`)).toBe(scoped(`/tasks/${id}`))
+    }
+    browser.click('[data-slot="current-tasks-more"]')
+    browser.waitForFunction(`document.querySelectorAll('[data-slot="task-table-row"]').length === 5`)
+    expect(browser.evaluate('location.pathname')).toBe(scoped('/tasks'))
   })
 
   it('lights the row for the task the route has open', () => {
@@ -332,23 +284,6 @@ describe('task quick-list', () => {
     browser.screenshot(`${artifactsDir}/quick-list-active-row.png`)
   })
 
-  it('switches to the archived view, and back', () => {
-    browser.goto(`${baseUrl}${scoped('/')}`)
-    browser.waitForFunction(`document.querySelector('[data-slot="quick-list"]') !== null`)
-    expect(textOf('[data-slot="view-tab"][data-view="active"]')).toBe('Active5')
-    expect(textOf('[data-slot="view-tab"][data-view="archived"]')).toBe('Archived1')
-
-    browser.click('[data-slot="view-tab"][data-view="archived"]')
-    browser.waitForFunction(`document.querySelector('[data-bucket="Archived"]') !== null`)
-    expect(rowsIn('Archived')).toEqual(['Sync merged PR issues1d'])
-    // The active runs are gone, not merely restyled.
-    expect(browser.count('[data-run-id="fix-review-pr"]')).toBe(0)
-
-    browser.screenshot(`${artifactsDir}/quick-list-archived.png`)
-
-    browser.click('[data-slot="view-tab"][data-view="active"]')
-    browser.waitForFunction(`document.querySelector('[data-run-id="fix-review-pr"]') !== null`)
-  })
 })
 
 /**
@@ -371,7 +306,8 @@ describe('tasks table overview', () => {
   it('is the home: the table renders every active fixture run with its status', () => {
     const rows = browser.evaluate(`[...document.querySelectorAll('${TABLE_ROW}')].map((tr) => ({
       id: tr.dataset.runId,
-      status: tr.querySelector('[data-slot="pill"]').textContent,
+      status: tr.querySelector('[data-column-id="status"] [role="img"]')?.getAttribute('aria-label') ||
+        tr.querySelector('[data-column-id="status"]').textContent,
     }))`) as Array<{ id: string; status: string }>
 
     expect(Object.fromEntries(rows.map((r) => [r.id, r.status]))).toEqual({
@@ -402,11 +338,10 @@ describe('tasks table overview', () => {
   })
 
   it('fills the ± column where a run recorded a diff, and keeps the honest dash where none exists', () => {
-    // Column 5 is ± (Status | Task | Workflow | Branch | ±) — read it for every row at once.
     const diffs = browser.evaluate(`Object.fromEntries(
       [...document.querySelectorAll('${TABLE_ROW}')].map((tr) => [
         tr.dataset.runId,
-        tr.querySelector('td:nth-child(5)').textContent,
+        tr.querySelector('td[data-column-id="diff"]').textContent,
       ])
     )`) as Record<string, string>
 
@@ -419,6 +354,15 @@ describe('tasks table overview', () => {
     })
   })
 
+  it('uses distinct success and danger colors for additions and deletions', () => {
+    const pair = browser.evaluate(`(() => {
+      const diff = document.querySelector('${TABLE_ROW}[data-run-id="fix-review-pr"] [data-slot="diff-stat"]')
+      return [...diff.children].map(el => ({ text: el.textContent, color: getComputedStyle(el).color }))
+    })()`) as Array<{ text: string; color: string }>
+    expect(pair.map(part => part.text)).toEqual(['+128', '−14'])
+    expect(pair[0]!.color).not.toBe(pair[1]!.color)
+  })
+
   it('offers the compare strip for the finished variant group', () => {
     expect(browser.text('[data-slot="compare-strip"]')).toContain('Add skills autocomplete to composer')
     expect(
@@ -428,20 +372,14 @@ describe('tasks table overview', () => {
     ).toBe(scoped('/compare/fix-group-1'))
   })
 
-  it('flips both the table and the sidebar from the header tabs — one shared state', () => {
+  it('filters the table by archive state while the sidebar keeps the current tasks', () => {
     browser.click('[data-slot="overview-tab"][data-view="archived"]')
     browser.waitForFunction(`document.querySelector('${TABLE_ROW}[data-run-id="fix-archived"]') !== null`)
     expect(browser.count(TABLE_ROW)).toBe(1)
-    // The sidebar followed without being touched.
-    expect(
-      browser.evaluate(
-        `document.querySelector('[data-slot="view-tab"][data-view="archived"]').getAttribute('aria-pressed')`
-      )
-    ).toBe('true')
-    expect(browser.count('[data-slot="task-row"][data-run-id="fix-review-pr"]')).toBe(0)
+    expect(browser.count(`${ROW}[data-run-id="fix-review-pr"]`)).toBe(1)
+    expect(browser.count(`${ROW}[data-run-id="fix-archived"]`)).toBe(0)
+    browser.click('[data-slot="overview-tab"][data-view="active"]')
 
-    // And back, this time from the sidebar: the table follows.
-    browser.click('[data-slot="view-tab"][data-view="active"]')
     browser.waitForFunction(`document.querySelector('${TABLE_ROW}[data-run-id="fix-review-pr"]') !== null`)
     expect(
       browser.evaluate(
@@ -449,6 +387,21 @@ describe('tasks table overview', () => {
       )
     ).toBe('true')
     expect(browser.count(`${TABLE_ROW}[data-run-id="fix-archived"]`)).toBe(0)
+  })
+
+  it('archives a sidebar task and restores it from the archived table', () => {
+    const row = `${ROW}[data-run-id="fix-done"]`
+    browser.hover(row)
+    browser.click(`${row} [data-slot="archive-toggle"]`)
+    browser.waitForFunction(`document.querySelector('${row}') === null`)
+    browser.click('[data-slot="overview-tab"][data-view="archived"]')
+    const archivedRow = `${TABLE_ROW}[data-run-id="fix-done"]`
+    browser.waitForFunction(`document.querySelector('${archivedRow}') !== null`)
+    browser.hover(archivedRow)
+    browser.click(`${archivedRow} button[aria-label^="Restore:"]`)
+    browser.waitForFunction(`document.querySelector('${archivedRow}') === null && document.querySelector('${row}') !== null`)
+    browser.click('[data-slot="overview-tab"][data-view="active"]')
+    browser.waitForFunction(`document.querySelector('${archivedRow}') !== null`)
   })
 
   it('opens the task from a row click', () => {
@@ -491,16 +444,20 @@ describe('tasks table overview', () => {
     expect(renamed?.titleSummary).toBe('Bump zod to v4 — second attempt')
   })
 
-  it('reflows to cards plus a New-task FAB at phone width, with no horizontal overflow', () => {
+  it('reflows to cards with the Tasks shortcut to create a task and no horizontal overflow', () => {
     browser.setViewport(390, 844)
     browser.goto(`${baseUrl}${scoped('/tasks')}`)
     browser.waitForFunction(`document.querySelectorAll('[data-slot="task-card"]').length > 0`)
 
     expect(browser.count('[data-slot="task-card"]')).toBe(5)
-    expect(browser.isVisible('[data-slot="new-task-fab"]')).toBe(true)
-    expect(
-      browser.evaluate(`document.querySelector('[data-slot="new-task-fab"]').getAttribute('href')`)
-    ).toBe(scoped('/new'))
+    const tasksTab = '[data-slot="phone-bottom-bar"] a[href$="/tasks"]'
+    browser.waitForFunction(`document.querySelector('${tasksTab}') !== null`)
+    browser.evaluate(`document.querySelector('${tasksTab}').focus()`)
+    browser.press('Shift+F10')
+    browser.waitForFunction(`document.querySelector('[data-slot="quick-tasks-new"]') !== null`)
+    expect(browser.text('[data-slot="quick-tasks-new"]')).toBe('New task')
+    browser.press('Escape')
+
     // The table is the desktop framing — at phone width the cards replace it, not join it.
     expect(
       browser.evaluate(`getComputedStyle(document.querySelector('[data-slot="tasks-table"]')).display`)
@@ -523,7 +480,7 @@ describe('tasks table overview', () => {
  * A row under width contention, and the column the user can widen (#788, option C).
  *
  * Its own fixture server, like the empty case below: this is one deliberately worst-case record —
- * a long `NNN: `-prefixed title competing with a five-digit diff pair and a PR chip at once —
+ * a long `NNN: `-prefixed title competing with a PR chip, age and hover actions —
  * plus a dispatched chain two levels deep, and dropping them into the shared fixture above would
  * rewrite every ordering, count and screenshot assertion in this file for a few rows' sake.
  *
@@ -561,10 +518,6 @@ describe('a row under width contention, in a column the user can widen', () => {
         `document.querySelector('${ROW_ID} [data-slot="task-row-title"]').getBoundingClientRect().width`
       )
     )
-
-  /** The diff pair's RESOLVED display — the container query's answer, not a class. */
-  const diffDisplay = () =>
-    String(browser.evaluate(`getComputedStyle(document.querySelector('${ROW_ID} [data-slot="diff-stat"]')).display`))
 
   /** Set the width through the stored preference and reload — the non-pointer path to a width,
    *  used where the assertion is about the LAYOUT at that width rather than about dragging. */
@@ -606,8 +559,7 @@ describe('a row under width contention, in a column the user can widen', () => {
             archived: false,
             steps: [],
           },
-          // A dispatched chain, two levels deep: the nested rows carry an indent AND a kind chip
-          // AND an age, which is what overflowed the 264px column before the pin swap.
+          // The sidebar lists each dispatched task with its own link, age and hover actions.
           ...NESTED.map(({ id, parent, kind }, index) => ({
             id,
             title: `${kind ?? 'adding'} the comment thread draft endpoint and its stale diff guard`,
@@ -673,32 +625,13 @@ describe('a row under width contention, in a column the user can widen', () => {
     expect(painted.tooltip).toBe(FULL_TITLE)
   })
 
-  it('gives the name real width at the default 264px, and drops the diff pair to do it', () => {
+  it('gives the name real width at the default 264px and keeps the sidebar within its bounds', () => {
     expect(sidebarWidth()).toBe(264)
-
-    const measured = browser.evaluate(`(() => {
-      const row = document.querySelector('${ROW_ID}')
-      const title = row.querySelector('[data-slot="task-row-title"]')
-      const diff = row.querySelector('[data-slot="diff-stat"]')
-      const scroller = document.querySelector('[data-slot="task-quick-list"]')
-      return {
-        titleWidth: title.getBoundingClientRect().width,
-        // The real CSS, not the class: this is the container query resolving at 264px.
-        diffDisplay: getComputedStyle(diff).display,
-        diffTooltip: diff.getAttribute('title'),
-        overflows: scroller.scrollWidth > scroller.clientWidth,
-      }
-    })()`) as { titleWidth: number; diffDisplay: string; diffTooltip: string; overflows: boolean }
-
-    // The floor from the width-priority rule, honored by the real layout — before this change the
-    // same row gave its title ~68px.
-    expect(measured.titleWidth).toBeGreaterThanOrEqual(112)
-    expect(measured.diffDisplay).toBe('none')
-    // Dropped from view, not from reach.
-    expect(measured.diffTooltip).toBe('+59514 −12160 across 208 files')
-    // A floor must not buy readability with a horizontal scrollbar.
-    expect(measured.overflows).toBe(false)
-
+    expect(titleWidth()).toBeGreaterThanOrEqual(112)
+    expect(browser.evaluate(`(() => {
+      const sidebar = document.querySelector('[data-slot="sidebar-scroll"]')
+      return sidebar.scrollWidth <= sidebar.clientWidth
+    })()`)).toBe(true)
     browser.screenshot(`${artifactsDir}/quick-list-width-contention-264.png`, { viewport: true })
   })
 
@@ -725,41 +658,17 @@ describe('a row under width contention, in a column the user can widen', () => {
           return worst
         })()`)
       )
-    const shown = (id: string, slot: string) =>
-      String(
-        browser.evaluate(`(() => {
-          const el = document.querySelector('[data-run-id="${id}"] [data-slot="${slot}"]')
-          return el ? getComputedStyle(el).display : 'absent'
-        })()`)
-      )
-
     for (const { id, parent } of NESTED) {
       if (!parent) continue
-      expect(
-        browser.evaluate(`document.querySelector('[data-run-id="${id}"]').getAttribute('data-depth')`)
-      ).toBe(id === 'nest-review' ? '1' : '2')
-      // At rest: the kind chip stays (it is what tells a child from a typed task), the age is the
-      // droppable metadata, and nothing paints past the row.
-      expect(shown(id, 'dispatch-kind')).not.toBe('none')
-      expect(shown(id, 'task-row-age')).toBe('none')
+      const row = `${ROW}[data-run-id="${id}"]`
+      expect(browser.evaluate(`document.querySelector('${row} [data-slot="task-row-link"]').getAttribute('href')`)).toBe(`/p/${wideProject}/tasks/${id}`)
+
       expect(overflowPx(id)).toBeLessThanOrEqual(0.5)
 
-      // Hovered: the pin takes the kind chip's slot instead of pushing the row past the column.
-      browser.hover(`[data-slot="task-row"][data-run-id="${id}"]`)
-      // The whole trailing-meta wrapper yields (`display: none` on the ANCESTOR, #1417), so the
-      // chip's own computed display is unchanged — assert it paints no box instead.
-      expect(
-        browser.evaluate(
-          `document.querySelector('[data-run-id="${id}"] [data-slot="dispatch-kind"]').getClientRects().length`
-        )
-      ).toBe(0)
-      expect(
-        Number(
-          browser.evaluate(
-            `document.querySelector('[data-run-id="${id}"] [data-slot="pin-toggle"]').getBoundingClientRect().width`
-          )
-        )
-      ).toBeGreaterThan(0)
+      browser.hover(row)
+      browser.waitForFunction(`document.querySelector('${row} [data-slot="pin-toggle"]').getBoundingClientRect().width > 0`)
+      expect(browser.evaluate(`document.querySelector('${row} [data-slot="task-row-age"]').getClientRects().length`)).toBe(0)
+
       expect(overflowPx(id)).toBeLessThanOrEqual(0.5)
     }
 
@@ -768,36 +677,28 @@ describe('a row under width contention, in a column the user can widen', () => {
   })
 
   it('grows the name as the column grows, without ever shrinking it', () => {
-    // The cliff this guards against: a threshold placed where the diff pair merely *fits* makes
-    // dragging the column WIDER produce a SHORTER name, which is the exact bargain #788 exists
-    // to stop making. At every width the name is at least as long as it was at the default.
+    // A wider column should always leave at least as much room for the title.
     const baseline = titleWidth()
-    let previousBelowThreshold = baseline
+    let previousWidth = baseline
     for (const width of [280, 320, 360, 368, 400, 420]) {
       setStoredWidth(width)
       expect(sidebarWidth()).toBe(width)
       expect(titleWidth()).toBeGreaterThanOrEqual(baseline)
-      if (diffDisplay() === 'none') {
-        // Below the threshold the name grows monotonically — every px goes to it.
-        expect(titleWidth()).toBeGreaterThanOrEqual(previousBelowThreshold)
-        previousBelowThreshold = titleWidth()
-      }
+      expect(titleWidth()).toBeGreaterThanOrEqual(previousWidth)
+      previousWidth = titleWidth()
     }
   })
 
-  it('drags wider, brings the diff pair back, and remembers the width across a reload', () => {
+  it('drags wider, gives the title more space, and remembers the width across a reload', () => {
+    const start = titleWidth()
     dragHandle(100)
     expect(sidebarWidth()).toBe(364)
     expect(browser.evaluate(`document.querySelector('${HANDLE}').getAttribute('aria-valuenow')`)).toBe('364')
-    // Still below 23rem: the column is wider, and all of it went to the name.
-    expect(diffDisplay()).toBe('none')
+    expect(titleWidth()).toBeGreaterThan(start)
 
     dragHandle(56)
     expect(sidebarWidth()).toBe(420)
-    // Past 23rem the row can afford its diff numbers again — the whole point of making the
-    // metadata droppable rather than deleting it. `block`, not `inline`: the utility says
-    // `inline`, and CSS blockifies the display of a flex item, which this span is.
-    expect(diffDisplay()).not.toBe('none')
+    expect(titleWidth()).toBeGreaterThan(start + 100)
 
     browser.screenshot(`${artifactsDir}/quick-list-width-contention-420.png`, { viewport: true })
 
@@ -837,19 +738,13 @@ describe('a row under width contention, in a column the user can widen', () => {
     browser.goto(`${wideUrl}/p/${wideProject}/`)
     browser.waitForFunction(`document.querySelector('[data-slot="mobile-top-bar"]') !== null`)
 
-    // The aside is still in the DOM (display:none), so the handle inside it is unreachable
-    // rather than absent — and the drawer that replaces it brings no handle of its own.
-    expect(browser.isVisible(HANDLE)).toBe(false)
-    browser.click('[data-slot="mobile-top-bar"] button[aria-label="Open menu"]')
+    browser.waitForFunction(`document.querySelector('[data-slot="phone-bottom-bar"]') !== null`)
+    expect(browser.count(HANDLE)).toBe(0)
+    browser.click('[data-slot="phone-bottom-bar"] button[aria-haspopup="dialog"]')
     browser.waitForFunction(`document.querySelector('[data-slot="mobile-nav-drawer"]') !== null`)
-    expect(
-      browser.evaluate(`document.querySelectorAll('[data-slot="mobile-nav-drawer"] ${HANDLE}').length`)
-    ).toBe(0)
-    expect(
-      browser.evaluate(
-        `Math.round(document.querySelector('[data-slot="mobile-nav-drawer"]').getBoundingClientRect().width)`
-      )
-    ).toBe(264)
+    expect(browser.count(`[data-slot="mobile-nav-drawer"] ${HANDLE}`)).toBe(0)
+    expect(browser.isVisible('[data-slot="mobile-nav-drawer"]')).toBe(true)
+
   })
 })
 
@@ -878,12 +773,13 @@ describe('empty quick-list', () => {
   })
 
   it('shows the honest empty state — a fresh cezar has nothing to list', () => {
+    browser.setViewport(1440, 900)
     browser.goto(`${emptyUrl}/p/${emptyProject}/`)
-    browser.waitForFunction(`document.querySelector('[data-slot="quick-list"]') !== null`)
+    browser.waitForFunction(`document.querySelector('[data-slot="current-tasks"]') !== null`)
 
-    expect(browser.text('[data-slot="quick-list"]')).toContain('No tasks yet — describe one.')
+    expect(browser.text('[data-slot="current-tasks"]')).toContain('No tasks yet — describe one.')
     expect(browser.count(ROW)).toBe(0)
-    expect(browser.count('[data-slot="quick-list-bucket"]')).toBe(0)
+    expect(browser.count('[data-slot="current-tasks-more"]')).toBe(1)
 
     browser.screenshot(`${artifactsDir}/quick-list-empty.png`)
   })

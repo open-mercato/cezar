@@ -183,14 +183,14 @@ afterAll(async () => {
 })
 
 describe('the step rail on a run that closed without failing', () => {
-  it('a run closed on an unanswered question: a still amber dot and question mark, never the danger X (#2025)', () => {
+  it('a run closed on an unanswered question: a pulsing needs-you dot and a still question mark, never the danger X (#2025)', () => {
     openThread(ANSWER.id)
     expect(headerPill()).toContain('Asked')
 
     const [done, failed, answer] = dots()
     expect([done!.visual, failed!.visual, answer!.visual]).toEqual(['done', 'failed', 'answer'])
     expect(answer!.bg).not.toBe(failed!.bg)
-    expect(answer!.anim).toBe('none') // still: a pulsing amber dot means "the live step"
+    expect(answer!.anim).toBe('pulse')
 
     expandRail()
     const [, failedRow, answerRow] = rows()
@@ -199,7 +199,7 @@ describe('the step rail on a run that closed without failing', () => {
     expect(answerRow!.cls).toContain('lucide-circle-question-mark')
     expect(answerRow!.cls).not.toMatch(/\btext-pending\b/)
     expect(answerRow!.anim).toBe('none')
-    // The icon's stroke and the summary dot resolve to the same amber token.
+    // The still icon and the pulsing summary dot share the needs-you colour.
     expect(answerRow!.stroke).toBe(answer!.bg)
     expect(failedRow!.color).not.toBe(answer!.bg)
     browser.screenshot(`${artifactsDir}/closed-steps-answer-rail.png`, { viewport: true })

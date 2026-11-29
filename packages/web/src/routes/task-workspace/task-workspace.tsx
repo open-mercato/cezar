@@ -50,7 +50,7 @@ import { useDiffComments } from '../task-thread/diff-comments'
 import { orderStepsByLedger } from '../task-harness/harness-state'
 import { RunHeader, type RunTab } from '../task-thread/run-header'
 import { useRunRecordReconcile } from '../task-thread/run-reconcile'
-import { ThreadView } from '../task-thread/task-thread'
+import { ThreadView, type ReportPlanTally } from '../task-thread/task-thread'
 import { ThreadLoading } from '../task-thread/thread-loading'
 import { reduceThread, trackedAsks } from '../task-thread/thread-state'
 import { readDrawerState, writeDrawerState, type DrawerState } from './drawer-state'
@@ -175,6 +175,13 @@ function WorkspaceView({
   deepLinkView?: ViewId
   onMarkedUnread: (runId: string) => void
 }) {
+  // The mounted conversation already owns the transcript. Publish its current tally to the
+  // shared header without subscribing to history in workspaces containing only other views.
+  const [planTally, setPlanTally] = useState<{ runId: string; done: number; total: number }>()
+  const reportPlanTally = useCallback<ReportPlanTally>((runId, done, total) => {
+    setPlanTally(previous => previous?.runId === runId && previous.done === done && previous.total === total
+      ? previous : { runId, done, total })
+  }, [])
   const layouts = useWorkspaceLayouts(run.id)
   const { openDeepLink, addLayout, closeLayout, selectLayout, setColumnBrowser, openInBrowser, applySaved, keepAs } = layouts
   // Layouts saved for every task: nothing is saved until the user names one (Layout menu).
@@ -689,7 +696,7 @@ function WorkspaceView({
     (view: ViewId, index: number, column: WorkspaceColumn, layoutName: string) => {
       switch (view) {
         case 'session':
-          return <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
+          return <ConversationColumn run={run} onPlanTally={reportPlanTally} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
         case 'changes':
           // Keyed by run, like the standalone route, so its deferred diff can never hand one task's
           // files to the next. (Today the layouts' reload on a task change already remounts it.)
@@ -764,6 +771,7 @@ function WorkspaceView({
       onMarkedUnread,
       openInBrowser,
       openReference,
+      reportPlanTally,
       run,
       setColumnBrowser,
       terminalAllowed,
@@ -790,6 +798,7 @@ function WorkspaceView({
         tabs={tabs}
         headerActions={headerActions}
         orderedSteps={orderedSteps}
+        planTally={planTally?.runId === run.id && planTally.total > 0 ? planTally : undefined}
         hideWorkflowProgress={Boolean(harness.data) && layouts.layout?.columns.some((column) => column.view === 'session')}
         wide
       />
@@ -986,9 +995,11 @@ export function ConversationColumn({
   run,
   onMarkedUnread,
   onOpenReference,
+  onPlanTally,
 }: {
   run: ApiRun
   onMarkedUnread: (runId: string) => void
+  onPlanTally?: ReportPlanTally
   onOpenReference?: (reference: ThreadReference) => void
 }) {
   const history = useRunHistory(run.id)
@@ -1041,6 +1052,7 @@ export function ConversationColumn({
         currentThread={currentThread}
         history={history}
         onMarkedUnread={onMarkedUnread}
+        onPlanTally={onPlanTally}
         embedded
       />
     </div>

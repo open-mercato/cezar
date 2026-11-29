@@ -70,9 +70,8 @@ export function fixtureServeEnv(
     // A fixture repo must hold exactly the skills the fixture wrote. Open Mercato skill updates
     // are default-on (AGENTS.md § Zero config), so a boot inside the six-hour window installs the
     // whole `om-*` collection INTO the fixture and every "these are the project skills"
-    // assertion starts depending on the machine's cache and network. The shared test env
-    // (`skills-update.e2e.ts` attaches to it) is where that behaviour is exercised on purpose;
-    // `extra` can still turn it back on for a spec that wants it.
+    // assertion starts depending on the machine's cache and network. skills-update.e2e.ts
+    // explicitly enables updates in its own fixture through `extra`.
     CEZ_SKILLS_AUTO_UPDATE: '0',
     ...extra,
   }
@@ -271,6 +270,11 @@ export class AgentBrowser {
   /** operation: interact (`click`). */
   click(selector: string): void {
     this.run(['click', selector])
+  }
+
+  /** Click a control by its role and exact accessible name. */
+  clickRole(role: string, name: string): void {
+    this.run(['find', 'role', role, 'click', '--name', name, '--exact'])
   }
 
   /** operation: interact (`hover`) — hover-revealed affordances (the table's rename pencil)

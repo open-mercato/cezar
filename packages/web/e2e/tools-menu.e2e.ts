@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { AgentBrowser, bootProjectId, readTestEnv } from './agent-browser'
 import { RUNNER_IDS } from '@open-mercato/cezar-api-client'
@@ -16,6 +16,7 @@ const runId = `e2e-tools-${process.pid}`
 
 type Health = {
   version: string
+  disk?: { level: string; guardWarning?: string | null }
   defaultRunner: string
   checks: Array<{ name: string; available: boolean; version?: string; hint?: string }>
 }
@@ -46,7 +47,7 @@ let bootProject: string
  *  every cockpit link is scoped, and every legacy flat URL redirects onto its scoped twin. */
 const scoped = (path: string) => `/p/${bootProject}${path}`
 
-const TRIGGER = '[data-slot="tools-menu-trigger"]'
+const TRIGGER = '[data-slot="tools-menu"]'
 const MENU = '[data-slot="tools-menu-content"]'
 
 beforeAll(async () => {
@@ -62,8 +63,9 @@ afterAll(() => {
 })
 
 describe('tools menu', () => {
-  beforeAll(() => {
+  beforeEach(() => {
     browser.goto(baseUrl + scoped('/'))
+    browser.click('[data-slot="sidebar-more"]')
     // The trigger is data-driven: it exists only once the health query has answered.
     browser.waitForFunction(`document.querySelector('${TRIGGER}') !== null`)
   })
@@ -73,17 +75,11 @@ describe('tools menu', () => {
     expect(health.checks.length).toBeGreaterThan(0)
 
     const blocker = blockerFor(health)
-    const missing = health.checks.filter((c) => !c.available).map((c) => c.name)
-    let expectedTitle = `cezar v${health.version}`
-    if (blocker) expectedTitle += ` · ${blocker}`
-    else if (missing.length > 0) expectedTitle += ` · optional: ${missing.join(', ')} not installed`
-    expect(browser.evaluate(`document.querySelector('${TRIGGER}').getAttribute('title')`)).toBe(expectedTitle)
+    const attention = Boolean(blocker || health.disk?.guardWarning || health.disk?.level === 'critical' || health.disk?.level === 'low')
+    expect(browser.count(`${TRIGGER} [data-slot="tools-menu-attention"]`)).toBe(attention ? 1 : 0)
+    expect(browser.text('[data-slot="sidebar-status"]')).toContain(attention ? 'Needs attention' : 'Healthy')
+    expect(browser.text('[data-slot="version-chip"]')).toContain(`v${health.version}`)
 
-    // Aggregate dot: amber only when something genuinely stops a task from starting — a missing
-    // optional tool leaves it green, which is the whole point of the blocker rule.
-    expect(
-      browser.evaluate(`document.querySelector('${TRIGGER} [data-slot="status-dot"]').dataset.tone`)
-    ).toBe(blocker ? 'pending' : 'success')
   })
 
   it('opens a menu listing exactly the tools /api/v1/health reports', () => {
@@ -129,12 +125,21 @@ describe('tools menu', () => {
   })
 
   it('routes the cog row to General settings → Agent accounts and closes the menu', () => {
-    // Still open from the previous test — the cog row is its footer. Unprefixed: global settings
-    // live outside every project.
+    browser.click(TRIGGER)
+    browser.waitForFunction(`document.querySelector('${MENU} [data-slot="tools-settings"]') !== null`)
+    // Global settings live outside every project.
     expect(
       browser.evaluate(`document.querySelector('${MENU} [data-slot="tools-settings"]').getAttribute('href')`)
     ).toBe('/settings/global/accounts')
 
+    // The submenu mounts before its opening animation completes and before Radix
+    // moves its footer inside the viewport. Wait until a pointer can actually hit it.
+    browser.waitForFunction(`(() => {
+      const link = document.querySelector('${MENU} [data-slot="tools-settings"]')
+      if (!link) return false
+      const rect = link.getBoundingClientRect()
+      return link.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+    })()`)
     browser.click(`${MENU} [data-slot="tools-settings"]`)
     // The old Agent accounts page merged into Agents (design doc, Proposal 8): the link is kept
     // and lands on the Accounts card.

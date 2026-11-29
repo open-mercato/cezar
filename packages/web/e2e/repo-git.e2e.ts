@@ -121,7 +121,7 @@ describe('the repo view against the live dry-run server', () => {
     browser.waitForFunction(`document.querySelector('[data-slot="commit-row"]') !== null`)
     browser.click(`[data-slot="commit-row"][data-sha="${picked.hash}"]`)
 
-    browser.waitForFunction(`document.querySelector('[data-slot="commit-meta"]') !== null`)
+    browser.waitForFunction(`location.pathname === ${JSON.stringify(scoped(`/git/commits/${picked.hash}`))} && document.querySelector('[data-slot="commit-meta"]')?.textContent.includes(${JSON.stringify(picked.subject)})`)
     expect(browser.url()).toBe(`${baseUrl}${scoped(`/git/commits/${picked.hash}`)}`)
     expect(browser.text('[data-slot="commit-meta"]')).toContain(picked.subject)
     // The same <Diff> facade, one card per changed file.

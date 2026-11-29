@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AgentBrowser, readTestEnv } from './agent-browser'
+import { AgentBrowser, bootProjectId, readTestEnv } from './agent-browser'
 
 /**
  * The R7 iOS sweep (spec step 21): every primary view at an iPhone viewport (390×844 CSS px),
@@ -41,6 +41,7 @@ const SETTINGS_MENU_BUTTON = '[data-slot="settings-mobile-bar"] button[aria-labe
 
 let browser: AgentBrowser
 let baseUrl: string
+let projectId: string
 let forgeAvailable = false
 /** The task-thread view's subject — an existing run when the env has one, else a dry run
  *  started (and settled) by this spec. */
@@ -70,6 +71,7 @@ async function waitForStatus(id: string, wanted: string[]): Promise<string> {
 
 beforeAll(async () => {
   baseUrl = readTestEnv().baseUrl
+  projectId = await bootProjectId(baseUrl)
   const health = (await api<{ forge: { available: boolean } | null }>('/api/v1/health'))
   forgeAvailable = health.forge?.available === true
 
@@ -120,7 +122,10 @@ function sweep(slug: string, path: string, ready: string): void {
   // the only way to the nav, so its absence strands the user on whatever view they deep-linked.
   // On a settings page that trigger is the settings drawer's hamburger; the app's is absent.
   const chromeless = browser.count('[data-slot="app-shell"][data-chromeless]') === 1
-  const menuButton = chromeless ? SETTINGS_MENU_BUTTON : MENU_BUTTON
+  const threadNavigation = slug === 'task-thread' && browser.count('[data-slot="phone-bottom-bar"]') > 0
+  const menuButton = chromeless ? SETTINGS_MENU_BUTTON : threadNavigation
+    ? '[data-slot="phone-bottom-bar"] a[href$="/tasks"]'
+    : MENU_BUTTON
   expect(browser.count(menuButton)).toBe(1)
   expect(browser.isVisible(menuButton)).toBe(true)
   if (chromeless) expect(browser.count(MENU_BUTTON)).toBe(0)
@@ -139,14 +144,12 @@ function sweep(slug: string, path: string, ready: string): void {
 }
 
 describe('iOS sweep — every primary view at 390×844', () => {
-  it('/ (tasks overview)', () => {
-    // Ready = the overview answered /api/v1/runs: the cards/table for a filled list, the empty
-    // state otherwise — both are real content, either settles the view.
+  it('/ (Now)', () => {
     sweep('now', '/', '[data-slot="now-needs-you"], [data-slot="now-no-tasks"]')
   })
 
   it('/tasks', () => {
-    sweep('tasks', '/tasks', '[data-slot="tasks-table"], [data-slot="task-cards"], [data-slot="tasks-empty"]')
+    sweep('tasks', `/p/${projectId}/tasks`, '[data-slot="tasks-table"], [data-slot="task-cards"], [data-slot="tasks-empty"]')
   })
 
   it('/inbox', () => {
@@ -192,7 +195,7 @@ describe('iOS sweep — every primary view at 390×844', () => {
   })
 
   it('/automations (list, spec 2026-09-14)', () => {
-    sweep('automations', '/automations', '[data-slot="automations-list"], [data-slot="centered-state"]')
+    sweep('automations', '/automations', '[data-slot="automations-list"], [data-slot="automation-triggers"], [data-slot="week-view"], [data-slot="day-view"]')
   })
 
   it('/automations/new (editor)', () => {

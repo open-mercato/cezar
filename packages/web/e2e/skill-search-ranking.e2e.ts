@@ -66,9 +66,9 @@ beforeAll(async () => {
   mkdirSync(join(dataRoot, '.ai/skills'), { recursive: true })
   writeFileSync(
     join(dataRoot, '.ai/skills/auto-review-pr.md'),
-    // The two rare tokens let the multi-keyword spec assert a UNIQUE match that the machine's
+    // The distinctive description token lets the multi-keyword spec assert a UNIQUE match that the machine's
     // global om-* skills (also listed in the picker) cannot accidentally satisfy.
-    '---\ndescription: Open and merge a pull request zebratoken quokkatoken\n---\n\nReview and merge.\n',
+    '---\ndescription: Open and merge a pull request quokka987654321\n---\n\nReview and merge.\n',
     'utf8',
   )
   writeFileSync(
@@ -144,9 +144,9 @@ describe('#484 skill search ranks the (almost-)exact match first', () => {
   })
 
   it('multi-keyword search still matches across name + description (#411 preserved)', () => {
-    // Both rare tokens live only in auto-review-pr's description — the ranker must keep the
+    // One term matches the name and one matches only its description — the ranker must keep the
     // multi-word "every word must match somewhere" rule (a query missing either word drops it).
-    searchPicker('zebratoken quokkatoken', 'auto-review-pr')
+    searchPicker('auto-review quokka987654321', 'auto-review-pr')
     expect(pickerSkillRefs()).toEqual(['auto-review-pr'])
 
     // Close the picker so it does not overlay the composer in the next spec.

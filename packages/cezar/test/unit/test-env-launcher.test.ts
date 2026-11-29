@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -43,13 +43,6 @@ function makeFixture(withSetsid: boolean): { root: string; path: string } {
   writeFileSync(join(root, '.ai/browsers/agent-browser.md'), '# test provider\n');
   writeFileSync(join(root, 'package.json'), '{"private":true}\n');
   writeFileSync(join(root, 'package-lock.json'), '{}\n');
-  // Both are reuse-check build inputs (`BUILD_INPUT_PATHS`), compared with `find -newermt` against
-  // a `startedAt` truncated to whole seconds. Written in the same second the cold boot records,
-  // they read as "source changed since boot" on GNU find and the warm run reboots instead of
-  // reusing — a CI-only flake (BSD find cannot parse the timestamp, so macOS never sees it).
-  const beforeBoot = new Date(Date.now() - 60_000);
-  for (const input of ['package.json', 'package-lock.json']) utimesSync(join(root, input), beforeBoot, beforeBoot);
-
   // `ps` earns its place here: the identity guards read the live process's argv through it,
   // and a fixture PATH without it would make every guard fail closed and silently pass.
   const commands = ['cat', 'chmod', 'curl', 'date', 'dirname', 'find', 'grep', 'id', 'kill', 'mkdir', 'mv', 'nohup', 'ps', 'pwd', 'rm', 'sh', 'sleep', 'tail', 'uname'];
@@ -206,6 +199,30 @@ for (const withSetsid of [true, false]) {
     },
   );
 }
+
+test('a healthy browser fixture rebuilds when build inputs differ from its production assets', () => {
+  const fixture = makeFixture(hasSetsid);
+  const env = { ...process.env, PATH: fixture.path, TEST_ENV_CACHE_TTL_SECONDS: '600' };
+  const up = join(fixture.root, '.ai/scripts/test-env-up.sh');
+  const boot = () => {
+    const result = spawnSync('/bin/sh', [up], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.equal(result.status, 0, result.stderr);
+    const pid = descriptor(fixture.root).app.pid;
+    assert.ok(pid);
+    launchedPids.add(pid);
+    return result;
+  };
+
+  assert.match(boot().stdout, /TEST_ENV_REUSED=0/);
+  const input = join(fixture.root, 'package.json');
+  const original = statSync(input);
+  // A source sync can preserve file times older than the running server.
+  writeFileSync(input, '{"private":true,"name":"updated-fixture"}\n');
+  utimesSync(input, original.atime, original.mtime);
+  const updated = boot();
+  assert.match(updated.stdout, /TEST_ENV_REUSED=0/);
+  assert.match(updated.stderr, /building \(npm ci/);
+});
 
 // ---- instance identity (#898) ----------------------------------------------
 // A PID number and a port prove liveness, never ownership. The descriptor is gitignored

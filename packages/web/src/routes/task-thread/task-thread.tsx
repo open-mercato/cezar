@@ -283,6 +283,8 @@ function useThreadHarnessLedger(
   return useMemo(() => mergeHarnessLedger(harness.data, events), [harness.data, events])
 }
 
+export type ReportPlanTally = (runId: string, done: number, total: number) => void
+
 /** The loaded thread. The header owns its own data hooks (mutations, the runs list); the
  *  thread body stays presentational — tests drive it with reduced fixture states directly. */
 export function ThreadView({
@@ -293,6 +295,7 @@ export function ThreadView({
   harnessLedger: givenHarnessLedger,
   onMarkedUnread,
   embedded = false,
+  onPlanTally,
 }: {
   run: ApiRun
   thread: ThreadState
@@ -307,6 +310,7 @@ export function ThreadView({
   onMarkedUnread?: (runId: string) => void
   /** A task-workspace column: the workspace draws the one run header above every column. */
   embedded?: boolean
+  onPlanTally?: ReportPlanTally
 }) {
   const ownHarnessLedger = useThreadHarnessLedger(
     run,
@@ -324,6 +328,9 @@ export function ThreadView({
   const plan = latestPlanEntries(currentThread)
   const budget = budgetStop(run)
   const planTally = plan !== undefined && plan.length > 0 ? planCounts(plan) : undefined
+  const done = planTally?.done ?? 0
+  const total = planTally?.total ?? 0
+  useEffect(() => { onPlanTally?.(run.id, done, total) }, [onPlanTally, run.id, done, total])
   // The Agents dock's data: the current fan-out's sub-agents, or [] when there is none to
   // show (#474). Derived from the same reduced turns the thread renders — no new subscription.
   // The legacy session-open rule (web/app.js `updateDetail`): the composer can deliver while

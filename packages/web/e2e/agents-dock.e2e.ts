@@ -210,9 +210,11 @@ describe('the Agents dock against a replayed fan-out', () => {
     // (the activity-group fold), so 36 tools no longer overflow it on their own. Open the fold —
     // the long transcript a reader actually scrolls — before measuring.
     browser.waitForFunction(`document.querySelector('[data-slot="transcript-viewport"] [data-slot="activity-group"] button') !== null`)
-    // A DOM click: the synthesized pointer click on this trigger lands outside the sheet in the
-    // harness and dismisses it, which is not what this test is about.
-    browser.evaluate(`document.querySelector('[data-slot="transcript-viewport"] [data-slot="activity-group"] button').click()`)
+    // The sheet is mounted before its slide-in animation puts its controls under the pointer.
+    browser.waitForFunction(
+      `Math.abs(document.querySelector('[data-slot="subagent-sheet"]').getBoundingClientRect().right - window.innerWidth) < 2`,
+    )
+    browser.click('[data-slot="transcript-viewport"] [data-slot="activity-group"] button')
     browser.waitForFunction(
       `(() => { const el = document.querySelector('[data-slot="transcript-viewport"]'); return el.scrollHeight > el.clientHeight })()`,
     )
@@ -239,9 +241,14 @@ describe('the Agents dock against a replayed fan-out', () => {
       el.scrollTop = 0
       el.dispatchEvent(new Event('scroll', { bubbles: true }))
     })()`)
-    browser.waitForFunction(`document.querySelector('[data-slot="jump-to-latest"]') !== null`)
-    browser.screenshot(join(artifactsDir, 'agents-dock-long-transcript.png'))
-    browser.click('[data-slot="jump-to-latest"]')
+    const jump = '[data-slot="subagent-sheet"] [data-slot="jump-to-latest"]'
+    browser.waitForFunction(`document.querySelector('${jump}') !== null`)
+    browser.screenshot(join(artifactsDir, 'agents-dock-long-transcript.png'), { viewport: true })
+    browser.click(jump)
+    browser.waitForFunction(`(() => {
+      const panel = document.querySelector('[data-slot="transcript-viewport"]')
+      return panel.scrollHeight - panel.scrollTop - panel.clientHeight < 2
+    })()`)
   }, 120_000)
 
   it('collapses to a one-line odometer', () => {

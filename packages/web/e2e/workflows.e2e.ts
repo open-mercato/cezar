@@ -76,7 +76,9 @@ describe('workflow node editor against the live dry-run server', () => {
   it('imports pasted YAML through the server parser', () => {
     browser.goto(`${baseUrl}/workflows`)
     browser.waitForFunction(`document.querySelector('.react-flow__node') !== null`)
-    browser.click('button[aria-label="Workflow settings"]')
+    browser.click('button[aria-label="More actions"]')
+    browser.waitForFunction(`[...document.querySelectorAll('[role="menuitem"]')].some(item => item.textContent === 'Workflow settings')`)
+    browser.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === 'Workflow settings').click()`)
     browser.waitForFunction(`document.querySelector('aside[aria-label="Workflow settings"]') !== null`)
     const pasted = [
       'version: 2',

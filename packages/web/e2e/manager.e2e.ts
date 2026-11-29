@@ -1,11 +1,11 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AgentBrowser, cezarCli, fixtureServeEnv, getJson, stopFixtureServer } from './agent-browser'
+import { AgentBrowser, getJson, stopFixtureServer } from './agent-browser'
+import { startProjectServer } from './fixtures/project-server'
 
 /**
  * Managers (spec 2026-10-31-managers) against a LIVE dry-run server: the mock's scripted turn really
@@ -21,30 +21,6 @@ const CHAT_BOX = '[data-route="manager-chat"] textarea'
 const IDLE = `document.querySelector('[data-route="manager-chat"] [role="status"][aria-label="Working"]') === null`
 
 type Manager = { id: string; name: string; unread: number; pendingActions: number; status: string }
-
-function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const probe = createServer()
-    probe.once('error', fail)
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address()
-      const port = typeof address === 'object' && address ? address.port : 0
-      probe.close(() => done(port))
-    })
-  })
-}
-
-async function waitForHealth(url: string): Promise<void> {
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    try {
-      if ((await fetch(`${url}/api/v1/health`)).ok) return
-    } catch {
-      /* not up yet */
-    }
-    await new Promise((r) => setTimeout(r, 250))
-  }
-  throw new Error(`cezar e2e: the manager server never answered at ${url}`)
-}
 
 let browser: AgentBrowser
 let server: ChildProcess
@@ -81,14 +57,9 @@ beforeAll(async () => {
   git('add', '.')
   git('commit', '-qm', 'init')
 
-  const port = await freePort()
-  baseUrl = `http://localhost:${port}`
-  server = spawn(
-    process.execPath,
-    [cezarCli, 'serve', '--repo', dataRoot, '--port', String(port), '--no-open'],
-    { env: fixtureServeEnv(dataRoot), stdio: 'ignore' },
-  )
-  await waitForHealth(baseUrl)
+  const fixture = await startProjectServer(dataRoot)
+  server = fixture.server
+  baseUrl = fixture.baseUrl
   browser = AgentBrowser.open(sessionId)
   browser.setViewport(1440, 900)
 }, 180_000)
@@ -119,7 +90,7 @@ describe('Managers', () => {
     expect(browser.url()).toContain(`/manager/${firstId}`)
   }, 120_000)
 
-  it('renders the turn: commands, a live session card, an approval card and a one-row composer', () => {
+  it('renders the turn: commands, a live session card, an approval card and the message toolbar', () => {
     expect(browser.text('[data-slot="manager-commands"]')).toMatch(/Ran \d+ commands?/)
     clickText('Ran ', '[data-slot="manager-commands"]')
     browser.waitForFunction(`document.querySelector('[data-slot="manager-commands"]').textContent.includes('cez-manager status')`)
@@ -127,9 +98,10 @@ describe('Managers', () => {
     browser.waitForFunction(`document.querySelector('[data-slot="session-card"]')?.textContent.includes('Dry-run task') === true`)
     expect(browser.count('[data-slot="manager-action"][data-status="pending"]')).toBe(1)
 
-    const height = browser.evaluate(`document.querySelector('[data-slot="composer-compact-row"]').getBoundingClientRect().height`)
-    expect(height).toBeLessThan(60)
-    expect(browser.count('[data-slot="composer-compact-row"] button[aria-label="Start dictation"]')).toBe(1)
+    const toolbar = '[data-slot="composer-controls"]'
+    expect(browser.isVisible(`${toolbar} button[aria-label="Attach files"]`)).toBe(true)
+    expect(browser.isVisible(`${toolbar} button[aria-label="Send"]`)).toBe(true)
+    expect(browser.count(`${toolbar} button[aria-label="Start dictation"]`)).toBe(0)
     browser.screenshot(`${artifactsDir}/manager-chat.png`)
   }, 60_000)
 
@@ -215,20 +187,24 @@ describe('Managers', () => {
     settled()
     expect(browser.text('h1')).toBe('Second opinion on releases')
 
-    const checked = await fetch(`${baseUrl}/api/v1/workspace/managers/${firstId}/check`, { method: 'POST', headers: { connection: 'close' } })
+    const second = (await managers()).find(manager => manager.id !== firstId)!
+    browser.click(`a[data-slot="manager-row"][href="/manager/${firstId}"]`)
+    browser.waitForFunction(`location.pathname === '/manager/${firstId}'`)
+    const checked = await fetch(`${baseUrl}/api/v1/workspace/managers/${second.id}/check`, { method: 'POST', headers: { connection: 'close' } })
     expect(checked.status).toBe(200)
-    const row = `a[data-slot="manager-row"][href="/manager/${firstId}"]`
-    browser.waitForFunction(`document.querySelector(${JSON.stringify(`${row} [data-slot="manager-unread"]`)}) !== null`)
+    const row = `a[data-slot="manager-row"][href="/manager/${second.id}"]`
+    browser.waitForFunction(`document.querySelector(${JSON.stringify(`${row} [data-slot="manager-unread"][data-attention="unread"]`)}) !== null`)
 
     browser.click(row)
     browser.waitForFunction(`document.querySelector(${JSON.stringify(`${row} [data-slot="manager-unread"]`)}) === null`)
   }, 90_000)
 
-  it('switches between Tasks and Manager from the URL alone', () => {
-    clickText('Tasks', '[data-slot="mode-switch"]')
+  it('switches between Projects and Manager from the URL alone', () => {
+    browser.click('[data-slot="mode-switch"] a[data-mode="projects"]')
     browser.waitForFunction(`location.pathname.startsWith('/p/')`)
-    expect(browser.count('[data-slot="manager-row"]')).toBe(0)
-    clickText('Manager', '[data-slot="sidebar"]')
+    browser.waitForFunction(`document.querySelector('[data-slot="mode-switch"] a[data-mode="projects"][aria-current="page"]') !== null
+      && document.querySelector('nav[aria-label="Main"]') !== null`)
+    browser.click('[data-slot="mode-switch"] a[data-mode="manager"]')
     browser.waitForFunction(`document.querySelector('[data-route="manager-chat"]') !== null`)
     expect(browser.count('[data-slot="manager-row"]')).toBe(2)
   }, 60_000)

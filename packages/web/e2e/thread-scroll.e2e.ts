@@ -255,7 +255,18 @@ describe('thread virtualization on a 1,000-row transcript', () => {
     const AWAY = `(() => { const m = ${MAIN}; return m.scrollHeight - m.scrollTop - m.clientHeight })()`
     browser.waitForFunction(`${AWAY} < 80`)
     // A click on prose leaves <body> focused, so the key never passes through the scroller.
-    browser.tapAt(700, 300)
+    const prosePoint = browser.evaluate(`(() => {
+      const scroller = ${MAIN}
+      for (const paragraph of scroller.querySelectorAll('[data-slot="assistant-message"] p')) {
+        const rect = paragraph.getBoundingClientRect()
+        const x = Math.round(rect.left + rect.width / 2)
+        const y = Math.round(rect.top + rect.height / 2)
+        if (paragraph.contains(document.elementFromPoint(x, y))) return { x, y }
+      }
+      return null
+    })()`) as { x: number; y: number } | null
+    expect(prosePoint, 'no assistant prose visible in the transcript').not.toBeNull()
+    browser.tapAt(prosePoint!.x, prosePoint!.y)
     expect(browser.evaluate(`document.activeElement === document.body`)).toBe(true)
     browser.press('PageUp')
     browser.waitForFunction(`${AWAY} > 200`)

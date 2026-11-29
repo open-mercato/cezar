@@ -67,16 +67,6 @@ async function waitForConfig(check: (config: ConfigAnswer) => boolean): Promise<
   throw new Error('GET /api/v1/config never showed the expected knobs')
 }
 
-/** Set a native <select> the way a user would, through React's synthetic change — the native
- *  value setter defeats React's value tracker so the dispatched event is not deduped away. */
-function setSelect(selector: string, value: string) {
-  browser.evaluate(`(() => {
-    const el = document.querySelector(${JSON.stringify(selector)})
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, ${JSON.stringify(value)})
-    el.dispatchEvent(new Event('change', { bubbles: true }))
-  })()`)
-}
-
 const gotoInstructions = () => {
   browser.goto(`${baseUrl}/settings/instructions`)
   browser.waitForFunction(`document.querySelector('[data-slot="instructions-system-prompt"]') !== null`)
@@ -102,8 +92,8 @@ describe('settings → agents against the live dry-run server', () => {
       expect(browser.count(`[data-slot="agents-model"][data-runner="${runner}"]`)).toBe(1)
     }
     expect(browser.count('[data-slot="agents-model"]')).toBe(RUNNER_IDS.length)
-    expect(browser.count(`${modelsLocked ? 'output' : 'select'}[data-slot="agents-model"]`)).toBe(RUNNER_IDS.length)
-    expect(browser.count(`${modelsLocked ? 'select' : 'output'}[data-slot="agents-model"]`)).toBe(0)
+    expect(browser.count(`${modelsLocked ? 'output' : 'button[role=combobox]'}[data-slot="agents-model"]`)).toBe(RUNNER_IDS.length)
+    expect(browser.count(`${modelsLocked ? 'button[role=combobox]' : 'output'}[data-slot="agents-model"]`)).toBe(0)
     // The system prompt and base branch moved to their own sections (#1398) — they are not here.
     expect(browser.count('[data-slot="agents-system-prompt"], [data-slot="agents-base-branch"]')).toBe(0)
   })
@@ -123,7 +113,8 @@ describe('settings → agents against the live dry-run server', () => {
     // so "untouched" means unchanged from what the server answered before the pick.
     const before = await waitForConfig(() => true)
     gotoAgents()
-    setSelect('[data-slot="agents-model"][data-runner="claude"]', 'opus')
+    browser.click('[data-slot="agents-model"][data-runner="claude"]')
+    browser.clickRole('option', 'opus')
     const config = await waitForConfig((c) => c.defaultModels.claude === 'opus')
     expect(config.defaultModels.codex).toBe(before.defaultModels.codex)
     expect(config.defaultModels.opencode).toBe(before.defaultModels.opencode)
@@ -139,14 +130,15 @@ describe('settings → agents against the live dry-run server', () => {
   it('base branch: picking a real branch persists; clearing goes back to the checkout', async () => {
     gotoTasks()
     // Whatever branch the dry-run repo actually has, first option after "follow checked-out branch".
-    const branch = String(
-      browser.evaluate(`document.querySelector('[data-slot="tasks-base-branch"]').options[1]?.value ?? ''`),
-    )
-    expect(branch).not.toBe('')
-    setSelect('[data-slot="tasks-base-branch"]', branch)
+    const picker = '[data-slot="tasks-base-branch"]'
+    browser.click(picker)
+    const branch = browser.text('[role="option"]:nth-child(2)')
+    expect(branch.trim()).not.toBe('')
+    browser.clickRole('option', branch)
     await waitForConfig((c) => c.baseBranch === branch)
 
-    setSelect('[data-slot="tasks-base-branch"]', '')
+    browser.click(picker)
+    browser.clickRole('option', 'Follow the checked-out branch')
     await waitForConfig((c) => c.baseBranch === null)
   })
 
@@ -174,7 +166,7 @@ describe('settings → agents against the live dry-run server', () => {
       expect(String(browser.text('output[data-slot="agents-model"][data-runner="claude"]')).trim()).not.toBe('')
     } else {
       expect(
-        String(browser.evaluate(`document.querySelector('[data-slot="agents-model"][data-runner="claude"]').value`)),
+        String(browser.evaluate(`document.querySelector('[data-slot="agents-model"][data-runner="claude"]').dataset.value`)),
       ).toBe('opus')
     }
     browser.screenshot(`${artifactsDir}/settings-agents.png`)

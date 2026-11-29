@@ -3,23 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { AgentBrowser, bootProjectId, readTestEnv } from './agent-browser'
 
-/**
- * The host-telemetry viewport gate (spec
- * `.ai/specs/2026-09-20-host-telemetry-sidebar-widget.md`, Implementation Plan step 9).
- *
- * Two viewports, two different writers, and the assertions jsdom cannot make:
- *
- *   - **1440×900**: the sidebar glance is mounted, it sits in the desktop sidebar above the
- *     footer's own rows, it links to Settings → Resources, and its store fills past one frame -
- *     which is only possible if the root subscription really held the `host` topic for the session.
- *   - **390×844**: the widget is UNMOUNTED (not merely hidden), the drawer still opens, and the
- *     Machine card on Settings → Resources is still live - the card's own view subscription is
- *     the demand below `md`.
- *
- * A 264 px sidebar check rides along on the desktop pass, because the glance is the first thing
- * added to that column since #702 and the column's width is what makes its compact row necessary.
- */
-
+/** The desktop More menu shows the live machine glance. On phones the settings
+ * card subscribes independently and the drawer omits the glance. */
 const artifactsDir = resolve(import.meta.dirname, '../../../.ai/qa/artifacts_e2e')
 const sessionId = `e2e-host-telemetry-${process.pid}`
 
@@ -50,21 +35,21 @@ afterAll(() => {
 })
 
 describe('host telemetry across the md breakpoint', () => {
-  it('mounts the sidebar glance on a desktop viewport, next to the card that shares its store', () => {
+  it('opens the desktop machine glance and follows it to the live card', () => {
     browser.setViewport(DESKTOP.width, DESKTOP.height)
-    browser.goto(baseUrl + scoped('/settings/resources'))
-    browser.waitForFunction(`document.querySelector('${CARD}') !== null`)
+    browser.goto(baseUrl + scoped('/'))
+    browser.click('[data-slot="sidebar-more"]')
+    browser.waitForFunction(`document.querySelector('${WIDGET}[data-state="live"]') !== null`)
 
-    // The glance is mounted inside the DESKTOP sidebar, above the footer's own two rows.
+    // The More menu is portaled outside the sidebar and contains the compact host widget.
     const info = browser.evaluate(`(() => {
       const widget = document.querySelector('${WIDGET}')
       if (!widget) return null
       const sidebar = document.querySelector('[data-slot="sidebar"]')
-      const footer = document.querySelector('[data-slot="sidebar-footer"]')
+      const menu = document.querySelector('[data-slot="sidebar-more-host"]')
       const link = widget.closest('a')
       return {
-        inSidebar: sidebar ? sidebar.contains(widget) : false,
-        inFooterRow: footer ? footer.contains(widget) : false,
+        inMoreMenu: menu.contains(widget),
         href: link ? link.getAttribute('href') : null,
         sidebarWidth: sidebar ? Math.round(sidebar.getBoundingClientRect().width) : null,
         cpu: widget.querySelector('[data-slot="host-usage-widget-cpu"]')?.textContent ?? null,
@@ -74,8 +59,7 @@ describe('host telemetry across the md breakpoint', () => {
         height: Math.round(widget.getBoundingClientRect().height),
       }
     })()`) as {
-      inSidebar: boolean
-      inFooterRow: boolean
+      inMoreMenu: boolean
       href: string | null
       sidebarWidth: number | null
       cpu: string | null
@@ -86,8 +70,7 @@ describe('host telemetry across the md breakpoint', () => {
 
     expect(info).not.toBeNull()
     if (info === null) throw new Error('the sidebar glance is not on the page')
-    expect(info.inSidebar).toBe(true)
-    expect(info.inFooterRow).toBe(true)
+    expect(info.inMoreMenu).toBe(true)
     // The boot project's scope prefix is normalised away by the router for its own pages, so the
     // link is asserted by target rather than by spelling, and then exercised for real below.
     expect(info.href?.endsWith('/settings/resources')).toBe(true)
@@ -106,8 +89,7 @@ describe('host telemetry across the md breakpoint', () => {
     browser.waitForFunction(
       `Number(document.querySelector('${WIDGET}')?.getAttribute('data-frames') ?? 0) >= 2`,
     )
-    const cardMode = browser.text('[data-slot="machine-card-mode"]')
-    expect(cardMode).toBe('live')
+    expect(browser.count(CARD)).toBe(0)
 
     browser.screenshot(resolve(artifactsDir, `${sessionId}-desktop-glance.png`))
 
@@ -115,6 +97,7 @@ describe('host telemetry across the md breakpoint', () => {
     browser.click(WIDGET)
     browser.waitForFunction(`document.querySelector('${CARD}') !== null`)
     expect(browser.url()).toContain('/settings/global/behaviour')
+    expect(browser.text('[data-slot="machine-card-mode"]')).toBe('live')
   })
 
   it('unmounts the glance below md while the card stays live, and still opens the drawer', () => {
@@ -124,12 +107,15 @@ describe('host telemetry across the md breakpoint', () => {
 
     // UNMOUNTED, not hidden: the phone pays for neither the subscription nor the row.
     expect(browser.count(WIDGET)).toBe(0)
-    expect(browser.isVisible(MENU_BUTTON)).toBe(true)
+    expect(browser.isVisible('[data-slot="settings-mobile-bar"] [aria-label="Open settings menu"]')).toBe(true)
     expect(browser.text('[data-slot="machine-card-mode"]')).toBe('live')
 
     // The drawer renders the same sidebar content, and the glance is absent there too.
+    browser.goto(baseUrl + scoped('/'))
     browser.click(MENU_BUTTON)
-    browser.waitForFunction(`document.querySelector('[data-slot="mobile-nav-drawer"]') !== null`)
+    browser.waitForFunction(`document.querySelector('[data-slot="mobile-nav-drawer"]')?.getBoundingClientRect().left === 0`)
+    browser.click('[data-slot="mobile-nav-drawer"] [data-slot="sidebar-more"]')
+    browser.waitForFunction(`document.querySelector('[data-slot="sidebar-more-content"]') !== null`)
     expect(browser.count(WIDGET)).toBe(0)
 
     browser.screenshot(resolve(artifactsDir, `${sessionId}-phone-card.png`))

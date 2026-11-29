@@ -97,9 +97,9 @@ describe('settings → bookmarklets against the live dry-run server', () => {
     // The point of the change (#399): reachable by URL and findable in the nav, not buried
     // behind a Skills deep link.
     const nav = '[data-slot="settings-nav"]'
-    expect(browser.count(`${nav} [data-section="bookmarklets"]`)).toBe(1)
+    expect(browser.count(`${nav} [data-project-section="bookmarklets"]`)).toBe(1)
     expect(
-      browser.evaluate(`document.querySelector('${nav} [aria-current="page"]').getAttribute('data-section')`),
+      browser.evaluate(`document.querySelector('${nav} [aria-current="page"]').getAttribute('data-project-section')`),
     ).toBe('bookmarklets')
     browser.screenshot(`${artifactsDir}/settings-bookmarklets.png`)
   })

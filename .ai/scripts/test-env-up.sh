@@ -228,13 +228,15 @@ try_reuse() {
   # different branch's build while reporting it as verified.
   health_repo_root_matches "$health" || { log "$url serves a different checkout — rebooting"; return 1; }
 
-  # Fresh: within TTL and no tracked source newer than startedAt.
+  # Reuse a healthy process only within its TTL and for the build it is serving.
   if [ -n "$started" ]; then
     age=$(node -e 'const t=Date.parse(process.argv[1]);process.stdout.write(String(isNaN(t)?1e9:Math.round((Date.now()-t)/1000)))' "$started")
     [ "$age" -le "$TEST_ENV_CACHE_TTL_SECONDS" ] || { log "descriptor is stale (${age}s old)"; return 1; }
-    newer=$(cd "$REPO_ROOT" && find $BUILD_INPUT_PATHS -newermt "$started" -type f -print -quit 2>/dev/null || true)
-    [ -z "$newer" ] || { log "source changed since boot ($newer)"; return 1; }
   fi
+  # Compare against the same inputs as ensure_build. A checkout may preserve old file
+  # times, and BSD find cannot parse the descriptor's ISO timestamp with -newermt.
+  [ -f "$CACHE_FILE" ] && artifacts_present || return 1
+  [ "$(cat "$CACHE_FILE")" = "$(fingerprint)" ] || return 1
 
   BASE_URL=$url
   BROWSER_INSTALLED=$(json_get "$ENV_DESCRIPTOR" browser.installed)

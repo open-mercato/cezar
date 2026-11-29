@@ -144,6 +144,12 @@ afterAll(async () => {
   await stopFixtureServer(server, dataRoot)
 })
 
+function expandToolGroup() {
+  const trigger = '[data-slot="activity-group"] > button[aria-expanded="false"]'
+  if (browser.count(trigger)) browser.click(trigger)
+  browser.waitForFunction(`document.querySelector('[data-slot="activity-group"] [data-slot="tool-card"]') !== null`)
+}
+
 describe('task thread', () => {
   it('renders the task and the follow-up as right-aligned user bubbles', () => {
     const bubbles = browser.evaluate(
@@ -223,6 +229,8 @@ describe('task thread', () => {
   })
 
   it('dims lifecycle lines and shows the closed-session footer for a done run', () => {
+    browser.evaluate(`document.querySelectorAll('[data-slot="note-group"] > button[aria-expanded="false"]').forEach(button => button.click())`)
+    browser.waitForFunction(`document.querySelectorAll('[data-slot="note-line"]').length >= 3`)
     const notes = browser.evaluate(
       `[...document.querySelectorAll('[data-slot="note-line"]')].map((el) => ({ tone: el.dataset.tone, text: el.textContent }))`,
     ) as Array<{ tone: string; text: string }>
@@ -243,6 +251,7 @@ describe('task thread', () => {
   })
 
   it('renders the transcript tool calls as cards — and the TodoWrite cards not at all (#382)', () => {
+    expandToolGroup()
     const cards = browser.evaluate(`[...document.querySelectorAll('[data-slot="tool-card"]')].map((el) => ({
       status: el.dataset.status,
       kind: el.dataset.kind,
@@ -366,9 +375,19 @@ describe('task thread', () => {
   })
 
   it('a card is closed by default and expands to its mono output (the #381 behavior)', () => {
-    const bash = '[data-slot="tool-card"][data-kind="execute"]'
+    expandToolGroup()
+    const bash = '[data-slot="activity-group"] [data-slot="tool-card"][data-kind="execute"]'
     expect(browser.count(`${bash} [data-slot="tool-output"]`)).toBe(0)
-    browser.click(`${bash} [data-slot="collapsible-trigger"]`)
+    const trigger = `${bash} [data-slot="collapsible-trigger"]`
+    browser.waitForFunction(`(() => {
+      const button = document.querySelector('${trigger}')
+      const viewport = button.closest('[data-slot="transcript-viewport"], [data-slot="main"]')
+      viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
+      button.scrollIntoView({ block: 'center' })
+      const rect = button.getBoundingClientRect()
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+    })()`)
+    browser.click(trigger)
     browser.waitForFunction(`document.querySelector('${bash} [data-slot="tool-output"] pre') !== null`)
     expect(browser.evaluate(`document.querySelector('${bash} [data-slot="tool-output"] pre').textContent`)).toBe(
       ' M src/example.ts',
@@ -383,10 +402,10 @@ describe('task thread', () => {
   })
 
   it('shows the auto-summary title and the done pill in the header', () => {
-    expect(browser.evaluate(`document.querySelector('[data-route="task-thread"] h1').textContent`)).toBe(
+    expect(browser.evaluate(`document.querySelector('[data-slot="run-title-row"] h1').textContent`)).toBe(
       'Explain what cezar does',
     )
-    expect(browser.evaluate(`document.querySelector('[data-slot="pill"]').textContent`)).toBe('done')
+    expect(browser.evaluate(`document.querySelector('[data-slot="run-status-dot"]').getAttribute('aria-label')`)).toBe('done')
     // The #381 money shot: tool cards (one expanded) + markdown + image, desktop width.
     browser.screenshot(`${artifactsDir}/thread-desktop.png`)
   })
@@ -422,35 +441,34 @@ describe('task thread', () => {
 
   it('the layout strip replaces the route tabs (spec 2026-10-07-task-workspace); the done run offers the closed-run actions', () => {
     const cards = browser.evaluate(`[...document.querySelectorAll('[data-slot="layout-card"]')].map((card) => ({
-      text: card.textContent.trim(),
+      view: card.dataset.fixed,
       active: card.hasAttribute('data-active'),
-    }))`) as Array<{ text: string; active: boolean }>
+    }))`) as Array<{ view: string; active: boolean }>
     // A local cockpit allows a shell, so Terminal (the drawer's toggle) is the last tab.
     expect(cards).toEqual([
-      { text: 'Chat', active: true },
-      { text: 'Changes', active: false },
-      { text: 'Commits', active: false },
-      { text: 'Files', active: false },
-      { text: 'Preview', active: false },
-      { text: 'Graph', active: false },
-      { text: 'Terminal', active: false },
+      { view: 'session', active: true },
+      { view: 'changes', active: false },
+      { view: 'commits', active: false },
+      { view: 'files', active: false },
+      { view: 'graph', active: false },
+      { view: 'browser', active: false },
+      { view: 'assets', active: false },
+      { view: 'terminal', active: false },
     ])
+
     // Notes keeps its own page, reached from the strip's trailing icon.
     expect(browser.count(`[data-slot="run-tabs"] a[href="${scoped(`/tasks/${RUN_ID}/notes`)}"]`)).toBe(1)
 
-    // Read/unread, Pin and Archive are icon toggles now (aria-label, no visible text) — Continue
-    // moved to the composer, Notes to its own tab.
-    const actions = browser.evaluate(
-      `[...document.querySelectorAll('[data-slot="run-actions"] button')].map((b) => b.textContent.trim() || b.getAttribute('aria-label'))`,
-    ) as string[]
-    expect(actions).toEqual(['Mark unread', 'Pin', 'Archive', 'Delete', 'Open in…'])
-
-    // The take-over hint, per-backend (the fixture's last agent session, in its worktree).
-    const hint = browser.evaluate(
-      `document.querySelector('[data-slot="resume-hint"]').textContent`,
-    ) as string
-    expect(hint).toContain('claude --resume 40169e05-629f-4d7c-853c-8a2a197255e4')
-    expect(hint).toContain('cd /tmp/cezar-fixture-hg7X')
+    expect(browser.text('[data-slot="run-primary"]')).toBe('Open PR')
+    expect(browser.text('[data-slot="run-secondary"]')).toBe('Continue')
+    browser.click('[data-slot="run-menu-trigger"]')
+    const actions = browser.evaluate(`[...document.querySelectorAll('[data-slot="run-actions-menu"] [data-slot="menu-label"]')].map(label => label.textContent)`)
+    expect(actions).toEqual(expect.arrayContaining(['Mark unread', 'Pin', 'Archive', 'Delete…', 'Copy take-over command']))
+    const menu = browser.text('[data-slot="run-actions-menu"]')
+    expect(menu).toContain('claude --resume 40169e05-629f-4d7c-853c-8a2a197255e4')
+    expect(menu).toContain('cd /tmp/cezar-fixture-hg7X')
+    browser.press('Escape')
+    browser.waitForFunction(`document.querySelector('[data-slot="run-actions-menu"]') === null`)
   })
 
   it('opens the Notes tab — an unseeded handoff reads as the honest empty state', () => {
@@ -462,7 +480,7 @@ describe('task thread', () => {
     )
     // The 1.4 money shot: full header (title, meta, tabs+actions, rail, hint) + the Notes tab.
     browser.screenshot(`${artifactsDir}/thread-header-desktop.png`)
-    browser.click(`[data-slot="run-tabs"] a[href="${scoped(`/tasks/${RUN_ID}`)}"]`)
+    browser.click('[data-slot="layout-card"][data-fixed="session"]')
     browser.waitForFunction(`document.querySelector('[data-slot="notes-panel"]') === null`)
   })
 
@@ -478,7 +496,7 @@ describe('task thread', () => {
 
     // The header re-reads the invalidated record — the new title lands in the h1…
     browser.waitForFunction(
-      `document.querySelector('[data-route="task-thread"] h1')?.textContent === 'Renamed by the header e2e'`,
+      `document.querySelector('[data-slot="run-title-row"] h1')?.textContent === 'Renamed by the header e2e'`,
     )
     // …and the API readback proves it persisted rather than living in component state.
     const record = (await (await fetch(`${baseUrl}/api/v1/runs/${RUN_ID}`)).json()) as {
@@ -492,7 +510,7 @@ describe('task thread', () => {
   it('an unknown run id lands on the 404-style state with a way home', () => {
     browser.goto(`${baseUrl}${scoped('/tasks/no-such-run')}`)
     browser.waitForFunction(`document.querySelector('[data-slot="centered-state"] h1')?.textContent === 'Task not found'`)
-    expect(browser.evaluate(`document.querySelector('[data-slot="centered-state"] a[href="${scoped('/')}"]').textContent`)).toBe(
+    expect(browser.evaluate(`document.querySelector('[data-slot="centered-state"] a[href="${scoped('/tasks')}"]').textContent`)).toBe(
       'Back to tasks',
     )
   })
@@ -513,7 +531,7 @@ describe('task thread', () => {
           return mains.length > 0 && mains.every((m) => m.scrollWidth <= m.clientWidth)
         })()`),
       ).toBe(true)
-      expect(browser.evaluate(`document.querySelector('[data-slot="mobile-top-bar"] > div').getBoundingClientRect().height`)).toBe(44)
+      expect(browser.count('[data-slot="phone-bottom-bar"]')).toBe(1)
       expect(browser.evaluate(`getComputedStyle(document.querySelector('[data-slot="run-header"]')).position`)).toBe('relative')
       expect(browser.evaluate(`document.querySelector('[aria-label="Reply to the agent"]').rows`)).toBe(1)
 
@@ -526,25 +544,17 @@ describe('task thread', () => {
     browser.setViewport(1440, 900)
   })
 
-  it('mobile header: the action bar folds into the kebab next to the pill', () => {
+  it('keeps the title, status and action menu reachable on the phone', () => {
     browser.setViewport(390, 844)
     browser.goto(`${baseUrl}${scoped(`/tasks/${RUN_ID}`)}`)
-    browser.waitForFunction(`document.querySelector('[data-slot="run-header"]') !== null`)
-
-    // The desktop action bar is gone (`md:flex`), the kebab is the mobile surface.
-    expect(
-      browser.evaluate(
-        `getComputedStyle(document.querySelector('[data-slot="run-actions"]')).display`,
-      ),
-    ).toBe('none')
-    expect(
-      browser.evaluate(
-        `(() => { const el = document.querySelector('[aria-label="Run actions"]'); return el !== null && el.offsetParent !== null })()`,
-      ),
-    ).toBe(true)
-    // Title + pill still read in one compact row.
-    expect(browser.isVisible('[data-route="task-thread"] h1')).toBe(true)
-    expect(browser.evaluate(`document.querySelector('[data-slot="pill"]').textContent`)).toBe('done')
+    browser.waitForFunction(`document.querySelector('[data-slot="run-menu-trigger"]') !== null`)
+    expect(browser.isVisible('[data-slot="run-menu-trigger"]')).toBe(true)
+    expect(browser.isVisible('[data-slot="run-title-row"] h1')).toBe(true)
+    expect(browser.evaluate(`document.querySelector('[data-slot="run-status-dot"]').getAttribute('aria-label')`)).toBe('done')
+    browser.click('[data-slot="run-menu-trigger"]')
+    expect(browser.text('[data-slot="run-actions-menu"]')).toContain('Archive')
+    browser.press('Escape')
+    browser.waitForFunction(`document.querySelector('[data-slot="run-actions-menu"]') === null`)
 
     browser.screenshot(`${artifactsDir}/thread-header-mobile.png`)
     browser.setViewport(1440, 900)
@@ -553,7 +563,7 @@ describe('task thread', () => {
     expect(browser.evaluate(`getComputedStyle(document.querySelector('[data-slot="run-header"]')).position`)).toBe('sticky')
   })
 
-  it('contains long list content and lets it scroll horizontally on desktop and mobile', () => {
+  it('wraps long list and quote content inside the bubble on desktop and mobile', () => {
     browser.goto(`${baseUrl}${scoped(`/tasks/${OVERFLOW_RUN.id}`)}`)
     browser.waitForFunction(`document.querySelector('[data-slot="user-bubble"] li') !== null`)
     for (const width of [1440, 390]) {
@@ -564,35 +574,27 @@ describe('task thread', () => {
         return {
           contained: bubble.scrollWidth <= bubble.clientWidth + 1,
           blocks: blocks.map(block => {
-            let scroller = block
-            while (scroller && scroller !== bubble) {
-              const style = getComputedStyle(scroller)
-              if (['auto', 'scroll'].includes(style.overflowX) && scroller.scrollWidth > scroller.clientWidth) break
-              scroller = scroller.parentElement
-            }
-            if (!scroller || scroller === bubble) return false
-            scroller.scrollLeft = 200
-            const moved = scroller.scrollLeft > 0
-            scroller.scrollLeft = 0
-            return moved
+            const range = document.createRange()
+            range.selectNodeContents(block)
+            return getComputedStyle(block).overflowWrap === 'anywhere' &&
+              range.getBoundingClientRect().right <= bubble.getBoundingClientRect().right + 1
           }),
+
           markers: [...bubble.querySelectorAll('li')].every(el => getComputedStyle(el).display === 'list-item'),
           quoteOverflow: getComputedStyle(bubble.querySelector('blockquote')).overflowX,
-          quoteScrolls: (() => {
+          quoteContained: (() => {
             const paragraph = bubble.querySelector('blockquote p')
-            paragraph.scrollLeft = 200
-            const moved = paragraph.scrollLeft > 0
-            paragraph.scrollLeft = 0
-            return moved
+            return paragraph.scrollWidth <= paragraph.clientWidth + 1 && getComputedStyle(paragraph).overflowWrap === 'anywhere'
           })(),
         }
-      })()`) as { contained: boolean; blocks: boolean[]; markers: boolean; quoteOverflow: string; quoteScrolls: boolean }
+      })()`) as { contained: boolean; blocks: boolean[]; markers: boolean; quoteOverflow: string; quoteContained: boolean }
+
       expect(result.contained).toBe(true)
       expect(result.blocks.length).toBeGreaterThan(2)
       expect(result.blocks.every(Boolean)).toBe(true)
       expect(result.markers).toBe(true)
       expect(result.quoteOverflow).toBe('visible')
-      expect(result.quoteScrolls).toBe(true)
+      expect(result.quoteContained).toBe(true)
       browser.screenshot(join(artifactsDir, `thread-overflow-${width}.png`), { viewport: true })
     }
   })
@@ -665,10 +667,13 @@ describe('Mermaid conversation previews', () => {
 
     let previousFill: string | undefined
     for (const theme of ['dark', 'light', 'dark']) {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (browser.evaluate(`document.querySelector('[data-slot="theme-toggle"]').getAttribute('data-theme-pref')`) === theme) break
-        browser.click('[data-slot="theme-toggle"]')
-      }
+      browser.click('[data-slot="sidebar-more"]')
+      browser.waitForFunction(`document.querySelector('[data-slot="theme-toggle"] [data-theme="${theme}"]') !== null`)
+      browser.click(`[data-slot="theme-toggle"] [data-theme="${theme}"]`)
+      browser.waitForFunction(`document.documentElement.classList.contains('light') === ${theme === 'light'}`)
+      browser.press('Escape')
+      browser.waitForFunction(`document.querySelector('[data-slot="sidebar-more-content"]') === null`)
+
       revealDiagram(0)
       browser.waitForFunction(`(() => {
         const node = document.querySelector('[data-streamdown="mermaid"] [role="img"] svg .pele-node rect')

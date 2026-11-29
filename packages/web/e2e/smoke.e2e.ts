@@ -21,7 +21,7 @@ const runId = `e2e-${process.pid}`
 const DESKTOP = { width: 1440, height: 900 }
 const IPHONE = { width: 390, height: 844 } // iPhone 14/15 CSS pixels
 /** The nav's count badges: inbox todos and unread finished tasks. Labels are read without them. */
-const NAV_COUNTS = '[data-slot="nav-badge"], [data-slot="nav-unread-badge"]'
+const NAV_COUNTS = '[data-slot="nav-badge"], [data-slot="nav-unread-badge"], [data-slot="nav-needs-you-badge"]'
 
 let browser: AgentBrowser
 let baseUrl: string
@@ -29,6 +29,7 @@ let baseUrl: string
 let forgeAvailable = false
 let followupsAvailable = false
 let automationsAvailable = false
+let terminalAvailable = false
 let bootProject: string
 
 /** A flat route target under the shared env's project prefix (multi-project spec, step 3.2):
@@ -40,27 +41,24 @@ beforeAll(async () => {
   browser = AgentBrowser.open(runId)
   const health = (await fetch(`${baseUrl}/api/v1/health`).then((r) => r.json())) as {
     forge: { available: boolean } | null
-    capabilities: { followups: boolean; automations: boolean }
+    capabilities: { followups: boolean; automations: boolean; terminal: boolean }
   }
-  forgeAvailable = health.forge?.available === true
+  forgeAvailable = health.forge != null
   followupsAvailable = health.capabilities.followups
   automationsAvailable = health.capabilities.automations
+  terminalAvailable = health.capabilities.terminal
   bootProject = await bootProjectId(baseUrl)
 })
 
-/** The nav the shell renders — GitHub, Inbox and Automations all gate on live health
- *  capabilities, so the expectation must too. Automations carries BOTH gates (#801): it needs a
- *  forge to poll AND the operator's opt-in to exist at all. */
+/** The project-area links in mockup order, gated by the live server capabilities. */
 function expectedNavLabels(): string[] {
   return [
-    'Tasks',
-    ...(followupsAvailable ? ['Inbox'] : []),
-    'Git',
+    'Now', 'Tasks', 'Git',
     ...(forgeAvailable ? ['GitHub'] : []),
-    ...(forgeAvailable && automationsAvailable ? ['Automations'] : []),
-    'Skills',
-    'Workflows',
-    'Settings',
+    'Assets',
+    ...(terminalAvailable ? ['Terminal'] : []),
+    ...(automationsAvailable ? ['Automations'] : []),
+    'Skills', 'Workflows',
   ]
 }
 
@@ -128,49 +126,31 @@ describe('cockpit app shell', () => {
       })`
     )
     expect(labels).toEqual(expectedNavLabels())
+    const workspace = '[data-slot="sidebar"] nav[aria-label="Workspace"]'
+    expect(browser.isVisible(`${workspace} a[href="${scoped('/settings')}"]`)).toBe(true)
+    expect(browser.count(`${workspace} a[href="${scoped('/inbox')}"]`)).toBe(followupsAvailable ? 1 : 0)
+
 
     // The "New task" CTA and its browser-usable accelerator hint. The desktop shell also
     // registers ⌘N, but browsers reserve that chord for opening a window.
     expect(browser.text(`[data-slot="sidebar"] a[href="${scoped('/new')}"]`)).toContain('New task')
     expect(browser.text(`[data-slot="sidebar"] a[href="${scoped('/new')}"] kbd`)).toBe('C')
 
-    // The theme toggle lives in the footer.
-    expect(browser.isVisible('[data-slot="sidebar-footer"] [data-slot="theme-toggle"]')).toBe(true)
-
-    // …on the footer's SECOND row, beside the gear — never stranded on a third line of its own
-    // (#702). Only a real layout engine can answer this: jsdom measures nothing, so the unit
-    // suite can pin the structure but not the geometry the 264px column actually produces.
-    const footerRows = browser.evaluate(`(() => {
+    // Search sits above a single status row even at the default 264px width (#702).
+    const controls = browser.evaluate(`(() => {
       const footer = document.querySelector('[data-slot="sidebar-footer"]')
-      // Centers, not tops: the gear (28px) and the toggle (30px) are different heights, and
-      // 'items-center' aligns them by center — comparing tops would fail a correct layout.
-      const centerOf = (el) => {
-        const rect = el.getBoundingClientRect()
+      const center = (slot) => {
+        const rect = footer.querySelector('[data-slot="' + slot + '"]').getBoundingClientRect()
         return rect.top + rect.height / 2
       }
-      const center = (sel) => centerOf(footer.querySelector(sel))
-      const controls = [
-        '[data-slot="command-palette-hint"]',
-        '[data-slot="tools-menu-trigger"]',
-        '[data-slot="version-chip"]',
-        '[data-slot="global-settings-link"]',
-        '[data-slot="theme-toggle"]',
-      ]
-      return {
-        search: center('[data-slot="command-palette-hint"]'),
-        gear: center('[data-slot="global-settings-link"]'),
-        theme: center('[data-slot="theme-toggle"]'),
-        rowCount: new Set(
-          [...footer.querySelectorAll(controls.join(','))].map((el) => Math.round(centerOf(el)))
-        ).size,
-      }
-    })()`) as { search: number; gear: number; theme: number; rowCount: number }
-
-    // Row 1 is the search bar; row 2 carries the gear and the toggle on one shared centerline.
-    expect(footerRows.search).toBeLessThan(footerRows.gear)
-    expect(Math.abs(footerRows.theme - footerRows.gear)).toBeLessThanOrEqual(1)
-    // Exactly two rows — every other footer control shares the controls row's centerline.
-    expect(footerRows.rowCount).toBe(2)
+      return { search: center('command-palette-hint'), version: center('version-chip'), more: center('sidebar-more') }
+    })()`) as { search: number; version: number; more: number }
+    expect(controls.search).toBeLessThan(controls.more)
+    expect(Math.abs(controls.version - controls.more)).toBeLessThanOrEqual(1)
+    browser.click('[data-slot="sidebar-more"]')
+    expect(browser.isVisible('[data-slot="sidebar-more-content"] [data-slot="theme-toggle"]')).toBe(true)
+    expect(browser.isVisible('[data-slot="sidebar-more-content"] a[href="/settings/global"]')).toBe(true)
+    browser.press('Escape')
   })
 
   it('keeps the footer controls inside the 264px column even on a nightly-length version', () => {
@@ -181,7 +161,7 @@ describe('cockpit app shell', () => {
     // string that DID is the nightly dist-tag of #876 — so write it into the chip and measure
     // what the real layout engine does with it. Every control in the row but the chip is
     // `shrink-0`, so before the chip could give, this pushed the gear and the theme toggle
-    // bodily outside the sidebar's right edge instead of clipping anything.
+    // beyond the sidebar's right edge instead of clipping the label.
     const overflow = browser.evaluate(`(() => {
       const chip = document.querySelector('[data-slot="version-chip"]')
       const label = chip.querySelector('span:not([data-slot])')
@@ -212,13 +192,14 @@ describe('cockpit app shell', () => {
 
     browser.goto(baseUrl + scoped('/'))
     // The chips are async — they appear only once the health query answers.
-    browser.waitForFunction(`document.querySelector('[data-slot="repo-chip"]') !== null`)
+    browser.waitForFunction(`document.querySelector('[data-slot="project-switcher-name"]') !== null`)
 
     // Compared against what the server says right now, not a hardcoded repo name: this asserts
     // the client → query → chip path really carries live API data, and stays true wherever the
     // suite runs (any checkout, any branch).
     const repoName = health.repoRoot.replace(/[\\/]+$/, '').split(/[\\/]/).pop()
-    expect(browser.text('[data-slot="repo-chip"]')).toBe(`${repoName} / ${health.repo?.branch}`)
+    expect(browser.text('[data-slot="project-switcher-name"]')).toBe(repoName)
+    expect(browser.text('[data-slot="project-switcher-branch"]')).toBe(health.repo?.branch)
     expect(browser.text('[data-slot="version-chip"]')).toBe(`v${health.version}`)
 
     // Real values, not a placeholder that happens to match itself.
@@ -246,6 +227,9 @@ describe('cockpit app shell', () => {
 
     browser.goto(baseUrl + '/')
     settleAt(scoped('/'))
+    expect(activeLabel()).toEqual(['Now'])
+    browser.goto(baseUrl + scoped('/tasks'))
+    settleAt(scoped('/tasks'))
     expect(activeLabel()).toEqual(['Tasks'])
 
     browser.goto(baseUrl + '/git')
@@ -312,9 +296,9 @@ describe('mobile shell', () => {
   it('hides the sidebar and shows the top bar at an iPhone viewport', () => {
     browser.goto(baseUrl + scoped('/'))
 
-    expect(browser.isVisible('[data-slot="sidebar"]')).toBe(false)
+    expect(browser.count('[data-slot="sidebar"]')).toBe(0)
     expect(browser.isVisible('[data-slot="mobile-top-bar"]')).toBe(true)
-    expect(browser.text('[data-slot="mobile-top-bar"]')).toContain('Tasks')
+    expect(browser.text('[data-slot="mobile-top-bar"]')).toContain('Now')
 
     const bar = browser.evaluate(`(() => {
       const menu = document.querySelector('[data-slot="mobile-top-bar"] button')
@@ -535,7 +519,7 @@ describe('global SSE stream', () => {
     writeTodos([])
     browser.goto(baseUrl + scoped('/'))
     // The shell is up and its queries have answered — so the app's stream effect has run too.
-    browser.waitForFunction(`document.querySelector('[data-slot="repo-chip"]') !== null`)
+    browser.waitForFunction(`document.querySelector('[data-slot="project-switcher-name"]') !== null`)
     expect(browser.count(BADGE)).toBe(0)
 
     // An agent files two follow-ups while the page just sits there.
@@ -559,7 +543,7 @@ describe('global SSE stream', () => {
     // The stream outliving several seconds of this is the "stays alive" assertion: the shell is
     // still the shell, not a blank root left by a handler that threw.
     expect(browser.isVisible('[data-slot="sidebar"]')).toBe(true)
-    expect(browser.text('[data-slot="sidebar"] nav[aria-label="Main"]')).toContain('Inbox')
+    expect(browser.text('[data-slot="sidebar"] nav[aria-label="Workspace"]')).toContain('Inbox')
   })
 })
 

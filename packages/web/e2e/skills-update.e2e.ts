@@ -1,8 +1,11 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import type { ChildProcess } from 'node:child_process'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AgentBrowser, bootProjectId, readTestEnv } from './agent-browser'
+import { AgentBrowser, bootProjectId, stopFixtureServer } from './agent-browser'
+import { startProjectServer } from './fixtures/project-server'
 
 /**
  * Automatic Open Mercato skill updates against the real CEZ_DRY_RUN cockpit.
@@ -17,7 +20,6 @@ import { AgentBrowser, bootProjectId, readTestEnv } from './agent-browser'
 
 // Ignored output: the tracked checkpoint PNGs under .ai/runs are that run's evidence, not ours.
 const artifactsDir = resolve(import.meta.dirname, '../../../.ai/qa/artifacts_e2e/skills-update')
-const workspaceConfig = resolve(import.meta.dirname, '../../../.ai/qa/cez-home/config.json')
 const sessionId = `e2e-skills-update-${process.pid}`
 const DESKTOP = { width: 1440, height: 900 }
 const IPHONE = { width: 390, height: 844 }
@@ -25,7 +27,8 @@ const IPHONE = { width: 390, height: 844 }
 let browser: AgentBrowser
 let baseUrl: string
 let projectId: string
-let previousConfig: string | null = null
+let server: ChildProcess
+let dataRoot: string
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${baseUrl}${path}`, init)
@@ -34,17 +37,20 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 beforeAll(async () => {
-  baseUrl = readTestEnv().baseUrl
+  // Applying an update records the hand-off in server memory. A fresh fixture lets
+  // both the never-updated and just-updated states run on every invocation.
+  dataRoot = mkdtempSync(join(tmpdir(), 'cezar-e2e-skills-update-'))
+  const fixture = await startProjectServer(dataRoot, { CEZ_SKILLS_AUTO_UPDATE: '1' })
+  server = fixture.server
+  baseUrl = fixture.baseUrl
   projectId = await bootProjectId(baseUrl)
-  previousConfig = existsSync(workspaceConfig) ? readFileSync(workspaceConfig, 'utf8') : null
   browser = AgentBrowser.open(sessionId)
   browser.setViewport(DESKTOP.width, DESKTOP.height)
 })
 
-afterAll(() => {
-  if (previousConfig === null) rmSync(workspaceConfig, { force: true })
-  else writeFileSync(workspaceConfig, previousConfig, 'utf8')
+afterAll(async () => {
   browser?.close()
+  await stopFixtureServer(server, dataRoot)
 })
 
 describe('automatic Open Mercato skills updates', () => {
@@ -53,7 +59,7 @@ describe('automatic Open Mercato skills updates', () => {
     browser.waitForFunction(`document.querySelector('[data-slot="skills-settings-section"]') !== null`)
 
     expect(browser.isVisible('[data-slot="skills-auto-update"]')).toBe(true)
-    expect(browser.text('[data-slot="skills-settings-section"]')).toContain('On (default)')
+    expect(browser.text('[data-slot="skills-auto-update-state"]')).toBe('On (default)')
     browser.screenshot(`${artifactsDir}/settings-skills-auto-update.png`)
 
     browser.click('[data-slot="skills-auto-update"]')
@@ -73,7 +79,15 @@ describe('automatic Open Mercato skills updates', () => {
     expect(config.skillsAutoUpdate).toBeNull()
   })
 
-  it('explains when no Open Mercato skills are tracked for updates', () => {
+  it('explains when no Open Mercato skills are tracked for updates', async () => {
+    // The first GET can return an idle snapshot while the background check is starting.
+    // Complete the check before opening the catalog to exercise the current, untracked state.
+    const checked = await api<{ status: string; needsUpgradeNotes: boolean }>('/api/v1/workspace/skills-update/check', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ projectId }),
+    })
+    expect(checked).toMatchObject({ status: 'current', needsUpgradeNotes: false })
     browser.goto(`${baseUrl}/p/${projectId}/skills`)
     browser.waitForFunction(
       `document.querySelector('[data-slot="skills-update-card"]')?.textContent?.includes('No installed Open Mercato skills are tracked for updates.')`,

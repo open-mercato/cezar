@@ -1,15 +1,20 @@
-import { resolve } from 'node:path'
+import { execFileSync, type ChildProcess } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AgentBrowser, bootProjectId, readTestEnv } from './agent-browser'
+import { AgentBrowser, bootProjectId, readTestEnv, stopFixtureServer } from './agent-browser'
+import { startProjectServer } from './fixtures/project-server'
 
 const artifactsDir = resolve(import.meta.dirname, '../../../.ai/qa/artifacts_e2e')
 const sessionId = `e2e-automations-${process.pid}`
 
+let server: ChildProcess
+let projectRoot: string
 let browser: AgentBrowser
 let baseUrl: string
 let bootProject: string
-const created: string[] = []
 /** `capabilities.automations` — on by default since spec 2026-09-14; the shared environment
  *  boots the default, so the opted-out case runs only when it was booted with CEZ_AUTOMATIONS=0. */
 let automationsAvailable = true
@@ -36,11 +41,35 @@ const clickByAriaLabel = (label: string, within = 'body') =>
   browser.evaluate(`(() => { const b = document.querySelector(${JSON.stringify(`${within} [aria-label="${label}"]`)}); if (!b) throw new Error('no control ' + ${JSON.stringify(label)}); b.click(); return true })()`)
 
 beforeAll(async () => {
-  baseUrl = readTestEnv().baseUrl
-  const health = (await fetch(`${baseUrl}/api/v1/health`).then((response) => response.json())) as {
+  const health = (await fetch(`${readTestEnv().baseUrl}/api/v1/health`).then((response) => response.json())) as {
     capabilities: { automations: boolean }
   }
   automationsAvailable = health.capabilities.automations
+  // A local checkout need not have a GitHub origin. Give the poll its own repository and
+  // an offline gh transport so preview and baseline exercise the real scheduler everywhere.
+  projectRoot = mkdtempSync(join(tmpdir(), 'cezar-e2e-automations-'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: projectRoot })
+  git('init', '-q', '-b', 'main')
+  git('-c', 'user.name=cezar e2e', '-c', 'user.email=e2e@cezar.test', 'commit', '--allow-empty', '-qm', 'init')
+  git('remote', 'add', 'origin', 'https://github.com/cezar-fixtures/automations.git')
+  const bin = join(projectRoot, '.git', 'fixture-bin')
+  mkdirSync(bin)
+  const search = "if (!process.argv.includes('/search/issues')) process.exit(1); console.log(JSON.stringify({ items: [] }))\n"
+  if (process.platform === 'win32') {
+    // execFile requires a native executable on Windows. gh.exe api ... runs the local api script.
+    copyFileSync(process.execPath, join(bin, 'gh.exe'))
+    writeFileSync(join(projectRoot, 'api'), search)
+  } else {
+    writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\n${search}`, { mode: 0o755 })
+  }
+  const fixture = await startProjectServer(projectRoot, {
+    PATH: [bin, process.env.PATH].join(delimiter),
+    CEZ_AUTOMATIONS: automationsAvailable ? '1' : '0',
+    // The automation’s dry-run task can probe its git remote. Keep git local to this fixture too.
+    GIT_ALLOW_PROTOCOL: 'file',
+  })
+  server = fixture.server
+  baseUrl = fixture.baseUrl
   bootProject = await bootProjectId(baseUrl)
   browser = AgentBrowser.open(sessionId)
   browser.setViewport(1440, 900)
@@ -48,7 +77,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   browser?.close()
-  for (const id of created) await api(`/automations/${id}`, { method: 'DELETE' })
+  await stopFixtureServer(server, projectRoot)
 })
 
 describe('Automations', () => {
@@ -98,7 +127,6 @@ describe('Automations', () => {
 
     const automation = (await listAutomations()).find((item) => item.name === name)
     expect(automation).toMatchObject({ enabled: false, kind: 'schedule' })
-    created.push(automation!.id)
 
     // The list row: paused, the schedule label, and the row's Run now.
     const rowSelector = `[data-slot="automation-row"][data-automation="${automation!.id}"]`
@@ -140,12 +168,12 @@ describe('Automations', () => {
     browser.screenshot(`${artifactsDir}/automations-next-runs-rail.png`)
     browser.press('Escape')
 
-    // Pause from the row, then the editor shows the edit header with the last run card.
+    // Pause from the row, then follow the same launch in the editor’s recent runs.
     browser.waitForFunction(`document.querySelector('[data-slot="next-runs-rail"]') === null`)
     clickByAriaLabel('Pause', rowSelector)
     browser.waitForFunction(`document.querySelector(${JSON.stringify(rowSelector)}).textContent.includes('paused')`)
     browser.goto(`${baseUrl}/p/${bootProject}/automations/${automation!.id}`)
-    browser.waitForFunction(`document.querySelector('[data-slot="last-run-card"]') !== null`)
+    browser.waitForFunction(`document.querySelector('[data-slot="recent-runs-card"] a[href="/p/${bootProject}/tasks/${run!.id}"]') !== null`)
     expect(browser.text('main')).toContain('Edit automation')
     browser.screenshot(`${artifactsDir}/automations-editor-edit.png`)
   }, 120_000)
@@ -167,7 +195,6 @@ describe('Automations', () => {
 
     const automation = (await listAutomations()).find((item) => item.name === name)
     expect(automation).toMatchObject({ enabled: false, kind: 'github' })
-    created.push(automation!.id)
 
     const preview = (await (await api(`/automations/${automation!.id}/check`, {
       method: 'POST',

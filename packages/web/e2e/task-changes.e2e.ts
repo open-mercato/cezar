@@ -176,9 +176,9 @@ describe('the Changes tab against a live dry run', () => {
     // The Changes card is the active one now.
     expect(
       browser.evaluate(
-        `document.querySelector('[data-slot="layout-card"][data-active]').textContent.trim()`,
+        `document.querySelector('[data-slot="layout-card"][data-active]').dataset.fixed`,
       ),
-    ).toBe('Changes')
+    ).toBe('changes')
 
     // The tree shows the mock's real change: notes.md, one added line.
     browser.waitForFunction(`document.querySelector('[data-slot="changes-tree"]') !== null`)
@@ -258,9 +258,9 @@ describe('the Changes tab against a live dry run', () => {
     browser.waitForFunction(`document.querySelector('[data-route="task-files"] [data-slot="files-tree"]') !== null`)
     expect(
       browser.evaluate(
-        `document.querySelector('[data-slot="layout-card"][data-active]').textContent.trim()`,
+        `document.querySelector('[data-slot="layout-card"][data-active]').dataset.fixed`,
       ),
-    ).toBe('Files')
+    ).toBe('files')
   })
 
   it('below md the segments stay tappable and the diff forces unified+wrap (toggles gone)', () => {

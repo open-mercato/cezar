@@ -248,12 +248,12 @@ afterAll(async () => {
 })
 
 describe('foldable Tasks-table columns against a live cezar (#822)', () => {
-  it('ships with Branch folded, every other foldable column expanded, and no toggle in Status or Task', () => {
+  it('ships with Branch and Plan limit folded, the other foldable columns expanded, and no toggle in Status or Task', () => {
     openTasks()
 
-    // The registry's one `defaultExpanded: false`, and nothing else.
+    // Both low-frequency columns start folded.
     expect(browser.count(`${th('branch')}[data-folded="true"]`)).toBe(1)
-    expect(foldedHeaderIds()).toEqual(['branch'])
+    expect(foldedHeaderIds()).toEqual(['branch', 'planLimit'])
 
     // Status and Task are structurally immutable — not merely defaulted to expanded. A user who
     // hand-edits `false` into either id must still get a header with nothing to press.
@@ -301,7 +301,7 @@ describe('foldable Tasks-table columns against a live cezar (#822)', () => {
     openTasks()
     expect(browser.count(`${th('workflow')}[data-folded="true"]`)).toBe(1)
     expect(browser.count(`${th('workflow')} button[aria-pressed="false"]`)).toBe(1)
-    expect(foldedHeaderIds().sort()).toEqual(['branch', 'workflow'])
+    expect(foldedHeaderIds().sort()).toEqual(['branch', 'planLimit', 'workflow'])
   })
 
   it('preserves an unrelated ui-state sibling when a column is toggled', async () => {
@@ -334,7 +334,7 @@ describe('foldable Tasks-table columns against a live cezar (#822)', () => {
   it('renders the same card fields below md whatever the desktop fold choices are', () => {
     // Establish the folded desktop state explicitly rather than inheriting whatever the earlier
     // tests left — this assertion is about the card, so it must not also be a test of test order.
-    const foldable = ['workflow', 'branch', 'reference'] as const
+    const foldable = ['workflow', 'branch', 'reference', 'planLimit'] as const
     openTasks()
     setFolded(foldable, true)
 
