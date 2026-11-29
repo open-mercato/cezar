@@ -1888,6 +1888,16 @@ export class RunManager {
     // The same ONE gate the dispatch prompt uses, so an agent is never told about a CLI whose
     // address it was not given (and never given an address it was not told about).
     const apiUrl = this.dispatchReachable() ? process.env.CEZ_API_URL : undefined;
+    // The tree dir is otherwise made on the first child dispatch; `--add-dir` of a missing path
+    // kills Claude/Antigravity at spawn (#1485). Best-effort, like the rest of this env.
+    const tree = dispatch ? treeDir(this.dataDir, dispatch.rootRunId) : undefined;
+    if (tree) {
+      try {
+        mkdirSync(tree, { recursive: true });
+      } catch {
+        /* a read-only data dir degrades to today's behavior */
+      }
+    }
     return {
       CEZ_HANDOFF_FILE: handoffPath(this.dataDir, runId),
       CEZ_TASK_ID: runId,
@@ -1905,7 +1915,7 @@ export class RunManager {
       // (spec 2026-10-22 Q7).
       CEZ_BIN: cezBinPath(),
       // The tree directory — brief, notes, inbox — for a run in a dispatch tree only.
-      ...(dispatch ? { CEZ_TREE_DIR: treeDir(this.dataDir, dispatch.rootRunId) } : {}),
+      ...(tree ? { CEZ_TREE_DIR: tree } : {}),
     };
   }
 
