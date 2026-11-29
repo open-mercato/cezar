@@ -6439,6 +6439,8 @@ export class RunManager {
           : engineChanged
             ? { reasoningEffort: undefined }
             : {}),
+        // A tier is advertised per model (#1946): an engine change drops it like the effort.
+        ...(engineChanged ? { serviceTier: undefined } : {}),
         // Persisted BEFORE scheduling, like the runner/model pair: `runContinuation` resolves the
         // account off the record, and every later continuation then defaults to it.
         ...(opts.agentProfile !== undefined
@@ -8168,7 +8170,7 @@ export class RunManager {
         const run = this.store.getRun(runId);
         const agent = run && switchedWorkflowAgent(run, node);
         const backend = agent?.runner ?? node.runner ?? taskBackend;
-        const agentInput = agent ? { ...input, model: undefined, reasoningEffort: undefined } : input;
+        const agentInput = agent ? { ...input, model: undefined, reasoningEffort: undefined, serviceTier: undefined } : input;
         if (agent) {
           rendered.runner = agent.runner;
           rendered.model = agent.model;
@@ -9206,7 +9208,7 @@ export class RunManager {
     emit({ type: 'note', stepId: gate.id, message: 'applying your instructions before the workflow goes on' });
     const lastTurn = { text: '' };
     const failure = await this.runAgentStep(
-      runId, state, step, agent ? { ...input, model: undefined, reasoningEffort: undefined } : input,
+      runId, state, step, agent ? { ...input, model: undefined, reasoningEffort: undefined, serviceTier: undefined } : input,
       skills, null, false, emit, undefined, taskBackend, extraSystemPrompt, undefined, [],
       { resumeSessionId, lastTurn, workflowAgent: agent },
     );
