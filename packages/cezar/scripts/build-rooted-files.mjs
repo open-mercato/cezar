@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { addonName, hostVariant, targets } from './rooted-files-targets.mjs';
 
 const source = fileURLToPath(new URL('../native/rooted-files/', import.meta.url));
 const destination = fileURLToPath(new URL('../dist/native/', import.meta.url));
@@ -12,22 +13,34 @@ const libraries = {
   linux: 'libcezar_rooted_files.so',
   win32: 'cezar_rooted_files.dll',
 };
-const library = libraries[process.platform];
-if (!library) throw new Error(`Unsupported rooted Files build platform: ${process.platform}`);
+const [flag, explicitVariant, ...extra] = process.argv.slice(2);
+if (extra.length || (flag !== undefined && (flag !== '--target' || !explicitVariant))) {
+  throw new Error('Usage: build-rooted-files.mjs [--target <variant>]');
+}
+const variant = explicitVariant ?? hostVariant();
+const targetName = Object.hasOwn(targets, variant) ? targets[variant] : undefined;
+if (!targetName) throw new Error(`Unsupported rooted Files build target: ${variant}`);
+const library = libraries[variant.split('-')[0]];
+const subcommand = explicitVariant && variant.startsWith('linux-') ? 'zigbuild' : 'build';
+const buildArgs = explicitVariant ? ['--target', targetName] : [];
+const targetOutput = explicitVariant ? join(target, targetName.split('.')[0]) : target;
+const env = variant.endsWith('-musl')
+  ? { ...process.env, RUSTFLAGS: [process.env.RUSTFLAGS, '-C target-feature=-crt-static'].filter(Boolean).join(' ') }
+  : process.env;
 
 const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
 const rustupCargo = join(homedir(), '.cargo', 'bin', cargo);
 const result = spawnSync(existsSync(rustupCargo) ? rustupCargo : cargo, [
-  'build', '--locked', '--release', '--manifest-path', join(source, 'Cargo.toml'), '--target-dir', target,
-], { stdio: 'inherit' });
+  subcommand, '--locked', '--release', '--manifest-path', join(source, 'Cargo.toml'), '--target-dir', target, ...buildArgs,
+], { stdio: 'inherit', env });
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
 
 mkdirSync(destination, { recursive: true });
-const addon = join(destination, `rooted-files-${process.platform}-${process.arch}.node`);
+const addon = join(destination, addonName(variant));
 const temporary = `${addon}.${process.pid}.tmp`;
 try {
-  copyFileSync(join(target, 'release', library), temporary);
+  copyFileSync(join(targetOutput, 'release', library), temporary);
   renameSync(temporary, addon);
 } finally {
   rmSync(temporary, { force: true });

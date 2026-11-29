@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findPackGaps, firstPackReport } from '../dist/pack-check.js';
+import { expectedAddons, requiredMarker } from './rooted-files-targets.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -34,6 +35,12 @@ if (files.length === 0) {
 }
 
 const gaps = findPackGaps(files);
+if (files.includes(`dist/native/${requiredMarker}`) || process.argv.includes('--require-rooted-files')) {
+  for (const name of [requiredMarker, ...expectedAddons]) {
+    const nativeFile = `dist/native/${name}`;
+    if (!files.includes(nativeFile)) gaps.push(`${nativeFile} is missing from the release tarball`);
+  }
+}
 if (gaps.length > 0) {
   console.error('check:pack: the npm tarball would ship a broken package:');
   for (const gap of gaps) console.error(`  - ${gap}`);

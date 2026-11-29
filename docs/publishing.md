@@ -10,8 +10,8 @@ How cezar reaches npm. Two paths, deliberately separate
 - **Previews** are **CI-driven**: the `publish-snapshot` job in
   [`ci.yml`](../.github/workflows/ci.yml) publishes a snapshot of every package
   after fully green `verify`, `vitest` and `webhooks-cross-platform` runs — on `develop`
-  pushes and same-repo PRs only. A draft PR runs no CI, and a PR that only touches the
-  docs-only paths in [`scripts/ci-scope.mjs`](../scripts/ci-scope.mjs) skips the suites, so neither publishes one.
+  pushes and same-repo ready PRs only. Drafts can run the rooted Files verification
+  workflow. Docs-only PRs skip the suites defined in [`scripts/ci-scope.mjs`](../scripts/ci-scope.mjs).
 - **Nightlies** are **clock-driven**: [`nightly.yml`](../.github/workflows/nightly.yml)
   cuts `main`'s tip every night under the `nightly` dist-tag, so `npx cezar-run@nightly`
   is always the trunk. Also runnable on demand from the Actions tab.
@@ -23,6 +23,11 @@ installation of the tarball and a dry-run CLI workflow. Linux package checks run
 in `verify` instead of being duplicated in the matrix. A failing matrix leg blocks
 preview publication; blocking merges additionally requires branch protection.
 Developers keep using the existing local commands on their own operating system.
+
+Stable releases, previews and nightlies wait for the [rooted Files build](../.github/workflows/rooted-files.yml).
+It builds and tests the Linux GNU libc and musl, macOS, and Windows addons for x64 and arm64.
+Each publisher assembles the eight artifacts into the CLI tarball and verifies their inclusion before publishing.
+The installed CLI selects its addon automatically and refuses to return Files content if the addon is unavailable.
 
 Four packages are in the release, always at the same version; three of them ship:
 
