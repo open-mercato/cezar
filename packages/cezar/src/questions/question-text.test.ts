@@ -40,4 +40,10 @@ describe('questionSummary (#2477)', () => {
   it('leaves a one-line question as it is', () => {
     expect(questionSummary('Which date library?')).toBe('Which date library?');
   });
+
+  it('flattens a long run of spaces in linear time', () => {
+    const started = performance.now();
+    expect(questionSummary(`Go?${' '.repeat(100_000)}x\n  y`)).toBe(`Go?${' '.repeat(100_000)}x y`);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });

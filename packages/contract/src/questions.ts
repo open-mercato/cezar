@@ -183,7 +183,8 @@ export function splitQuestionText(text: string): QuestionTextParts {
 
 /** A question as one line (closed rows, the Now list, notifications): the part above `---`, its line breaks flattened. */
 export function questionSummary(text: string): string {
-  return splitQuestionText(text).main.replace(/\s*\r?\n\s*/g, ' ').trim();
+  // Split, not a `\s*\n\s*` regex: that backtracks quadratically on a long run of spaces (CodeQL).
+  return splitQuestionText(text).main.split('\n').map((line) => line.trim()).filter(Boolean).join(' ');
 }
 
 /** The two parts of a card the replace rule reads; a manager ask and a task's ask record both have them. */
