@@ -10,7 +10,7 @@ const PHINT = {
   limit: 'Work hit its limit, so a quiet (i) sits by Delivery’s name. Open it: switch back now, or close it and let the backup carry on.',
   notify: 'Keep reading this goal. In a moment Docs site turns bold in the workspace list: go back twice to see it. Nothing pops up.',
   pause: 'Tap Pause under the status line and pick “For an hour”. Updates wait until you resume.',
-  pausegoal: 'The goal’s controls sit in its top bar: the pause button, and ⋯ for its settings and Close.',
+  pausegoal: 'The goal’s controls sit in its top bar: ✓ marks it as done, and ⋯ holds its kind, memory and goal settings.',
   taskchat: 'Open Tasks, pick the running task and write to it. It answers in its Activity.',
   addproject: 'In the workspace chat, type “Add the storefront-admin repo” and answer in the reply box.',
   setup: 'In the workspace chat, type “Every morning, summarize open pull requests” and confirm with two taps.',
@@ -63,16 +63,13 @@ function phoneGoal(m) {
   }
   if (S.tab === 'all') return { html: `${ptop('Tasks', 'All tasks', esc(g.title), '')}${allTasksView(m, g, ts)}`, foot: responseArea(m, g.id, 'all') };
   if (S.tab === 'tasks') return { html: `${ptop(g.title, 'Tasks', esc(`${ts.length} ${ts.length === 1 ? 'task' : 'tasks'}${recs.length ? ` · ${recs.length} ${recs.length === 1 ? 'job' : 'jobs'}` : ''}`), '')}<div class="scroll ptasks" data-keep="p-tasks-${g.id}">${rail(m, g, ts, recs)}</div>`, foot: responseArea(m, g.id, 'all') };
-  const menu = S.menu === 'goal' ? goalMenu(m, g) : '';
+  const menu = S.menu === 'goal' ? goalMenu(m, g, true) : '';
   const live = ts.filter((x) => LIVE.includes(x.st)).length;
   const tasksBtn = ts.length || recs.length || g.kind === 'ongoing' ? `<button class="iconbtn ptasks-btn ${g.tabNew ? 'is-new' : ''}" data-act="p-tasks" data-uc="ptab-tasks" aria-label="Tasks: ${ts.length}${live ? `, ${live} running` : ''}" title="Tasks">${I('list')}<span>${ts.length}</span></button>` : '';
-  const right = `${tasksBtn}${g.done ? '' : `<button class="iconbtn" data-act="goal-pause" data-uc="goal-pause" aria-label="${g.paused ? 'Resume goal' : 'Pause goal'}" title="${g.paused ? 'Resume goal' : 'Pause goal'}">${I(g.paused ? 'play' : 'pause')}</button>`}<span class="anchor"><button class="iconbtn" data-act="goal-menu" data-uc="goal-menu" aria-label="More for this goal">${I('more')}</button>${menu}</span>`;
+  const right = `${tasksBtn}${g.done ? '' : `<button class="iconbtn" data-act="goal-close" data-uc="goal-done" aria-label="Mark goal as done" title="Mark goal as done">${I('check')}</button>`}<span class="anchor"><button class="iconbtn" data-act="goal-menu" data-uc="goal-menu" aria-label="More for this goal">${I('more')}</button>${menu}</span>`;
   const nd = goalNeeds(m, g.id);
-  const tj = recs.filter((r) => r.temp && !r.ended);
-  const jobs = g.kind === 'ongoing' ? `<p class="gjobs">${I('repeat', 's12')}Recurring${recs.length ? ` · ${recs.map((r) => esc(r.t)).join(' · ')}` : ''}</p>` : tj.length ? `<p class="gjobs">${I('refresh', 's12')}${tj.map((r) => esc(r.t)).join(' · ')}, until the goal ends</p>` : '';
-  const head = `<div class="pghead">${jobs}<p class="pg-st">${esc(g.state)}${g.paused ? ' <span class="pz">Paused</span>' : ''}${g.done ? ` <span class="pz">Done ${esc(lc(g.done))}</span>` : ''}</p>${g.next && !g.done ? `<p class="pg-n ${nd ? 'you' : ''}">Next: ${esc(lc(g.next))}</p>` : ''}</div>`;
   const kind = I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14');
-  return { html: `${ptop('Goals', g.title, `${kind} ${g.kind === 'ongoing' ? 'Recurring' : 'One-off'}`, right, others)}${head}<div class="conv" data-keep="conv-${g.id}">${g.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, g.id, 'goal') };
+  return { html: `${ptop('Goals', g.title, `${kind} ${g.kind === 'ongoing' ? 'Recurring' : 'One-off'}`, right, others)}<div class="conv" data-keep="conv-${g.id}">${g.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, g.id, 'goal') };
 }
 /* The app's bottom bar (PhoneBottomBar): Now · Tasks · Manager · More, Manager the default here. */
 function phoneBar() {

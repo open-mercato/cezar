@@ -1025,3 +1025,10 @@ svg.i.s16{width:16px;height:16px}
 .pframe .ag-acts .btn{width:100%}
 .pframe .ag-h{flex-wrap:wrap}
 .ptitle-c .lockup{color:var(--foreground);font-size:inherit;white-space:nowrap;overflow:visible}.ptitle-c .lk-name{font-size:19px;color:var(--foreground)}
+/* goal view header: the goal's title and controls in one row */
+.mhead.ghd{gap:10px}
+.mhead.ghd .gkind{margin:0;color:var(--soft-foreground)}
+.mhead.ghd .gtitle{margin:0;font-size:19px;font-weight:650;letter-spacing:-.01em;min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mhead.ghd .hright{display:flex;align-items:center;gap:4px;flex:none}
+.mhead.ghd .pop{right:0;left:auto;top:calc(100% + 6px)}
+.mhead.ghd .iconbtn.on{color:var(--foreground)}
