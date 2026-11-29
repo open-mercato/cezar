@@ -1,5 +1,5 @@
-import { createReadStream, type Stats } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
+import { constants, createReadStream, type Stats } from 'node:fs';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 
@@ -237,12 +237,19 @@ export function canonicalSessionItems(events: readonly RunEvent[]): CanonicalIte
 
 async function openHistoryFile(filePath: string) {
   try {
-    return await open(filePath, 'r');
+    // Opening must not wait on a special file before its type can be checked.
+    return await open(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
     throw error;
   }
+}
+
+async function historyFileSize(handle: FileHandle): Promise<number> {
+  // Size and reads must describe the same file, even if the pathname is replaced.
+  const info = await handle.stat();
+  return info.isFile() ? info.size : 0;
 }
 
 async function reverseEventsUntil(
@@ -270,8 +277,7 @@ async function reverseEventsUntil(
   let fileHighWater = 0;
   let canonical: CanonicalItem[] | undefined;
   try {
-    // Size and reads must describe the same file, even if the pathname is replaced.
-    const fileSize = (await handle.stat()).size;
+    const fileSize = await historyFileSize(handle);
     let position = fileSize;
     while (position > 0) {
       const length = Math.min(READ_CHUNK_BYTES, position);
@@ -337,8 +343,7 @@ async function readFileTail(filePath: string): Promise<{ fileSize: number; fileH
   let suffix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let totalBytesRead = 0;
   try {
-    // Size and reads must describe the same file, even if the pathname is replaced.
-    const fileSize = (await handle.stat()).size;
+    const fileSize = await historyFileSize(handle);
     let position = fileSize;
     while (position > 0) {
       const length = Math.min(READ_CHUNK_BYTES, position);

@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const control = vi.hoisted(() => ({
   path: '', replacement: '', replaceOnOpen: 0, deleteOnOpen: 0, opens: 0, closes: 0, failOpenOn: 0, failStat: false, failStatOnOpen: 0, failReadOnOpen: 0,
+  openFlags: [] as (string | number | undefined)[], nonRegular: false,
 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -13,6 +15,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     open: async (...args: Parameters<typeof fs.open>) => {
       if (args[0] !== control.path) return fs.open(...args);
       control.opens++;
+      control.openFlags.push(args[1]);
       if (control.opens === control.failOpenOn) {
         throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
       }
@@ -25,7 +28,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const originalClose = handle.close.bind(handle);
       handle.stat = ((...statArgs: Parameters<typeof handle.stat>) => {
         if (control.failStat || control.failStatOnOpen === opening) return Promise.reject(new Error('metadata failed'));
-        return originalStat(...statArgs);
+        return originalStat(...statArgs).then(info =>
+          control.nonRegular ? Object.assign(info, { isFile: () => false }) : info,
+        );
       }) as typeof handle.stat;
       handle.read = ((...readArgs: Parameters<typeof handle.read>) => {
         if (control.failReadOnOpen === opening) return Promise.reject(new Error('read failed'));
@@ -43,6 +48,8 @@ let dir = '';
 afterEach(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
   Object.assign(control, { path: '', replacement: '', replaceOnOpen: 0, deleteOnOpen: 0, opens: 0, closes: 0, failOpenOn: 0, failStat: false, failStatOnOpen: 0, failReadOnOpen: 0 });
+  control.openFlags.length = 0;
+  control.nonRegular = false;
 });
 
 async function setup() {
@@ -84,6 +91,24 @@ describe('event history file identity', () => {
     await setup();
     await writeFile(control.path, '');
     expect((await readRunHistoryPage(control.path)).events).toEqual([]);
+    expect(control.opens).toBe(2);
+    expect(control.closes).toBe(2);
+  });
+
+  it('opens both history descriptors in nonblocking mode', async () => {
+    await setup();
+    await readRunHistoryPage(control.path);
+    const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+    expect(control.openFlags).toEqual([flags, flags]);
+  });
+
+  it('ignores non-regular descriptors and closes them', async () => {
+    await setup();
+    control.nonRegular = true;
+    control.failReadOnOpen = 1;
+    const page = await readRunHistoryPage(control.path);
+    expect(page.asOfSeq).toBe(0);
+    expect(page.events).toEqual([]);
     expect(control.opens).toBe(2);
     expect(control.closes).toBe(2);
   });
