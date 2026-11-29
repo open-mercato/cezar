@@ -238,7 +238,6 @@ class OpencodeSession implements AgentSession {
    *  question that decides whether a dropped prompt POST means anything. */
   private sseConnected = false;
   /** In-flight teardown of this task's session tree; `terminate()` waits for it (#2468). */
-  /** In flight while the session tree is being aborted; `terminate()` waits on it (#2468). */
   private drain: Promise<void> | undefined;
   private drainStarted = false;
   private sseClosed = false;
