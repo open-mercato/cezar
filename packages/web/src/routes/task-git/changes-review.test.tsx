@@ -1,7 +1,7 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, render, renderHook, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { baseParam, patchHash, useSentBase, useViewedFiles, type ChangesBase } from './changes-review'
+import { baseParam, ChangesBaseSelect, patchHash, useSentBase, useViewedFiles, type ChangesBase } from './changes-review'
 
 describe('baseParam', () => {
   it('sends nothing for a route default, so the request stays byte-identical', () => {
@@ -14,6 +14,17 @@ describe('baseParam', () => {
     expect(baseParam({ kind: 'ref', ref: ' release/v1 ' }, 'merge-base')).toBe('release/v1')
     expect(baseParam({ kind: 'ref', ref: '' }, 'merge-base')).toBeUndefined()
     expect(baseParam({ kind: 'ref', ref: '--output=x' }, 'merge-base')).toBeUndefined()
+  })
+})
+
+describe('ChangesBaseSelect at phone width', () => {
+  // jsdom cannot measure layout; this pins the classes the 390px browser QA relies on (#2540 step 12).
+  it('keeps every label on one line and gives the ref box its own line below md', () => {
+    render(<ChangesBaseSelect value={{ kind: 'ref', ref: '' }} onChange={() => {}} />)
+    for (const button of screen.getAllByRole('button')) expect(button.className).toContain('whitespace-nowrap')
+    expect(screen.getByRole('group', { name: 'Compare against' }).className).toContain('shrink-0')
+    expect(document.querySelector('[data-slot="changes-base"]')?.className).toContain('flex-wrap')
+    expect(screen.getByLabelText('Base ref').className).toContain('max-md:w-full')
   })
 })
 

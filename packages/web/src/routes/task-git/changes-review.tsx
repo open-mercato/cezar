@@ -53,8 +53,10 @@ export function ChangesBaseSelect({
   className?: string
 }) {
   return (
-    <span data-slot="changes-base" className={cn('flex items-center gap-1.5', className)}>
-      <span role="group" aria-label="Compare against" className="flex overflow-hidden rounded-md border border-border">
+    // Labels never wrap and the switch never shrinks; below md the ref box takes its own line, so a
+    // phone never squeezes the labels to "vs base" / "vs another" (#2540 QA step 12).
+    <span data-slot="changes-base" className={cn('flex flex-wrap items-center gap-1.5 max-md:w-full', className)}>
+      <span role="group" aria-label="Compare against" className="flex shrink-0 overflow-hidden rounded-md border border-border">
         {(Object.keys(LABELS) as BaseKind[]).map((kind) => (
           <button
             key={kind}
@@ -63,7 +65,7 @@ export function ChangesBaseSelect({
             aria-pressed={value.kind === kind}
             onClick={() => onChange({ ...value, kind })}
             className={cn(
-              'h-7 px-2 text-xs',
+              'h-7 whitespace-nowrap px-2 text-xs',
               value.kind === kind ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted',
             )}
           >
@@ -94,7 +96,7 @@ function RefInput({ value, onCommit }: { value: string; onCommit: (ref: string) 
       onKeyDown={(event) => {
         if (event.key === 'Enter') commit()
       }}
-      className="h-7 w-36 rounded-md border border-border bg-background px-1.5 font-mono text-xs"
+      className="h-7 w-36 rounded-md border border-border bg-background px-1.5 font-mono text-xs max-md:w-full"
     />
   )
 }
