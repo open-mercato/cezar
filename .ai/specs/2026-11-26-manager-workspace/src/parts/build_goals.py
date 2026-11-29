@@ -23,6 +23,7 @@ assert JS.count('/*@ONBOARD@*/') == 1
 JS = JS.replace('/*@ONBOARD@*/', (P / 'onboard.js').read_text())
 ROUND1 = (P / 'round1-index.html').read_text()
 DEVBAR = (P / 'devbar.html').read_text()
+DESIGN = (P / 'design.html').read_text()
 assert '</script' not in JS.lower(), 'inline script must not close itself'
 # Built pages carry no source comments: they name files and paths of this repository.
 JS = re.sub(r'(?m)^[ \t]*/\*.*\*/[ \t]*\n', '', JS)
@@ -328,6 +329,8 @@ def with_devbar(text):
     import json
     ucs = json.dumps([[i, g, l] for g, items in USE_CASES for i, l, _ in items])
     bar = '<script>window.__DEVBAR_UC = %s;</script>\n%s' % (ucs, DEVBAR)
+    if 'id="proto"' in text:
+        bar += DESIGN
     assert text.count('</body>') == 1
     return text.replace('</body>', bar + '</body>')
 

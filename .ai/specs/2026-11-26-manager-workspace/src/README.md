@@ -6,6 +6,7 @@ The pages one folder up (`manager-goals-desktop.html`, `index.html`, `round-1-ov
 - `parts/reviews.js`: the Reviews workspace (assisted review); `parts/phone.js`: the phone layout. The build inlines both into goals.js at their markers, so they share one world, state and scenario list.
 - `parts/goals.css`, `parts/svg.html`: styles and icons.
 - `parts/build_goals.py`: builds the pages; its `USE_CASES` is the scenario list shown in the index.
+- `parts/devbar.html` and `parts/design.html`: the PROTO bar and Design mode (pinned comments in localStorage, copied as Markdown). Only deploy builds (`--deploy`) carry them.
 - `test/smoke.mjs`: drives scenarios in headless Chrome; `test/csp-run.mjs` runs them under the asset viewer's sandbox.
 
 Run from this folder. Check only the scenarios a change touches; it takes seconds:
