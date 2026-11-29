@@ -15,8 +15,8 @@ interface RootedFilesBinding {
 
 const require = createRequire(import.meta.url);
 const directory = new URL('../../dist/native/', import.meta.url);
-const requiredMarker = new URL('rooted-files-required', directory);
 let addon: string | undefined;
+let binding: RootedFilesBinding | undefined;
 
 function platformAddon(): string {
   if (addon !== undefined) return addon;
@@ -28,8 +28,10 @@ function platformAddon(): string {
   return addon;
 }
 
-export function hasRootedFileReader(): boolean {
-  return existsSync(platformAddon());
+export class RootedFilesUnavailableError extends Error {
+  constructor() {
+    super('File previews are unavailable because the native reader could not be loaded');
+  }
 }
 
 export async function readRootedFilePreview(
@@ -37,11 +39,13 @@ export async function readRootedFilePreview(
   path: string,
   limit: number,
   includeBinary: boolean,
-): Promise<RootedPreview | undefined> {
-  if (!hasRootedFileReader()) {
-    if (existsSync(requiredMarker)) throw new Error('The installed rooted Files reader is unavailable on this platform');
-    return undefined;
+): Promise<RootedPreview> {
+  const filename = platformAddon();
+  if (!existsSync(filename)) throw new RootedFilesUnavailableError();
+  try {
+    binding ??= require(filename) as RootedFilesBinding;
+  } catch {
+    throw new RootedFilesUnavailableError();
   }
-  const binding: RootedFilesBinding = require(platformAddon());
   return binding.readRootedPreview(root, path, limit, includeBinary);
 }

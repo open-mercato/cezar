@@ -4,31 +4,29 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { readWorktreePath } from './git-changes.ts';
 
-const distribution = vi.hoisted(() => ({ required: false }));
-
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
   return {
     ...fs,
     existsSync(path: Parameters<typeof fs.existsSync>[0]) {
       const name = String(path);
-      if (name.endsWith('/rooted-files-required')) return distribution.required;
       if (name.includes('rooted-files-') && name.endsWith('.node')) return false;
       return fs.existsSync(path);
     },
   };
 });
 
-it('refuses file content in a distribution with a missing addon', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'cez-rooted-distribution-'));
+it('keeps directory browsing available while refusing file content without the addon', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cez-rooted-unavailable-'));
   try {
     await writeFile(join(root, 'notes.txt'), 'ordinary notes');
-    distribution.required = true;
-    expect(await readWorktreePath(root, 'notes.txt')).toMatchObject({ kind: 'invalid' });
-    distribution.required = false;
-    expect(await readWorktreePath(root, 'notes.txt')).toMatchObject({ kind: 'file', content: 'ordinary notes' });
+    expect(await readWorktreePath(root, '')).toMatchObject({
+      kind: 'dir', entries: [{ name: 'notes.txt', type: 'file' }],
+    });
+    expect(await readWorktreePath(root, 'notes.txt')).toEqual({
+      kind: 'invalid', error: 'File previews are unavailable because the native reader could not be loaded',
+    });
   } finally {
-    distribution.required = false;
     await rm(root, { recursive: true, force: true });
   }
 });

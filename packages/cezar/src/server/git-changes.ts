@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
-import { constants, rmSync } from 'node:fs';
-import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
-import type { FileHandle } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { CEZAR_DATA_EXCLUDE } from '../data-gitignore.ts';
@@ -10,7 +9,7 @@ import { isSafeGitRef } from '../git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef } from '../git-remotes.ts';
 import { branchesCheckedOutElsewhere, gitHasIdentity, unresolvedConflicts } from '../git-worktree.ts';
 import { FILESYSTEM_LISTING_CONCURRENCY, mapWithConcurrency } from './concurrency.ts';
-import { readRootedFilePreview } from './rooted-files.ts';
+import { RootedFilesUnavailableError, readRootedFilePreview } from './rooted-files.ts';
 
 /**
  * Session git plumbing for the cockpit's Changes & Files tabs (redesign spec
@@ -669,33 +668,6 @@ export function isOsOpenableImage(path: string): boolean {
   return OS_OPENABLE_EXT.has(name.slice(dot + 1).toLowerCase());
 }
 
-/** True when the first 8 KB contain a NUL byte — good enough for a viewer flag. */
-async function sniffBinary(handle: FileHandle, size: number): Promise<boolean> {
-  const len = Math.min(size, 8192);
-  if (len === 0) return false;
-  const buf = Buffer.allocUnsafe(len);
-  const { bytesRead } = await handle.read(buf, 0, len, 0);
-  return buf.subarray(0, bytesRead).includes(0);
-}
-
-/** Read at most one byte beyond the serving limit, even if the open file grows. */
-async function readContent(handle: FileHandle, size: number, contentCap: number): Promise<Buffer> {
-  const limit = contentCap + 1;
-  let buffer = Buffer.allocUnsafe(Math.min(size + 1, limit));
-  let offset = 0;
-  while (offset < limit) {
-    if (offset === buffer.length) {
-      const larger = Buffer.allocUnsafe(Math.min(limit, Math.max(8192, buffer.length * 2)));
-      buffer.copy(larger);
-      buffer = larger;
-    }
-    const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-    if (bytesRead === 0) break;
-    offset += bytesRead;
-  }
-  return buffer.subarray(0, offset);
-}
-
 /**
  * Directory listing or file content from inside `root`, traversal-safe:
  * anything resolving outside the root (dot-segments, absolute paths, NUL) is
@@ -767,51 +739,18 @@ export async function readWorktreePath(
   if (!info.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
 
   const rawImage = includeImageBytes && imageMimeType(display) !== null;
-  const rooted = await readRootedFilePreview(realRoot, display, contentCap, rawImage).catch(() => null);
-  if (rooted === null) return { kind: 'invalid', error: `file changed or is unreadable: ${display}` };
-  if (rooted !== undefined) {
-    const { bytes, binary, size, tooLarge } = rooted;
+  try {
+    const { bytes, binary, size, tooLarge } = await readRootedFilePreview(realRoot, display, contentCap, rawImage);
     return {
       kind: 'file', path: display, size, binary, tooLarge,
       ...(bytes !== undefined && !binary ? { content: bytes.toString('utf8') } : {}),
       ...(bytes !== undefined && rawImage ? { bytes } : {}),
     };
-  }
-
-  // Source builds without a native artifact still use the bounded descriptor reader.
-  // The native reader must be shipped on all supported targets before removing this fallback.
-  let handle: FileHandle;
-  try {
-    // No-follow guards the leaf; nonblocking avoids hanging on a replacement FIFO.
-    // Neither guards ancestor replacements, so bind the descriptor to the lstat
-    // identity as well. Flags absent on a platform contribute zero.
-    handle = await open(realTarget, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  } catch {
-    return { kind: 'invalid', error: `file changed or is unreadable: ${display}` };
-  }
-  try {
-    const opened = await handle.stat();
-    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
-      return { kind: 'invalid', error: `file changed while opening: ${display}` };
-    }
-    const binary = await sniffBinary(handle, opened.size).catch(() => true);
-    const tooLarge = opened.size > contentCap;
-    // The raw-image routes must not reopen the pathname after this handle closes (#2006).
-    if (tooLarge || (binary && !rawImage)) {
-      return { kind: 'file', path: display, size: opened.size, binary, tooLarge };
-    }
-    const content = await readContent(handle, opened.size, contentCap);
-    if (content.length > contentCap) {
-      const size = await handle.stat().then(info => info.size, () => opened.size);
-      return { kind: 'file', path: display, size: Math.max(size, content.length), binary, tooLarge: true };
-    }
+  } catch (error) {
     return {
-      kind: 'file', path: display, size: content.length, binary, tooLarge: false,
-      ...(binary ? {} : { content: content.toString('utf8') }),
-      ...(rawImage ? { bytes: content } : {}),
+      kind: 'invalid',
+      error: error instanceof RootedFilesUnavailableError ? error.message : `file changed or is unreadable: ${display}`,
     };
-  } finally {
-    await handle.close();
   }
 }
 

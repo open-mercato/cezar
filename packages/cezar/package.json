@@ -26,10 +26,11 @@
     "node": ">=20"
   },
   "scripts": {
-    "prebuild": "node scripts/sync-readme.mjs",
+    "prebuild": "node scripts/sync-readme.mjs && node scripts/build-rooted-files.mjs --optional",
     "build": "tsc && node scripts/copy-assets.mjs",
     "build:rooted-files": "node scripts/build-rooted-files.mjs",
     "check:pack": "node scripts/check-pack.mjs",
+    "predev": "node scripts/build-rooted-files.mjs --optional",
     "dev": "tsx src/index.ts",
     "install-as-command": "node scripts/install-as-command.mjs --mode link",
     "install-as-command:global": "node scripts/install-as-command.mjs --mode global",
@@ -37,7 +38,9 @@
     "server-install": "tsx src/index.ts server-install",
     "server-deploy": "tsx src/index.ts server-deploy",
     "server-uninstall": "tsx src/index.ts server-uninstall",
+    "pretest": "npm run build:rooted-files",
     "test": "vitest run",
+    "pretest:watch": "npm run build:rooted-files",
     "test:watch": "vitest",
     "test:unit": "node --import tsx --test test/unit/*.test.ts",
     "test:package": "node --import tsx --test test/e2e/*.test.ts",

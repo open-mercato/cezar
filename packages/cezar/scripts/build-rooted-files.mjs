@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addonName, hostVariant, targets } from './rooted-files-targets.mjs';
+import { addonName, hostVariant, requiredMarker, targets } from './rooted-files-targets.mjs';
 
 const source = fileURLToPath(new URL('../native/rooted-files/', import.meta.url));
 const destination = fileURLToPath(new URL('../dist/native/', import.meta.url));
@@ -14,12 +14,22 @@ const libraries = {
   win32: 'cezar_rooted_files.dll',
 };
 const [flag, explicitVariant, ...extra] = process.argv.slice(2);
-if (extra.length || (flag !== undefined && (flag !== '--target' || !explicitVariant))) {
-  throw new Error('Usage: build-rooted-files.mjs [--target <variant>]');
+const optional = flag === '--optional' && explicitVariant === undefined;
+if (extra.length || (flag !== undefined && !optional && (flag !== '--target' || !explicitVariant))) {
+  throw new Error('Usage: build-rooted-files.mjs [--optional | --target <variant>]');
 }
 const variant = explicitVariant ?? hostVariant();
+const addon = join(destination, addonName(variant));
+if (!explicitVariant && existsSync(join(destination, requiredMarker)) && existsSync(addon)) process.exit(0);
+
+function unavailable(reason) {
+  if (!optional) throw new Error(reason);
+  console.warn(`Rooted Files addon build skipped. ${reason}`);
+  process.exit(0);
+}
+
 const targetName = Object.hasOwn(targets, variant) ? targets[variant] : undefined;
-if (!targetName) throw new Error(`Unsupported rooted Files build target: ${variant}`);
+if (!targetName) unavailable(`Unsupported platform ${variant}.`);
 const library = libraries[variant.split('-')[0]];
 const subcommand = explicitVariant && variant.startsWith('linux-') ? 'zigbuild' : 'build';
 const buildArgs = explicitVariant ? ['--target', targetName] : [];
@@ -33,15 +43,20 @@ const rustupCargo = join(homedir(), '.cargo', 'bin', cargo);
 const result = spawnSync(existsSync(rustupCargo) ? rustupCargo : cargo, [
   subcommand, '--locked', '--release', '--manifest-path', join(source, 'Cargo.toml'), '--target-dir', target, ...buildArgs,
 ], { stdio: 'inherit', env });
-if (result.error) throw result.error;
-if (result.status !== 0) process.exit(result.status ?? 1);
+if (result.error) unavailable(result.error.message);
+if (result.status !== 0) unavailable('Cargo failed to build the native reader.');
 
-mkdirSync(destination, { recursive: true });
-const addon = join(destination, addonName(variant));
+const compiled = join(targetOutput, 'release', library);
 const temporary = `${addon}.${process.pid}.tmp`;
 try {
-  copyFileSync(join(targetOutput, 'release', library), temporary);
-  renameSync(temporary, addon);
-} finally {
-  rmSync(temporary, { force: true });
+  mkdirSync(destination, { recursive: true });
+  if (existsSync(addon) && readFileSync(addon).equals(readFileSync(compiled))) process.exit(0);
+  try {
+    copyFileSync(compiled, temporary);
+    renameSync(temporary, addon);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+} catch (error) {
+  unavailable(error.message);
 }

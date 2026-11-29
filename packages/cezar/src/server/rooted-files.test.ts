@@ -3,9 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readWorktreePath } from './git-changes.ts';
-import { hasRootedFileReader } from './rooted-files.ts';
 
-describe.skipIf(!hasRootedFileReader())('native worktree file previews', () => {
+describe('native worktree file previews', () => {
   let root: string;
 
   beforeEach(async () => {
@@ -38,5 +37,12 @@ describe.skipIf(!hasRootedFileReader())('native worktree file previews', () => {
 
   it('returns an invalid result when the native reader rejects the request', async () => {
     expect(await readWorktreePath(root, 'notes/today.txt', 512_001)).toMatchObject({ kind: 'invalid' });
+  });
+
+  it('keeps an empty file distinct from an unavailable preview', async () => {
+    await writeFile(join(root, 'empty.txt'), '');
+    expect(await readWorktreePath(root, 'empty.txt')).toEqual({
+      kind: 'file', path: 'empty.txt', size: 0, binary: false, tooLarge: false, content: '',
+    });
   });
 });

@@ -7,6 +7,6 @@ for (const name of expectedAddons) {
   if (!file?.isFile() || file.size === 0) throw new Error(`Missing or invalid rooted Files artifact: ${name}`);
 }
 
-// Only distribution builds set this marker. A published CLI must refuse a
-// file read if its selected native addon is missing, rather than retry by path.
+// Only distribution builds set this marker. Host build hooks preserve sealed
+// artifacts, and the pack check requires every supported variant in the tarball.
 writeFileSync(new URL(requiredMarker, directory), '', { flag: 'a' });

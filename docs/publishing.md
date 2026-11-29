@@ -27,7 +27,10 @@ Developers keep using the existing local commands on their own operating system.
 Stable releases, previews and nightlies wait for the [rooted Files build](../.github/workflows/rooted-files.yml).
 It builds and tests the Linux GNU libc and musl, macOS, and Windows addons for x64 and arm64.
 Each publisher assembles the eight artifacts into the CLI tarball and verifies their inclusion before publishing.
-The installed CLI selects its addon automatically and refuses to return Files content if the addon is unavailable.
+The CLI selects its addon automatically. File previews are unavailable if the addon cannot load,
+while the cockpit and directory browsing still work.
+Build and dev commands from a source checkout attempt to build the addon when Cargo and a native linker are available.
+The npm test commands require those build tools or a sealed distribution with a matching addon.
 
 Four packages are in the release, always at the same version; three of them ship:
 
