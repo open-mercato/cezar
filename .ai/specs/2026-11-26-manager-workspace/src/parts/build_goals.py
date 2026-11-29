@@ -29,6 +29,7 @@ assert '</script' not in JS.lower(), 'inline script must not close itself'
 JS = re.sub(r'(?m)^[ \t]*/\*.*\*/[ \t]*\n', '', JS)
 CSS = re.sub(r'/\*[\s\S]*?\*/\n?', '', CSS)
 assert 'packages/' not in CSS + JS
+CSS += '\n' + (P / 'brand-font.css').read_text()
 SPEC = P.parent.parent
 HISTORY = sorted(SPEC.glob('concept-*.html'))
 
@@ -110,6 +111,7 @@ USE_CASES = [
         ('tour', 'Visit all six workspaces', 'Delivery, Reviews, Notes, Mobile app, Triage and Docs site, each with its own goals and chats.'),
         ('newws', 'Create a new workspace', 'Pick what it is for, a first goal and projects; its manager starts and asks its first question.'),
         ('settings', 'Change how much a workspace does alone', 'Projects, autonomy, rules, notifications, checks, agent and memory on one page.'),
+        ('gsmenu', 'Settings and more', 'The sidebar’s ⚙ opens the cockpit’s footer menu; Global settings is a page of its own.'),
         ('palette', 'Find anything with ⌘K', 'Every workspace’s goals, tasks and pull requests.'),
         ('empty', 'Nothing needs you', 'Docs site on a calm afternoon.'),
     ]),

@@ -826,7 +826,45 @@ function sidebar() {
     const wsCls = loudDecs(m, '__ws').length ? 'is-need' : m.ws.unread ? 'is-new' : '';
     return row + `<div class="gnav"><button class="grow-btn ${S.view === 'home' ? '' : wsCls}" aria-current="${S.view === 'home'}" data-act="home" data-uc="nav-home"><span class="soft">${I('msg', 's12')}</span><span class="t">Workspace chat</span></button>${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done" data-act="side-done" data-uc="nav-done"><span class="soft">${I(S.sideDone ? 'down' : 'chev', 's12')}</span><span class="t">${word(dn.length)} done</span></button>${S.sideDone ? dn.map((gid) => navGoal(m, gid)).join('') : ''}` : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
   }).join('');
-  return `<aside class="side"><div class="side-top"><span class="wordmark">cezar</span><span class="clk" title="Time in this prototype">${now()}</span></div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab">Workspaces</div>${rows || '<p class="side-empty">No workspaces yet.</p>'}</div><div class="side-foot"><button class="mrow" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button><div class="foot-icons"><button class="iconbtn" data-act="toast" data-v="In cezar this opens Global settings." aria-label="Settings" title="Settings" data-uc="global-settings">${I('gear')}</button><button class="iconbtn" data-act="toast" data-v="In cezar this opens your phone: paired, notifications on." aria-label="Your phone" title="Your phone" data-uc="phone">${I('phone')}</button></div></div></aside>`;
+  return `<aside class="side"><div class="side-top">${lockup()}</div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab">Workspaces</div>${rows || '<p class="side-empty">No workspaces yet.</p>'}</div><div class="side-foot"><button class="mrow" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button>${footStatus()}</div></aside>`;
+}
+/* Round 3f: the real cockpit's brand lockup and sidebar footer (brand-mark.tsx, sidebar-status-line.tsx). */
+const MARK = (h) => `<svg class="mark" viewBox="177.9 78.7 348.2 546.6" height="${h}" width="${(h * 348.2 / 546.6).toFixed(1)}" fill="currentColor" aria-hidden="true"><polygon points="354.6,217.3 511.0,307.6 421.0,359.6 354.6,321.2 267.9,371.2 267.9,471.3 444.6,573.3 354.6,625.3 177.9,523.3 177.9,319.3"/><polygon points="177.9,284.6 354.6,182.6 354.6,78.7 177.9,180.7"/><polygon points="354.6,372.3 397.0,396.8 397.0,445.8 354.6,470.3 312.1,445.8 312.1,396.8"/><polygon points="483.7,372.3 526.1,396.8 526.1,445.8 483.7,470.3 441.2,445.8 441.2,396.8"/></svg>`;
+const lockup = () => `<span class="lockup" role="img" aria-label="cezar">${MARK(26)}<span class="lk-name">cezar</span></span>`;
+const VERSION = '0.14.2';
+function footStatus() {
+  const run = W.morder.reduce((a, id) => a + Object.values(W.mgrs[id].tasks).filter((t) => t.st === 'running').length, 0);
+  return `<div class="foot-status"><span class="hdot" title="Healthy" aria-label="Healthy"></span><span class="grow fs-t">${run ? `${run} running` : 'Healthy'}</span><button class="vchip" data-act="toast" data-v="In cezar this opens the updater: channel, latest version, and a version picker." title="cezar v${VERSION}">v${VERSION}</button><span class="anchor"><button class="iconbtn" data-act="more-menu" data-uc="global-settings" aria-label="Settings and more" title="Settings and more" aria-expanded="${S.menu === 'more'}">${I('gear')}</button>${S.menu === 'more' ? moreMenu() : ''}</span></div>`;
+}
+function moreMenu() {
+  const th = S.theme || 'dark';
+  const item = (act, icon, label, uc, extra) => `<button data-act="${act}" data-uc="${uc}"${extra || ''}>${I(icon, 's14')}<span class="grow">${label}</span></button>`;
+  return `<div class="pop morepop" role="menu" aria-label="Settings and more"><div class="ph mp-glance"><span>This computer</span><span class="mono">CPU 23% · RAM 11.2 / 32 GB</span></div><div class="psep"></div>${item('gsettings', 'gear', 'Global settings', 'menu-gsettings')}${item('gsettings', 'phone', 'Connect a phone', 'menu-phone', ' data-v="phone"')}${item('toast', 'zap', 'Tools', 'menu-tools', ' data-v="In cezar this opens Tools: terminal, logs and diagnostics."')}${item('toast', 'refresh', 'What’s new', 'menu-new', ' data-v="In cezar this opens What’s new."')}${item('toast', 'ext', 'Star cezar on GitHub <span class="soft">12.3k</span>', 'menu-star', ' data-v="In cezar this opens cezar on GitHub."')}<div class="psep"></div><div class="ph">Theme</div><div class="mp-theme" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button role="radio" aria-checked="${th === v}" data-act="theme" data-v="${v}" data-uc="theme-${v}">${l}</button>`).join('')}</div></div>`;
+}
+function gsBack() { const b = S.gsBack || { view: 'home' }; S.view = b.view === 'gsettings' ? 'home' : b.view; S.goal = b.goal; S.tab = b.tab || 'chat'; if (b.mgr && W.mgrs[b.mgr]) S.mgr = b.mgr; if (b.ptab) S.ptab = b.ptab; if (S.view === 'goal' && (!M() || !M().goals[S.goal])) S.view = 'home'; }
+function applyTheme(v) {
+  S.theme = v;
+  const light = v === 'light' || (v === 'system' && typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: light)').matches);
+  document.documentElement.classList.toggle('light', light);
+  document.querySelectorAll('[data-theme]').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.theme === 'light') === light)));
+}
+const GS = [['appearance', 'Appearance'], ['agents', 'Agents and accounts'], ['phone', 'Connect a phone'], ['notifications', 'Notifications'], ['projects', 'Projects on this computer'], ['privacy', 'Privacy'], ['about', 'About']];
+function gsettingsPage(phone) {
+  const cur = S.gsec || 'appearance'; const th = S.theme || 'dark';
+  const nav = `<nav class="gs-nav" aria-label="Global settings">${GS.map(([k, l]) => `<button aria-current="${cur === k}" data-act="gs-sec" data-v="${k}" data-uc="gs-${k}">${l}</button>`).join('')}</nav>`;
+  const row = (t, d, ctl) => `<div class="gs-row"><div class="grow"><b>${t}</b>${d ? `<span>${d}</span>` : ''}</div>${ctl || ''}</div>`;
+  const later = (what) => `<p class="soft">${what} Not in this prototype.</p>`;
+  const body = {
+    appearance: row('Theme', 'Applies to every workspace.', `<span class="seg">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button aria-pressed="${th === v}" data-act="theme" data-v="${v}" data-uc="gs-theme-${v}">${l}</button>`).join('')}</span>`) + row('Reading width', 'How wide chats and task views get.', '<span class="seg"><button aria-pressed="true">Full</button><button aria-pressed="false" data-act="toast" data-v="In cezar this pins chats to a reading column.">Column</button></span>'),
+    agents: row('Claude Code · Opus 5.5', 'Work account · 41% of this week', '<span class="soft">Signed in</span>') + row('Codex · gpt-5.5', 'Backup account · 3% of this week', '<span class="soft">Signed in</span>') + row('Claude Code · Sonnet 5.5', 'Mobile CI account', '<span class="soft">Signed in</span>') + `<p class="soft small">Each workspace picks which of these its goals run on, in its own settings.</p>`,
+    phone: row('Your phone', 'Paired · notifications on, each named by the goal that asks', '<button class="btn btn-quiet btn-sm" data-act="toast" data-v="In cezar this shows a QR code to pair another phone.">Pair another</button>'),
+    notifications: row('Outside cezar', 'Each workspace sets what reaches you: decisions only, everything, or off.', '') + later('Quiet hours.'),
+    projects: ALLKNOWN.map((p) => row(`<span class="mono">${p}</span>`, `In ${W.morder.filter((id) => W.mgrs[id].projects.some((x) => x[0] === p)).map((id) => W.mgrs[id].name).join(', ') || 'no workspace'}`, '')).join(''),
+    privacy: row('Anonymous usage data', 'Off until you say yes.', '<span class="seg"><button aria-pressed="false" data-act="toast" data-v="In cezar this asks before sending anything.">On</button><button aria-pressed="true">Off</button></span>'),
+    about: row('cezar', `v${VERSION} · up to date`, ''),
+  }[cur];
+  const title = (GS.find((x) => x[0] === cur) || GS[0])[1];
+  return `<div class="gs ${phone ? 'gs-phone' : ''}" data-uc="gsettings">${phone ? '' : `<div class="gs-top"><button class="btn btn-ghost btn-sm" data-act="gs-back" data-uc="gs-back">${I('back', 's14')}Back</button><span class="grow"></span>${lockup()}</div>`}<div class="gs-cols">${nav}<div class="gs-body"><h2>${title}</h2><p class="soft gs-note">Global: for every workspace on this computer. A workspace’s own settings are behind ⚙ at its top right.</p>${body}</div></div></div>`;
 }
 function navGoal(m, gid) {
   const g = m.goals[gid];
@@ -1195,7 +1233,7 @@ function render() {
   const phone = isPhone();
   if (!W.morder.length) {
     const first = W.ob && !W.ob.done ? onboarding() : firstRun(phone);
-    root.innerHTML = phone ? `<div class="frame pframe"><div class="main pmain"><div class="pscreen">${first}</div>${phoneBar()}${toasts()}</div>${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>` : `<div class="frame"><div class="app">${sidebar()}<div class="main">${first}${toasts()}</div></div>${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
+    root.innerHTML = phone ? `<div class="frame pframe"><div class="main pmain"><div class="pscreen"><div class="ptop"><span class="ptitle-c">${lockup()}</span></div>${first}</div>${phoneBar()}${toasts()}</div>${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>` : `<div class="frame"><div class="app nosidebar"><div class="main"><div class="bare-top">${lockup()}</div>${first}${toasts()}</div></div>${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
     lastVkey = ''; chrome(); return;
   }
   if (!W.mgrs[S.mgr]) S.mgr = W.morder[0];
@@ -1213,7 +1251,8 @@ function render() {
   const fid = ae && root.contains(ae) && ae.id ? ae.id : null;
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
   const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : wsPage();
-  if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
+  if (!phone && S.view === 'gsettings') root.innerHTML = `<div class="frame"><div class="app nosidebar"><div class="main">${gsettingsPage()}${toasts()}</div></div></div>`;
+  else if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
   else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
   for (const id in vals) { const e = document.getElementById(id); if (e) e.value = vals[id]; }
   root.querySelectorAll('[data-keep]').forEach((e) => { if (keep[e.dataset.keep] != null) e.scrollTop = keep[e.dataset.keep]; });
@@ -1270,6 +1309,11 @@ function act(el) {
     case 'open-dec': { const d = m.decs[id]; if (!d) break; if (d.goal === '__ws') go('ws'); else go('goal', null, d.goal); break; }
     case 'ev': openRef(m, v); break;
     case 'p-back': phoneBack(); break;
+    case 'more-menu': S.menu = S.menu === 'more' ? null : 'more'; S.flags.moreMenu = true; break;
+    case 'theme': applyTheme(v); S.flags.theme = v; break;
+    case 'gsettings': S.gsBack = { view: S.view, goal: S.goal, tab: S.tab, mgr: S.mgr, ptab: S.ptab }; S.menu = null; S.gsec = v || 'appearance'; S.view = 'gsettings'; S.ptab = 'manager'; S.flags.gsettings = true; break;
+    case 'gs-sec': S.gsec = v; break;
+    case 'gs-back': gsBack(); break;
     case 'panel-toggle': S.panel = S.panel === false; S.flags.panelToggled = true; break;
     case 'side-done': S.sideDone = !S.sideDone; break;
     case 'add-job': S.addJob = S.goal; S.jobName = ''; S.jobEvery = 0; setTimeout(() => { const i = $('#job-name'); if (i) i.focus(); }, 20); break;
@@ -1429,6 +1473,7 @@ const UC = [
   { id: 'tour', grp: 'Workspaces', label: 'Visit all six workspaces', hint: 'Open Reviews, Notes, Mobile app, Triage and Docs site in the sidebar, then come back to Delivery. Each keeps its own goals and chats.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.visit_rv && S.flags.visit_nt && S.flags.visit_ma && S.flags.visit_tb && S.flags.visit_dk && S.mgr === 'dl') },
   { id: 'newws', grp: 'Workspaces', label: 'Create a new workspace', hint: 'Click New workspace at the bottom left, pick what it is for and create it. Watch its first goal start; when its first question arrives, its goal turns bold in the sidebar.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.newAsked },
   { id: 'settings', grp: 'Workspaces', label: 'Change how much a workspace does alone', hint: 'Open settings (top right) and pick another level. Projects, rules, notifications and memory are on the same page.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.autonomy },
+  { id: 'gsmenu', grp: 'Workspaces', label: 'Settings and more', hint: 'The ⚙ at the bottom of the sidebar opens what the cockpit’s footer has today: this computer at a glance, Global settings, Connect a phone, Tools, What’s new, Star, and the theme. Global settings opens its own page; Back returns here. On the phone it is under More.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.gsettings && S.view !== 'gsettings' },
   { id: 'palette', grp: 'Workspaces', label: 'Find anything with ⌘K', hint: 'Press ⌘K (or click Search) and type 2318, then Enter. It opens the task with the changes.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.palNav },
   { id: 'empty', grp: 'Workspaces', label: 'Nothing needs you', hint: 'Docs site on a calm afternoon: nothing waits for you, and its goals keep moving.', need: () => W.morder.some((x) => !loudDecs(W.mgrs[x]).length && !W.mgrs[x].starting), setup: () => { const x = !loudDecs(W.mgrs.dk).length ? 'dk' : W.morder.find((y) => !loudDecs(W.mgrs[y]).length && !W.mgrs[y].starting); go('home', x); }, done: () => true },
 ];
@@ -1554,7 +1599,7 @@ function boot() {
   });
   document.addEventListener('click', (ev) => {
     const th = ev.target.closest('[data-theme]');
-    if (th) { document.documentElement.classList.toggle('light', th.dataset.theme === 'light'); document.querySelectorAll('[data-theme]').forEach((b) => b.setAttribute('aria-pressed', String(b === th))); return; }
+    if (th) { if (S) S.theme = th.dataset.theme; document.documentElement.classList.toggle('light', th.dataset.theme === 'light'); document.querySelectorAll('[data-theme]').forEach((b) => b.setAttribute('aria-pressed', String(b === th))); return; }
     const tg = ev.target.closest('#uc-toggle'); if (tg) { const open = $('#uc').classList.toggle('open'); tg.setAttribute('aria-expanded', String(open)); return; }
     const u = ev.target.closest('[data-uc-btn]'); if (u) { const ub = $('#uc'); if (ub) ub.classList.remove('open'); const tb = $('#uc-toggle'); if (tb) tb.setAttribute('aria-expanded', 'false'); startUC(u.dataset.ucBtn); return; }
     if (ev.target.closest('[data-scn-end]')) { S.scn = null; chrome(); return; }

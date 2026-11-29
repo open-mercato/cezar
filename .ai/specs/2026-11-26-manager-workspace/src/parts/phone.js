@@ -40,7 +40,7 @@ function phoneList() {
     return row + `<div class="pgoals">${activeGoals(m).map((gid) => goalRow(m, gid)).join('')}${dn.length ? `<button class="fold" data-act="side-done" data-uc="nav-done">${I(S.sideDone ? 'down' : 'chev', 's12')}${word(dn.length)} done</button>${S.sideDone ? dn.map((gid) => goalRow(m, gid)).join('') : ''}` : ''}<button class="pgoal add sub" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's14')}</span><span class="grow">New goal</span></button></div>`;
   }).join('');
   const right = `<button class="iconbtn" data-act="palette" data-uc="search" aria-label="Search everything">${I('search')}</button>`;
-  return `${ptop('', 'cezar', esc(now()), right)}<div class="scroll pbody"><div class="plist">${rows}</div><button class="mrow prow-w" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button></div>`;
+  return `<div class="ptop"><span class="ptitle-c">${lockup()}</span><div class="pright">${right}</div></div><div class="scroll pbody"><div class="plist">${rows}</div><button class="mrow prow-w" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button></div>`;
 }
 /* Round 3: a workspace opens on its chat; its goals live in the list, as in the desktop sidebar. */
 function phoneWorkspace(m) {
@@ -95,10 +95,10 @@ function phoneTasks() {
   return `${ptop('', 'Tasks', 'Across your workspaces', '')}<div class="scroll pbody rail ptasks-all" data-keep="p-tasks-all">${sec('Running', liveT)}${sec('Waiting for you', wait)}${sec('Finished today', recent)}</div>`;
 }
 function phoneMore() {
-  const m = M();
+  const m = M() || { name: 'this workspace' };
   const real = (act, label, icon, uc) => `<button class="pmore" data-act="${act}" data-uc="${uc}">${I(icon, 's18')}<span class="grow">${label}</span>${I('chev', 's14 soft')}</button>`;
   const ph = (label, icon) => `<div class="pmore ph">${I(icon, 's18')}<span class="grow">${label}</span><span class="soft small">Not in this prototype</span></div>`;
-  return `${ptop('', 'More', '', '')}<div class="scroll pbody">${real('palette', 'Search everything', 'search', 'more-search')}${real('p-settings', `Settings for ${esc(m.name)}`, 'set', 'more-settings')}${real('new-ws', 'New workspace', 'plus', 'more-new-ws')}<div class="plab">In the app</div>${ph('Projects', 'file')}${ph('Inbox', 'msg')}${ph('Global settings', 'gear')}${ph('Your phone', 'phone')}</div>`;
+  return `${ptop('', 'More', '', '')}<div class="scroll pbody">${real('palette', 'Search everything', 'search', 'more-search')}${real('p-settings', `Settings for ${esc(m.name)}`, 'set', 'more-settings')}${real('gsettings', 'Global settings', 'gear', 'more-gsettings')}${real('new-ws', 'New workspace', 'plus', 'more-new-ws')}<div class="plab">In the app</div>${ph('Projects', 'file')}${ph('Inbox', 'msg')}${ph('Your phone', 'phone')}</div>`;
 }
 function phoneView() {
   const m = M(); let html, foot = '';
@@ -106,6 +106,7 @@ function phoneView() {
   if (S.ptab === 'now') return `<div class="pscreen">${phoneNow()}</div>${bar}`;
   if (S.ptab === 'tasks') return `<div class="pscreen">${phoneTasks()}</div>${bar}`;
   if (S.ptab === 'more') return `<div class="pscreen">${phoneMore()}</div>${bar}`;
+  if (S.view === 'gsettings') return `<div class="pscreen">${ptop('Back', 'Global settings', '', '')}<div class="scroll pbody">${gsettingsPage(true)}</div></div>`;
   if (S.pList) html = phoneList();
   else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
   else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
@@ -117,6 +118,7 @@ function phoneTab(v) {
   S.ptab = v; S.drawer = []; S.menu = null;
 }
 function phoneBack() {
+  if (S.view === 'gsettings') { gsBack(); return; }
   if (S.pList) return;
   if (S.view === 'goal') {
     if (S.tab === 'all') { S.tab = 'tasks'; return; }

@@ -902,3 +902,40 @@ body.has-devbar .concepts{top:38px}
 .gm-h2{margin-top:22px}
 .pn-k b{color:var(--foreground);font-weight:600}
 .mq.place{color:var(--muted-foreground);border-left:2px solid var(--violet);padding-left:10px}
+/* real-life brand and footer (round 3f): the lockup from the cockpit, the footer's ⚙ menu, global settings */
+.lockup{display:inline-flex;align-items:center;gap:11.4px;color:var(--foreground);line-height:1}
+.lockup .mark{flex:none}
+.lk-name{font-family:'Chakra Petch',var(--sans);font-weight:600;font-size:19px;letter-spacing:0;text-transform:lowercase}
+.side-top{padding-top:16px;padding-bottom:12px}
+.foot-status{display:flex;align-items:center;gap:8px;padding:6px 8px 2px;font-size:12.5px;color:var(--muted-foreground)}
+.hdot{width:7px;height:7px;border-radius:99px;background:var(--success)}
+.fs-t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vchip{border:1px solid var(--border);border-radius:999px;background:transparent;color:var(--muted-foreground);font:500 11.5px var(--mono);padding:1px 7px;cursor:pointer}
+.vchip:hover{color:var(--foreground)}
+.foot-status .anchor{position:relative}
+.pop.morepop{left:auto;right:0;bottom:calc(100% + 6px);top:auto;min-width:260px}
+.mp-glance{display:flex;flex-direction:column;gap:2px}
+.mp-glance .mono{font-size:11.5px;color:var(--muted-foreground)}
+.psep{height:1px;background:var(--border);margin:4px 0}
+.mp-theme{display:flex;gap:4px;padding:2px 6px 6px}
+.mp-theme button{flex:1;justify-content:center;border:1px solid var(--border);border-radius:8px;padding:5px 6px;font-size:12.5px}
+.mp-theme button[aria-checked="true"]{background:var(--muted);color:var(--foreground);font-weight:600}
+.app.nosidebar{grid-template-columns:minmax(0,1fr)}
+.bare-top{padding:16px 22px 0;flex:none}
+.gs{flex:1;display:flex;flex-direction:column;min-height:0;overflow:auto}
+.gs-top{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--border)}
+.gs-cols{display:grid;grid-template-columns:220px minmax(0,1fr);gap:28px;max-width:980px;width:100%;margin:0 auto;padding:24px 28px 50px}
+.gs-nav{display:flex;flex-direction:column;gap:2px}
+.gs-nav button{border:0;background:transparent;text-align:left;padding:7px 10px;border-radius:8px;font-size:13.5px;color:var(--muted-foreground);cursor:pointer}
+.gs-nav button[aria-current="true"]{background:var(--muted);color:var(--foreground);font-weight:600}
+.gs-body h2{margin:2px 0 4px;font-size:22px;letter-spacing:-.01em}
+.gs-note{margin:0 0 14px;font-size:13px}
+.gs-row{display:flex;align-items:center;gap:14px;border-top:1px solid var(--border);padding:13px 0}
+.gs-row b{display:block;font-size:14px;font-weight:600}
+.gs-row .grow span{display:block;font-size:12.5px;color:var(--soft-foreground)}
+.gs-phone .gs-cols{grid-template-columns:minmax(0,1fr);padding:0;gap:14px}
+.gs-phone .gs-nav{flex-direction:row;flex-wrap:wrap;gap:6px}
+.gs-phone .gs-nav button{border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-size:12.5px}
+.gs-phone .gs-row{flex-wrap:wrap}
+.ptop .lockup{margin-left:4px}
+.pop.morepop{right:-6px;width:240px;min-width:0}
