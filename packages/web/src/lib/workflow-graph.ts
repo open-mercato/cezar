@@ -27,7 +27,7 @@ const PORTS: Record<GraphNodeType, readonly string[]> = {
   'ask-user': ['answered'],
   dispatch: ['done', 'failed'],
   'git.commit': ['done', 'nothing', 'failed'],
-  'github.draft-pr': ['created', 'failed'],
+  'github.draft-pr': ['created', 'nothing', 'failed'],
   'github.wait-ci': ['green', 'red', 'timeout', 'failed'],
   'github.pr-comment': ['done', 'failed'],
   fork: ['1', '2', '3'],
@@ -36,6 +36,7 @@ const PORTS: Record<GraphNodeType, readonly string[]> = {
   if: ['true', 'false'],
   'git.push': ['done', 'failed'],
   'git.sync-base': ['done', 'conflict', 'failed'],
+  'github.pr-checkout': ['done', 'failed'],
   'github.pr-update': ['done', 'failed'],
   'github.issue-comment': ['done', 'failed'],
   'notify.webhook': ['done', 'failed'],
@@ -190,6 +191,8 @@ export function newNode(type: GraphNodeType, taken: Iterable<string>): WorkflowG
       return { id: uniqueId('push', taken), type }
     case 'git.sync-base':
       return { id: uniqueId('sync', taken), type }
+    case 'github.pr-checkout':
+      return { id: uniqueId('checkout', taken), type }
     case 'github.pr-update':
       return { id: uniqueId('pr-update', taken), type, ready: true }
     case 'github.issue-comment':

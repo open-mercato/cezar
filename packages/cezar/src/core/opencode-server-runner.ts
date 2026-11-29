@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { installHintCommand } from './agent-install.ts';
 import { realpathSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -20,6 +21,7 @@ import {
 import { buildChildEnv } from './agent-env.ts';
 import { resolveOpencodeExecutable } from './opencode-model-catalog.ts';
 import { agentTmpDir } from '../runs/agent-tmpdir.ts';
+import { provisionedLinkTargets } from '../skills-provision.ts';
 import { disclaimedCommand } from './disclaim-spawn.ts';
 import { signalServer, trackServer } from './opencode-server-registry.ts';
 import { AUTO_END_DELAY_MS, DEFAULT_RUN_TIMEOUT_MS } from './claude-cli-runner.ts';
@@ -64,6 +66,10 @@ export const SERVER_PORT_ATTEMPTS = 3;
 
 /** Grace between the teardown SIGTERM and the SIGKILL that follows it. */
 export const KILL_GRACE_MS = 4_000;
+/** Bounds for aborting a task's session tree on teardown (#2468). */
+const TREE_ABORT_MS = 3_000;
+const TREE_MAX_DEPTH = 4;
+const TREE_MAX_SESSIONS = 50;
 
 /**
  * How long a turn waits for a `session.idle` that never comes, once the prompt
@@ -208,6 +214,7 @@ class OpencodeSession implements AgentSession {
   private readonly pendingPermissions: Array<{ id: string; props: Record<string, unknown> }> = [];
   /** The native `question` tool call the session is blocked on; the next user message answers it (#1652). */
   private pendingQuestion: { id: string; questions: AskQuestion[] } | undefined;
+  private readonly v1UsageByMessage = new Map<string, { tokens: number; cost: number }>();
   private readonly v2UsageByMessage = new Map<string, { tokens: number; cost: number }>();
   /** messageID → role. Parts carry no role; only assistant parts are surfaced
    *  (the user's own message also streams as parts over the same SSE feed). */
@@ -230,6 +237,8 @@ class OpencodeSession implements AgentSession {
    *  they answer "does the event bus still show a live session?" — the
    *  question that decides whether a dropped prompt POST means anything. */
   private sseConnected = false;
+  /** In-flight teardown of this task's session tree; `terminate()` waits for it (#2468). */
+  private drain: Promise<void> | undefined;
   private sseClosed = false;
   /** Protocol v2 emission — additive alongside v1 (`onEvent` keeps flowing
    *  byte-identical); the channel is `opts.onUiEvent` (RunManager wiring
@@ -356,6 +365,7 @@ class OpencodeSession implements AgentSession {
     if (!this.serverOpen) return;
     this.serverOpen = false;
     this.finishTurn();
+    this.drainSessionTree();
     this.sse.abort();
     this.terminate();
   }
@@ -363,11 +373,8 @@ class OpencodeSession implements AgentSession {
   interrupt(): void {
     this.stopped = true;
     this.serverOpen = false;
-    if (this.baseUrl && this.sessionId) {
-      const path = this.apiVersion === 2 ? `/api/session/${this.sessionId}/interrupt` : `/session/${this.sessionId}/abort`;
-      void this.http('POST', path, undefined).catch(() => undefined);
-    }
     this.finishTurn();
+    this.drainSessionTree();
     this.sse.abort();
     this.terminate();
   }
@@ -397,12 +404,116 @@ class OpencodeSession implements AgentSession {
    */
   private terminate(): void {
     if (this.signalled || this.hasExited()) return;
+    // Abort requests need the server alive: killing it first leaves the execution claims unreleased,
+    // which the next server start resumes (#2468).
+    if (this.drain) {
+      const drain = this.drain;
+      this.drain = undefined;
+      void drain.then(() => this.terminate());
+      return;
+    }
     this.signalled = true;
     signalServer(this.child, 'SIGTERM');
     setTimeout(() => {
       if (this.hasExited()) return;
       signalServer(this.child, 'SIGKILL');
     }, KILL_GRACE_MS).unref?.();
+  }
+
+
+  // ---- session tree (#2468) -------------------------------------------------
+
+  /**
+   * Abort the root session and every descendant before the server dies. OpenCode 2.x resumes any
+   * session whose execution claim was never released when a server starts, so a subagent left running
+   * here comes back on the next spawn. Own signal, not `sse`: that one is aborted right after.
+   * Best effort — a server without the endpoints, or one that is slow, is simply killed as before.
+   */
+  private drainSessionTree(): void {
+    if (this.drain || !this.baseUrl || !this.sessionId || this.hasExited()) return;
+    const root = this.sessionId;
+    const signal = AbortSignal.timeout(TREE_ABORT_MS);
+    this.drain = (async () => {
+      const ids = await this.listDescendants(root, signal);
+      // Children first: aborting a parent can make it spawn or notify its children again.
+      await Promise.all([...ids.reverse(), root].map((id) => this.abortSession(id, signal)));
+    })().catch(() => undefined);
+  }
+
+  private async abortSession(id: string, signal: AbortSignal): Promise<void> {
+    const path = this.apiVersion === 2 ? `/api/session/${encodeURIComponent(id)}/interrupt` : `/session/${encodeURIComponent(id)}/abort`;
+    await this.http('POST', path, undefined, signal).catch(() => undefined);
+  }
+
+  /** Children of `root`, breadth first, depth and count bounded; a failing listing yields what was found. */
+  private async listDescendants(root: string, signal: AbortSignal): Promise<string[]> {
+    const found: string[] = [];
+    const seen = new Set([root]);
+    let level = [root];
+    for (let depth = 0; depth < TREE_MAX_DEPTH && level.length > 0 && found.length < TREE_MAX_SESSIONS; depth += 1) {
+      const next: string[] = [];
+      for (const parent of level) {
+        for (const child of await this.listChildren(parent, signal)) {
+          if (seen.has(child) || found.length >= TREE_MAX_SESSIONS) continue;
+          seen.add(child);
+          found.push(child);
+          next.push(child);
+        }
+      }
+      level = next;
+    }
+    return found;
+  }
+
+  private async listChildren(parent: string, signal: AbortSignal): Promise<string[]> {
+    try {
+      const path = this.apiVersion === 2
+        ? `/api/session?parentID=${encodeURIComponent(parent)}&limit=100`
+        : `/session/${encodeURIComponent(parent)}/children`;
+      const res = await this.httpRaw(path, signal);
+      const list = Array.isArray(res) ? res : isRecord(res) && Array.isArray(res.data) ? res.data : [];
+      return list.flatMap((item) => (isRecord(item) && stringField(item, 'id') ? [stringField(item, 'id') as string] : []));
+    } catch {
+      return [];
+    }
+  }
+
+  /** GET that tolerates a bare-array body (v1) as well as the `{ data }` envelope (v2). */
+  private async httpRaw(path: string, signal: AbortSignal): Promise<unknown> {
+    if (!this.baseUrl) return undefined;
+    const res = await opencodeRequest(`${this.baseUrl}${path}`, { method: 'GET', headers: this.headers, signal });
+    if (res.status < 200 || res.status >= 300) return undefined;
+    return JSON.parse(res.body) as unknown;
+  }
+
+  /**
+   * A 2.x server resumes sessions with an unreleased claim at start (#2468) — including this task's
+   * own earlier cezar sessions, left by a server that died. Before opening ours, interrupt the root
+   * sessions titled `cezar task` that live in THIS task's directory: provably this task's, since a
+   * worktree belongs to one task. Anything else in the shared store is left alone.
+   */
+  private async settlePriorSessions(): Promise<void> {
+    if (this.apiVersion !== 2) return;
+    const signal = AbortSignal.timeout(TREE_ABORT_MS);
+    try {
+      const cwd = this.spec.cwd;
+      if (!cwd) return;
+      const own = canonicalPath(cwd);
+      const res = await this.httpRaw(`/api/session?parentID=null&directory=${encodeURIComponent(own)}&limit=100`, signal);
+      const list = isRecord(res) && Array.isArray(res.data) ? res.data : [];
+      for (const item of list) {
+        if (!isRecord(item)) continue;
+        const id = stringField(item, 'id');
+        const location = isRecord(item.location) ? item.location : {};
+        const dir = stringField(location, 'directory') ?? stringField(item, 'directory');
+        // The server may ignore a filter it does not know: re-check each field ourselves.
+        if (!id || item.parentID || stringField(item, 'title') !== 'cezar task' || !dir || canonicalPath(dir) !== own) continue;
+        const kids = await this.listDescendants(id, signal);
+        await Promise.all([...kids.reverse(), id].map((sid) => this.abortSession(sid, signal)));
+      }
+    } catch {
+      // Best effort: a server that cannot list sessions behaves as before.
+    }
   }
 
   // ---- server lifecycle ---------------------------------------------------
@@ -605,8 +716,13 @@ class OpencodeSession implements AgentSession {
     // Only 1.x is reopened: a 2.x resume still starts a new session, as before.
     const resumeId = this.spec.resume && this.apiVersion === 1 ? this.spec.sessionId : undefined;
     if (resumeId) await this.openSession(await this.reopenSession(resumeId));
-    else await this.openSession(await this.createSession());
-    await this.prompt(resumeId ? this.spec.userPrompt : prependSystemPrompt(this.spec.systemPrompt, this.spec.userPrompt));
+    else {
+      await this.settlePriorSessions();
+      await this.openSession(await this.createSession());
+    }
+    // A reopened session re-hears the current guidance too, as Codex does (#2257): global
+    // instructions edited in Settings must reach a Continue.
+    await this.prompt(prependSystemPrompt(this.spec.systemPrompt, this.spec.userPrompt));
   }
 
   private async createSession(): Promise<Record<string, unknown>> {
@@ -662,9 +778,12 @@ class OpencodeSession implements AgentSession {
     if (!this.sessionId || !this.serverOpen) return;
     // A prompt posted while a turn is still in flight supersedes it — the
     // cockpit lets a user type into a running task (#986), so this is reachable.
-    // Close the old turn here or its `await turnEnded` never resolves, and with
-    // it the `sendMessage`/`bootstrap` call that is waiting on it.
-    this.finishTurn();
+    // Settle the old waiter here or its `await turnEnded` never resolves, and
+    // with it the `sendMessage`/`bootstrap` call that is waiting on it. The
+    // agent is still working, so this is NOT a turn end: emitting one made the
+    // workflow auto-nudge, which superseded again, until the budget was gone (#2097).
+    const superseding = this.turnInFlight;
+    if (superseding) this.supersedeTurn();
     const generation = ++this.turnGeneration;
     if (this.autoEndTimer) {
       clearTimeout(this.autoEndTimer);
@@ -676,8 +795,8 @@ class OpencodeSession implements AgentSession {
     const turnEnded = new Promise<void>((resolve) => {
       this.endTurn = resolve;
     });
-    // v2 turn boundary — the prompt POST is the turn start (§7.1).
-    this.emitUi(opencodeTurnStarted);
+    // v2 turn boundary — the prompt POST is the turn start (§7.1); a superseding prompt joins the open turn.
+    if (!superseding) this.emitUi(opencodeTurnStarted);
     const body: Record<string, unknown> = { parts: [{ type: 'text', text }] };
     // `spec.model` arrives already normalised to canonical `provider/model`
     // (the run wiring's fail-loud gate). Split it with the shared parser — the
@@ -721,6 +840,17 @@ class OpencodeSession implements AgentSession {
     }
     this.armTurnGrace();
     await turnEnded;
+  }
+
+  /** Release the in-flight turn's waiter without ending the turn (#2097). */
+  private supersedeTurn(): void {
+    if (this.turnGraceTimer) {
+      clearTimeout(this.turnGraceTimer);
+      this.turnGraceTimer = undefined;
+    }
+    const resolve = this.endTurn;
+    this.endTurn = undefined;
+    resolve?.();
   }
 
   /**
@@ -894,7 +1024,7 @@ class OpencodeSession implements AgentSession {
     const id = stringField(props, 'id');
     if (!id || this.permissionsAnswered.has(id)) return;
     this.permissionsAnswered.add(id);
-    const reply = opencodePermissionReply(props, this.spec.env);
+    const reply = opencodePermissionReply(props, this.spec.env, this.spec.cwd);
     // Ask the user rather than refuse behind their back (#2042) — but only when one can answer:
     // an autonomous or headless run keeps the refusal, never a park only a human could end.
     if (reply === 'reject' && this.opts.onUiEvent && this.opts.canAskPermission?.() === true) {
@@ -1063,23 +1193,33 @@ class OpencodeSession implements AgentSession {
       }
       return;
     }
+    // Cumulative per message: sum distinct messages, never take a session maximum (#2101).
+    const id = stringField(info, 'id') ?? '';
     const tokens = info.tokens as Record<string, unknown> | undefined;
-    if (tokens) {
-      const input = numField(tokens, 'input');
-      const output = numField(tokens, 'output');
-      const reasoning = numField(tokens, 'reasoning');
-      const total = input + output + reasoning;
-      if (total > this.tokensUsed) {
-        this.tokensUsed = total;
-        this.emit({ type: 'token-usage', tokensUsed: this.tokensUsed });
-      }
-    }
+    const count = tokens ? numField(tokens, 'input') + numField(tokens, 'output') + numField(tokens, 'reasoning') : 0;
     const cost = info.cost;
     // A turn the provider turned away for a usage limit spent nothing, whatever list-price estimate
     // OpenCode stamped on it (#1756); costs of earlier messages and of other failures stay (#1346).
-    if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 && !isUsageLimitRejection(info.error) && (this.lastCost === undefined || cost > this.lastCost)) {
-      this.emit({ type: 'cost', usd: cost - (this.lastCost ?? 0) });
-      this.lastCost = cost;
+    const usd = typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 && !isUsageLimitRejection(info.error) ? cost : 0;
+    const reported = typeof cost === 'number' && Number.isFinite(cost) && cost >= 0;
+    const previous = this.v1UsageByMessage.get(id);
+    this.v1UsageByMessage.set(id, { tokens: Math.max(previous?.tokens ?? 0, count), cost: Math.max(previous?.cost ?? 0, usd) });
+    let totalTokens = 0;
+    let totalCost = 0;
+    // An id-less snapshot (the POST body) only stands in while no identified message exists.
+    const anonymous = this.v1UsageByMessage.size > 1 ? '' : undefined;
+    for (const [key, usage] of this.v1UsageByMessage) {
+      if (key === anonymous) continue;
+      totalTokens += usage.tokens;
+      totalCost += usage.cost;
+    }
+    if (totalTokens > this.tokensUsed) {
+      this.tokensUsed = totalTokens;
+      this.emit({ type: 'token-usage', tokensUsed: totalTokens });
+    }
+    if ((reported && this.lastCost === undefined) || totalCost > (this.lastCost ?? 0)) {
+      this.emit({ type: 'cost', usd: totalCost - (this.lastCost ?? 0) });
+      this.lastCost = totalCost;
     }
   }
 
@@ -1098,9 +1238,10 @@ class OpencodeSession implements AgentSession {
     method: string,
     path: string,
     body: unknown,
+    signal: AbortSignal = this.sse.signal,
   ): Promise<Record<string, unknown>> {
     if (!this.baseUrl) throw new Error('opencode server not ready');
-    const res = await opencodeRequest(`${this.baseUrl}${path}`, { method, body, headers: this.headers, signal: this.sse.signal });
+    const res = await opencodeRequest(`${this.baseUrl}${path}`, { method, body, headers: this.headers, signal });
     if (res.status < 200 || res.status >= 300) {
       const envelope = parseRecord(res.body);
       const data = isRecord(envelope.data) ? envelope.data : {};
@@ -1164,7 +1305,11 @@ function textOf(content: ContentBlock[]): string {
  * The reply to one OpenCode permission prompt. Only this run's own state
  * outside the worktree is granted: its handoff file (`CEZ_HANDOFF_FILE`), the
  * files in its pasted-attachments folder (`runs/<CEZ_TASK_ID>-images/`), and
- * its scratch directory when cezar set `TMPDIR` to it (#785). A config rule
+ * its scratch directory when cezar set `TMPDIR` to it (#785), the directories
+ * cezar names in its env for the agent — the dispatch tree (`CEZ_TREE_DIR`) and
+ * `CEZ_ARTIFACTS_DIR`, the ones `agentDirectories` hands claude (#2115) — and
+ * the targets of the skill links cezar itself provisioned into `cwd` (#2103) —
+ * never a committed or agent-made link, which could point anywhere. A config rule
  * cannot do this — OpenCode matches rules against the whole parent directory
  * (`runs/*`), which would expose every other task's transcript. Paths are
  * compared after following symlinks. Everything else is refused, `once` so no
@@ -1173,6 +1318,7 @@ function textOf(content: ContentBlock[]): string {
 export function opencodePermissionReply(
   props: Record<string, unknown>,
   env: Record<string, string> | undefined,
+  cwd?: string,
 ): 'once' | 'reject' {
   const permission = stringField(props, 'permission') ?? stringField(props, 'type');
   const filepath = isRecord(props.metadata) ? stringField(props.metadata, 'filepath') : undefined;
@@ -1180,6 +1326,12 @@ export function opencodePermissionReply(
   const taskId = env?.CEZ_TASK_ID;
   if (permission !== 'external_directory' || !filepath || !handoffFile || !taskId) return 'reject';
   const target = canonicalPath(filepath);
+  for (const dir of [env.CEZ_TREE_DIR, env.CEZ_ARTIFACTS_DIR]) {
+    if (!dir) continue;
+    const root = canonicalPath(dir);
+    if (target === root || target.startsWith(root + sep)) return 'once';
+  }
+  if (cwd && provisionedLinkTargets(cwd).some((root) => target === root || target.startsWith(root + sep))) return 'once';
   const handoff = canonicalPath(handoffFile);
   if (target === handoff) return 'once';
   const runsDir = dirname(handoff);
@@ -1299,7 +1451,7 @@ function wrapSpawnError(err: unknown, bin: string): Error {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ENOENT') {
     return new Error(
-      `\`${bin}\` not found on PATH — install OpenCode (https://opencode.ai) and run \`opencode\` once to configure a provider`,
+      `\`${bin}\` not found on PATH — install OpenCode (${installHintCommand('opencode')}) and run \`opencode\` once to configure a provider`,
     );
   }
   return err instanceof Error ? err : new Error(String(err));

@@ -8,6 +8,7 @@ import {
   automationScheduleSchema,
   automationSchedulesSchema,
   automationScheduleIssue,
+  automationReportSchema,
   type AutomationSchedule,
 } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
@@ -83,6 +84,11 @@ export const automationTaskSchema = z
   .passthrough()
   .refine((task) => !(task.workflow && task.steps), {
     message: 'task selects either a named workflow or inline steps, not both',
+  })
+  // `.passthrough()` would keep it and the launch would apply it: tagging an automation's tasks is
+  // a later, separate decision (spec 2026-11-23-task-tags § 5).
+  .refine((task) => !Object.prototype.hasOwnProperty.call(task, 'tags'), {
+    message: 'automation tasks cannot carry task tags',
   });
 
 /**
@@ -120,6 +126,9 @@ export const automationDefinitionObjectSchema = z
     schedules: automationSchedulesSchema.optional(),
     task: automationTaskSchema,
     deferredStart: deferredStartStateSchema.optional(),
+    /** A manager's chat the server posts each run to. A link this version cannot read is dropped,
+     *  never the definition: losing a report beats losing an automation. */
+    report: automationReportSchema.optional().catch(undefined),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })

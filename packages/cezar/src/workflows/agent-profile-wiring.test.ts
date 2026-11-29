@@ -1,7 +1,7 @@
 import { buildChildEnv } from '../core/agent-env.ts';
 import * as trackerAccess from '../server/tracker/task-access.ts';
 import { TrackerAgentBindingError } from '../server/tracker/agent-credentials.ts';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import { agentAccountsPath } from '../paths.ts';
 import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
 import { registerProject } from '../workspace/projects.ts';
 import { RunManager } from './run.ts';
+import { RUN_SCOPED_ENV } from './run-env-keys.ts';
 
 const trackerAssociation = { kind: 'jira' as const, connectionId: 'c', source: { id: 'cloud', webUrl: 'https://example.atlassian.net' }, externalId: '1', externalName: 'Sam' };
 
@@ -88,6 +89,14 @@ describe('RunManager agent-profile resolution', () => {
       agentProfile: over.agentProfile,
       steps: [{ id: 'work', name: 'work', kind: 'agent' }],
     });
+
+  it('creates the dispatch tree dir before an env names it (#1485)', async () => {
+    const run = newRun();
+    store.updateRun(run.id, { dispatch: { rootRunId: run.id } });
+    const { env } = await seam().agentEnvForStep(run.id, 'claude');
+    expect(env.CEZ_TREE_DIR).toBe(join(repoRoot, '.ai/cezar/dispatch', run.id));
+    expect(existsSync(env.CEZ_TREE_DIR!)).toBe(true);
+  });
 
   it('delivers fresh context and a scoped capability, never vendor credentials, on steps and continuations', async () => {
     vi.stubEnv('CEZ_API_URL', 'http://127.0.0.1:3456');
@@ -245,12 +254,13 @@ describe('RunManager agent-profile resolution', () => {
     const { env, profileId } = await seam().agentEnvForStep(run.id, 'claude');
     expect(profileId).toBe('default');
     // The base run env only: the handoff contract (spec 007) plus the task-scoped
-    // temp directory (#785), artifacts directory and cezar's own binary. No ACCOUNT variable, which is this test's subject.
+    // temp directory (#785), artifacts directory, related-tests record and cezar's own binary. No ACCOUNT variable, which is this test's subject.
     expect(Object.keys(env).sort()).toEqual([
       'CEZ_ARTIFACTS_DIR',
       'CEZ_BIN',
       'CEZ_HANDOFF_FILE',
       'CEZ_TASK_ID',
+      'CEZ_TEST_COMMAND_FILE',
       'CEZ_TODOS_FILE',
       'TEMP',
       'TMP',
@@ -258,6 +268,13 @@ describe('RunManager agent-profile resolution', () => {
     ]);
     expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
     expect(env.CODEX_HOME).toBeUndefined();
+  });
+
+  it('every CEZ_* key a run hands its agent is one the test suite drops at load', async () => {
+    // Else a suite run inside a task inherits it and a spawned mock writes into the outer run.
+    const { env } = await seam().agentEnvForStep(newRun().id, 'claude');
+    const keys = Object.keys(env).filter((key) => key.startsWith('CEZ_'));
+    expect(keys.filter((key) => !RUN_SCOPED_ENV.includes(key))).toEqual([]);
   });
 
   it('points the CLI at the project\'s account and reports the id to record', async () => {

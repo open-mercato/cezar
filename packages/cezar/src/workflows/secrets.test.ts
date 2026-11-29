@@ -374,11 +374,26 @@ describe('run context for check steps', () => {
       expect(result).toEqual({
         ok: true,
         exitCode: 0,
+        recordedTests: '',
         output: untrustedHead ? 'absent/absent/plain' : 'synthetic-host-credential/from-startup-hook/login',
       });
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it.skipIf(process.platform === 'win32').each([false, true])('isolates the process group of an actual check (untrustedHead=%s)', async untrustedHead => {
+    const record = store.createRun({ title: 'check group', workflow: 'w', task: 'x', steps: [{ id: 'verify', name: 'Verify', kind: 'check' }] });
+    store.updateRun(record.id, { untrustedHead });
+    const result = await (manager as unknown as {
+      runCheckStep(runId: string, state: { cwd: string; cancelled: boolean }, step: { id: string; command: string }, emit: () => void): Promise<{ ok: boolean; output: string }>;
+    }).runCheckStep(record.id, { cwd: repoRoot, cancelled: false }, {
+      id: 'verify', command: 'printf "%s " "$$"; ps -o pgid= -p $$',
+    }, () => undefined);
+    expect(result.ok).toBe(true);
+    const [pid, group] = result.output.trim().split(/\s+/);
+    expect(pid).toMatch(/^\d+$/);
+    expect(group).toBe(pid);
   });
 
   it('sets every run variable on a worktree run, and nothing GitHub- or PR-only', async () => {
@@ -415,6 +430,7 @@ describe('run context for check steps', () => {
       CEZ_BASE: finished.baseBranch,
       CEZ_STEP_ID: 'verify',
       CEZ_ATTEMPT: '1',
+      CEZ_TEST_COMMAND_FILE: join(repoRoot, '.ai/cezar', 'artifacts', record.id, '.test-command'),
     });
     expect(seen.CEZ_SHARED_CACHE_DIR).toBe(join(process.env.CEZ_HOME!, 'cache', PROJECT));
     // Absent, not empty — including the stale values this process inherited. Driven off

@@ -29,9 +29,9 @@ export const ATTENTION_RANK = {
 export type AttentionBucket = keyof typeof ATTENTION_RANK
 
 /** The dot tones the design system defines (`--success`/`--pending`/`--danger`/`--violet`, the
- *  orange `--conflict` for an idle close, plus the neutral `--soft-foreground`). Named here rather than imported from `StatusDot` to keep
+ *  blue `--info` for "waiting on a person", plus the neutral `--soft-foreground`). Named here rather than imported from `StatusDot` to keep
  *  this module UI-free; `attention.test.ts` asserts the two sets stay identical. */
-export type AttentionTone = 'success' | 'pending' | 'danger' | 'violet' | 'neutral' | 'idle'
+export type AttentionTone = 'success' | 'pending' | 'danger' | 'violet' | 'info' | 'neutral'
 
 export interface Attention {
   bucket: AttentionBucket
@@ -87,6 +87,7 @@ export type AttentionInput = Pick<
   | 'dispatch'
   | 'costUsd'
   | 'worktreeLifecycle'
+  | 'parked'
 >
 
 export type BudgetStop = {
@@ -112,8 +113,8 @@ export function isAwaitingAnswer(run: Pick<RunRecord, 'status' | 'awaitingAnswer
 }
 
 /**
- * A `failed` run the inactivity timer closed because nobody replied: not a failure, not a gate —
- * "closed · idle", and Continue still picks it up (spec 2026-11-04-idle-closed-attention-state).
+ * A legacy `failed` run the inactivity timer closed: housekeeping, not a failure — a quiet "idle",
+ * and a message still picks it up (spec 2026-11-04-idle-closed-attention-state).
  */
 export function isIdleClosed(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'idleClosedAt'>): boolean {
   return run.status === 'failed' && run.idleClosedAt !== undefined && !isAwaitingAnswer(run)
@@ -149,6 +150,12 @@ export function closingStepId(
   return latest?.id ?? lastFailed
 }
 
+/** A run waiting on an expired agent login, as `provider:profileId`; undefined otherwise. Lists
+ *  group these per account so one Reconnect unblocks them all. */
+export function signInAccountKey(run: Pick<RunRecord, 'status' | 'parked'>): string | undefined {
+  return run.status === 'waiting' && run.parked?.kind === 'auth' ? `${run.parked.provider}:${run.parked.profileId}` : undefined
+}
+
 /** The runs a "needs you" list keeps: waiting, in review, or awaiting an answer. */
 export function isNeedsYouStatus(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'worktreeLifecycle'>): boolean {
   return !!run.worktreeLifecycle?.needsAttention || run.status === 'waiting' || run.status === 'review' || isAwaitingAnswer(run)
@@ -158,13 +165,13 @@ export function isNeedsYouStatus(run: Pick<RunRecord, 'status' | 'awaitingAnswer
  * `RunRecord` → attention.
  *
  * The chain below *is* the priority order — first match wins, so `error` can never be masked by a
- * lower rung. Tones follow the mockups (`mockups/tasks-home.html`):
+ * lower rung. Tones follow the status grammar (redesign 2026-11, Proposal 7): one meaning per hue.
  *
- *  - `waiting` → amber/pending: the agent stopped and is asking you something.
- *  - `review` → violet, matching the violet PR chip beside it: there is work to look at.
- *    (The legacy UI painted both amber; the redesign splits them, per the mockup.)
- *  - `running` → violet, pulsing.
- *  - `queued` → neutral and still: parked, not transitioning. Its row shows `#2` instead.
+ *  - waiting on a PERSON (`waiting`, `review`, an unanswered ask, a permission) → info blue.
+ *    Not violet: violet is the accent and the running pulse, and a state that waits on you must
+ *    not look like a button or like work in progress.
+ *  - `running` and every transition → violet, pulsing: the accent means cezar is working.
+ *  - parked (`queued`, scheduled) → amber or neutral, still.
  *  - `done`/`failed` → the green/red outcome, still.
  */
 export function deriveAttention(run: AttentionInput): Attention {
@@ -172,7 +179,7 @@ export function deriveAttention(run: AttentionInput): Attention {
   if (lifecycle?.needsAttention) return {bucket: 'waiting', tone: 'pending', pulse: false, label: lifecycle.phase === 'setup' ? 'setup needs attention' : 'cleanup needs attention'}
   if (lifecycle?.activeOperationId) return {bucket: 'running', tone: 'pending', pulse: true, label: lifecycle.phase === 'setup' ? 'preparing worktree' : 'cleaning up worktree'}
   if (hasPendingPermission(run)) {
-    return { bucket: 'permission', tone: 'violet', pulse: true, label: 'needs permission' }
+    return { bucket: 'permission', tone: 'info', pulse: true, label: 'needs permission' }
   }
   // A run a provider usage limit stopped is `failed` on the record, but it is not an outcome —
   // it is a task with an appointment (spec 2026-08-03-auto-resume-after-usage-limit). Painting
@@ -188,26 +195,31 @@ export function deriveAttention(run: AttentionInput): Attention {
   // answer. Reporting it as a failure (or, before that, as done) hid a task that was waiting on
   // you; it wears the `waiting` rung instead, and the answer reopens the session.
   if (isAwaitingAnswer(run)) {
-    return { bucket: 'waiting', tone: 'pending', pulse: true, label: 'needs you' }
+    return { bucket: 'waiting', tone: 'info', pulse: true, label: 'needs you' }
   }
-  // Nobody replied and the idle timer freed the process: an outcome, but not a failure — out of
-  // the error bucket and its notification, and out of "Needs you" (#690).
+  // Legacy idle close: invisible housekeeping — neutral, no error bucket, no notification (#690).
+  // New idle closes stay `waiting` and take the rung below.
   if (isIdleClosed(run)) {
-    return { bucket: 'none', tone: 'idle', pulse: false, label: 'closed · idle' }
+    return { bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' }
   }
   if (run.status === 'failed') {
     return { bucket: 'error', tone: 'danger', pulse: false, label: 'failed' }
   }
+  // Parked on an expired agent login (spec 2026-11-18-inline-account-reconnect): it needs you, but
+  // for a sign-in, not a reply — amber, like the "Needs sign-in" chip.
+  if (run.status === 'waiting' && run.parked?.kind === 'auth') {
+    return { bucket: 'waiting', tone: 'pending', pulse: false, label: 'sign-in needed' }
+  }
   if (run.status === 'waiting') {
     return {
       bucket: 'waiting',
-      tone: 'pending',
+      tone: 'info',
       pulse: true,
       label: budgetStop(run)?.ceiling !== undefined ? 'budget reached' : 'needs you',
     }
   }
   if (run.status === 'review') {
-    return { bucket: 'waiting', tone: 'violet', pulse: true, label: 'needs review' }
+    return { bucket: 'waiting', tone: 'info', pulse: true, label: 'needs review' }
   }
   if (run.status === 'running' && run.activity === 'monitoring') {
     // Still working, but on its OWN downstream work (a sub-agent / a monitored
