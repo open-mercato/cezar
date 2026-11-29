@@ -111,6 +111,8 @@ USE_CASES = [
         ('tour', 'Visit all six workspaces', 'Delivery, Reviews, Notes, Mobile app, Triage and Docs site, each with its own goals and chats.'),
         ('newws', 'Create a new workspace', 'Pick what it is for, a first goal and projects; its manager starts and asks its first question.'),
         ('settings', 'Change how much a workspace does alone', 'Projects, autonomy, rules, notifications, checks, agent and memory on one page.'),
+        ('update', 'A new version is out', 'A subtle dot on ⚙; the version row in its menu opens what changed and the update.'),
+        ('diskwarn', 'Something is wrong on this computer', 'No “Healthy” line: only a problem shows, as a banner you can act on or dismiss.'),
         ('gsmenu', 'Settings and more', 'The sidebar’s ⚙ opens the cockpit’s footer menu; Global settings is a page of its own.'),
         ('palette', 'Find anything with ⌘K', 'Every workspace’s goals, tasks and pull requests.'),
         ('empty', 'Nothing needs you', 'Docs site on a calm afternoon.'),

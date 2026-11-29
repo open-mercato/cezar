@@ -939,3 +939,38 @@ body.has-devbar .concepts{top:38px}
 .gs-phone .gs-row{flex-wrap:wrap}
 .ptop .lockup{margin-left:4px}
 .pop.morepop{right:-6px;width:240px;min-width:0}
+/* round 3g: footer without “Healthy”, ⚙ menu as in the cockpit, update dot, problem banner */
+svg.i.s16{width:16px;height:16px}
+.foot-status{padding:4px 6px 2px;gap:2px}
+.gearbtn{position:relative}
+.udot{position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:99px;background:var(--violet);box-shadow:0 0 0 2px var(--sidebar);animation:udot 2.4s ease-in-out infinite}
+.udot.static{position:static;display:inline-block;margin-right:6px;box-shadow:none;vertical-align:1px}
+@keyframes udot{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.udot{animation:none}}
+.pop.morepop{width:262px;padding:6px}
+.mp-h{text-transform:uppercase;letter-spacing:.06em;font-size:11px;font-weight:600;padding:8px 10px 6px}
+.mp-meters{display:flex;gap:12px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:7px 10px;margin:0 4px 4px;font-size:12px}
+.mtr{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+.mtr-l{color:var(--muted-foreground)}
+.mtr-b{flex:1;height:6px;border-radius:99px;background:var(--muted);overflow:hidden;min-width:24px}
+.mtr-b i{display:block;height:100%;border-radius:99px;background:var(--violet)}
+.mtr-v{font-variant-numeric:tabular-nums}
+.mtr.hot .mtr-b i{background:var(--pending)}.mtr.hot .mtr-v{color:var(--pending-strong)}
+.morepop button{gap:12px}
+.upd{display:inline-flex;align-items:center;font-size:12px;color:var(--violet);font-weight:600;white-space:nowrap}
+.mp-theme{gap:6px;padding:2px 4px 6px}
+.mp-theme button{flex-direction:column;align-items:center;gap:4px;padding:9px 4px;border:0;border-radius:10px;color:var(--muted-foreground);background:transparent}
+.mp-theme button[aria-checked="true"]{background:var(--muted);color:var(--foreground);font-weight:600}
+.hbanner{display:flex;align-items:center;gap:10px;padding:8px 12px 8px 16px;background:color-mix(in srgb,var(--pending) 14%,var(--background));border-bottom:1px solid color-mix(in srgb,var(--pending) 40%,var(--border));color:var(--foreground);font-size:13px;flex:none}
+.hbanner svg{color:var(--pending-strong)}
+.hbanner b{font-weight:650}
+.vmodal{width:460px}
+.vmodal .modal-h{gap:10px}
+.vm-cur{margin:0 0 10px;font-size:14px}
+.vm-notes{margin:0 0 14px;padding-left:18px;font-size:13.5px;color:var(--muted-foreground);line-height:1.6}
+.vm-row{display:flex;align-items:center;gap:12px;font-size:13px}
+.pbar-u{top:8px;right:auto;left:calc(50% + 8px);box-shadow:0 0 0 2px var(--background)}
+.pframe .mp-meters{margin:0 0 10px}
+.pframe .mp-theme{padding:0 0 10px}
+.pframe .hbanner{flex-wrap:wrap;padding:8px 10px}
+.mp-theme button{display:flex}

@@ -77,7 +77,7 @@ function phoneGoal(m) {
 /* The app's bottom bar (PhoneBottomBar): Now · Tasks · Manager · More, Manager the default here. */
 function phoneBar() {
   const n = W.morder.reduce((a, id) => a + loudDecs(W.mgrs[id]).length, 0);
-  const tab = (k, label, icon, extra) => `<button class="pbar-i ${S.ptab === k ? 'on' : ''}" data-act="p-tab" data-v="${k}" data-uc="pbar-${k}" ${S.ptab === k ? 'aria-current="page"' : ''}${extra || ''}>${I(icon, 's20')}<span>${label}</span>${k === 'now' && n ? `<b class="pbar-n" aria-hidden="true">${n > 99 ? '99+' : n}</b>` : ''}${k === 'manager' && n && S.ptab !== 'manager' ? '<i class="pbar-dot" aria-hidden="true"></i>' : ''}</button>`;
+  const tab = (k, label, icon, extra) => `<button class="pbar-i ${S.ptab === k ? 'on' : ''}" data-act="p-tab" data-v="${k}" data-uc="pbar-${k}" ${S.ptab === k ? 'aria-current="page"' : ''}${extra || ''}>${I(icon, 's20')}<span>${label}</span>${k === 'now' && n ? `<b class="pbar-n" aria-hidden="true">${n > 99 ? '99+' : n}</b>` : ''}${k === 'manager' && n && S.ptab !== 'manager' ? '<i class="pbar-dot" aria-hidden="true"></i>' : ''}${k === 'more' && hasUpdate() ? '<i class="udot pbar-u" aria-hidden="true"></i>' : ''}</button>`;
   return `<nav class="pbar" aria-label="App">${tab('now', 'Now', 'cdot', n ? ` aria-label="Now, ${n} ${n === 1 ? 'thing needs' : 'things need'} you"` : '')}${tab('tasks', 'Tasks', 'lchecks')}${tab('manager', 'Manager', 'bot')}${tab('more', 'More', 'more')}</nav>`;
 }
 function phoneNow() {
@@ -98,7 +98,10 @@ function phoneMore() {
   const m = M() || { name: 'this workspace' };
   const real = (act, label, icon, uc) => `<button class="pmore" data-act="${act}" data-uc="${uc}">${I(icon, 's18')}<span class="grow">${label}</span>${I('chev', 's14 soft')}</button>`;
   const ph = (label, icon) => `<div class="pmore ph">${I(icon, 's18')}<span class="grow">${label}</span><span class="soft small">Not in this prototype</span></div>`;
-  return `${ptop('', 'More', '', '')}<div class="scroll pbody">${real('palette', 'Search everything', 'search', 'more-search')}${real('p-settings', `Settings for ${esc(m.name)}`, 'set', 'more-settings')}${real('gsettings', 'Global settings', 'gear', 'more-gsettings')}${real('new-ws', 'New workspace', 'plus', 'more-new-ws')}<div class="plab">In the app</div>${ph('Projects', 'file')}${ph('Inbox', 'msg')}${ph('Your phone', 'phone')}</div>`;
+  const u = UPD(); const th = S.theme || 'dark';
+  const ver = `<button class="pmore" data-act="version" data-uc="more-version">${I('refresh', 's18')}<span class="grow">cezar <span class="mono">v${u.cur}</span></span>${u.latest ? `<span class="upd"><i class="udot static"></i>v${u.latest} available</span>` : '<span class="soft small">Up to date</span>'}</button>`;
+  const theme = `<div class="plab">Theme</div><div class="mp-theme" role="radiogroup" aria-label="Theme">${[['system', 'System', 'monitor'], ['dark', 'Dark', 'moon'], ['light', 'Light', 'sun']].map(([v, l, ic]) => `<button role="radio" aria-checked="${th === v}" data-act="theme" data-v="${v}" data-uc="theme-${v}">${I(ic, 's18')}<span>${l}</span></button>`).join('')}</div>`;
+  return `${ptop('', 'More', '', '')}<div class="scroll pbody"><div class="plab">This machine</div>${meters()}${real('palette', 'Search everything', 'search', 'more-search')}${real('p-settings', `Settings for ${esc(m.name)}`, 'set', 'more-settings')}${real('gsettings', 'Global settings', 'gear', 'more-gsettings')}${real('new-ws', 'New workspace', 'plus', 'more-new-ws')}${real('gsettings', 'Your phone', 'phone', 'more-phone').replace('data-act="gsettings"', 'data-act="gsettings" data-v="phone"')}${real('toast', 'Tools', 'wrench', 'more-tools').replace('data-act="toast"', 'data-act="toast" data-v="In cezar this opens Tools: terminal, logs and diagnostics."')}${ver}${theme}<div class="plab">In the app</div>${ph('Projects', 'file')}${ph('Inbox', 'msg')}</div>`;
 }
 function phoneView() {
   const m = M(); let html, foot = '';

@@ -831,16 +831,31 @@ function sidebar() {
 /* Round 3f: the real cockpit's brand lockup and sidebar footer (brand-mark.tsx, sidebar-status-line.tsx). */
 const MARK = (h) => `<svg class="mark" viewBox="177.9 78.7 348.2 546.6" height="${h}" width="${(h * 348.2 / 546.6).toFixed(1)}" fill="currentColor" aria-hidden="true"><polygon points="354.6,217.3 511.0,307.6 421.0,359.6 354.6,321.2 267.9,371.2 267.9,471.3 444.6,573.3 354.6,625.3 177.9,523.3 177.9,319.3"/><polygon points="177.9,284.6 354.6,182.6 354.6,78.7 177.9,180.7"/><polygon points="354.6,372.3 397.0,396.8 397.0,445.8 354.6,470.3 312.1,445.8 312.1,396.8"/><polygon points="483.7,372.3 526.1,396.8 526.1,445.8 483.7,470.3 441.2,445.8 441.2,396.8"/></svg>`;
 const lockup = () => `<span class="lockup" role="img" aria-label="cezar">${MARK(26)}<span class="lk-name">cezar</span></span>`;
-const VERSION = '0.14.2';
+/* Round 3g: version and updates live in the ⚙ menu; health shows only when something is wrong. */
+const UPD = () => W.update || (W.update = { cur: '0.14.2', latest: '0.15.0', channel: 'stable', notes: ['Goals name themselves when they ask you.', 'Faster worktree start on large repositories.', 'Fixes a reply box that lost its draft after a reload.'] });
+const hasUpdate = () => !!UPD().latest;
 function footStatus() {
-  const run = W.morder.reduce((a, id) => a + Object.values(W.mgrs[id].tasks).filter((t) => t.st === 'running').length, 0);
-  return `<div class="foot-status"><span class="hdot" title="Healthy" aria-label="Healthy"></span><span class="grow fs-t">${run ? `${run} running` : 'Healthy'}</span><button class="vchip" data-act="toast" data-v="In cezar this opens the updater: channel, latest version, and a version picker." title="cezar v${VERSION}">v${VERSION}</button><span class="anchor"><button class="iconbtn" data-act="more-menu" data-uc="global-settings" aria-label="Settings and more" title="Settings and more" aria-expanded="${S.menu === 'more'}">${I('gear')}</button>${S.menu === 'more' ? moreMenu() : ''}</span></div>`;
+  return `<div class="foot-status"><span class="grow"></span><button class="iconbtn" data-act="gsettings" data-v="phone" data-uc="phone" aria-label="Your phone" title="Your phone: paired">${I('phone')}</button><span class="anchor"><button class="iconbtn gearbtn" data-act="more-menu" data-uc="global-settings" aria-label="Settings and more${hasUpdate() ? ', an update is available' : ''}" title="Settings and more" aria-expanded="${S.menu === 'more'}">${I('gear')}${hasUpdate() ? '<i class="udot" aria-hidden="true"></i>' : ''}</button>${S.menu === 'more' ? moreMenu() : ''}</span></div>`;
 }
+function meters() { const bar = (l, v) => `<span class="mtr ${v >= 80 ? 'hot' : ''}"><span class="mtr-l">${l}</span><span class="mtr-b"><i style="width:${v}%"></i></span><span class="mtr-v">${v}%</span></span>`; return `<div class="mp-meters">${bar('CPU', 14)}${bar('RAM', 82)}</div>`; }
 function moreMenu() {
-  const th = S.theme || 'dark';
-  const item = (act, icon, label, uc, extra) => `<button data-act="${act}" data-uc="${uc}"${extra || ''}>${I(icon, 's14')}<span class="grow">${label}</span></button>`;
-  return `<div class="pop morepop" role="menu" aria-label="Settings and more"><div class="ph mp-glance"><span>This computer</span><span class="mono">CPU 23% · RAM 11.2 / 32 GB</span></div><div class="psep"></div>${item('gsettings', 'gear', 'Global settings', 'menu-gsettings')}${item('gsettings', 'phone', 'Connect a phone', 'menu-phone', ' data-v="phone"')}${item('toast', 'zap', 'Tools', 'menu-tools', ' data-v="In cezar this opens Tools: terminal, logs and diagnostics."')}${item('toast', 'refresh', 'What’s new', 'menu-new', ' data-v="In cezar this opens What’s new."')}${item('toast', 'ext', 'Star cezar on GitHub <span class="soft">12.3k</span>', 'menu-star', ' data-v="In cezar this opens cezar on GitHub."')}<div class="psep"></div><div class="ph">Theme</div><div class="mp-theme" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button role="radio" aria-checked="${th === v}" data-act="theme" data-v="${v}" data-uc="theme-${v}">${l}</button>`).join('')}</div></div>`;
+  const th = S.theme || 'dark'; const u = UPD();
+  const item = (act, icon, label, uc, extra, tail) => `<button data-act="${act}" data-uc="${uc}"${extra || ''}>${I(icon, 's16')}<span class="grow">${label}</span>${tail || ''}</button>`;
+  return `<div class="pop morepop" role="menu" aria-label="Settings and more"><div class="ph mp-h">This machine</div>${meters()}<div class="psep"></div>${item('gsettings', 'gear', 'Global Settings', 'menu-gsettings')}${item('toast', 'wrench', 'Tools', 'menu-tools', ' data-v="In cezar this opens Tools: terminal, logs and diagnostics."', I('chev', 's14 soft'))}${item('toast', 'gift', 'What’s new', 'menu-new', ' data-v="In cezar this opens What’s new."')}${item('toast', 'star', 'Star cezar on GitHub', 'menu-star', ' data-v="In cezar this opens cezar on GitHub."', '<span class="soft">1.1k</span>')}${item('version', 'refresh', `<span class="mono">v${u.cur}</span>`, 'menu-version', '', u.latest ? `<span class="upd"><i class="udot static"></i>v${u.latest} available</span>` : '<span class="soft">Up to date</span>')}<div class="psep"></div><div class="ph mp-h">Theme</div><div class="mp-theme" role="radiogroup" aria-label="Theme">${[['system', 'System', 'monitor'], ['dark', 'Dark', 'moon'], ['light', 'Light', 'sun']].map(([v, l, ic]) => `<button role="radio" aria-checked="${th === v}" data-act="theme" data-v="${v}" data-uc="theme-${v}">${I(ic, 's18')}<span>${l}</span></button>`).join('')}</div></div>`;
 }
+function versionModal() {
+  const u = UPD();
+  const body = u.updating ? `<p class="lead"><span class="spin"></span> Updating to v${u.updating}… cezar restarts on its own; running tasks pause and carry on.</p>`
+    : u.latest ? `<p class="vm-cur">You run <span class="mono">v${u.cur}</span>. <b>v${u.latest}</b> is available.</p><ul class="vm-notes">${u.notes.map((x) => `<li>${esc(x)}</li>`).join('')}</ul><div class="vm-row"><span class="soft">Channel</span><span class="seg"><button aria-pressed="${u.channel === 'stable'}" data-act="ver-channel" data-v="stable">Stable</button><button aria-pressed="${u.channel === 'nightly'}" data-act="ver-channel" data-v="nightly">Nightly</button></span></div>`
+    : `<p class="vm-cur">You run <span class="mono">v${u.cur}</span>, the latest ${u.channel} version.</p>`;
+  const acts = u.updating ? '' : u.latest ? `<button class="btn btn-ghost" data-act="modal-close" data-uc="ver-later">Later</button><button class="btn btn-primary" data-act="ver-update" data-uc="ver-update">Update and restart</button>` : `<button class="btn btn-quiet" data-act="modal-close" data-uc="ver-close">Close</button>`;
+  return `<div class="scrim" data-act="modal-close"><div class="modal vmodal" role="dialog" aria-label="cezar version" data-stop="1"><div class="modal-h">${lockup()}<span class="grow"></span><button class="iconbtn" data-act="modal-close" aria-label="Close">${I('x', 's14')}</button></div><div class="modal-b">${body}</div><div class="modal-f"><span class="grow"></span>${acts}</div></div></div>`;
+}
+function healthBanner() {
+  const h = W.health; if (!h || (S.healthDismissed || {})[h.id]) return '';
+  return `<div class="hbanner" role="status" data-uc="health-banner">${I('alert', 's16')}<span class="grow"><b>${esc(h.t)}</b> ${esc(h.d)}</span><button class="btn btn-quiet btn-sm" data-act="health-fix" data-uc="health-fix">${esc(h.fix)}</button><button class="iconbtn" data-act="health-dismiss" data-uc="health-dismiss" aria-label="Dismiss" title="Dismiss">${I('x', 's14')}</button></div>`;
+}
+const modals = () => `${S.modal === 'new-ws' ? newWsModal() : ''}${S.modal === 'version' ? versionModal() : ''}`;
 function gsBack() { const b = S.gsBack || { view: 'home' }; S.view = b.view === 'gsettings' ? 'home' : b.view; S.goal = b.goal; S.tab = b.tab || 'chat'; if (b.mgr && W.mgrs[b.mgr]) S.mgr = b.mgr; if (b.ptab) S.ptab = b.ptab; if (S.view === 'goal' && (!M() || !M().goals[S.goal])) S.view = 'home'; }
 function applyTheme(v) {
   S.theme = v;
@@ -861,7 +876,7 @@ function gsettingsPage(phone) {
     notifications: row('Outside cezar', 'Each workspace sets what reaches you: decisions only, everything, or off.', '') + later('Quiet hours.'),
     projects: ALLKNOWN.map((p) => row(`<span class="mono">${p}</span>`, `In ${W.morder.filter((id) => W.mgrs[id].projects.some((x) => x[0] === p)).map((id) => W.mgrs[id].name).join(', ') || 'no workspace'}`, '')).join(''),
     privacy: row('Anonymous usage data', 'Off until you say yes.', '<span class="seg"><button aria-pressed="false" data-act="toast" data-v="In cezar this asks before sending anything.">On</button><button aria-pressed="true">Off</button></span>'),
-    about: row('cezar', `v${VERSION} · up to date`, ''),
+    about: row('cezar', `v${UPD().cur} · ${UPD().latest ? `v${UPD().latest} available` : 'up to date'}`, ''),
   }[cur];
   const title = (GS.find((x) => x[0] === cur) || GS[0])[1];
   return `<div class="gs ${phone ? 'gs-phone' : ''}" data-uc="gsettings">${phone ? '' : `<div class="gs-top"><button class="btn btn-ghost btn-sm" data-act="gs-back" data-uc="gs-back">${I('back', 's14')}Back</button><span class="grow"></span>${lockup()}</div>`}<div class="gs-cols">${nav}<div class="gs-body"><h2>${title}</h2><p class="soft gs-note">Global: for every workspace on this computer. A workspace’s own settings are behind ⚙ at its top right.</p>${body}</div></div></div>`;
@@ -1233,7 +1248,7 @@ function render() {
   const phone = isPhone();
   if (!W.morder.length) {
     const first = W.ob && !W.ob.done ? onboarding() : firstRun(phone);
-    root.innerHTML = phone ? `<div class="frame pframe"><div class="main pmain"><div class="pscreen"><div class="ptop"><span class="ptitle-c">${lockup()}</span></div>${first}</div>${phoneBar()}${toasts()}</div>${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>` : `<div class="frame"><div class="app nosidebar"><div class="main"><div class="bare-top">${lockup()}</div>${first}${toasts()}</div></div>${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
+    root.innerHTML = phone ? `<div class="frame pframe"><div class="main pmain"><div class="pscreen"><div class="ptop"><span class="ptitle-c">${lockup()}</span></div>${first}</div>${phoneBar()}${toasts()}</div>${modals()}${S.palette ? palette() : ''}</div>` : `<div class="frame"><div class="app nosidebar"><div class="main"><div class="bare-top">${lockup()}</div>${first}${toasts()}</div></div>${modals()}${S.palette ? palette() : ''}</div>`;
     lastVkey = ''; chrome(); return;
   }
   if (!W.mgrs[S.mgr]) S.mgr = W.morder[0];
@@ -1252,8 +1267,8 @@ function render() {
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
   const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : wsPage();
   if (!phone && S.view === 'gsettings') root.innerHTML = `<div class="frame"><div class="app nosidebar"><div class="main">${gsettingsPage()}${toasts()}</div></div></div>`;
-  else if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
-  else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.palette ? palette() : ''}</div>`;
+  else if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${healthBanner()}${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
+  else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${healthBanner()}${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
   for (const id in vals) { const e = document.getElementById(id); if (e) e.value = vals[id]; }
   root.querySelectorAll('[data-keep]').forEach((e) => { if (keep[e.dataset.keep] != null) e.scrollTop = keep[e.dataset.keep]; });
   const conv = root.querySelector('.conv');
@@ -1309,6 +1324,11 @@ function act(el) {
     case 'open-dec': { const d = m.decs[id]; if (!d) break; if (d.goal === '__ws') go('ws'); else go('goal', null, d.goal); break; }
     case 'ev': openRef(m, v); break;
     case 'p-back': phoneBack(); break;
+    case 'version': S.menu = null; S.modal = 'version'; S.flags.versionOpened = true; break;
+    case 'ver-channel': UPD().channel = v; break;
+    case 'ver-update': { const u = UPD(); u.updating = u.latest; S.flags.updating = true; later(1600, () => { u.cur = u.updating; u.latest = null; u.updating = null; S.flags.updated = true; }); break; }
+    case 'health-dismiss': S.healthDismissed = Object.assign({}, S.healthDismissed, { [W.health.id]: true }); S.flags.healthDismissed = true; break;
+    case 'health-fix': { const h = W.health; if (!h) break; W.health = null; toast(h.done); S.flags.healthFixed = true; break; }
     case 'more-menu': S.menu = S.menu === 'more' ? null : 'more'; S.flags.moreMenu = true; break;
     case 'theme': applyTheme(v); S.flags.theme = v; break;
     case 'gsettings': S.gsBack = { view: S.view, goal: S.goal, tab: S.tab, mgr: S.mgr, ptab: S.ptab }; S.menu = null; S.gsec = v || 'appearance'; S.view = 'gsettings'; S.ptab = 'manager'; S.flags.gsettings = true; break;
@@ -1473,7 +1493,9 @@ const UC = [
   { id: 'tour', grp: 'Workspaces', label: 'Visit all six workspaces', hint: 'Open Reviews, Notes, Mobile app, Triage and Docs site in the sidebar, then come back to Delivery. Each keeps its own goals and chats.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.visit_rv && S.flags.visit_nt && S.flags.visit_ma && S.flags.visit_tb && S.flags.visit_dk && S.mgr === 'dl') },
   { id: 'newws', grp: 'Workspaces', label: 'Create a new workspace', hint: 'Click New workspace at the bottom left, pick what it is for and create it. Watch its first goal start; when its first question arrives, its goal turns bold in the sidebar.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.newAsked },
   { id: 'settings', grp: 'Workspaces', label: 'Change how much a workspace does alone', hint: 'Open settings (top right) and pick another level. Projects, rules, notifications and memory are on the same page.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.autonomy },
-  { id: 'gsmenu', grp: 'Workspaces', label: 'Settings and more', hint: 'The ⚙ at the bottom of the sidebar opens what the cockpit’s footer has today: this computer at a glance, Global settings, Connect a phone, Tools, What’s new, Star, and the theme. Global settings opens its own page; Back returns here. On the phone it is under More.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.gsettings && S.view !== 'gsettings' },
+  { id: 'update', grp: 'Workspaces', label: 'A new version is out', hint: 'A subtle dot blinks on ⚙ at the bottom of the sidebar (on the phone, on More). Open it: the version row says v0.15.0 is available. Open it, read what changed and update.', need: () => hasUpdate(), setup: () => go('home', 'dl'), done: () => !!S.flags.updated },
+  { id: 'diskwarn', grp: 'Workspaces', label: 'Something is wrong on this computer', hint: 'cezar shows no “Healthy” line; only a problem appears, as a banner at the top. Free up the space, or dismiss it.', need: () => true, setup: () => { go('home', 'dl'); W.health = { id: 'disk', t: 'Low disk space.', d: '3.1 GB left on this computer; new tasks may fail to start their worktrees.', fix: 'Remove old worktrees', done: 'Removed 14 old worktrees and freed 6.2 GB. Their branches stay.' }; }, done: () => !!(S.flags.healthDismissed || S.flags.healthFixed) },
+  { id: 'gsmenu', grp: 'Workspaces', label: 'Settings and more', hint: 'The ⚙ at the bottom of the sidebar opens what the cockpit’s footer has today: this machine at a glance, Global Settings, Tools, What’s new, Star, the version, and the theme. Your phone sits beside it. Global Settings opens its own page; Back returns here. On the phone it is under More.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.gsettings && S.view !== 'gsettings' },
   { id: 'palette', grp: 'Workspaces', label: 'Find anything with ⌘K', hint: 'Press ⌘K (or click Search) and type 2318, then Enter. It opens the task with the changes.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.palNav },
   { id: 'empty', grp: 'Workspaces', label: 'Nothing needs you', hint: 'Docs site on a calm afternoon: nothing waits for you, and its goals keep moving.', need: () => W.morder.some((x) => !loudDecs(W.mgrs[x]).length && !W.mgrs[x].starting), setup: () => { const x = !loudDecs(W.mgrs.dk).length ? 'dk' : W.morder.find((y) => !loudDecs(W.mgrs[y]).length && !W.mgrs[y].starting); go('home', x); }, done: () => true },
 ];
