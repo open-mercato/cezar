@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { baseParam, patchHash, useViewedFiles } from './changes-review'
+import { baseParam, patchHash, useSentBase, useViewedFiles, type ChangesBase } from './changes-review'
 
 describe('baseParam', () => {
   it('sends nothing for a route default, so the request stays byte-identical', () => {
@@ -14,6 +14,21 @@ describe('baseParam', () => {
     expect(baseParam({ kind: 'ref', ref: ' release/v1 ' }, 'merge-base')).toBe('release/v1')
     expect(baseParam({ kind: 'ref', ref: '' }, 'merge-base')).toBeUndefined()
     expect(baseParam({ kind: 'ref', ref: '--output=x' }, 'merge-base')).toBeUndefined()
+  })
+})
+
+describe('useSentBase', () => {
+  it('keeps the last comparison while a ref is unfinished, instead of snapping to the default', () => {
+    const hook = renderHook(({ base }: { base: ChangesBase }) => useSentBase(base, 'merge-base'), {
+      initialProps: { base: { kind: 'worktree', ref: '' } },
+    })
+    expect(hook.result.current).toBe('worktree')
+    hook.rerender({ base: { kind: 'ref', ref: '' } })
+    expect(hook.result.current).toBe('worktree')
+    hook.rerender({ base: { kind: 'ref', ref: 'main' } })
+    expect(hook.result.current).toBe('main')
+    hook.rerender({ base: { kind: 'merge-base', ref: 'main' } })
+    expect(hook.result.current).toBeUndefined()
   })
 })
 

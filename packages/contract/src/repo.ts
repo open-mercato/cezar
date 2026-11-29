@@ -151,7 +151,8 @@ export type ChangesPayload = z.infer<typeof changesPayloadSchema>;
 
 /** Optional `?base=` of `GET /runs/:id/changes` and `GET /repo/changes` (#2248): `merge-base` (vs the base
  *  branch), `worktree` (uncommitted only), or any other value = a git ref compared at its merge-base with
- *  HEAD. Absent keeps each route's historical answer; the server rejects option-like refs. */
+ *  HEAD (a branch named `merge-base`/`worktree` is `refs/heads/<name>`). Absent keeps each route's
+ *  historical anchor; the server rejects option-like refs. */
 export const changesQuerySchema = z.object({
   base: z
     .string()

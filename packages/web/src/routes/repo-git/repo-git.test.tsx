@@ -286,6 +286,9 @@ describe('the repo view Changes segment', () => {
 
     fireEvent.click(document.querySelector('[data-slot="changes-base"] [data-kind="ref"]')!)
     fireEvent.change(screen.getByLabelText('Base ref'), { target: { value: 'release/v1' } })
+    // Typing alone sends nothing — no request (and 409) per prefix of the name.
+    expect(sent.some((r) => r.path.startsWith('/api/v1/repo/changes?base=rel'))).toBe(false)
+    fireEvent.keyDown(screen.getByLabelText('Base ref'), { key: 'Enter' })
     await waitFor(() => expect(sent.some((r) => r.path === '/api/v1/repo/changes?base=release%2Fv1')).toBe(true))
 
     const counter = () => document.querySelector('[data-slot="viewed-counter"]')?.textContent ?? ''

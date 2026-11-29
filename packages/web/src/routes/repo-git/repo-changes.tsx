@@ -10,9 +10,9 @@ import { cn } from '@/lib/utils'
 
 import { ChangesTree } from '../task-git/changes-tree'
 import {
-  baseParam,
   ChangesBaseSelect,
   TruncatedNote,
+  useSentBase,
   useViewedFiles,
   ViewedCounter,
   viewedScope,
@@ -37,9 +37,9 @@ export function RepoChangesSection() {
   // Default: the current branch against the project's base branch (#2248) — the same
   // committed + uncommitted view a PR shows. "Uncommitted only" is the old answer.
   const [base, setBase] = useState<ChangesBase>({ kind: 'merge-base', ref: '' })
-  const sendBase = baseParam(base, null)
-  const repo = useRepo()
   // An unfinished ref ("vs another ref…" with nothing typed) keeps showing the last answer.
+  const sendBase = useSentBase(base, null)
+  const repo = useRepo()
   const changes = useRepoChanges(sendBase ?? 'merge-base')
   const desktop = useIsDesktop()
 

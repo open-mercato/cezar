@@ -1,5 +1,5 @@
 import { CheckIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { queryScope } from '@open-mercato/cezar-api-client'
 import { cn } from '@/lib/utils'
@@ -25,6 +25,16 @@ export function baseParam(base: ChangesBase, defaultKind: BaseKind | null): stri
     return ref && !ref.startsWith('-') ? ref : undefined
   }
   return base.kind === defaultKind ? undefined : base.kind
+}
+
+/** `baseParam`, except that an unfinished ref (nothing committed yet) keeps the comparison last
+ *  sent instead of snapping back to the route default. */
+export function useSentBase(base: ChangesBase, defaultKind: BaseKind | null): string | undefined {
+  const next = baseParam(base, defaultKind)
+  const last = useRef(next)
+  const unfinished = base.kind === 'ref' && next === undefined
+  if (!unfinished) last.current = next
+  return unfinished ? last.current : next
 }
 
 const LABELS: Record<BaseKind, string> = {
@@ -61,16 +71,31 @@ export function ChangesBaseSelect({
           </button>
         ))}
       </span>
-      {value.kind === 'ref' ? (
-        <input
-          aria-label="Base ref"
-          placeholder="branch, tag or sha"
-          value={value.ref}
-          onChange={(event) => onChange({ ...value, ref: event.target.value })}
-          className="h-7 w-36 rounded-md border border-border bg-background px-1.5 font-mono text-xs"
-        />
-      ) : null}
+      {value.kind === 'ref' ? <RefInput value={value.ref} onCommit={(ref) => onChange({ ...value, ref })} /> : null}
     </span>
+  )
+}
+
+/** The typed ref is committed on Enter or blur — not per keystroke, which would request (and
+ *  409 on) every prefix of the name. */
+function RefInput({ value, onCommit }: { value: string; onCommit: (ref: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  const commit = () => {
+    if (draft !== value) onCommit(draft)
+  }
+  return (
+    <input
+      aria-label="Base ref"
+      placeholder="branch, tag or sha ⏎"
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') commit()
+      }}
+      className="h-7 w-36 rounded-md border border-border bg-background px-1.5 font-mono text-xs"
+    />
   )
 }
 

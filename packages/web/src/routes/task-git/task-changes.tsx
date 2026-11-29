@@ -25,9 +25,9 @@ import { RunHeader } from '../task-thread/run-header'
 import { RunUsage } from '../task-thread/run-usage'
 import { ChangesTree } from './changes-tree'
 import {
-  baseParam,
   ChangesBaseSelect,
   TruncatedNote,
+  useSentBase,
   useViewedFiles,
   ViewedCounter,
   viewedScope,
@@ -87,7 +87,7 @@ export function ChangesView({
   // The comparison base (#2248). The default is the task's own anchor, so a task that never touches
   // the switch sends the same request as before.
   const [base, setBase] = useState<ChangesBase>({ kind: 'merge-base', ref: '' })
-  const sendBase = baseParam(base, 'merge-base')
+  const sendBase = useSentBase(base, 'merge-base')
   const changes = useRunChanges(run.id, isRunActive(run.status), sendBase)
   const desktop = useIsDesktop()
 
