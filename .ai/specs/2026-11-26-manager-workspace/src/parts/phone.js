@@ -68,7 +68,8 @@ function phoneGoal(m) {
   const tasksBtn = ts.length || recs.length || g.kind === 'ongoing' ? `<button class="iconbtn ptasks-btn ${g.tabNew ? 'is-new' : ''}" data-act="p-tasks" data-uc="ptab-tasks" aria-label="Tasks: ${ts.length}${live ? `, ${live} running` : ''}" title="Tasks">${I('list')}<span>${ts.length}</span></button>` : '';
   const right = `${tasksBtn}${g.done ? '' : `<button class="iconbtn" data-act="goal-pause" data-uc="goal-pause" aria-label="${g.paused ? 'Resume goal' : 'Pause goal'}" title="${g.paused ? 'Resume goal' : 'Pause goal'}">${I(g.paused ? 'play' : 'pause')}</button>`}<span class="anchor"><button class="iconbtn" data-act="goal-menu" data-uc="goal-menu" aria-label="More for this goal">${I('more')}</button>${menu}</span>`;
   const nd = goalNeeds(m, g.id);
-  const jobs = g.kind === 'ongoing' ? `<p class="gjobs">${I('repeat', 's12')}Recurring${recs.length ? ` · ${recs.map((r) => esc(r.t)).join(' · ')}` : ''}</p>` : '';
+  const tj = recs.filter((r) => r.temp && !r.ended);
+  const jobs = g.kind === 'ongoing' ? `<p class="gjobs">${I('repeat', 's12')}Recurring${recs.length ? ` · ${recs.map((r) => esc(r.t)).join(' · ')}` : ''}</p>` : tj.length ? `<p class="gjobs">${I('refresh', 's12')}${tj.map((r) => esc(r.t)).join(' · ')}, until the goal ends</p>` : '';
   const head = `<div class="pghead">${jobs}<p class="pg-st">${esc(g.state)}${g.paused ? ' <span class="pz">Paused</span>' : ''}${g.done ? ` <span class="pz">Done ${esc(lc(g.done))}</span>` : ''}</p>${g.next && !g.done ? `<p class="pg-n ${nd ? 'you' : ''}">Next: ${esc(lc(g.next))}</p>` : ''}</div>`;
   const kind = I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14');
   return { html: `${ptop('Goals', g.title, `${kind} ${g.kind === 'ongoing' ? 'Recurring' : 'One-off'}`, right, others)}${head}<div class="conv" data-keep="conv-${g.id}">${g.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, g.id, 'goal') };

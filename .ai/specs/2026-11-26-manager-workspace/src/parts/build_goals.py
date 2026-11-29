@@ -40,7 +40,8 @@ USE_CASES = [
         ('first', 'Start from nothing', 'No workspace and no goal yet. Describe the first outcome and pick its projects; the goal opens on its own chat.'),
         ('ob-tasks', 'Existing user, first visit: tasks and projects', 'cezar proposes arranging your projects and tasks into one default workspace. Set it up, or set it up yourself.'),
         ('ob-auto', 'Existing user, first visit: with automations', 'Each automation becomes a job of a recurring goal; untick one before you accept.'),
-        ('ob-managers', 'Existing user, first visit: with managers', 'Each manager you had becomes a workspace of its own; what it did becomes a recurring goal.'),
+        ('ob-managers', 'Existing user, first visit: with managers', 'Each manager you had becomes a recurring goal in the workspace that can see its projects.'),
+        ('newproject', 'A new project appears', 'The default workspace asks before adding a project that appears later.'),
         ('existing', 'An existing user’s default workspace', 'Every project in one default workspace, opening on its chat, with the first goal one tap away.'),
         ('wsprojects', 'Manage a workspace’s projects', 'A regular workspace sees only its own projects: add, remove or switch to read only, from the workspace itself.'),
     ]),
@@ -62,6 +63,7 @@ USE_CASES = [
         ('single', 'A goal with one task', 'Its task sits in the panel, one click from its changes.'),
         ('evidence', 'From a question to its evidence and back', '“See the changes” opens the diff with the question still below it.'),
         ('jobs', 'Add a job to a recurring goal', '“Keep main green” runs nightly tests and an hourly smoke test; add a third job at its own interval.'),
+        ('tempjob', 'A temporary job on a one-off goal', 'The checkout goal checks #2318 every hour; the job ends when the goal does.'),
         ('tokens', 'Run out of tokens', 'With no backup agent, Mobile app sleeps until its limit resets; the message links to the agent settings.'),
         ('recurring', 'A recurring job reports in', 'The hourly smoke test turns its goal white; its runs live under Recurring.'),
         ('manytasks', 'A goal with hundreds of tasks', 'Hundreds of reviews in one goal: the panel keeps to what is running and the latest three; “All tasks” keeps the full record, with filters and search.'),
@@ -112,36 +114,43 @@ USE_CASES = [
 
 # The model every screen follows (round 3c). Shown above the prototype's controls; not part of the design.
 TERMS = [
-    ('Workspace', 'A place for one area of work, run by one manager.', 'Its projects, rules, memory, the workspace chat, its goals', 'Contains goals. Top level.', 'You create it and pick its projects; its manager runs it.'),
-    ('Manager', 'The agent that runs one workspace. Each workspace has exactly one.', 'Planning, starting tasks, routine answers within the rules, asking you', 'Belongs to its workspace', 'The manager acts; you steer it in the chats.'),
-    ('Project', 'A repository a workspace can see, with read or write access.', 'Nothing; it is code', 'Can be in several workspaces. The default workspace sees all of them.', 'You add or remove it in the workspace (Manage).'),
-    ('Goal', 'An outcome you want, with a chat of its own. One-off ◎ (done once) or recurring ⟳ (keeps going).', 'Its chat, its questions, its tasks; if recurring, its jobs', 'Inside one workspace. Contains jobs and tasks.', 'You state it; the manager works toward it and asks you.'),
-    ('Job', 'A schedule or trigger on a recurring goal: “every night at 02:00”, “when a review is requested”.', 'When work starts again, without you', 'Inside one recurring goal. Each run that needs an agent starts a task; a light check only records its run.', 'The job starts runs; you turn it on, pause or add one.'),
-    ('Task', 'One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.', 'Its changes, its pull request or change on main, its log', 'Inside exactly one goal. Started by the manager, by a job, or by you through the chat.', 'The task’s agent does the work; you can write to it.'),
-    ('Question', 'Something a goal or the workspace waits on you for, in its reply box, one at a time.', 'Nothing moves on that point until you answer', 'Inside a goal or the workspace chat', 'You answer, write your own answer, or let the manager decide.'),
+    ('Workspace', 'A group of goals that share settings. It does not own work itself.', 'Shared settings: project access, rules, notifications, the agent and accounts, memory', 'Top level. Contains goals and the workspace chat.', 'You create it, pick its projects and change its settings.'),
+    ('Workspace chat', 'The workspace’s own chat, for setup and quick questions.', 'Adding projects, rules and jobs; turning new work into a goal', 'Inside a workspace', 'Its manager answers a question itself and starts no task; new work becomes a goal after you confirm.'),
+    ('Goal', 'An outcome you want. It owns the work and acts like a manager for it.', 'Its chat, its questions, its tasks and its jobs; talking to you; starting tasks and jobs', 'Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.', 'Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.'),
+    ('Manager', 'The agent behind a chat: the one that plans, decides and talks to you.', 'Nothing of its own: it acts for its goal, or for the workspace chat', 'Every goal has one; so does the workspace chat. All run on the workspace’s agent setting.', 'It acts within the workspace’s rules and the goal’s settings.'),
+    ('Project', 'A repository a workspace can see, with read or write access.', 'Nothing; it is code', 'Can be in several workspaces. A new project is never added on its own: the workspace asks you.', 'You add or remove it (Manage, or the question when it appears).'),
+    ('Job', 'A schedule or trigger that starts work again without you: “every night at 02:00”, “when a review is requested”.', 'When the next run starts', 'Inside one goal. Recurring goals keep their jobs; on a one-off goal a job is temporary and ends with the goal.', 'The job starts runs; you add, pause or turn it on.'),
+    ('Task', 'One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.', 'Its changes, its pull request or change on main, its log', 'Inside exactly one goal; listed in All tasks', 'Its agent does the work; started by the goal or one of its jobs.'),
+    ('Light check', 'A job run that needs no agent, like the hourly smoke test.', 'A pass or fail', 'Shows only in its job’s runs, not in All tasks', 'The job runs it.'),
+    ('Question', 'Something a goal or the workspace chat waits on you for, in its reply box, one at a time.', 'Nothing moves on that point until you answer', 'Inside a goal or the workspace chat', 'You answer, write your own answer, or let the manager decide.'),
     ('Approval', 'A question whose yes changes something outside cezar: merge, send a review, turn on a job, write through a connector.', 'The last step before anything leaves cezar', 'A kind of question', 'Only you; it always takes a second click.'),
     ('Review task', 'A task that reads a pull request and reports findings. In Reviews it drafts the review you send.', 'Findings, draft comments, a suggested verdict', 'A task, inside a goal', 'Its agent drafts; you accept, edit or dismiss each comment.'),
-    ('Sending reviews', 'A per-project setting in a reviews workspace: “Ask before sending” or “Send automatically”.', 'Whether a drafted review needs your approval', 'A workspace setting, per project', 'You choose it; with “Send automatically” the manager sends.'),
-    ('Rule', 'A standing instruction for a workspace’s manager. A locked rule cannot be switched off.', 'What the manager may do alone', 'Inside a workspace', 'You add it (settings or chat); the manager follows it.'),
-    ('Memory', 'Facts the manager keeps between sessions.', 'Context for its next decisions', 'Inside a workspace', 'The manager writes it; you can make it forget.'),
-    ('Automation', 'What cezar has today: a schedule or poll that launches tasks. In this model it is a job.', '—', 'On a first visit, each automation becomes a job of a recurring goal.', 'Onboarding moves it; nothing about how it runs changes.'),
+    ('Sending reviews', 'A per-project workspace setting: “Ask before sending” or “Send automatically”.', 'Whether a drafted review needs your approval', 'A workspace setting, per project', 'You choose; with “Send automatically” the goal sends.'),
+    ('Rule', 'A standing instruction for every goal in a workspace. A locked rule cannot be switched off.', 'What the goals may do alone', 'Inside a workspace', 'You add it; every goal follows it.'),
+    ('Memory', 'Facts kept between sessions, shared by the goals of a workspace.', 'Context for the next decisions', 'Inside a workspace', 'Goals write it; you can make it forget.'),
+    ('Earlier work', 'A done goal that holds what cezar did before the manager view.', 'The pre-manager history, for the record', 'Inside the default workspace', 'Nobody: nothing in it re-runs.'),
+    ('Automation, manager (today)', 'What cezar has today: automations launch tasks; managers watch projects.', '—', 'On a first visit an automation becomes a job of a recurring goal, and a manager becomes a goal, in the workspace that can see its projects.', 'Onboarding moves them; how they run does not change.'),
 ]
 CHOICES = [
-    'A workspace has exactly one manager. An existing manager therefore becomes a workspace of its own on a first visit, and what it did becomes a recurring goal there.',
-    '“Automation” is today’s word. Here it is a job, and a job always belongs to a recurring goal. A one-off goal has no jobs.',
-    'A task belongs to exactly one goal. The workspace chat starts goals; it does not start tasks of its own.',
-    'A job run that needs an agent is a task, listed in All tasks. A light check (the smoke test) only records its run, and starts a task when it fails.',
+    'The goal is the unit that owns work: it talks to you, starts tasks and jobs. A workspace only groups goals and shares settings.',
+    '“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.',
+    'An existing manager becomes a goal, in the workspace whose project access covers its projects.',
+    'A workspace never adds a project by itself. When a new one appears, it asks you.',
+    'A one-off goal can have a temporary job (“check every hour until #2318 merges”); the job ends with the goal, and the goal stays one-off.',
+    'Light checks show only as job runs. Everything else a job starts is a task, listed in All tasks.',
+    'A question in the workspace chat that belongs to no goal is answered by its manager, with no task.',
     '“Approval” is a yes that changes something outside cezar, always with a second click. A document is “accepted”. “Review” is only a review task and the review you send.',
 ]
 def concepts_html():
     rows = ''.join('<div class="cx-t"><h4>%s</h4><p>%s</p><dl><dt>Owns</dt><dd>%s</dd><dt>Where</dt><dd>%s</dd><dt>Who acts</dt><dd>%s</dd></dl></div>' % tuple(html.escape(x) for x in t) for t in TERMS)
     tree = ('<pre class="cx-tree" aria-label="Structure">'
-            '<b>Workspace</b>   one manager · projects · rules · memory · workspace chat\n'
-            '└─ <b>Goal</b>     one-off ◎ or recurring ⟳ · its chat · its questions\n'
-            '   ├─ <b>Job</b>   recurring goals only · a schedule or trigger\n'
-            '   │   └─ starts tasks\n'
+            '<b>Workspace</b>   shared settings: projects · rules · agent · memory\n'
+            '│           workspace chat: setup and quick answers, no tasks\n'
+            '└─ <b>Goal</b>     owns the work · its manager and chat · one-off ◎ or recurring ⟳\n'
+            '   ├─ <b>Job</b>   schedule or trigger · on a one-off goal, ends with it\n'
+            '   │   └─ starts tasks (light checks are only runs)\n'
             '   └─ <b>Task</b>  one agent session · a pull request or a change on main</pre>')
-    who = '<p class="cx-who"><b>Who acts:</b> you state goals and answer questions · the manager plans and starts tasks · jobs start runs · tasks do the work.</p>'
+    who = '<p class="cx-who"><b>Who acts:</b> you state goals, answer questions and set the workspace · a goal’s manager plans, starts tasks and jobs · jobs start runs · tasks do the work.</p>'
     ch = '<h3>Choices made</h3><ol class="cx-ch">%s</ol>' % ''.join('<li>%s</li>' % html.escape(c) for c in CHOICES)
     return ('<div class="cx-line"><span class="soft">Structure</span> <b>Workspace</b> › <b>Goal</b> › <b>Job</b> / <b>Task</b>'
             '<button class="btn btn-ghost btn-sm" type="button" id="concepts-open" aria-expanded="false" aria-controls="concepts">Concepts</button></div>'
@@ -226,13 +235,14 @@ def index_page():
 <p class="bigs"><a class="big" href="%s">Open the desktop prototype →</a> <a class="big ghost" href="manager-goals-phone.html">Open the phone prototype →</a></p>
 <h2>Concepts</h2>
 <p>One model for every screen; the prototype pages show it above their controls (“Concepts”).</p>
-<pre class="cx-tree">Workspace   one manager · projects · rules · memory · workspace chat
-└─ Goal     one-off or recurring · its chat · its questions
-   ├─ Job   recurring goals only · a schedule or trigger, starts tasks
+<pre class="cx-tree">Workspace   shared settings: projects · rules · agent · memory
+│           workspace chat: setup and quick answers, no tasks
+└─ Goal     owns the work · its manager and chat · one-off or recurring
+   ├─ Job   schedule or trigger · on a one-off goal, ends with it
    └─ Task  one agent session · a pull request or a change on main</pre>
 <h2>New in this round: chat first, tasks to the side</h2>
 <ul>
-<li><b>Onboarding an existing user.</b> On a first visit to the manager view, cezar shows what it found (projects, tasks, automations, managers) and what it would create: one default workspace with every project, workspaces made from your managers, jobs made from your automations, open tasks in “Finish open work” and the rest kept in “Earlier work”. One click sets it up; “Set it up myself” leads to the empty start. Adjust any line first.</li>
+<li><b>Onboarding an existing user.</b> On a first visit to the manager view, cezar shows what it found (projects, tasks, automations, managers) and what it would create: one default workspace with every project, goals made from your managers, jobs made from your automations, open tasks in “Finish open work” and the rest kept in “Earlier work”. One click sets it up; “Set it up myself” leads to the empty start. Adjust any line first.</li>
 <li><b>A first run.</b> With no workspace and no goal, cezar asks for one outcome and its projects; a workspace is made for them and the goal opens on its chat. An existing user instead lands in one default workspace with every project.</li>
 <li><b>No workspace overview.</b> A workspace opens on its chat; the sidebar lists its goals. A regular workspace sees only its own projects, managed right there (Manage, next to them).</li>
 <li><b>A goal is its chat.</b> No tabs and no “Chat” label. Its tasks sit in a panel on the right that folds away and scrolls; code changes are pinned on top, your pull requests first, with stacks shown, and a search finds a task or pull request. Reviews are not code changes.</li>
