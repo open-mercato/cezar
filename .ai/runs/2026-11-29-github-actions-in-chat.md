@@ -25,7 +25,7 @@ A dispatch on an older GitHub or gh may return no run ID. Wait for a later concr
 
 ### Phase 1: Observe workflow runs
 
-- [ ] 1.1 Add run detection and the status read
+- [x] 1.1 Add run detection and the status read — d2e5016d3
 
 ### Phase 2: Show workflow runs in chat
 
