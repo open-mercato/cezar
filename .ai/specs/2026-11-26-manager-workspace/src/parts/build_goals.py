@@ -39,8 +39,8 @@ USE_CASES = [
     ('Start', [
         ('first', 'Start from nothing', 'No workspace and no goal yet. Describe the first outcome and pick its projects; the goal opens on its own chat.'),
         ('ob-tasks', 'Existing user, first visit: tasks and projects', 'cezar proposes arranging your projects and tasks into one default workspace. Set it up, or set it up yourself.'),
-        ('ob-auto', 'Existing user, first visit: with automations', 'Automations become jobs in recurring goals; untick one before you accept.'),
-        ('ob-managers', 'Existing user, first visit: with managers', 'A manager you had becomes a goal, another its own workspace.'),
+        ('ob-auto', 'Existing user, first visit: with automations', 'Each automation becomes a job of a recurring goal; untick one before you accept.'),
+        ('ob-managers', 'Existing user, first visit: with managers', 'Each manager you had becomes a workspace of its own; what it did becomes a recurring goal.'),
         ('existing', 'An existing user’s default workspace', 'Every project in one default workspace, opening on its chat, with the first goal one tap away.'),
         ('wsprojects', 'Manage a workspace’s projects', 'A regular workspace sees only its own projects: add, remove or switch to read only, from the workspace itself.'),
     ]),
@@ -50,7 +50,7 @@ USE_CASES = [
         ('ghmerge', 'Merge on GitHub instead', 'Merge it on GitHub; when the merge lands there, the question here closes by itself.'),
         ('onebyone', 'Answer two questions, one by one', 'Mobile app › Notifications v2 asks two things; the second takes the first one’s place.'),
         ('delegate', 'Let the workspace decide', 'Triage asks about 12 stale issues; “You decide” takes its recommendation.'),
-        ('enable', 'Turn on an automation', 'Weekly dependency updates stay off until your second click.'),
+        ('enable', 'Turn on a job', 'Weekly dependency updates stay off until your second click.'),
         ('design', 'Review a finished design', 'Open the design in the task’s tab; accept it or write what should change, and a revision comes back.'),
         ('retry', 'Retry a failed task', 'The cart badge fix failed; retry it on the CI image and watch it report back.'),
         ('signin', 'Sign in again', 'Mobile app’s App Store Connect session expired; the upload resumes after you sign in.'),
@@ -89,7 +89,7 @@ USE_CASES = [
         ('ar-ask', 'Ask the draft to check something', '“Check the migration too” adds a comment marked New under the migration’s line.'),
         ('ar-teach', 'Teach it what not to suggest', 'Dismiss a nit and choose “Don’t suggest this again”: it becomes a rule.'),
         ('ar-mode', 'Send one project’s reviews automatically', 'Per project: admin-web sends as drafted, billing-api still waits for your accept.'),
-        ('ar-auto', 'The automation drafts a new request', '#817 is checked out, tested and drafted while you watch; its page shows how much of its drafts you kept.'),
+        ('ar-auto', 'A job drafts a new review', '#817 is checked out, tested and drafted while you watch; its page shows how much of its drafts you kept.'),
     ]),
     ('Notes: changes go straight to main', [
         ('nt-landed', 'See what changed on main', 'No pull request, no merge: each change lands on main, and its card names every doc it touched.'),
@@ -109,6 +109,57 @@ USE_CASES = [
         ('empty', 'Nothing needs you', 'Docs site on a calm afternoon.'),
     ]),
 ]
+
+# The model every screen follows (round 3c). Shown above the prototype's controls; not part of the design.
+TERMS = [
+    ('Workspace', 'A place for one area of work, run by one manager.', 'Its projects, rules, memory, the workspace chat, its goals', 'Contains goals. Top level.', 'You create it and pick its projects; its manager runs it.'),
+    ('Manager', 'The agent that runs one workspace. Each workspace has exactly one.', 'Planning, starting tasks, routine answers within the rules, asking you', 'Belongs to its workspace', 'The manager acts; you steer it in the chats.'),
+    ('Project', 'A repository a workspace can see, with read or write access.', 'Nothing; it is code', 'Can be in several workspaces. The default workspace sees all of them.', 'You add or remove it in the workspace (Manage).'),
+    ('Goal', 'An outcome you want, with a chat of its own. One-off ◎ (done once) or recurring ⟳ (keeps going).', 'Its chat, its questions, its tasks; if recurring, its jobs', 'Inside one workspace. Contains jobs and tasks.', 'You state it; the manager works toward it and asks you.'),
+    ('Job', 'A schedule or trigger on a recurring goal: “every night at 02:00”, “when a review is requested”.', 'When work starts again, without you', 'Inside one recurring goal. Each run that needs an agent starts a task; a light check only records its run.', 'The job starts runs; you turn it on, pause or add one.'),
+    ('Task', 'One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.', 'Its changes, its pull request or change on main, its log', 'Inside exactly one goal. Started by the manager, by a job, or by you through the chat.', 'The task’s agent does the work; you can write to it.'),
+    ('Question', 'Something a goal or the workspace waits on you for, in its reply box, one at a time.', 'Nothing moves on that point until you answer', 'Inside a goal or the workspace chat', 'You answer, write your own answer, or let the manager decide.'),
+    ('Approval', 'A question whose yes changes something outside cezar: merge, send a review, turn on a job, write through a connector.', 'The last step before anything leaves cezar', 'A kind of question', 'Only you; it always takes a second click.'),
+    ('Review task', 'A task that reads a pull request and reports findings. In Reviews it drafts the review you send.', 'Findings, draft comments, a suggested verdict', 'A task, inside a goal', 'Its agent drafts; you accept, edit or dismiss each comment.'),
+    ('Sending reviews', 'A per-project setting in a reviews workspace: “Ask before sending” or “Send automatically”.', 'Whether a drafted review needs your approval', 'A workspace setting, per project', 'You choose it; with “Send automatically” the manager sends.'),
+    ('Rule', 'A standing instruction for a workspace’s manager. A locked rule cannot be switched off.', 'What the manager may do alone', 'Inside a workspace', 'You add it (settings or chat); the manager follows it.'),
+    ('Memory', 'Facts the manager keeps between sessions.', 'Context for its next decisions', 'Inside a workspace', 'The manager writes it; you can make it forget.'),
+    ('Automation', 'What cezar has today: a schedule or poll that launches tasks. In this model it is a job.', '—', 'On a first visit, each automation becomes a job of a recurring goal.', 'Onboarding moves it; nothing about how it runs changes.'),
+]
+CHOICES = [
+    'A workspace has exactly one manager. An existing manager therefore becomes a workspace of its own on a first visit, and what it did becomes a recurring goal there.',
+    '“Automation” is today’s word. Here it is a job, and a job always belongs to a recurring goal. A one-off goal has no jobs.',
+    'A task belongs to exactly one goal. The workspace chat starts goals; it does not start tasks of its own.',
+    'A job run that needs an agent is a task, listed in All tasks. A light check (the smoke test) only records its run, and starts a task when it fails.',
+    '“Approval” is a yes that changes something outside cezar, always with a second click. A document is “accepted”. “Review” is only a review task and the review you send.',
+]
+def concepts_html():
+    rows = ''.join('<div class="cx-t"><h4>%s</h4><p>%s</p><dl><dt>Owns</dt><dd>%s</dd><dt>Where</dt><dd>%s</dd><dt>Who acts</dt><dd>%s</dd></dl></div>' % tuple(html.escape(x) for x in t) for t in TERMS)
+    tree = ('<pre class="cx-tree" aria-label="Structure">'
+            '<b>Workspace</b>   one manager · projects · rules · memory · workspace chat\n'
+            '└─ <b>Goal</b>     one-off ◎ or recurring ⟳ · its chat · its questions\n'
+            '   ├─ <b>Job</b>   recurring goals only · a schedule or trigger\n'
+            '   │   └─ starts tasks\n'
+            '   └─ <b>Task</b>  one agent session · a pull request or a change on main</pre>')
+    who = '<p class="cx-who"><b>Who acts:</b> you state goals and answer questions · the manager plans and starts tasks · jobs start runs · tasks do the work.</p>'
+    ch = '<h3>Choices made</h3><ol class="cx-ch">%s</ol>' % ''.join('<li>%s</li>' % html.escape(c) for c in CHOICES)
+    return ('<div class="cx-line"><span class="soft">Structure</span> <b>Workspace</b> › <b>Goal</b> › <b>Job</b> / <b>Task</b>'
+            '<button class="btn btn-ghost btn-sm" type="button" id="concepts-open" aria-expanded="false" aria-controls="concepts">Concepts</button></div>'
+            '<aside class="concepts" id="concepts" hidden aria-label="Concepts"><div class="cx-h"><h2>Concepts</h2><span class="soft">The model every screen uses. Not part of the design.</span>'
+            '<button class="btn btn-ghost btn-sm" type="button" id="concepts-close" aria-label="Close concepts">Close</button></div>'
+            + tree + who + '<div class="cx-grid">' + rows + '</div>' + ch + '</aside>')
+CONCEPTS_JS = """<script>
+(function () {
+  var box = document.getElementById('concepts'), open = document.getElementById('concepts-open'); if (!box || !open) return;
+  function set(v) { box.hidden = !v; open.setAttribute('aria-expanded', String(v)); if (v) box.scrollTop = 0; }
+  window.__concepts = function (v) { set(v == null ? box.hidden : v); };
+  open.addEventListener('click', function () { set(box.hidden); });
+  document.getElementById('concepts-close').addEventListener('click', function () { set(false); open.focus(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !box.hidden) { set(false); e.stopPropagation(); } }, true);
+})();
+</script>
+"""
+
 
 HEAD = '''<!doctype html>
 <html lang="en">
@@ -149,6 +200,7 @@ def proto_page(phone=False):
     body = topbar(PHONE if phone else PROTO) + '''<main class="wrapdoc%s">''' % (' phonedoc' if phone else '') + '''
 <h1 class="ptitle">Workspaces, goals, and a chat for each</h1>
 <p class="lede">Six workspaces on one afternoon; “Start from nothing” shows the first run. Every goal holds its tasks, pull requests, files and recurring work, and has its own chat; questions wait in its reply box. Click anything: what you do sticks, and new things arrive while you work, about one every twenty seconds. Pick a scenario for a one-line hint.</p>
+''' + concepts_html() + '''
 <div class="ctl"><span>Time</span><span class="clock" id="clock">12:10</span><button class="btn btn-quiet" id="next" type="button">Next event</button><button class="btn btn-ghost" id="auto" type="button" aria-pressed="true">Stop the clock</button><button class="btn btn-ghost" id="reset" type="button">Start the afternoon over</button><span id="left"></span></div>
 <button class="btn btn-quiet uc-toggle" id="uc-toggle" type="button" aria-expanded="false">Scenarios</button>
 <div class="uc" id="uc" aria-label="Scenarios"></div>
@@ -159,7 +211,7 @@ def proto_page(phone=False):
     title = 'Workspaces and goals · %s prototype · design (2026-11-26)' % ('phone' if phone else 'desktop')
     pre = "<script>window.PROTO_LAYOUT = 'phone';</script>\n" if phone else ''
     return (HEAD.format(title=title, css=CSS) + SVG + body + pre
-            + '<script>\n' + JS + '\n</script>\n</body>\n</html>\n')
+            + '<script>\n' + JS + '\n</script>\n' + CONCEPTS_JS + '</body>\n</html>\n')
 
 
 def index_page():
@@ -172,9 +224,15 @@ def index_page():
 <h1>Workspaces, goals, and a chat for each</h1>
 <p>One deep, clickable desktop prototype. A workspace has a manager, a workspace chat for setting things up, and goals. Every task, pull request, file, recurring job and question belongs to a goal, and each goal has its own chat, so updates about one thing never bury another.</p>
 <p class="bigs"><a class="big" href="%s">Open the desktop prototype →</a> <a class="big ghost" href="manager-goals-phone.html">Open the phone prototype →</a></p>
+<h2>Concepts</h2>
+<p>One model for every screen; the prototype pages show it above their controls (“Concepts”).</p>
+<pre class="cx-tree">Workspace   one manager · projects · rules · memory · workspace chat
+└─ Goal     one-off or recurring · its chat · its questions
+   ├─ Job   recurring goals only · a schedule or trigger, starts tasks
+   └─ Task  one agent session · a pull request or a change on main</pre>
 <h2>New in this round: chat first, tasks to the side</h2>
 <ul>
-<li><b>Onboarding an existing user.</b> On a first visit to the manager view, cezar shows what it found (projects, tasks, automations, managers) and what it would create: one default workspace with every project, goals made from your managers and automations, open tasks in “Finish open work” and the rest kept in “Earlier work”. One click sets it up; “Set it up myself” leads to the empty start. Adjust any line first.</li>
+<li><b>Onboarding an existing user.</b> On a first visit to the manager view, cezar shows what it found (projects, tasks, automations, managers) and what it would create: one default workspace with every project, workspaces made from your managers, jobs made from your automations, open tasks in “Finish open work” and the rest kept in “Earlier work”. One click sets it up; “Set it up myself” leads to the empty start. Adjust any line first.</li>
 <li><b>A first run.</b> With no workspace and no goal, cezar asks for one outcome and its projects; a workspace is made for them and the goal opens on its chat. An existing user instead lands in one default workspace with every project.</li>
 <li><b>No workspace overview.</b> A workspace opens on its chat; the sidebar lists its goals. A regular workspace sees only its own projects, managed right there (Manage, next to them).</li>
 <li><b>A goal is its chat.</b> No tabs and no “Chat” label. Its tasks sit in a panel on the right that folds away and scrolls; code changes are pinned on top, your pull requests first, with stacks shown, and a search finds a task or pull request. Reviews are not code changes.</li>
@@ -188,7 +246,7 @@ def index_page():
 <h2>Earlier in round 2: assisted review</h2>
 <ul>
 <li><b>A phone version.</b> The same prototype, the same afternoon and the same scenarios, drawn as stacked screens: workspaces, then a workspace’s goals, then a goal’s chat with Tasks one tap away. Questions still wait in the reply box at the bottom. On a phone, the desktop link opens it too.</li>
-<li><b>A sixth workspace, Reviews.</b> An automation finds the reviews requested from you, checks each branch out, runs the changed tests and drafts a summary, line comments and a verdict. It posts nothing: “Never post on GitHub without my send” is a locked rule.</li>
+<li><b>A sixth workspace, Reviews.</b> A job finds the reviews requested from you, checks each branch out, runs the changed tests and drafts a summary, line comments and a verdict. It posts nothing: “Never post on GitHub without my send” is a locked rule.</li>
 <li><b>A draft review is a tab of its own.</b> The task opens on “Draft review”: the summary you can edit, a bar that counts what is left to decide, the files, and the diff with each comment under its line. Files without comments stay folded.</li>
 <li><b>Every comment is yours to decide.</b> Accept, edit in place or dismiss; “Why?” shows the evidence (the failing test, the fixture, your memory). Dismissing offers Undo and “Don’t suggest this again”, which adds a rule. Click a line number to add your own.</li>
 <li><b>Sending sits in the reply box.</b> On the draft it asks “Send 3 comments and request changes?”, notes what is undecided and will not be sent, and lets you change the verdict; posting takes a second click. From the chat it offers Open the draft, or Accept all and send.</li>

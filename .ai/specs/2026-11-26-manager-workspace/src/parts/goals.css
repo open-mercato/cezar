@@ -867,3 +867,29 @@ svg.i.s20{width:20px;height:20px}
 .fr-note{font-size:13.5px;color:var(--muted-foreground);border-left:2px solid var(--violet);padding-left:10px}
 .pframe .onboard .fr-in{padding:18px 16px 30px}
 .pframe .ob-acts{flex-direction:column;align-items:stretch}
+/* Concepts: prototype documentation above the controls, not part of the design */
+.cx-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px;font-size:13px;color:var(--muted-foreground)}
+.cx-line b{color:var(--foreground);font-weight:600}
+.cx-line .btn{margin-left:4px;border:1px solid var(--border)}
+.concepts{position:fixed;top:0;right:0;bottom:0;width:min(620px,100%);z-index:990;overflow:auto;background:var(--card-2);border-left:1px solid var(--border);box-shadow:var(--shadow-modal);padding:18px 22px 40px}
+body.has-devbar .concepts{top:38px}
+.concepts[hidden]{display:none}
+.cx-h{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0 0 12px}
+.cx-h h2{margin:0;font-size:20px}
+.cx-h .btn{margin-left:auto}
+.cx-tree{font:12.5px/1.7 var(--mono);background:var(--background);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:0 0 10px;overflow:auto;color:var(--muted-foreground);white-space:pre}
+.cx-tree b{color:var(--foreground)}
+.cx-who{font-size:13px;color:var(--muted-foreground);margin:0 0 14px}
+.cx-who b{color:var(--foreground)}
+.cx-grid{display:flex;flex-direction:column;gap:2px}
+.cx-t{border-top:1px solid var(--border);padding:10px 0}
+.cx-t h4{margin:0 0 2px;font-size:14px}
+.cx-t p{margin:0 0 6px;font-size:13.5px}
+.cx-t dl{display:grid;grid-template-columns:76px minmax(0,1fr);gap:2px 10px;margin:0;font-size:12.5px}
+.cx-t dt{color:var(--soft-foreground)}
+.cx-t dd{margin:0;color:var(--muted-foreground)}
+.concepts h3{font-size:14px;margin:18px 0 6px}
+.cx-ch{margin:0;padding-left:18px;font-size:13px;color:var(--muted-foreground);line-height:1.55}
+.cx-ch li{margin:0 0 6px}
+@media (max-width:720px){.cx-line{padding:0 10px}.concepts{padding:14px 14px 40px}body.has-devbar .cx-line{display:none}}
+@media (max-width:720px){.cx-tree{font-size:10.5px;padding:8px}}

@@ -7,13 +7,14 @@ body.has-devbar .doc-top{top:38px}
 #devbar button,#devbar a{flex:none;height:26px;display:inline-flex;align-items:center;border-radius:6px;border:1px solid #6b5a1e;background:transparent;color:#f5e6b8;font:inherit;padding:0 9px;cursor:pointer;text-decoration:none}
 #devbar a[aria-current="page"]{background:#e7c64f;color:#1a1505;border-color:#e7c64f}
 #devbar .db-sep{flex:1}
-@media (max-width:720px){#devbar{gap:5px;padding:0 6px;font-size:12px}#devbar button,#devbar a{padding:0 7px}#devbar .db-tag{font-size:9.5px;padding:3px 4px}#devbar .db-next{display:none}body.has-devbar .doc-top,body.has-devbar .ctl,body.has-devbar .uc-toggle,body.has-devbar .uc{display:none!important}body.has-devbar .wrapdoc{padding-top:6px}body.has-devbar .frame,body.has-devbar .frame.pframe{height:calc(100dvh - 42px)}}
+@media (max-width:720px){#devbar a[aria-current="page"]{display:none}#devbar select{min-width:110px}#devbar{gap:5px;padding:0 6px;font-size:12px}#devbar button,#devbar a{padding:0 7px}#devbar .db-tag{font-size:9.5px;padding:3px 4px}#devbar .db-next{display:none}body.has-devbar .doc-top,body.has-devbar .ctl,body.has-devbar .uc-toggle,body.has-devbar .uc{display:none!important}body.has-devbar .wrapdoc{padding-top:6px}body.has-devbar .frame,body.has-devbar .frame.pframe{height:calc(100dvh - 42px)}}
 </style>
 <div id="devbar" role="toolbar" aria-label="Prototype controls (not part of the design)">
 <span class="db-tag" title="Prototype controls, not part of the design">Proto</span>
 <select id="db-uc" aria-label="Jump to a scenario"><option value="">Jump to a scenario…</option></select>
 <button type="button" class="db-next" id="db-next" title="Fire the next scripted event">Next event</button>
 <button type="button" id="db-reset" title="Start the afternoon over">Reset</button>
+<button type="button" id="db-concepts" title="What each term means">Concepts</button>
 <span class="db-sep"></span>
 <a id="db-desk" href="manager-goals-desktop.html">Desktop</a>
 <a id="db-phone" href="manager-goals-phone.html">Phone</a>
@@ -45,6 +46,7 @@ body.has-devbar .doc-top{top:38px}
     if (onProto) { location.hash = 'uc=' + sel.value; if (window.__proto && window.__proto.S.scn === sel.value) window.dispatchEvent(new HashChangeEvent('hashchange')); }
     else location.href = 'manager-goals-desktop.html#uc=' + sel.value;
   });
+  document.getElementById('db-concepts').addEventListener('click', function () { if (window.__concepts) window.__concepts(); else location.href = 'manager-goals-desktop.html'; });
   document.getElementById('db-next').addEventListener('click', function () { var b = document.getElementById('next'); if (b) b.click(); else location.href = 'manager-goals-desktop.html'; });
   document.getElementById('db-reset').addEventListener('click', function () {
     var b = document.getElementById('reset'); if (!b) { location.reload(); return; }

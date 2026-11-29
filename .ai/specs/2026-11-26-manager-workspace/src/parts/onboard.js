@@ -10,7 +10,7 @@ function legacyWorld(variant) {
     { id: 'a3', t: 'Review new pull requests', how: 'When a review is requested', proj: 'storefront, orders-api', goal: 'Keep pull requests reviewed', on: true },
     { id: 'a4', t: 'Weekly dependency updates', how: 'Every Monday at 07:00', proj: 'all projects', goal: 'Keep dependencies current', on: true }];
   const mgrs = variant === 'managers' ? [
-    { id: 'm1', t: 'Release manager', projects: ['storefront', 'orders-api'], does: 'Cuts releases and writes their notes', into: 'goal', goal: 'Ship each release with notes', on: true },
+    { id: 'm1', t: 'Release manager', projects: ['storefront', 'orders-api'], does: 'Cuts releases and writes their notes', into: 'workspace', goal: 'Ship each release with notes', on: true },
     { id: 'm2', t: 'Mobile builds', projects: ['mobile-app'], does: 'Builds and sends tester builds', into: 'workspace', goal: 'Send tester builds twice a week', on: true }] : [];
   W.ob = { variant, done: '', projects: ALLKNOWN.map((p) => ({ p, n: OB_TASKS[p], on: true })), autos, mgrs };
   S.obOpen = null; S.mgr = null; S.view = 'home';
@@ -26,15 +26,15 @@ function onboarding() {
   const found = [`${o.projects.length} projects`, `${obTotal()} tasks`, o.autos.length ? `${o.autos.length} automations` : '', o.mgrs.length ? `${o.mgrs.length} managers` : ''].filter(Boolean);
   const foundList = S.obOpen === 'found' ? `<div class="ob-more"><p><b>Projects</b> ${o.projects.map((x) => `${esc(x.p)} <span class="soft">(${x.n} tasks)</span>`).join(', ')}</p><p><b>Open tasks</b> ${OB_OPEN.map(([t, , st]) => `${esc(t)} <span class="soft">· ${st}</span>`).join(', ')}</p>${o.autos.length ? `<p><b>Automations</b> ${o.autos.map((a) => `${esc(a.t)} <span class="soft">· ${esc(lc(a.how))}</span>`).join(', ')}</p>` : ''}${o.mgrs.length ? `<p><b>Managers</b> ${o.mgrs.map((x) => `${esc(x.t)} <span class="soft">· ${esc(x.projects.join(', '))}</span>`).join(', ')}</p>` : ''}</div>` : '';
   const rows = [];
-  rows.push(obRow('projects', 'home', 'One workspace, <b>All projects</b>', `${ps.length === o.projects.length ? `All ${ps.length} projects` : `${ps.length} of ${o.projects.length} projects`}, write access`, true));
+  rows.push(obRow('projects', 'home', 'One workspace, <b>All projects</b>', `${ps.length === o.projects.length ? `All ${ps.length} projects` : `${ps.length} of ${o.projects.length} projects`}, write access, run by its own manager`, true));
   if (S.obOpen === 'projects') rows.push(`<div class="ob-more">${o.projects.map((x) => obCheck('p', x.p, x.on, `<span class="mono">${esc(x.p)}</span>`, `${x.n} tasks`)).join('')}</div>`);
   if (o.mgrs.length) {
-    rows.push(obRow('mgrs', 'bot', `${ms.length ? `${word(ms.length)} ${ms.length === 1 ? 'manager carries' : 'managers carry'} on` : 'No managers carried over'}`, ms.map((x) => (x.into === 'workspace' ? `${esc(x.t)} → its own workspace` : `${esc(x.t)} → a goal`)).join(' · ') || 'You can add them later', true));
-    if (S.obOpen === 'mgrs') rows.push(`<div class="ob-more">${o.mgrs.map((x) => obCheck('m', x.id, x.on, esc(x.t), `${esc(x.does)}. Becomes ${x.into === 'workspace' ? `its own workspace for ${esc(x.projects.join(', '))}, with the goal “${esc(x.goal)}”` : `the goal “${esc(x.goal)}” in All projects`}.`)).join('')}</div>`);
+    rows.push(obRow('mgrs', 'bot', `${ms.length ? `${word(ms.length)} ${ms.length === 1 ? 'manager becomes a workspace' : 'managers become workspaces'}` : 'No managers carried over'}`, ms.length ? `${ms.map((x) => esc(x.t)).join(', ')}: same projects, rules and memory; what each did becomes a recurring goal` : 'You can add workspaces later', true));
+    if (S.obOpen === 'mgrs') rows.push(`<div class="ob-more">${o.mgrs.map((x) => obCheck('m', x.id, x.on, esc(x.t), `${esc(x.does)}. Becomes the workspace “${esc(x.t)}” for ${esc(x.projects.join(', '))}, with the recurring goal “${esc(x.goal)}”.`)).join('')}</div>`);
   }
   if (o.autos.length) {
     const gs = [...new Set(as.map((a) => a.goal))];
-    rows.push(obRow('autos', 'repeat', `${as.length ? `${word(as.length)} ${as.length === 1 ? 'automation becomes a job' : 'automations become jobs'}` : 'No automations moved'}`, gs.length ? `In ${gs.length} recurring ${gs.length === 1 ? 'goal' : 'goals'}: ${gs.map(esc).join(', ')}` : 'They keep running as they are', true));
+    rows.push(obRow('autos', 'repeat', `${as.length ? `${word(as.length)} ${as.length === 1 ? 'automation becomes a job' : 'automations become jobs'}` : 'No automations moved'}`, gs.length ? `Each job belongs to a recurring goal: ${gs.map(esc).join(', ')}` : 'They keep running as they are', true));
     if (S.obOpen === 'autos') rows.push(`<div class="ob-more">${o.autos.map((a) => obCheck('a', a.id, a.on, esc(a.t), `${esc(a.how)} · job in “${esc(a.goal)}”`)).join('')}</div>`);
   }
   rows.push(obRow('tasks', 'list', `Your ${obTotal()} tasks keep their history`, `${OB_OPEN.length} open ones land in “Finish open work”; the rest in “Earlier work”, for the record`, false));
@@ -44,8 +44,8 @@ function onboarding() {
 function obAccept() {
   const o = W.ob; const ps = o.projects.filter((x) => x.on).map((x) => x.p); if (!ps.length) return;
   o.done = 'accepted'; S.obOpen = null;
-  const m = mgr('all', { name: 'All projects', role: 'Every project you picked', all: true, color: '#2d2443', projects: ps.map((p) => [p, 'write']), agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Work', backup: 'Codex · gpt-5.5', backupAcct: 'Backup' }, checked: now(), rules: [['Never merge, turn on automations or write through a connector without me.', 'lock']] });
-  const made = [];
+  const m = mgr('all', { name: 'All projects', role: 'Every project you picked', all: true, color: '#2d2443', projects: ps.map((p) => [p, 'write']), agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Work', backup: 'Codex · gpt-5.5', backupAcct: 'Backup' }, checked: now(), rules: [['Never merge, turn on a job or write through a connector without me.', 'lock']] });
+  const made = []; const wss = [];
   const open = goal(m, 'open', { title: 'Finish open work', purpose: 'The tasks that were still open when you switched to the manager view.', projects: ps.slice(0, 2), state: `${OB_OPEN.length} tasks carried over: three running, one waiting, one failed.`, next: 'Your call on the failed one', lastAt: now() });
   OB_OPEN.forEach(([t, p, st], i) => task(m, 'ob' + i, { goal: 'open', t, st, at: '11:' + String(10 + i * 9).padStart(2, '0'), proj: p, summary: st === 'failed' ? 'Failed before the move; waiting for your call.' : st === 'waiting' ? 'Waiting on CI.' : 'Still running.' }));
   say(open, { who: 'day', text: 'Today' });
@@ -57,17 +57,17 @@ function obAccept() {
   const gs = {};
   o.autos.filter((a) => a.on).forEach((a) => {
     let g = Object.values(m.goals).find((x) => x.title === a.goal);
-    if (!g) { const id = 'g' + (++W.seq); g = goal(m, id, { title: a.goal, purpose: 'Recurring work that ran as an automation before.', kind: 'ongoing', cadence: 'On its jobs', short: 'Recurring', projects: ps.slice(0, 1), state: 'Moved from your automations. Nothing changed in how they run.', next: 'The next run', lastAt: now() }); say(g, { who: 'day', text: 'Today' }); say(g, { who: 'quiet', at: now(), text: 'Set up from your automations; their earlier runs stay in All tasks.' }); made.push(a.goal); }
+    if (!g) { const id = 'g' + (++W.seq); g = goal(m, id, { title: a.goal, purpose: 'Recurring work. Its jobs ran as automations before.', kind: 'ongoing', cadence: 'On its jobs', short: 'Recurring', projects: ps.slice(0, 1), state: 'Its jobs came from your automations; they run exactly as before.', next: 'The next run', lastAt: now() }); say(g, { who: 'day', text: 'Today' }); say(g, { who: 'quiet', at: now(), text: 'Each automation became a job of this goal. Their earlier runs stay in All tasks.' }); made.push(a.goal); }
     rec(m, 'r' + a.id, { goal: g.id, t: a.t, how: a.how, last: 'Before the move', next: 'As before' });
     gs[a.goal] = true;
   });
   o.mgrs.filter((x) => x.on).forEach((x) => {
     if (x.into === 'workspace') {
-      const w = mgr('m' + x.id, { name: x.t, role: x.does, color: '#3a2a1f', projects: x.projects.map((p) => [p, 'write']), agents: { main: 'Claude Code · Sonnet 5.5', mainAcct: 'Work', backup: '', backupAcct: '' }, checked: now(), rules: [['Never merge, turn on automations or write through a connector without me.', 'lock']] });
-      say(w.ws, { who: 'day', text: 'Today' }); say(w.ws, { who: 'mgr', at: now(), text: `I was the “${x.t}” manager. I now run as this workspace, with the same projects and memory.` });
-      const g = goal(w, 'g' + (++W.seq), { title: x.goal, purpose: x.does + '.', kind: 'ongoing', cadence: 'Tuesdays and Thursdays', short: 'Twice a week', projects: x.projects, state: 'Carried over from the manager. The next build is on Thursday.', next: 'Thursday', lastAt: now() });
+      const w = mgr('m' + x.id, { name: x.t, role: x.does, color: x.id === 'm1' ? '#1f2a3a' : '#3a2a1f', projects: x.projects.map((p) => [p, 'write']), agents: { main: 'Claude Code · Sonnet 5.5', mainAcct: 'Work', backup: '', backupAcct: '' }, checked: now(), rules: [['Never merge, turn on a job or write through a connector without me.', 'lock']] });
+      say(w.ws, { who: 'day', text: 'Today' }); say(w.ws, { who: 'mgr', at: now(), text: `I was the “${x.t}” manager. I now run this workspace, with the same projects, rules and memory; what I did is the goal “${x.goal}”.` });
+      const g = goal(w, 'g' + (++W.seq), { title: x.goal, purpose: x.does + '.', kind: 'ongoing', cadence: x.id === 'm1' ? 'When main is ready' : 'Tuesdays and Thursdays', short: x.id === 'm1' ? 'Each release' : 'Twice a week', projects: x.projects, state: 'Carried over from the manager.', next: x.id === 'm1' ? 'The next release' : 'Thursday', lastAt: now() });
       say(g, { who: 'day', text: 'Today' }); say(g, { who: 'quiet', at: now(), text: `Carried over from the “${x.t}” manager.` });
-      made.push(`${x.t} (its own workspace)`);
+      wss.push(x.t);
     } else {
       const g = goal(m, 'g' + (++W.seq), { title: x.goal, purpose: x.does + '.', kind: 'ongoing', cadence: 'When main is ready', short: 'Each release', projects: x.projects, state: 'Carried over from the manager, with its memory and rules.', next: 'The next release', lastAt: now() });
       say(g, { who: 'day', text: 'Today' }); say(g, { who: 'quiet', at: now(), text: `Carried over from the “${x.t}” manager.` });
@@ -79,7 +79,7 @@ function obAccept() {
   ps.forEach((p) => { for (let i = 0; i < (OB_TASKS[p] || 0); i++, k++) task(m, 'e' + k, { goal: 'earlier', t: ['Fix a flaky test', 'Review a pull request', 'Update a dependency', 'Write release notes', 'Investigate a bug report'][k % 5] + ` · ${p}`, st: 'done', at: hm(9 * 60 + ((k * 37) % 540)), day: days[k % days.length], proj: p, summary: 'Finished before the manager view.' }); });
   say(early, { who: 'quiet', at: 'Earlier', all: true, text: `${k} tasks from before the manager view. They are kept for the record; nothing re-runs.` });
   say(m.ws, { who: 'day', text: 'Today' });
-  say(m.ws, { who: 'mgr', at: now(), text: `Set up from what was here: ${ps.length} projects, and ${made.length + 1} goals: ${made.join(', ')}, and Earlier work for the record.${o.autos.some((a) => a.on) ? ' Your automations run as jobs in their goals, exactly as before.' : ''} This is now your default view. Tell me here what to work on next.` });
+  say(m.ws, { who: 'mgr', at: now(), text: `Set up from what was here: this workspace with ${ps.length} projects and ${made.length + 1} goals (${made.join(', ')}, and Earlier work for the record)${wss.length ? `, plus ${wss.length === 1 ? 'a workspace' : `${word(wss.length, true)} workspaces`} of ${wss.length === 1 ? 'its' : 'their'} own from your managers: ${wss.join(', ')}` : ''}.${o.autos.some((a) => a.on) ? ' Each automation is now a job in a recurring goal and runs exactly as before.' : ''} This is now your default view. Tell me here what to work on next.` });
   S.mgr = 'all'; go('home', 'all'); S.flags.obAccepted = true;
 }
 function obManual() { W.ob.done = 'manual'; S.obOpen = null; S.first = { text: '', projects: [], note: `Your ${obTotal()} tasks${W.ob.autos.length ? `, ${W.ob.autos.length} automations` : ''}${W.ob.mgrs.length ? ` and ${W.ob.mgrs.length} managers` : ''} stay as they are.` }; S.flags.obManual = true; }

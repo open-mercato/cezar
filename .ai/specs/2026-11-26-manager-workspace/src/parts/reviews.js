@@ -14,7 +14,7 @@ function buildReviews() {
     handled: ['Skipped #811: the review request was withdrawn at 10:40.', 'Ran the changed tests for #812 and #815 on a clean checkout.', 'Left #806 to “Watch changes to payments code”: you were not asked to review it.'] });
   say(rv.ws, { who: 'day', text: 'Monday' });
   say(rv.ws, { who: 'you', at: '09:30', text: 'When someone asks me for a review, check it out, run the tests and draft my comments. Never post anything yourself.' });
-  say(rv.ws, { who: 'mgr', at: '09:31', text: 'Set up as an automation in its own goal. It drafts; you read, decide and send. Posting is locked to your send.', link: 'waiting' });
+  say(rv.ws, { who: 'mgr', at: '09:31', text: 'Set up as a job in a recurring goal of its own. Each request starts a review task that drafts; you read, decide and send. Posting is locked to your send.', link: 'waiting' });
   say(rv.ws, { who: 'you', at: '09:40', text: 'Also tell me about anything that touches payments, even when I am not asked.' });
   say(rv.ws, { who: 'mgr', at: '09:40', text: 'A second, lighter goal: it looks and reports, and drafts nothing.', link: 'payments' });
 

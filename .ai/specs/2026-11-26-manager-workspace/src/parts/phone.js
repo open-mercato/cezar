@@ -23,7 +23,7 @@ const PHINT = {
   manytasks: '“Keep pull requests reviewed” has run 382 reviews. Tasks keeps to what is running and the latest three; All tasks holds the rest, with filters and search.',
   reviewtab: 'Open Tasks and pick “Review #424”. Its Review tab shows the result and findings first.',
   'ar-draft': 'Open Tasks and pick “Review #812”: the summary, then the diff with each comment under its line. Tap “Why?” on the first comment.',
-  'ar-auto': 'Your review of #817 was requested: it drafts while you watch. Then open Tasks and “Find reviews requested from you” under Recurring.',
+  'ar-auto': 'Your review of #817 was requested: the job starts a review task that drafts while you watch. Then open Tasks and the job “Find reviews requested from you” under Recurring.',
   'nt-capture': 'In the workspace chat, type “Pixel weighs 12.4 kg today”. It lands on main in personal/pixel.md.',
   'nt-calc': 'In the workspace chat, ask “How much do I save if I overpay 2,000 now?”. Say “save it” to write it into finance/mortgage.md.',
 };
@@ -91,7 +91,7 @@ function phoneTasks() {
   const recent = all.filter(({ t }) => !LIVE.includes(t.st) && t.st !== 'failed' && !t.day).sort((a, b) => b.t.ord - a.t.ord).slice(0, 12);
   const row = ({ m, t }) => { const p = t.pr && m.prs[t.pr]; return `<div class="ritem" role="button" tabindex="0" data-act="p-open-task" data-id="${m.id}:${t.id}" data-uc="ptask-${t.id}"><span class="dot ${tdot(t)}"></span><span class="grow"><span class="rt">${esc(t.t)}</span><span class="sub">${p ? prChip(p) : ''}${isReview(t) ? vdPill(t) : ''}<span>${esc(m.name)} · ${tlabel(t)} ${esc(t.at)}</span></span></span></div>`; };
   const sec = (h, list) => (list.length ? `<div class="rsec"><h4>${h} <span class="cnt">${list.length}</span></h4>${list.map(row).join('')}</div>` : '');
-  return `${ptop('', 'Tasks', 'Started by your managers', '')}<div class="scroll pbody rail ptasks-all" data-keep="p-tasks-all">${sec('Running', liveT)}${sec('Waiting for you', wait)}${sec('Finished today', recent)}</div>`;
+  return `${ptop('', 'Tasks', 'Across your workspaces', '')}<div class="scroll pbody rail ptasks-all" data-keep="p-tasks-all">${sec('Running', liveT)}${sec('Waiting for you', wait)}${sec('Finished today', recent)}</div>`;
 }
 function phoneMore() {
   const m = M();
