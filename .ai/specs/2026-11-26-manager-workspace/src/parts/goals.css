@@ -997,3 +997,31 @@ svg.i.s16{width:16px;height:16px}
 /* ⚙ and phone without a sidebar: the footer's place, the sidebar's width */
 .app.nosidebar .main{position:relative}
 .bare-foot{position:absolute;left:0;bottom:0;width:268px;padding:0 8px 10px;z-index:5}
+/* first run: steps, the Add project picker, the agent step (as in the cockpit's first run) */
+.fr-steps{display:flex;gap:10px;align-items:center;list-style:none;padding:0;margin:0 0 18px;font-size:12.5px;color:var(--soft-foreground)}
+.fr-steps li{display:flex;align-items:center;gap:6px}
+.fr-steps li+li::before{content:'';width:28px;height:1px;background:var(--border);margin-right:4px}
+.fr-steps span{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:99px;border:1px solid var(--border);font-size:11px}
+.fr-steps li[aria-current="step"]{color:var(--foreground)}
+.fr-steps li[aria-current="step"] span{border-color:var(--violet)}
+.fr-steps li.done span{border-color:var(--success-strong);color:var(--success-strong)}
+.chipbtn.addp{border-style:dashed}
+.pop.approp{left:0;top:calc(100% + 6px);width:224px}
+.pop.approp button{gap:10px}
+.ag-list{display:flex;flex-direction:column;gap:12px;margin:6px 0 18px}
+.ag-card{border:1px solid var(--border);border-radius:14px;background:var(--card);padding:14px 16px}
+.ag-card.ok{border-color:color-mix(in srgb,var(--success) 40%,var(--border))}
+.ag-h{display:flex;align-items:center;gap:12px}
+.ag-h b{display:block;font-size:15px;font-weight:600}
+.ag-h span{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted-foreground)}
+.ag-card.ok .ag-h span{color:var(--success-strong)}
+.ag-note,.ag-wait{margin:8px 0 0;font-size:12.5px;color:var(--soft-foreground)}
+.ag-wait{display:flex;align-items:center;gap:8px;color:var(--muted-foreground)}
+.ag-note code{font-size:12px;background:var(--background);border:1px solid var(--border);border-radius:6px;padding:1px 6px}
+.ag-acts{display:flex;justify-content:center;margin:0 0 12px}
+.ag-links{display:flex;justify-content:center;gap:18px;flex-wrap:wrap;font-size:13px;margin:0}
+.ag-links .linkbtn{text-decoration:none}
+.ag-links .linkbtn:hover{text-decoration:underline}
+.pframe .ag-acts .btn{width:100%}
+.pframe .ag-h{flex-wrap:wrap}
+.ptitle-c .lockup{color:var(--foreground);font-size:inherit;white-space:nowrap;overflow:visible}.ptitle-c .lk-name{font-size:19px;color:var(--foreground)}

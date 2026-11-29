@@ -39,7 +39,7 @@ PHONE = 'manager-goals-phone.html'
 # Mirrors UC in goals.js; the smoke test fails when an id here is unknown there, or the reverse.
 USE_CASES = [
     ('Start', [
-        ('first', 'Start from nothing', 'No workspace and no goal yet. Describe the first outcome and pick its projects; the goal opens on its own chat.'),
+        ('first', 'Start from nothing', 'The very first start: one outcome and its projects (with the cockpit’s Add project picker), then sign in to an agent, and the goal opens on its own chat.'),
         ('ob-tasks', 'Existing user, first visit: tasks and projects', 'cezar proposes arranging your projects and tasks into one default workspace. Set it up, or set it up yourself.'),
         ('ob-auto', 'Existing user, first visit: with automations', 'Each automation becomes a job of a recurring goal; untick one before you accept.'),
         ('ob-managers', 'Existing user, first visit: with managers', 'Each manager you had becomes a recurring goal in the smallest workspace that sees its projects, keeping its memory as the goal’s own.'),
