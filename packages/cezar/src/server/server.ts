@@ -7249,8 +7249,11 @@ export function createAppParts(deps: ServerDeps) {
         const id = c.req.param('id');
         const todo = c.get('todo');
         const parsed = { data: c.req.valid('json') };
-        if (agentModelsLocked(repoRoot) && (parsed.data?.model?.trim() || parsed.data?.reasoningEffort?.trim())) {
+        if (agentModelsLocked(repoRoot) && (parsed.data?.model?.trim() || parsed.data?.reasoningEffort?.trim() || parsed.data?.serviceTier)) {
           return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
+        }
+        if (parsed.data?.serviceTier && parsed.data.runner && !runnerSupportsServiceTier(parsed.data.runner)) {
+          return c.json({ error: SERVICE_TIER_UNSUPPORTED_ERROR }, 400);
         }
         if (todo.startedTaskId) return c.json({ error: 'already started' }, 409);
 
@@ -7290,6 +7293,7 @@ export function createAppParts(deps: ServerDeps) {
           runner: parsed.data?.runner,
           model: parsed.data?.model,
           reasoningEffort: parsed.data?.reasoningEffort,
+          serviceTier: parsed.data?.serviceTier,
           origin: 'inbox',
           deviceSid: deviceSid(c.req.header('x-cezar-sid')),
         });

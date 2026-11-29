@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { reasoningEffortSchema } from './agent.ts';
+import { reasoningEffortSchema, serviceTierSchema } from './agent.ts';
 import { runnerSchema } from './health.ts';
 // `StartTodoResponse` embeds a whole run record, which belongs to the runs slice.
 import { runRecordSchema } from './runs.ts';
@@ -105,6 +105,8 @@ export const startTodoInputSchema = z
     runner: runnerSchema.optional(),
     model: z.string().max(200).optional(),
     reasoningEffort: reasoningEffortSchema.optional(),
+    /** Codex service tier (#1946), as on `POST /runs`: 400 for a non-Codex runner. */
+    serviceTier: serviceTierSchema.optional(),
     prompt: z
       .string()
       .trim()

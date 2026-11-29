@@ -198,6 +198,8 @@ function TodoCard({
       if (!resolved.canRun) return null
       return startTodo(todo.id, {
         ...engineBody(resolved),
+        // The Speed pill lives in EnginePills, so the tier must ride this body too (#1946).
+        ...(resolved.modelsLocked || !resolved.serviceTier ? {} : { serviceTier: resolved.serviceTier }),
         prompt: notes.trim() || undefined,
       })
     },
