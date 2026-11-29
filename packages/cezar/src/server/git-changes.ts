@@ -672,9 +672,27 @@ export function isOsOpenableImage(path: string): boolean {
 async function sniffBinary(handle: FileHandle, size: number): Promise<boolean> {
   const len = Math.min(size, 8192);
   if (len === 0) return false;
-  const buf = Buffer.alloc(len);
-  await handle.read(buf, 0, len, 0);
-  return buf.includes(0);
+  const buf = Buffer.allocUnsafe(len);
+  const { bytesRead } = await handle.read(buf, 0, len, 0);
+  return buf.subarray(0, bytesRead).includes(0);
+}
+
+/** Read at most one byte beyond the serving limit, even if the open file grows. */
+async function readContent(handle: FileHandle, size: number, contentCap: number): Promise<Buffer> {
+  const limit = contentCap + 1;
+  let buffer = Buffer.allocUnsafe(Math.min(size + 1, limit));
+  let offset = 0;
+  while (offset < limit) {
+    if (offset === buffer.length) {
+      const larger = Buffer.allocUnsafe(Math.min(limit, Math.max(8192, buffer.length * 2)));
+      buffer.copy(larger);
+      buffer = larger;
+    }
+    const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  return buffer.subarray(0, offset);
 }
 
 /**
@@ -764,15 +782,20 @@ export async function readWorktreePath(
     const binary = await sniffBinary(handle, opened.size).catch(() => true);
     const tooLarge = opened.size > contentCap;
     // The raw-image routes must not reopen the pathname after this handle closes (#2006).
-    // Keep the internal bytes out of JSON responses and allocate them only for eligible images.
-    const bytes = includeImageBytes && !tooLarge && imageMimeType(display) !== null
-      ? await handle.readFile()
-      : undefined;
-    if (binary || tooLarge) {
-      return { kind: 'file', path: display, size: opened.size, binary, tooLarge, ...(bytes !== undefined ? { bytes } : {}) };
+    const rawImage = includeImageBytes && imageMimeType(display) !== null;
+    if (tooLarge || (binary && !rawImage)) {
+      return { kind: 'file', path: display, size: opened.size, binary, tooLarge };
     }
-    const content = bytes !== undefined ? bytes.toString('utf8') : await handle.readFile('utf8');
-    return { kind: 'file', path: display, size: opened.size, binary: false, tooLarge: false, content, ...(bytes !== undefined ? { bytes } : {}) };
+    const content = await readContent(handle, opened.size, contentCap);
+    if (content.length > contentCap) {
+      const size = await handle.stat().then(info => info.size, () => opened.size);
+      return { kind: 'file', path: display, size: Math.max(size, content.length), binary, tooLarge: true };
+    }
+    return {
+      kind: 'file', path: display, size: content.length, binary, tooLarge: false,
+      ...(binary ? {} : { content: content.toString('utf8') }),
+      ...(rawImage ? { bytes: content } : {}),
+    };
   } finally {
     await handle.close();
   }

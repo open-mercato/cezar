@@ -115,6 +115,23 @@ describe('readWorktreePath — checked file identity (CodeQL 29)', () => {
     expect(result).toEqual({ kind: 'file', path: 'sub/file.txt', size: 16, binary: false, tooLarge: true });
   });
 
+  it.each([false, true])('enforces the payload cap even with a smaller size snapshot (raw image: %s)', async raw => {
+    const path = raw ? 'sub/file.png' : 'sub/file.txt';
+    const payload = raw ? Buffer.alloc(16) : Buffer.from('larger than cap\n');
+    writeFileSync(join(root, path), payload);
+    boundary.afterOpen = () => {
+      const handle = boundary.handles.at(-1);
+      if (!handle) throw new Error('expected an open handle');
+      const readMetadata = handle.stat.bind(handle);
+      vi.spyOn(handle, 'stat').mockImplementationOnce(async () =>
+        Object.assign(await readMetadata(), { size: 5 }),
+      );
+    };
+    expect(await readWorktreePath(root, path, 8, raw)).toEqual({
+      kind: 'file', path, size: payload.length, binary: raw, tooLarge: true,
+    });
+  });
+
   it('closes the descriptor for binary content', async () => {
     writeFileSync(target, Buffer.from([0, 1, 2]));
     expect(await readWorktreePath(root, 'sub/file.txt')).toEqual({
@@ -135,7 +152,8 @@ describe('readWorktreePath — checked file identity (CodeQL 29)', () => {
     boundary.afterOpen = () => {
       const handle = boundary.handles.at(-1);
       if (!handle) throw new Error('expected an open handle');
-      vi.spyOn(handle, 'readFile').mockRejectedValueOnce(new Error('read failed'));
+      const read = handle.read.bind(handle);
+      vi.spyOn(handle, 'read').mockImplementationOnce(read).mockRejectedValueOnce(new Error('read failed'));
     };
     await expect(readWorktreePath(root, 'sub/file.txt')).rejects.toThrow('read failed');
   });
