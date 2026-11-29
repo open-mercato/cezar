@@ -1,6 +1,6 @@
 # Desktop distribution — where cezar desktop is published and how it updates
 
-**Status:** design + workflow in place, no release cut yet. 2026-09-25. Companion to
+**Status:** partially implemented — releases are cut (`desktop-v0.1.17` is the newest tag); winget, Flathub and the universal macOS binary are not done yet. 2026-09-25. Companion to
 `2026-09-25-self-update-and-desktop.md` (the shell itself and the managed install).
 
 ## TLDR
@@ -314,7 +314,8 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   pops the Versions list up as a native menu at the pointer. A registry cockpit without the
   update dialog therefore still has a visible, in-window way to any installed version,
   local builds included.
-- **New task from anywhere**: a system-wide **Cmd/Ctrl+Alt+N** (`tauri-plugin-global-shortcut`,
+- **New task from anywhere**: a system-wide **Cmd+Alt+N** on macOS and **Super+Shift+N** elsewhere —
+  never Ctrl+Alt off macOS, where it is AltGr and would steal typed characters (#2409, #2416) — (`tauri-plugin-global-shortcut`,
   registered at launch) brings the main window forward, un-minimized and un-hidden, and moves
   the cockpit client-side to the active project's `/new` (`history.pushState` + `popstate`, so
   the page keeps its state and the composer focuses itself). Before the cockpit is up it only
