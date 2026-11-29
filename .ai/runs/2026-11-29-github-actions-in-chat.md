@@ -21,6 +21,8 @@ A dispatch on an older GitHub or gh may return no run ID. Wait for a later concr
 
 ## Progress
 
+PR: #2568
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Observe workflow runs
@@ -29,4 +31,4 @@ A dispatch on an older GitHub or gh may return no run ID. Wait for a later concr
 
 ### Phase 2: Show workflow runs in chat
 
-- [ ] 2.1 Render and verify the thread widget
+- [x] 2.1 Render and verify the thread widget — a32d269e2
