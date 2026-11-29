@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { initCommand } from './init.ts';
+import { installCrashLogging } from './crash-logging.ts';
+import { guardChildProcessKill } from './core/child-kill-guard.ts';
 import { sweepOrphanedServers } from './core/opencode-server-registry.ts';
 import { WebhookCoordinator } from './webhooks/coordinator.ts';
 import { webhooksEnabled } from './webhooks/service.ts';
@@ -50,7 +52,8 @@ import { initServeWorkspace, initWorkspace } from './workspace/boot.ts';
 import { loadWorkspaceConfig } from './workspace/config.ts';
 import { runProjectsCommand } from './workspace/projects-cli.ts';
 import { WorkspaceSemaphore } from './workspace/semaphore.ts';
-import { flushTelemetry, initTelemetry, installCrashReporter, registerDailyInventory, registerTelemetryContext, startDailyPing, track } from './telemetry.ts';
+import { flushTelemetry, initTelemetry, installCrashReporter, registerDailyInventory, registerTelemetryContext, reportError, startDailyPing, telemetryEnvelope, telemetryRuntime, track } from './telemetry.ts';
+import { reportUncleanExits, startLiveMarker, supervisorGoneError } from './unclean-exit.ts';
 import { collectFeatureInventory } from './feature-telemetry.ts';
 import { runTaskCommand } from './dispatch/task-cli.ts';
 import { runAutomationCommand } from './automations/automation-cli.ts';
@@ -69,6 +72,7 @@ import { runTrackerConnectionsCommand } from './server/tracker/connections-cli.t
 import { runTrackerCommand } from './server/tracker/task-cli.ts';
 import { runSecretsCommand } from './workspace/secrets-cli.ts';
 import { launchPageUrl } from './cockpit-address.ts';
+import { parsePreviewUrl, projectWorkspacePath } from './preview-launch.ts';
 import {
   claimCockpitSlot,
   inspectCockpitRuntime,
@@ -130,6 +134,9 @@ Options:
       --model <model>         model override for \`run\`
       --effort <value>        Codex/Claude reasoning-effort override for \`run\`
       --no-open               don't open the browser
+      --preview-url <url>     serve: open the project's workspace — this app in the Preview and
+                              a terminal in the project checkout — before any task exists
+                              (http/https only; no task, worktree or agent is started)
       --platform <id>         server-install target (ubuntu-vps | macosx-ngrok)
       --domain <host>         server-install (ubuntu-vps): host a SECOND, independent
                               cockpit for this domain (own nginx site + service + port).
@@ -237,6 +244,7 @@ async function main(): Promise<void> {
       model: { type: 'string' },
       effort: { type: 'string' },
       'no-open': { type: 'boolean', default: false },
+      'preview-url': { type: 'string' },
       platform: { type: 'string' },
       domain: { type: 'string' },
       'bind-host': { type: 'string' },
@@ -272,9 +280,20 @@ async function main(): Promise<void> {
   const repoRoot = repoInfo?.root ?? cwd;
 
   switch (command) {
-    case 'serve':
-      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host']);
+    case 'serve': {
+      let previewUrl: string | undefined;
+      if (values['preview-url'] !== undefined) {
+        const parsed = parsePreviewUrl(values['preview-url']);
+        if ('error' in parsed) {
+          console.error(`cezar: ${parsed.error}`);
+          process.exitCode = 1;
+          return;
+        }
+        previewUrl = parsed.url;
+      }
+      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl);
       return;
+    }
     case 'run':
       await runCommand(repoRoot, positionals.slice(1).join(' ').trim(), values.workflow, values.model, values.effort);
       return;
@@ -347,7 +366,10 @@ async function serveCommand(
   preferredPort: number,
   openBrowser: boolean,
   bindHost?: string,
+  previewUrl?: string,
 ): Promise<void> {
+  // A failing request or task must not take the whole cockpit down, and must leave a trace.
+  installCrashLogging({ report: (reason) => reportError(reason, { source: 'process', handler: 'unhandledRejection' }) });
   const runtimeId = newRuntimeId();
   let cockpitLease: CockpitLease | undefined;
   let runtimeReleased = false;
@@ -360,9 +382,11 @@ async function serveCommand(
   };
   const joinRunningCockpit = async (runtime: CockpitRuntimeRecord): Promise<void> => {
     if (await shouldRegisterProject(repoRoot).catch(() => false)) {
-      await handoffProject(runtime, repoRoot, { openBrowser, open: openUrl });
+      await handoffProject(runtime, repoRoot, { openBrowser, open: openUrl, previewUrl });
       return;
     }
+    // Without a registered project there is no scope to put a workspace in.
+    if (previewUrl) console.warn('  --preview-url ignored: this folder cannot be registered as a project');
     const url = launchPageUrl(runtime.origin);
     console.log(`  cockpit already running (pid ${runtime.owner.pid}) — launch root is not registrable`);
     console.log(`  cockpit → ${url}`);
@@ -445,6 +469,8 @@ async function serveCommand(
   const shutdown = (reason: 'signal' | 'supervisor_gone') => {
     if (stopping) process.exit(0); // a second Ctrl-C never waits on scripts or telemetry
     stopping = true;
+    // A quitting shell stops its cockpit first (SIGTERM); a vanished one was killed or crashed.
+    if (reason === 'supervisor_gone') reportError(supervisorGoneError(), {}, { code: 'supervisor_gone' });
     store.flush({ pretty: true }); // before the drain too: a second Ctrl-C must not lose run state
     void (httpServer?.shutdownLifecycle() ?? manager.lifecycle.shutdown())
       .catch((error: unknown) => {
@@ -460,6 +486,9 @@ async function serveCommand(
   };
   process.on('SIGINT', () => shutdown('signal'));
   process.on('SIGTERM', () => shutdown('signal'));
+  // A closed terminal (or, on Windows, console window): Node resets SIGHUP to its default at
+  // startup, which ends the process with no exit event and would read as an unclean shutdown.
+  process.on('SIGHUP', () => shutdown('signal'));
   const providerAuth = new ProviderAuthService({ cwd: repoRoot, onInconclusive: (probe) => void reportInconclusiveProbe(probe) });
   const workspaceEvents = new WorkspaceEventBus();
   const providerRuntimeAuth = new ProviderRuntimeAuthObserver(providerAuth, (status) => {
@@ -472,6 +501,14 @@ async function serveCommand(
   await initTelemetry({ version: readOwnVersion() });
   installCrashReporter();
   track('app_start');
+  // A previous cockpit that never shut down (SIGKILL, OOM) can only be reported by the next one.
+  reportUncleanExits();
+  startLiveMarker({
+    version: readOwnVersion(),
+    reportVersion: telemetryEnvelope().version ?? 'unknown',
+    runtime: telemetryRuntime(),
+    runsRunning: () => store.listRuns().filter((r) => r.status === 'running').length,
+  });
   registerDailyInventory(collectFeatureInventory);
   startDailyPing();
 
@@ -537,6 +574,8 @@ async function serveCommand(
   const selfUpdate = buildSelfUpdateService({
     // Workspace-wide, every project's manager — not the boot repo's store (#1524).
     runs: semaphore,
+    // What "when idle" waits for: tasks, manager turns and setup terminals, not just held slots.
+    gate: semaphore.restartGate,
     // The server's own predicate, not a second spelling of it: the `/apply` guard decides hosted
     // mode through `resolveCapabilities`, and the two must never disagree (they did, on 127.0.0.2).
     trimPaths: () => !narrowForRelay(resolveCapabilities(process.env, bindHost)).localHandoff,
@@ -626,9 +665,12 @@ async function serveCommand(
       .finally(() => manager.lifecycle.start());
   });
   const url = `http://localhost:${port}`;
-  const launchUrl = bootProjectId
-    ? `${url}/p/${encodeURIComponent(bootProjectId)}/`
-    : launchPageUrl(url);
+  // `default` is the boot-project alias, so a workspace landing needs no registry id.
+  const launchUrl = previewUrl
+    ? `${url}${projectWorkspacePath(bootProjectId ?? 'default', previewUrl)}`
+    : bootProjectId
+      ? `${url}/p/${encodeURIComponent(bootProjectId)}/`
+      : launchPageUrl(url);
 
   console.log(`\n  cezar v${version} — ${repoRoot}`);
   console.log(`  ${repo ? `branch ${repo.branch}` : 'not a git repository (tasks run in place, one at a time; repo view is empty)'}`);
@@ -1024,7 +1066,7 @@ function openStore(repoRoot: string, opts?: { keepLive?: boolean }): RunStore {
 
 /** The self-update service over THIS process: its package, version and entry file. */
 function buildSelfUpdateService(
-  overrides: Partial<Pick<ConstructorParameters<typeof SelfUpdateService>[0], 'restart' | 'runs' | 'trimPaths'>> & {
+  overrides: Partial<Pick<ConstructorParameters<typeof SelfUpdateService>[0], 'restart' | 'runs' | 'gate' | 'trimPaths'>> & {
     restart: () => void;
   },
 ): SelfUpdateService {
@@ -1096,6 +1138,9 @@ function firstLine(s: string): string {
   const line = s.split('\n')[0] ?? '';
   return line.length > 120 ? `${line.slice(0, 117)}…` : line;
 }
+
+// Before anything spawns: a kill of a child that failed to start must never reach our group.
+guardChildProcessKill();
 
 main().catch((err: unknown) => {
   console.error(err instanceof Error ? err.message : String(err));

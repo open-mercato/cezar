@@ -403,21 +403,62 @@ export function useThreadScroll(
     const onPointerUp = () => {
       pointerScrolling = false
     }
+    // A tap is a touch that never travelled past the browser's tap slop. Its synthesized
+    // `click` is hit-tested AFTER touchend, so a re-pin at touchend moves the row under the finger
+    // and the click lands one row lower (#2561). A tap therefore re-pins only if growth was
+    // deferred under it, and only once the click has gone where the finger was.
+    const TAP_SLOP_PX = 10
+    const TAP_CLICK_WAIT_MS = 400
+    let touchStartY: number | null = null
+    let touchMoved = false
+    let growthDeferred = false
+    let cancelTapPin: (() => void) | undefined
+    const repinIfStillStuck = () => {
+      if (!touchActiveRef.current && stuckRef.current && pendingRestoreRef.current === null) toBottom()
+    }
+    const pinAfterTapClick = () => {
+      cancelTapPin?.()
+      let settle: ReturnType<typeof setTimeout> | undefined
+      const fallback = setTimeout(finish, TAP_CLICK_WAIT_MS)
+      // setTimeout from the capture listener: the click's own handlers run first.
+      const onClick = () => {
+        clearTimeout(settle)
+        settle = setTimeout(finish, 0)
+      }
+      function stop() {
+        clearTimeout(fallback)
+        clearTimeout(settle)
+        window.removeEventListener('click', onClick, { capture: true })
+        cancelTapPin = undefined
+      }
+      function finish() {
+        stop()
+        repinIfStillStuck()
+      }
+      window.addEventListener('click', onClick, { capture: true, passive: true })
+      cancelTapPin = stop
+    }
     const onTouchStart = (event: TouchEvent) => {
+      cancelTapPin?.() // a new gesture decides for itself
       touchHistoryConsumedRef.current = false
       touchActiveRef.current = true
       lastTouchY = event.touches[0]?.clientY ?? null
+      touchStartY = lastTouchY
+      touchMoved = false
+      growthDeferred = false
     }
     // A finger on the glass owns the scroller. Growth-driven re-pinning resumes when it lifts —
     // if the gesture went upward at all, `unstick()` has already cancelled it.
     const onTouchEnd = () => {
       if (!touchActiveRef.current) return
       touchActiveRef.current = false
-      if (stuckRef.current && pendingRestoreRef.current === null) toBottom()
+      if (touchMoved) repinIfStillStuck()
+      else if (growthDeferred) pinAfterTapClick()
     }
     const onTouchMove = (event: TouchEvent) => {
       const y = event.touches[0]?.clientY
       if (y === undefined) return
+      if (touchStartY !== null && Math.abs(y - touchStartY) > TAP_SLOP_PX) touchMoved = true
       // Finger moving down pans the content up (away from the tail), and vice versa.
       if (lastTouchY !== null && y > lastTouchY + 1) {
         unstick()
@@ -490,6 +531,7 @@ export function useThreadScroll(
           // the agent works" report, which only phones can produce because only a touch scroll
           // is a gesture the browser is already animating. `onTouchEnd` re-pins if still stuck.
           if (!touchActiveRef.current) toBottom()
+          else growthDeferred = true
         } else {
           // Away from the tail: keep the reader on the row they are reading. Unlike the pin,
           // this one DOES run under a finger — it is compensation, not repositioning, so the
@@ -505,6 +547,7 @@ export function useThreadScroll(
     trackReadingAnchor()
 
     return () => {
+      cancelTapPin?.()
       cancelAnimationFrame(anchorFrameRef.current)
       anchorFrameRef.current = 0
       readingAnchorRef.current = undefined // another view's row is not this reader's anchor
