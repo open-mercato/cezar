@@ -168,7 +168,7 @@ function ReviewActions({
   const draftPrBusy = draftPr.isPending || git.pending !== null
   const openDraftPr = () => (git.byAgent ? git.onAction('create-draft-pr') : draftPr.mutate())
 
-  const commentCount = diffComments?.comments.length ?? 0
+  const commentCount = diffComments?.all.length ?? 0
   const guided = guidedReview
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const submitNotes = () => {
