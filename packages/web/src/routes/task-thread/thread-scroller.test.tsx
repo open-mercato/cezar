@@ -224,6 +224,8 @@ describe('useThreadScroll — growth must not scroll under a finger', () => {
     expect(scroller.scrollTop).toBe(1_500) // arrived at the live tail, pinned
 
     fireEvent.touchStart(scroller, { touches: [{ clientY: 400 }] })
+    // Finger moving UP pans toward the tail — a drag, and not one that unpins.
+    fireEvent.touchMove(scroller, { touches: [{ clientY: 300 }] })
     scroller.scrollTop = 900 // the drag itself — the browser's, not ours
     grow() // …and the agent appends another line mid-gesture
 
@@ -231,6 +233,76 @@ describe('useThreadScroll — growth must not scroll under a finger', () => {
 
     fireEvent.touchEnd(scroller)
     expect(scroller.scrollTop).toBe(1_500) // gesture over, still pinned: back to the tail
+  })
+
+  /**
+   * #2561: a tap's `click` is hit-tested after touchend. A re-pin AT touchend moves the thread
+   * under a still finger, and the click lands one row lower — on a gate card, Approve.
+   */
+  describe('a tap does not move the thread before its click lands (#2561)', () => {
+    it('a tap inside the near-bottom slack does not snap to the tail', () => {
+      render(<PinnedHarness viewKey="run-tap:main" />)
+      const scroller = document.querySelector('[data-slot="main"]') as HTMLElement
+      scroller.scrollTop = 1_456 // 44px above the tail: still "stuck" by NEAR_BOTTOM_SLACK_PX
+      act(() => fireEvent.scroll(scroller))
+
+      fireEvent.touchStart(scroller, { touches: [{ clientY: 400 }] })
+      fireEvent.touchMove(scroller, { touches: [{ clientY: 397 }] }) // upward jitter keeps the pin; within slop
+      fireEvent.touchEnd(scroller)
+      fireEvent.click(scroller)
+
+      expect(scroller.scrollTop).toBe(1_456)
+    })
+
+    it('growth deferred under a tap re-pins only after the click', () => {
+      vi.useFakeTimers()
+      const grow = stubGrowthObserver()
+      render(<PinnedHarness viewKey="run-tap-grow:main" />)
+      const scroller = document.querySelector('[data-slot="main"]') as HTMLElement
+      scroller.scrollTop = 1_456
+
+      fireEvent.touchStart(scroller, { touches: [{ clientY: 400 }] })
+      grow() // :active styling or a streamed line, while the finger is down
+      fireEvent.touchEnd(scroller)
+      expect(scroller.scrollTop).toBe(1_456) // the click has not been hit-tested yet
+
+      let atClick = -1
+      scroller.addEventListener('click', () => { atClick = scroller.scrollTop })
+      fireEvent.click(scroller)
+      expect(atClick).toBe(1_456) // the click saw the row under the finger
+      act(() => vi.advanceTimersByTime(0))
+      expect(scroller.scrollTop).toBe(1_500) // …and the stick-to-bottom resumes after it
+    })
+
+    it('growth deferred under a tap still re-pins when no click follows', () => {
+      vi.useFakeTimers()
+      const grow = stubGrowthObserver()
+      render(<PinnedHarness viewKey="run-tap-cancel:main" />)
+      const scroller = document.querySelector('[data-slot="main"]') as HTMLElement
+      scroller.scrollTop = 1_456
+
+      fireEvent.touchStart(scroller, { touches: [{ clientY: 400 }] })
+      grow()
+      fireEvent.touchCancel(scroller)
+      expect(scroller.scrollTop).toBe(1_456)
+
+      act(() => vi.advanceTimersByTime(400))
+      expect(scroller.scrollTop).toBe(1_500)
+    })
+
+    it('a tap that unpinned nothing still lets the next growth pin', () => {
+      const grow = stubGrowthObserver()
+      render(<PinnedHarness viewKey="run-tap-next:main" />)
+      const scroller = document.querySelector('[data-slot="main"]') as HTMLElement
+      scroller.scrollTop = 1_456
+
+      fireEvent.touchStart(scroller, { touches: [{ clientY: 400 }] })
+      fireEvent.touchEnd(scroller)
+      fireEvent.click(scroller)
+      grow()
+
+      expect(scroller.scrollTop).toBe(1_500)
+    })
   })
 
   it('pins on growth as before when no finger is down', () => {
