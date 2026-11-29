@@ -1,7 +1,7 @@
 import { buildChildEnv } from '../core/agent-env.ts';
 import * as trackerAccess from '../server/tracker/task-access.ts';
 import { TrackerAgentBindingError } from '../server/tracker/agent-credentials.ts';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -89,6 +89,14 @@ describe('RunManager agent-profile resolution', () => {
       agentProfile: over.agentProfile,
       steps: [{ id: 'work', name: 'work', kind: 'agent' }],
     });
+
+  it('creates the dispatch tree dir before an env names it (#1485)', async () => {
+    const run = newRun();
+    store.updateRun(run.id, { dispatch: { rootRunId: run.id } });
+    const { env } = await seam().agentEnvForStep(run.id, 'claude');
+    expect(env.CEZ_TREE_DIR).toBe(join(repoRoot, '.ai/cezar/dispatch', run.id));
+    expect(existsSync(env.CEZ_TREE_DIR!)).toBe(true);
+  });
 
   it('delivers fresh context and a scoped capability, never vendor credentials, on steps and continuations', async () => {
     vi.stubEnv('CEZ_API_URL', 'http://127.0.0.1:3456');

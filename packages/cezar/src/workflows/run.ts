@@ -2134,6 +2134,17 @@ export class RunManager {
       this.clearMonitoringWakeTimer(state, runId);
       this.clearMonitoringLivenessTimer(state);
       this.clearAutosaveTimer(state);
+      // A cancel's grace timer bails once `active` is cleared below, so keep its hard stop
+      // alive on its own: a cancelled agent that ignores SIGTERM must not outlive the manager.
+      const session = state.session;
+      if (state.cancelled && state.cancellationTimer && session?.hardStop) {
+        clearTimeout(state.cancellationTimer);
+        let settled = false;
+        const markSettled = () => { settled = true; };
+        void session.result.then(markSettled, markSettled);
+        state.cancellationTimer = setTimeout(() => { if (!settled) session.hardStop?.(); }, CANCEL_GRACE_MS);
+        state.cancellationTimer.unref?.();
+      }
       // Project disposal deliberately leaves providers alive. Their directory lease must
       // survive the manager too, until the actual provider result confirms its exit.
       const releaseWorktree = state.releaseWorktree;
@@ -2233,6 +2244,16 @@ export class RunManager {
     // The same ONE gate the dispatch prompt uses, so an agent is never told about a CLI whose
     // address it was not given (and never given an address it was not told about).
     const apiUrl = this.dispatchReachable() ? process.env.CEZ_API_URL : undefined;
+    // The tree dir is otherwise made on the first child dispatch; `--add-dir` of a missing path
+    // kills Claude/Antigravity at spawn (#1485). Best-effort, like the rest of this env.
+    const tree = dispatch ? treeDir(this.dataDir, dispatch.rootRunId) : undefined;
+    if (tree) {
+      try {
+        mkdirSync(tree, { recursive: true });
+      } catch {
+        /* a read-only data dir degrades to today's behavior */
+      }
+    }
     return {
       CEZ_HANDOFF_FILE: handoffPath(this.dataDir, runId),
       CEZ_TASK_ID: runId,
@@ -2252,7 +2273,7 @@ export class RunManager {
       // (spec 2026-10-22 Q7).
       CEZ_BIN: cezBinPath(),
       // The tree directory — brief, notes, inbox — for a run in a dispatch tree only.
-      ...(dispatch ? { CEZ_TREE_DIR: treeDir(this.dataDir, dispatch.rootRunId) } : {}),
+      ...(tree ? { CEZ_TREE_DIR: tree } : {}),
     };
   }
 
@@ -5727,7 +5748,7 @@ export class RunManager {
       this.startNowRequested.delete(runId);
       this.dropFreshPrompts(runId);
       this.store.updateRun(runId, { status: 'cancelled', finishedAt: new Date().toISOString() });
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'cancelled while queued' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'cancelled while queued' });
       // The driver never ran, so its own release rule did not either.
       if (this.store.getRun(runId)?.harness) releaseLedgerIssueClaimUnlessParked(this.dataDir, runId);
       // A queued run never entered `active`, so it never reaches `dropActive` — the one terminal
@@ -5744,7 +5765,7 @@ export class RunManager {
           status: 'cancelled', finishedAt: new Date().toISOString(),
           fallbackEpisode: { attempted: run.fallbackEpisode.attempted, done: true },
         });
-        this.store.appendEvent(runId, { type: 'lifecycle', message: 'cancelled while selecting a fallback agent' });
+        this.noteUserAction(runId, { type: 'lifecycle', message: 'cancelled while selecting a fallback agent' });
         this.reportSettledChildToParent(runId);
         return true;
       }
@@ -5754,7 +5775,7 @@ export class RunManager {
           if (step.status === 'running' || step.status === 'waiting') this.store.updateStep(runId, step.id, { status: 'cancelled', finishedAt });
         }
         this.store.updateRun(runId, { status: 'cancelled', finishedAt, currentStepId: undefined });
-        this.store.appendEvent(runId, { type: 'lifecycle', message: 'run cancelled' });
+        this.noteUserAction(runId, { type: 'lifecycle', message: 'run cancelled' });
         return true;
       }
       // Dequeued but not yet registered: a continuation awaits its lifecycle gate first (#1495).
@@ -5770,7 +5791,7 @@ export class RunManager {
       this.cancelPendingHandoff(runId);
       this.dropFreshPrompts(runId);
       this.store.updateRun(runId, { status: 'cancelled', finishedAt: new Date().toISOString(), currentStepId: undefined });
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'run cancelled' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'run cancelled' });
       if (this.store.getRun(runId)?.harness) releaseLedgerIssueClaimUnlessParked(this.dataDir, runId);
       return true;
     }
@@ -5778,7 +5799,7 @@ export class RunManager {
       this.pendingJobs.delete(runId);
       this.cancelPendingHandoff(runId);
       this.store.updateRun(runId, { status: 'cancelled', finishedAt: new Date().toISOString(), currentStepId: undefined });
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'run cancelled during agent switch' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'run cancelled during agent switch' });
       return true;
     }
     state.cancelled = true;
@@ -5801,7 +5822,7 @@ export class RunManager {
       }
     }
     this.store.updateRun(runId, { status: 'cancelled', finishedAt, currentStepId: undefined });
-    this.store.appendEvent(runId, { type: 'lifecycle', message: 'run cancelled' });
+    this.noteUserAction(runId, { type: 'lifecycle', message: 'run cancelled' });
     // A startup wedge has no provider session to reap, so release its slot immediately. Once a
     // session has opened, keep the slot until its interrupt/teardown settles; admitting a
     // replacement while a non-cooperative provider is still alive would violate maxParallel.
@@ -5810,6 +5831,17 @@ export class RunManager {
       this.dropActive(runId, state);
     } else this.armCancellationGrace(runId, state);
     return true;
+  }
+
+  /** A Finish/Cancel note that must not abort the action: a project deleted from disk throws
+   *  ENOENT here (#1105), and End session then 500'd forever with the agent still alive.
+   *  Swallows (and logs) every write error, not only ENOENT — the action outranks its note. */
+  private noteUserAction(runId: string, event: Parameters<RunStore['appendEvent']>[1]): void {
+    try {
+      this.store.appendEvent(runId, event);
+    } catch (err) {
+      console.error(`[cez] could not record "${event.type}" for ${runId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private cancelPendingHandoff(runId: string): void {
@@ -6426,7 +6458,7 @@ export class RunManager {
   finish(runId: string): boolean {
     const state = this.active.get(runId);
     if (state?.graphFinish && !state.session?.open) {
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'finished by user at a workflow wait' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'finished by user at a workflow wait' });
       state.finishedAtWait = true;
       state.graphFinish();
       return true;
@@ -6444,7 +6476,7 @@ export class RunManager {
       this.clearIdleTimer(state);
       state.idleClosed = undefined;
       if (state.askPark === 'waiting') state.askPark = 'abandoned';
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'finished by user — landing the changes' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'finished by user — landing the changes' });
       return this.landWithAgent(runId, state, state.currentStepId, () => {
         state.finishRequested = true;
         state.session?.end();
@@ -6462,7 +6494,7 @@ export class RunManager {
       // instead of the `failed` an abandoned live park would settle as.
       if (state.askPark === 'waiting') state.askPark = 'abandoned';
       state.finishRequested = true;
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'session closed by user' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'session closed by user' });
       state.session.end();
       return true;
     }
@@ -6475,7 +6507,7 @@ export class RunManager {
       if (state.askPark === 'waiting') state.askPark = 'abandoned';
       if (!state.finishRequested) {
         state.finishRequested = true;
-        this.store.appendEvent(runId, { type: 'lifecycle', message: 'finished by user while the session was closing' });
+        this.noteUserAction(runId, { type: 'lifecycle', message: 'finished by user while the session was closing' });
       }
       return true;
     }
@@ -6491,7 +6523,7 @@ export class RunManager {
         if (step.status === 'waiting' || step.status === 'running') this.store.updateStep(runId, step.id, { status: 'done', finishedAt: at });
       }
       this.clearPendingAsk(runId);
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'finished by user' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'finished by user' });
       void this.settleSuccess(runId);
       return true;
     }
@@ -6501,7 +6533,7 @@ export class RunManager {
     }
     if (run?.status === 'review' && !this.isActive(runId)) {
       this.store.updateRun(runId, { status: 'done', completionReason: 'accepted' });
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'review accepted — finished without a PR' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'review accepted — finished without a PR' });
       return true;
     }
     // Already finished (agent DONE, an earlier Finish, another cockpit tab): a stale button's
