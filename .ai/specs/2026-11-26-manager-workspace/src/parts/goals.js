@@ -1257,7 +1257,11 @@ function render() {
   const phone = isPhone();
   if (!W.morder.length) {
     const first = W.ob && !W.ob.done ? onboarding() : firstRun(phone);
-    root.innerHTML = phone ? `<div class="frame pframe"><div class="main pmain"><div class="pscreen"><div class="ptop"><span class="ptitle-c">${lockup()}</span></div>${first}</div>${phoneBar()}${toasts()}</div>${modals()}${S.palette ? palette() : ''}</div>` : `<div class="frame"><div class="app nosidebar"><div class="main"><div class="bare-top">${lockup()}</div>${first}${toasts()}</div></div>${modals()}${S.palette ? palette() : ''}</div>`;
+    const scrim = S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : '';
+    /* No sidebar yet, but ⚙ and the phone stay where the sidebar's footer puts them (design comment, 29 Nov). */
+    const inner = phone ? (S.view === 'gsettings' || S.ptab !== 'manager' ? phoneView() : `<div class="pscreen"><div class="ptop"><span class="ptitle-c">${lockup()}</span></div>${first}</div>${phoneBar()}`)
+      : S.view === 'gsettings' ? gsettingsPage() : `<div class="bare-top">${lockup()}</div>${first}<div class="bare-foot">${footStatus()}</div>`;
+    root.innerHTML = phone ? `<div class="frame pframe"><div class="main pmain">${inner}${toasts()}</div>${scrim}${modals()}${S.palette ? palette() : ''}</div>` : `<div class="frame"><div class="app nosidebar"><div class="main">${inner}${toasts()}</div></div>${scrim}${modals()}${S.palette ? palette() : ''}</div>`;
     lastVkey = ''; chrome(); return;
   }
   if (!W.mgrs[S.mgr]) S.mgr = W.morder[0];
