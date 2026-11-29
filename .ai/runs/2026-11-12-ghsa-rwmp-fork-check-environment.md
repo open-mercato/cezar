@@ -3,7 +3,7 @@
 Source doc: `.ai/specs/2026-10-06-agentic-e2e-checks.md` Phase 3.
 Source identity: GHSA-rwmp-5wfq-rhxw
 Fingerprint: packages/cezar/src/workflows/run.ts:checkStepEnv:process.env+runCheckStep:bash-login
-Status: complete
+Status: in-progress
 Engine: om-auto-create-pr (steps: 4, --loop: no)
 
 ## Goal and scope
@@ -60,3 +60,11 @@ Phase 2 validation: Node 24.22.2 container, uid/gid 1001 with valid passwd entry
 Final independent reviewer aa5f8e54 approved exact head2367b0a8 with no actionable findings, independently executing all five ordered gates and 43 focused cases plus actual-module/unmocked-Bash old/new proof. Parent checked reviewer detached HEAD/status and repeated43 focused cases. Native APPROVE rejected due shared bot/author identity; COMMENT review records verdict without satisfying external approval: https://github.com/open-mercato/cezar/pull/2109#pullrequestreview-5869844299. Needs-QA and required external GitHub review remain merge gates. Implementation-head CI all successful/skipped; later tracking-only commits may trigger new CI. No merging or auto-merge.
 
 Dedup refinement: overlapping #1182 at0a6bf9b3 is a broader lifecycle/scrubbing proposal; its fork path excludes gh auth but still inherits arbitrary host values/startup hooks and allows provider values via passthrough/full-env. It does not fully fix this GHSA. #2109 links overlap; preserve strict untrusted boundary whichever lands first. Neither PR closes the advisory on main before merge.
+
+
+### Phase 3: Reconcile current main (2026-11-29)
+
+- [ ] 3.1 Preserve process-group lifecycle and strict fork startup protection while reconciling main; add integration regression coverage
+- [ ] 3.2 Pass current ordered validation, obtain independent review, and publish the reconciled existing PR without waiving QA
+
+Continuation: main 0d73df804 conflicts with the older direct Bash spawn. Keep main's spawnCheck/signalCheck tracking, isolation and exit cleanup; carry the untrusted non-login shell policy through that helper with a backward-compatible default. Test both modes using real Bash, including startup and process-group behavior. No dependency, workflow, settings or API changes. The operator explicitly requested autonomous continuation after the missing-claim descriptor report; exact installed GitHub atomic operations are a session supplement only, with repository configuration unchanged. New claim run 7e771ccc-eb61-4d04-b092-32fef4a4df00, comment 7255855918, lock 064cef3bb18bc2d3260d0b88d64fa6a75c54eea1. Earlier validation/review is historical and does not prove this integration. Refresh release-line decision against current refs. GHSA-9p6p remains blocked by the express workflow/settings prohibition.
