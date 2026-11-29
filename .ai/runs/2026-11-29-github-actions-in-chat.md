@@ -19,6 +19,12 @@ Use explicit run IDs from `gh run watch`, `gh run view`, or the successful dispa
 
 A dispatch on an older GitHub or gh may return no run ID. Wait for a later concrete reference. A shell tool's exit status is independent of the GitHub workflow conclusion. GitHub traffic requires the operator's opt-in and is bounded by the visible thread and cache. Read failures retain the last observation.
 
+The GitHub tracker descriptor in `.ai/trackers/github.md` lacks the atomic claim operations required by `om-auto-review-pr`. The draft stays open for review.
+
+## Browser verification
+
+The built cockpit replayed two runs, grouped repeat references, showed failed and skipped jobs, and reopened the original commands. The [desktop and mobile screenshots](https://github.com/open-mercato/cezar/pull/2568#issuecomment-7252832967) were captured from the fixture. With live status enabled, a stubbed API response changed from In progress to Succeeded after the 30-second refresh. The GitHub payload schema also accepted the response from an existing run on this PR.
+
 ## Progress
 
 PR: #2568
