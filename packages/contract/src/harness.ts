@@ -425,5 +425,6 @@ export const harnessLedgerResponseSchema = z.looseObject({
   findingHistory: z.array(harnessFindingHistoryRecordSchema).optional(),
   reviewAction: harnessReviewActionRecordSchema.optional(),
   actionRevision: z.string().optional(),
+  actionBlockedReason: z.string().optional(),
 });
 export type HarnessLedgerResponse = z.infer<typeof harnessLedgerResponseSchema>;

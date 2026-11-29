@@ -1,3 +1,4 @@
+import { fireDueAutoResume } from './auto-resume.testkit.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -98,14 +99,7 @@ describe('council transient retries', () => {
     await expect.poll(() => !manager.isActive(id) && ['failed', 'review', 'done', 'cancelled'].includes(store.getRun(id)?.status ?? ''),
       { timeout: 20_000 }).toBe(true);
   };
-  const fire = (id: string) => {
-    const scheduler = manager as unknown as {
-      autoResumeTimers: Map<string, ReturnType<typeof setTimeout>>;
-      fireAutoResume(id: string): void;
-    };
-    clearTimeout(scheduler.autoResumeTimers.get(id));
-    scheduler.fireAutoResume(id);
-  };
+  const fire = (id: string) => fireDueAutoResume(manager, store, id);
   const start = (workflow: string, withCouncil = true) => manager.startRun(
     harnessWorkflowDefs().find((item) => item.name === workflow)!,
     { task: 'Fix issue #642', runner: 'claude', harness: {

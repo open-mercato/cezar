@@ -22,16 +22,15 @@ const fixtures: [string, RunEvent[]][] = [
   ]),
 ]
 
-// Exact reducer/row fingerprints, including every prefix and suffix; ordinary items
-// carry no scoped source keys. Includes main's sessionModel metadata; removing that
-// field reproduces the pre-merge fingerprints without changing turns, rows or clocks.
+// Exact reducer and row fingerprints across all prefixes and suffixes. Compared with
+// main (48a65d4af), the two recorded runs also carry the owning stepId on each turn.
 const baselines: Record<string, string> = {
-  bashAndScreenshot: 'f2fc913a0e4a0e27e4a3f01ad1225c0eab409826010ee046adf0347a903598ff',
+  bashAndScreenshot: '706adf9b4174ec84f43664719bec12a7d91702f061a07645e1f42e8d247d5193',
   failedAndDenied: 'eaf60948e943cef9419e375eccda330cea8c9b158cc3fbca42daa480c7c1b528',
   textTurn: 'b1c8c2f0853be81c96a86519cd944716fc1f18b48eec712c2ccd1d1d940235ed',
-  thinkingEditWriteTodo: '9e506f91683a5b7953ddec4a2309e9cd5c9c7b132755939086856faaa9ad3aa1',
-  'thread-run': '5a57c9f529bd6038234f3795dead57dbf85e31730a06e7b32c66c5ef18acd9d9',
-  'subagents-run': '88896b056e963f098f635dbe8166e50e2563837f12a4bdcf89cf2df74d9a3530',
+  thinkingEditWriteTodo: '5fafff30bc900441ff7a135bdf1056d877cfdff738924e01b7c34634f4b36f7e',
+  'thread-run': 'b4dd71c5fbdb759fdcfeb31d42e3f62c5ff872ff6b42702384e9aeebb32ceadc',
+  'subagents-run': '50e61b2d27dc0c78ae405076e5bd4163ae8f3cde46424673bf25ec289a55f1e5',
 }
 
 describe('ordinary transcript compatibility', () => {

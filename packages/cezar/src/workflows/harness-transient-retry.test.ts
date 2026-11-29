@@ -1,3 +1,4 @@
+import { fireDueAutoResume } from './auto-resume.testkit.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -79,10 +80,6 @@ describe('harness account capture during a transient retry', () => {
   let store: RunStore;
   let manager: RunManager;
   let releases: (() => void)[];
-  const internals = () => manager as unknown as {
-    autoResumeTimers: Map<string, ReturnType<typeof setTimeout>>;
-    fireAutoResume(id: string): void;
-  };
   const snapshot = (id: string) => {
     const run = store.getRun(id)!;
     return { attempts: run.autoResumeAttempts, reason: run.autoResumeReason, account: run.autoResumeAccount };
@@ -91,10 +88,7 @@ describe('harness account capture during a transient retry', () => {
     await expect.poll(() => ['failed', 'review', 'done', 'cancelled'].includes(store.getRun(id)?.status ?? '')
       && !manager.isActive(id), { timeout: 10_000 }).toBe(true);
   };
-  const fire = (id: string) => {
-    clearTimeout(internals().autoResumeTimers.get(id));
-    internals().fireAutoResume(id);
-  };
+  const fire = (id: string) => fireDueAutoResume(manager, store, id);
   const holdDriver = () => new Promise<void>((resolve) => { releases.push(resolve); });
   const limit = () => {
     const reset = Math.floor((Date.now() + 3 * 3_600_000) / 1000) * 1000;

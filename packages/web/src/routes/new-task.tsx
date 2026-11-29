@@ -110,6 +110,7 @@ import {
 import {
   RUNNERS,
   buildCreateRunBody,
+  HARNESS_SETUP_SKILL,
   runsInPlace,
   harnessWorkflowName,
   modelsForRunner,
@@ -282,6 +283,7 @@ export function NewTaskRoute() {
     const stored = readDraft(draftProjectId)
     return {
       ...stored,
+      ...(deepLink.skill === HARNESS_SETUP_SKILL ? harnessSetupPatch(stored, deepLink.ref || undefined) : {}),
       ...(requestedRunner ? { runner: requestedRunner, agentProfile: null, model: null, reasoningEffort: null } : {}),
       ...(deepLink.ref !== '' ? { text: deepLink.ref } : {}),
       ...(deepLink.skill !== ''

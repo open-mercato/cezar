@@ -375,12 +375,16 @@ export function resolveSource(
  *  is authoritative; these names gate only which composer shows the harness panel. */
 export const HARNESS_WORKFLOWS = ['harness-fix-issue', 'harness-implement-feature'] as const
 
+export const HARNESS_SETUP_SKILL = 'cez-setup-harness'
+export const HARNESS_CONFIGURE_PROMPT = 'Configure the multi-model agent harness for this repository — detect and bind the reviewer and worker models I actually have access to.'
+export const HARNESS_CHECK_PROMPT = 'Run cez-setup-harness --check and report the current model readiness table without changing anything.'
+
 /** The Configure-models prefill (the harness dialog's primary action): the interactive
  *  `cez-setup-harness` task, staged **in the repo working tree** — setup writes
  *  `.ai/agentic.config.json` + hooks for the human to review, and a throwaway worktree
  *  would strand them on a `cez/` branch (a stale worktree base once hid the config
  *  entirely: run 9788d87f). */
-export function harnessSetupPrefill(): {
+export function harnessSetupPrefill(text = HARNESS_CONFIGURE_PROMPT): {
   composerMode: 'task'
   source: TaskSource
   text: string
@@ -388,11 +392,9 @@ export function harnessSetupPrefill(): {
   return {
     composerMode: 'task',
     source: { source: 'skill', ref: HARNESS_SETUP_SKILL },
-    text: 'Configure the multi-model agent harness for this repository — detect and bind the reviewer and worker models I actually have access to.',
+    text,
   }
 }
-
-export const HARNESS_SETUP_SKILL = 'cez-setup-harness'
 
 /** The setup task runs in the checkout as a property of its SOURCE, never as a Worktree choice
  *  written into the sticky draft: that choice outlived setup and put every later ordinary task in

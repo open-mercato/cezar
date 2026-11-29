@@ -49,6 +49,17 @@ describe('a project prober probes the account the project selected', () => {
     expect(run.mock.calls[1]![0].env?.CLAUDE_CONFIG_DIR).toBeUndefined();
   });
 
+  it('scopes the probe and cached verdict to the run override on the matching runner', async () => {
+    const run = vi.spyOn(ClaudeCliRunner.prototype, 'run').mockResolvedValue({ text: 'OK', toolCalls: [], tokensUsed: 0 });
+    const ref = { runner: 'claude', model: 'sonnet' } as const;
+    for (const runner of ['codex', 'claude', 'claude'] as const) {
+      await (await createProjectProber({ repoRoot: plainRepo, account: { runner, profileId: 'work' } })).probe(ref);
+    }
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[0]![0].env?.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(run.mock.calls[1]![0].env?.CLAUDE_CONFIG_DIR).toBe(workDir());
+  });
+
   it('probes a new binding when a command advisor is reconfigured under the same name', async () => {
     const ref = { runner: 'harness', model: 'reviewer' } as const;
     const prober = (program: string) => createProjectProber({

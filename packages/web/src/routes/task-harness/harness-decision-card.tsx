@@ -39,6 +39,7 @@ export function HarnessDecisionCard({ run, ledger }: { run: ApiRun; ledger: Harn
   const visibleRows = rows.filter((row) => historyFilter === 'all' || (historyFilter === 'resolved' ? row.status === 'resolved' : row.kind === 'implementation' && row.status !== 'resolved'))
   const busy = action.isPending || ['queued', 'running'].includes(run.status) ||
     (ledger.outcome.status === 'pending' && !ledger.reviewAction && !['failed', 'waiting'].includes(run.status))
+  const liveActionDisabled = busy || Boolean(ledger.actionBlockedReason) || !ledger.actionRevision
   const resumable = !busy && ledger.reviewAction && ['pending', 'running'].includes(ledger.reviewAction.status)
   const latestAction = ledger.reviewAction
   const implemented = ledger.phases.some((phase) => phase.id === 'implement' && phase.status === 'done')
@@ -46,7 +47,7 @@ export function HarnessDecisionCard({ run, ledger }: { run: ApiRun; ledger: Harn
   if (ledger.outcome.pendingDecision || (!setup && !ready && ledger.outcome.status === 'pending' && !latestAction && rows.length === 0)) return null
 
   const request = (kind: HarnessReviewActionInput['action'], resumeExisting = false, findingIds = chosen) => {
-    if (!ledger.actionRevision || busy) return
+    if (liveActionDisabled || !ledger.actionRevision) return
     const resume = resumeExisting && resumable && latestAction?.action === kind
     action.mutate({
       requestId: resume ? latestAction.id : crypto.randomUUID(),
@@ -85,24 +86,25 @@ export function HarnessDecisionCard({ run, ledger }: { run: ApiRun; ledger: Harn
           </div> : null}
           {candidates.length ? <p className="mt-1 text-label text-muted-foreground">{reviewFindings.length} review {reviewFindings.length === 1 ? 'finding' : 'findings'} to verify · {rows.filter((row) => row.status === 'resolved').length} no longer reported</p> : null}
           {ready && run.status === 'review' && implemented ? (
-            <Button className="mt-3" variant="outline" disabled={busy || !ledger.actionRevision} onClick={() => request('verify')}>
+            <Button className="mt-3" variant="outline" disabled={liveActionDisabled} onClick={() => request('verify')}>
               Verify final fixes
             </Button>
           ) : null}
           {!ready ? <div className="mt-3 flex flex-wrap items-center gap-2">
-            {setup ? <Button disabled={busy || !ledger.actionRevision} onClick={() => request('prepare', Boolean(resumable && latestAction?.action === 'prepare'))}>
+            {setup ? <Button disabled={liveActionDisabled} onClick={() => request('prepare', Boolean(resumable && latestAction?.action === 'prepare'))}>
               {action.isPending ? <LoaderCircleIcon aria-hidden="true" className="motion-safe:animate-spin" /> : null}{ledger.environment?.installCommand ? `Prepare project${implemented ? ' & verify' : ' & resume'}` : 'Retry project checks'}
             </Button> : checksNeedAttention ? <>
-              <Button disabled={busy || !ledger.actionRevision || !implemented} onClick={() => request('fix', false, failedChecks.map((check) => harnessValidationFindingId(check.command)))}>Fix {failedChecks.length} failing {failedChecks.length === 1 ? 'check' : 'checks'}</Button>
-              <Button variant="outline" disabled={busy || !ledger.actionRevision || !implemented} onClick={() => request('verify')}>Re-run checks</Button>
-            </> : <Button disabled={busy || !ledger.actionRevision || !implemented} onClick={() => request(resumable && latestAction ? latestAction.action : 'verify', Boolean(resumable))}>
+              <Button disabled={liveActionDisabled || !implemented} onClick={() => request('fix', false, failedChecks.map((check) => harnessValidationFindingId(check.command)))}>Fix {failedChecks.length} failing {failedChecks.length === 1 ? 'check' : 'checks'}</Button>
+              <Button variant="outline" disabled={liveActionDisabled || !implemented} onClick={() => request('verify')}>Re-run checks</Button>
+            </> : <Button disabled={liveActionDisabled || !implemented} onClick={() => request(resumable && latestAction ? latestAction.action : 'verify', Boolean(resumable))}>
               {action.isPending ? <LoaderCircleIcon aria-hidden="true" className="motion-safe:animate-spin" /> : null}{resumable ? 'Resume requested action' : 'Verify final fixes'}
             </Button>}
             <Button variant="outline" onClick={inspect}>Inspect findings</Button>
             <Link to={`/tasks/${run.id}/changes`} className="text-label font-medium underline underline-offset-4">Inspect changes</Link>
             {canAccept ? <Button variant="ghost" disabled={busy} onClick={() => setShowRisk((value) => !value)}>Accept risk…</Button> : null}
           </div> : null}
-          {!ready ? <p className="mt-2 text-meta text-muted-foreground">
+          {ledger.actionBlockedReason ? <p className="mt-2 text-label text-muted-foreground">{ledger.actionBlockedReason}</p> : null}
+          {!ready && !ledger.actionBlockedReason ? <p className="mt-2 text-meta text-muted-foreground">
             {setup ? `${ledger.environment?.installCommand ? `Runs ${ledger.environment.installCommand} from this task worktree. ` : 'Repair setup in the task terminal, then retry project checks. '}${implemented ? 'Then runs checks and one fresh review.' : 'Then resumes the original task.'}`
               : resumable && latestAction?.onePass === false ? 'Resumes the original task with its remaining automatic review rounds.'
                 : checksNeedAttention ? 'Fix failing checks requests one repair pass, then validation. A fresh review runs only after checks pass. Re-run checks verifies manual fixes. Neither action starts another repair loop.'
@@ -133,7 +135,7 @@ export function HarnessDecisionCard({ run, ledger }: { run: ApiRun; ledger: Harn
               </span>
             </div>
           ))}
-          {candidates.length > 0 && !ready ? <Button variant="outline" className="self-start" disabled={busy || setup || !chosen.length || !ledger.actionRevision} onClick={() => request('fix')}>Fix {chosen.length} selected {chosen.length === 1 ? 'finding' : 'findings'}</Button> : null}
+          {candidates.length > 0 && !ready ? <Button variant="outline" className="self-start" disabled={liveActionDisabled || setup || !chosen.length} onClick={() => request('fix')}>Fix {chosen.length} selected {chosen.length === 1 ? 'finding' : 'findings'}</Button> : null}
           {(ledger.validation ?? []).length ? <details><summary className="cursor-pointer text-label">Validation evidence</summary><ul className="mt-2 flex flex-col gap-2">{ledger.validation!.map((check, index) => <li key={`${check.command}-${index}`} className="rounded border border-border bg-card p-2 text-meta">
             <p className="font-medium">{check.command} · {harnessCheckUnavailable(check) ? 'Could not run' : check.status === 'failed' && check.preexisting ? 'Pre-existing failure' : check.status}</p>
             <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words">{check.evidence}</pre>

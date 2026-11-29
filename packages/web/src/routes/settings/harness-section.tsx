@@ -6,6 +6,7 @@ import type { HarnessModel } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { HARNESS_SETUP_SKILL, HARNESS_CONFIGURE_PROMPT, HARNESS_CHECK_PROMPT } from '../new-task-form'
 import { SettingsCard } from './form-row'
 
 /**
@@ -17,12 +18,9 @@ export function HarnessSection() {
   const { projectId } = useParams()
   const status = useHarnessStatus()
   const prefix = projectId !== undefined ? `/p/${encodeURIComponent(projectId)}` : ''
-  const configureHref = `${prefix}/new?skill=cez-setup-harness&ref=${encodeURIComponent(
-    'Configure the multi-model agent harness for this repository — detect and bind the reviewer and worker models I actually have access to.',
-  )}`
-  const checkHref = `${prefix}/new?skill=cez-setup-harness&ref=${encodeURIComponent(
-    'Run cez-setup-harness --check and report the current model readiness table without changing anything.',
-  )}`
+  const setupHref = `${prefix}/new?skill=${HARNESS_SETUP_SKILL}&ref=`
+  const configureHref = setupHref + encodeURIComponent(HARNESS_CONFIGURE_PROMPT)
+  const checkHref = setupHref + encodeURIComponent(HARNESS_CHECK_PROMPT)
 
   if (status.isPending) {
     return (

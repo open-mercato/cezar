@@ -274,6 +274,10 @@ function CouncilSection({
   const checksNeedAttention = harnessValidationNeedsAttention(ledger)
   const hardBlocked = !checksNeedAttention && ledger.outcome.status === 'blocked' && (!ledger.environment || ledger.environment.status === 'ready')
   const validationIds = new Set((ledger.validation ?? []).map((check) => harnessValidationFindingId(check.command)))
+  const failedChecks = checksNeedAttention ? harnessFailedValidationChecks(ledger.validation).length : 0
+  const openFindings = blocked && !checksNeedAttention && !hardBlocked ? harnessFindingHistory(ledger).filter(
+    (row) => row.kind === 'implementation' && !validationIds.has(row.id) && ['open', 'fixed-unverified'].includes(row.status),
+  ).length : 0
 
   return (
     <Section
@@ -337,7 +341,9 @@ function CouncilSection({
       {blocked ? (
         <p className={cn('mt-2 rounded-md border-l-2 px-2.5 py-1.5 text-meta leading-relaxed text-muted-foreground', hardBlocked ? 'border-danger bg-danger/5' : 'border-warning bg-warning/5')}>
           <span className={cn('font-semibold', hardBlocked ? 'text-danger' : 'text-warning')}>{hardBlocked ? 'Run blocked.' : checksNeedAttention ? 'Checks need attention.' : 'Verification needed.'}</span>{' '}
-          {hardBlocked ? 'Inspect the reason and recovery actions.' : checksNeedAttention ? `${harnessFailedValidationChecks(ledger.validation).length} project checks failed.` : `${harnessFindingHistory(ledger).filter((row) => row.kind === 'implementation' && !validationIds.has(row.id) && ['open', 'fixed-unverified'].includes(row.status)).length} review findings to verify.`}
+          {hardBlocked ? 'Inspect the reason and recovery actions.' : checksNeedAttention
+            ? `${failedChecks} project ${failedChecks === 1 ? 'check' : 'checks'} failed.`
+            : `${openFindings} review ${openFindings === 1 ? 'finding' : 'findings'} to verify.`}
           {runId ? <Link to={`/tasks/${runId}/review`} className="ml-1 font-medium underline underline-offset-4">Review next steps</Link> : null}
         </p>
       ) : null}

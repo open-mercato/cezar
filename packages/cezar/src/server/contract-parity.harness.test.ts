@@ -63,7 +63,8 @@ describe('src/contract/harness.ts matches the harness routes exactly', () => {
     | 'invocations'
     | 'pendingMessages'
     | 'stage'
-    | 'outcome';
+    | 'outcome'
+    | 'actionBlockedReason';
   type LedgerAlwaysSent = 'decisions' | 'loops' | 'snapshotSeq' | 'validation' | 'findingHistory' | 'actionRevision';
 
   type _Checks = [

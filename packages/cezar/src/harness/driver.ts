@@ -69,7 +69,7 @@ import {
   type CouncilOutcome,
 } from './council-quorum.js';
 import { providerFamilyOf, type HarnessRunner } from '@open-mercato/cezar-contract';
-import { accountEnvironment, createProjectProber, probeAccounts } from './probe-transports.js';
+import { accountEnvironment, createProjectProber, probeAccounts, type HarnessAccountSelection } from './probe-transports.js';
 import {
   HARNESS_DECISION_FINDING_MAX,
   HARNESS_DECISION_FINDINGS_MAX,
@@ -201,6 +201,7 @@ export interface HarnessRolesInput {
 /** The narrow slice of RunManager the driver needs — injected so the driver
  *  is testable without a manager, a store, or a live backend. */
 export interface HarnessDriverHost {
+  account?: HarnessAccountSelection;
   runId: string;
   cwd: string;
   dataDir: string;
@@ -841,7 +842,7 @@ export async function runHarnessDriver(
   const createProber =
     deps.createProber ??
     ((opts: { advisors: Record<string, unknown>; cwd: string }) =>
-      createProjectProber({ repoRoot: host.repoRoot, cwd: opts.cwd, advisors: opts.advisors }));
+      createProjectProber({ repoRoot: host.repoRoot, cwd: opts.cwd, advisors: opts.advisors, account: host.account }));
 
   const artifactDir = harnessArtifactDir(host.dataDir, host.runId);
   mkdirSync(artifactDir, { recursive: true });
@@ -2513,7 +2514,7 @@ export async function runHarnessDriver(
       ...harnessChildEnvironment(
         harnessConfigEnvironmentNames(runtimeAgentic.agentHarness),
       ),
-      ...accountEnvironment(await probeAccounts(host.repoRoot)),
+      ...accountEnvironment(await probeAccounts(host.repoRoot, host.account)),
       CEZ_HARNESS_REVIEW_SKILL: phaseSkills.codeReview,
       // The runtime pins its own git calls with these — never a process-wide GIT_DIR (git-pin.ts).
       ...(trustedGitDir ? { CEZ_HARNESS_GIT_DIR: trustedGitDir, CEZ_HARNESS_GIT_WORK_TREE: host.cwd } : {}),

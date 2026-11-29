@@ -5,7 +5,7 @@ import type { RunManager } from '../workflows/run.ts';
 import { agentModelsLocked } from '../core/agent-model-policy.ts';
 import { harnessArtifactDir, snapshotHarnessReviewSubject } from './driver.ts';
 import { readLedger, saveLedger } from './ledger.ts';
-import { harnessActionRevision, inspectHarnessEnvironment, projectedHarnessFindings } from './review-state.ts';
+import { harnessActionRevision, inspectHarnessEnvironment, liveReviewActionBlock, projectedHarnessFindings } from './review-state.ts';
 
 export async function requestHarnessReviewAction(
   project: { root: string; dataDir: string; store: RunStore; manager: RunManager },
@@ -18,7 +18,8 @@ export async function requestHarnessReviewAction(
   if (!run) return reject('not found', 404);
   if (!run.harness) return reject('This is not a multi-model run.');
   if (agentModelsLocked(root)) return reject('Unlock model selection before continuing a multi-model run.');
-  if (process.env.CEZ_DRY_RUN === '1') return reject('Live multi-model actions are unavailable in dry-run mode.');
+  const blocked = liveReviewActionBlock();
+  if (blocked) return reject(blocked);
   const read = readLedger(dataDir, id);
   if (read.status !== 'valid') return reject('The review snapshot is unavailable. Restore it before continuing.');
   const ledger = read.ledger;

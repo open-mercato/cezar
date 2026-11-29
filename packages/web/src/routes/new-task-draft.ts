@@ -11,7 +11,7 @@ import {
   type Runner,
 } from '@open-mercato/cezar-api-client'
 import type { PendingAttachment } from '@/components/composer/composer-attachments'
-import { harnessSetupPrefill, RUNNERS, type TaskSource } from './new-task-form'
+import { HARNESS_CONFIGURE_PROMPT, HARNESS_CHECK_PROMPT, harnessSetupPrefill, RUNNERS, type TaskSource } from './new-task-form'
 
 /**
  * The new-task draft store (spec: "Queued form state survives navigation (draft store)").
@@ -88,9 +88,11 @@ export interface SetupStash {
 }
 
 /** "Configure models" takes the composer for the setup prompt without losing what was typed. */
-export function harnessSetupPatch(draft: NewTaskDraft): Partial<NewTaskDraft> {
-  const prefill = harnessSetupPrefill()
-  const unsent = draft.text.trim() !== '' && draft.text !== prefill.text && !draft.setupStash
+export function harnessSetupPatch(draft: NewTaskDraft, text?: string): Partial<NewTaskDraft> {
+  const prefill = harnessSetupPrefill(text)
+  const alreadyInSetup = draft.source?.source === 'skill' && draft.source.ref === prefill.source.ref
+    && [HARNESS_CONFIGURE_PROMPT, HARNESS_CHECK_PROMPT, prefill.text].includes(draft.text)
+  const unsent = draft.text.trim() !== '' && !alreadyInSetup && !draft.setupStash
   return unsent
     ? { ...prefill, setupStash: { text: draft.text, source: draft.source, composerMode: draft.composerMode } }
     : prefill

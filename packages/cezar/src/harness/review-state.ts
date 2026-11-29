@@ -65,7 +65,12 @@ export function harnessActionRevision(ledger: HarnessLedger): string {
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value)).digest('hex');
 }
 
+export function liveReviewActionBlock(): string | undefined {
+  return process.env.CEZ_DRY_RUN === '1' ? 'Live multi-model actions are unavailable in dry-run mode.' : undefined;
+}
+
 export function harnessReviewProjection(ledger: HarnessLedger, cwd: string) {
+  const actionBlockedReason = liveReviewActionBlock();
   const current = inspectHarnessEnvironment(cwd);
   const unavailable = ledger.validation.some(harnessCheckUnavailable);
   const environment = ledger.environment && ledger.environment.status !== 'ready' ? ledger.environment
@@ -73,6 +78,7 @@ export function harnessReviewProjection(ledger: HarnessLedger, cwd: string) {
       : current.status !== 'ready' || ledger.environment ? current : undefined;
   return {
     ...ledger,
+    ...(actionBlockedReason ? { actionBlockedReason } : {}),
     ...(environment ? { environment } : {}),
     findingHistory: projectedHarnessFindings(ledger),
     actionRevision: harnessActionRevision(ledger),

@@ -1,9 +1,11 @@
+import { fireDueAutoResume } from './auto-resume.testkit.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { harnessWorkflowDefs, HARNESS_FIX_ISSUE } from '../harness/workflows.ts';
+import type { UsageWindowsObservation } from '@open-mercato/cezar-contract';
 import { RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from './run.ts';
@@ -60,6 +62,29 @@ describe('a usage-limit hold belongs to the account that hit the limit', () => {
     expect(holds.deadline.has('claude:default')).toBe(false);
   });
 
+  it('opens the resumed account hold only on an allowed observation from that account', async () => {
+    failedRun(true);
+    const run = store.listRuns()[0]!;
+    store.updateRun(run.id, { status: 'running', autoResumeAt: undefined, autoResumeAttempts: 1, autoResumeReason: 'usage_limit' });
+    const sessions = manager as unknown as {
+      agentEnvForStep(id: string, runner: 'claude' | 'codex'): Promise<{ onUsageWindows?: (o: UsageWindowsObservation) => void }>;
+    };
+    const observedAt = Date.now();
+    const window = { id: 'primary', kind: 'primary', applicability: 'all', models: [], resetsAt: null, durationMinutes: 300, usedPercent: 10, status: 'allowed', observedAt } as const;
+    const claude = await sessions.agentEnvForStep(run.id, 'claude');
+    const codex = await sessions.agentEnvForStep(run.id, 'codex');
+    await claude.onUsageWindows!({ provider: 'claude', source: 'claude-stream', observedAt, windows: [{ ...window, models: [] }] });
+    expect(manager.accountHolds().inFlight).toEqual(new Set(['codex:default']));
+    // The same provider on another named account cannot release the hold either.
+    store.updateRun(run.id, { autoResumeAccount: 'codex:work' });
+    const open: UsageWindowsObservation = { provider: 'codex', source: 'codex-notification', observedAt, windows: [{ ...window, models: [] }] };
+    await codex.onUsageWindows!(open);
+    expect(manager.accountHolds().inFlight).toEqual(new Set(['codex:work']));
+    store.updateRun(run.id, { autoResumeAccount: 'codex:default' });
+    await codex.onUsageWindows!(open);
+    expect(manager.accountHolds().inFlight.size).toBe(0);
+  });
+
   // the resume resets the limited step, so the in-flight hold fell back to the
   // composer's account — holding every Claude task while Codex tasks walked into the closed window.
   it('keeps the limited account through an automatic resume until that account proves its window', () => {
@@ -79,12 +104,11 @@ describe('a usage-limit hold belongs to the account that hit the limit', () => {
     });
     const internals = manager as unknown as {
       scheduleAutoResumeIfLimited(runId: string, account?: string): void;
-      fireAutoResume(runId: string): void;
       noteWindowProven(runId: string, account?: string): void;
     };
 
     internals.scheduleAutoResumeIfLimited(run.id, 'codex:default');
-    internals.fireAutoResume(run.id);
+    fireDueAutoResume(manager, store, run.id);
     expect(store.getRun(run.id)).toMatchObject({ status: 'queued', autoResumeAttempts: 1 });
     expect(manager.accountHolds().inFlight).toEqual(new Set(['codex:default']));
 
@@ -105,13 +129,12 @@ describe('a usage-limit hold belongs to the account that hit the limit', () => {
     if (hasSession) store.updateStep(run.id, 'implement', { sessionId: 's-1' });
     const internal = manager as unknown as {
       scheduleAutoResumeIfLimited: (id: string) => void;
-      fireAutoResume: (id: string) => void;
     };
     internal.scheduleAutoResumeIfLimited(run.id);
     expect(store.getRun(run.id)?.autoResumeAt).toBeDefined();
     expect(store.getRun(run.id)?.autoResumeAccount).toBeUndefined();
     expect(manager.accountHolds().deadline.size).toBe(0);
-    internal.fireAutoResume(run.id);
+    fireDueAutoResume(manager, store, run.id);
     expect(store.getRun(run.id)).toMatchObject({ status: 'queued', autoResumeAttempts: 1 });
     expect(store.getRun(run.id)?.autoResumeAccount).toBeUndefined();
     expect(manager.accountHolds().inFlight.size).toBe(0);
@@ -134,12 +157,11 @@ describe('a usage-limit hold belongs to the account that hit the limit', () => {
     });
     const internal = manager as unknown as {
       scheduleAutoResumeIfLimited: (id: string) => void;
-      fireAutoResume: (id: string) => void;
     };
 
     internal.scheduleAutoResumeIfLimited(run.id);
     expect(store.getRun(run.id)?.autoResumeReason).toBe('transient');
-    internal.fireAutoResume(run.id);
+    fireDueAutoResume(manager, store, run.id);
 
     expect(store.getRun(run.id)).toMatchObject({ status: 'queued', autoResumeAttempts: 1, autoResumeReason: 'transient' });
     expect(store.getRun(run.id)?.autoResumeAccount).toBeUndefined();

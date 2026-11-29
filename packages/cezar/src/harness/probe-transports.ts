@@ -6,6 +6,7 @@ import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { harnessRunnerSchema, type HarnessRunner as ProbeRunner } from '@open-mercato/cezar-contract';
+import type { RunnerId } from '../core/agent-runner.ts';
 import { PROFILE_ENV_VAR } from '../core/agent-profiles.js';
 import { ClaudeCliRunner } from '../core/claude-cli-runner.js';
 import { resolveProfileEnvForRoot } from '../workspace/agent-profiles.js';
@@ -405,6 +406,11 @@ function probeCommandAdvisor(
 
 type LiveAdvisors = Record<string, { adapter?: string; model: string; preset?: string; endpoint?: string; credentialEnv?: string; authStoreProvider?: string; binaryEnv?: string; commands?: { probe?: string[]; review?: string[] } }>;
 /** Each runner's selected account for a project: the id and the env that points its CLI at it. */
+export interface HarnessAccountSelection {
+  runner: RunnerId;
+  profileId: string;
+}
+
 export type ProbeAccounts = Partial<Record<ProbeRunner, { id: string; env: Record<string, string> }>>;
 
 /** Route each binding to the readiness check for its transport. */
@@ -446,11 +452,12 @@ export function createLiveTransport(deps: {
  *  or refused a start the run's own account would have served. */
 export async function probeAccounts(
   repoRoot: string | undefined,
+  selection?: HarnessAccountSelection,
   source: NodeJS.ProcessEnv = process.env,
 ): Promise<ProbeAccounts> {
   const accounts: ProbeAccounts = {};
   for (const runner of harnessRunnerSchema.options) {
-    const { profile, env } = await resolveProfileEnvForRoot(repoRoot, runner, undefined, source);
+    const { profile, env } = await resolveProfileEnvForRoot(repoRoot, runner, selection?.runner === runner ? selection.profileId : undefined, source);
     // Harness children get an allowlisted env, so a default login the host moved must be passed on.
     const name = PROFILE_ENV_VAR[runner];
     const hostDir = name ? source[name] : undefined;
@@ -465,8 +472,8 @@ export function accountEnvironment(accounts: ProbeAccounts): Record<string, stri
 }
 
 /** One project's prober: its account per runner, and a cache scoped to the project and account. */
-export async function createProjectProber(opts: { repoRoot: string; cwd?: string; advisors?: unknown }): Promise<ModelProber> {
-  const accounts = await probeAccounts(opts.repoRoot);
+export async function createProjectProber(opts: { repoRoot: string; cwd?: string; advisors?: unknown; account?: HarnessAccountSelection }): Promise<ModelProber> {
+  const accounts = await probeAccounts(opts.repoRoot, opts.account);
   const advisors = opts.advisors as LiveAdvisors | undefined;
   const cwd = opts.cwd ?? opts.repoRoot;
   return createModelProber({

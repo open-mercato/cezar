@@ -6292,6 +6292,14 @@ export function createAppParts(deps: ServerDeps) {
       }
 
       const fallback = parsed.data.runner ?? cezarConfig.defaultRunner;
+      // A composer override names an account the user just picked, so a stale id (deleted since
+      // the page loaded) is answered honestly instead of quietly running on the default — the
+      // opposite of how RESOLUTION treats a dangling reference, and deliberately so: a run
+      // replaying a stored id has no better answer than the default, a user does.
+      if (parsed.data.agentProfile !== undefined) {
+        const account = await resolveWorkspaceProfile(fallback, parsed.data.agentProfile);
+        if ('error' in account) return c.json({ error: account.error }, 400);
+      }
       const requiredProviders = providersRequiredByWorkflow(workflow, fallback);
       if (!parsed.data.enforceReadOnly) {
         const checked = workflow.graph?.nodes.some((n) => n.type === 'workflow')
@@ -6346,7 +6354,10 @@ export function createAppParts(deps: ServerDeps) {
         if (providersBlocked) return c.json({ error: providersBlocked }, 409);
         const prober =
           deps.harnessProber ??
-          (await createProjectProber({ repoRoot, advisors: agentic.agentHarness?.models ?? {} }));
+          (await createProjectProber({
+            repoRoot, advisors: agentic.agentHarness?.models ?? {},
+            ...(parsed.data.agentProfile ? { account: { runner: fallback, profileId: parsed.data.agentProfile } } : {}),
+          }));
         const verdicts = await prober.probeAll(refs);
         const unavailable = refs
           .filter(
@@ -6379,14 +6390,6 @@ export function createAppParts(deps: ServerDeps) {
             profileFor: (provider) => (provider === fallback ? parsed.data.agentProfile : undefined),
           });
       if (blocked) return c.json({ error: blocked }, 409);
-      // A composer override names an account the user just picked, so a stale id (deleted since
-      // the page loaded) is answered honestly instead of quietly running on the default — the
-      // opposite of how RESOLUTION treats a dangling reference, and deliberately so: a run
-      // replaying a stored id has no better answer than the default, a user does.
-      if (parsed.data.agentProfile !== undefined) {
-        const account = await resolveWorkspaceProfile(fallback, parsed.data.agentProfile);
-        if ('error' in account) return c.json({ error: account.error }, 400);
-      }
       const variants = parsed.data.variants ?? 1;
       if (variants > 1) {
         // Variants require git worktrees to isolate their changes.
@@ -6418,8 +6421,8 @@ export function createAppParts(deps: ServerDeps) {
         model: parsed.data.model,
         reasoningEffort: parsed.data.reasoningEffort,
         // Named account overrides still belong to the request's runner.
-        runner: harnessInput && parsed.data.agentProfile === undefined
-          ? harnessInput.roles?.orchestrator.runner ?? 'claude'
+        runner: harnessInput
+          ? parsed.data.agentProfile === undefined ? harnessInput.roles?.orchestrator.runner ?? 'claude' : fallback
           : parsed.data.runner,
         agentProfile: parsed.data.agentProfile,
         images,

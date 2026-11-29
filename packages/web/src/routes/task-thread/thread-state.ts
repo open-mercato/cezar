@@ -45,8 +45,8 @@ export interface ThreadNote {
   text: string
   /** `info`: an event the user should notice without alarm — another agent taking a task over. */
   tone: 'dim' | 'danger' | 'info'
-  /** A synthetic harness phase boundary (2026-07-29), rendered as a step divider. */
-  marker?: 'step-start'
+  /** Harness phase headings and driver commentary retain individual rows across history pages. */
+  marker?: 'step-start' | 'driver-note'
   /** Long historical harness failures stay available without repeating the handoff's error dump. */
   detailsLabel?: string
   /** Only a boundary arriving after completion follows this turn's finish. */
@@ -871,6 +871,7 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
           ...(event.type === 'lifecycle' && FAILURE_PREFIX.test(text)
             ? { failure: { message: failureText(text), stepId: event.stepId, summary: true } } : {}),
           entry: { kind: 'note', id: `v1:${event.seq}`, text, tone,
+            ...(stepNames && event.origin === 'driver' ? { marker: 'driver-note' as const } : {}),
             ...(options.stepNames !== undefined && event.type === 'lifecycle' &&
               (FAILURE_PREFIX.test(text) || text.startsWith('run failed — ')) && text.length > 400
               ? { detailsLabel: 'Recorded failure details' } : {}),

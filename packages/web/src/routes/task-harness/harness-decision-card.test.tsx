@@ -30,6 +30,16 @@ describe('guided review decision', () => {
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ action: 'verify', revision: 'snapshot' }), expect.anything())
     expect(accept).not.toHaveBeenCalled()
   })
+  it('disables live verification and repairs in dry-run mode while allowing inspection', () => {
+    show({ ...ledger, actionBlockedReason: 'Live multi-model actions are unavailable in dry-run mode.' })
+    expect(screen.getByText(/unavailable in dry-run mode/)).toBeTruthy()
+    const verify = screen.getByRole<HTMLButtonElement>('button', { name: 'Verify final fixes' })
+    expect(verify.disabled).toBe(true)
+    fireEvent.click(verify)
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect findings' }))
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Fix 1 selected finding' }).disabled).toBe(true)
+    expect(request).not.toHaveBeenCalled()
+  })
   it('can reverify a ready handoff when publication reports that it changed', () => {
     show({ ...ledger, outcome: { status: 'ready', blockingReasons: [] } })
     fireEvent.click(screen.getByRole('button', { name: 'Verify final fixes' }))

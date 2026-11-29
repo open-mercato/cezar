@@ -1,3 +1,4 @@
+import { fireDueAutoResume } from './auto-resume.testkit.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -71,12 +72,11 @@ describe('harness transient preflight retry', () => {
   const dataDir = () => join(root, '.ai/cezar');
   const internals = () => manager as unknown as {
     autoResumeTimers: Map<string, ReturnType<typeof setTimeout>>;
-    fireAutoResume(id: string): void;
     scheduleAutoResumeIfLimited(id: string): void;
     semaphore: { autoResumeOnUsageLimit(): boolean };
   };
-  const start = () => manager.startRun(workflow, {
-    task: 'Fix issue #642', runner: 'claude',
+  const start = (agentProfile?: string) => manager.startRun(workflow, {
+    task: 'Fix issue #642', runner: 'claude', agentProfile,
     harness: { profile: 'standard', skillProfile: 'generic', issueId: '642' },
   });
   const settled = async (id: string) => {
@@ -84,10 +84,7 @@ describe('harness transient preflight retry', () => {
       && ['failed', 'review', 'done', 'cancelled'].includes(store.getRun(id)?.status ?? ''),
     { timeout: 20_000 }).toBe(true);
   };
-  const fire = (id: string) => {
-    clearTimeout(internals().autoResumeTimers.get(id));
-    internals().fireAutoResume(id);
-  };
+  const fire = (id: string) => fireDueAutoResume(manager, store, id);
   const messages = (id: string) => store.readEvents(id).map((event) => String(event.message ?? ''));
   const deferredReports = () => vi.mocked(reportAgentError).mock.calls
     .map((call) => call[2]).filter((opts) => opts !== undefined);
@@ -142,7 +139,7 @@ describe('harness transient preflight retry', () => {
   });
 
   it('retries a 529 before the first session, re-probes, and completes through the real runtime', async () => {
-    const run = start();
+    const run = start('work');
     await settled(run.id);
     expectNoSession(run.id);
     expect(store.getRun(run.id)).toMatchObject({ status: 'failed', autoResumeReason: 'transient' });
@@ -160,6 +157,9 @@ describe('harness transient preflight retry', () => {
     await settled(run.id);
 
     expect(probeAttempts).toEqual([undefined, 1]);
+    expect(vi.mocked(probeTransports.createProjectProber).mock.calls.map(([opts]) => opts.account))
+      .toEqual([{ runner: 'claude', profileId: 'work' }, { runner: 'claude', profileId: 'work' }]);
+    expect(vi.mocked(profiles.resolveProfileEnvForRoot)).toHaveBeenCalledWith(root, 'claude', 'work', expect.anything());
     expect(model.phases).toEqual(['qualify', 'diagnose', 'implement', 'review']);
     expect(store.getRun(run.id)?.harness?.profile).toBe('standard');
     expect(store.getRun(run.id), messages(run.id).join('\n')).toMatchObject({ status: 'review', error: undefined, autoResumeAttempts: undefined });

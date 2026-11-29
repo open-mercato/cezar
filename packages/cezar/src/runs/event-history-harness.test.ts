@@ -67,6 +67,7 @@ beforeAll(() => {
     },
     alias: { '@': web },
     bundle: true,
+    loader: { '.css': 'empty' },
     platform: 'node',
     format: 'cjs',
     // The reconnect UI imports query persistence, whose build ID uses import.meta.url.
@@ -114,9 +115,9 @@ describe('phase-bounded council pages', () => {
         push({ type: 'item.completed', stepId: 'review', sessionKey, item: { kind: 'message', id, role: 'assistant', text: `Finding ${index}` } });
         push({ type: 'text', stepId: 'review', sessionKey, text: `Finding ${index}` });
       } else {
-        push({ type: 'item.started', stepId: 'review', sessionKey, item: { kind: 'tool', id, name: 'Read', toolKind: 'read', status: 'running' } });
+        push({ type: 'item.started', stepId: 'review', sessionKey, item: { kind: 'tool', id, name: 'Read', title: 'Read file', toolKind: 'read', status: 'running' } });
         push({ type: 'tool-call', stepId: 'review', sessionKey, id, tool: 'Read' });
-        push({ type: 'item.completed', stepId: 'review', sessionKey, item: { kind: 'tool', id, name: 'Read', toolKind: 'read', status: 'completed', output: 'x'.repeat(8000) } });
+        push({ type: 'item.completed', stepId: 'review', sessionKey, item: { kind: 'tool', id, name: 'Read', title: 'Read file', toolKind: 'read', status: 'completed', output: 'x'.repeat(8000) } });
         push({ type: 'tool-result', stepId: 'review', sessionKey, toolCallId: id, result: 'x'.repeat(8000) });
       }
     }

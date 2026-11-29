@@ -2431,7 +2431,7 @@ export class RunManager {
       if (planUsageAccount && !(ledgerProvider === 'codex' && attributionDisabled)) {
         try { recordUsageObservation(planUsageAccount, observation); } catch { /* metadata only */ }
       }
-      this.markResumeWindowOpen(runId, observation);
+      this.markResumeWindowOpen(runId, observation, `${backend}:${resolved.profile.id}`);
       if (!usageProvider) return;
       try {
         if (usageProvider === 'codex') {
@@ -2463,9 +2463,10 @@ export class RunManager {
 
   /** A resumed run that observes an open window (some `allowed`, none `blocked`) has proven it, so its
    *  in-flight account hold ends now instead of at turn end (#2525). Deadline holds are untouched. */
-  private markResumeWindowOpen(runId: string, observation: UsageWindowsObservation): void {
+  private markResumeWindowOpen(runId: string, observation: UsageWindowsObservation, account: string): void {
     const run = this.store.getRun(runId);
     if (!run || !resumeInFlight(run) || run.autoResumeReason === 'transient') return;
+    if (run.harness && account !== run.autoResumeAccount) return;
     const w = observation.windows;
     if (!w.some((x) => x.status === 'allowed') || w.some((x) => x.status === 'blocked')) return;
     this.store.updateRun(runId, { autoResumeWindowOpen: true });
@@ -6553,6 +6554,7 @@ export class RunManager {
   switchAgent(runId: string, input: SwitchRunAgentInput & { agentProfile: string }, defaultRunner?: RunnerId): { summary: string } | { error: string } {
     const run = this.store.getRun(runId);
     if (!run) return { error: 'task not found' };
+    if (run.harness) return { error: 'Multi-model tasks use a fixed role lineup. Start a new task to change its agents.' };
     const state = this.active.get(runId);
     const preparingContinue = state && this.openingContinuations.has(runId)
       && run.worktreeLifecycle?.phase === 'setup' && !run.worktreeLifecycle.needsAttention;
@@ -8449,7 +8451,8 @@ export class RunManager {
     // Recheck on Continue/recovery: native settings may have been locked since the run started.
     if (agentModelsLocked(this.repoRoot)) return HARNESS_MODELS_LOCKED_ERROR;
     if (state.cwd === this.repoRoot) return 'harness workflows require an isolated git worktree';
-    const recorded = this.store.getRun(runId)?.harness;
+    const run = this.store.getRun(runId);
+    const recorded = run?.harness;
     const roles =
       input.harness?.roles ?? (recorded?.roles as unknown as HarnessRolesInput | undefined);
     const recordedProfile = input.harness?.profile ?? recorded?.profile;
@@ -8487,6 +8490,7 @@ export class RunManager {
     });
     const host: HarnessDriverHost = {
       runId,
+      ...(run?.agentProfile ? { account: { runner: run.runner ?? taskBackend, profileId: run.agentProfile } } : {}),
       cwd: state.cwd,
       dataDir: this.dataDir,
       repoRoot: this.repoRoot,

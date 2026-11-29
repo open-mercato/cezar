@@ -967,6 +967,18 @@ describe('picker data flows', () => {
     expect(postedBody()).not.toHaveProperty('worktree')
   })
 
+  it.each([harnessSetupPrefill().text, 'Run cez-setup-harness --check'])('preserves the unsent brief across a Settings setup link and reload: %s', async (prompt) => {
+    writeDraft({ ...readDraft(), text: 'My unsent change', composerMode: 'multi' })
+    serve({ skills: [...SKILLS, { name: 'cez-setup-harness', description: 'Setup', body: '', path: '/bundled/setup', source: 'bundled' }] })
+    const view = renderNewTask('/new?skill=cez-setup-harness&ref=' + encodeURIComponent(prompt))
+    await pillReady('cez-setup-harness')
+    expect(textarea().value).toBe(prompt)
+    view.unmount()
+    renderNewTask('/new')
+    fireEvent.click(await screen.findByRole('button', { name: /restore/i }))
+    await waitFor(() => expect(readDraft()).toMatchObject({ text: 'My unsent change', composerMode: 'multi' }))
+  })
+
   // the setup prefill wrote `worktree: false` into the sticky draft, so every
   // ordinary task after "Configure models" ran in the user's checkout.
   it('runs harness setup in the checkout without making in-place the next task\'s default', async () => {

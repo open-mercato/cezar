@@ -6,6 +6,7 @@ import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { harnessLedgerResponseSchema, harnessProbeInputSchema, harnessStartInputSchema } from '@open-mercato/cezar-contract';
 import { createLedger, readLedger, saveLedger } from '../harness/ledger.js';
+import { ClaudeCliRunner } from '../core/claude-cli-runner.js';
 import { captureHarnessHandoff } from '../harness/handoff.js';
 import { acquireIssueClaim } from '../harness/issue-claim.js';
 import { HARNESS_FIX_ISSUE, HARNESS_TEXT_ONLY_ERROR } from '../harness/workflows.js';
@@ -410,6 +411,36 @@ describe('harness API', () => {
       expect(((await res.json()) as { error: string }).error).toMatch(/choose.*git repository/i);
       expect(captured).toBeUndefined();
       expect(store.listRuns()).toHaveLength(0);
+    });
+
+    it('probes the requested account before handing the same runner and account to the manager', async () => {
+      vi.stubEnv('CEZ_HOME', join(repoRoot, 'home'));
+      mkdirSync(join(repoRoot, 'home'));
+      const work = join(repoRoot, 'claude-work');
+      mkdirSync(work);
+      writeFileSync(agentAccountsPath(), JSON.stringify({
+        version: 1, accounts: [{ id: 'work', provider: 'claude', configDir: work }], selections: {},
+      }));
+      const auth = connectedProviderAuth();
+      vi.spyOn(auth, 'profileStatus').mockResolvedValue({ provider: 'claude', status: 'connected', profileId: 'work' });
+      const probe = vi.spyOn(ClaudeCliRunner.prototype, 'run').mockResolvedValue({ text: 'OK', toolCalls: [], tokensUsed: 0 });
+      const startRun = vi.fn((_workflow: WorkflowDef, input: StartRunInput) =>
+        store.createRun({ workflow: HARNESS_FIX_ISSUE, task: input.task, title: 'Start', steps: [] }));
+      const server = createApp({ repoRoot, store, version: 'test', providerAuth: auth, manager: { startRun, isActive: () => false } as unknown as RunManager });
+      try {
+        for (const account of ['deleted', 'work']) {
+          const response = await apiRequest(server, '/api/v1/runs', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ workflow: HARNESS_FIX_ISSUE, task: 'Fix issue #642', agentProfile: account }),
+          });
+          expect(response.status, await response.text()).toBe(account === 'work' ? 201 : 400);
+          expect(probe).toHaveBeenCalledTimes(account === 'work' ? 1 : 0);
+        }
+        expect(probe.mock.calls[0]![0].env).toMatchObject({ CLAUDE_CONFIG_DIR: work });
+        expect(startRun.mock.calls[0]![1]).toMatchObject({ runner: 'claude', agentProfile: 'work' });
+      } finally {
+        probe.mockRestore();
+      }
     });
 
     it('threads harness params through to the manager for a harness workflow', async () => {

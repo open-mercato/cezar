@@ -140,12 +140,12 @@ describe('workspace semaphore across RunManagers (step 2.5)', () => {
       const internals = manager as unknown as { active: Map<string, object>; waiting: Set<string>; monitoring: Set<string> };
       const watcher = store.createRun({ title: 'ci watcher', workflow: 'quick-task', task: 't', steps: [] });
       store.updateRun(watcher.id, { status: 'running', activity: 'monitoring' });
-      internals.active.set(watcher.id, {});
+      internals.active.set(watcher.id, { interruptHandlers: new Set(), liveSessions: new Set() });
       internals.waiting.add(watcher.id);
       internals.monitoring.add(watcher.id);
       const asking = store.createRun({ title: 'asks the user', workflow: 'quick-task', task: 't', steps: [] });
       store.updateRun(asking.id, { status: 'waiting' });
-      internals.active.set(asking.id, {});
+      internals.active.set(asking.id, { interruptHandlers: new Set(), liveSessions: new Set() });
       internals.waiting.add(asking.id);
 
       // The old test: no slot held, nothing queued — it called this idle and restarted.

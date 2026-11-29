@@ -44,6 +44,15 @@ describe('explicit multi-model review actions', () => {
   const post = (body: unknown) => apiRequest(app, `/api/v1/runs/${id}/harness/review-action`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const input = async (extra: Record<string, unknown> = {}) => ({ requestId: '11111111-1111-4111-8111-111111111111', action: 'verify', revision: (await snapshot()).actionRevision, ...extra });
 
+  it('projects the same dry-run refusal that the action endpoint enforces', async () => {
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+    const reason = (await snapshot()).actionBlockedReason;
+    expect(reason).toMatch(/dry-run/);
+    const response = await post(await input());
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: reason });
+    expect(resume).not.toHaveBeenCalled();
+  });
   it('records one bounded action and closes publication before resuming', async () => {
     const response = await post(await input());
     expect(response.status, await response.text()).toBe(200);
