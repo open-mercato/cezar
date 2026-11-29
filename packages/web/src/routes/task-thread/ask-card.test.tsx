@@ -174,11 +174,11 @@ describe('AskCard — multi-line text and a Details section (#2477)', () => {
   })
 
   it('shows markup in the text as text, never as HTML', () => {
-    renderAsk(gateAsk('Run <b>this</b>?\n---\n<img src=x onerror="alert(1)"><script>bad()</script>'))
+    renderAsk(gateAsk('Run <b>this</b>?\n---\n<img src=x onerror="pwn()"><script>bad()</script>'))
     const card = document.querySelector('[data-slot="ask-card"]')!
     expect(card.querySelector('b, img, script')).toBeNull()
     expect(questionText().textContent).toBe('Run <b>this</b>?')
-    expect(card.querySelector('[data-slot="ask-details"] p')?.textContent).toBe('<img src=x onerror="alert(1)"><script>bad()</script>')
+    expect(card.querySelector('[data-slot="ask-details"] p')?.textContent).toBe('<img src=x onerror="pwn()"><script>bad()</script>')
   })
 })
 
