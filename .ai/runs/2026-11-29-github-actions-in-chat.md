@@ -21,9 +21,15 @@ A dispatch on an older GitHub or gh may return no run ID. Wait for a later concr
 
 The GitHub tracker descriptor in `.ai/trackers/github.md` lacks the atomic claim operations required by `om-auto-review-pr`. The draft stays open for review.
 
+The full Vitest run finished with three failed tests and two worker startup timeouts. All 32 tests in the five affected files passed on the focused rerun. The full-run result keeps the validation gate open.
+
 ## Browser verification
 
 The built cockpit replayed two runs, grouped repeat references, showed failed and skipped jobs, and reopened the original commands. The [desktop and mobile screenshots](https://github.com/open-mercato/cezar/pull/2568#issuecomment-7252832967) were captured from the fixture. With live status enabled, a stubbed API response changed from In progress to Succeeded after the 30-second refresh. The GitHub payload schema also accepted the response from an existing run on this PR.
+
+## Local validation
+
+`npm run typecheck`, `npm run test:unit`, `npm run build`, and `npm run test:package` completed successfully. The focused GitHub and chat suites passed 287 tests. The route inventory test passed after the status endpoint was documented.
 
 ## Progress
 
