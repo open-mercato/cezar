@@ -197,8 +197,8 @@ describe('useThreadScroll — growth must not scroll under a finger', () => {
     return () => act(() => grow?.())
   }
 
-  function PinnedHarness({ viewKey }: { viewKey: string }) {
-    const controls = useThreadScroll(viewKey)
+  function PinnedHarness({ viewKey, onLoadOlder }: { viewKey: string; onLoadOlder?: () => Promise<void> }) {
+    const controls = useThreadScroll(viewKey, { onLoadOlder })
     return (
       <main
         ref={(element) => {
@@ -490,6 +490,27 @@ describe('useThreadScroll — growth must not scroll under a finger', () => {
       grow()
 
       expect(scroller.scrollTop).toBe(900)
+    })
+
+    it('remembers a prose click when history updates between pointerdown and PageUp', () => {
+      const grow = stubGrowthObserver()
+      const { rerender } = render(<PinnedHarness viewKey="history-update:main" />)
+      const scroller = document.querySelector('[data-slot="main"]') as HTMLElement
+      fireEvent.pointerDown(scroller.firstElementChild!)
+
+      // Learning of an older page rebinds the scroll listeners without replacing the column.
+      rerender(<PinnedHarness viewKey="history-update:main" onLoadOlder={async () => {}} />)
+      fireEvent.keyDown(document.body, { key: 'PageUp' })
+      scroller.scrollTop = 900
+      grow()
+      expect(scroller.scrollTop).toBe(900)
+
+      // Another task can reuse the same column, but has not received that pointer gesture.
+      rerender(<PinnedHarness viewKey="other-task:main" />)
+      fireEvent.keyDown(document.body, { key: 'PageUp' })
+      scroller.scrollTop = 900
+      grow()
+      expect(scroller.scrollTop).toBe(1_500)
     })
 
     it.each(['ArrowUp', 'Home'])('%s on <body> releases the pin too', (key) => {

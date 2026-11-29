@@ -105,6 +105,9 @@ export function useThreadScroll(
   const [pillVisible, setPillVisible] = useState(false)
 
   const stuckRef = useRef(true)
+  // History updates rebind the listeners. A body-targeted key still belongs to the column
+  // the reader clicked before that update; a new task or a different column starts fresh.
+  const lastPointerScroller = useRef<HTMLElement | null>(null)
   /** A cached offset not yet reachable (content still replaying). Cleared by user intent. */
   const pendingRestoreRef = useRef<number | null>(null)
   /** Arrival (cache restore / land at tail) happens once per view, not once per container. */
@@ -134,6 +137,7 @@ export function useThreadScroll(
     if (!scroller) return
     if (arrivedForRef.current !== viewKey) {
       arrivedForRef.current = viewKey
+      lastPointerScroller.current = null
       const memory = startAtLatest ? undefined : readThreadScroll(viewKey)
       if (memory && !memory.atBottom) {
         stuckRef.current = false
@@ -377,14 +381,13 @@ export function useThreadScroll(
     // After a click on prose the focus is <body>, so the key never passes through the scroller
     // (#1800). It is thread intent only if the last pointerdown landed in THIS scroller — body
     // keys scroll whichever region was clicked last, which may be another column.
-    let pointerInScroller = false
     const onWindowPointerDown = (event: PointerEvent) => {
-      pointerInScroller = event.target instanceof Node && scroller.contains(event.target)
+      lastPointerScroller.current = event.target instanceof Node && scroller.contains(event.target) ? scroller : null
     }
     const onKey = (event: KeyboardEvent) => {
       const target = event.target
       const onBody = target === document.body || target === document.documentElement
-      if (!(target instanceof Node && scroller.contains(target)) && !(onBody && pointerInScroller)) return
+      if (!(target instanceof Node && scroller.contains(target)) && !(onBody && lastPointerScroller.current === scroller)) return
       if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) {
         unstick()
         if (!event.repeat && isNearHistoryStart(scroller)) loadOlder()

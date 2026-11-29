@@ -34,6 +34,28 @@ async function api<T>(path: string): Promise<T> {
   return (await res.json()) as T
 }
 
+/** Large diffs mount one window of file cards. Read every window just as a reader scrolling
+ * the diff would, including the cards rendered only after leaving the initial viewport. */
+function expectDiffFiles(files: Array<{ path: string }>) {
+  const paths = files.map((file) => file.path)
+  const count = `${paths.length} ${paths.length === 1 ? 'file' : 'files'} changed`
+  browser.waitForFunction(
+    `document.querySelector('[data-slot="diff-totals"] > span')?.textContent === ${JSON.stringify(count)}`,
+  )
+  const cardSelector = '[data-slot="diff-file"]'
+  const mountedPaths = `[...document.querySelectorAll('${cardSelector}')].map(card => card.dataset.path)`
+  browser.waitForFunction(`${mountedPaths}.length > 0`)
+  const seen = new Set<string>()
+  while (seen.size < paths.length) {
+    const mounted = browser.evaluate(mountedPaths) as string[]
+    for (const path of mounted) seen.add(path)
+    if (seen.size >= paths.length) break
+    browser.evaluate(`[...document.querySelectorAll('${cardSelector}')].at(-1).scrollIntoView({ block: 'end' })`)
+    browser.waitForFunction(`${mountedPaths}.some(path => !${JSON.stringify([...seen])}.includes(path))`)
+  }
+  expect([...seen].sort()).toEqual(paths.sort())
+}
+
 interface RepoPayload {
   info: { branch: string } | null
   log: Array<{ hash: string; subject: string }>
@@ -72,15 +94,13 @@ describe('the repo view against the live dry-run server', () => {
     ).toBe(scoped('/git'))
 
     // The working tree may be clean or dirty — assert the view tells the same story the API does.
-    const changes = await api<{ files: unknown[] }>('/api/v1/repo/changes')
+    const changes = await api<{ files: Array<{ path: string }> }>('/api/v1/repo/changes')
     if (changes.files.length === 0) {
       browser.waitForFunction(
         `[...document.querySelectorAll('[data-slot="repo-changes"] h2')].some((h) => h.textContent === 'Working tree clean')`,
       )
     } else {
-      browser.waitForFunction(
-        `document.querySelectorAll('[data-slot="diff-file"]').length === ${changes.files.length}`,
-      )
+      expectDiffFiles(changes.files)
       expect(browser.count('[data-slot="changes-tree"]')).toBe(1)
     }
 
@@ -118,16 +138,15 @@ describe('the repo view against the live dry-run server', () => {
     if (!picked) return
 
     browser.goto(`${baseUrl}${scoped('/git/commits')}`)
-    browser.waitForFunction(`document.querySelector('[data-slot="commit-row"]') !== null`)
-    browser.click(`[data-slot="commit-row"][data-sha="${picked.hash}"]`)
+    const link = `[data-slot="commit-row"][data-sha="${picked.hash}"]`
+    browser.waitForFunction(`document.querySelector('${link}')?.getAttribute('href') === ${JSON.stringify(scoped(`/git/commits/${picked.hash}`))}`)
+    browser.evaluate(`document.querySelector('${link}').focus()`)
+    browser.press('Enter')
 
     browser.waitForFunction(`location.pathname === ${JSON.stringify(scoped(`/git/commits/${picked.hash}`))} && document.querySelector('[data-slot="commit-meta"]')?.textContent.includes(${JSON.stringify(picked.subject)})`)
     expect(browser.url()).toBe(`${baseUrl}${scoped(`/git/commits/${picked.hash}`)}`)
     expect(browser.text('[data-slot="commit-meta"]')).toContain(picked.subject)
-    // The same <Diff> facade, one card per changed file.
-    browser.waitForFunction(
-      `document.querySelectorAll('[data-slot="diff-file"]').length === ${picked.files.length}`,
-    )
+    expectDiffFiles(picked.files)
     // The way back is a link.
     expect(
       browser.evaluate(`document.querySelector('[data-slot="commit-back"]').getAttribute('href')`),
