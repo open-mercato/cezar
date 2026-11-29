@@ -309,25 +309,33 @@ describe('iPhone viewport (390×844)', () => {
   it('a tap 44px above the tail does not snap the thread before its click lands (#2561)', () => {
     browser.setViewport(390, 844)
     openThread()
-    browser.waitForFunction(nearBottom)
+    // At phone width the thread's scroller is the `main` holding its rows, not the first one.
+    const THREAD = `document.querySelector('[data-slot="thread-rows"]').closest('[data-slot="main"]')`
 
-    // Inside NEAR_BOTTOM_SLACK_PX, so still pinned — no wheel, which would unpin.
-    browser.evaluate(`(() => { const m = ${MAIN}; m.scrollTop = m.scrollHeight - m.clientHeight - 44 })()`)
-    browser.waitForFunction(`(() => { const m = ${MAIN}; return Math.abs(m.scrollHeight - m.clientHeight - m.scrollTop - 44) < 2 })()`)
+    // Inside NEAR_BOTTOM_SLACK_PX, so still pinned — no wheel, which would unpin. Polled like
+    // parkAt: a write can lose a same-frame race against a late layout pass.
+    browser.waitForFunction(`(() => {
+      const m = ${THREAD}
+      if (m.scrollHeight - m.clientHeight < 400) return false
+      const target = m.scrollHeight - m.clientHeight - 44
+      if (Math.abs(m.scrollTop - target) > 2) { m.scrollTop = target; return false }
+      return true
+    })()`)
     const result = browser.evaluate(`(() => {
-      const m = ${MAIN}
+      const m = ${THREAD}
       const before = m.scrollTop
       const rows = m.querySelectorAll('[data-slot="thread-row"]')
-      const target = rows[rows.length - 1] ?? m
+      const target = rows[rows.length - 1]
       const rect = target.getBoundingClientRect()
       const touch = new Touch({ identifier: 1, target, clientX: rect.left + 10, clientY: rect.top + 10 })
       target.dispatchEvent(new TouchEvent('touchstart', { touches: [touch], changedTouches: [touch], bubbles: true }))
       target.dispatchEvent(new TouchEvent('touchend', { touches: [], changedTouches: [touch], bubbles: true }))
       const atClick = m.scrollTop
       target.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      return { before, atClick }
-    })()`) as { before: number; atClick: number }
-    expect(Math.abs(result.atClick - result.before)).toBeLessThan(1)
+      return { before, atClick, max: m.scrollHeight - m.clientHeight }
+    })()`) as { before: number; atClick: number; max: number }
+    expect(result.max - result.before).toBeGreaterThan(30) // really parked inside the slack…
+    expect(Math.abs(result.atClick - result.before)).toBeLessThan(1) // …and the tap did not move it
 
     browser.setViewport(1440, 900)
   }, 90_000)
