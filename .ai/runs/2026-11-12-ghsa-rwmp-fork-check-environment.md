@@ -3,7 +3,7 @@
 Source doc: `.ai/specs/2026-10-06-agentic-e2e-checks.md` Phase 3.
 Source identity: GHSA-rwmp-5wfq-rhxw
 Fingerprint: packages/cezar/src/workflows/run.ts:checkStepEnv:process.env+runCheckStep:bash-login
-Status: in-progress
+Status: complete
 Engine: om-auto-create-pr (steps: 4, --loop: no)
 
 ## Goal and scope
@@ -65,8 +65,10 @@ Dedup refinement: overlapping #1182 at0a6bf9b3 is a broader lifecycle/scrubbing 
 ### Phase 3: Reconcile current main (2026-11-29)
 
 - [x] 3.1 Preserve process-group lifecycle and strict fork startup protection while reconciling main; add integration regression coverage — 5ed78b858c37fe49bc06e13a9543819ee8482a67
-- [ ] 3.2 Pass current ordered validation, obtain independent review, and publish the reconciled existing PR without waiving QA
+- [x] 3.2 Pass current ordered validation, obtain independent review, and publish the reconciled existing PR without waiving QA — ecb9b8aa4bef38e9eee4f9a555fd0479e50ca288
 
 Continuation: main 0d73df804 conflicts with the older direct Bash spawn. Keep main's spawnCheck/signalCheck tracking, isolation and exit cleanup; carry the untrusted non-login shell policy through that helper with a backward-compatible default. Test both modes using real Bash, including startup and process-group behavior. No dependency, workflow, settings or API changes. The operator explicitly requested autonomous continuation after the missing-claim descriptor report; exact installed GitHub atomic operations are a session supplement only, with repository configuration unchanged. New claim run 7e771ccc-eb61-4d04-b092-32fef4a4df00, comment 7255855918, lock 064cef3bb18bc2d3260d0b88d64fa6a75c54eea1. Earlier validation/review is historical and does not prove this integration. Refresh release-line decision against current refs. GHSA-9p6p remains blocked by the express workflow/settings prohibition.
 
 Current parent verification (2026-11-29): typecheck PASS; npm test PASS (19,292 passed/11 skipped, 1,163 passed files/3 skipped); test:unit PASS54; build/check:pack PASS; test:package PASS35. Exact-lock npm ci, focused76, actual-module unmocked credential/startup/process-group probe, git diff --check PASS. Current-main source fails4 security/startup regressions; old shared helper fails2 startup assertions. No tests/assertions weakened. Current implementation SHA 5ed78b858c37fe49bc06e13a9543819ee8482a67. Host Node24.22.2/npm11.19.1; commands use timeout -k10 env -u CEZ_INSTANCE_ID, 600s except npmtest1200s. Evidence current-integration-evidence.md/gate logs in current task Assets. Both release0.19 and newest0.20 remain affected; backport labels retained/applied. Independent current implementation review next; historical review does not cover this reconciliation.
+
+Independent current implementation review (2026-11-29): APPROVE exact82f21509b, no actionable findings; all5 gates independently PASS (19292tests/11skips,54core,build/check:pack,35package,typecheck), focused96 and unmocked boundary/lifecycle probes PASS. Parent verified raw logs/checkout and repeated96 focused cases. Published authoritative review: https://github.com/open-mercato/cezar/pull/2109#pullrequestreview-6103175747. Native bot self-approval rejected; COMMENT records verdict, needsQA/native externalapproval still gate merge. Current proof: .ai/runs/2026-11-29-ghsa-rwmp-reconciliation-evidence.md. Following commits are tracking-only; no source changed after review. Final reporting/ready transition and owned claim release follow without waiting for CI. No merges, auto-merge, issues, workflow/settings or advisory-state changes.
