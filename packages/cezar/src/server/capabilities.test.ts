@@ -76,6 +76,12 @@ const NOT_LOOPBACK = [
 /** Depends on the machine's notifier; pinned by its own test below. */
 const MANAGER_NOTIFY = expect.any(Boolean);
 
+it('advertises live GitHub Actions status only on explicit opt-in', () => {
+  expect(resolveCapabilities({}).githubActionsWatch).toBeUndefined();
+  expect(resolveCapabilities({ CEZ_GITHUB_ACTIONS_WATCH: 'true' }).githubActionsWatch).toBeUndefined();
+  expect(resolveCapabilities({ CEZ_GITHUB_ACTIONS_WATCH: '1' }).githubActionsWatch).toBe(true);
+});
+
 describe('managerSystemNotifications', () => {
   it('never fires from a hosted cockpit, a dry run, or with managers off', () => {
     expect(resolveCapabilities({ CEZ_REMOTE: '1' }, '0.0.0.0').managerSystemNotifications).toBe(false);

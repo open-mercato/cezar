@@ -255,6 +255,7 @@ export function resolveCapabilities(env: NodeJS.ProcessEnv = process.env, bindHo
     phonePairing: !relayBlocked(env),
     singleProject: env.CEZ_SINGLE_PROJECT === '1',
     automations: env.CEZ_AUTOMATIONS !== '0',
+    ...(env.CEZ_GITHUB_ACTIONS_WATCH === '1' ? { githubActionsWatch: true } : {}),
     managers: env.CEZ_MANAGERS !== '0',
     managerSystemNotifications: managerSystemNotificationsEnabled(env, bindHost),
     webhooks: webhookPlatformSupported() && env.CEZ_WEBHOOKS === '1',

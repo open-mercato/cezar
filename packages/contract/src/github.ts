@@ -103,6 +103,40 @@ export const githubChecksDataSchema = z.discriminatedUnion('available', [
 ]);
 export type GithubChecksData = z.infer<typeof githubChecksDataSchema>;
 
+export const githubActionRunParamsSchema = z.object({ runId: z.string().regex(/^[1-9]\d{0,19}$/) });
+export const githubActionRepoSchema = z.string().max(256).regex(/^(?:[a-z0-9.-]+\/)?[a-z0-9_-]+\/[a-z0-9_.-]+$/i);
+export const githubActionRunQuerySchema = z.object({ repo: githubActionRepoSchema.optional() });
+
+export const githubActionStateSchema = z.string().max(40).regex(/^[a-z_]*$/);
+const githubActionStepSchema = z.object({
+  name: z.string(),
+  status: githubActionStateSchema,
+  conclusion: githubActionStateSchema.nullable(),
+});
+export const githubActionJobSchema = githubActionStepSchema.extend({
+  startedAt: z.string().optional(),
+  completedAt: z.string().optional(),
+  steps: z.array(githubActionStepSchema).optional(),
+});
+export const githubActionRunSchema = z.object({
+  databaseId: z.number().int().positive(),
+  number: z.number().int().positive(),
+  workflowName: z.string(),
+  status: githubActionStateSchema,
+  conclusion: githubActionStateSchema.nullable(),
+  startedAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+  url: z.url({ protocol: /^https$/ }),
+  jobs: z.array(githubActionJobSchema).nullable(),
+});
+export const githubActionRunResponseSchema = z.discriminatedUnion('available', [
+  z.object({ available: z.literal(true), run: githubActionRunSchema }),
+  z.object({ available: z.literal(false), reason: z.string() }),
+]);
+export type GithubActionJob = z.infer<typeof githubActionJobSchema>;
+export type GithubActionRun = z.infer<typeof githubActionRunSchema>;
+export type GithubActionRunResponse = z.infer<typeof githubActionRunResponseSchema>;
+
 /**
  * `GET /api/v1/github/search?kind=…&q=…&limit=…` (#730) — issues/PRs in ANY state.
  *

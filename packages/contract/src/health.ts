@@ -55,6 +55,7 @@ export const capabilitiesSchema = z.object({
    * (cezar-run's `--preview-url`, an integration) detect support without a launch attempt.
    */
   projectWorkspace: z.boolean().optional(),
+  githubActionsWatch: z.boolean().optional(),
   /**
    * `true` means Settings offers Connect a phone: `CEZ_RELAY=0` is not set. The relay address is a
    * setting, reported by `GET /workspace/phones` (spec `.ai/specs/2026-11-01-relay-qr-pairing.md`).
