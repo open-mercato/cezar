@@ -382,9 +382,8 @@ export async function fetchGithubActionRun(repoRoot: string, runId: string, expe
         return { available: false, reason: 'This run belongs to a different GitHub repository.' };
       }
       const fields = 'databaseId,number,workflowName,status,conclusion,startedAt,updatedAt,url,jobs';
-      const args = ['run', 'view', runId, '--json', fields];
-      // With no explicit repository, honor gh's own default (including a configured fork parent).
-      if (expectedRepo) args.push('--repo', target);
+      // A host-level GH_REPO can point at a different checkout's repository.
+      const args = ['run', 'view', runId, '--json', fields, '--repo', target];
       const run = githubActionRunSchema.parse(JSON.parse(await gh(repoRoot, args, 10_000)));
       if (String(run.databaseId) !== runId) return { available: false, reason: 'GitHub returned a different workflow run.' };
       return { available: true, run };

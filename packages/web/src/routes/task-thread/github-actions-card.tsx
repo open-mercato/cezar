@@ -99,12 +99,13 @@ function ActionRunRow({ run, cacheKey, first, live }: {
   live: boolean
 }) {
   const { projectId } = useProjectScope()
+  const repo = run.url && run.repo ? 'github.com/' + run.repo : run.repo
   const cache = useThreadCardCache()
   const [open, setOpen] = useState(() => cache?.get(cacheKey) ?? first)
   const query = useQuery({
-    queryKey: [projectId, 'github-action-run', run.id, run.repo],
+    queryKey: [projectId, 'github-action-run', run.id, repo],
     queryFn: async ({ signal }) => {
-      const response = await getGithubActionRun(projectId, run.id, run.repo, { signal })
+      const response = await getGithubActionRun(projectId, run.id, repo, { signal })
       if (!response.available) throw new Error(response.reason)
       return response.run
     },

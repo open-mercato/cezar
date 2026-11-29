@@ -100,6 +100,14 @@ describe('read workflow runs', () => {
     expect(ghSpawns()).toBe(1);
   });
 
+  it('pins an unqualified run to the project instead of inheriting GH_REPO', async () => {
+    vi.stubEnv('GH_REPO', 'other/private');
+    expect(await fetchGithubActionRun('/actions-fixture', '90124')).toMatchObject({ available: true });
+    expect(execFileMock.mock.calls.find(([command]) => command === 'gh')?.[1]).toEqual([
+      'run', 'view', '90124', '--json', expect.any(String), '--repo', 'github.com/acme/widgets',
+    ]);
+  });
+
   it('dry run does not spawn GitHub CLI', async () => {
     vi.stubEnv('CEZ_DRY_RUN', '1');
     expect(await fetchGithubActionRun('/actions-fixture', '90234')).toMatchObject({ available: false });
