@@ -51,7 +51,7 @@ function phoneWorkspace(m) {
   const held = (W.held[m.id] || []).length;
   const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="pstatus">${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${calm ? '<b class="calm">Nothing needs you.</b> ' : ''}${m.paused ? `Paused ${esc(m.paused)}. ` : ''}Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} for you.` : ''} ${m.paused ? '<button class="linkbtn" data-act="resume" data-uc="resume">Resume</button>' : `<span class="anchor"><button class="linkbtn" data-act="pause-menu" data-uc="pause-btn">Pause</button>${S.menu === 'pause' ? pauseMenu() : ''}</span>`}${n ? ` · <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">${word(n)} handled</button>` : ''}</p>`;
   const first = !m.gorder.length ? firstGoalCard(m) : '';
-  return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="pghead">${status}${projLine(m)}</div><div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}${first}</div>`, foot: responseArea(m, '__ws', 'ws') };
+  return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}${m.starting ? `<div class="pghead">${status}</div>` : ''}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}${first}</div>`, foot: responseArea(m, '__ws', 'ws') };
 }
 function phoneGoal(m) {
   const g = m.goals[S.goal]; const ts = goalTasks(m, g.id); const recs = goalRecs(m, g.id);
