@@ -43,6 +43,7 @@ USE_CASES = [
         ('ob-auto', 'Existing user, first visit: with automations', 'Each automation becomes a job of a recurring goal; untick one before you accept.'),
         ('ob-managers', 'Existing user, first visit: with managers', 'Each manager you had becomes a recurring goal in the smallest workspace that sees its projects, keeping its memory as the goal’s own.'),
         ('newproject', 'A new project appears', 'The default workspace asks before adding a project that appears later.'),
+        ('narrow', 'A manager lands in the smallest workspace', 'With Mobile (mobile-app only) next to All projects, a manager from before becomes a goal in Mobile, says why, and keeps its memory as the goal’s own.'),
         ('existing', 'An existing user’s default workspace', 'Every project in one default workspace, opening on its chat, with the first goal one tap away.'),
         ('wsprojects', 'Manage a workspace’s projects', 'A regular workspace sees only its own projects: add, remove or switch to read only, from the workspace itself.'),
     ]),

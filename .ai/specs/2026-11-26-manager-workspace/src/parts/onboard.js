@@ -85,3 +85,29 @@ function obAccept() {
   S.mgr = 'all'; go('home', 'all'); S.flags.obAccepted = true;
 }
 function obManual() { W.ob.done = 'manual'; S.obOpen = null; S.first = { text: '', projects: [], note: `Your ${obTotal()} tasks${W.ob.autos.length ? `, ${W.ob.autos.length} automations` : ''}${W.ob.mgrs.length ? ` and ${W.ob.mgrs.length} managers` : ''} stay as they are.` }; S.flags.obManual = true; }
+/* Smallest match, visible: a manager from before moves in where a narrower workspace already fits it. */
+function smallestHome(projects) { return W.morder.map((id) => W.mgrs[id]).filter((w) => projects.every((p) => w.projects.some((q) => q[0] === p))).sort((a, b) => a.projects.length - b.projects.length); }
+function narrowWorld() {
+  emptyWorld(); W.kind = 'narrow';
+  const lock = [['Never merge, turn on a job or write through a connector without me.', 'lock']];
+  const all = mgr('all', { name: 'All projects', role: 'Every project on this computer', all: true, color: '#2d2443', projects: ALLKNOWN.map((p) => [p, 'write']), agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Work', backup: 'Codex · gpt-5.5', backupAcct: 'Backup' }, checked: now(), rules: lock.slice(), memory: ['Squash-merge on storefront.'] });
+  say(all.ws, { who: 'day', text: 'Today' }); say(all.ws, { who: 'mgr', at: '09:00', text: 'Good morning. Nothing new here; the mobile work lives in its own workspace.' });
+  const g1 = goal(all, 'search', { title: 'Make search faster', purpose: 'Search answers in under 300 ms.', projects: ['storefront'], state: 'Measuring where the time goes.', next: 'A proposal this afternoon', lastAt: '11:58' }); say(g1, { who: 'day', text: 'Today' }); say(g1, { who: 'mgr', at: '11:58', text: 'Measuring first; a proposal this afternoon.' });
+  const mob = mgr('mob', { name: 'Mobile', role: 'The phone apps only', color: '#3a2a1f', projects: [['mobile-app', 'write']], agents: { main: 'Claude Code · Sonnet 5.5', mainAcct: 'Mobile CI', backup: '', backupAcct: '' }, checked: now(), rules: [['Send builds to testers only after all checks pass.', true]].concat(lock), memory: ['Crash symbols need the mobile-ci account.'] });
+  const g2 = goal(mob, 'crash', { title: 'Fix the cold-start crash', purpose: 'The app never crashes on first launch.', projects: ['mobile-app'], state: 'Fixed in #91; waiting for testers.', next: 'Tomorrow', lastAt: '11:30' }); say(g2, { who: 'day', text: 'Today' }); say(g2, { who: 'mgr', at: '11:30', text: 'Fixed in #91. Watching testers’ phones for a day.' });
+  say(mob.ws, { who: 'day', text: 'Today' });
+  const fits = smallestHome(['mobile-app']);
+  ask(mob, '__ws', { id: 'movemgr', kind: 'question', at: '12:05', q: 'A manager from before, “Mobile builds”, is still running. Bring it in as a goal here?', why: `It works only in mobile-app. ${fits.length} workspaces can see mobile-app: ${fits.map((w) => `${w.name} (${w.projects.length} ${w.projects.length === 1 ? 'project' : 'projects'})`).join(' and ')}. The smallest match wins, so it lands in ${fits[0].name}. What it remembered becomes the goal’s own memory.`, opts: [`Bring it into ${fits[0].name}`, 'Leave it as it is'], h: 'moveMgr', noDelegate: true });
+  S.mgr = 'mob'; S.view = 'home'; S.pList = false;
+}
+H.moveMgr = function (m, d, label) {
+  if (/^leave/i.test(label || '')) { later(600, () => post(m, '__ws', { who: 'mgr', text: 'Left it as it is. It keeps running outside the manager view; ask me here when you want to bring it in.' })); return; }
+  const fits = smallestHome(['mobile-app']); const w = fits[0]; const wider = fits.slice(1);
+  const g = goal(w, 'builds', { title: 'Send tester builds twice a week', purpose: 'Builds and sends tester builds, as the “Mobile builds” manager did.', kind: 'ongoing', cadence: 'Tuesdays and Thursdays', short: 'Twice a week', projects: ['mobile-app'], state: 'Carried over from the “Mobile builds” manager.', next: 'Thursday', lastAt: now(), memory: ['Testers get builds on Tuesdays and Thursdays.', 'Bump the build number on every build.'] });
+  rec(w, 'testerbuilds', { goal: g.id, t: 'Tester builds', how: 'Every Tuesday and Thursday at 12:00', last: 'Tuesday 12:00 · sent to 214 testers', next: 'Thursday 12:00' });
+  say(g, { who: 'day', text: 'Today' });
+  say(g, { who: 'quiet', at: now(), place: true, text: `Placed in ${w.name}: the smallest workspace whose projects cover this goal’s (mobile-app). ${wider.map((x) => `${x.name} covers them too, with ${x.projects.length} projects`).join('; ')}.` });
+  say(g, { who: 'mgr', at: now(), text: 'I was the “Mobile builds” manager. I carry on as this goal; what I remembered is this goal’s own memory now (⋯ › Memory). Next build: Thursday.' });
+  later(600, () => post(w, '__ws', { who: 'mgr', text: `Brought “Mobile builds” in as a goal here: ${w.name} is the smallest workspace that sees mobile-app.`, link: g.id }));
+  go('goal', w.id, g.id); S.flags.movedNarrow = w.id;
+};

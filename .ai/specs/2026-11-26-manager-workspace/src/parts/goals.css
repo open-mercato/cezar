@@ -901,3 +901,4 @@ body.has-devbar .concepts{top:38px}
 .gm-add{margin-top:8px;padding:5px 6px 5px 12px}
 .gm-h2{margin-top:22px}
 .pn-k b{color:var(--foreground);font-weight:600}
+.mq.place{color:var(--muted-foreground);border-left:2px solid var(--violet);padding-left:10px}
