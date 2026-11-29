@@ -852,6 +852,7 @@ export function NewTaskRoute() {
     isolationChoosable: hasGit && !askOn && !worktreeForced,
     dispatch: dispatchOn,
     effort: effortOffered && draft.reasoningEffort ? reasoningEffort : null,
+    speed: tierOffered && serviceTier ? serviceTiers.find((tier) => tier.id === serviceTier)?.name ?? serviceTier : null,
   })
   const optionRows: ComposerOptionRow[] = [
     { id: 'source', label: 'Skill · workflow', control: sourcePill },

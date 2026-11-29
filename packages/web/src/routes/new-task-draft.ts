@@ -212,6 +212,8 @@ export function composerOptionsSummary(input: {
   dispatch: boolean
   /** An explicitly picked reasoning effort the model offers; null when left on the default. */
   effort: string | null
+  /** The picked Codex speed's display name (#1946); null on the native default. */
+  speed?: string | null
 }): { id: string; label: string }[] {
   const summary: { id: string; label: string }[] = []
   if (input.variants > 1) summary.push({ id: 'variants', label: `×${input.variants} variants` })
@@ -223,6 +225,7 @@ export function composerOptionsSummary(input: {
   }
   if (input.dispatch) summary.push({ id: 'dispatch', label: 'dispatch' })
   if (input.effort) summary.push({ id: 'effort', label: `effort ${input.effort}` })
+  if (input.speed) summary.push({ id: 'speed', label: `speed ${input.speed}` })
   return summary
 }
 
