@@ -21,6 +21,41 @@ export interface ActionObservation extends RunRef {
   result?: ActionResult
 }
 
+export interface ThreadActionRun extends RunRef {
+  tools: UiToolItem[]
+  watching: boolean
+  result?: ActionResult
+}
+
+export function collectThreadActionRuns(items: readonly UiToolItem[]) {
+  const tools = new Set<string>()
+  const byId = new Map<string, ThreadActionRun[]>()
+  const runs: ThreadActionRun[] = []
+  for (const item of items) {
+    for (const observation of githubActionObservations(item)) {
+      const { id, workflow, url, result } = observation
+      const repo = observation.repo?.toLowerCase().replace(/^github\.com\//, '')
+      const matches = byId.get(id) ?? []
+      let run = matches.find((candidate) => candidate.repo === repo)
+      if (!run && matches.length === 1 && (!repo || !matches[0]!.repo)) run = matches[0]
+      if (!run) {
+        run = { id, repo, tools: [], watching: false }
+        matches.push(run)
+        byId.set(id, matches)
+        runs.push(run)
+      }
+      run.repo ??= repo
+      run.workflow ??= workflow
+      run.url ??= url
+      if (result) run.result = { ...run.result, ...result }
+      if (observation.kind === 'watch' && (item.status === 'running' || item.status === 'pending')) run.watching = true
+      if (run.tools.at(-1) !== item) run.tools.push(item)
+      tools.add(item.id)
+    }
+  }
+  return { runs, tools }
+}
+
 const recordedJob = githubActionJobSchema.partial({ status: true, conclusion: true })
 const recordedResult = githubActionRunSchema.pick({
   databaseId: true, number: true, workflowName: true, status: true, conclusion: true,
@@ -29,7 +64,7 @@ const recordedResult = githubActionRunSchema.pick({
 
 export type ActionResult = z.infer<typeof recordedResult>
 
-const projectedJobs = z.array(z.tuple([z.string(), githubActionStateSchema]))
+const projectedJobs = z.array(z.tuple([z.string(), githubActionStateSchema.nullable()]))
 const dispatchUrl = /^https:\/\/github\.com\/([a-z0-9_-]+\/[a-z0-9_.-]+)\/actions\/runs\/([1-9]\d{0,19})\/?$/i
 
 /** This is a recognizer for literal CLI invocations, not a shell evaluator. */
@@ -86,10 +121,24 @@ function recordedView(args: string[], output: string | undefined, id: string): A
   }
 }
 
+function recordedWatch(item: UiToolItem, args: string[], id: string, standalone: boolean): ActionResult | undefined {
+  const output = (item.output ?? '').slice(-16_384).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+  const ending = [...output.matchAll(/(?:^|\n)[^\n]*?\bRun (.+?) \(([1-9]\d*)\) (?:has already )?completed with '([a-z_]+)'(?=\s|$)/g)]
+    .filter((match) => match[2] === id).at(-1)
+  if (ending) return { workflowName: ending[1]!, status: 'completed', conclusion: ending[3]! }
+  // For a compound command, its exit code belongs to the shell, not to gh run watch.
+  if (standalone && item.exitCode === 0 && args.includes('--exit-status')) {
+    return { status: 'completed', conclusion: 'success' }
+  }
+  return undefined
+}
+
 export function githubActionObservations(item: UiToolItem): ActionObservation[] {
   if (item.toolKind !== 'execute' || item.status === 'declined') return []
-  const invocations = commands(item).filter(([program, group]) => program === 'gh' && (group === 'run' || group === 'workflow'))
+  const statements = commands(item)
+  const invocations = statements.filter(([program, group]) => program === 'gh' && (group === 'run' || group === 'workflow'))
   const views = invocations.filter((argv) => argv[1] === 'run' && argv[2] === 'view')
+  const settled = item.status === 'completed' || item.status === 'failed'
   const observations: ActionObservation[] = []
   for (const [, group, operation, ...args] of invocations) {
     if (args.includes('--help')) continue
@@ -100,9 +149,9 @@ export function githubActionObservations(item: UiToolItem): ActionObservation[] 
     if (group === 'run' && (operation === 'watch' || operation === 'view')) {
       if (args.some((arg) => /^(?:-a|--attempt|-j|--job)(?:=|$)/.test(arg))) continue
       if (!githubActionRunParamsSchema.safeParse({ runId: argument }).success || !argument) continue
-      const result = operation === 'view' && views.length === 1 && (item.status === 'completed' || item.status === 'failed')
-        ? recordedView(args, item.output, argument)
-        : undefined
+      let result
+      if (settled && operation === 'view' && views.length === 1) result = recordedView(args, item.output, argument)
+      if (settled && operation === 'watch') result = recordedWatch(item, args, argument, statements.length === 1)
       observations.push({ kind: operation, id: argument, repo, result })
     } else if (group === 'workflow' && operation === 'run' && item.status === 'completed') {
       // Older gh/Enterprise may acknowledge dispatch without identifying the run.

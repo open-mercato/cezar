@@ -37,4 +37,16 @@ describe('GitHub Actions observations from tool calls', () => {
     expect(githubActionObservations(shell('gh run view 42 --job 123'))).toEqual([])
     expect(githubActionObservations(shell('gh run watch "$RUN_ID"'))).toEqual([])
   })
+
+  it('can read a settled watch without extra requests, without inheriting a compound shell exit code', () => {
+    expect(githubActionObservations(shell('gh run watch 123 --exit-status', {
+      status: 'failed',
+      output: "X Run Test Suite (123) completed with 'failure'\n",
+      exitCode: 1,
+    }))[0]?.result).toEqual({ workflowName: 'Test Suite', status: 'completed', conclusion: 'failure' })
+    expect(githubActionObservations(shell('gh run watch 123 --exit-status', { exitCode: 0 }))[0]?.result)
+      .toEqual({ status: 'completed', conclusion: 'success' })
+    expect(githubActionObservations(shell('gh run watch 123 --exit-status; echo done', { exitCode: 0 }))[0]?.result)
+      .toBeUndefined()
+  })
 })

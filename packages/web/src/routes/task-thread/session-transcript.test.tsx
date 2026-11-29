@@ -1,9 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ApiRun, RunEvent, UiToolItem } from '@open-mercato/cezar-api-client'
 import { createQueryClient } from '@/api/query-client'
+import { queryKeys } from '@/api/queries'
+import * as api from '@/api/client'
 import { sameData } from '@/lib/same-data'
 
 import claudeSubagent from '../../../../cezar/src/core/__fixtures__/claude/subagent-task.expected.json'
@@ -35,6 +37,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   clearThreadScrollCaches()
 })
 
@@ -327,6 +330,67 @@ describe('SessionTranscript', () => {
     { kind: 'image', id: 'i1', url: '/shot.png', name: 'agent screenshot' },
   ]
   const sections: TranscriptSection[] = [{ id: 'shared', entries }]
+
+  it('combines dispatch, watch and results for the same run and keeps a second run separate', () => {
+    const client = createQueryClient()
+    client.setQueryData(queryKeys.health, { capabilities: {} })
+    const read = vi.spyOn(api, 'getGithubActionRun')
+    const exec = (id: string, command: string, output?: string) =>
+      tool(id, { name: 'Bash', toolKind: 'execute', title: 'Ran ' + command, input: { command }, output })
+    render(
+      <QueryClientProvider client={client}>
+        <SessionTranscript runId="ci" viewId="ci" mode="document" renderMode="flat" sections={[{
+          id: 'turn1',
+          entries: [
+            exec('dispatch-ci', 'gh workflow run ci.yml', 'https://github.com/acme/demo/actions/runs/123'),
+            exec('dispatch-docs', 'gh workflow run docs.yml', 'https://github.com/acme/demo/actions/runs/456'),
+            exec('wait-ci', 'gh run watch 123'),
+            exec('read-ci', 'gh run view 123 --json workflowName,number,conclusion,jobs',
+              '{"workflowName":"CI checks","number":12,"conclusion":"failure","jobs":[{"name":"Unit tests","conclusion":"failure"}]}'),
+          ],
+        }]} />
+      </QueryClientProvider>,
+    )
+    const card = within(screen.getByRole('region', { name: 'Workflow runs' }))
+    expect(card.getAllByRole('button', { name: /^(CI checks|docs\.yml) #/ })).toHaveLength(2)
+    expect(card.getByRole('button', { name: 'CI checks #12 Failed' })).toBeDefined()
+    expect(card.getByRole('button', { name: 'docs.yml #456 Status unknown' })).toBeDefined()
+    expect(card.getByText('Unit tests')).toBeDefined()
+    expect(card.queryByRole('heading')).toBeNull()
+    fireEvent.click(card.getByRole('button', { name: 'CI checks #12 Failed' }))
+    expect(card.queryByText('Unit tests')).toBeNull()
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('preserves captured results during a lookup failure and retries an opted-in status read', async () => {
+    const client = createQueryClient()
+    client.setQueryData(queryKeys.health, { capabilities: { githubActionsWatch: true } })
+    const read = vi.spyOn(api, 'getGithubActionRun').mockResolvedValueOnce({ available: false, reason: 'Status read failed.' })
+      .mockResolvedValueOnce({ available: true, run: {
+        databaseId: 123, number: 12, workflowName: 'CI checks', status: 'completed', conclusion: 'failure',
+        url: 'https://github.com/acme/demo/actions/runs/123', jobs: [{
+          name: 'Unit tests', status: 'completed', conclusion: 'failure',
+          steps: [{ name: 'Run vitest', status: 'completed', conclusion: 'failure' }],
+        }],
+      } })
+    render(
+      <QueryClientProvider client={client}>
+        <SessionTranscript runId="ci-retry" viewId="ci-retry" mode="document" renderMode="flat" sections={[{
+          id: 'turn1',
+          entries: [tool('view', {
+            name: 'Bash', toolKind: 'execute', title: 'Ran gh run view',
+            input: { command: 'gh run view 123 --json conclusion' }, output: '{"conclusion":"failure"}',
+          })],
+        }]} />
+      </QueryClientProvider>,
+    )
+    const retry = await screen.findByRole('button', { name: 'Retry status' })
+    expect(screen.getByRole('button', { name: 'Workflow run #123 Failed' })).toBeDefined()
+    fireEvent.click(retry)
+    expect(await screen.findByRole('button', { name: 'CI checks #12 Failed' })).toBeDefined()
+    expect(screen.getByText('Run vitest').closest('details')?.open).toBe(false)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
 
   it.each(['document', 'panel'] as const)(
     'renders the canonical entry primitives in %s mode',
