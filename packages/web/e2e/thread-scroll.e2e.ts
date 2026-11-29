@@ -305,4 +305,30 @@ describe('iPhone viewport (390×844)', () => {
     browser.screenshot(`${artifactsDir}/thread-iphone.png`, { viewport: true })
     browser.setViewport(1440, 900)
   }, 90_000)
+
+  it('a tap 44px above the tail does not snap the thread before its click lands (#2561)', () => {
+    browser.setViewport(390, 844)
+    openThread()
+    browser.waitForFunction(nearBottom)
+
+    // Inside NEAR_BOTTOM_SLACK_PX, so still pinned — no wheel, which would unpin.
+    browser.evaluate(`(() => { const m = ${MAIN}; m.scrollTop = m.scrollHeight - m.clientHeight - 44 })()`)
+    browser.waitForFunction(`(() => { const m = ${MAIN}; return Math.abs(m.scrollHeight - m.clientHeight - m.scrollTop - 44) < 2 })()`)
+    const result = browser.evaluate(`(() => {
+      const m = ${MAIN}
+      const before = m.scrollTop
+      const rows = m.querySelectorAll('[data-slot="thread-row"]')
+      const target = rows[rows.length - 1] ?? m
+      const rect = target.getBoundingClientRect()
+      const touch = new Touch({ identifier: 1, target, clientX: rect.left + 10, clientY: rect.top + 10 })
+      target.dispatchEvent(new TouchEvent('touchstart', { touches: [touch], changedTouches: [touch], bubbles: true }))
+      target.dispatchEvent(new TouchEvent('touchend', { touches: [], changedTouches: [touch], bubbles: true }))
+      const atClick = m.scrollTop
+      target.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      return { before, atClick }
+    })()`) as { before: number; atClick: number }
+    expect(Math.abs(result.atClick - result.before)).toBeLessThan(1)
+
+    browser.setViewport(1440, 900)
+  }, 90_000)
 })
