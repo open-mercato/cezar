@@ -69,7 +69,7 @@ function build() {
   pr(dl, 2341, { goal: 'checkout', t: 'Checkout: remove the legacy steps', proj: 'storefront', st: 'open', checks: 'Waits for #2318', by: 'you', mine: true, base: 2318, size: '4 files · +6 −98', files: [{ f: 'src/checkout/legacy/ (3 files)', s: '+0 −98', h: [['-', 'export function CheckoutStepOne() {'], ['-', 'export function CheckoutStepTwo() {']] }, { f: 'src/checkout/index.ts', s: '+6 −0', h: [['+', "export { OnePage as Checkout } from './OnePage'"]] }] });
   task(dl, 'legacy', { goal: 'checkout', t: 'Remove the legacy checkout steps', st: 'done', at: '11:30', proj: 'storefront', pr: 2341, diff: '+6 −98', summary: 'Removed the three old steps in a pull request stacked on #2318, so each can be reviewed alone.', files: dl.prs[2341].files, log: ['git checkout -b cez/legacy-steps cez/checkout-onepage', 'remove src/checkout/legacy/*', 'npm test -- checkout  ✓', 'opened #2341 on top of #2318'] });
   task(dl, 'rr2318', { inline: [], gh: [{ who: 'ana-m', at: '11:55', text: 'Thanks. Ready when you are.' }], goal: 'checkout', t: 'Re-review #2318', st: 'done', at: '11:52', proj: 'storefront', pr: 2318, diffOf: 2318, summary: 'Clean. The idempotency fix covers both retry paths.', findings: [], log: ['$ review #2318 (changes since 09:41)', 'no findings', 'checks: 14 of 14 pass'] });
-  rec(dl, 'watch2318', { goal: 'checkout', t: 'Check #2318 until it merges', how: 'Every hour', last: '12:00 · 14 of 14 checks pass', next: '13:00', report: 'Only problems', runs: ['12:00 · checks pass', '11:00 · checks pass'] });
+  rec(dl, 'watch2318', { goal: 'checkout', t: 'Check #2318 until it merges', how: 'Every hour', what: { k: 'ask', prompt: 'Check #2318: its checks, reviews and merge state. Tell me only if something changed.' }, rep: 'fail', last: '12:00 · 14 of 14 checks pass', next: '13:00', report: 'Only problems', runs: ['12:00 · checks pass', '11:00 · checks pass'] });
   dec(dl, 'merge2318', { goal: 'checkout', kind: 'merge', at: '11:52', q: 'Merge the checkout redesign?', why: 'Two reviews, the second one clean, and all 14 checks pass. Merging finishes this goal.', yes: 'Merge', confirm: 'Press again to merge into main', ev: [['See the changes', 'diff:2318'], ['The first review', 'task:rv2318']], h: 'merge2318', pr: 2318 });
   say(checkout, { who: 'day', text: 'Today' });
   say(checkout, { who: 'you', at: '09:02', text: 'Land the checkout redesign this week. Review it properly first.' });
@@ -99,7 +99,7 @@ function build() {
   task(dl, 'fx424', { goal: 'reviews', t: 'Fix review findings on #424', st: 'waiting', at: '09:20', proj: 'orders-api', pr: 424, diff: '+22 −4', summary: 'Added exponential backoff. Waiting on CI, which the flaky checkout test blocks.', agent: 'Codex · gpt-5.5', account: 'Backup', files: [{ f: 'src/refunds/webhook.ts', s: '+22 −4', h: [['-', '  await retry(send, { times: 5 })'], ['+', '  await retry(send, { times: 5, backoff: exponential(250) })']] }] });
   task(dl, 'rv2329', { inline: [], gh: [{ who: 'li-w', at: '10:20', text: 'Saved items are behind a flag for now.' }], goal: 'reviews', t: 'Review #2329', st: 'done', at: '10:52', proj: 'storefront', pr: 2329, diffOf: 2329, summary: 'Clean.', findings: [] });
   task(dl, 'rv2331', { inline: [], gh: [{ who: 'sam-o', at: '11:40', text: '150 ms felt right in testing; open to other values.' }], goal: 'reviews', t: 'Review #2331', st: 'running', at: '11:58', proj: 'storefront', pr: 2331, diffOf: 2331, summary: 'Reviewing nine changed files.', log: ['$ review #2331 (9 files)', 'reading src/search/Suggest.tsx'] });
-  rec(dl, 'reviews', { hist: ['p', 'f', 'p', 'p', ...revHist], match: /^review #/i, find: 'Review #', since: 'August', goal: 'reviews', t: 'Review new pull requests', how: 'When a review is requested', last: '11:58 · reviewing #2331', next: 'On the next request', report: 'Only problems', runs: ['11:58 · #2331 · running', '10:52 · #2329 · clean', '09:15 · #424 · one real problem', '08:40 · #2327 · clean', '08:05 · #2326 · clean'] });
+  rec(dl, 'reviews', { what: { k: 'task', proj: '*', wf: 'review-pr', skill: 'om-code-review' }, rep: 'fail', hist: ['p', 'f', 'p', 'p', ...revHist], match: /^review #/i, find: 'Review #', since: 'August', goal: 'reviews', t: 'Review new pull requests', how: 'When a review is requested', last: '11:58 · reviewing #2331', next: 'On the next request', report: 'Only problems', runs: ['11:58 · #2331 · running', '10:52 · #2329 · clean', '09:15 · #424 · one real problem', '08:40 · #2327 · clean', '08:05 · #2326 · clean'] });
   say(reviews, { who: 'quiet', at: 'Earlier', all: true, text: `380 reviews before today, since August. ${revHist.filter((x) => x !== 'p').length} had findings; only those were posted here.` });
   say(reviews, { who: 'day', text: 'Today' });
   say(reviews, { who: 'task', at: '09:15', task: 'rv424', text: '#424 (refunds): one real problem, webhook retries without backoff. Fixing it, as your rule says.' });
@@ -111,12 +111,12 @@ function build() {
   const nightHist = genNightly(dl, 117);
   task(dl, 'qa26', { goal: 'green', t: 'Nightly tests · 26 Nov', st: 'failed', at: '02:14', proj: 'storefront', summary: '211 of 212 tests passed. Failed: “cart badge shows 0 after reload”.', log: ['run e2e (212 specs)', '✗ cart badge shows 0 after reload', '211 passed, 1 failed'] });
   task(dl, 'fxcart', { goal: 'green', t: 'Fix the cart badge count', st: 'failed', at: '11:40', proj: 'storefront', summary: 'Could not reproduce the failure in 5 local runs. Stopped instead of guessing.', log: ['run “cart badge shows 0 after reload” ×5', '5 passed', 'cannot reproduce: stopping'] });
-  rec(dl, 'nightly', { hist: ['f', ...nightHist], match: /^nightly tests/i, find: 'Nightly tests', since: '1 August', goal: 'green', t: 'Nightly tests', how: 'Every day at 02:00', last: '02:14 · 1 of 212 failed', next: 'Tonight at 02:00', runs: ['Today 02:14 · 1 of 212 failed', 'Yesterday 02:10 · all passed', 'Tue 02:11 · all passed', 'Mon 02:12 · all passed'] });
-  rec(dl, 'smoke', { hist: [...Array(29).fill('p'), 'f'], total: 2814, since: '1 August', goal: 'green', t: 'Smoke test', how: 'Every hour', last: '12:00 · 38 checks passed', next: '13:00', report: 'Only problems', runs: ['12:00 · passed', '11:00 · passed', '10:00 · passed'] });
+  rec(dl, 'nightly', { hist: ['f', ...nightHist], match: /^nightly tests/i, find: 'Nightly tests', since: '1 August', goal: 'green', t: 'Nightly tests', how: 'Every day at 02:00', what: { k: 'task', proj: 'storefront', wf: 'nightly-tests', skill: '' }, rep: 'fail', last: '02:14 · 1 of 212 failed', next: 'Tonight at 02:00', runs: [{ at: 'Today 02:14', st: 'fail', task: 'qa26', text: '1 of 212 failed: “cart badge shows 0 after reload”' }, 'Yesterday 02:10 · all passed', 'Tue 02:11 · all passed', 'Mon 02:12 · all passed'] });
+  rec(dl, 'smoke', { what: { k: 'task', proj: 'storefront', wf: 'smoke-check', skill: '' }, rep: 'fail', hist: [...Array(29).fill('p'), 'f'], total: 2814, since: '1 August', goal: 'green', t: 'Smoke test', how: 'Every hour', last: '12:00 · 38 checks passed', next: '13:00', report: 'Only problems', runs: ['12:00 · passed', '11:00 · passed', '10:00 · passed'] });
   dec(dl, 'retrycart', { goal: 'green', kind: 'failure', at: '11:40', q: 'The cart badge fix failed. Retry it on the CI image?', why: 'It could not reproduce last night’s failure in 5 local runs. On the CI image it runs 20 times with the same browser and data as the nightly job.', yes: 'Retry on the CI image', alt: 'Close it', ev: [['See the failed task', 'task:fxcart'], ['Last night’s run', 'task:qa26']], h: 'retrycart' });
   say(green, { who: 'quiet', at: 'Earlier', all: true, text: `117 nightly runs before today, since 1 August. ${nightHist.filter((x) => x === 'f').length} failed, each fixed or passed on a retry.` });
   say(green, { who: 'day', text: 'Today' });
-  say(green, { who: 'rec', at: '02:14', rec: 'nightly', text: 'Nightly run: 211 of 212 passed. Failed: “cart badge shows 0 after reload”.' });
+  say(green, { who: 'rec', at: '02:14', rec: 'nightly', text: 'Nightly tests failed: 211 of 212 passed. Failed: “cart badge shows 0 after reload”. This job tells you only on failure.' });
   say(green, { who: 'mgr', at: '08:30', text: 'Starting a fix for the cart badge test. Your rule: fix what breaks on main.' });
   say(green, { who: 'task', at: '11:40', task: 'fxcart', text: 'Stopped: could not reproduce the failure in 5 runs.' });
   say(green, { who: 'dec', at: '11:40', dec: 'retrycart' });
@@ -141,7 +141,7 @@ function build() {
   say(offline, { who: 'dec', at: '11:44', dec: 'offline' });
 
   const deps = goal(dl, 'deps', { title: 'Keep dependencies current', purpose: 'No package falls more than a month behind.', kind: 'ongoing', cadence: 'Mondays at 07:00, once on', short: 'Mondays', projects: ['storefront', 'orders-api', 'mobile-app'], state: 'Proposed. 41 packages are behind across the three projects.', next: 'Your yes', keys: /\bdepend|\bpackages?\b|\bupgrades?\b/ });
-  rec(dl, 'deps', { goal: 'deps', t: 'Weekly dependency updates', how: 'Every Monday at 07:00', on: false, pending: true, last: 'Never ran', next: 'Monday 07:00, once on' });
+  rec(dl, 'deps', { goal: 'deps', t: 'Weekly dependency updates', how: 'Every Monday at 07:00', what: { k: 'task', proj: 'storefront', wf: 'dependency-updates', skill: '' }, rep: 'every', on: false, pending: true, last: 'Never ran', next: 'Monday 07:00, once on' });
   dec(dl, 'deps', { goal: 'deps', kind: 'enable', at: '08:10', q: 'Turn on weekly dependency updates?', why: 'Every Monday at 7:00 I would open one small, tested update per project. You merge them; major versions are listed, never applied.', yes: 'Turn on', confirm: 'Press again to turn it on', ev: [['See the 41 packages', 'note:deps']], h: 'deps' });
   say(deps, { who: 'day', text: 'Today' });
   say(deps, { who: 'mgr', at: '08:10', text: '41 packages are behind across your three projects. I drafted a weekly update; it stays off until you turn it on.' });
@@ -179,7 +179,7 @@ function build() {
   task(nt, 'ing2', { goal: 'meet', t: 'File the 1:1 with Tomas', st: 'done', at: '11:05', proj: 'notes', summary: 'Notes and two follow-ups; Tomas’s page updated.', log: ['read transcripts/2026-11-26-1on1-tomas.txt', 'write meetings/2026-11-26-1on1-tomas.md', 'git commit && git push origin main'] });
   cm(nt, '8d04e19', { goal: 'meet', task: 'ing2', at: '11:06', msg: '1:1 with Tomas, 26 Nov', files: [{ f: 'meetings/2026-11-26-1on1-tomas.md', s: '+22', isNew: true, h: [['+', '# 1:1 with Tomas · 26 Nov'], ['+', '- Wants to lead the SDK freeze.'], ['+', '- Asked for a second reviewer on payments.']] }, { f: 'people/tomas-weber.md', s: '+4 −1', h: [['-', 'Focus: checkout'], ['+', 'Focus: payments SDK, checkout'], ['+', '- 26 Nov: wants to lead the SDK freeze.']] }] });
   task(nt, 'ing3', { goal: 'meet', t: 'File the design sync', st: 'running', at: '12:02', proj: 'notes', summary: 'Reading the transcript of the design sync with Mara.', log: ['read transcripts/2026-11-26-design-sync.txt'] });
-  rec(nt, 'brief', { goal: 'meet', t: 'Daily notes brief', how: 'Every weekday at 08:00', last: '08:00 · posted', next: 'Tomorrow at 08:00', runs: ['Today 08:00 · posted', 'Wed 08:00 · posted', 'Tue 08:00 · posted'] });
+  rec(nt, 'brief', { goal: 'meet', t: 'Daily notes brief', how: 'Every weekday at 08:00', what: { k: 'ask', prompt: 'Summarize today’s meetings, open action items and bills due this week.' }, rep: 'every', last: '08:00 · posted', next: 'Tomorrow at 08:00', runs: ['Today 08:00 · posted', 'Wed 08:00 · posted', 'Tue 08:00 · posted'] });
   say(meet, { who: 'day', text: 'Today' });
   say(meet, { who: 'rec', at: '08:00', rec: 'brief', text: 'Daily brief: four meetings today, six open action items, the insurance bill is due Friday.' });
   say(meet, { who: 'task', at: '09:40', task: 'ing1', text: 'Filed the platform weekly: three decisions, three action items.' });
@@ -259,7 +259,7 @@ function build() {
   say(crash, { who: 'task', at: '11:30', task: 'symbols', text: 'Waiting: the mobile-ci session expired.' });
   say(crash, { who: 'dec', at: '11:30', dec: 'signin' });
   const store = goal(ma, 'store', { title: 'Answer app store reviews', purpose: 'Every review gets a reply within a day.', kind: 'ongoing', cadence: 'Every weekday at 10:00', short: 'Weekdays', projects: ['mobile-app'], state: 'Answered 5 reviews today with your saved replies.', next: 'Tomorrow at 10:00', keys: /\bapp store|\bratings?\b|\bstore reviews?/ });
-  rec(ma, 'store', { goal: 'store', t: 'Review replies', how: 'Every weekday at 10:00', last: '10:00 · 5 replies', next: 'Tomorrow at 10:00', runs: ['Today 10:00 · 5 replies', 'Tue 10:00 · 3 replies'] });
+  rec(ma, 'store', { goal: 'store', t: 'Review replies', how: 'Every weekday at 10:00', what: { k: 'ask', prompt: 'Answer new app-store reviews with my saved replies. Flag anything angry for me.' }, last: '10:00 · 5 replies', next: 'Tomorrow at 10:00', runs: ['Today 10:00 · 5 replies', 'Tue 10:00 · 3 replies'] });
   say(store, { who: 'day', text: 'Today' });
   say(store, { who: 'rec', at: '10:00', rec: 'store', text: 'Answered 5 new reviews with your saved replies. None was angry.' });
 
@@ -271,7 +271,7 @@ function build() {
   say(tb.ws, { who: 'you', at: '15:30', text: 'Also look at orders-api, read only.' });
   say(tb.ws, { who: 'mgr', at: '15:31', text: 'Added orders-api, read only. I can label and comment there, not change code.' });
   const tidy = goal(tb, 'tidy', { title: 'Keep the issue tracker tidy', purpose: 'Every new issue is labeled and routed within a day.', kind: 'ongoing', cadence: 'Every day at 09:00', short: 'Daily', projects: ['storefront', 'orders-api'], state: 'Labeled 9 new issues and closed 2 duplicates this morning.', next: 'Tomorrow at 09:00', keys: /\blabel|\btriage|\btidy/ });
-  rec(tb, 'triage', { goal: 'tidy', t: 'Daily triage', how: 'Every day at 09:00', last: '09:00 · 9 labeled, 2 closed', next: 'Tomorrow at 09:00', runs: ['Today 09:00 · 9 labeled, 2 closed', 'Tue 09:00 · 6 labeled'] });
+  rec(tb, 'triage', { goal: 'tidy', t: 'Daily triage', how: 'Every day at 09:00', what: { k: 'ask', prompt: 'Label new issues and close exact duplicates, with a note on each.' }, last: '09:00 · 9 labeled, 2 closed', next: 'Tomorrow at 09:00', runs: ['Today 09:00 · 9 labeled, 2 closed', 'Tue 09:00 · 6 labeled'] });
   say(tidy, { who: 'day', text: 'Today' });
   say(tidy, { who: 'rec', at: '09:00', rec: 'triage', text: 'Labeled 9 new issues and closed 2 duplicates.' });
   const stale = goal(tb, 'stale', { title: 'Clear out stale issues', purpose: 'The backlog only holds issues someone still cares about.', projects: ['storefront', 'orders-api'], state: 'Found 12 issues nobody has touched in 90 days.', next: 'Your call', steps: [['Find', 'done'], ['Decide', 'you'], ['Close', 'todo']], keys: /\bstale|\bold issues|\bbacklog/ });
@@ -832,6 +832,7 @@ function createWorkspace() {
 /*@PHONE@*/
 /*@ONBOARD@*/
 /*@CLASSIC@*/
+/*@JOBS@*/
 
 /* ============================== rendering: sidebar & header ============================== */
 function sidebar() {
@@ -1163,9 +1164,8 @@ function rail(m, g, ts, recs) {
   const otherShown = q ? other.filter(match).sort((a, b) => b.ord - a.ord) : [...live, ...(many ? fin.slice(0, 3) : fin)];
   const row = (t) => { const p = t.pr && m.prs[t.pr]; const cmt = t.commit && m.commits[t.commit]; const rv = isReview(t); const st = rv ? '' : taskStat(m, t); const stack = p && p.base ? `<span class="stk" title="Stacked on #${p.base}">↳ on #${p.base}</span>` : ''; return `<div class="ritem ${S.tab === t.id ? 'on' : ''} ${p && p.base ? 'stacked' : ''}" role="button" tabindex="0" data-act="tab" data-v="${t.id}" data-uc="rail-task-${t.id}" aria-pressed="${S.tab === t.id}"><span class="dot ${tdot(t)}"></span><span class="grow"><span class="rt">${esc(t.t)}${t.origin === 'classic' ? ' <span class="ctag c">Classic</span>' : ''}</span><span class="sub">${p ? prChip(p) : ''}${stack}${mine(p) ? '<span class="yours">Yours</span>' : ''}${cmt ? commitChip(cmt) : ''}${rv ? vdPill(t) : ''}${t.asset && m.assets[t.asset] ? assetChip(m.assets[t.asset]) : ''}${st ? `<span class="mono">${esc(st)}</span>` : ''}<span>${tlabel(t)} ${t.day ? esc(t.day) + ' ' : ''}${esc(t.at)}</span></span></span></div>`; };
   const sec = (cls, title, body) => `<div class="rsec ${cls}"><h4>${title}</h4>${body}</div>`;
-  const recRows = recs.map((r) => `<div class="ritem static ${g.done ? 'off' : ''}"><span class="ic">${I('repeat', 's14')}</span><span class="grow"><button class="linkbtn rlink" data-act="drawer" data-v="rec:${r.id}" data-uc="rail-rec-${r.id}">${esc(r.t)}</button><span class="sub">${esc(r.how)} · ${g.done ? 'paused with the goal' : r.pending ? 'waiting for your yes' : r.on ? 'last ' + esc(r.last) : 'paused'}</span>${r.hist ? streak(r.hist) : ''}</span>${r.pending || g.done ? '' : `<button class="switch" role="switch" aria-checked="${r.on}" aria-label="${esc(r.t)} on or paused" data-act="rec-toggle" data-id="${r.id}" data-uc="toggle-${r.id}"><span class="track"></span></button>`}</div>`).join('');
-  const jobForm = S.addJob === g.id ? `<div class="jobform"><input class="inp" id="job-name" placeholder="What runs, e.g. Visual regression check" data-bind="job-name" data-uc="job-name" value="${esc(S.jobName || '')}" autocomplete="off"><div class="acts"><select class="sel" id="job-every" data-act-change="job-every" aria-label="How often" data-uc="job-every">${JOB_EVERY.map((x, i) => `<option value="${i}" ${(S.jobEvery || 0) === i ? 'selected' : ''}>${esc(x[0])}</option>`).join('')}</select><button class="btn btn-primary btn-sm" data-act="job-add" data-uc="job-add">Add the job</button><button class="tbtn" data-act="job-cancel">Cancel</button></div></div>` : '';
-  const jobs = sec(g.done ? 'jobs-off' : '', `Jobs${recs.length ? ` <span class="cnt">${recs.length}</span>` : ''}`, recRows + (g.done ? '' : jobForm || `<button class="tbtn addjob" data-act="add-job" data-uc="add-job">${I('plus', 's12')}Add a job</button>`));
+  const recRows = recs.map((r) => `<div class="ritem static ${g.done ? 'off' : ''}"><span class="ic">${I('repeat', 's14')}</span><span class="grow"><button class="linkbtn rlink" data-act="drawer" data-v="rec:${r.id}" data-uc="rail-rec-${r.id}">${esc(r.t)}</button><span class="sub">${esc(r.how)} · ${jobStatus(m, g, r)}</span>${r.hist ? streak(r.hist) : ''}</span>${r.pending || g.done || r.ended ? '' : `<button class="switch" role="switch" aria-checked="${r.on}" aria-label="${esc(r.t)} on or paused" data-act="rec-toggle" data-id="${r.id}" data-uc="toggle-${r.id}"><span class="track"></span></button>`}</div>`).join('');
+  const jobs = sec(g.done ? 'jobs-off' : '', `Jobs${recs.length ? ` <span class="cnt">${recs.length}</span>` : ''}`, recRows + (g.done ? '' : `<button class="tbtn addjob" data-act="add-job" data-uc="add-job">${I('plus', 's12')}Add a job</button>`));
   const search = ts.length > 3 ? `<div class="compose pnl-q"><span class="soft">${I('search', 's14')}</span><input id="pnl-q" placeholder="Find a task or pull request" value="${esc(S.pnlQ || '')}" data-bind="pnlq" data-uc="pnl-q" autocomplete="off"></div>` : '';
   const head = `<div class="pnl-h"><b>Tasks</b><span class="cnt">${ts.length}</span><span class="grow"></span><button class="iconbtn pnl-x" data-act="panel-toggle" data-uc="panel-hide" aria-label="Hide the task panel" title="Hide tasks">${I('x', 's14')}</button></div>`;
   const all = ts.length ? `<button class="rall" data-act="tab" data-v="all" data-uc="rail-all"><span>${many ? `${fin.length - 3} earlier · ` : ''}All ${ts.length} tasks</span><span class="grow"></span><span class="soft">the full record</span>${I('chev', 's12')}</button>` : '';
@@ -1307,8 +1307,8 @@ function outOfTokens(m) {
   post(m, gid, { who: 'quiet', cfg: true, text: `${m.name} ran out of tokens on the ${m.agents.mainAcct} account at ${now()}. It sleeps until the limit resets at 15:00, as set in its agent settings; nothing new starts until then. To keep going, add a backup agent there.` });
 }
 
-function openDrawer(ref, push) { if (push) S.drawer.push(ref); else S.drawer = [ref]; S.flags['saw-' + ref.split(':')[0]] = true; }
-function refOk(m, ref) { const [k, id] = ref.split(':'); return !!({ rec: () => m.recs[id], commit: () => m.commits[id], note: () => W.notes[id], account: () => true, handled: () => true, gmem: () => m.goals[id] }[k] || (() => false))(); }
+function openDrawer(ref, push) { if (push) S.drawer.push(ref); else S.drawer = [ref]; S.jbEdit = null; S.jbRun = null; S.jbMore = false; S.jbErr = ''; S.flags['saw-' + ref.split(':')[0]] = true; }
+function refOk(m, ref) { const [k, id] = ref.split(':'); return !!({ rec: () => m.recs[id], jobnew: () => !!S.jbDraft && S.jbDraft.goal === id && !!m.goals[id], commit: () => m.commits[id], note: () => W.notes[id], account: () => true, handled: () => true, gmem: () => m.goals[id] }[k] || (() => false))(); }
 function drawer() {
   const m = M();
   S.drawer = S.drawer.filter((r) => refOk(m, r));
@@ -1316,9 +1316,9 @@ function drawer() {
   const ref = S.drawer[S.drawer.length - 1];
   const [k, id] = ref.split(':');
   let title = '', b = '';
-  if (k === 'rec') {
-    const r = m.recs[id]; title = r.t;
-    b = `<p class="kick">Job · in ${esc(m.goals[r.goal] ? m.goals[r.goal].title : '')}</p><h3>${esc(r.t)}</h3><p class="sub">${esc(r.how)} · reports ${esc(lc(r.report))}</p><p class="soft small jobmap">An automation in ${esc((m.goals[r.goal] && m.goals[r.goal].projects[0]) || m.projects[0][0])}, linked to this goal: its reports land in the goal’s chat, and it pauses when the goal is done.${r.hist && !r.match ? ' Its runs are checks with no agent.' : ''}</p>${r.posts ? `<p class="lead">${esc(r.posts)}</p>` : ''}${r.kept ? keptBlock(r.kept) : ''}${r.pending ? '<p class="lead">Off until you say yes. The question is in this goal’s reply box.</p>' : `<div class="acts gap"><button class="switch" role="switch" aria-checked="${r.on}" aria-label="On or paused" data-act="rec-toggle" data-id="${id}"><span class="track"></span></button><span class="muted">${r.on ? 'On' : 'Paused'}</span><span class="grow"></span><button class="btn btn-quiet btn-sm" data-act="rec-run" data-id="${id}" data-uc="dr-run">Run it now</button></div>`}${r.hist ? `<div class="streakbox"><p class="kick">The last ${Math.min(30, r.hist.length)} runs, oldest on the left · ${recCount(m, r).toLocaleString('en')} since ${esc(r.since)}</p>${streak(r.hist)}${r.match && goalTasks(m, r.goal).length > 8 ? `<button class="linkbtn" data-act="rec-all" data-id="${id}" data-uc="dr-all">See every run</button>` : r.match ? '' : '<p class="soft small">A light check: its runs show only here, not in All tasks.</p>'}</div>` : ''}<dl class="facts"><dt>Last run</dt><dd>${esc(r.last)}</dd><dt>Next</dt><dd>${r.on ? esc(r.next) : 'Paused'}</dd><dt>Recent</dt><dd>${r.runs.map(esc).join('<br>') || 'None yet'}</dd></dl>`;
+  if (k === 'rec' || k === 'jobnew') {
+    const isNew = k === 'jobnew'; const r = isNew ? S.jbDraft : m.recs[id]; title = isNew ? 'New job' : r.t;
+    b = jobPage(m, r, isNew);
   } else if (k === 'commit') {
     const c = m.commits[id]; title = `Commit ${c.sha}`;
     b = `<p class="kick">On main · ${esc(c.at)}</p><h3>${esc(c.msg)}</h3><p class="sub landed">${commitChip(c)}<span>${c.files.length} ${c.files.length === 1 ? 'doc' : 'docs'} · ${esc(sumStat(c.files))} · no pull request</span></p>${c.files.map(diffBlock).join('')}${!c.revertOf && !c.reverted ? `<div class="acts"><button class="btn btn-quiet btn-sm" data-act="revert" data-id="${c.sha}">Revert this change</button></div>` : ''}`;
@@ -1426,7 +1426,7 @@ function render() {
     lastVkey = ''; chrome(); return;
   }
   if (!W.mgrs[S.mgr]) S.mgr = W.morder[0];
-  W.morder.forEach((id) => { const mm = W.mgrs[id]; Object.values(mm.recs).forEach((r) => { const g = mm.goals[r.goal]; if (g && g.done && r.on && !r.pausedWithGoal) { r.on = false; r.pausedWithGoal = true; post(mm, g.id, { who: 'quiet', text: `“${r.t}” is paused with the goal. Reopening the goal turns it back on.` }); } if (g && !g.done && r.pausedWithGoal) { r.on = true; r.pausedWithGoal = false; } }); });
+  W.morder.forEach((id) => { const mm = W.mgrs[id]; Object.values(mm.recs).forEach((r) => { ensureJob(mm, r); const g = mm.goals[r.goal]; if (g && g.done && r.on && !r.pausedWithGoal) { r.on = false; r.pausedWithGoal = true; syncJob(r); post(mm, g.id, { who: 'quiet', text: `“${r.t}” is paused with the goal. Reopening the goal asks whether to resume it.` }); } }); });
   if (S.view === 'goal' && !M().goals[S.goal]) { S.view = 'home'; S.goal = null; }
   if (S.view === 'goal' && !['chat', 'all', 'tasks'].includes(S.tab)) { const t = M().tasks[S.tab]; if (!t || t.goal !== S.goal) S.tab = 'chat'; }
   const keep = {};
@@ -1488,9 +1488,10 @@ function openRef(m, ref) {
 function act(el) {
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
   const m = M();
-  if (a !== 'decide' && a !== 'rv-send' && a !== 'rv-send-all') S.armed = null;
+  if (a !== 'decide' && a !== 'rv-send' && a !== 'rv-send-all' && a !== 'jb-delete') S.armed = null;
   if (a !== 'hold-open') S.hold = null;
   if (a.startsWith('rv-') && rvAct(a, el, m)) { render(); return; }
+  if (a.startsWith('jb-') && jbAct(a, el, m)) { render(); return; }
   switch (a) {
     case 'mgr': go('home', id); break;
     case 'home': go('home'); break;
@@ -1541,9 +1542,7 @@ function act(el) {
     case 'panel-toggle': S.panel = S.panel === false; S.flags.panelToggled = true; break;
     case 'side-done': S.sideDone = !S.sideDone; break;
     case 'done-list': go('done'); S.doneQ = ''; break;
-    case 'add-job': S.addJob = S.goal; S.jobName = ''; S.jobEvery = 0; setTimeout(() => { const i = $('#job-name'); if (i) i.focus(); }, 20); break;
-    case 'job-cancel': S.addJob = null; break;
-    case 'job-add': { const name = (S.jobName || '').trim(); const g = m.goals[S.goal]; if (!name || !g) break; const [, how, next] = JOB_EVERY[S.jobEvery || 0]; const id = 'j' + (++W.seq); rec(m, id, { goal: g.id, t: tidyTitle(name), how, last: 'Not run yet', next, report: 'Only problems' }); S.addJob = null; post(m, g.id, { who: 'quiet', text: `Added a job to this goal: ${tidyTitle(name)}, ${lc(how)}. It runs as an automation in ${g.projects[0] || m.projects[0][0]} and reports only problems here; it pauses when the goal is done.` }); S.flags.jobAdded2 = true; break; }
+    case 'add-job': jbAct('jb-new', el, m); break;
     case 'proj-menu': S.menu = S.menu === 'projects' ? null : 'projects'; break;
     case 'proj-remove': { const [p] = m.projects[+el.dataset.i]; m.projects.splice(+el.dataset.i, 1); post(m, '__ws', { who: 'quiet', text: `You removed ${p} from ${m.name}. Goals that used it keep their history.` }); S.flags.projRemoved = true; break; }
     case 'ob-open': S.obOpen = S.obOpen === v ? null : v; break;
@@ -1603,7 +1602,7 @@ function act(el) {
       decide(m, d);
       break;
     }
-    case 'decide-alt': { const d = m.decs[id]; if (!d || d.state !== 'open') break; closeAs(m, d, d.alt, d.alt); if (d.h === 'closeGoal') { later(500, () => post(m, d.goal, { who: 'mgr', text: 'Keeping it open. I will check again after the next change.' })); S.flags.keptOpen = true; } else if (d.h === 'retrycart') H.retrycartClose(m); else if (d.h === 'handoff') H.handoffKeep(m); else H.generic(m, d, d.alt); break; }
+    case 'decide-alt': { const d = m.decs[id]; if (!d || d.state !== 'open') break; closeAs(m, d, d.alt, d.alt); if (d.h === 'closeGoal') { later(500, () => post(m, d.goal, { who: 'mgr', text: 'Keeping it open. I will check again after the next change.' })); S.flags.keptOpen = true; } else if (d.h === 'retrycart') H.retrycartClose(m); else if (d.h === 'handoff') H.handoffKeep(m); else if (H[d.h + 'Alt']) H[d.h + 'Alt'](m, d); else H.generic(m, d, d.alt); break; }
     case 'answer': { const d = m.decs[id]; if (d) decide(m, d, d.opts[+v]); break; }
     case 'delegate': { const d = m.decs[id]; if (d && d.state === 'open') decide(m, d, d.opts[0], 'delegated'); break; }
     case 'resp-focus': S.respNote = { id, ph: v }; setTimeout(() => { const i = $('#resp-input'); if (i) i.focus(); }, 30); break;
@@ -1617,8 +1616,8 @@ function act(el) {
     case 'goal-say': goalSay(); break;
     case 'task-say': taskSay(); break;
     case 'ws-say': wsSay(); break;
-    case 'rec-toggle': { const r = m.recs[id]; r.on = !r.on; post(m, r.goal, { who: 'quiet', text: `You ${r.on ? 'turned on' : 'paused'} “${r.t}”.` }); break; }
-    case 'rec-run': { const r = m.recs[id]; r.last = `${now()} · running`; post(m, r.goal, { who: 'rec', rec: id, text: 'Started a run now, as you asked.' }); later(5000, () => { r.last = `${now()} · passed`; r.runs.unshift(`${now()} · passed (run by you)`); if (r.hist) r.hist.unshift('p'); if (r.total) r.total++; post(m, r.goal, { who: 'rec', rec: id, text: 'The run you started passed.' }); }); break; }
+    case 'rec-toggle': { const r = m.recs[id]; r.on = !r.on; if (r.on) r.ended = ''; syncJob(r); post(m, r.goal, { who: 'quiet', text: `You ${r.on ? 'turned on' : 'paused'} “${r.t}”.` }); break; }
+    case 'rec-run': jobRun(m, m.recs[id], true); break;
     case 'acct-menu': S.menu = S.menu === 'acct' ? null : 'acct'; S.flags['saw-acct'] = true; break;
     case 'gh-merge': { const d = m.decs[id]; if (!d || d.state !== 'open') break; toast(`In cezar this opens #${d.pr} on GitHub. Here, the merge lands there a moment later.`); later(2500, () => mergedElsewhere(m, d.pr)); break; }
     case 'switch-back': S.menu = null; m.onBackup = false; if (m.goals.search) post(m, 'search', { who: 'quiet', text: `You switched back to the ${m.agents.mainAcct} account. New work waits for its limit to reset at 15:00.` }); S.drawer = []; toast(`Back on ${m.agents.mainAcct}. New work waits until 15:00.`); break;
@@ -1631,7 +1630,7 @@ function act(el) {
     case 'goal-pause': { const g = m.goals[S.goal]; g.paused = !g.paused; S.flags.goalPaused = true; post(m, g.id, { who: 'quiet', text: g.paused ? 'You paused this goal. Its tasks finish; nothing new starts here.' : 'You resumed this goal.' }); break; }
     case 'goal-settings': S.menu = null; toast(`Goal settings: what “${(m.goals[S.goal] || {}).title}” inherits from ${m.name}, what it overrides, and a way to ${m.name}’s settings. Not designed yet.`); S.flags.goalSettings = true; break;
     case 'goal-close': { const g = m.goals[S.goal]; S.menu = null; g.done = `Today ${now()}`; g.state = 'Done: you marked it as done.'; g.next = ''; S.flags.goalClosed = true; Object.values(m.decs).forEach((d) => { if (d.goal === g.id && d.state === 'open') { d.state = 'done'; d.answer = 'Closed with the goal'; } }); post(m, g.id, { who: 'quiet', text: 'You marked this goal as done.' }); break; }
-    case 'goal-reopen': { const g = m.goals[S.goal]; S.menu = null; g.done = ''; g.state = 'Reopened. Tell it what is still missing.'; g.next = 'Your message'; S.flags.goalReopened = true; if (!g.steps && g.kind !== 'ongoing') g.steps = [['Plan', 'todo']]; post(m, g.id, { who: 'quiet', text: 'You reopened this goal.' }); break; }
+    case 'goal-reopen': { const g = m.goals[S.goal]; S.menu = null; g.done = ''; g.state = 'Reopened. Tell it what is still missing.'; g.next = 'Your message'; S.flags.goalReopened = true; if (!g.steps && g.kind !== 'ongoing') g.steps = [['Plan', 'todo']]; post(m, g.id, { who: 'quiet', text: 'You reopened this goal.' }); jobsOnReopen(m, g); break; }
     case 'nm-pk': S.menu = S.menu === 'nmproj' ? null : 'nmproj'; S.nmQ = ''; if (S.menu) setTimeout(() => { const i = $('#nm-q'); if (i) i.focus(); }, 20); break;
     case 'nm-pick': { const f = S.nm; S.menu = 'nmproj'; if (v === 'all') { f.projects = 'all'; S.menu = null; } else { let ps = f.projects === 'all' ? [] : f.projects.slice(); ps = ps.includes(v) ? ps.filter((x) => x !== v) : ps.concat(v); f.projects = ps.length ? ps : 'all'; } if (S.nmErr) delete S.nmErr.projects; break; }
     case 'nm-acc': { const f = S.nm; S.menu = 'nmproj'; const cur = v === 'all' ? nmAllAccess(f) : f.access[v] || 'write'; f.access[v] = cur === 'read' ? 'write' : 'read'; break; }
@@ -1765,10 +1764,12 @@ UC.push(
   { id: 'goalmemory', grp: 'Follow the work', label: 'A goal’s own memory', hint: 'Open ⋯ › Memory at the top of the goal. Its own facts sit above the facts it shares with the workspace. Add one for this goal only.', need: () => true, setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.goalMemory },
   { id: 'goalreached', grp: 'Follow the work', label: 'A goal looks reached', hint: 'Goals are tracked against what they asked for. “Make search faster” wanted p95 under 300 ms, and it has held at 205 ms for 24 hours, so the manager proposes closing it. Mark it as done, or say what is still missing; once done, Reopen goal sits where the reply box was.', need: () => !W.mgrs.dl.goals.search.done, setup: () => { go('goal', 'dl', 'search'); proposeClose(W.mgrs.dl); }, done: () => !!(S.flags.closedOnProposal || S.flags.keptOpen) },
   { id: 'donegoals', grp: 'Follow the work', label: 'Many done goals', hint: 'Delivery has finished tens of goals. The sidebar keeps one “Done” line; it opens a list you can search, grouped by when each goal was done. Open one: Reopen goal sits where the reply box was.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.doneOpened },
-  { id: 'tempjob', grp: 'Follow the work', label: 'A done goal’s jobs pause with it', hint: '“Ship the checkout redesign” checks #2318 every hour (a job in its task panel). Merge #2318 (two clicks): the goal is done and its job turns gray, paused with it. Reopen the goal and the job runs again.', need: () => isOpen('dl', 'merge2318'), setup: () => go('goal', 'dl', 'checkout'), done: () => !!W.mgrs.dl.recs.watch2318.pausedWithGoal },
+  { id: 'tempjob', grp: 'Follow the work', label: 'A done goal’s jobs pause with it', hint: '“Ship the checkout redesign” checks #2318 every hour, until the goal is done. Merge #2318 (two clicks): the goal is done and its job turns gray. Reopen the goal: it asks whether to turn the job back on.', need: () => isOpen('dl', 'merge2318'), setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.jobsResumed },
   { id: 'wsprojects', grp: 'Start', label: 'Manage a workspace’s projects', hint: 'A regular workspace sees only its own projects, managed in its settings (the icon at the top right): switch one to read only, add one or remove one.', need: () => true, setup: () => go('settings', 'dl'), done: () => !!(S.flags.projAccess || S.flags.projectAdded || S.flags.projRemoved) },
   { id: 'pinned', grp: 'Follow the work', label: 'Find your pull request stack', hint: 'Code changes are pinned at the top of the task panel, your own pull requests first, with #2341 stacked on #2318. Open one; close the preview with the back arrow or by clicking the task again.', need: () => true, setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.tab_legacy && S.tab === 'chat' },
-  { id: 'jobs', grp: 'Follow the work', label: 'Add a job to a recurring goal', hint: '“Keep main green” is recurring, with nightly tests and an hourly smoke test. Add a third job under Recurring in the task panel, at its own interval.', need: () => true, setup: () => go('goal', 'dl', 'green'), done: () => !!S.flags.jobAdded2 },
+  { id: 'jobs', grp: 'Follow the work', label: 'Add a job to a goal', hint: 'In “Keep main green”, click Add a job in the task panel. A job is one sentence: when, what runs, how it reports, until when. Write what the manager should do, click “weekday at 09:00” to pick every 2 hours, then Add the job.', need: () => true, setup: () => go('goal', 'dl', 'green'), done: () => !!S.flags.jobAdded2 },
+  { id: 'jobedit', grp: 'Follow the work', label: 'Edit a job by its sentence', hint: 'The nightly tests job reads as one sentence. Click any underlined part to change it in place: tell me after every run, add the om-auto-qa-pr skill, stop after 10 runs. Then Run now, pause it, or delete it.', need: () => !!W.mgrs.dl.recs.nightly, setup: () => { go('goal', 'dl', 'green'); openDrawer('rec:nightly'); }, done: () => !!S.flags.jobEdited },
+  { id: 'jobfail', grp: 'Follow the work', label: 'A failing job reports in its goal', hint: 'Nightly tests failed at 02:14. The job tells you only on failure, so this one reported in the goal’s chat. Open its card, then the failed run: it opens the task with the log.', need: () => !!W.mgrs.dl.recs.nightly, setup: () => go('goal', 'dl', 'green'), done: () => !!S.flags.jobRunOpened },
   { id: 'tokens', grp: 'Follow the work', label: 'Run out of tokens', hint: 'Mobile app has no backup agent, so when it runs out of tokens it sleeps. The message links to its agent settings, where you choose what happens next time.', need: () => !W.mgrs.ma.sleeping, setup: () => { go('goal', 'ma', 'beta'); later(1200, () => outOfTokens(W.mgrs.ma)); }, done: () => !!S.flags.agentCfg },
   { id: 'ar-mode', grp: 'Assisted review', label: 'Send one project’s reviews automatically', hint: 'In Reviews’ settings, switch admin-web to “Send automatically”. billing-api still waits for you. The next admin-web request is reviewed and sent without asking.', need: () => !W.mgrs.rv.tasks.d819, setup: () => go('settings', 'rv'), done: () => !!(W.mgrs.rv.tasks.d819 && W.mgrs.rv.tasks.d819.draft.sent) },
 );
@@ -1821,6 +1822,7 @@ function boot() {
   root.addEventListener('change', (ev) => {
     const el = ev.target; const a = el.dataset && el.dataset.actChange; if (!a) return;
     const m = M();
+    if (a.startsWith('jb-')) { jbChange(a, el, m); render(); return; }
     if (a === 'goal-autonomy') { m.goals[S.goal].autonomy = el.value; toast('Saved for this goal.'); }
     if (a === 'goal-notify') { m.goals[S.goal].notify = el.value; toast('Saved for this goal.'); }
     if (a === 'set-every') { m.every = +el.value; toast('Saved.'); }
@@ -1852,7 +1854,7 @@ function boot() {
     if (b === 'c-auto-t') { S.cauto.t = ev.target.value; S.cErr = ''; }
     if (b === 'doneq') { S.doneQ = ev.target.value; render(); }
     if (b === 'pnlq') { S.pnlQ = ev.target.value; render(); }
-    if (b === 'job-name') S.jobName = ev.target.value;
+    if (b.startsWith('jb-')) jbInput(b, ev.target, M());
     if (b === 'first-text') { S.first.text = ev.target.value; S.firstErr = ''; }
     if (b === 'atq') { S.atQ = ev.target.value; S.atLimit = 40; render(); }
   });

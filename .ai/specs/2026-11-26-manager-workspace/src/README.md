@@ -39,5 +39,5 @@ The manager view is a preview: only a presentation and connection layer over the
 
 ## Jobs
 
-A goal's job is a project automation linked to the goal (recommended model, 30 Nov): adding one creates the automation paused in the goal's project with its reports pointed at the goal; turning it on is an approval; when the goal is done its automations pause, and reopening resumes them. A light check is an automation with check steps only. A manager's saved job (`cez manager job add`) is the goal manager's own check-in cadence, not a goal job. Gaps: report links name a manager today, automations are per project, and check-only runs still appear as runs.
+A job is owned by its goal and reads as one sentence (job model, 30 Nov): when → what runs → how it reports → until. What runs is one target: ask the manager (prompt only, a manager saved job underneath) or run a task (project + workflow + optional skill, an automation linked to the goal underneath). Reports go to the goal's chat: every run, only on failure, or silent. Until: the goal is done (default), a date, or N runs. A closed goal pauses its jobs; reopening asks to resume them. `parts/jobs.js` holds the model, the sentence composer (each chip edits inline), runs and the reopen question; `ensureJob` derives the parts from older `how`/`report` strings so Classic and onboarding keep working.
 
