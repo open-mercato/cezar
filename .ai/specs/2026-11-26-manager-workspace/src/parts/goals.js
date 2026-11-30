@@ -432,7 +432,9 @@ function post(m, gid, msg) {
   const g = G(m, gid);
   if (!g) return;
   const at = msg.at || now();
-  g.chat.push(Object.assign({ id: 'c' + (++W.seq) }, msg, { at }));
+  const last = g.chat[g.chat.length - 1];
+  if (msg.who === 'task' && last && last.who === 'task' && last.task === msg.task) Object.assign(last, msg, { at });
+  else g.chat.push(Object.assign({ id: 'c' + (++W.seq) }, msg, { at }));
   g.lastAt = at;
   const here = S && S.mgr === m.id && (gid === '__ws' ? S.view === 'home' : S.view === 'goal' && S.goal === gid);
   const loud = !['you', 'quiet', 'day'].includes(msg.who);
@@ -769,25 +771,27 @@ function wsSay() {
 function createWorkspace() {
   const f = S.nm;
   const n = f.name.trim(), gtext = f.goal.trim();
-  if (!n || !gtext || !f.projects.length) { S.nmError = !n ? 'Give it a name.' : !gtext ? 'Give it a first goal.' : 'Pick at least one project.'; return; }
+  const errs = {}; if (!n) errs.name = 'Give it a name.'; if (!gtext) errs.goal = 'Say what its first goal is.'; if (f.projects !== 'all' && !f.projects.length) errs.projects = 'Pick at least one project.';
+  S.nmErr = errs; if (Object.keys(errs).length) { setTimeout(() => { const el = $(errs.name ? '#nm-name' : errs.goal ? '#nm-goal' : '[data-uc="nm-projects"]'); if (el) el.focus(); }, 20); return; }
+  const projs = f.projects === 'all' ? ALLKNOWN.slice() : f.projects; f.access = Object.assign({}, f.access); projs.forEach((p) => { if (!f.access[p]) f.access[p] = nmAllAccess(f); });
   const id = 'm' + (++W.seq);
   const colors = ['#3a1f2f', '#2f3a1f', '#1f2f3a', '#3a321f'];
   const ag = { opus: ['Claude Code · Opus 5.5', 'Work', 'Codex · gpt-5.5', 'Backup'], sonnet: ['Claude Code · Sonnet 5.5', 'Work', '', ''], codex: ['Codex · gpt-5.5', 'Backup', '', ''] }[f.agent];
   const tplName = f.tpl; const T = TEMPLATES[tplName];
-  const m = mgr(id, { name: n, role: f.role.trim() || 'Works on ' + f.projects.join(', '), color: colors[W.morder.length % 4], projects: f.projects.map((p) => [p, f.access[p] || 'write']), autonomy: f.autonomy, notify: f.notify, checked: now(), usage: { h5: 2, week: 1 }, starting: true, rules: [['Never merge, turn on a job or write through a connector without me.', 'lock']], agents: { main: ag[0], mainAcct: ag[1], backup: ag[2], backupAcct: ag[3] } });
+  const m = mgr(id, { name: n, role: f.role.trim() || (f.projects === 'all' ? 'Every project on this computer' : 'Works on ' + projs.join(', ')), all: f.projects === 'all', color: colors[W.morder.length % 4], projects: projs.map((p) => [p, f.access[p] || 'write']), autonomy: f.autonomy, notify: f.notify, checked: now(), usage: { h5: 2, week: 1 }, starting: true, rules: [['Never merge, turn on a job or write through a connector without me.', 'lock']], agents: { main: ag[0], mainAcct: ag[1], backup: ag[2], backupAcct: ag[3] } });
   say(m.ws, { who: 'day', text: 'Today' });
-  say(m.ws, { who: 'mgr', at: now(), text: `Hello. This is ${n}’s workspace chat. Its goals can work in ${f.projects.join(' and ')}; your first goal starts now. Ask me here to add projects, rules or recurring work.` });
+  say(m.ws, { who: 'mgr', at: now(), text: `Hello. This is ${n}’s workspace chat. Its goals can work in ${f.projects === 'all' ? 'every project on this computer' : projs.join(' and ')}; your first goal starts now. Ask me here to add projects, rules or recurring work.` });
   S.modal = null; go('home', id);
   S.flags.newWs = id;
   later(1800, () => {
     m.starting = false;
     const ongoing = T.kind === 'ongoing';
     const g = newGoal(m, tidyTitle(gtext), ongoing ? { kind: 'ongoing', cadence: T.cadence, short: T.short, steps: null, state: 'Getting started.', next: 'First results' } : { steps: tplName === 'release' ? [['Collect', 'run'], ['Notes', 'todo'], ['Cut', 'todo'], ['Publish', 'todo']] : [['Plan', 'run'], ['Do', 'todo'], ['Check', 'todo']] });
-    g.projects = f.projects.slice(0, 2); g.purpose = `The first goal you gave ${n}.`;
+    g.projects = projs.slice(0, 2); g.purpose = `The first goal you gave ${n}.`;
     g.chat.push({ id: 'c' + (++W.seq), who: 'you', at: now(), text: gtext });
-    const first = { reviewer: [['rv1', 'Review #2344'], ['rv2', 'Review #2346'], ['rv3', 'Review #2347']], release: [['col', 'Collect merged pull requests since 2.14']], triage: [['lab', 'Label the open bugs']], custom: [['exp', 'Look around ' + f.projects.join(', ')]] }[tplName];
-    post(m, g.id, { who: 'mgr', text: { reviewer: `Looking at ${f.projects[0]}: three pull requests are waiting for a review. Starting on all three.`, release: 'The plan: collect what merged since 2.14, draft the notes, cut the release, publish it. Starting with the first step.', triage: 'Starting with the open bugs that have no label.', custom: 'Starting with a look around; then I will bring you a plan.' }[tplName] });
-    first.forEach(([tid, tt]) => { task(m, tid, { goal: g.id, t: tt, st: 'running', at: now(), proj: f.projects[0], summary: 'Working.', log: ['started'] }); post(m, g.id, { who: 'task', task: tid, text: 'Started.' }); });
+    const first = { reviewer: [['rv1', 'Review #2344'], ['rv2', 'Review #2346'], ['rv3', 'Review #2347']], release: [['col', 'Collect merged pull requests since 2.14']], triage: [['lab', 'Label the open bugs']], custom: [['exp', 'Look around ' + (f.projects === 'all' ? 'your projects' : projs.join(', '))]] }[tplName];
+    post(m, g.id, { who: 'mgr', text: { reviewer: `Looking at ${projs[0]}: three pull requests are waiting for a review. Starting on all three.`, release: 'The plan: collect what merged since 2.14, draft the notes, cut the release, publish it. Starting with the first step.', triage: 'Starting with the open bugs that have no label.', custom: 'Starting with a look around; then I will bring you a plan.' }[tplName] });
+    first.forEach(([tid, tt]) => { task(m, tid, { goal: g.id, t: tt, st: 'running', at: now(), proj: projs[0], summary: 'Working.', log: ['started'] }); post(m, g.id, { who: 'task', task: tid, text: 'Started.' }); });
     g.state = tplName === 'reviewer' ? 'Reviewing three pull requests.' : 'Working on the first step.'; g.next = 'First results';
   });
   later(8000, () => {
@@ -827,7 +831,7 @@ function sidebar() {
     const wsCls = loudDecs(m, '__ws').length ? 'is-need' : m.ws.unread ? 'is-new' : '';
     return row + `<div class="gnav"><button class="grow-btn ${S.view === 'home' ? '' : wsCls}" aria-current="${S.view === 'home'}" data-act="home" data-uc="nav-home"><span class="soft">${I('msg', 's12')}</span><span class="t">Workspace chat</span></button>${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done" data-act="side-done" data-uc="nav-done"><span class="soft">${I(S.sideDone ? 'down' : 'chev', 's12')}</span><span class="t">${word(dn.length)} done</span></button>${S.sideDone ? dn.map((gid) => navGoal(m, gid)).join('') : ''}` : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
   }).join('');
-  return `<aside class="side"><div class="side-top">${lockup()}<button class="pvtag" data-act="gsettings" data-v="view" data-uc="preview-tag" title="The manager view is a preview. You can go back to Classic at any time.">Preview</button></div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab">Workspaces</div>${rows || '<p class="side-empty">No workspaces yet.</p>'}</div><div class="side-foot"><button class="mrow" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button>${footStatus()}</div></aside>`;
+  return `<aside class="side"><div class="side-top">${lockup()}</div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab">Workspaces</div>${rows || '<p class="side-empty">No workspaces yet.</p>'}</div><div class="side-foot"><button class="mrow" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button>${footStatus()}</div></aside>`;
 }
 /* Round 3f: the real cockpit's brand lockup and sidebar footer (brand-mark.tsx, sidebar-status-line.tsx). */
 const MARK = (h) => `<svg class="mark" viewBox="177.9 78.7 348.2 546.6" height="${h}" width="${(h * 348.2 / 546.6).toFixed(1)}" fill="currentColor" aria-hidden="true"><polygon points="354.6,217.3 511.0,307.6 421.0,359.6 354.6,321.2 267.9,371.2 267.9,471.3 444.6,573.3 354.6,625.3 177.9,523.3 177.9,319.3"/><polygon points="177.9,284.6 354.6,182.6 354.6,78.7 177.9,180.7"/><polygon points="354.6,372.3 397.0,396.8 397.0,445.8 354.6,470.3 312.1,445.8 312.1,396.8"/><polygon points="483.7,372.3 526.1,396.8 526.1,445.8 483.7,470.3 441.2,445.8 441.2,396.8"/></svg>`;
@@ -860,11 +864,16 @@ function footStatus() {
   const noAgent = !anySignedIn();
   return `<div class="foot-status"><span class="grow"></span><button class="iconbtn agbtn" data-act="gsettings" data-v="agents" data-uc="agents-btn" aria-label="Agents and accounts${noAgent ? ', none signed in' : ''}" title="Agents and accounts">${I('bot')}${noAgent ? '<i class="udot warn" aria-hidden="true"></i>' : ''}</button><button class="iconbtn" data-act="gsettings" data-v="phone" data-uc="phone" aria-label="Your phone" title="Your phone: paired">${I('phone')}</button><span class="anchor"><button class="iconbtn gearbtn" data-act="more-menu" data-uc="global-settings" aria-label="Settings and more${hasUpdate() ? ', an update is available' : ''}" title="Settings and more" aria-expanded="${S.menu === 'more'}">${I('gear')}${hasUpdate() ? '<i class="udot" aria-hidden="true"></i>' : ''}</button>${S.menu === 'more' ? moreMenu() : ''}</span></div>`;
 }
+/* Comment 1 (30 Nov): the view switch heads the menu, on two lines. */
+function viewItem() {
+  const toNew = VIEW === 'classic';
+  return `<button class="mp-view" data-act="set-view" data-v="${toNew ? 'manager' : 'classic'}" data-uc="menu-classic">${I(toNew ? 'zap' : 'list', 's16')}<span class="grow"><span class="mv-t">${toNew ? 'Try the new view' : 'Switch to Classic view'}</span><span class="mv-s">${toNew ? 'Currently in preview' : 'You can come back any time'}</span></span></button>`;
+}
 function meters() { const bar = (l, v) => `<span class="mtr ${v >= 80 ? 'hot' : ''}"><span class="mtr-l">${l}</span><span class="mtr-b"><i style="width:${v}%"></i></span><span class="mtr-v">${v}%</span></span>`; return `<div class="mp-meters">${bar('CPU', 14)}${bar('RAM', 82)}</div>`; }
 function moreMenu() {
   const th = S.theme || 'dark'; const u = UPD();
   const item = (act, icon, label, uc, extra, tail) => `<button data-act="${act}" data-uc="${uc}"${extra || ''}>${I(icon, 's16')}<span class="grow">${label}</span>${tail || ''}</button>`;
-  return `<div class="pop morepop" role="menu" aria-label="Settings and more"><div class="ph mp-h">This machine</div>${meters()}<div class="psep"></div>${item('gsettings', 'gear', 'Global Settings', 'menu-gsettings')}${item('set-view', 'list', 'Switch to Classic view', 'menu-classic', ' data-v="classic"', '<span class="soft small">back any time</span>')}${item('toast', 'wrench', 'Tools', 'menu-tools', ' data-v="In cezar this opens Tools: terminal, logs and diagnostics."', I('chev', 's14 soft'))}${item('toast', 'gift', 'What’s new', 'menu-new', ' data-v="In cezar this opens What’s new."')}${item('toast', 'star', 'Star cezar on GitHub', 'menu-star', ' data-v="In cezar this opens cezar on GitHub."', '<span class="soft">1.1k</span>')}${item('version', 'refresh', `<span class="mono">v${u.cur}</span>`, 'menu-version', '', u.latest ? `<span class="upd"><i class="udot static"></i>v${u.latest} available</span>` : '<span class="soft">Up to date</span>')}<div class="psep"></div><div class="ph mp-h">Theme</div><div class="mp-theme" role="radiogroup" aria-label="Theme">${[['system', 'System', 'monitor'], ['dark', 'Dark', 'moon'], ['light', 'Light', 'sun']].map(([v, l, ic]) => `<button role="radio" aria-checked="${th === v}" data-act="theme" data-v="${v}" data-uc="theme-${v}">${I(ic, 's18')}<span>${l}</span></button>`).join('')}</div></div>`;
+  return `<div class="pop morepop" role="menu" aria-label="Settings and more">${viewItem()}<div class="psep"></div><div class="ph mp-h">This machine</div>${meters()}<div class="psep"></div>${item('gsettings', 'gear', 'Global Settings', 'menu-gsettings')}${item('toast', 'wrench', 'Tools', 'menu-tools', ' data-v="In cezar this opens Tools: terminal, logs and diagnostics."', I('chev', 's14 soft'))}${item('toast', 'gift', 'What’s new', 'menu-new', ' data-v="In cezar this opens What’s new."')}${item('toast', 'star', 'Star cezar on GitHub', 'menu-star', ' data-v="In cezar this opens cezar on GitHub."', '<span class="soft">1.1k</span>')}${item('version', 'refresh', `<span class="mono">v${u.cur}</span>`, 'menu-version', '', u.latest ? `<span class="upd"><i class="udot static"></i>v${u.latest} available</span>` : '<span class="soft">Up to date</span>')}<div class="psep"></div><div class="ph mp-h">Theme</div><div class="mp-theme" role="radiogroup" aria-label="Theme">${[['system', 'System', 'monitor'], ['dark', 'Dark', 'moon'], ['light', 'Light', 'sun']].map(([v, l, ic]) => `<button role="radio" aria-checked="${th === v}" data-act="theme" data-v="${v}" data-uc="theme-${v}">${I(ic, 's18')}<span>${l}</span></button>`).join('')}</div></div>`;
 }
 /* The cockpit's own self-update dialog (self-update-dialog.tsx), mirrored as it is today, not redesigned. */
 const CH_HINT = { stable: 'Tagged releases.', nightly: 'A fresh build of main every night.', development: 'A cezar worktree or an open pull request. Never updates on its own.' };
@@ -1312,17 +1321,32 @@ const TEMPLATES = {
   custom: { name: '', role: '', goal: '', projects: ['storefront'], access: {}, kind: 'once' },
 };
 const ALLP = ['storefront', 'orders-api', 'mobile-app', 'docs-site'];
+/* New workspace (design comments, 30 Nov): no templates, placeholders only, the cockpit's projects picker
+ * (manager-pickers.tsx: searchable, All projects by default, a read-only toggle per row), errors at their fields. */
+const nmAllAccess = (f) => (f.access.all || 'write');
+function nmProjectsLabel(f) {
+  if (f.projects === 'all') return `All projects · ${nmAllAccess(f) === 'read' ? 'Read-only' : 'Write'}`;
+  const ps = f.projects; const reads = ps.filter((p) => (f.access[p] || 'write') === 'read').length;
+  return `${ps.length === 1 ? ps[0] : `${ps[0]} +${ps.length - 1}`} · ${reads === ps.length ? 'Read-only' : reads ? 'Mixed' : 'Write'}`;
+}
+function nmPicker(f) {
+  const q = (S.nmQ || '').toLowerCase();
+  const acc = (key, a, label) => `<button type="button" class="acc ${a === 'read' ? 'ro' : ''}" data-act="nm-acc" data-v="${key}" data-uc="nm-acc-${key}" aria-label="${label}: ${a === 'read' ? 'read-only' : 'write access'}. Switch.">${a === 'read' ? 'Read-only' : 'Write'}</button>`;
+  const item = (key, label, on, a) => `<div class="pk-row" role="option" aria-selected="${on}"><button type="button" class="pk-pick" data-act="nm-pick" data-v="${key}" data-uc="nm-pick-${key}"><span class="pk-check">${on ? I('check', 's12') : ''}</span><span class="grow ${key === 'all' ? '' : 'mono'}">${label}</span></button>${on ? acc(key, a, label) : ''}</div>`;
+  const list = ALLKNOWN.filter((p) => !q || p.includes(q));
+  return `<div class="pop pkpop" role="dialog" aria-label="Connected projects"><div class="pk-q">${I('search', 's14')}<input id="nm-q" placeholder="search projects…" value="${esc(S.nmQ || '')}" data-bind="nm-q" data-uc="nm-q" autocomplete="off"></div><div class="pk-list" role="listbox">${!q || 'all projects'.includes(q) ? item('all', 'All projects', f.projects === 'all', nmAllAccess(f)) : ''}${list.map((p) => item(p, p, f.projects !== 'all' && f.projects.includes(p), f.access[p] || 'write')).join('')}${!list.length && q && !'all projects'.includes(q) ? '<p class="pk-empty">Nothing matches.</p>' : ''}</div></div>`;
+}
 function newWsModal() {
-  const f = S.nm;
-  const tpl = (k, b, s) => `<button class="tpl" aria-pressed="${f.tpl === k}" data-act="nm-tpl" data-v="${k}" data-uc="tpl-${k}"><b>${b}</b><span>${s}</span></button>`;
-  return `<div class="scrim" data-act="modal-close"><div class="modal" role="dialog" aria-label="New workspace" data-stop="1"><div class="modal-h"><h3>New workspace</h3><span class="grow"></span><button class="iconbtn" data-act="modal-close" aria-label="Close">${I('x', 's14')}</button></div><div class="modal-b">
-  <div><span class="fl">What is it for?</span><div class="tpls">${tpl('reviewer', 'Reviews', 'Every pull request reviewed')}${tpl('release', 'A release', 'Gets it out, with notes')}${tpl('triage', 'Bug triage', 'New bugs labeled and routed')}${tpl('custom', 'Something else', 'Describe it yourself')}</div></div>
-  <div class="two"><div><label class="fl" for="nm-name">Name</label><input class="inp" id="nm-name" value="${esc(f.name)}" placeholder="Releases" data-bind="nm-name" data-uc="nm-name" autocomplete="off"></div><div><label class="fl" for="nm-role">Purpose</label><input class="inp" id="nm-role" value="${esc(f.role)}" placeholder="Gets releases out the door" data-bind="nm-role" autocomplete="off"></div></div>
-  <div><label class="fl" for="nm-goal">Its first goal, in one sentence</label><input class="inp" id="nm-goal" value="${esc(f.goal)}" placeholder="Ship 2.15 on Thursday, with release notes" data-bind="nm-goal" data-uc="nm-goal" autocomplete="off"></div>
-  <div><span class="fl">Projects</span><div class="checks">${ALLP.map((p) => { const on = f.projects.includes(p); const a = f.access[p] || 'write'; return `<div class="chk"><input type="checkbox" id="nm-p-${p}" ${on ? 'checked' : ''} data-act="nm-proj" data-v="${p}"><label class="mono grow" for="nm-p-${p}">${p}</label>${on ? `<span class="seg"><button aria-pressed="${a === 'read'}" data-act="nm-access" data-v="${p}" data-a="read">Read</button><button aria-pressed="${a === 'write'}" data-act="nm-access" data-v="${p}" data-a="write">Write</button></span>` : ''}</div>`; }).join('')}</div></div>
-  <div><span class="fl">How much its goals do alone</span><span class="seg">${[['ask', 'Asks me first'], ['routine', 'Handles the routine, asks the rest'], ['all', 'Handles all it may']].map(([v, l]) => `<button aria-pressed="${f.autonomy === v}" data-act="nm-autonomy" data-v="${v}">${l}</button>`).join('')}</span></div>
-  <div class="two"><div><span class="fl">Notify me</span><span class="seg"><button aria-pressed="${f.notify === 'decisions'}" data-act="nm-notify" data-v="decisions">Decisions only</button><button aria-pressed="${f.notify === 'everything'}" data-act="nm-notify" data-v="everything">Everything</button></span></div><div><label class="fl" for="nm-agent">Its goals run on</label><select class="sel wide" id="nm-agent" data-act-change="nm-agent"><option value="opus" ${f.agent === 'opus' ? 'selected' : ''}>Claude Code · Opus 5.5 · Work, backup Codex</option><option value="sonnet" ${f.agent === 'sonnet' ? 'selected' : ''}>Claude Code · Sonnet 5.5 · Work</option><option value="codex" ${f.agent === 'codex' ? 'selected' : ''}>Codex · gpt-5.5 · Backup</option></select></div></div>
-  </div><div class="modal-f">${S.nmError ? `<span class="err">${esc(S.nmError)}</span>` : '<span class="soft small grow">The first goal starts right away. Merges and new jobs still wait for you.</span>'}<button class="btn btn-ghost" data-act="modal-close">Cancel</button><button class="btn btn-primary" data-act="nm-create" data-uc="nm-create">Create workspace</button></div></div></div>`;
+  const f = S.nm; const e = S.nmErr || {};
+  const err = (k) => (e[k] ? `<p class="ferr" id="nm-err-${k}" data-uc="nm-err-${k}">${esc(e[k])}</p>` : '');
+  const seg = (k, opts) => `<span class="seg">${opts.map(([v, l]) => `<button aria-pressed="${f[k] === v}" data-act="nm-${k}" data-v="${v}" data-uc="nm-${k}-${v}">${l}</button>`).join('')}</span>`;
+  return `<div class="scrim" data-act="modal-close"><div class="modal nwmodal" role="dialog" aria-label="New workspace" data-stop="1"><div class="modal-h"><h3>New workspace</h3><span class="grow"></span><button class="iconbtn" data-act="modal-close" aria-label="Close">${I('x', 's14')}</button></div><div class="modal-b">
+  <div class="two"><div><label class="fl" for="nm-name">Name</label><input class="inp ${e.name ? 'bad' : ''}" id="nm-name" value="${esc(f.name)}" placeholder="e.g. Releases" data-bind="nm-name" data-uc="nm-name" autocomplete="off" ${e.name ? 'aria-invalid="true" aria-describedby="nm-err-name"' : ''}>${err('name')}</div><div><label class="fl" for="nm-role">Purpose <span class="soft">· optional</span></label><input class="inp" id="nm-role" value="${esc(f.role)}" placeholder="e.g. Gets releases out the door" data-bind="nm-role" autocomplete="off"></div></div>
+  <div><label class="fl" for="nm-goal">Its first goal</label><textarea class="inp nm-goal ${e.goal ? 'bad' : ''}" id="nm-goal" rows="3" placeholder="e.g. Ship 2.15 on Thursday, with release notes" data-bind="nm-goal" data-uc="nm-goal" ${e.goal ? 'aria-invalid="true" aria-describedby="nm-err-goal"' : ''}>${esc(f.goal)}</textarea>${err('goal')}</div>
+  <div><span class="fl">Projects</span><span class="anchor"><button type="button" class="pk-trigger" data-act="nm-pk" data-uc="nm-projects" aria-label="Connected projects" aria-expanded="${S.menu === 'nmproj'}">${esc(nmProjectsLabel(f))}${I('down', 's12')}</button>${S.menu === 'nmproj' ? nmPicker(f) : ''}</span>${err('projects')}</div>
+  <div><span class="fl">How much its goals do alone</span>${seg('autonomy', [['ask', 'Asks me first'], ['routine', 'Handles the routine, asks the rest'], ['all', 'Handles all it may']])}</div>
+  <div class="two"><div><span class="fl">Notify me</span>${seg('notify', [['decisions', 'Decisions only'], ['everything', 'Everything'], ['off', 'Off']])}</div><div><label class="fl" for="nm-agent">Its goals run on</label><select class="sel wide" id="nm-agent" data-act-change="nm-agent"><option value="opus" ${f.agent === 'opus' ? 'selected' : ''}>Claude Code · Opus 5.5 · Work, backup Codex</option><option value="sonnet" ${f.agent === 'sonnet' ? 'selected' : ''}>Claude Code · Sonnet 5.5 · Work</option><option value="codex" ${f.agent === 'codex' ? 'selected' : ''}>Codex · gpt-5.5 · Backup</option></select></div></div>
+  </div><div class="modal-f"><span class="grow"></span><button class="btn btn-ghost" data-act="modal-close">Cancel</button><button class="btn btn-primary" data-act="nm-create" data-uc="nm-create">Create workspace</button></div></div></div>`;
 }
 function palItems() {
   const it = [];
@@ -1567,7 +1591,10 @@ function act(el) {
     case 'goal-settings': S.menu = null; toast(`Goal settings: what “${(m.goals[S.goal] || {}).title}” inherits from ${m.name}, what it overrides, and a way to ${m.name}’s settings. Not designed yet.`); S.flags.goalSettings = true; break;
     case 'goal-close': { const g = m.goals[S.goal]; S.menu = null; g.done = `Today ${now()}`; g.state = 'Done: you marked it as done.'; g.next = ''; S.flags.goalClosed = true; Object.values(m.decs).forEach((d) => { if (d.goal === g.id && d.state === 'open') { d.state = 'done'; d.answer = 'Closed with the goal'; } }); post(m, g.id, { who: 'quiet', text: 'You marked this goal as done.' }); break; }
     case 'goal-reopen': { const g = m.goals[S.goal]; S.menu = null; g.done = ''; g.state = 'Reopened. Tell it what is still missing.'; g.next = 'Your message'; if (!g.steps && g.kind !== 'ongoing') g.steps = [['Plan', 'todo']]; post(m, g.id, { who: 'quiet', text: 'You reopened this goal.' }); break; }
-    case 'new-ws': { const t = TEMPLATES.reviewer; S.modal = 'new-ws'; S.palette = false; S.nm = { tpl: 'reviewer', name: t.name, role: t.role, goal: t.goal, projects: t.projects.slice(), access: Object.assign({}, t.access), autonomy: 'routine', notify: 'decisions', agent: 'opus' }; S.nmError = ''; break; }
+    case 'nm-pk': S.menu = S.menu === 'nmproj' ? null : 'nmproj'; S.nmQ = ''; if (S.menu) setTimeout(() => { const i = $('#nm-q'); if (i) i.focus(); }, 20); break;
+    case 'nm-pick': { const f = S.nm; S.menu = 'nmproj'; if (v === 'all') { f.projects = 'all'; S.menu = null; } else { let ps = f.projects === 'all' ? [] : f.projects.slice(); ps = ps.includes(v) ? ps.filter((x) => x !== v) : ps.concat(v); f.projects = ps.length ? ps : 'all'; } if (S.nmErr) delete S.nmErr.projects; break; }
+    case 'nm-acc': { const f = S.nm; S.menu = 'nmproj'; const cur = v === 'all' ? nmAllAccess(f) : f.access[v] || 'write'; f.access[v] = cur === 'read' ? 'write' : 'read'; break; }
+    case 'new-ws': { S.modal = 'new-ws'; S.palette = false; S.menu = null; S.nm = { tpl: 'custom', name: '', role: '', goal: '', projects: 'all', access: {}, autonomy: 'routine', notify: 'decisions', agent: 'opus' }; S.nmErr = {}; S.nmError = ''; break; }
     case 'modal-close': S.modal = null; break;
     case 'nm-tpl': { const t = TEMPLATES[v]; Object.assign(S.nm, { tpl: v, name: t.name, role: t.role, goal: t.goal, projects: t.projects.slice(), access: Object.assign({}, t.access) }); S.nmError = ''; break; }
     case 'nm-proj': { const i = S.nm.projects.indexOf(v); if (i >= 0) S.nm.projects.splice(i, 1); else S.nm.projects.push(v); break; }
@@ -1773,6 +1800,8 @@ function boot() {
     if (b === 'nm-name') S.nm.name = ev.target.value;
     if (b === 'nm-role') S.nm.role = ev.target.value;
     if (b === 'nm-goal') S.nm.goal = ev.target.value;
+    if ((b === 'nm-name' || b === 'nm-goal') && S.nmErr && S.nmErr[b.slice(3)]) { delete S.nmErr[b.slice(3)]; ev.target.classList.remove('bad'); ev.target.removeAttribute('aria-invalid'); const er = document.getElementById('nm-err-' + b.slice(3)); if (er) er.remove(); }
+    if (b === 'nm-q') { S.nmQ = ev.target.value; render(); }
     if (b === 'rv-sum') { const t = M().tasks[ev.target.dataset.id]; if (t) t.draft.summary = ev.target.value; }
     if (b === 'rv-edit' && S.rvEdit) S.rvEdit.text = ev.target.value;
     if (b === 'rv-own' && S.rvOwn) S.rvOwn.text = ev.target.value;
