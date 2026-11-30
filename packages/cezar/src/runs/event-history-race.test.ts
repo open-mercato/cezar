@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const control = vi.hoisted(() => ({
-  path: '', replacement: '', replaceOnOpen: 0, deleteOnOpen: 0, opens: 0, closes: 0, failOpenOn: 0, failStat: false, failStatOnOpen: 0, failReadOnOpen: 0,
+  path: '', replacement: '', replaceOnOpen: 0, deleteOnOpen: 0, opens: 0, closes: 0, failOpenOn: 0, failStat: false, failReadOnOpen: 0,
+  appendAfterStat: '',
   openFlags: [] as (string | number | undefined)[], nonRegular: false,
 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -27,10 +28,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const originalRead = handle.read.bind(handle);
       const originalClose = handle.close.bind(handle);
       handle.stat = ((...statArgs: Parameters<typeof handle.stat>) => {
-        if (control.failStat || control.failStatOnOpen === opening) return Promise.reject(new Error('metadata failed'));
-        return originalStat(...statArgs).then(info =>
-          control.nonRegular ? Object.assign(info, { isFile: () => false }) : info,
-        );
+        if (control.failStat) return Promise.reject(new Error('metadata failed'));
+        return originalStat(...statArgs).then(async info => {
+          const append = control.appendAfterStat;
+          control.appendAfterStat = '';
+          if (append) await fs.appendFile(control.path, append);
+          return control.nonRegular ? Object.assign(info, { isFile: () => false }) : info;
+        });
       }) as typeof handle.stat;
       handle.read = ((...readArgs: Parameters<typeof handle.read>) => {
         if (control.failReadOnOpen === opening) return Promise.reject(new Error('read failed'));
@@ -42,12 +46,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
-import { readRunHistoryPage } from './event-history.ts';
+import { decodeLiveCursor, readRunHistoryPage } from './event-history.ts';
 
 let dir = '';
 afterEach(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
-  Object.assign(control, { path: '', replacement: '', replaceOnOpen: 0, deleteOnOpen: 0, opens: 0, closes: 0, failOpenOn: 0, failStat: false, failStatOnOpen: 0, failReadOnOpen: 0 });
+  Object.assign(control, { path: '', replacement: '', replaceOnOpen: 0, deleteOnOpen: 0, opens: 0, closes: 0, failOpenOn: 0, failStat: false, failReadOnOpen: 0, appendAfterStat: '' });
   control.openFlags.length = 0;
   control.nonRegular = false;
 });
@@ -60,46 +64,68 @@ async function setup() {
 }
 
 describe('event history file identity', () => {
-  for (const [reader, openIndex] of [['high-water tail', 1], ['reverse page', 2]] as const) {
-    it(`sizes the opened replacement in the ${reader} reader`, async () => {
-      await setup();
-      const replacement = { seq: 99, ts: 'x', type: 'note', message: 'replacement'.repeat(1000) };
-      await writeFile(control.replacement, JSON.stringify(replacement) + '\n');
-      control.replaceOnOpen = openIndex;
-      const page = await readRunHistoryPage(control.path);
-      if (openIndex === 1) expect(page.asOfSeq).toBe(99);
-      expect(page.events).toEqual([replacement]);
-      expect(control.closes).toBe(control.opens);
-    });
-
-    it(`returns an empty page when the path disappears at ${reader} open`, async () => {
-      await setup();
-      control.deleteOnOpen = openIndex;
-      expect((await readRunHistoryPage(control.path)).events).toEqual([]);
-      expect(control.closes).toBe(openIndex - 1);
-    });
-  }
-
-  it.each([1, 2])('surfaces an unexpected open error from reader %s', async opening => {
+  it.each(['newest', 'newer'] as const)('keeps %s page events and resume metadata at one size', async direction => {
     await setup();
-    control.failOpenOn = opening;
-    await expect(readRunHistoryPage(control.path)).rejects.toMatchObject({ code: 'EMFILE' });
-    expect(control.closes).toBe(opening - 1);
+    const firstEvent = { seq: 1, ts: 'x', type: 'note', message: 'old' };
+    const initialSize = Buffer.byteLength(JSON.stringify(firstEvent) + '\n');
+    control.appendAfterStat = JSON.stringify({ ...firstEvent, seq: 2, message: 'appended' }) + '\n';
+    const cursor = direction === 'newer'
+      ? Buffer.from(JSON.stringify({ v: 1, kind: 'page', direction, fileSize: 0, boundarySeq: 0 })).toString('base64url')
+      : undefined;
+
+    const page = await readRunHistoryPage(control.path, cursor);
+
+    expect(page.events).toEqual([firstEvent]);
+    expect(page.asOfSeq).toBe(1);
+    expect(decodeLiveCursor(page.liveCursor)).toMatchObject({ offset: initialSize, boundarySeq: 1 });
+    expect(control.opens).toBe(1);
+  });
+  it('sizes the opened replacement and returns its cursor', async () => {
+    await setup();
+    const replacement = { seq: 99, ts: 'x', type: 'note', message: 'replacement'.repeat(1000) };
+    const contents = JSON.stringify(replacement) + '\n';
+    await writeFile(control.replacement, contents);
+    control.replaceOnOpen = 1;
+
+    const page = await readRunHistoryPage(control.path);
+
+    expect(page.events).toEqual([replacement]);
+    expect(page.asOfSeq).toBe(99);
+    expect(decodeLiveCursor(page.liveCursor)).toMatchObject({
+      offset: Buffer.byteLength(contents),
+      boundarySeq: 99,
+    });
+    expect(control.opens).toBe(1);
+    expect(control.closes).toBe(1);
   });
 
-  it('closes both descriptors for empty histories', async () => {
+  it('returns an empty page when the path disappears before opening', async () => {
+    await setup();
+    control.deleteOnOpen = 1;
+    expect((await readRunHistoryPage(control.path)).events).toEqual([]);
+    expect(control.closes).toBe(0);
+  });
+
+  it('surfaces an unexpected open error', async () => {
+    await setup();
+    control.failOpenOn = 1;
+    await expect(readRunHistoryPage(control.path)).rejects.toMatchObject({ code: 'EMFILE' });
+    expect(control.closes).toBe(0);
+  });
+
+  it('closes the descriptor for an empty history', async () => {
     await setup();
     await writeFile(control.path, '');
     expect((await readRunHistoryPage(control.path)).events).toEqual([]);
-    expect(control.opens).toBe(2);
-    expect(control.closes).toBe(2);
+    expect(control.opens).toBe(1);
+    expect(control.closes).toBe(1);
   });
 
-  it('opens both history descriptors in nonblocking mode', async () => {
+  it('opens the descriptor in nonblocking mode', async () => {
     await setup();
     await readRunHistoryPage(control.path);
     const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
-    expect(control.openFlags).toEqual([flags, flags]);
+    expect(control.openFlags).toEqual([flags]);
   });
 
   it('ignores non-regular descriptors and closes them', async () => {
@@ -109,8 +135,8 @@ describe('event history file identity', () => {
     const page = await readRunHistoryPage(control.path);
     expect(page.asOfSeq).toBe(0);
     expect(page.events).toEqual([]);
-    expect(control.opens).toBe(2);
-    expect(control.closes).toBe(2);
+    expect(control.opens).toBe(1);
+    expect(control.closes).toBe(1);
   });
 
   it('closes the descriptor when metadata fails', async () => {
@@ -120,20 +146,12 @@ describe('event history file identity', () => {
     expect(control.closes).toBe(1);
   });
 
-  it('closes both descriptors when reverse-page metadata fails', async () => {
+  it('closes the descriptor when reading fails', async () => {
     await setup();
-    control.failStatOnOpen = 2;
-    await expect(readRunHistoryPage(control.path)).rejects.toThrow('metadata failed');
-    expect(control.opens).toBe(2);
-    expect(control.closes).toBe(2);
-  });
-
-  it.each([1, 2])('closes every opened descriptor when reader %s fails to read', async opening => {
-    await setup();
-    control.failReadOnOpen = opening;
+    control.failReadOnOpen = 1;
     await expect(readRunHistoryPage(control.path)).rejects.toThrow('read failed');
-    expect(control.opens).toBe(opening);
-    expect(control.closes).toBe(opening);
+    expect(control.opens).toBe(1);
+    expect(control.closes).toBe(1);
   });
 
   it('preserves an empty response for a missing history', async () => {
