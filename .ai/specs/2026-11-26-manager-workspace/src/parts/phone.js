@@ -37,7 +37,7 @@ function phoneList() {
     const row = `<button class="mrow prow-w ${cls}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}" aria-current="${cur}"${holdAttr(`ws:${id}`)}>${avatar(36, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span><span class="ln">${esc(mgrLine(m))}</span></span>${I('msg', 's14 soft')}</button>`;
     if (!cur) return row;
     const dn = doneGoals(m);
-    return row + `<div class="pgoals">${activeGoals(m).map((gid) => goalRow(m, gid)).join('')}${dn.length ? `<button class="fold" data-act="side-done" data-uc="nav-done">${I(S.sideDone ? 'down' : 'chev', 's12')}${word(dn.length)} done</button>${S.sideDone ? dn.map((gid) => goalRow(m, gid)).join('') : ''}` : ''}<button class="pgoal add sub" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's14')}</span><span class="grow">New goal</span></button></div>`;
+    return row + `<div class="pgoals">${activeGoals(m).map((gid) => goalRow(m, gid)).join('')}${dn.length ? `<button class="pgoal sub" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's14')}</span><span class="grow"><span class="pg-t">Done</span></span><span class="soft tm">${dn.length}</span></button>` : ''}<button class="pgoal add sub" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's14')}</span><span class="grow">New goal</span></button></div>`;
   }).join('');
   const right = `<button class="iconbtn" data-act="new-goal" data-uc="list-new-goal" aria-label="New goal" title="New goal">${I('plus')}</button><button class="iconbtn" data-act="palette" data-uc="search" aria-label="Search everything">${I('search')}</button>`;
   return `<div class="ptop"><span class="ptitle-c">${lockup()}</span><div class="pright">${right}</div></div><div class="scroll pbody"><div class="plist">${rows}</div><button class="mrow prow-w" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button></div>`;
@@ -65,7 +65,7 @@ function phoneGoal(m) {
   if (S.tab === 'tasks') return { html: `${ptop(g.title, 'Tasks', esc(`${ts.length} ${ts.length === 1 ? 'task' : 'tasks'}${recs.length ? ` · ${recs.length} ${recs.length === 1 ? 'job' : 'jobs'}` : ''}`), '')}<div class="scroll ptasks" data-keep="p-tasks-${g.id}">${rail(m, g, ts, recs)}</div>`, foot: responseArea(m, g.id, 'all') };
   const menu = S.menu === 'goal' ? goalMenu(m, g, true) : '';
   const live = ts.filter((x) => LIVE.includes(x.st)).length;
-  const tasksBtn = ts.length || recs.length || g.kind === 'ongoing' ? `<button class="iconbtn ptasks-btn ${g.tabNew ? 'is-new' : ''}" data-act="p-tasks" data-uc="ptab-tasks" aria-label="Tasks: ${ts.length}${live ? `, ${live} running` : ''}" title="Tasks">${I('list')}<span>${ts.length}</span></button>` : '';
+  const tasksBtn = ts.length || recs.length || g.kind === 'ongoing' ? `<button class="iconbtn ptasks-btn ${g.tabNew ? 'is-new' : ''}" data-act="p-tasks" data-uc="ptab-tasks" aria-label="Tasks: ${ts.length}${live ? `, ${live} running` : ''}" title="Tasks">${I('list', 's14')}<span>Tasks ${ts.length}</span></button>` : '';
   const right = `${tasksBtn}${g.done ? '' : `<button class="iconbtn" data-act="goal-close" data-uc="goal-done" aria-label="Mark goal as done" title="Mark goal as done">${I('check')}</button>`}<span class="anchor"><button class="iconbtn" data-act="goal-menu" data-uc="goal-menu" aria-label="More for this goal">${I('more')}</button>${menu}</span>`;
   const nd = goalNeeds(m, g.id);
   const kind = I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14');
@@ -111,6 +111,7 @@ function phoneView0() {
   if (S.view === 'gsettings') return `<div class="pscreen">${ptop('Back', 'Global settings', '', '')}<div class="scroll pbody">${gsettingsPage(true)}</div></div>`;
   if (S.pList) html = phoneList();
   else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
+  else if (S.view === 'done') html = `${ptop(m.name, 'Done goals', '', '')}${doneList(m, true)}`;
   else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
   else { const r = phoneWorkspace(m); html = r.html; foot = r.foot; }
   return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>${bar}`;
@@ -129,6 +130,7 @@ function phoneBack() {
     go('home'); S.pList = true; return;
   }
   if (S.view === 'settings') { go('home'); return; }
+  if (S.view === 'done') { go('home'); S.pList = true; return; }
   S.pList = true; S.drawer = []; S.menu = null;
 }
 /* Test helper: makes a desktop control reachable on the phone the way a person would, by tapping back or Tasks. */

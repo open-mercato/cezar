@@ -1159,3 +1159,29 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 .pop button.acc.ro{color:var(--pending-strong);border-color:color-mix(in srgb,var(--pending-strong) 45%,transparent)}
 .pk-empty{font-size:13px;color:var(--soft-foreground);padding:8px}
 .pframe .nwmodal{width:auto}
+/* done goals list, the done bar, a labelled task-panel toggle, grayed jobs */
+.dn{flex:1}
+.dn-in{max-width:880px;margin:0 auto;padding:22px 30px 40px}
+.dn-head{display:flex;align-items:center;gap:16px;margin:0 0 10px}
+.dn-head h2{margin:0;font-size:20px}
+.dn-q{flex:1;max-width:340px;padding:5px 10px;border-radius:10px;margin-left:auto}
+.dn-q input{font-size:13.5px}
+.dn-grp{margin:14px 0 0}
+.dn-grp h4{margin:0 0 4px;font-size:12px;font-weight:600;color:var(--soft-foreground)}
+.dn-row{display:flex;align-items:center;gap:10px;width:100%;border:0;border-bottom:1px solid var(--border);background:transparent;text-align:left;padding:9px 4px;font-size:13.5px;color:var(--foreground);cursor:pointer}
+.dn-row:hover{background:color-mix(in srgb,var(--muted) 50%,transparent)}
+.dn-row b{font-weight:550}
+.dn-at{white-space:nowrap;font-size:12px}
+.grow-btn.done .cnt{margin-left:auto;font-size:11.5px;color:var(--soft-foreground)}
+.donebar{display:flex;align-items:center;gap:10px;border:1px solid color-mix(in srgb,var(--success) 35%,var(--border));border-radius:14px;background:var(--card);padding:12px 14px;font-size:13.5px}
+.donebar svg{color:var(--success-strong)}
+.pnl-tg{gap:6px}
+.pnl-tg.on{background:var(--muted);color:var(--foreground);border-color:color-mix(in srgb,var(--foreground) 18%,var(--border))}
+.pnl-tg .cnt{color:var(--soft-foreground);font-weight:500}
+.ritem.off{opacity:.5}
+.mhead.ghd .gtitle{flex:0 1 auto}
+.pframe .dn-in{padding:12px 14px 24px}
+.pframe .dn-head{flex-wrap:wrap}
+.pframe .dn-q{max-width:none;margin-left:0;flex-basis:100%}
+.pframe .dn-row{flex-wrap:wrap}
+.pframe .donebar{flex-wrap:wrap}

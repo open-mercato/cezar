@@ -37,3 +37,7 @@ The whole suite (no ids, about 2.5 minutes) and `node test/csp-run.mjs /tmp/prot
 
 The manager view is a preview: only a presentation and connection layer over the models cezar already has (tasks, workflows, automations, projects). Nothing is migrated away or deleted; the manager view only adds its own settings (workspaces, goals, managers, jobs that point at automations). Global Settings › View switches back to Classic at any time, and anything made in either view shows up and keeps working in the other. `parts/classic.js` is the Classic stand-in over the same prototype data.
 
+## Jobs
+
+A goal's job is a project automation linked to the goal (recommended model, 30 Nov): adding one creates the automation paused in the goal's project with its reports pointed at the goal; turning it on is an approval; when the goal is done its automations pause, and reopening resumes them. A light check is an automation with check steps only. A manager's saved job (`cez manager job add`) is the goal manager's own check-in cadence, not a goal job. Gaps: report links name a manager today, automations are per project, and check-only runs still appear as runs.
+
