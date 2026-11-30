@@ -98,7 +98,7 @@ function narrowWorld() {
   say(mob.ws, { who: 'day', text: 'Today' });
   const fits = smallestHome(['mobile-app']);
   ask(mob, '__ws', { id: 'movemgr', kind: 'question', at: '12:05', q: 'A manager from before, “Mobile builds”, is still running. Bring it in as a goal here?', why: `It works only in mobile-app. ${fits.length} workspaces can see mobile-app: ${fits.map((w) => `${w.name} (${w.projects.length} ${w.projects.length === 1 ? 'project' : 'projects'})`).join(' and ')}. The smallest match wins, so it lands in ${fits[0].name}. What it remembered becomes the goal’s own memory.`, opts: [`Bring it into ${fits[0].name}`, 'Leave it as it is'], h: 'moveMgr', noDelegate: true });
-  S.mgr = 'mob'; S.view = 'home'; S.pList = false;
+  S.mgr = 'mob'; S.view = 'home'; S.pList = false; S.pws = true;
 }
 H.moveMgr = function (m, d, label) {
   if (/^leave/i.test(label || '')) { later(600, () => post(m, '__ws', { who: 'mgr', text: 'Left it as it is. It keeps running outside the manager view; ask me here when you want to bring it in.' })); return; }

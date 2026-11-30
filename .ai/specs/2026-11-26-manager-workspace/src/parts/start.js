@@ -1,0 +1,201 @@
+/* ============================== round 5 (30 Nov): first run, new goal, workspace overview ============================== */
+/* Made-up repositories: owner and HEAD branch, for the first run's project list and the workspace's name. */
+const REPO = { storefront: ['northwind', 'main'], 'orders-api': ['northwind', 'main'], 'mobile-app': ['northwind', 'develop'], 'docs-site': ['northwind', 'main'], 'billing-api': ['ledgerly', 'trunk'], 'admin-web': ['ledgerly', 'main'], 'payments-ui': ['', 'main'], 'design-tokens': ['tokenworks', 'main'], 'new-project': ['', 'main'] };
+const repoOf = (p) => REPO[p] || ['', 'main'];
+const branchesOf = (p) => [...new Set([repoOf(p)[1], 'main', 'develop', 'release/2.4'])];
+/* One repository names the workspace after itself; several from one owner name it after the owner (comment 5). */
+function wsNameFor(projects) {
+  if (!projects.length) return 'My work';
+  if (projects.length === 1) return projects[0];
+  const n = {}; projects.forEach((p) => { const o = repoOf(p)[0]; if (o) n[o] = (n[o] || 0) + 1; });
+  const top = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
+  return top && n[top] >= 2 ? top : projects[0];
+}
+function wsNameWhy(projects) {
+  if (projects.length === 1) return 'from the repository';
+  const nm = wsNameFor(projects);
+  return projects.every((p) => repoOf(p)[0] === nm) ? 'from the repositories’ owner' : nm === projects[0] ? 'from the first repository' : `from the owner of most of them`;
+}
+
+/* ---------- first run ---------- */
+function firstState() {
+  const f = S.first || (S.first = { text: '', projects: ['storefront'], extra: [] });
+  f.extra = f.extra || []; f.access = f.access || {}; f.branch = f.branch || {};
+  return f;
+}
+function acctOptions() {
+  const out = [];
+  AGX.forEach(([k, n]) => { const a = agentsOf()[k]; if (a.st === 'signed-in') a.accts.forEach((x) => out.push([`${k}:${x.n}`, `${n} · ${x.n}`, x.def])); });
+  return out;
+}
+function agentSelect(f) {
+  const opts = acctOptions(); if (!opts.length) return '';
+  const def = (opts.find((o) => o[2]) || opts[0])[0];
+  if (!f.agentPicked || !opts.some((o) => o[0] === f.agent)) f.agent = def;
+  return `<label class="fr-using" data-uc="fr-using">${I('bot', 's14')}<select class="fr-agent" data-act-change="fr-agent" data-uc="fr-agent" aria-label="Agent and account">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === f.agent ? 'selected' : ''}>${esc(l)}</option>`).join('')}<optgroup label="──────────"><option value="add">Add an account…</option><option value="manage">Manage agents…</option></optgroup></select></label>`;
+}
+function projRow(f, p) {
+  const on = f.projects.includes(p); const [own, head] = repoOf(p);
+  const acc = f.access[p] || 'write'; const br = f.branch[p] || head;
+  const ctl = on ? `<span class="seg" role="group" aria-label="Access to ${esc(p)}"><button aria-pressed="${acc === 'read'}" data-act="first-acc" data-id="${p}" data-v="read" data-uc="first-read-${p}">Read</button><button aria-pressed="${acc === 'write'}" data-act="first-acc" data-id="${p}" data-v="write" data-uc="first-write-${p}">Write</button></span><select class="sel fr-br" data-act-change="first-branch" data-id="${p}" data-uc="first-branch-${p}" aria-label="Branch of ${esc(p)}">${branchesOf(p).map((b) => `<option value="${esc(b)}" ${b === br ? 'selected' : ''}>${esc(b)}${b === head ? ' · HEAD' : ''}</option>`).join('')}</select>` : '';
+  return `<div class="frp ${on ? 'on' : ''}"><button class="frp-pick" role="checkbox" aria-checked="${on}" data-act="first-proj" data-v="${p}" data-uc="first-proj-${p}"><span class="cbx">${on ? I('check', 's12') : ''}</span><span class="mono"><span class="soft">${own ? esc(own) + '/' : ''}</span>${esc(p)}</span></button><span class="frp-c">${ctl}</span></div>`;
+}
+function firstRun(phone) {
+  const f = firstState();
+  if (f.needAgent && !f.agentDone) return agentStep(phone);
+  const all = ALLKNOWN.concat(f.extra);
+  const steps = f.needAgent ? `<ol class="fr-steps"><li class="done"><span>${I('check', 's12')}</span>Agent</li><li aria-current="step"><span>2</span>Goal</li></ol>` : '';
+  const nm = f.name || wsNameFor(f.projects);
+  const naming = f.projects.length ? (S.frRename ? `<p class="fr-name"><span class="soft">Workspace</span><input class="inp" id="first-name" value="${esc(nm)}" data-bind="first-name" data-enter="first-rename" data-uc="first-name" autocomplete="off" aria-label="Workspace name"><button class="tbtn" data-act="first-rename" data-uc="first-rename-ok">Done</button></p>` : `<p class="fr-name"><span class="soft">Workspace</span><b data-uc="first-ws-name">${esc(nm)}</b><span class="soft">· ${f.name ? 'your name' : esc(wsNameWhy(f.projects))}</span><button class="linkbtn" data-act="first-rename" data-uc="first-rename">Rename</button></p>`) : '';
+  const box = `<div class="frc" data-uc="first-box"><textarea id="first-input" rows="${phone ? 4 : 5}" placeholder="Describe one outcome. For example: Ship the checkout redesign, reviewed and merged" data-bind="first-text" data-enter="first-go" data-uc="first-input">${esc(f.text)}</textarea><div class="frc-f">${agentSelect(f)}<span class="grow"></span><span class="soft small frc-k">Enter to start · Shift+Enter for a new line</span><button class="btn btn-primary btn-sm frc-go" data-act="first-go" data-uc="first-go" aria-label="Start">Start ${I('send', 's14')}</button></div></div>`;
+  const list = `<div class="frps" role="group" aria-label="Projects">${all.map((p) => projRow(f, p)).join('')}<div class="frp add"><span class="anchor"><button class="tbtn" data-act="addproj-menu" data-uc="first-add-project" aria-haspopup="menu" aria-expanded="${S.menu === 'addproj'}">${I('plus', 's12')}Add project</button>${S.menu === 'addproj' ? addProjMenu() : ''}</span><span class="grow"></span><span class="soft small">Write lets goals change code; read only lets them look and propose.</span></div></div>`;
+  return `<div class="scroll firstrun" data-keep="first"><div class="fr-in">${steps}<h2>What should cezar work on first?</h2><p class="lead">It becomes your first goal, with a chat of its own.</p>${f.note ? `<p class="fr-note">${esc(f.note)}</p>` : ''}${box}<p class="fr-l">Projects <span class="cnt">${f.projects.length} picked</span></p>${list}${naming}${S.firstErr ? `<p class="err">${esc(S.firstErr)}</p>` : ''}</div></div>`;
+}
+function usingLine() { return agentSelect(firstState()); }
+function startFirst(text) {
+  const f = firstState(); const t = (text || f.text || '').trim();
+  if (!t) { S.firstErr = 'Describe the goal in a few words first.'; return; }
+  if (!f.projects.length) { S.firstErr = 'Pick at least one project.'; return; }
+  const [ak, an] = (f.agent || 'claude:Work').split(':'); const agent = (AGX.find((x) => x[0] === ak) || AGX[0])[1];
+  const name = f.name || wsNameFor(f.projects);
+  const m = mgr('w' + (++W.seq), { name, role: `Works on ${f.projects.join(', ')}`, color: '#2d2443', projects: f.projects.map((p) => [p, f.access[p] || 'write']), branches: Object.fromEntries(f.projects.map((p) => [p, f.branch[p] || repoOf(p)[1]])), agents: { main: agent === 'Codex' ? 'Codex · gpt-5.5' : 'Claude Code · Opus 5.5', mainAcct: an || 'Work', backup: '', backupAcct: '' }, checked: now(), rules: [['Never merge, turn on a job or write through a connector without me.', 'lock']] });
+  say(m.ws, { who: 'day', text: 'Today' });
+  say(m.ws, { who: 'mgr', at: now(), text: `Made this workspace for ${f.projects.map((p) => `${p} (${m.branches[p]}, ${(f.access[p] || 'write') === 'read' ? 'read only' : 'write'})`).join(', ')}. Your first goal has its own chat; I am starting on it now.` });
+  S.mgr = m.id; S.firstErr = ''; S.flags.firstGoal = true; S.frRename = false;
+  startGoal(m, t);
+}
+function firstAct(a, el) {
+  const f = firstState(); const v = el.dataset.v, id = el.dataset.id;
+  if (a === 'first-acc') { f.access[id] = v; S.flags.firstAccess = true; return true; }
+  if (a === 'first-rename') { S.frRename = !S.frRename; if (S.frRename) setTimeout(() => { const i = $('#first-name'); if (i) { i.focus(); i.select(); } }, 30); return true; }
+  return false;
+}
+function firstChange(a, el) {
+  const f = firstState();
+  if (a === 'first-branch') { f.branch[el.dataset.id] = el.value; S.flags.firstBranch = true; return true; }
+  if (a === 'fr-agent') {
+    if (el.value === 'add') { const k = (f.agent || 'claude').split(':')[0]; openSignin(k, { add: true }); return true; }
+    if (el.value === 'manage') { act({ dataset: { act: 'gsettings', v: 'agents' } }); return true; }
+    f.agent = el.value; f.agentPicked = true; S.flags.firstAgentPicked = true; return true;
+  }
+  return false;
+}
+
+/* ---------- new goal (comment 1): its own definition flow, not the workspace chat ---------- */
+function ngState(m) { return S.ng || (S.ng = { title: '', outcome: '', kind: 'once', projects: m.projects.filter((p) => p[1] === 'write').slice(0, 3).map((p) => p[0]), jobs: [], jf: null, err: {} }); }
+function ngJobLine(r) { return `${whenText(r.when)} → ${r.what.k === 'ask' ? `ask the manager${r.what.prompt ? ` “${cut(r.what.prompt, 40)}”` : ''}` : `run ${r.what.wf} in ${projLabel(r.what.proj)}`} → ${r.rep === 'silent' ? 'silent' : 'tell me ' + JREP[r.rep][0]} → until ${r.until.k === 'goal' ? 'the goal is done' : r.until.k === 'date' ? r.until.date : r.until.n + ' runs'}`; }
+function newGoalPage(phone) {
+  const m = M(); const s = ngState(m); const e = s.err || {};
+  const jobs = s.jobs.map((r, i) => s.jf === i
+    ? `<div class="ngj on">${jobSentence(m, r)}${jobEditor(m, r)}<div class="acts"><button class="tbtn" data-act="ng-job-done" data-uc="ng-job-done">Done with this job</button><span class="grow"></span><button class="tbtn" data-act="ng-job-del" data-v="${i}" data-uc="ng-job-del-${i}">Remove</button></div></div>`
+    : `<div class="ngj"><span class="soft">${I('repeat', 's14')}</span><button class="linkbtn grow ngj-l" data-act="ng-job-edit" data-v="${i}" data-uc="ng-job-${i}">${esc(ngJobLine(r))}</button><button class="iconbtn" data-act="ng-job-del" data-v="${i}" aria-label="Remove this job" data-uc="ng-job-del-${i}">${I('x', 's12')}</button></div>`).join('');
+  const kinds = `<span class="seg" role="radiogroup" aria-label="Kind"><button role="radio" aria-checked="${s.kind === 'once'}" aria-pressed="${s.kind === 'once'}" data-act="ng-kind" data-v="once" data-uc="ng-kind-once">${I('target', 's12')}One-off</button><button role="radio" aria-checked="${s.kind === 'ongoing'}" aria-pressed="${s.kind === 'ongoing'}" data-act="ng-kind" data-v="ongoing" data-uc="ng-kind-ongoing">${I('repeat', 's12')}Recurring</button></span>`;
+  const projs = m.projects.map(([p, a]) => `<button class="chipbtn ${s.projects.includes(p) ? 'on' : ''}" aria-pressed="${s.projects.includes(p)}" data-act="ng-proj" data-v="${p}" data-uc="ng-proj-${p}"><span class="mono">${esc(p)}</span>${a === 'read' ? '<span class="soft">· read</span>' : ''}</button>`).join('');
+  return `<div class="scroll ngp" data-keep="ng-${m.id}"><div class="ng-in"><p class="kick">New goal · in ${esc(m.name)}</p><h2>What do you want done?</h2><p class="lead">A goal gets its own chat, tasks and jobs. Its manager plans the work and asks you when it needs to.</p>
+  <label class="fl" for="ng-title">Goal</label><input class="inp ${e.title ? 'bad' : ''}" id="ng-title" value="${esc(s.title)}" placeholder="e.g. Make search faster" data-bind="ng-title" data-uc="ng-title" autocomplete="off" ${e.title ? 'aria-invalid="true"' : ''}>${e.title ? `<p class="ferr" id="ng-err-title">${esc(e.title)}</p>` : ''}
+  <label class="fl" for="ng-outcome">Done when <span class="soft">· optional</span></label><textarea class="inp ng-out" id="ng-outcome" rows="2" placeholder="e.g. Search answers in under 300 ms at p95 for a whole day" data-bind="ng-outcome" data-uc="ng-outcome">${esc(s.outcome)}</textarea>
+  <div class="ng-two"><div><span class="fl">Kind</span>${kinds}</div></div>
+  <span class="fl">Projects</span><div class="fc-sug">${projs}</div>${e.projects ? `<p class="ferr">${esc(e.projects)}</p>` : ''}
+  <span class="fl ng-jl">Jobs <span class="soft">· optional${s.kind === 'ongoing' && !s.jobs.length ? ', but a recurring goal usually has one' : ''}</span></span>${jobs}<button class="tbtn addjob" data-act="ng-job-add" data-uc="ng-job-add">${I('plus', 's12')}Add a job</button>
+  <div class="acts ng-acts"><button class="btn btn-primary" data-act="ng-create" data-uc="ng-create">Create goal</button><button class="btn btn-ghost" data-act="ng-cancel" data-uc="ng-cancel">Cancel</button></div></div></div>`;
+}
+function ngAct(a, el, m) {
+  const s = ngState(m); const v = el.dataset.v;
+  switch (a) {
+    case 'ng-kind': s.kind = v; if (v === 'ongoing' && !s.jobs.length) { ngAddJob(m, s); } break;
+    case 'ng-proj': { const i = s.projects.indexOf(v); if (i >= 0) s.projects.splice(i, 1); else s.projects.push(v); delete s.err.projects; break; }
+    case 'ng-job-add': ngAddJob(m, s); break;
+    case 'ng-job-edit': s.jf = +v; S.jbEdit = null; break;
+    case 'ng-job-done': { const r = s.jobs[s.jf]; if (r && r.what.k === 'ask' && !(r.what.prompt || '').trim()) { S.jbEdit = 'prompt'; S.jbErr = 'Write what the manager should do each time.'; break; } s.jf = null; S.jbEdit = null; break; }
+    case 'ng-job-del': s.jobs.splice(+v, 1); s.jf = null; S.jbEdit = null; break;
+    case 'ng-cancel': S.ng = null; go('home'); break;
+    case 'ng-create': ngCreate(m, s); break;
+    default: return false;
+  }
+  return true;
+}
+function ngAddJob(m, s) {
+  const r = { id: 'draft', ngDraft: true, goal: '__new', t: 'New job', runs: [], on: true, count: 0, when: { k: 'weekdays', at: '09:00' }, what: { k: 'ask', prompt: '' }, rep: 'fail', until: { k: 'goal' } };
+  syncJob(r); s.jobs.push(r); s.jf = s.jobs.length - 1; S.jbEdit = 'prompt'; S.jbErr = '';
+  setTimeout(() => { const i = $('#jb-prompt'); if (i) i.focus(); }, 30);
+}
+function ngCreate(m, s) {
+  s.err = {};
+  if (!s.title.trim()) s.err.title = 'Say what you want done, in a few words.';
+  if (!s.projects.length) s.err.projects = 'Pick at least one project.';
+  const bad = s.jobs.findIndex((r) => r.what.k === 'ask' && !(r.what.prompt || '').trim());
+  if (bad >= 0) { s.jf = bad; S.jbEdit = 'prompt'; S.jbErr = 'Write what the manager should do each time.'; }
+  if (Object.keys(s.err).length || bad >= 0) { setTimeout(() => { const i = $('#proto .ngp .bad, #proto .ngp .ferr'); if (i && i.scrollIntoView) i.scrollIntoView({ block: 'center' }); }, 30); return; }
+  const g = startGoal(m, s.title.trim(), { kind: s.kind, purpose: s.outcome.trim(), projects: s.projects.slice() });
+  s.jobs.forEach((d) => { const id = 'j' + (++W.seq); const r = rec(m, id, Object.assign({}, d, { id, goal: g.id, last: 'Not run yet', runs: [] })); delete r.ngDraft; delete r.named; ensureJob(m, r); });
+  if (s.jobs.length) { g.cadence = whenText(s.jobs[0].when); post(m, g.id, { who: 'quiet', text: `Set up with ${s.jobs.length === 1 ? 'one job' : word(s.jobs.length, true) + ' jobs'}: ${s.jobs.map((r) => r.t).join(', ')}. They are in the task panel.` }); }
+  S.ng = null; S.flags.goalDefined = true;
+}
+
+/* ---------- the workspace (comment 6): an overview, with its chat one step away ---------- */
+/* Three ways to reach the chat, switchable while we decide; the drawer is the recommendation. */
+let WSV = 'drawer';
+try { WSV = localStorage.getItem('cezar-proto-wsv') || 'drawer'; } catch (e) { WSV = 'drawer'; }
+if (!['drawer', 'dock', 'bar'].includes(WSV)) WSV = 'drawer';
+function setWsv(v) { WSV = v; try { localStorage.setItem('cezar-proto-wsv', v); } catch (e) { /* sandboxed */ } }
+const WSVS = [['drawer', 'Chat drawer', 'Recommended'], ['dock', 'Docked chat', ''], ['bar', 'Command bar', '']];
+const wsChatShown = () => S.view === 'home' && (WSV === 'dock' || !!S.pws);
+function wsvSwitch() {
+  return `<div class="protosw" data-uc="wsv-switch"><span class="pt">Prototype</span><span class="soft">The workspace chat as</span><span class="seg">${WSVS.map(([k, l, r]) => `<button aria-pressed="${WSV === k}" data-act="wsv" data-v="${k}" data-uc="wsv-${k}">${l}${r ? ' ★' : ''}</button>`).join('')}</span><span class="soft small">★ recommended</span></div>`;
+}
+function wsChatButton(m, phone) {
+  const dot = m.ws.unread || loudDecs(m, '__ws').length ? '<i class="udot static"></i>' : '';
+  if (WSV === 'dock') return '';
+  if (WSV === 'bar' && !phone) return `<button class="askbar" data-act="ws-chat" data-uc="ws-chat">${I('msg', 's14')}<span class="grow">Ask ${esc(m.name)}, or describe new work…</span>${dot}<kbd>⌘J</kbd></button>`;
+  return `<button class="${phone ? 'iconbtn' : 'btn btn-quiet btn-sm'} wschat-b ${S.pws ? 'on' : ''}" data-act="ws-chat" data-uc="ws-chat" aria-pressed="${!!S.pws}" aria-label="Chat with ${esc(m.name)}" title="Chat with ${esc(m.name)}">${I('msg', 's14')}${phone ? '' : 'Chat'}${dot}</button>`;
+}
+function wsOverview(m, phone) {
+  const act = activeGoals(m); const held = (W.held[m.id] || []).length; const n = m.handled.length;
+  const heads = needHeads(m);
+  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="hstatus">${m.paused ? `Paused ${esc(m.paused)}: running tasks finish, nothing new starts. ` : ''}${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${heads.length ? '' : '<b class="calm">Nothing needs you.</b> '}${act.length ? `Working on ${word(act.length, true)} ${act.length === 1 ? 'goal' : 'goals'}.` : 'No goals yet.'}${m.trunk ? ' Changes go straight to main.' : ''} Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} until you resume.` : ''}${n ? ` <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">Took care of ${word(n, true)} ${n === 1 ? 'thing' : 'things'} without asking</button>` : ''}</p>`;
+  const need = heads.length ? `<div class="ovsec"><h4>Needs you</h4>${heads.map((d) => { const ws = d.goal === '__ws'; const g = G(m, d.goal); return `<button class="ovrow need" data-act="${ws ? 'ws-chat-open' : 'goal'}" data-id="${ws ? '' : d.goal}" data-uc="ov-need-${d.id}"><span class="dot d-wait"></span><span class="grow"><span class="ov-t">${esc(d.q)}</span><span class="ov-s">${ws ? 'In the workspace chat' : esc(g.title)}</span></span>${I('chev', 's14 soft')}</button>`; }).join('')}</div>` : '';
+  const goals = `<div class="ovsec"><h4>Goals <span class="cnt">${act.length}</span></h4>${act.map((gid) => { const g = m.goals[gid]; const nd = goalNeeds(m, gid); return `<button class="ovrow ${g.unread ? 'is-new' : ''}" data-act="goal" data-id="${gid}" data-uc="ov-goal-${gid}"><span class="soft">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span><span class="grow"><span class="ov-t">${esc(g.title)}</span><span class="ov-s">${esc(g.state || '')}</span></span>${nd ? '<span class="ov-you">Needs you</span>' : `<span class="soft tm">${esc(g.lastAt || '')}</span>`}</button>`; }).join('')}<button class="ovrow add" data-act="new-goal" data-uc="ov-new-goal"><span class="soft">${I('plus', 's14')}</span><span class="grow">${act.length ? 'New goal' : 'Start with one goal'}</span></button>${doneGoals(m).length ? `<button class="linkbtn ov-done" data-act="done-list" data-uc="ov-done">${doneGoals(m).length} done</button>` : ''}</div>`;
+  const jobs = Object.values(m.recs).filter((r) => r.on && !(m.goals[r.goal] || {}).done).length;
+  const facts = `<div class="ovsec ovfacts">${projLine(m)}<p class="soft small">${jobs ? `${word(jobs)} ${jobs === 1 ? 'job runs' : 'jobs run'} on a schedule. ` : ''}${m.rules.length} ${m.rules.length === 1 ? 'rule' : 'rules'} · agent ${esc(m.agents.main)} · ${esc(m.agents.mainAcct)}. <button class="linkbtn" data-act="settings" data-uc="ov-settings">Settings</button></p></div>`;
+  return `${status}${need}${goals}${facts}`;
+}
+function wsThread(m) {
+  const chat = m.ws.chat.filter((c) => c.who !== 'day');
+  let i = -1; chat.forEach((c, k) => { if (c.who === 'you') i = k; });
+  const recent = i >= 0 ? chat.slice(i) : chat.slice(-1);
+  const earlier = m.ws.chat.length - recent.length;
+  return { recent, earlier };
+}
+function wsPage() {
+  const m = M();
+  const ov = `<div class="scroll ovw" data-keep="ov-${m.id}"><div class="ov-in">${wsOverview(m)}${wsvSwitch()}</div></div>`;
+  const conv = (keep) => `<div class="conv" data-keep="${keep}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`;
+  if (WSV === 'dock') {
+    const { recent, earlier } = wsThread(m);
+    const thread = S.pws ? conv(`conv-ws-${m.id}`) : `<div class="conv dockth">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="ws-chat" data-uc="ws-history">Earlier in this chat (${earlier})</button>` : ''}${recent.map((c) => msgHTML(m, c)).join('')}</div>`;
+    return `<div class="gpage norail wspage dock"><div class="gmain">${S.pws ? `<div class="dock-h"><b>Chat with ${esc(m.name)}</b><span class="grow"></span><button class="tbtn" data-act="ws-chat" data-uc="ws-chat-close">Back to the overview</button></div>${thread}` : `${ov}<div class="dockwrap">${thread}</div>`}<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`;
+  }
+  const panel = S.pws ? (WSV === 'bar'
+    ? `<div class="scrim" data-act="ws-chat-close"><div class="wsbar" role="dialog" aria-label="Chat with ${esc(m.name)}" data-stop="1"><div class="wsbar-h">${I('msg', 's14')}<b>${esc(m.name)}</b><span class="soft small grow">Questions, settings and new work. New work becomes a goal.</span><kbd>Esc</kbd></div>${conv(`conv-ws-${m.id}`)}<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`
+    : `<aside class="wschat" role="dialog" aria-label="Chat with ${esc(m.name)}"><div class="dr-h"><span class="crumb"><b>Chat with ${esc(m.name)}</b></span><button class="iconbtn" data-act="ws-chat-close" aria-label="Close" data-uc="ws-chat-close">${I('x', 's14')}</button></div>${conv(`conv-ws-${m.id}`)}<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></aside>`) : '';
+  return `<div class="gpage norail wspage ov">${ov}${panel}</div>`;
+}
+function wsAct(a, el, m) {
+  if (a === 'ws-chat') { S.pws = !S.pws; S.drawer = []; if (S.pws) { m.ws.unread = false; S.toBottom = true; S.flags.wsChatOpened = true; setTimeout(() => { const i = $('#ws-input'); if (i) i.focus(); }, 40); } return true; }
+  if (a === 'ws-chat-open') { S.pws = true; m.ws.unread = false; S.toBottom = true; S.flags.wsChatOpened = true; return true; }
+  if (a === 'ws-chat-close') { S.pws = false; return true; }
+  if (a === 'wsv') { setWsv(el.dataset.v); S.pws = false; S.flags['wsv-' + WSV] = true; return true; }
+  return false;
+}
+function phoneWsOverview(m) {
+  const others = W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id])) || activeGoals(m).some((g) => goalNeeds(m, g));
+  const info = m.onBackup ? `<span class="anchor"><button class="ibtn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account">${I('info')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
+  const right = `${info}${wsChatButton(m, true)}<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
+  if (S.pws && WSV !== 'dock') return { html: `${ptop(m.name, 'Chat', esc(m.name), '', false, 'ws-chat-close')}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, '__ws', 'ws') };
+  if (WSV === 'dock') {
+    const { recent, earlier } = wsThread(m);
+    if (S.pws) return { html: `${ptop(m.name, 'Chat', esc(m.name), '', false, 'ws-chat-close')}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, '__ws', 'ws') };
+    return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}${wsvSwitch()}<div class="dockwrap"><div class="conv dockth">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="ws-chat" data-uc="ws-history">Earlier in this chat (${earlier})</button>` : ''}${recent.map((c) => msgHTML(m, c)).join('')}</div></div></div></div>`, foot: responseArea(m, '__ws', 'ws') };
+  }
+  return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}${wsvSwitch()}</div></div>`, foot: '' };
+}

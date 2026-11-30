@@ -42,17 +42,6 @@ function phoneList() {
   const right = `<button class="iconbtn" data-act="new-goal" data-uc="list-new-goal" aria-label="New goal" title="New goal">${I('plus')}</button><button class="iconbtn" data-act="palette" data-uc="search" aria-label="Search everything">${I('search')}</button>`;
   return `<div class="ptop"><span class="ptitle-c">${lockup()}</span><div class="pright">${right}</div></div><div class="scroll pbody"><div class="plist">${rows}</div><button class="mrow prow-w" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button></div>`;
 }
-/* Round 3: a workspace opens on its chat; its goals live in the list, as in the desktop sidebar. */
-function phoneWorkspace(m) {
-  const calm = !loudDecs(m).length; const n = m.handled.length;
-  const others = W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id])) || activeGoals(m).some((g) => goalNeeds(m, g));
-  const info = m.onBackup ? `<span class="anchor"><button class="ibtn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account">${I('info')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
-  const right = `${info}<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
-  const held = (W.held[m.id] || []).length;
-  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="pstatus">${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${calm ? '<b class="calm">Nothing needs you.</b> ' : ''}${m.paused ? `Paused ${esc(m.paused)}. ` : ''}Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} for you.` : ''} ${m.paused ? '<button class="linkbtn" data-act="resume" data-uc="resume">Resume</button>' : `<span class="anchor"><button class="linkbtn" data-act="pause-menu" data-uc="pause-btn">Pause</button>${S.menu === 'pause' ? pauseMenu() : ''}</span>`}${n ? ` · <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">${word(n)} handled</button>` : ''}</p>`;
-  const first = !m.gorder.length ? firstGoalCard(m) : '';
-  return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}${m.starting ? `<div class="pghead">${status}</div>` : ''}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}${first}</div>`, foot: responseArea(m, '__ws', 'ws') };
-}
 function phoneGoal(m) {
   const g = m.goals[S.goal]; const ts = goalTasks(m, g.id); const recs = goalRecs(m, g.id);
   const t = !['chat', 'all', 'tasks'].includes(S.tab) ? m.tasks[S.tab] : null;
@@ -113,7 +102,8 @@ function phoneView0() {
   else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
   else if (S.view === 'done') html = `${ptop(m.name, 'Done goals', '', '')}${doneList(m, true)}`;
   else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
-  else { const r = phoneWorkspace(m); html = r.html; foot = r.foot; }
+  else if (S.view === 'newgoal') html = `${ptop(m.name, 'New goal', '', '')}${newGoalPage(true)}`;
+  else { const r = phoneWsOverview(m); html = r.html; foot = r.foot; }
   return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>${bar}`;
 }
 function phoneTab(v) {
@@ -130,6 +120,8 @@ function phoneBack() {
     go('home'); S.pList = true; return;
   }
   if (S.view === 'settings') { go('home'); return; }
+  if (S.view === 'newgoal') { S.ng = null; go('home'); return; }
+  if (S.view === 'home' && S.pws) { S.pws = false; return; }
   if (S.view === 'done') { go('home'); S.pList = true; return; }
   S.pList = true; S.drawer = []; S.menu = null;
 }
@@ -149,7 +141,7 @@ function reveal(uc) {
     if (uc === 'tab-close') { phoneBack(); render(); return true; }
     if (uc === 'tab-chat') { for (let i = 0; i < 3 && S.tab !== 'chat'; i++) phoneBack(); render(); return 'done'; }
   }
-  if (uc === 'nav-home' || uc === 'settings' || uc === 'ws-projects') { if (S.view !== 'home' || S.pList) go('home'); render(); return vis() || true; }
+  if (uc === 'nav-home' || uc === 'settings' || uc === 'ws-projects' || uc === 'ws-chat') { if (S.view !== 'home' || S.pList) go('home'); render(); return vis() || true; }
   for (let i = 0; i < 4 && !vis(); i++) { if (S.pList) break; phoneBack(); render(); }
   return vis();
 }

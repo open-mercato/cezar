@@ -1232,3 +1232,102 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 .pframe .jopts.two{grid-template-columns:1fr}
 .pframe .jrun-h .tm{min-width:76px}
 .jmore-t{display:block;margin:6px 0 4px}
+
+/* round 5: first run as a chat start, one project list */
+.frc{border:1px solid var(--border);border-radius:16px;background:var(--card);margin:8px 0 22px;box-shadow:0 1px 0 rgba(0,0,0,.04);transition:border-color .15s}
+.frc:focus-within{border-color:color-mix(in srgb,var(--violet) 55%,var(--border))}
+.frc textarea{display:block;width:100%;border:0;background:transparent;outline:none;resize:none;padding:16px 18px 6px;font:inherit;font-size:16.5px;line-height:1.5;color:var(--foreground);min-height:128px}
+.frc-f{display:flex;align-items:center;gap:10px;padding:8px 10px 10px 12px}
+.frc-k{white-space:nowrap}
+.frc-go{gap:6px}
+.fr-using{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;color:var(--muted-foreground);border:1px solid var(--border);border-radius:999px;padding:0 4px 0 10px;height:30px;background:var(--background)}
+.fr-agent{border:0;background:transparent;font:inherit;font-size:13px;color:var(--foreground);height:28px;padding:0 4px;cursor:pointer;outline:none;max-width:240px}
+.fr-l .cnt{margin-left:6px}
+.frps{border:1px solid var(--border);border-radius:12px;overflow:visible}
+.frp{display:flex;align-items:center;gap:10px;padding:6px 10px;min-height:44px;border-top:1px solid var(--border)}
+.frp:first-child{border-top:0}
+.frp-pick{display:flex;align-items:center;gap:10px;border:0;background:transparent;cursor:pointer;flex:1;min-width:0;text-align:left;padding:6px 0;color:var(--muted-foreground);font-size:13.5px}
+.frp.on .frp-pick{color:var(--foreground)}
+.cbx{width:16px;height:16px;border-radius:5px;border:1.5px solid var(--border);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.frp.on .cbx{background:var(--violet);border-color:var(--violet);color:#fff}
+.frp-c{display:flex;align-items:center;gap:8px;flex:none}
+.frp-c .seg button{padding:3px 9px;font-size:12px}
+.fr-br{font:12px var(--mono);max-width:160px}
+.frp.add{gap:12px}
+.frp.add .tbtn{font-size:13px}
+.fr-name{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 0;font-size:13.5px}
+.fr-name .inp{width:auto;flex:1;max-width:260px;height:32px;font-size:13.5px}
+.pframe .frp{flex-wrap:wrap}.pframe .frp-c{padding:0 0 6px 26px}.pframe .frc-k{display:none}
+/* new goal */
+.ngp{flex:1}
+.ng-in{max-width:640px;margin:0 auto;padding:34px 30px 60px;display:flex;flex-direction:column}
+.ng-in h2{font-size:24px;letter-spacing:-.02em;margin:2px 0 6px}
+.ng-in .lead{margin:0 0 20px}
+.ng-in .fl{margin-top:16px}
+.ng-in .inp.bad{border-color:var(--danger-strong)}
+.ng-out{height:auto;padding:9px 12px;resize:vertical}
+.ng-in .seg button{display:inline-flex;align-items:center;gap:6px}
+.ngj{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--border);font-size:13.5px}
+.ngj-l{text-align:left;text-decoration:none;color:var(--foreground)}
+.ngj.on{display:block;border:1px solid var(--border);border-radius:12px;padding:4px 12px 10px;margin:6px 0}
+.ngj.on .jsent{margin-top:8px}
+.ng-in .addjob{align-self:flex-start;margin-top:4px}
+.ng-acts{margin-top:28px}
+.pframe .ng-in{padding:18px 16px 40px}
+/* workspace overview */
+.wspage.ov{position:relative;flex:1;display:flex;min-height:0}
+.ovw{flex:1}
+.ov-in{max-width:720px;margin:0 auto;padding:22px 30px 40px}
+.ovsec{margin:22px 0 0}
+.ovsec h4{font-size:12.5px;font-weight:600;color:var(--soft-foreground);margin:0 0 6px;text-transform:none}
+.ovrow{display:flex;align-items:center;gap:12px;width:100%;border:0;border-top:1px solid var(--border);background:transparent;padding:10px 6px;text-align:left;cursor:pointer;color:var(--foreground)}
+.ovrow:hover{background:var(--muted)}
+.ovrow .ov-t{display:block;font-size:14px;font-weight:500}
+.ovrow .ov-s{display:block;font-size:12.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ovrow.is-new .ov-t{font-weight:700}
+.ovrow.add{color:var(--muted-foreground);font-size:13.5px}
+.ov-you{font-size:12px;color:var(--pending-strong);flex:none}
+.ov-done{font-size:13px;margin:8px 6px 0}
+.ovfacts{border-top:1px solid var(--border);padding-top:14px}
+.ovfacts .wsproj{margin:0 0 6px}
+.wschat-b{gap:6px;position:relative}
+.wschat-b.on{background:var(--muted)}
+.wschat-b .udot{position:absolute;top:3px;right:3px}
+.askbar{display:flex;align-items:center;gap:8px;width:340px;height:32px;border:1px solid var(--border);border-radius:9px;background:var(--background);color:var(--muted-foreground);font-size:13px;padding:0 6px 0 10px;cursor:text}
+.askbar:hover{border-color:color-mix(in srgb,var(--violet) 45%,var(--border))}
+.askbar kbd,.wsbar kbd{font:11px var(--mono);border:1px solid var(--border);border-radius:5px;padding:1px 5px;color:var(--soft-foreground)}
+.wschat{position:absolute;top:0;right:0;bottom:0;width:460px;max-width:92%;background:var(--card-2);border-left:1px solid var(--border);box-shadow:var(--shadow-modal);z-index:20;display:flex;flex-direction:column}
+.wschat .conv{flex:1;overflow:auto;padding:14px 18px}
+.wschat .gcompose{padding:10px 14px 14px}
+.wsbar{position:absolute;left:50%;top:9%;transform:translateX(-50%);width:640px;max-width:92%;max-height:78%;display:flex;flex-direction:column;background:var(--card-2);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-modal)}
+.wsbar-h{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border)}
+.wsbar .conv{flex:1;overflow:auto;padding:12px 18px;min-height:120px}
+.wsbar .gcompose{padding:10px 14px 14px}
+.wspage.dock .gmain{display:flex;flex-direction:column;min-height:0;flex:1}
+.wspage.dock .ovw{flex:1 1 auto}
+.dockwrap{border-top:1px solid var(--border);max-height:38%;overflow:auto;flex:none}
+.dockth{padding:8px 30px 0;max-width:720px;margin:0 auto}
+.dock-more{font-size:12.5px;margin:6px 0}
+.dock-h{display:flex;align-items:center;gap:10px;padding:12px 30px;border-bottom:1px solid var(--border)}
+.protosw{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:30px 0 0;padding:8px 10px;border:1px dashed #b89a2e;border-radius:10px;font-size:12.5px}
+.protosw .pt{font-weight:700;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;background:#e7c64f;color:#1a1505;border-radius:4px;padding:2px 6px}
+.protosw .seg button{font-size:12px;padding:3px 9px}
+.mrow.is-here{background:var(--muted)}
+.pframe .ov-in{padding:12px 16px 30px}
+.pframe .dockwrap{max-height:none;border:0}
+.pframe .dockth{padding:8px 0 0}
+.pframe .wschat-b .udot{top:6px;right:6px}
+/* sidebar blended into the background, as on the first-run screen (comment 30 Nov) */
+.side{background:var(--background);border-right:0}
+.side-foot{border-top:0}
+.side .search{border-color:transparent;background:color-mix(in srgb,var(--foreground) 5%,transparent)}
+.side .search:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent)}
+.side .lab{display:flex;align-items:center;padding-right:2px}
+.lab-add{width:22px;height:22px;color:var(--soft-foreground)}
+.lab-add:hover{color:var(--foreground)}
+.side .udot{box-shadow:0 0 0 2px var(--background)}
+.ov-in{width:100%;box-sizing:border-box;min-width:0}
+.ovrow .grow{min-width:0;overflow:hidden}
+.ovw{display:block}
+.pframe .frp-pick{flex-basis:100%}
+.pframe .frp-c{flex-wrap:wrap}

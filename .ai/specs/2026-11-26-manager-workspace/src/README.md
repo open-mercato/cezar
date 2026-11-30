@@ -41,3 +41,7 @@ The manager view is a preview: only a presentation and connection layer over the
 
 A job is owned by its goal and reads as one sentence (job model, 30 Nov): when → what runs → how it reports → until. What runs is one target: ask the manager (prompt only, a manager saved job underneath) or run a task (project + workflow + optional skill, an automation linked to the goal underneath). Reports go to the goal's chat: every run, only on failure, or silent. Until: the goal is done (default), a date, or N runs. A closed goal pauses its jobs; reopening asks to resume them. `parts/jobs.js` holds the model, the sentence composer (each chip edits inline), runs and the reopen question; `ensureJob` derives the parts from older `how`/`report` strings so Classic and onboarding keep working.
 
+
+## Round 5 (30 Nov): first run, new goal, workspace overview
+
+`parts/start.js` holds the first run (chat-like box, agent select, one project list with access and branch, workspace named after the repo or its owner), the New goal page, and the workspace overview with its chat as a drawer (recommended), a docked box or a command bar (`WSV`, switch on the overview, stored in localStorage). The sidebar has no Workspace chat item; `+` by Workspaces creates one; the sidebar blends into the background.

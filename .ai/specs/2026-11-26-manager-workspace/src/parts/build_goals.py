@@ -25,6 +25,8 @@ assert JS.count('/*@CLASSIC@*/') == 1
 JS = JS.replace('/*@CLASSIC@*/', (P / 'classic.js').read_text())
 assert JS.count('/*@JOBS@*/') == 1
 JS = JS.replace('/*@JOBS@*/', (P / 'jobs.js').read_text())
+assert JS.count('/*@START@*/') == 1
+JS = JS.replace('/*@START@*/', (P / 'start.js').read_text())
 ROUND1 = (P / 'round1-index.html').read_text()
 DEVBAR = (P / 'devbar.html').read_text()
 DESIGN = (P / 'design.html').read_text()
@@ -43,7 +45,8 @@ PHONE = 'manager-goals-phone.html'
 # Mirrors UC in goals.js; the smoke test fails when an id here is unknown there, or the reverse.
 USE_CASES = [
     ('Start', [
-        ('first-ready', 'Start from nothing, agent signed in', 'The very first start with Claude Code already signed in: no sign-in step, one quiet “Using Claude Code · Work · Change” line, then the first goal.'),
+        ('newgoal', 'Define a new goal', 'New goal opens its own page: the goal, when it is done, one-off or recurring, projects and optional jobs.'),
+        ('first-ready', 'Start from nothing, agent signed in', 'Starts like a chat: a big box with the agent and account as a select inside it; one project list with read or write and a branch each; the workspace is named after the repository or its owner.'),
         ('first', 'Start from nothing, sign in first', 'The very first start with no agent signed in: sign in first, with one button, then one outcome and its projects; the goal opens on its own chat.'),
         ('ob-tasks', 'Existing user, first visit: tasks and projects', 'cezar proposes arranging your projects and tasks into one default workspace. Set it up, or set it up yourself.'),
         ('ob-auto', 'Existing user, first visit: with automations', 'Each automation becomes a job of a recurring goal; untick one before you accept.'),
@@ -118,6 +121,9 @@ USE_CASES = [
     ('Workspaces', [
         ('tour', 'Visit all six workspaces', 'Delivery, Reviews, Notes, Mobile app, Triage and Docs site, each with its own goals and chats.'),
         ('newws', 'Create a new workspace', 'Pick what it is for, a first goal and projects; its manager starts and asks its first question.'),
+        ('ws-drawer', 'The workspace, chat in a drawer (recommended)', 'The workspace opens on an overview; Chat opens its chat beside it.'),
+        ('ws-dock', 'The workspace, chat docked below', 'The overview with the chat box docked under it and only the latest exchange shown.'),
+        ('ws-bar', 'The workspace, chat as a command bar', 'The overview with an “Ask …” bar at the top; the chat opens over the page.'),
         ('settings', 'Change how much a workspace does alone', 'Projects, autonomy, rules, notifications, checks, agent and memory on one page.'),
         ('agents', 'Agents and their accounts', 'An agent icon at the bottom left opens your agents any time: add an account, pick the default, install another agent.'),
         ('classic', 'Switch to Classic and back', 'Manager is a preview: Global Settings › View switches to today’s layout over the same data, and back.'),
@@ -136,7 +142,7 @@ USE_CASES = [
 # The model every screen follows (round 3c). Shown above the prototype's controls; not part of the design.
 TERMS = [
     ('Workspace', 'A group of goals that share settings. It does not own work itself.', 'Shared settings: project access, rules, notifications, the agent and accounts, memory', 'Top level. Contains goals and the workspace chat.', 'You create it, pick its projects and change its settings.'),
-    ('Workspace chat', 'The workspace’s own chat, for setup and quick questions.', 'Adding projects, rules and jobs; turning new work into a goal', 'Inside a workspace', 'Its manager answers a question itself and starts no task; new work becomes a goal after you confirm.'),
+    ('Workspace chat', 'The workspace’s own chat, for setup and quick questions. Not a sidebar item: the workspace opens on an overview (what needs you, its goals, projects) and the chat is one click away, in a drawer beside it (recommended; a docked box and a command bar are the alternatives).', 'Adding projects, rules and jobs; turning new work into a goal', 'Inside a workspace, behind its overview', 'Its manager answers a question itself and starts no task; new work becomes a goal after you confirm.'),
     ('Goal', 'An outcome you want. It owns the work and acts like a manager for it.', 'Its chat, its questions, its tasks and jobs, and its own memory; talking to you; starting tasks and jobs', 'Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.', 'Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.'),
     ('Manager', 'The agent behind a chat: the one that plans, decides and talks to you.', 'Nothing of its own: it acts for its goal, or for the workspace chat', 'Every goal has one; so does the workspace chat. All run on the workspace’s agent setting.', 'It acts within the workspace’s rules and the goal’s settings.'),
     ('Project', 'A repository a workspace can see, with read or write access.', 'Nothing; it is code', 'Can be in several workspaces. You point cezar at a project (Add project); nothing is added on its own.', 'You add or remove it (Manage, or the question when it appears).'),
@@ -157,6 +163,8 @@ CHOICES = [
     '“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.',
     'An existing manager becomes a goal in the smallest workspace whose projects cover its own, else All projects. What it remembered becomes the goal’s own memory.',
     'Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.',
+    'A workspace opens on its overview, the one place to look; its chat is one step away in a drawer (recommended over a docked box or a command bar, both switchable in the prototype). New goal opens its own definition page: the goal, when it is done, kind, projects and optional jobs.',
+    'The first run starts like a chat: one big box with the agent and account as a select inside it, then every project in one list with read or write and a branch (HEAD by default). The first workspace is named after its repository, or after the owner when several of its repositories are picked.',
     'A job is owned by its goal and has the same three parts as an automation, plus an end: when (an interval, daily, weekdays, weekly, once, or an event), what runs (ask the manager: a prompt, no task, the cheapest; or run a task: one project, one workflow, an optional skill, the workspace’s agent unless overridden), how it reports (every run, only on failure, silent; always into the goal’s chat), and until (the goal is done, a date, or a number of runs). One job, one target: a goal across projects adds one job per project.',
     'Goals are tracked against what they asked for: when the outcome looks reached, the manager proposes closing the goal; a done goal shows why and offers Reopen goal.',
     'A light check is an automation whose workflow has only check steps (no agent). Its runs show on the job, not in the goal’s All tasks; Classic still lists them as runs.',

@@ -1186,6 +1186,101 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 .pframe .jrun-h .tm{min-width:76px}
 .jmore-t{display:block;margin:6px 0 4px}
 
+.frc{border:1px solid var(--border);border-radius:16px;background:var(--card);margin:8px 0 22px;box-shadow:0 1px 0 rgba(0,0,0,.04);transition:border-color .15s}
+.frc:focus-within{border-color:color-mix(in srgb,var(--violet) 55%,var(--border))}
+.frc textarea{display:block;width:100%;border:0;background:transparent;outline:none;resize:none;padding:16px 18px 6px;font:inherit;font-size:16.5px;line-height:1.5;color:var(--foreground);min-height:128px}
+.frc-f{display:flex;align-items:center;gap:10px;padding:8px 10px 10px 12px}
+.frc-k{white-space:nowrap}
+.frc-go{gap:6px}
+.fr-using{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;color:var(--muted-foreground);border:1px solid var(--border);border-radius:999px;padding:0 4px 0 10px;height:30px;background:var(--background)}
+.fr-agent{border:0;background:transparent;font:inherit;font-size:13px;color:var(--foreground);height:28px;padding:0 4px;cursor:pointer;outline:none;max-width:240px}
+.fr-l .cnt{margin-left:6px}
+.frps{border:1px solid var(--border);border-radius:12px;overflow:visible}
+.frp{display:flex;align-items:center;gap:10px;padding:6px 10px;min-height:44px;border-top:1px solid var(--border)}
+.frp:first-child{border-top:0}
+.frp-pick{display:flex;align-items:center;gap:10px;border:0;background:transparent;cursor:pointer;flex:1;min-width:0;text-align:left;padding:6px 0;color:var(--muted-foreground);font-size:13.5px}
+.frp.on .frp-pick{color:var(--foreground)}
+.cbx{width:16px;height:16px;border-radius:5px;border:1.5px solid var(--border);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.frp.on .cbx{background:var(--violet);border-color:var(--violet);color:#fff}
+.frp-c{display:flex;align-items:center;gap:8px;flex:none}
+.frp-c .seg button{padding:3px 9px;font-size:12px}
+.fr-br{font:12px var(--mono);max-width:160px}
+.frp.add{gap:12px}
+.frp.add .tbtn{font-size:13px}
+.fr-name{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 0;font-size:13.5px}
+.fr-name .inp{width:auto;flex:1;max-width:260px;height:32px;font-size:13.5px}
+.pframe .frp{flex-wrap:wrap}.pframe .frp-c{padding:0 0 6px 26px}.pframe .frc-k{display:none}
+.ngp{flex:1}
+.ng-in{max-width:640px;margin:0 auto;padding:34px 30px 60px;display:flex;flex-direction:column}
+.ng-in h2{font-size:24px;letter-spacing:-.02em;margin:2px 0 6px}
+.ng-in .lead{margin:0 0 20px}
+.ng-in .fl{margin-top:16px}
+.ng-in .inp.bad{border-color:var(--danger-strong)}
+.ng-out{height:auto;padding:9px 12px;resize:vertical}
+.ng-in .seg button{display:inline-flex;align-items:center;gap:6px}
+.ngj{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--border);font-size:13.5px}
+.ngj-l{text-align:left;text-decoration:none;color:var(--foreground)}
+.ngj.on{display:block;border:1px solid var(--border);border-radius:12px;padding:4px 12px 10px;margin:6px 0}
+.ngj.on .jsent{margin-top:8px}
+.ng-in .addjob{align-self:flex-start;margin-top:4px}
+.ng-acts{margin-top:28px}
+.pframe .ng-in{padding:18px 16px 40px}
+.wspage.ov{position:relative;flex:1;display:flex;min-height:0}
+.ovw{flex:1}
+.ov-in{max-width:720px;margin:0 auto;padding:22px 30px 40px}
+.ovsec{margin:22px 0 0}
+.ovsec h4{font-size:12.5px;font-weight:600;color:var(--soft-foreground);margin:0 0 6px;text-transform:none}
+.ovrow{display:flex;align-items:center;gap:12px;width:100%;border:0;border-top:1px solid var(--border);background:transparent;padding:10px 6px;text-align:left;cursor:pointer;color:var(--foreground)}
+.ovrow:hover{background:var(--muted)}
+.ovrow .ov-t{display:block;font-size:14px;font-weight:500}
+.ovrow .ov-s{display:block;font-size:12.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ovrow.is-new .ov-t{font-weight:700}
+.ovrow.add{color:var(--muted-foreground);font-size:13.5px}
+.ov-you{font-size:12px;color:var(--pending-strong);flex:none}
+.ov-done{font-size:13px;margin:8px 6px 0}
+.ovfacts{border-top:1px solid var(--border);padding-top:14px}
+.ovfacts .wsproj{margin:0 0 6px}
+.wschat-b{gap:6px;position:relative}
+.wschat-b.on{background:var(--muted)}
+.wschat-b .udot{position:absolute;top:3px;right:3px}
+.askbar{display:flex;align-items:center;gap:8px;width:340px;height:32px;border:1px solid var(--border);border-radius:9px;background:var(--background);color:var(--muted-foreground);font-size:13px;padding:0 6px 0 10px;cursor:text}
+.askbar:hover{border-color:color-mix(in srgb,var(--violet) 45%,var(--border))}
+.askbar kbd,.wsbar kbd{font:11px var(--mono);border:1px solid var(--border);border-radius:5px;padding:1px 5px;color:var(--soft-foreground)}
+.wschat{position:absolute;top:0;right:0;bottom:0;width:460px;max-width:92%;background:var(--card-2);border-left:1px solid var(--border);box-shadow:var(--shadow-modal);z-index:20;display:flex;flex-direction:column}
+.wschat .conv{flex:1;overflow:auto;padding:14px 18px}
+.wschat .gcompose{padding:10px 14px 14px}
+.wsbar{position:absolute;left:50%;top:9%;transform:translateX(-50%);width:640px;max-width:92%;max-height:78%;display:flex;flex-direction:column;background:var(--card-2);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-modal)}
+.wsbar-h{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border)}
+.wsbar .conv{flex:1;overflow:auto;padding:12px 18px;min-height:120px}
+.wsbar .gcompose{padding:10px 14px 14px}
+.wspage.dock .gmain{display:flex;flex-direction:column;min-height:0;flex:1}
+.wspage.dock .ovw{flex:1 1 auto}
+.dockwrap{border-top:1px solid var(--border);max-height:38%;overflow:auto;flex:none}
+.dockth{padding:8px 30px 0;max-width:720px;margin:0 auto}
+.dock-more{font-size:12.5px;margin:6px 0}
+.dock-h{display:flex;align-items:center;gap:10px;padding:12px 30px;border-bottom:1px solid var(--border)}
+.protosw{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:30px 0 0;padding:8px 10px;border:1px dashed #b89a2e;border-radius:10px;font-size:12.5px}
+.protosw .pt{font-weight:700;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;background:#e7c64f;color:#1a1505;border-radius:4px;padding:2px 6px}
+.protosw .seg button{font-size:12px;padding:3px 9px}
+.mrow.is-here{background:var(--muted)}
+.pframe .ov-in{padding:12px 16px 30px}
+.pframe .dockwrap{max-height:none;border:0}
+.pframe .dockth{padding:8px 0 0}
+.pframe .wschat-b .udot{top:6px;right:6px}
+.side{background:var(--background);border-right:0}
+.side-foot{border-top:0}
+.side .search{border-color:transparent;background:color-mix(in srgb,var(--foreground) 5%,transparent)}
+.side .search:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent)}
+.side .lab{display:flex;align-items:center;padding-right:2px}
+.lab-add{width:22px;height:22px;color:var(--soft-foreground)}
+.lab-add:hover{color:var(--foreground)}
+.side .udot{box-shadow:0 0 0 2px var(--background)}
+.ov-in{width:100%;box-sizing:border-box;min-width:0}
+.ovrow .grow{min-width:0;overflow:hidden}
+.ovw{display:block}
+.pframe .frp-pick{flex-basis:100%}
+.pframe .frp-c{flex-wrap:wrap}
+
 /* Chakra Petch SemiBold, for the wordmark only. Copyright 2018 The Chakra Petch Project Authors (https://github.com/m4rc1e/Chakra-Petch.git). SIL Open Font License 1.1: https://openfontlicense.org */
 @font-face{font-family:'Chakra Petch';font-style:normal;font-weight:600;font-display:swap;src:url(data:font/woff2;base64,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) format('woff2')}
 </style>
@@ -1249,7 +1344,7 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 └─ <b>Goal</b>     owns the work · its manager and chat · one-off ◎ or recurring ⟳
    ├─ <b>Job</b>   schedule or trigger · on a one-off goal, ends with it
    │   └─ starts tasks (light checks are only runs)
-   └─ <b>Task</b>  one agent session · a pull request or a change on main</pre><p class="cx-who"><b>Who acts:</b> you state goals, answer questions and set the workspace · a goal’s manager plans, starts tasks and jobs · jobs start runs · tasks do the work.</p><div class="cx-grid"><div class="cx-t"><h4>Workspace</h4><p>A group of goals that share settings. It does not own work itself.</p><dl><dt>Owns</dt><dd>Shared settings: project access, rules, notifications, the agent and accounts, memory</dd><dt>Where</dt><dd>Top level. Contains goals and the workspace chat.</dd><dt>Who acts</dt><dd>You create it, pick its projects and change its settings.</dd></dl></div><div class="cx-t"><h4>Workspace chat</h4><p>The workspace’s own chat, for setup and quick questions.</p><dl><dt>Owns</dt><dd>Adding projects, rules and jobs; turning new work into a goal</dd><dt>Where</dt><dd>Inside a workspace</dd><dt>Who acts</dt><dd>Its manager answers a question itself and starts no task; new work becomes a goal after you confirm.</dd></dl></div><div class="cx-t"><h4>Goal</h4><p>An outcome you want. It owns the work and acts like a manager for it.</p><dl><dt>Owns</dt><dd>Its chat, its questions, its tasks and jobs, and its own memory; talking to you; starting tasks and jobs</dd><dt>Where</dt><dd>Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.</dd><dt>Who acts</dt><dd>Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.</dd></dl></div><div class="cx-t"><h4>Manager</h4><p>The agent behind a chat: the one that plans, decides and talks to you.</p><dl><dt>Owns</dt><dd>Nothing of its own: it acts for its goal, or for the workspace chat</dd><dt>Where</dt><dd>Every goal has one; so does the workspace chat. All run on the workspace’s agent setting.</dd><dt>Who acts</dt><dd>It acts within the workspace’s rules and the goal’s settings.</dd></dl></div><div class="cx-t"><h4>Project</h4><p>A repository a workspace can see, with read or write access.</p><dl><dt>Owns</dt><dd>Nothing; it is code</dd><dt>Where</dt><dd>Can be in several workspaces. You point cezar at a project (Add project); nothing is added on its own.</dd><dt>Who acts</dt><dd>You add or remove it (Manage, or the question when it appears).</dd></dl></div><div class="cx-t"><h4>Job</h4><p>Recurring work a goal owns, written as one sentence: when → what runs → how it reports → until. “Every day at 02:00 → run workflow nightly-tests in storefront → tell me only on failure → until the goal is done.”</p><dl><dt>Owns</dt><dd>Its schedule or event, its one target (ask the manager, or run one task), its report setting and its end; a short run history</dd><dt>Where</dt><dd>Owned by one goal, never by a project. Pauses when the goal is done; reopening the goal asks whether to resume it.</dd><dt>Who acts</dt><dd>The goal’s manager answers it, or it starts a task; you create, edit, pause, run or delete it.</dd></dl></div><div class="cx-t"><h4>Task</h4><p>One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.</p><dl><dt>Owns</dt><dd>Its changes, its pull request or change on main, its log</dd><dt>Where</dt><dd>Inside exactly one goal; listed in All tasks</dd><dt>Who acts</dt><dd>Its agent does the work; started by the goal or one of its jobs.</dd></dl></div><div class="cx-t"><h4>Light check</h4><p>A job run that needs no agent, like the hourly smoke test.</p><dl><dt>Owns</dt><dd>A pass or fail</dd><dt>Where</dt><dd>Shows only in its job’s runs, not in All tasks</dd><dt>Who acts</dt><dd>The job runs it.</dd></dl></div><div class="cx-t"><h4>Question</h4><p>Something a goal or the workspace chat waits on you for, in its reply box, one at a time. Everywhere it shows (the sidebar, Now, a notification) it is named by the goal that asks.</p><dl><dt>Owns</dt><dd>Nothing moves on that point until you answer</dd><dt>Where</dt><dd>Inside a goal or the workspace chat</dd><dt>Who acts</dt><dd>You answer, write your own answer, or let the manager decide.</dd></dl></div><div class="cx-t"><h4>Approval</h4><p>A question whose yes changes something outside cezar: merge, send a review, turn on a job, write through a connector.</p><dl><dt>Owns</dt><dd>The last step before anything leaves cezar</dd><dt>Where</dt><dd>A kind of question</dd><dt>Who acts</dt><dd>Only you; it always takes a second click.</dd></dl></div><div class="cx-t"><h4>Review task</h4><p>A task that reads a pull request and reports findings. In Reviews it drafts the review you send.</p><dl><dt>Owns</dt><dd>Findings, draft comments, a suggested verdict</dd><dt>Where</dt><dd>A task, inside a goal</dd><dt>Who acts</dt><dd>Its agent drafts; you accept, edit or dismiss each comment.</dd></dl></div><div class="cx-t"><h4>Sending reviews</h4><p>A per-project workspace setting: “Ask before sending” or “Send automatically”.</p><dl><dt>Owns</dt><dd>Whether a drafted review needs your approval</dd><dt>Where</dt><dd>A workspace setting, per project</dd><dt>Who acts</dt><dd>You choose; with “Send automatically” the goal sends.</dd></dl></div><div class="cx-t"><h4>Rule</h4><p>A standing instruction for every goal in a workspace. A locked rule cannot be switched off.</p><dl><dt>Owns</dt><dd>What the goals may do alone</dd><dt>Where</dt><dd>Inside a workspace</dd><dt>Who acts</dt><dd>You add it; every goal follows it.</dd></dl></div><div class="cx-t"><h4>Memory</h4><p>Facts kept between sessions, at two levels: shared memory every goal of a workspace keeps, and a goal’s own facts, used only there.</p><dl><dt>Owns</dt><dd>Context for the next decisions</dd><dt>Where</dt><dd>Shared: in the workspace’s settings. Own: in each goal (⋯ › Memory).</dd><dt>Who acts</dt><dd>Goals write it; you add or make it forget at either level.</dd></dl></div><div class="cx-t"><h4>Earlier work</h4><p>A done goal that holds what cezar did before the manager view.</p><dl><dt>Owns</dt><dd>The pre-manager history, for the record</dd><dt>Where</dt><dd>Inside the default workspace</dd><dt>Who acts</dt><dd>Nobody: nothing in it re-runs.</dd></dl></div><div class="cx-t"><h4>Automation, manager (today)</h4><p>What cezar has today: automations launch tasks; managers watch projects.</p><dl><dt>Owns</dt><dd>—</dd><dt>Where</dt><dd>On a first visit an automation becomes a job of a recurring goal, and a manager becomes a goal, in the workspace that can see its projects.</dd><dt>Who acts</dt><dd>Onboarding moves them; how they run does not change.</dd></dl></div></div><h3>Choices made</h3><ol class="cx-ch"><li>The goal is the unit that owns work: it talks to you, starts tasks and jobs. A workspace only groups goals and shares settings.</li><li>“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.</li><li>An existing manager becomes a goal in the smallest workspace whose projects cover its own, else All projects. What it remembered becomes the goal’s own memory.</li><li>Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.</li><li>A job is owned by its goal and has the same three parts as an automation, plus an end: when (an interval, daily, weekdays, weekly, once, or an event), what runs (ask the manager: a prompt, no task, the cheapest; or run a task: one project, one workflow, an optional skill, the workspace’s agent unless overridden), how it reports (every run, only on failure, silent; always into the goal’s chat), and until (the goal is done, a date, or a number of runs). One job, one target: a goal across projects adds one job per project.</li><li>Goals are tracked against what they asked for: when the outcome looks reached, the manager proposes closing the goal; a done goal shows why and offers Reopen goal.</li><li>A light check is an automation whose workflow has only check steps (no agent). Its runs show on the job, not in the goal’s All tasks; Classic still lists them as runs.</li><li>A question in the workspace chat that belongs to no goal is answered by its manager, with no task.</li><li>The manager view is a preview: only a presentation and connection layer over the existing tasks, workflows and automations. Nothing is migrated away or deleted, it only adds its own settings (workspaces, goals, managers), and Classic stays one switch away.</li><li>What needs you is named by the goal that asks: in the sidebar (“Ship the checkout redesign” asks you), in Now and in notifications.</li><li>Memory has two levels: shared by a workspace’s goals, and a goal’s own. The goal’s own facts are shown apart from the shared ones.</li><li>“Approval” is a yes that changes something outside cezar, always with a second click. A document is “accepted”. “Review” is only a review task and the review you send.</li></ol></aside>
+   └─ <b>Task</b>  one agent session · a pull request or a change on main</pre><p class="cx-who"><b>Who acts:</b> you state goals, answer questions and set the workspace · a goal’s manager plans, starts tasks and jobs · jobs start runs · tasks do the work.</p><div class="cx-grid"><div class="cx-t"><h4>Workspace</h4><p>A group of goals that share settings. It does not own work itself.</p><dl><dt>Owns</dt><dd>Shared settings: project access, rules, notifications, the agent and accounts, memory</dd><dt>Where</dt><dd>Top level. Contains goals and the workspace chat.</dd><dt>Who acts</dt><dd>You create it, pick its projects and change its settings.</dd></dl></div><div class="cx-t"><h4>Workspace chat</h4><p>The workspace’s own chat, for setup and quick questions. Not a sidebar item: the workspace opens on an overview (what needs you, its goals, projects) and the chat is one click away, in a drawer beside it (recommended; a docked box and a command bar are the alternatives).</p><dl><dt>Owns</dt><dd>Adding projects, rules and jobs; turning new work into a goal</dd><dt>Where</dt><dd>Inside a workspace, behind its overview</dd><dt>Who acts</dt><dd>Its manager answers a question itself and starts no task; new work becomes a goal after you confirm.</dd></dl></div><div class="cx-t"><h4>Goal</h4><p>An outcome you want. It owns the work and acts like a manager for it.</p><dl><dt>Owns</dt><dd>Its chat, its questions, its tasks and jobs, and its own memory; talking to you; starting tasks and jobs</dd><dt>Where</dt><dd>Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.</dd><dt>Who acts</dt><dd>Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.</dd></dl></div><div class="cx-t"><h4>Manager</h4><p>The agent behind a chat: the one that plans, decides and talks to you.</p><dl><dt>Owns</dt><dd>Nothing of its own: it acts for its goal, or for the workspace chat</dd><dt>Where</dt><dd>Every goal has one; so does the workspace chat. All run on the workspace’s agent setting.</dd><dt>Who acts</dt><dd>It acts within the workspace’s rules and the goal’s settings.</dd></dl></div><div class="cx-t"><h4>Project</h4><p>A repository a workspace can see, with read or write access.</p><dl><dt>Owns</dt><dd>Nothing; it is code</dd><dt>Where</dt><dd>Can be in several workspaces. You point cezar at a project (Add project); nothing is added on its own.</dd><dt>Who acts</dt><dd>You add or remove it (Manage, or the question when it appears).</dd></dl></div><div class="cx-t"><h4>Job</h4><p>Recurring work a goal owns, written as one sentence: when → what runs → how it reports → until. “Every day at 02:00 → run workflow nightly-tests in storefront → tell me only on failure → until the goal is done.”</p><dl><dt>Owns</dt><dd>Its schedule or event, its one target (ask the manager, or run one task), its report setting and its end; a short run history</dd><dt>Where</dt><dd>Owned by one goal, never by a project. Pauses when the goal is done; reopening the goal asks whether to resume it.</dd><dt>Who acts</dt><dd>The goal’s manager answers it, or it starts a task; you create, edit, pause, run or delete it.</dd></dl></div><div class="cx-t"><h4>Task</h4><p>One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.</p><dl><dt>Owns</dt><dd>Its changes, its pull request or change on main, its log</dd><dt>Where</dt><dd>Inside exactly one goal; listed in All tasks</dd><dt>Who acts</dt><dd>Its agent does the work; started by the goal or one of its jobs.</dd></dl></div><div class="cx-t"><h4>Light check</h4><p>A job run that needs no agent, like the hourly smoke test.</p><dl><dt>Owns</dt><dd>A pass or fail</dd><dt>Where</dt><dd>Shows only in its job’s runs, not in All tasks</dd><dt>Who acts</dt><dd>The job runs it.</dd></dl></div><div class="cx-t"><h4>Question</h4><p>Something a goal or the workspace chat waits on you for, in its reply box, one at a time. Everywhere it shows (the sidebar, Now, a notification) it is named by the goal that asks.</p><dl><dt>Owns</dt><dd>Nothing moves on that point until you answer</dd><dt>Where</dt><dd>Inside a goal or the workspace chat</dd><dt>Who acts</dt><dd>You answer, write your own answer, or let the manager decide.</dd></dl></div><div class="cx-t"><h4>Approval</h4><p>A question whose yes changes something outside cezar: merge, send a review, turn on a job, write through a connector.</p><dl><dt>Owns</dt><dd>The last step before anything leaves cezar</dd><dt>Where</dt><dd>A kind of question</dd><dt>Who acts</dt><dd>Only you; it always takes a second click.</dd></dl></div><div class="cx-t"><h4>Review task</h4><p>A task that reads a pull request and reports findings. In Reviews it drafts the review you send.</p><dl><dt>Owns</dt><dd>Findings, draft comments, a suggested verdict</dd><dt>Where</dt><dd>A task, inside a goal</dd><dt>Who acts</dt><dd>Its agent drafts; you accept, edit or dismiss each comment.</dd></dl></div><div class="cx-t"><h4>Sending reviews</h4><p>A per-project workspace setting: “Ask before sending” or “Send automatically”.</p><dl><dt>Owns</dt><dd>Whether a drafted review needs your approval</dd><dt>Where</dt><dd>A workspace setting, per project</dd><dt>Who acts</dt><dd>You choose; with “Send automatically” the goal sends.</dd></dl></div><div class="cx-t"><h4>Rule</h4><p>A standing instruction for every goal in a workspace. A locked rule cannot be switched off.</p><dl><dt>Owns</dt><dd>What the goals may do alone</dd><dt>Where</dt><dd>Inside a workspace</dd><dt>Who acts</dt><dd>You add it; every goal follows it.</dd></dl></div><div class="cx-t"><h4>Memory</h4><p>Facts kept between sessions, at two levels: shared memory every goal of a workspace keeps, and a goal’s own facts, used only there.</p><dl><dt>Owns</dt><dd>Context for the next decisions</dd><dt>Where</dt><dd>Shared: in the workspace’s settings. Own: in each goal (⋯ › Memory).</dd><dt>Who acts</dt><dd>Goals write it; you add or make it forget at either level.</dd></dl></div><div class="cx-t"><h4>Earlier work</h4><p>A done goal that holds what cezar did before the manager view.</p><dl><dt>Owns</dt><dd>The pre-manager history, for the record</dd><dt>Where</dt><dd>Inside the default workspace</dd><dt>Who acts</dt><dd>Nobody: nothing in it re-runs.</dd></dl></div><div class="cx-t"><h4>Automation, manager (today)</h4><p>What cezar has today: automations launch tasks; managers watch projects.</p><dl><dt>Owns</dt><dd>—</dd><dt>Where</dt><dd>On a first visit an automation becomes a job of a recurring goal, and a manager becomes a goal, in the workspace that can see its projects.</dd><dt>Who acts</dt><dd>Onboarding moves them; how they run does not change.</dd></dl></div></div><h3>Choices made</h3><ol class="cx-ch"><li>The goal is the unit that owns work: it talks to you, starts tasks and jobs. A workspace only groups goals and shares settings.</li><li>“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.</li><li>An existing manager becomes a goal in the smallest workspace whose projects cover its own, else All projects. What it remembered becomes the goal’s own memory.</li><li>Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.</li><li>A workspace opens on its overview, the one place to look; its chat is one step away in a drawer (recommended over a docked box or a command bar, both switchable in the prototype). New goal opens its own definition page: the goal, when it is done, kind, projects and optional jobs.</li><li>The first run starts like a chat: one big box with the agent and account as a select inside it, then every project in one list with read or write and a branch (HEAD by default). The first workspace is named after its repository, or after the owner when several of its repositories are picked.</li><li>A job is owned by its goal and has the same three parts as an automation, plus an end: when (an interval, daily, weekdays, weekly, once, or an event), what runs (ask the manager: a prompt, no task, the cheapest; or run a task: one project, one workflow, an optional skill, the workspace’s agent unless overridden), how it reports (every run, only on failure, silent; always into the goal’s chat), and until (the goal is done, a date, or a number of runs). One job, one target: a goal across projects adds one job per project.</li><li>Goals are tracked against what they asked for: when the outcome looks reached, the manager proposes closing the goal; a done goal shows why and offers Reopen goal.</li><li>A light check is an automation whose workflow has only check steps (no agent). Its runs show on the job, not in the goal’s All tasks; Classic still lists them as runs.</li><li>A question in the workspace chat that belongs to no goal is answered by its manager, with no task.</li><li>The manager view is a preview: only a presentation and connection layer over the existing tasks, workflows and automations. Nothing is migrated away or deleted, it only adds its own settings (workspaces, goals, managers), and Classic stays one switch away.</li><li>What needs you is named by the goal that asks: in the sidebar (“Ship the checkout redesign” asks you), in Now and in notifications.</li><li>Memory has two levels: shared by a workspace’s goals, and a goal’s own. The goal’s own facts are shown apart from the shared ones.</li><li>“Approval” is a yes that changes something outside cezar, always with a second click. A document is “accepted”. “Review” is only a review task and the review you send.</li></ol></aside>
 <div class="ctl"><span>Time</span><span class="clock" id="clock">12:10</span><button class="btn btn-quiet" id="next" type="button">Next event</button><button class="btn btn-ghost" id="auto" type="button" aria-pressed="true">Stop the clock</button><button class="btn btn-ghost" id="reset" type="button">Start the afternoon over</button><span id="left"></span></div>
 <button class="btn btn-quiet uc-toggle" id="uc-toggle" type="button" aria-expanded="false">Scenarios</button>
 <div class="uc" id="uc" aria-label="Scenarios"></div>
@@ -1692,7 +1787,7 @@ function post(m, gid, msg) {
   if (msg.who === 'task' && last && last.who === 'task' && last.task === msg.task) Object.assign(last, msg, { at });
   else g.chat.push(Object.assign({ id: 'c' + (++W.seq) }, msg, { at }));
   g.lastAt = at;
-  const here = S && S.mgr === m.id && (gid === '__ws' ? S.view === 'home' : S.view === 'goal' && S.goal === gid);
+  const here = S && S.mgr === m.id && (gid === '__ws' ? wsChatShown() : S.view === 'goal' && S.goal === gid);
   const loud = !['you', 'quiet', 'day'].includes(msg.who);
   if (here) { if (gid === '__ws' || S.tab === 'chat') S.toBottom = true; else if (loud) g.tabNew = true; }
   else if (loud) g.unread = true;
@@ -1966,13 +2061,15 @@ function wsHandle(m, text) {
   if (/\?\s*$/.test(text) || /^(how|what|why|when|where|is|are|any|anything|status)\b/i.test(text)) { later(800, () => post(m, '__ws', { who: 'mgr', text: summaryAnswer(m) })); return; }
   later(700, () => ask(m, '__ws', { id, kind: 'route', quiet: true, q: `Start a new goal: “${tidyTitle(text)}”?`, why: 'Work with an outcome gets its own goal and chat, so you can follow it there.', opts: ['Start the goal', 'Just talk about it'], pick: true, h: 'routeNew', text }));
 }
-function startGoal(m, text) {
-  S.flags.firstGoal = true;
-  const ongoing = /^(keep|always|each)\b/i.test(text);
+function startGoal(m, text, o) {
+  S.flags.firstGoal = true; o = o || {};
+  const ongoing = o.kind ? o.kind === 'ongoing' : /^(keep|always|each)\b/i.test(text);
   const perf = /\b(fast|faster|slow|speed|load|perf)/i.test(text);
   const purpose = ongoing ? 'Runs every weekday at 9:00 and reports only what needs you.' : perf ? 'Product pages load in under 1.5 s on a phone.' : 'Done when the change is merged and checked.';
   const g = newGoal(m, tidyTitle(text), ongoing ? { kind: 'ongoing', short: 'Weekdays', cadence: 'Every weekday at 09:00', steps: null, state: 'Setting it up.', next: 'Its first run', purpose } : { purpose });
-  g.chat.push({ id: 'c' + (++W.seq), who: 'you', at: now(), text });
+  if (o.purpose) g.purpose = o.purpose;
+  if (o.projects && o.projects.length) g.projects = o.projects;
+  g.chat.push({ id: 'c' + (++W.seq), who: 'you', at: now(), text: o.purpose ? `${text}. Done when: ${o.purpose}` : text });
   W.created++;
   go('goal', null, g.id);
   S.forceBottom = true;
@@ -2473,16 +2570,6 @@ function phoneList() {
   const right = `<button class="iconbtn" data-act="new-goal" data-uc="list-new-goal" aria-label="New goal" title="New goal">${I('plus')}</button><button class="iconbtn" data-act="palette" data-uc="search" aria-label="Search everything">${I('search')}</button>`;
   return `<div class="ptop"><span class="ptitle-c">${lockup()}</span><div class="pright">${right}</div></div><div class="scroll pbody"><div class="plist">${rows}</div><button class="mrow prow-w" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button></div>`;
 }
-function phoneWorkspace(m) {
-  const calm = !loudDecs(m).length; const n = m.handled.length;
-  const others = W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id])) || activeGoals(m).some((g) => goalNeeds(m, g));
-  const info = m.onBackup ? `<span class="anchor"><button class="ibtn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account">${I('info')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
-  const right = `${info}<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
-  const held = (W.held[m.id] || []).length;
-  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="pstatus">${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${calm ? '<b class="calm">Nothing needs you.</b> ' : ''}${m.paused ? `Paused ${esc(m.paused)}. ` : ''}Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} for you.` : ''} ${m.paused ? '<button class="linkbtn" data-act="resume" data-uc="resume">Resume</button>' : `<span class="anchor"><button class="linkbtn" data-act="pause-menu" data-uc="pause-btn">Pause</button>${S.menu === 'pause' ? pauseMenu() : ''}</span>`}${n ? ` · <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">${word(n)} handled</button>` : ''}</p>`;
-  const first = !m.gorder.length ? firstGoalCard(m) : '';
-  return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}${m.starting ? `<div class="pghead">${status}</div>` : ''}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}${first}</div>`, foot: responseArea(m, '__ws', 'ws') };
-}
 function phoneGoal(m) {
   const g = m.goals[S.goal]; const ts = goalTasks(m, g.id); const recs = goalRecs(m, g.id);
   const t = !['chat', 'all', 'tasks'].includes(S.tab) ? m.tasks[S.tab] : null;
@@ -2542,7 +2629,8 @@ function phoneView0() {
   else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
   else if (S.view === 'done') html = `${ptop(m.name, 'Done goals', '', '')}${doneList(m, true)}`;
   else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
-  else { const r = phoneWorkspace(m); html = r.html; foot = r.foot; }
+  else if (S.view === 'newgoal') html = `${ptop(m.name, 'New goal', '', '')}${newGoalPage(true)}`;
+  else { const r = phoneWsOverview(m); html = r.html; foot = r.foot; }
   return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>${bar}`;
 }
 function phoneTab(v) {
@@ -2559,6 +2647,8 @@ function phoneBack() {
     go('home'); S.pList = true; return;
   }
   if (S.view === 'settings') { go('home'); return; }
+  if (S.view === 'newgoal') { S.ng = null; go('home'); return; }
+  if (S.view === 'home' && S.pws) { S.pws = false; return; }
   if (S.view === 'done') { go('home'); S.pList = true; return; }
   S.pList = true; S.drawer = []; S.menu = null;
 }
@@ -2577,7 +2667,7 @@ function reveal(uc) {
     if (uc === 'tab-close') { phoneBack(); render(); return true; }
     if (uc === 'tab-chat') { for (let i = 0; i < 3 && S.tab !== 'chat'; i++) phoneBack(); render(); return 'done'; }
   }
-  if (uc === 'nav-home' || uc === 'settings' || uc === 'ws-projects') { if (S.view !== 'home' || S.pList) go('home'); render(); return vis() || true; }
+  if (uc === 'nav-home' || uc === 'settings' || uc === 'ws-projects' || uc === 'ws-chat') { if (S.view !== 'home' || S.pList) go('home'); render(); return vis() || true; }
   for (let i = 0; i < 4 && !vis(); i++) { if (S.pList) break; phoneBack(); render(); }
   return vis();
 }
@@ -2731,7 +2821,7 @@ function narrowWorld() {
   say(mob.ws, { who: 'day', text: 'Today' });
   const fits = smallestHome(['mobile-app']);
   ask(mob, '__ws', { id: 'movemgr', kind: 'question', at: '12:05', q: 'A manager from before, “Mobile builds”, is still running. Bring it in as a goal here?', why: `It works only in mobile-app. ${fits.length} workspaces can see mobile-app: ${fits.map((w) => `${w.name} (${w.projects.length} ${w.projects.length === 1 ? 'project' : 'projects'})`).join(' and ')}. The smallest match wins, so it lands in ${fits[0].name}. What it remembered becomes the goal’s own memory.`, opts: [`Bring it into ${fits[0].name}`, 'Leave it as it is'], h: 'moveMgr', noDelegate: true });
-  S.mgr = 'mob'; S.view = 'home'; S.pList = false;
+  S.mgr = 'mob'; S.view = 'home'; S.pList = false; S.pws = true;
 }
 H.moveMgr = function (m, d, label) {
   if (/^leave/i.test(label || '')) { later(600, () => post(m, '__ws', { who: 'mgr', text: 'Left it as it is. It keeps running outside the manager view; ask me here when you want to bring it in.' })); return; }
@@ -2892,6 +2982,7 @@ function jobName(r) {
   if (w.k === 'ask') return w.prompt ? tidyTitle(cut(w.prompt.replace(/[.:].*$/, '').replace(/,? and (tell|let) me\b.*$/i, ''), 44)) : 'New job';
   return ({ 'review-pr': 'Review pull requests', 'nightly-tests': 'Nightly tests', 'smoke-check': 'Smoke test', 'fix-ci': 'Fix CI', 'dependency-updates': 'Dependency updates', 'release-notes': 'Release notes' })[w.wf] || `${w.wf} in ${projLabel(w.proj)}`;
 }
+const jobProjects = (m, r) => (r.goal === '__new' ? (S.ng ? S.ng.projects : []) : ((m.goals[r.goal] || {}).projects || []));
 const projLabel = (p) => (p === '*' ? 'the pull request’s project' : p);
 const wfLight = (w) => w.k === 'task' && !!(JWF.find((x) => x[0] === w.wf) || [])[2];
 function syncJob(r) { r.how = whenText(r.when); r.report = JREP[r.rep][1]; r.next = nextText(r); }
@@ -2901,7 +2992,7 @@ function ensureJob(m, r) {
   if (!r.rep) r.rep = /only|problem/i.test(r.report || '') ? 'fail' : 'every';
   if (!r.until) r.until = { k: 'goal' };
   if (r.count == null) r.count = 0;
-  if (r.what.k === 'task' && !r.what.proj) { const g = m.goals[r.goal]; r.what.proj = (g && g.projects[0]) || m.projects[0][0]; }
+  if (r.what.k === 'task' && !r.what.proj) { r.what.proj = jobProjects(m, r)[0] || m.projects[0][0]; }
   syncJob(r);
   return r;
 }
@@ -2955,8 +3046,7 @@ function jobEditor(m, r) {
   } else if (p === 'prompt') {
     b = `<label class="fl" for="jb-prompt">What should the manager do each time?</label><textarea class="inp jprompt" id="jb-prompt" rows="3" data-bind="jb-prompt" data-uc="jb-prompt" placeholder="e.g. Check #2318 and tell me if its checks or reviews changed">${esc(x.prompt || '')}</textarea>${S.jbErr ? `<p class="ferr" role="alert">${esc(S.jbErr)}</p>` : ''}`;
   } else if (p === 'proj') {
-    const g = m.goals[r.goal] || { projects: [] };
-    const ps = [...new Set([...(g.projects || []), ...m.projects.map((q) => q[0])])];
+    const ps = [...new Set([...jobProjects(m, r), ...m.projects.map((q) => q[0])])];
     b = `<div class="jrow"><span class="jw">In</span>${jsel('jb-proj', [...(r.when.k === 'event' ? [['*', 'the pull request’s project']] : []), ...ps.map((q) => [q, q])], x.proj, 'Project')}</div><p class="soft small">One job runs in one project. For another project, add another job.</p>`;
   } else if (p === 'skill') {
     b = `<div class="jopts">${JSKILL.map(([k, l]) => jopt('jb-skill', k || 'none', (x.skill || '') === k, k || 'None', l)).join('')}</div>`;
@@ -3005,6 +3095,7 @@ function newJobDraft(m, g) {
 }
 function jbCur(m) {
   const ref = S.drawer[S.drawer.length - 1] || ''; const [k, id] = ref.split(':');
+  if (S.view === 'newgoal' && S.ng && S.ng.jf != null) return S.ng.jobs[S.ng.jf];
   if (k === 'jobnew') return S.jbDraft;
   return k === 'rec' ? m.recs[id] : null;
 }
@@ -3044,7 +3135,7 @@ function jbAct(a, el, m) {
   const r = jbCur(m); const v = el.dataset && el.dataset.v;
   if (a === 'jb-new') { const g = m.goals[S.goal]; if (!g) return true; S.jbDraft = newJobDraft(m, g); openDrawer('jobnew:' + g.id); S.jbEdit = 'prompt'; setTimeout(() => { const i = $('#jb-prompt'); if (i) i.focus(); }, 30); return true; }
   if (!r) return false;
-  const isNew = r === S.jbDraft;
+  const isNew = r === S.jbDraft || !!r.ngDraft;
   const touch = () => { if (isNew) { if (!r.named) r.t = jobName(r); } else { S.flags.jobEdited = true; } syncJob(r); };
   switch (a) {
     case 'jb-edit': S.jbEdit = S.jbEdit === v ? null : v; S.jbErr = ''; if (v === 'prompt') setTimeout(() => { const i = $('#jb-prompt'); if (i) i.focus(); }, 30); break;
@@ -3055,7 +3146,7 @@ function jbAct(a, el, m) {
       touch(); break;
     }
     case 'jb-ev': r.when = { k: 'event', ev: v }; touch(); break;
-    case 'jb-what': if (v === r.what.k) break; r.what = v === 'ask' ? { k: 'ask', prompt: '' } : { k: 'task', proj: (m.goals[r.goal].projects[0] || m.projects[0][0]), wf: 'quick-task', skill: '' }; if (v === 'ask') S.jbEdit = 'prompt'; touch(); break;
+    case 'jb-what': if (v === r.what.k) break; r.what = v === 'ask' ? { k: 'ask', prompt: '' } : { k: 'task', proj: (jobProjects(m, r)[0] || m.projects[0][0]), wf: 'quick-task', skill: '' }; if (v === 'ask') S.jbEdit = 'prompt'; touch(); break;
     case 'jb-skill': r.what.skill = v === 'none' ? '' : v; touch(); break;
     case 'jb-rep': r.rep = v; touch(); break;
     case 'jb-until': r.until = v === 'goal' ? { k: 'goal' } : v === 'date' ? { k: 'date', date: JDATES[4] } : { k: 'runs', n: 10 }; if (!isNew && r.ended) { r.ended = ''; } touch(); break;
@@ -3082,7 +3173,7 @@ function jbAct(a, el, m) {
 }
 function jbChange(a, el, m) {
   const r = jbCur(m); if (!r) return;
-  const isNew = r === S.jbDraft; const val = el.value;
+  const isNew = r === S.jbDraft || !!r.ngDraft; const val = el.value;
   if (a === 'jb-every') r.when.n = +val;
   if (a === 'jb-at') r.when.at = val || r.when.at;
   if (a === 'jb-day') r.when.day = val;
@@ -3099,22 +3190,217 @@ function jbChange(a, el, m) {
 }
 function jbInput(b, el, m) {
   const r = jbCur(m); if (!r) return;
-  if (b === 'jb-prompt') { r.what.prompt = el.value; if (S.jbErr) { S.jbErr = ''; const e = el.parentNode.querySelector('.ferr'); if (e) e.remove(); } if (r === S.jbDraft && !r.named) r.t = jobName(r); }
+  if (b === 'jb-prompt') { r.what.prompt = el.value; if (S.jbErr) { S.jbErr = ''; const e = el.parentNode.querySelector('.ferr'); if (e) e.remove(); } if ((r === S.jbDraft || r.ngDraft) && !r.named) r.t = jobName(r); }
   if (b === 'jb-name') { r.t = el.value || r.t; r.named = true; }
 }
 
+const REPO = { storefront: ['northwind', 'main'], 'orders-api': ['northwind', 'main'], 'mobile-app': ['northwind', 'develop'], 'docs-site': ['northwind', 'main'], 'billing-api': ['ledgerly', 'trunk'], 'admin-web': ['ledgerly', 'main'], 'payments-ui': ['', 'main'], 'design-tokens': ['tokenworks', 'main'], 'new-project': ['', 'main'] };
+const repoOf = (p) => REPO[p] || ['', 'main'];
+const branchesOf = (p) => [...new Set([repoOf(p)[1], 'main', 'develop', 'release/2.4'])];
+function wsNameFor(projects) {
+  if (!projects.length) return 'My work';
+  if (projects.length === 1) return projects[0];
+  const n = {}; projects.forEach((p) => { const o = repoOf(p)[0]; if (o) n[o] = (n[o] || 0) + 1; });
+  const top = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
+  return top && n[top] >= 2 ? top : projects[0];
+}
+function wsNameWhy(projects) {
+  if (projects.length === 1) return 'from the repository';
+  const nm = wsNameFor(projects);
+  return projects.every((p) => repoOf(p)[0] === nm) ? 'from the repositories’ owner' : nm === projects[0] ? 'from the first repository' : `from the owner of most of them`;
+}
 
+function firstState() {
+  const f = S.first || (S.first = { text: '', projects: ['storefront'], extra: [] });
+  f.extra = f.extra || []; f.access = f.access || {}; f.branch = f.branch || {};
+  return f;
+}
+function acctOptions() {
+  const out = [];
+  AGX.forEach(([k, n]) => { const a = agentsOf()[k]; if (a.st === 'signed-in') a.accts.forEach((x) => out.push([`${k}:${x.n}`, `${n} · ${x.n}`, x.def])); });
+  return out;
+}
+function agentSelect(f) {
+  const opts = acctOptions(); if (!opts.length) return '';
+  const def = (opts.find((o) => o[2]) || opts[0])[0];
+  if (!f.agentPicked || !opts.some((o) => o[0] === f.agent)) f.agent = def;
+  return `<label class="fr-using" data-uc="fr-using">${I('bot', 's14')}<select class="fr-agent" data-act-change="fr-agent" data-uc="fr-agent" aria-label="Agent and account">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === f.agent ? 'selected' : ''}>${esc(l)}</option>`).join('')}<optgroup label="──────────"><option value="add">Add an account…</option><option value="manage">Manage agents…</option></optgroup></select></label>`;
+}
+function projRow(f, p) {
+  const on = f.projects.includes(p); const [own, head] = repoOf(p);
+  const acc = f.access[p] || 'write'; const br = f.branch[p] || head;
+  const ctl = on ? `<span class="seg" role="group" aria-label="Access to ${esc(p)}"><button aria-pressed="${acc === 'read'}" data-act="first-acc" data-id="${p}" data-v="read" data-uc="first-read-${p}">Read</button><button aria-pressed="${acc === 'write'}" data-act="first-acc" data-id="${p}" data-v="write" data-uc="first-write-${p}">Write</button></span><select class="sel fr-br" data-act-change="first-branch" data-id="${p}" data-uc="first-branch-${p}" aria-label="Branch of ${esc(p)}">${branchesOf(p).map((b) => `<option value="${esc(b)}" ${b === br ? 'selected' : ''}>${esc(b)}${b === head ? ' · HEAD' : ''}</option>`).join('')}</select>` : '';
+  return `<div class="frp ${on ? 'on' : ''}"><button class="frp-pick" role="checkbox" aria-checked="${on}" data-act="first-proj" data-v="${p}" data-uc="first-proj-${p}"><span class="cbx">${on ? I('check', 's12') : ''}</span><span class="mono"><span class="soft">${own ? esc(own) + '/' : ''}</span>${esc(p)}</span></button><span class="frp-c">${ctl}</span></div>`;
+}
+function firstRun(phone) {
+  const f = firstState();
+  if (f.needAgent && !f.agentDone) return agentStep(phone);
+  const all = ALLKNOWN.concat(f.extra);
+  const steps = f.needAgent ? `<ol class="fr-steps"><li class="done"><span>${I('check', 's12')}</span>Agent</li><li aria-current="step"><span>2</span>Goal</li></ol>` : '';
+  const nm = f.name || wsNameFor(f.projects);
+  const naming = f.projects.length ? (S.frRename ? `<p class="fr-name"><span class="soft">Workspace</span><input class="inp" id="first-name" value="${esc(nm)}" data-bind="first-name" data-enter="first-rename" data-uc="first-name" autocomplete="off" aria-label="Workspace name"><button class="tbtn" data-act="first-rename" data-uc="first-rename-ok">Done</button></p>` : `<p class="fr-name"><span class="soft">Workspace</span><b data-uc="first-ws-name">${esc(nm)}</b><span class="soft">· ${f.name ? 'your name' : esc(wsNameWhy(f.projects))}</span><button class="linkbtn" data-act="first-rename" data-uc="first-rename">Rename</button></p>`) : '';
+  const box = `<div class="frc" data-uc="first-box"><textarea id="first-input" rows="${phone ? 4 : 5}" placeholder="Describe one outcome. For example: Ship the checkout redesign, reviewed and merged" data-bind="first-text" data-enter="first-go" data-uc="first-input">${esc(f.text)}</textarea><div class="frc-f">${agentSelect(f)}<span class="grow"></span><span class="soft small frc-k">Enter to start · Shift+Enter for a new line</span><button class="btn btn-primary btn-sm frc-go" data-act="first-go" data-uc="first-go" aria-label="Start">Start ${I('send', 's14')}</button></div></div>`;
+  const list = `<div class="frps" role="group" aria-label="Projects">${all.map((p) => projRow(f, p)).join('')}<div class="frp add"><span class="anchor"><button class="tbtn" data-act="addproj-menu" data-uc="first-add-project" aria-haspopup="menu" aria-expanded="${S.menu === 'addproj'}">${I('plus', 's12')}Add project</button>${S.menu === 'addproj' ? addProjMenu() : ''}</span><span class="grow"></span><span class="soft small">Write lets goals change code; read only lets them look and propose.</span></div></div>`;
+  return `<div class="scroll firstrun" data-keep="first"><div class="fr-in">${steps}<h2>What should cezar work on first?</h2><p class="lead">It becomes your first goal, with a chat of its own.</p>${f.note ? `<p class="fr-note">${esc(f.note)}</p>` : ''}${box}<p class="fr-l">Projects <span class="cnt">${f.projects.length} picked</span></p>${list}${naming}${S.firstErr ? `<p class="err">${esc(S.firstErr)}</p>` : ''}</div></div>`;
+}
+function usingLine() { return agentSelect(firstState()); }
+function startFirst(text) {
+  const f = firstState(); const t = (text || f.text || '').trim();
+  if (!t) { S.firstErr = 'Describe the goal in a few words first.'; return; }
+  if (!f.projects.length) { S.firstErr = 'Pick at least one project.'; return; }
+  const [ak, an] = (f.agent || 'claude:Work').split(':'); const agent = (AGX.find((x) => x[0] === ak) || AGX[0])[1];
+  const name = f.name || wsNameFor(f.projects);
+  const m = mgr('w' + (++W.seq), { name, role: `Works on ${f.projects.join(', ')}`, color: '#2d2443', projects: f.projects.map((p) => [p, f.access[p] || 'write']), branches: Object.fromEntries(f.projects.map((p) => [p, f.branch[p] || repoOf(p)[1]])), agents: { main: agent === 'Codex' ? 'Codex · gpt-5.5' : 'Claude Code · Opus 5.5', mainAcct: an || 'Work', backup: '', backupAcct: '' }, checked: now(), rules: [['Never merge, turn on a job or write through a connector without me.', 'lock']] });
+  say(m.ws, { who: 'day', text: 'Today' });
+  say(m.ws, { who: 'mgr', at: now(), text: `Made this workspace for ${f.projects.map((p) => `${p} (${m.branches[p]}, ${(f.access[p] || 'write') === 'read' ? 'read only' : 'write'})`).join(', ')}. Your first goal has its own chat; I am starting on it now.` });
+  S.mgr = m.id; S.firstErr = ''; S.flags.firstGoal = true; S.frRename = false;
+  startGoal(m, t);
+}
+function firstAct(a, el) {
+  const f = firstState(); const v = el.dataset.v, id = el.dataset.id;
+  if (a === 'first-acc') { f.access[id] = v; S.flags.firstAccess = true; return true; }
+  if (a === 'first-rename') { S.frRename = !S.frRename; if (S.frRename) setTimeout(() => { const i = $('#first-name'); if (i) { i.focus(); i.select(); } }, 30); return true; }
+  return false;
+}
+function firstChange(a, el) {
+  const f = firstState();
+  if (a === 'first-branch') { f.branch[el.dataset.id] = el.value; S.flags.firstBranch = true; return true; }
+  if (a === 'fr-agent') {
+    if (el.value === 'add') { const k = (f.agent || 'claude').split(':')[0]; openSignin(k, { add: true }); return true; }
+    if (el.value === 'manage') { act({ dataset: { act: 'gsettings', v: 'agents' } }); return true; }
+    f.agent = el.value; f.agentPicked = true; S.flags.firstAgentPicked = true; return true;
+  }
+  return false;
+}
+
+function ngState(m) { return S.ng || (S.ng = { title: '', outcome: '', kind: 'once', projects: m.projects.filter((p) => p[1] === 'write').slice(0, 3).map((p) => p[0]), jobs: [], jf: null, err: {} }); }
+function ngJobLine(r) { return `${whenText(r.when)} → ${r.what.k === 'ask' ? `ask the manager${r.what.prompt ? ` “${cut(r.what.prompt, 40)}”` : ''}` : `run ${r.what.wf} in ${projLabel(r.what.proj)}`} → ${r.rep === 'silent' ? 'silent' : 'tell me ' + JREP[r.rep][0]} → until ${r.until.k === 'goal' ? 'the goal is done' : r.until.k === 'date' ? r.until.date : r.until.n + ' runs'}`; }
+function newGoalPage(phone) {
+  const m = M(); const s = ngState(m); const e = s.err || {};
+  const jobs = s.jobs.map((r, i) => s.jf === i
+    ? `<div class="ngj on">${jobSentence(m, r)}${jobEditor(m, r)}<div class="acts"><button class="tbtn" data-act="ng-job-done" data-uc="ng-job-done">Done with this job</button><span class="grow"></span><button class="tbtn" data-act="ng-job-del" data-v="${i}" data-uc="ng-job-del-${i}">Remove</button></div></div>`
+    : `<div class="ngj"><span class="soft">${I('repeat', 's14')}</span><button class="linkbtn grow ngj-l" data-act="ng-job-edit" data-v="${i}" data-uc="ng-job-${i}">${esc(ngJobLine(r))}</button><button class="iconbtn" data-act="ng-job-del" data-v="${i}" aria-label="Remove this job" data-uc="ng-job-del-${i}">${I('x', 's12')}</button></div>`).join('');
+  const kinds = `<span class="seg" role="radiogroup" aria-label="Kind"><button role="radio" aria-checked="${s.kind === 'once'}" aria-pressed="${s.kind === 'once'}" data-act="ng-kind" data-v="once" data-uc="ng-kind-once">${I('target', 's12')}One-off</button><button role="radio" aria-checked="${s.kind === 'ongoing'}" aria-pressed="${s.kind === 'ongoing'}" data-act="ng-kind" data-v="ongoing" data-uc="ng-kind-ongoing">${I('repeat', 's12')}Recurring</button></span>`;
+  const projs = m.projects.map(([p, a]) => `<button class="chipbtn ${s.projects.includes(p) ? 'on' : ''}" aria-pressed="${s.projects.includes(p)}" data-act="ng-proj" data-v="${p}" data-uc="ng-proj-${p}"><span class="mono">${esc(p)}</span>${a === 'read' ? '<span class="soft">· read</span>' : ''}</button>`).join('');
+  return `<div class="scroll ngp" data-keep="ng-${m.id}"><div class="ng-in"><p class="kick">New goal · in ${esc(m.name)}</p><h2>What do you want done?</h2><p class="lead">A goal gets its own chat, tasks and jobs. Its manager plans the work and asks you when it needs to.</p>
+  <label class="fl" for="ng-title">Goal</label><input class="inp ${e.title ? 'bad' : ''}" id="ng-title" value="${esc(s.title)}" placeholder="e.g. Make search faster" data-bind="ng-title" data-uc="ng-title" autocomplete="off" ${e.title ? 'aria-invalid="true"' : ''}>${e.title ? `<p class="ferr" id="ng-err-title">${esc(e.title)}</p>` : ''}
+  <label class="fl" for="ng-outcome">Done when <span class="soft">· optional</span></label><textarea class="inp ng-out" id="ng-outcome" rows="2" placeholder="e.g. Search answers in under 300 ms at p95 for a whole day" data-bind="ng-outcome" data-uc="ng-outcome">${esc(s.outcome)}</textarea>
+  <div class="ng-two"><div><span class="fl">Kind</span>${kinds}</div></div>
+  <span class="fl">Projects</span><div class="fc-sug">${projs}</div>${e.projects ? `<p class="ferr">${esc(e.projects)}</p>` : ''}
+  <span class="fl ng-jl">Jobs <span class="soft">· optional${s.kind === 'ongoing' && !s.jobs.length ? ', but a recurring goal usually has one' : ''}</span></span>${jobs}<button class="tbtn addjob" data-act="ng-job-add" data-uc="ng-job-add">${I('plus', 's12')}Add a job</button>
+  <div class="acts ng-acts"><button class="btn btn-primary" data-act="ng-create" data-uc="ng-create">Create goal</button><button class="btn btn-ghost" data-act="ng-cancel" data-uc="ng-cancel">Cancel</button></div></div></div>`;
+}
+function ngAct(a, el, m) {
+  const s = ngState(m); const v = el.dataset.v;
+  switch (a) {
+    case 'ng-kind': s.kind = v; if (v === 'ongoing' && !s.jobs.length) { ngAddJob(m, s); } break;
+    case 'ng-proj': { const i = s.projects.indexOf(v); if (i >= 0) s.projects.splice(i, 1); else s.projects.push(v); delete s.err.projects; break; }
+    case 'ng-job-add': ngAddJob(m, s); break;
+    case 'ng-job-edit': s.jf = +v; S.jbEdit = null; break;
+    case 'ng-job-done': { const r = s.jobs[s.jf]; if (r && r.what.k === 'ask' && !(r.what.prompt || '').trim()) { S.jbEdit = 'prompt'; S.jbErr = 'Write what the manager should do each time.'; break; } s.jf = null; S.jbEdit = null; break; }
+    case 'ng-job-del': s.jobs.splice(+v, 1); s.jf = null; S.jbEdit = null; break;
+    case 'ng-cancel': S.ng = null; go('home'); break;
+    case 'ng-create': ngCreate(m, s); break;
+    default: return false;
+  }
+  return true;
+}
+function ngAddJob(m, s) {
+  const r = { id: 'draft', ngDraft: true, goal: '__new', t: 'New job', runs: [], on: true, count: 0, when: { k: 'weekdays', at: '09:00' }, what: { k: 'ask', prompt: '' }, rep: 'fail', until: { k: 'goal' } };
+  syncJob(r); s.jobs.push(r); s.jf = s.jobs.length - 1; S.jbEdit = 'prompt'; S.jbErr = '';
+  setTimeout(() => { const i = $('#jb-prompt'); if (i) i.focus(); }, 30);
+}
+function ngCreate(m, s) {
+  s.err = {};
+  if (!s.title.trim()) s.err.title = 'Say what you want done, in a few words.';
+  if (!s.projects.length) s.err.projects = 'Pick at least one project.';
+  const bad = s.jobs.findIndex((r) => r.what.k === 'ask' && !(r.what.prompt || '').trim());
+  if (bad >= 0) { s.jf = bad; S.jbEdit = 'prompt'; S.jbErr = 'Write what the manager should do each time.'; }
+  if (Object.keys(s.err).length || bad >= 0) { setTimeout(() => { const i = $('#proto .ngp .bad, #proto .ngp .ferr'); if (i && i.scrollIntoView) i.scrollIntoView({ block: 'center' }); }, 30); return; }
+  const g = startGoal(m, s.title.trim(), { kind: s.kind, purpose: s.outcome.trim(), projects: s.projects.slice() });
+  s.jobs.forEach((d) => { const id = 'j' + (++W.seq); const r = rec(m, id, Object.assign({}, d, { id, goal: g.id, last: 'Not run yet', runs: [] })); delete r.ngDraft; delete r.named; ensureJob(m, r); });
+  if (s.jobs.length) { g.cadence = whenText(s.jobs[0].when); post(m, g.id, { who: 'quiet', text: `Set up with ${s.jobs.length === 1 ? 'one job' : word(s.jobs.length, true) + ' jobs'}: ${s.jobs.map((r) => r.t).join(', ')}. They are in the task panel.` }); }
+  S.ng = null; S.flags.goalDefined = true;
+}
+
+let WSV = 'drawer';
+try { WSV = localStorage.getItem('cezar-proto-wsv') || 'drawer'; } catch (e) { WSV = 'drawer'; }
+if (!['drawer', 'dock', 'bar'].includes(WSV)) WSV = 'drawer';
+function setWsv(v) { WSV = v; try { localStorage.setItem('cezar-proto-wsv', v); } catch (e) { /* sandboxed */ } }
+const WSVS = [['drawer', 'Chat drawer', 'Recommended'], ['dock', 'Docked chat', ''], ['bar', 'Command bar', '']];
+const wsChatShown = () => S.view === 'home' && (WSV === 'dock' || !!S.pws);
+function wsvSwitch() {
+  return `<div class="protosw" data-uc="wsv-switch"><span class="pt">Prototype</span><span class="soft">The workspace chat as</span><span class="seg">${WSVS.map(([k, l, r]) => `<button aria-pressed="${WSV === k}" data-act="wsv" data-v="${k}" data-uc="wsv-${k}">${l}${r ? ' ★' : ''}</button>`).join('')}</span><span class="soft small">★ recommended</span></div>`;
+}
+function wsChatButton(m, phone) {
+  const dot = m.ws.unread || loudDecs(m, '__ws').length ? '<i class="udot static"></i>' : '';
+  if (WSV === 'dock') return '';
+  if (WSV === 'bar' && !phone) return `<button class="askbar" data-act="ws-chat" data-uc="ws-chat">${I('msg', 's14')}<span class="grow">Ask ${esc(m.name)}, or describe new work…</span>${dot}<kbd>⌘J</kbd></button>`;
+  return `<button class="${phone ? 'iconbtn' : 'btn btn-quiet btn-sm'} wschat-b ${S.pws ? 'on' : ''}" data-act="ws-chat" data-uc="ws-chat" aria-pressed="${!!S.pws}" aria-label="Chat with ${esc(m.name)}" title="Chat with ${esc(m.name)}">${I('msg', 's14')}${phone ? '' : 'Chat'}${dot}</button>`;
+}
+function wsOverview(m, phone) {
+  const act = activeGoals(m); const held = (W.held[m.id] || []).length; const n = m.handled.length;
+  const heads = needHeads(m);
+  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="hstatus">${m.paused ? `Paused ${esc(m.paused)}: running tasks finish, nothing new starts. ` : ''}${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${heads.length ? '' : '<b class="calm">Nothing needs you.</b> '}${act.length ? `Working on ${word(act.length, true)} ${act.length === 1 ? 'goal' : 'goals'}.` : 'No goals yet.'}${m.trunk ? ' Changes go straight to main.' : ''} Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} until you resume.` : ''}${n ? ` <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">Took care of ${word(n, true)} ${n === 1 ? 'thing' : 'things'} without asking</button>` : ''}</p>`;
+  const need = heads.length ? `<div class="ovsec"><h4>Needs you</h4>${heads.map((d) => { const ws = d.goal === '__ws'; const g = G(m, d.goal); return `<button class="ovrow need" data-act="${ws ? 'ws-chat-open' : 'goal'}" data-id="${ws ? '' : d.goal}" data-uc="ov-need-${d.id}"><span class="dot d-wait"></span><span class="grow"><span class="ov-t">${esc(d.q)}</span><span class="ov-s">${ws ? 'In the workspace chat' : esc(g.title)}</span></span>${I('chev', 's14 soft')}</button>`; }).join('')}</div>` : '';
+  const goals = `<div class="ovsec"><h4>Goals <span class="cnt">${act.length}</span></h4>${act.map((gid) => { const g = m.goals[gid]; const nd = goalNeeds(m, gid); return `<button class="ovrow ${g.unread ? 'is-new' : ''}" data-act="goal" data-id="${gid}" data-uc="ov-goal-${gid}"><span class="soft">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span><span class="grow"><span class="ov-t">${esc(g.title)}</span><span class="ov-s">${esc(g.state || '')}</span></span>${nd ? '<span class="ov-you">Needs you</span>' : `<span class="soft tm">${esc(g.lastAt || '')}</span>`}</button>`; }).join('')}<button class="ovrow add" data-act="new-goal" data-uc="ov-new-goal"><span class="soft">${I('plus', 's14')}</span><span class="grow">${act.length ? 'New goal' : 'Start with one goal'}</span></button>${doneGoals(m).length ? `<button class="linkbtn ov-done" data-act="done-list" data-uc="ov-done">${doneGoals(m).length} done</button>` : ''}</div>`;
+  const jobs = Object.values(m.recs).filter((r) => r.on && !(m.goals[r.goal] || {}).done).length;
+  const facts = `<div class="ovsec ovfacts">${projLine(m)}<p class="soft small">${jobs ? `${word(jobs)} ${jobs === 1 ? 'job runs' : 'jobs run'} on a schedule. ` : ''}${m.rules.length} ${m.rules.length === 1 ? 'rule' : 'rules'} · agent ${esc(m.agents.main)} · ${esc(m.agents.mainAcct)}. <button class="linkbtn" data-act="settings" data-uc="ov-settings">Settings</button></p></div>`;
+  return `${status}${need}${goals}${facts}`;
+}
+function wsThread(m) {
+  const chat = m.ws.chat.filter((c) => c.who !== 'day');
+  let i = -1; chat.forEach((c, k) => { if (c.who === 'you') i = k; });
+  const recent = i >= 0 ? chat.slice(i) : chat.slice(-1);
+  const earlier = m.ws.chat.length - recent.length;
+  return { recent, earlier };
+}
+function wsPage() {
+  const m = M();
+  const ov = `<div class="scroll ovw" data-keep="ov-${m.id}"><div class="ov-in">${wsOverview(m)}${wsvSwitch()}</div></div>`;
+  const conv = (keep) => `<div class="conv" data-keep="${keep}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`;
+  if (WSV === 'dock') {
+    const { recent, earlier } = wsThread(m);
+    const thread = S.pws ? conv(`conv-ws-${m.id}`) : `<div class="conv dockth">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="ws-chat" data-uc="ws-history">Earlier in this chat (${earlier})</button>` : ''}${recent.map((c) => msgHTML(m, c)).join('')}</div>`;
+    return `<div class="gpage norail wspage dock"><div class="gmain">${S.pws ? `<div class="dock-h"><b>Chat with ${esc(m.name)}</b><span class="grow"></span><button class="tbtn" data-act="ws-chat" data-uc="ws-chat-close">Back to the overview</button></div>${thread}` : `${ov}<div class="dockwrap">${thread}</div>`}<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`;
+  }
+  const panel = S.pws ? (WSV === 'bar'
+    ? `<div class="scrim" data-act="ws-chat-close"><div class="wsbar" role="dialog" aria-label="Chat with ${esc(m.name)}" data-stop="1"><div class="wsbar-h">${I('msg', 's14')}<b>${esc(m.name)}</b><span class="soft small grow">Questions, settings and new work. New work becomes a goal.</span><kbd>Esc</kbd></div>${conv(`conv-ws-${m.id}`)}<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`
+    : `<aside class="wschat" role="dialog" aria-label="Chat with ${esc(m.name)}"><div class="dr-h"><span class="crumb"><b>Chat with ${esc(m.name)}</b></span><button class="iconbtn" data-act="ws-chat-close" aria-label="Close" data-uc="ws-chat-close">${I('x', 's14')}</button></div>${conv(`conv-ws-${m.id}`)}<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></aside>`) : '';
+  return `<div class="gpage norail wspage ov">${ov}${panel}</div>`;
+}
+function wsAct(a, el, m) {
+  if (a === 'ws-chat') { S.pws = !S.pws; S.drawer = []; if (S.pws) { m.ws.unread = false; S.toBottom = true; S.flags.wsChatOpened = true; setTimeout(() => { const i = $('#ws-input'); if (i) i.focus(); }, 40); } return true; }
+  if (a === 'ws-chat-open') { S.pws = true; m.ws.unread = false; S.toBottom = true; S.flags.wsChatOpened = true; return true; }
+  if (a === 'ws-chat-close') { S.pws = false; return true; }
+  if (a === 'wsv') { setWsv(el.dataset.v); S.pws = false; S.flags['wsv-' + WSV] = true; return true; }
+  return false;
+}
+function phoneWsOverview(m) {
+  const others = W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id])) || activeGoals(m).some((g) => goalNeeds(m, g));
+  const info = m.onBackup ? `<span class="anchor"><button class="ibtn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account">${I('info')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
+  const right = `${info}${wsChatButton(m, true)}<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
+  if (S.pws && WSV !== 'dock') return { html: `${ptop(m.name, 'Chat', esc(m.name), '', false, 'ws-chat-close')}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, '__ws', 'ws') };
+  if (WSV === 'dock') {
+    const { recent, earlier } = wsThread(m);
+    if (S.pws) return { html: `${ptop(m.name, 'Chat', esc(m.name), '', false, 'ws-chat-close')}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, '__ws', 'ws') };
+    return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}${wsvSwitch()}<div class="dockwrap"><div class="conv dockth">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="ws-chat" data-uc="ws-history">Earlier in this chat (${earlier})</button>` : ''}${recent.map((c) => msgHTML(m, c)).join('')}</div></div></div></div>`, foot: responseArea(m, '__ws', 'ws') };
+  }
+  return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}${wsvSwitch()}</div></div>`, foot: '' };
+}
+
+
+const wsCls = (m) => (loudDecs(m, '__ws').length ? 'is-need' : m.ws.unread ? 'is-new' : '');
 function sidebar() {
   const rows = W.morder.map((id) => {
     const m = W.mgrs[id]; const cur = S.mgr === id;
     const cls = needsMgr(m) ? 'is-need' : unreadMgr(m) ? 'is-new' : '';
-    const row = `<button class="mrow ${cur ? '' : cls}" aria-current="${cur}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}">${avatar(28, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span><span class="ln">${esc(mgrLine(m))}</span></span></button>`;
+    const row = `<button class="mrow ${cur ? (S.view === 'home' ? 'is-here' : wsCls(m)) : cls}" aria-current="${cur}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}">${avatar(28, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span><span class="ln">${esc(mgrLine(m))}</span></span></button>`;
     if (!cur) return row;
     const dn = doneGoals(m);
-    const wsCls = loudDecs(m, '__ws').length ? 'is-need' : m.ws.unread ? 'is-new' : '';
-    return row + `<div class="gnav"><button class="grow-btn ${S.view === 'home' ? '' : wsCls}" aria-current="${S.view === 'home'}" data-act="home" data-uc="nav-home"><span class="soft">${I('msg', 's12')}</span><span class="t">Workspace chat</span></button>${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done ${S.view === 'done' ? '' : ''}" aria-current="${S.view === 'done'}" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's12')}</span><span class="t">Done</span><span class="cnt">${dn.length}</span></button>` : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
+    return row + `<div class="gnav">${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done ${S.view === 'done' ? '' : ''}" aria-current="${S.view === 'done'}" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's12')}</span><span class="t">Done</span><span class="cnt">${dn.length}</span></button>` : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
   }).join('');
-  return `<aside class="side"><div class="side-top">${lockup()}</div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab">Workspaces</div>${rows || '<p class="side-empty">No workspaces yet.</p>'}</div><div class="side-foot"><button class="mrow" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button>${footStatus()}</div></aside>`;
+  return `<aside class="side"><div class="side-top">${lockup()}</div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab"><span class="grow">Workspaces</span><button class="iconbtn lab-add" data-act="new-ws" data-uc="new-ws" aria-label="New workspace" title="New workspace">${I('plus', 's12')}</button></div>${rows || '<p class="side-empty">No workspaces yet.</p>'}</div><div class="side-foot">${footStatus()}</div></aside>`;
 }
 const MARK = (h) => `<svg class="mark" viewBox="177.9 78.7 348.2 546.6" height="${h}" width="${(h * 348.2 / 546.6).toFixed(1)}" fill="currentColor" aria-hidden="true"><polygon points="354.6,217.3 511.0,307.6 421.0,359.6 354.6,321.2 267.9,371.2 267.9,471.3 444.6,573.3 354.6,625.3 177.9,523.3 177.9,319.3"/><polygon points="177.9,284.6 354.6,182.6 354.6,78.7 177.9,180.7"/><polygon points="354.6,372.3 397.0,396.8 397.0,445.8 354.6,470.3 312.1,445.8 312.1,396.8"/><polygon points="483.7,372.3 526.1,396.8 526.1,445.8 483.7,470.3 441.2,445.8 441.2,396.8"/></svg>`;
 const lockup = () => `<span class="lockup" role="img" aria-label="cezar">${MARK(26)}<span class="lk-name">cezar</span></span>`;
@@ -3225,9 +3511,9 @@ function header() {
   const chips = [];
   if (m.paused) chips.push(`<button class="chip" data-act="resume" data-uc="resume">Paused ${esc(m.paused)} · Resume</button>`);
   const info = m.onBackup ? `<span class="anchor"><button class="ibtn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account" title="Answering with the backup account">${I('info')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
-  const back = `<span class="bk">${I('back', 's12')}Workspace chat</span>`;
-  const sub = S.view === 'done' ? `${back} · Done goals` : S.view === 'settings' ? `${back} · Settings` : S.view === 'goal' || S.view === 'ws' ? back : esc(m.role);
-  const tools = '';
+  const back = `<span class="bk">${I('back', 's12')}Overview</span>`;
+  const sub = S.view === 'done' ? `${back} · Done goals` : S.view === 'settings' ? `${back} · Settings` : S.view === 'newgoal' ? `${back} · New goal` : S.view === 'goal' || S.view === 'ws' ? back : esc(m.role);
+  const tools = S.view === 'home' ? wsChatButton(m) : '';
   if (S.view === 'goal' && m.goals[S.goal]) return goalHeader(m, m.goals[S.goal], info, chips);
   return `<div class="mhead"><button class="whobtn" data-act="home" data-uc="who">${avatar(30, m.color)}<span class="who"><b>${esc(m.name)}</b><span>${sub}</span></span></button>${info}<div class="hright">${chips.join('')}${tools}<button class="iconbtn" data-act="settings" aria-label="Settings for ${esc(m.name)}" title="Workspace settings" data-uc="settings">${I('set')}</button></div></div>`;
 }
@@ -3429,7 +3715,7 @@ function rail(m, g, ts, recs) {
   const jobs = sec(g.done ? 'jobs-off' : '', `Jobs${recs.length ? ` <span class="cnt">${recs.length}</span>` : ''}`, recRows + (g.done ? '' : `<button class="tbtn addjob" data-act="add-job" data-uc="add-job">${I('plus', 's12')}Add a job</button>`));
   const search = ts.length > 3 ? `<div class="compose pnl-q"><span class="soft">${I('search', 's14')}</span><input id="pnl-q" placeholder="Find a task or pull request" value="${esc(S.pnlQ || '')}" data-bind="pnlq" data-uc="pnl-q" autocomplete="off"></div>` : '';
   const head = `<div class="pnl-h"><b>Tasks</b><span class="cnt">${ts.length}</span><span class="grow"></span><button class="iconbtn pnl-x" data-act="panel-toggle" data-uc="panel-hide" aria-label="Hide the task panel" title="Hide tasks">${I('x', 's14')}</button></div>`;
-  const all = ts.length ? `<button class="rall" data-act="tab" data-v="all" data-uc="rail-all"><span>${many ? `${fin.length - 3} earlier · ` : ''}All ${ts.length} tasks</span><span class="grow"></span><span class="soft">the full record</span>${I('chev', 's12')}</button>` : '';
+  const all = ts.length ? `<button class="rall" data-act="tab" data-v="all" data-uc="rail-all"><span>See all tasks</span><span class="grow"></span>${I('chev', 's12')}</button>` : '';
   const codeSec = codeShown.length ? sec('pinned', `${I('pin', 's12')}Code changes <span class="cnt">${codeShown.length}</span>`, codeShown.map(row).join('')) : '';
   const otherSec = otherShown.length ? sec('', `${code.length ? 'Other tasks' : 'Tasks'} <span class="cnt">${other.length}</span>`, otherShown.map(row).join('')) : q ? '<p class="rempty">No task matches.</p>' : '';
   return `<aside class="rail" id="goal-panel" data-keep="rail-${g.id}" aria-label="Tasks of this goal">${head}${search}${codeSec}${otherSec}${all}${jobs}</aside>`;
@@ -3453,12 +3739,6 @@ function allTasksView(m, g, ts) {
   const oldest = all.length ? all[all.length - 1].day || 'Today' : '';
   return `<div class="tv" data-keep="all-${g.id}-${f}"><div class="at-head"><button class="iconbtn tv-back" data-act="tab-close" data-uc="tab-close" aria-label="Back to the chat" title="Back to the chat">${I('back')}</button><div class="grow"><b>${all.length} tasks</b><span class="soft"> · everything this goal ran, for the record</span><br><span class="soft small">Since ${esc(oldest)}</span></div><div class="compose at-q"><span class="soft">${I('search', 's14')}</span><input id="at-q" placeholder="Find a task or pull request" value="${esc(S.atQ || '')}" data-bind="atq" data-uc="at-q" autocomplete="off"></div></div><div class="subtabs">${filters.filter(([k, , n]) => n || k === 'all' || k === f).map(([k, l, n]) => `<button aria-selected="${f === k}" data-act="at-filter" data-v="${k}" data-uc="at-f-${k}">${l} <span class="cnt">${n}</span></button>`).join('')}</div>${rows || '<p class="rempty">No task matches.</p>'}${list.length > lim ? `<button class="fold" data-act="at-more" data-uc="at-more">${I('down', 's12')}Show ${Math.min(40, list.length - lim)} more of ${list.length - lim}</button>` : ''}</div>`;
 }
-function wsPage() {
-  const m = M(); const act = activeGoals(m); const calm = !loudDecs(m).length; const held = (W.held[m.id] || []).length; const n = m.handled.length;
-  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="hstatus">${m.paused ? `Paused ${esc(m.paused)}: running tasks finish, nothing new starts. ` : ''}${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${calm ? '<b class="calm">Nothing needs you.</b> ' : `<b>Asking you:</b> ${askingGoals(m).map((g) => g.id === '__ws' ? 'this chat' : `<button class="linkbtn" data-act="goal" data-id="${g.id}">${esc(g.title)}</button>`).join(', ')}. `}${act.length ? `Working on ${word(act.length, true)} ${act.length === 1 ? 'goal' : 'goals'}.` : 'No goals yet.'}${m.trunk ? ' Changes go straight to main.' : ''} Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} until you resume.` : ''}${n ? ` <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">Took care of ${word(n, true)} ${n === 1 ? 'thing' : 'things'} without asking</button>` : ''}</p>`;
-  const first = !m.gorder.length ? firstGoalCard(m) : '';
-  return `<div class="gpage norail wspage"><div class="gmain">${m.starting ? `<div class="ghead wshead">${status}</div>` : ''}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}${first}</div><div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`;
-}
 function projLine(m) {
   return `<div class="wsproj"><span class="soft">${m.all ? 'Every project' : 'Projects'}</span>${m.projects.map(([p, a]) => `<span class="pj mono">${esc(p)}${a === 'read' ? '<span class="soft"> · read</span>' : ''}</span>`).join('')}<span class="anchor"><button class="tbtn" data-act="proj-menu" data-uc="ws-projects">Manage</button>${S.menu === 'projects' ? projMenu(m) : ''}</span></div>`;
 }
@@ -3474,14 +3754,6 @@ function firstGoalCard(m) {
  * a brand-new user then signs in to an agent, as in the cockpit's own first run. */
 const AP_ITEMS = [['local', 'folder', 'Open local folder…', 'payments-ui'], ['clone', 'github', 'Clone from GitHub…', 'design-tokens'], ['new', 'folderplus', 'New project…', 'new-project']];
 function addProjMenu() { return `<div class="pop approp" role="menu" aria-label="Add project"><div class="ph">Add project</div>${AP_ITEMS.map(([k, ic, l]) => `<button data-act="ap-add" data-v="${k}" data-uc="ap-${k}">${I(ic, 's16')}<span class="grow">${l}</span></button>`).join('')}</div>`; }
-function firstRun(phone) {
-  const f = S.first || (S.first = { text: '', projects: ['storefront'], extra: [] });
-  f.extra = f.extra || [];
-  if (f.needAgent && !f.agentDone) return agentStep(phone);
-  const all = ALLKNOWN.concat(f.extra);
-  const steps = f.needAgent ? `<ol class="fr-steps"><li class="done"><span>${I('check', 's12')}</span>Agent</li><li aria-current="step"><span>2</span>Goal</li></ol>` : '';
-  return `<div class="scroll firstrun" data-keep="first"><div class="fr-in">${steps}<h2>What should cezar work on first?</h2><p class="lead">Describe one outcome. It becomes your first goal, with a chat of its own.</p>${usingLine()}${f.note ? `<p class="fr-note">${esc(f.note)}</p>` : ''}<div class="compose fr-box"><input id="first-input" placeholder="For example: Ship the checkout redesign" value="${esc(f.text)}" data-bind="first-text" data-enter="first-go" data-uc="first-input" autocomplete="off"><button class="btn btn-primary btn-sm" data-act="first-go" data-uc="first-go">Start</button></div><p class="fr-l">Projects</p><div class="fc-sug">${all.map((p) => `<button class="chipbtn ${f.projects.includes(p) ? 'on' : ''}" aria-pressed="${f.projects.includes(p)}" data-act="first-proj" data-v="${p}" data-uc="first-proj-${p}"><span class="mono">${p}</span></button>`).join('')}<span class="anchor"><button class="chipbtn addp" data-act="addproj-menu" data-uc="first-add-project" aria-haspopup="menu" aria-expanded="${S.menu === 'addproj'}">${I('plus', 's12')}Add project</button>${S.menu === 'addproj' ? addProjMenu() : ''}</span></div>${S.firstErr ? `<p class="err">${esc(S.firstErr)}</p>` : ''}</div></div>`;
-}
 const AG_ROWS = [['claude', 'Claude Code', 'npm i -g @anthropic-ai/claude-code', 'claude login'], ['codex', 'Codex', 'npm i -g @openai/codex', 'codex login']];
 /* Signing in happens in cezar (feedback 30 Nov, "they need to sign with us"): cezar runs the agent's own
  * login, installs the agent first when needed, and the browser window is where the account is chosen. */
@@ -3520,12 +3792,6 @@ function signinModal() {
   const cancel = ['done', 'failed'].includes(si.phase) ? '' : `<button class="btn btn-ghost btn-sm" data-act="si-cancel" data-uc="si-cancel">Cancel</button>`;
   return `<div class="scrim" data-act="si-close"><div class="modal simodal" role="dialog" aria-label="${si.add ? 'Add an account' : 'Sign in'} to ${name}" data-stop="1"><div class="modal-h"><h3>${si.add ? `Add a ${name} account` : `Sign in to ${name}`}</h3><span class="grow"></span><button class="iconbtn" data-act="si-close" aria-label="Close">${I('x', 's14')}</button></div><div class="modal-b">${stepper}${body}</div>${cancel ? `<div class="modal-f"><span class="soft small grow">cezar runs ${name}’s own sign-in; no Terminal, no API key.</span>${cancel}</div>` : ''}</div></div>`;
 }
-function usingLine() {
-  const hit = AGX.map(([k, n]) => [n, agentsOf()[k]]).find(([, a]) => a.st === 'signed-in' && a.accts.length);
-  if (!hit) return '';
-  const acct = hit[1].accts.find((x) => x.def) || hit[1].accts[0];
-  return `<p class="fr-using" data-uc="fr-using">${I('bot', 's14')}<span>Using <b>${esc(hit[0])}</b> · ${esc(acct.n)}</span><button class="linkbtn" data-act="gsettings" data-v="agents" data-uc="fr-change-agent">Change</button></p>`;
-}
 function agentStep(phone) {
   const f = S.first; const ready = anySignedIn();
   const det = AGX.find(([k]) => agentsOf()[k].st !== 'missing') || AGX[0];
@@ -3539,17 +3805,7 @@ function existingWorld() {
   const m = mgr('all', { name: 'All projects', role: 'Every project on this computer', all: true, color: '#2d2443', projects: ALLKNOWN.map((p) => [p, 'write']), agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Work', backup: 'Codex · gpt-5.5', backupAcct: 'Backup' }, checked: now(), rules: [['Never merge, turn on a job or write through a connector without me.', 'lock']] });
   say(m.ws, { who: 'day', text: 'Today' });
   say(m.ws, { who: 'mgr', at: now(), text: `Welcome back. Your ${ALLKNOWN.length} projects are in this workspace, so its goals can work on any of them. What should we start with? Say what should be true when it is done.` });
-  S.mgr = 'all'; S.view = 'home';
-}
-function startFirst(text) {
-  const f = S.first; const t = (text || f.text || '').trim();
-  if (!t) { S.firstErr = 'Describe the goal in a few words first.'; return; }
-  if (!f.projects.length) { S.firstErr = 'Pick at least one project.'; return; }
-  const m = mgr('w' + (++W.seq), { name: 'My work', role: `Works on ${f.projects.join(', ')}`, color: '#2d2443', projects: f.projects.map((p) => [p, 'write']), agents: { main: 'Claude Code · Opus 5.5', mainAcct: 'Work', backup: '', backupAcct: '' }, checked: now(), rules: [['Never merge, turn on a job or write through a connector without me.', 'lock']] });
-  say(m.ws, { who: 'day', text: 'Today' });
-  say(m.ws, { who: 'mgr', at: now(), text: `Made this workspace for ${f.projects.join(' and ')}. Your first goal has its own chat; I am starting on it now.` });
-  S.mgr = m.id; S.firstErr = ''; S.flags.firstGoal = true;
-  startGoal(m, t);
+  S.mgr = 'all'; S.view = 'home'; S.pws = true;
 }
 function proposeClose(m) {
   const g = m.goals.search; if (!g || g.done || Object.values(m.decs).some((d) => d.id === 'closesearch' && d.state === 'open')) return;
@@ -3697,7 +3953,7 @@ function render() {
   const ae = document.activeElement;
   const fid = ae && root.contains(ae) && ae.id ? ae.id : null;
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
-  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : S.view === 'done' ? doneList(M()) : wsPage();
+  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : S.view === 'done' ? doneList(M()) : S.view === 'newgoal' ? newGoalPage() : wsPage();
   if (!phone && S.view === 'gsettings') root.innerHTML = `<div class="frame"><div class="app nosidebar"><div class="main">${gsettingsPage()}${toasts()}</div></div>${modals()}</div>`;
   else if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${healthBanner()}${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
   else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${healthBanner()}${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
@@ -3726,7 +3982,7 @@ function go(view, mgr, goal) {
   S.view = view; S.goal = goal || null; S.tab = 'chat'; S.sub = '';
   S.drawer = []; S.armed = null; S.respNote = null; S.menu = null; S.palette = false; S.moreNeeds = false; S.composeHint = ''; S.atFilter = 'all'; S.atQ = ''; S.atLimit = 40; S.prevTab = null; S.rvEdit = null; S.rvOwn = null; S.pnlQ = ''; S.addJob = null;
   if (view === 'goal') { const g = M().goals[S.goal]; if (g) { g.unread = false; g.tabNew = false; } }
-  if (view === 'home') M().ws.unread = false;
+  if (view === 'home' && (S.pws || WSV === 'dock')) M().ws.unread = false;
   S.flags['visit_' + S.mgr] = true;
 }
 function openTask(m, tid, sub) {
@@ -3749,6 +4005,9 @@ function act(el) {
   if (a !== 'hold-open') S.hold = null;
   if (a.startsWith('rv-') && rvAct(a, el, m)) { render(); return; }
   if (a.startsWith('jb-') && jbAct(a, el, m)) { render(); return; }
+  if (a.startsWith('ng-') && ngAct(a, el, m)) { render(); return; }
+  if ((a.startsWith('ws-chat') || a === 'wsv') && wsAct(a, el, m)) { render(); return; }
+  if (a.startsWith('first-') && firstAct(a, el)) { render(); return; }
   switch (a) {
     case 'mgr': go('home', id); break;
     case 'home': go('home'); break;
@@ -3848,7 +4107,7 @@ function act(el) {
     case 'sub': S.sub = v; S.flags['sub_' + v] = true; break;
     case 'settings': go('settings'); break;
     case 'show-done': go('home'); S.doneFold = false; S.scrollDone = true; break;
-    case 'new-goal': go('ws'); S.composeHint = 'Describe the goal in one sentence: what should be true when it is done?'; setTimeout(() => { const i = $('#ws-input'); if (i) i.focus(); }, 30); break;
+    case 'new-goal': S.ng = null; go('newgoal'); setTimeout(() => { const t = $('#ng-title'); if (t) t.focus(); }, 40); break;
     case 'ws-hint': go('ws'); S.composeHint = v; setTimeout(() => { const i = $('#ws-input'); if (i) i.focus(); }, 30); break;
     case 'more-needs': S.moreNeeds = !S.moreNeeds; break;
     case 'fold-done': S.doneFold = !S.doneFold; break;
@@ -3973,6 +4232,9 @@ const UC = [
   { id: 'route', grp: 'Talk', label: 'A loose message finds its goal', hint: 'In the workspace chat, type “What did the search profile show?” and choose Post it there.', need: () => !W.mgrs.dl.goals.search.done, setup: () => go('ws', 'dl'), done: () => !!S.flags.routed && S.view === 'goal' },
   { id: 'tour', grp: 'Workspaces', label: 'Visit all six workspaces', hint: 'Open Reviews, Notes, Mobile app, Triage and Docs site in the sidebar, then come back to Delivery. Each keeps its own goals and chats.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.visit_rv && S.flags.visit_nt && S.flags.visit_ma && S.flags.visit_tb && S.flags.visit_dk && S.mgr === 'dl') },
   { id: 'newws', grp: 'Workspaces', label: 'Create a new workspace', hint: 'Click New workspace at the bottom left, pick what it is for and create it. Watch its first goal start; when its first question arrives, its goal turns bold in the sidebar.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.newAsked },
+  { id: 'ws-drawer', grp: 'Workspaces', label: 'The workspace, chat in a drawer (recommended)', hint: 'Delivery’s workspace page is an overview: what needs you, its goals, its projects. Its chat is one click away: Chat at the top right opens it beside the overview. Ask “What did the search profile show?”.', need: () => true, setup: () => { setWsv('drawer'); go('home', 'dl'); }, done: () => !!S.flags.wsChatOpened },
+  { id: 'ws-dock', grp: 'Workspaces', label: 'The workspace, chat docked below', hint: 'The same overview, with the chat box docked at the bottom and only the latest exchange above it; “Earlier in this chat” opens the whole history.', need: () => true, setup: () => { setWsv('dock'); go('home', 'dl'); }, done: () => !!S.flags.wsChatOpened || !!S.flags['wsv-dock'] },
+  { id: 'ws-bar', grp: 'Workspaces', label: 'The workspace, chat as a command bar', hint: 'The same overview, with an “Ask Delivery…” bar at the top (⌘J). It opens the chat over the page; Esc closes it.', need: () => true, setup: () => { setWsv('bar'); go('home', 'dl'); }, done: () => !!S.flags.wsChatOpened },
   { id: 'settings', grp: 'Workspaces', label: 'Change how much a workspace does alone', hint: 'Open settings (top right) and pick another level. Projects, pause, rules, notifications and memory are on the same page.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.autonomy },
   { id: 'agents', grp: 'Workspaces', label: 'Agents and their accounts', hint: 'The agent icon at the bottom left (on the phone: More › Agents and accounts) opens your agents any time. Add a second account to Claude Code, make it the default, or install another agent.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.accountAdded },
   { id: 'classic', grp: 'Workspaces', label: 'Switch to Classic and back', hint: 'Manager is a preview. Global Settings › View (or ⚙ › Switch to Classic view) shows today’s layout: Tasks, Workflows, Automations and Projects over the same data. Goals show up there as tags. Switch back with “Manager · Preview”.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.viewClassic && S.flags.viewBack) },
@@ -4009,7 +4271,8 @@ UC.push(
   { id: 'ar-auto', grp: 'Assisted review', label: 'A job drafts a new review', hint: 'Your review of #817 was requested: it is checked out, tested and drafted while you watch. Then open “Find reviews requested from you” under Recurring to see how much of its drafts you kept.', need: () => W.mgrs.rv.tasks.d817.st === 'running', setup: () => { go('goal', 'rv', 'waiting'); later(1500, () => { if (pending('rv817')) runEvent('rv817'); }); }, done: () => W.mgrs.rv.tasks.d817.st === 'waiting' && !!S.flags['saw-rec'] },
 );
 UC.push(
-  { id: 'first-ready', grp: 'Start', label: 'Start from nothing, agent signed in', hint: 'cezar’s very first start, and Claude Code is already signed in on this computer: no sign-in step. One quiet line says which agent and account it will use, with Change one click away. Describe the first outcome and Start.', need: () => false, setup: () => emptyWorld(true, true), done: () => !!S.flags.firstGoal && S.view === 'goal' },
+  { id: 'newgoal', grp: 'Start', label: 'Define a new goal', hint: 'Click New goal in the sidebar. A goal gets its own page to define it: what you want done, when it is done, one-off or recurring, its projects and, if you like, its jobs. Create goal opens its chat.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.goalDefined },
+  { id: 'first-ready', grp: 'Start', label: 'Start from nothing, agent signed in', hint: 'cezar’s very first start, with Claude Code already signed in. It starts like a chat: describe the outcome in the big box; the agent and account sit in a select inside it. Below, every project in one list: tick it, pick Read or Write and its branch (HEAD by default). Tick orders-api too and the workspace is named after their owner, northwind.', need: () => false, setup: () => emptyWorld(true, true), done: () => !!S.flags.firstGoal && S.view === 'goal' },
   { id: 'first', grp: 'Start', label: 'Start from nothing, sign in first', hint: 'cezar’s very first start, with no agent signed in: sign in first (one button), then describe the first outcome and pick its projects (Add project opens the cockpit’s picker). The goal opens on its own chat.', need: () => false, setup: () => emptyWorld(true), done: () => !!S.flags.firstGoal && S.view === 'goal' },
   { id: 'ob-tasks', grp: 'Start', label: 'Existing user, first visit: tasks and projects', hint: 'You have used cezar before. It proposes arranging your 6 projects and 71 tasks into one workspace. Look at what it would create; “Set it up” lands you in that workspace, “Set it up myself” in the empty start. Pick this scenario again to replay it.', need: () => false, setup: () => legacyWorld('tasks'), done: () => !!(W.ob && W.ob.done) },
   { id: 'ob-auto', grp: 'Start', label: 'Existing user, first visit: with automations', hint: 'Each of your four automations becomes a job, and every job belongs to a recurring goal: three goals here. Adjust to leave one out, then Set it up.', need: () => false, setup: () => legacyWorld('auto'), done: () => !!(W.ob && W.ob.done) },
@@ -4077,6 +4340,7 @@ function boot() {
     const el = ev.target; const a = el.dataset && el.dataset.actChange; if (!a) return;
     const m = M();
     if (a.startsWith('jb-')) { jbChange(a, el, m); render(); return; }
+    if ((a === 'first-branch' || a === 'fr-agent') && firstChange(a, el)) { render(); return; }
     if (a === 'goal-autonomy') { m.goals[S.goal].autonomy = el.value; toast('Saved for this goal.'); }
     if (a === 'goal-notify') { m.goals[S.goal].notify = el.value; toast('Saved for this goal.'); }
     if (a === 'set-every') { m.every = +el.value; toast('Saved.'); }
@@ -4109,6 +4373,8 @@ function boot() {
     if (b === 'doneq') { S.doneQ = ev.target.value; render(); }
     if (b === 'pnlq') { S.pnlQ = ev.target.value; render(); }
     if (b.startsWith('jb-')) jbInput(b, ev.target, M());
+    if (b === 'first-name') S.first.name = ev.target.value.trim();
+    if ((b === 'ng-title' || b === 'ng-outcome') && S.ng) { S.ng[b.slice(3)] = ev.target.value; if (b === 'ng-title' && S.ng.err && S.ng.err.title) { delete S.ng.err.title; ev.target.classList.remove('bad'); const er = document.getElementById('ng-err-title'); if (er) er.remove(); } }
     if (b === 'first-text') { S.first.text = ev.target.value; S.firstErr = ''; }
     if (b === 'atq') { S.atQ = ev.target.value; S.atLimit = 40; render(); }
   });
@@ -4124,7 +4390,9 @@ function boot() {
     }
     const t = ev.target;
     if ((ev.key === 'Enter' || ev.key === ' ') && t && t.matches && t.matches('[role="button"][data-act]')) { ev.preventDefault(); act(t); return; }
-    if (ev.key === 'Enter' && t && t.dataset && t.dataset.enter) { ev.preventDefault(); act({ dataset: { act: t.dataset.enter, id: t.dataset.id } }); return; }
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'j' && WSV === 'bar' && S.view === 'home' && W.mgrs[S.mgr]) { ev.preventDefault(); act({ dataset: { act: 'ws-chat' } }); return; }
+    if (ev.key === 'Escape' && S.pws && WSV === 'bar' && S.view === 'home') { act({ dataset: { act: 'ws-chat-close' } }); return; }
+    if (ev.key === 'Enter' && !ev.shiftKey && t && t.dataset && t.dataset.enter) { ev.preventDefault(); act({ dataset: { act: t.dataset.enter, id: t.dataset.id } }); return; }
     if (ev.key === 'Escape' && S.hold) { S.hold = null; render(); return; }
     if (ev.key === 'Escape') { if (S.modal) S.modal = null; else if (S.menu) S.menu = null; else if (S.drawer.length) S.drawer = []; else if (S.armed) S.armed = null; else if (S.view === 'goal' && S.tab !== 'chat') S.tab = 'chat'; else return; render(); }
   });

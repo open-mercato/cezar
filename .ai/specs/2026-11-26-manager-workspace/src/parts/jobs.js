@@ -66,6 +66,7 @@ function jobName(r) {
   if (w.k === 'ask') return w.prompt ? tidyTitle(cut(w.prompt.replace(/[.:].*$/, '').replace(/,? and (tell|let) me\b.*$/i, ''), 44)) : 'New job';
   return ({ 'review-pr': 'Review pull requests', 'nightly-tests': 'Nightly tests', 'smoke-check': 'Smoke test', 'fix-ci': 'Fix CI', 'dependency-updates': 'Dependency updates', 'release-notes': 'Release notes' })[w.wf] || `${w.wf} in ${projLabel(w.proj)}`;
 }
+const jobProjects = (m, r) => (r.goal === '__new' ? (S.ng ? S.ng.projects : []) : ((m.goals[r.goal] || {}).projects || []));
 const projLabel = (p) => (p === '*' ? 'the pull request’s project' : p);
 const wfLight = (w) => w.k === 'task' && !!(JWF.find((x) => x[0] === w.wf) || [])[2];
 function syncJob(r) { r.how = whenText(r.when); r.report = JREP[r.rep][1]; r.next = nextText(r); }
@@ -75,7 +76,7 @@ function ensureJob(m, r) {
   if (!r.rep) r.rep = /only|problem/i.test(r.report || '') ? 'fail' : 'every';
   if (!r.until) r.until = { k: 'goal' };
   if (r.count == null) r.count = 0;
-  if (r.what.k === 'task' && !r.what.proj) { const g = m.goals[r.goal]; r.what.proj = (g && g.projects[0]) || m.projects[0][0]; }
+  if (r.what.k === 'task' && !r.what.proj) { r.what.proj = jobProjects(m, r)[0] || m.projects[0][0]; }
   syncJob(r);
   return r;
 }
@@ -130,8 +131,7 @@ function jobEditor(m, r) {
   } else if (p === 'prompt') {
     b = `<label class="fl" for="jb-prompt">What should the manager do each time?</label><textarea class="inp jprompt" id="jb-prompt" rows="3" data-bind="jb-prompt" data-uc="jb-prompt" placeholder="e.g. Check #2318 and tell me if its checks or reviews changed">${esc(x.prompt || '')}</textarea>${S.jbErr ? `<p class="ferr" role="alert">${esc(S.jbErr)}</p>` : ''}`;
   } else if (p === 'proj') {
-    const g = m.goals[r.goal] || { projects: [] };
-    const ps = [...new Set([...(g.projects || []), ...m.projects.map((q) => q[0])])];
+    const ps = [...new Set([...jobProjects(m, r), ...m.projects.map((q) => q[0])])];
     b = `<div class="jrow"><span class="jw">In</span>${jsel('jb-proj', [...(r.when.k === 'event' ? [['*', 'the pull request’s project']] : []), ...ps.map((q) => [q, q])], x.proj, 'Project')}</div><p class="soft small">One job runs in one project. For another project, add another job.</p>`;
   } else if (p === 'skill') {
     b = `<div class="jopts">${JSKILL.map(([k, l]) => jopt('jb-skill', k || 'none', (x.skill || '') === k, k || 'None', l)).join('')}</div>`;
@@ -180,6 +180,7 @@ function newJobDraft(m, g) {
 }
 function jbCur(m) {
   const ref = S.drawer[S.drawer.length - 1] || ''; const [k, id] = ref.split(':');
+  if (S.view === 'newgoal' && S.ng && S.ng.jf != null) return S.ng.jobs[S.ng.jf];
   if (k === 'jobnew') return S.jbDraft;
   return k === 'rec' ? m.recs[id] : null;
 }
@@ -221,7 +222,7 @@ function jbAct(a, el, m) {
   const r = jbCur(m); const v = el.dataset && el.dataset.v;
   if (a === 'jb-new') { const g = m.goals[S.goal]; if (!g) return true; S.jbDraft = newJobDraft(m, g); openDrawer('jobnew:' + g.id); S.jbEdit = 'prompt'; setTimeout(() => { const i = $('#jb-prompt'); if (i) i.focus(); }, 30); return true; }
   if (!r) return false;
-  const isNew = r === S.jbDraft;
+  const isNew = r === S.jbDraft || !!r.ngDraft;
   const touch = () => { if (isNew) { if (!r.named) r.t = jobName(r); } else { S.flags.jobEdited = true; } syncJob(r); };
   switch (a) {
     case 'jb-edit': S.jbEdit = S.jbEdit === v ? null : v; S.jbErr = ''; if (v === 'prompt') setTimeout(() => { const i = $('#jb-prompt'); if (i) i.focus(); }, 30); break;
@@ -232,7 +233,7 @@ function jbAct(a, el, m) {
       touch(); break;
     }
     case 'jb-ev': r.when = { k: 'event', ev: v }; touch(); break;
-    case 'jb-what': if (v === r.what.k) break; r.what = v === 'ask' ? { k: 'ask', prompt: '' } : { k: 'task', proj: (m.goals[r.goal].projects[0] || m.projects[0][0]), wf: 'quick-task', skill: '' }; if (v === 'ask') S.jbEdit = 'prompt'; touch(); break;
+    case 'jb-what': if (v === r.what.k) break; r.what = v === 'ask' ? { k: 'ask', prompt: '' } : { k: 'task', proj: (jobProjects(m, r)[0] || m.projects[0][0]), wf: 'quick-task', skill: '' }; if (v === 'ask') S.jbEdit = 'prompt'; touch(); break;
     case 'jb-skill': r.what.skill = v === 'none' ? '' : v; touch(); break;
     case 'jb-rep': r.rep = v; touch(); break;
     case 'jb-until': r.until = v === 'goal' ? { k: 'goal' } : v === 'date' ? { k: 'date', date: JDATES[4] } : { k: 'runs', n: 10 }; if (!isNew && r.ended) { r.ended = ''; } touch(); break;
@@ -259,7 +260,7 @@ function jbAct(a, el, m) {
 }
 function jbChange(a, el, m) {
   const r = jbCur(m); if (!r) return;
-  const isNew = r === S.jbDraft; const val = el.value;
+  const isNew = r === S.jbDraft || !!r.ngDraft; const val = el.value;
   if (a === 'jb-every') r.when.n = +val;
   if (a === 'jb-at') r.when.at = val || r.when.at;
   if (a === 'jb-day') r.when.day = val;
@@ -276,6 +277,6 @@ function jbChange(a, el, m) {
 }
 function jbInput(b, el, m) {
   const r = jbCur(m); if (!r) return;
-  if (b === 'jb-prompt') { r.what.prompt = el.value; if (S.jbErr) { S.jbErr = ''; const e = el.parentNode.querySelector('.ferr'); if (e) e.remove(); } if (r === S.jbDraft && !r.named) r.t = jobName(r); }
+  if (b === 'jb-prompt') { r.what.prompt = el.value; if (S.jbErr) { S.jbErr = ''; const e = el.parentNode.querySelector('.ferr'); if (e) e.remove(); } if ((r === S.jbDraft || r.ngDraft) && !r.named) r.t = jobName(r); }
   if (b === 'jb-name') { r.t = el.value || r.t; r.named = true; }
 }
