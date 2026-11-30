@@ -464,3 +464,11 @@ and the review run inside the spec stage, so SDD has no back edge before Impleme
 matter for Verify `fail → implement`, rejected human gates and project frameworks. A card compiled
 before the update keeps its eight-stage graph (`frameworkHash` snapshot) and runs on the framework
 files of its own branch.
+
+**Ship stages and dropped stages (2026-11-30).** A framework stage may carry `ship: true` (trailing
+stages only, schema-checked): it runs inside the board's Ship column and the wizard's Ship step,
+ahead of the human merge, and its files are listed in the Ship panel. The card snapshots them as
+`card.shipStages`. SDD marks `archive`; when om-sdd folds archiving into a ship stage, only the
+built-in changes. The board's stage columns are the active framework's only — a card in a stage
+the framework no longer has (an eight-stage SDD card at Validate) sits in the nearest earlier
+column it shares, instead of growing a column per retired stage.

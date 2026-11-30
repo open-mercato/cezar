@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { RunRecord } from '@open-mercato/cezar-api-client'
 import {
-  boardStages,
+  boardColumnOf,
   cardColumn,
   cardHeadline,
   cardMoves,
@@ -37,9 +37,19 @@ describe('card columns', () => {
     expect(cardColumn(cardRun({ status: 'done' }))).toBe('done')
   })
 
-  it('takes stage columns from the active framework, then any stage an older card still has', () => {
-    const old = cardRun({}, { stageOrder: ['discover', 'plan', 'build'] })
-    expect(boardStages(ORDER, [cardRun(), old])).toEqual(['plan', 'build', 'review', 'discover'])
+  it('places a card from a stage the framework dropped in the nearest earlier column it shares', () => {
+    const old = (stage: string) => cardRun({ status: 'failed' }, { stage, stageOrder: ['discover', 'plan', 'secure', 'validate', 'build', 'review'] })
+    expect(boardColumnOf(old('validate'), ORDER)).toBe('stage:plan')
+    expect(boardColumnOf(old('build'), ORDER)).toBe('stage:build')
+    expect(boardColumnOf(old('discover'), ORDER)).toBe('stage:plan')
+  })
+
+  it('puts a card running a ship stage in Ship, before its review', () => {
+    const archiving = cardRun({ status: 'running' }, { stage: 'archive', stageOrder: [...ORDER, 'archive'], shipStages: ['archive'] })
+    expect(cardColumn(archiving)).toBe('ship')
+    expect(cardColumn({ ...archiving, card: { ...archiving.card, shipStages: undefined } })).toBe('stage:archive')
+    const moves = cardMoves(archiving).map((m) => m.id)
+    expect(moves).toEqual(['rerun:plan', 'rerun:build', 'rerun:review'])
   })
 
   it('labels the stage chip with its position among the card’s stages', () => {

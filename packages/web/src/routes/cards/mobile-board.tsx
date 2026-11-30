@@ -50,6 +50,7 @@ function chipLabel(column: BoardColumn, total: number, needYou: number): string 
 export function MobileBoard({
   cards,
   activeStages,
+  shipStages,
   names,
   wip,
   framework,
@@ -61,6 +62,7 @@ export function MobileBoard({
 }: {
   cards: readonly CardRun[]
   activeStages: readonly string[]
+  shipStages?: readonly string[]
   names?: StageNames
   wip?: ReadonlyMap<string, number>
   framework?: { name: string; source: string }
@@ -84,7 +86,7 @@ export function MobileBoard({
   const matches = (run: CardRun) =>
     (!needOnly || needsYou(run)) && (!needle || run.card.title.toLowerCase().includes(needle) || Boolean(run.card.issue?.ref.toLowerCase().includes(needle)))
   // Built from every card, then filtered, so a filter never removes a column under the strip.
-  const all = boardColumns(cards, activeStages, names, wip)
+  const all = boardColumns(cards, activeStages, names, wip, shipStages)
   const columns = filtered ? all.map((c) => ({ ...c, cards: c.cards.filter(matches) })) : all
   const ready = all.find((c) => c.id === 'ready')?.cards ?? []
 
@@ -326,7 +328,11 @@ export function MobileBoard({
               inert={!selected}
               className="flex w-full shrink-0 snap-start snap-always flex-col gap-2 overflow-y-auto overscroll-y-contain px-3 pt-3 pb-24"
             >
-              {column.id === 'ship' ? <p className="text-meta text-muted-foreground">A person merges what lands here.</p> : null}
+              {column.id === 'ship' ? (
+                <p className="text-meta text-muted-foreground">
+                  {column.note && column.note !== 'human merges' ? `Runs ${column.note.replace(/ → human merges$/, '')}, then a person merges.` : 'A person merges what lands here.'}
+                </p>
+              ) : null}
               {column.cards.length === 0 ? (
                 <p data-slot="column-empty" className="rounded-md border border-dashed border-border px-3 py-6 text-center text-label text-muted-foreground">
                   {emptyLine(column, filtered)}

@@ -152,6 +152,12 @@ describe('framework file schema', () => {
     expect(issues({ ...base, stages: [{ id: 'a', skipUnless: 'ui' }] }).join()).toMatch(/boolean card field/);
     expect(issues({ ...base, stages: [{ id: 'a', gate: { kind: 'framework', approve: null } }] }).join()).toMatch(/state.command/);
     expect(issues({ ...base, stages: [{ id: 'a', verdicts: ['done'] }] }).join()).toMatch(/cannot be named/);
+    expect(issues({ ...base, stages: [{ id: 'a', ship: true }, { id: 'b' }] }).join()).toMatch(/only the last stages can run in Ship/);
+    expect(issues({ ...base, stages: [{ id: 'a' }, { id: 'b', ship: true }] })).toEqual([]);
+  });
+
+  it('SDD archives inside Ship', () => {
+    expect(builtin('open-mercato-sdd').stages.filter((s) => s.ship).map((s) => s.id)).toEqual(['archive']);
   });
 
   it('an unbounded back edge cannot be written: every one compiles through a loop the validator accepts', () => {

@@ -40,7 +40,7 @@ const column = (id: string) => document.querySelector(`[data-slot="board-column"
 const tile = (id: string) => document.querySelector(`[data-slot="card-tile"][data-run-id="${id}"]`) as HTMLElement
 
 describe('card board', () => {
-  it('builds its columns from the framework’s stages, between Backlog/Ready and Ship/Done', () => {
+  it('builds its columns from the framework’s stages, between Backlog/Ready and Ship/Done; a dropped stage gets no column', () => {
     const cards = [
       cardRun({ id: 'h', status: 'queued' }, { held: true }),
       cardRun({ id: 'r', status: 'queued' }),
@@ -53,18 +53,24 @@ describe('card board', () => {
       ['ready', ['r']],
       ['stage:plan', ['p']],
       ['stage:build', []],
-      ['stage:review', []],
-      ['stage:archive', ['old']],
+      ['stage:review', ['old']],
       ['ship', ['s']],
       ['done', []],
     ])
 
     board(cards)
     const titles = [...document.querySelectorAll('[data-slot="board-column"]')].map((c) => c.getAttribute('aria-label'))
-    expect(titles).toEqual(['Backlog', 'Ready', 'Plan', 'Build', 'Review', 'Archive', 'Ship', 'Done'])
+    expect(titles).toEqual(['Backlog', 'Ready', 'Plan', 'Build', 'Review', 'Ship', 'Done'])
     expect(column('stage:build').textContent).toContain('WIP 0/2')
     expect(screen.getByText('Autopick on · 1/4 slots')).toBeTruthy()
     expect(screen.getByText('+ 4 other tasks · in the List')).toBeTruthy()
+  })
+
+  it('runs ship stages inside the Ship column, ahead of the merge', () => {
+    const archiving = cardRun({ id: 'a' }, { stageOrder: ['plan', 'build', 'archive'], stage: 'archive', shipStages: ['archive'] })
+    const columns = boardColumns([archiving], ['plan', 'build', 'archive'], NAMES, undefined, ['archive'])
+    expect(columns.map((c) => c.id)).toEqual(['backlog', 'ready', 'stage:plan', 'stage:build', 'ship', 'done'])
+    expect(columns.find((c) => c.id === 'ship')).toMatchObject({ note: 'archive → human merges', cards: [archiving] })
   })
 
   it('says where the framework came from (D6)', () => {

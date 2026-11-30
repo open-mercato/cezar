@@ -58,6 +58,8 @@ export const frameworkStageSchema = z.object({
   loopMax: z.number().int().positive().max(10).optional(),
   /** A boolean card field; the stage is not compiled when it is false. */
   skipUnless: fieldName.optional(),
+  /** Runs inside the board's Ship column, ahead of the human merge (e.g. archiving). Trailing stages only. */
+  ship: z.boolean().optional(),
 });
 export type FrameworkStage = z.infer<typeof frameworkStageSchema>;
 
@@ -123,6 +125,9 @@ export const frameworkFileSchema = z
       if (s.gate?.kind === 'framework' && !fw.state) {
         ctx.addIssue({ code: 'custom', path: [...at, 'gate'], message: `stage "${s.id}": a framework gate needs the framework's state.command` });
       }
+      if (s.ship && fw.stages.slice(i + 1).some((later) => !later.ship)) {
+        ctx.addIssue({ code: 'custom', path: [...at, 'ship'], message: `stage "${s.id}": only the last stages can run in Ship` });
+      }
       if (s.skipUnless && fields.get(s.skipUnless)?.type !== 'boolean') {
         ctx.addIssue({ code: 'custom', path: [...at, 'skipUnless'], message: `stage "${s.id}": skipUnless must name a boolean card field` });
       }
@@ -168,7 +173,7 @@ export const frameworkSummarySchema = z.object({
   source: frameworkSourceSchema,
   /** Project files only: repo-relative path of the YAML. */
   path: z.string().optional(),
-  stages: z.array(z.object({ id: z.string(), name: z.string() })),
+  stages: z.array(z.object({ id: z.string(), name: z.string(), ship: z.literal(true).optional() })),
   /** How many stages have their skill/command in this repo (stages with neither count as found). */
   availability: z
     .object({

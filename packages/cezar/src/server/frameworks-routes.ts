@@ -139,7 +139,7 @@ export function frameworksRoutes(deps: FrameworksRoutesDeps) {
               ...(fw?.provisional !== undefined ? { provisional: fw.provisional } : {}),
               source: f.source,
               ...(f.path ? { path: relative(root, f.path) } : {}),
-              stages: fw ? fw.stages.map((s) => ({ id: s.id, name: s.name ?? s.id })) : [],
+              stages: fw ? fw.stages.map((s) => ({ id: s.id, name: s.name ?? s.id, ...(s.ship ? { ship: true as const } : {}) })) : [],
               ...(fw
                 ? {
                     availability: {

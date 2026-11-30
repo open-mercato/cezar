@@ -58,7 +58,9 @@ export function TasksBoardRoute({ layoutToggle }: { layoutToggle?: React.ReactNo
   const cards = React.useMemo(() => (all ?? []).filter((run) => isCard(run) && !run.archived) as CardRun[], [all])
   const otherCount = React.useMemo(() => (all ?? []).filter((run) => !isCard(run) && !run.archived).length, [all])
   const names = React.useMemo(() => stageNamesOf(frameworks.data, activeId), [frameworks.data, activeId])
-  const activeStages = React.useMemo(() => frameworks.data?.frameworks.find((f) => f.id === activeId)?.stages.map((s) => s.id) ?? [], [frameworks.data, activeId])
+  const activeFw = frameworks.data?.frameworks.find((f) => f.id === activeId)
+  const activeStages = React.useMemo(() => activeFw?.stages.map((s) => s.id) ?? [], [activeFw])
+  const shipStages = React.useMemo(() => activeFw?.stages.filter((s) => s.ship).map((s) => s.id) ?? [], [activeFw])
   const wip = React.useMemo(() => wipLimits(active.data?.framework), [active.data])
   const busy = (all ?? []).filter((run) => run.status === 'running').length
   const max = config.data?.resources.maxParallel
@@ -166,6 +168,7 @@ export function TasksBoardRoute({ layoutToggle }: { layoutToggle?: React.ReactNo
         <MobileBoard
           cards={cards}
           activeStages={activeStages}
+          shipStages={shipStages}
           names={names}
           wip={wip}
           framework={frameworkSource(frameworks.data)}
@@ -187,6 +190,7 @@ export function TasksBoardRoute({ layoutToggle }: { layoutToggle?: React.ReactNo
       <CardBoard
         cards={cards}
         activeStages={activeStages}
+        shipStages={shipStages}
         names={names}
         wip={wip}
         frameworkLine={frameworkSourceLine(frameworks.data)}
@@ -259,6 +263,7 @@ function moveFocus(board: HTMLElement, from: HTMLElement, key: string): boolean 
 export function CardBoard({
   cards,
   activeStages,
+  shipStages,
   names,
   wip,
   frameworkLine,
@@ -270,6 +275,7 @@ export function CardBoard({
 }: {
   cards: readonly CardRun[]
   activeStages: readonly string[]
+  shipStages?: readonly string[]
   names?: StageNames
   wip?: ReadonlyMap<string, number>
   frameworkLine: string
@@ -285,7 +291,7 @@ export function CardBoard({
   const boardRef = React.useRef<HTMLDivElement>(null)
   const needle = filter.trim().toLowerCase()
   const shown = needle ? cards.filter((run) => run.card.title.toLowerCase().includes(needle) || run.card.issue?.ref.toLowerCase().includes(needle)) : cards
-  const columns = boardColumns(shown, activeStages, names, wip)
+  const columns = boardColumns(shown, activeStages, names, wip, shipStages)
   const needYou = cards.filter(needsYou).length
 
   const drop = (column: CardColumnId, readyIndex?: number) => {
@@ -389,7 +395,7 @@ export function CardBoard({
                 </span>
               ) : null}
               {column.id === 'ready' ? <span className="ml-auto text-micro text-soft-foreground">pickup ↓</span> : null}
-              {column.id === 'ship' ? <span className="ml-auto text-micro text-soft-foreground">human merges</span> : null}
+              {column.note ? <span className="ml-auto text-micro text-soft-foreground">{column.note}</span> : null}
             </header>
             {column.cards.map((run, i) => (
               <CardTile

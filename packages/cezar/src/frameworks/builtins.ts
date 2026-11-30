@@ -91,6 +91,7 @@ stages:
     name: Archive
     skill: om-sdd-archive
     precheck: ${SDD} gate archive
+    ship: true
 `;
 
 const OPENSPEC_FW = `id: openspec

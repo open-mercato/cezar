@@ -22,7 +22,10 @@ export const stageColumn = (stage: string): CardColumnId => `stage:${stage}`
 export const columnStage = (column: CardColumnId): string | undefined =>
   column.startsWith('stage:') ? column.slice('stage:'.length) : undefined
 
-/** Where a card sits on the board. Ship is the run's own review gate (spec § Compilation). */
+/** A stage that runs inside the Ship column, ahead of the merge (framework `ship: true`). */
+export const isShipStage = (run: CardRun, stage: string): boolean => run.card.shipStages?.includes(stage) === true
+
+/** Where a card sits on the board. Ship is the run's own review gate (spec § Compilation), plus its ship stages. */
 export function cardColumn(run: CardRun): CardColumnId {
   if (cardNotStarted(run)) return run.card.held ? 'backlog' : 'ready'
   switch (run.status) {
@@ -32,15 +35,21 @@ export function cardColumn(run: CardRun): CardColumnId {
     case 'cancelled':
       return 'done'
     default:
-      return stageColumn(run.card.stage)
+      return isShipStage(run, run.card.stage) ? 'ship' : stageColumn(run.card.stage)
   }
 }
 
-/** The stage columns: the active framework's stages, then any stage only an older card still has. */
-export function boardStages(activeStages: readonly string[], cards: readonly CardRun[]): string[] {
-  const out = [...activeStages]
-  for (const run of cards) for (const stage of run.card.stageOrder) if (!out.includes(stage)) out.push(stage)
-  return out
+/**
+ * The column a card is drawn in when the board's columns are `stages`: a stage the active framework
+ * no longer has (an older card's) falls back to the nearest earlier one the card shares with it.
+ */
+export function boardColumnOf(run: CardRun, stages: readonly string[]): CardColumnId {
+  const column = cardColumn(run)
+  const stage = columnStage(column)
+  if (stage === undefined || stages.includes(stage) || !stages.length) return column
+  const order = run.card.stageOrder
+  for (let i = order.indexOf(stage) - 1; i >= 0; i--) if (stages.includes(order[i]!)) return stageColumn(order[i]!)
+  return stageColumn(stages[0]!)
 }
 
 /** Ready order (D2): `card.order`, then creation — the order the scheduler drains. */
@@ -50,11 +59,11 @@ export function compareReady(a: CardRun, b: CardRun): number {
   return oa !== ob ? oa - ob : a.createdAt.localeCompare(b.createdAt)
 }
 
-/** Cards grouped by column, each column in its display order. */
-export function cardsByColumn(cards: readonly CardRun[]): Map<CardColumnId, CardRun[]> {
+/** Cards grouped by column, each column in its display order; `stages` places older cards (`boardColumnOf`). */
+export function cardsByColumn(cards: readonly CardRun[], stages?: readonly string[]): Map<CardColumnId, CardRun[]> {
   const map = new Map<CardColumnId, CardRun[]>()
   for (const run of cards) {
-    const column = cardColumn(run)
+    const column = stages ? boardColumnOf(run, stages) : cardColumn(run)
     const list = map.get(column) ?? []
     list.push(run)
     map.set(column, list)
@@ -269,7 +278,8 @@ export function cardMoves(run: CardRun, ctx: { names?: StageNames; ready?: reado
   const next = from.startsWith('stage:') ? nextStage(run, run.card.stage) : undefined
   if (next) out.push(ask('approve', `Approve & continue → ${stageName(names, next)}`, stageColumn(next)))
   const order = run.card.stageOrder
-  const before = from === 'ship' || from === 'done' ? order : order.slice(0, Math.max(0, order.indexOf(run.card.stage)))
+  const inShipStage = from === 'ship' && run.status !== 'review'
+  const before = (from === 'ship' && !inShipStage) || from === 'done' ? order : order.slice(0, Math.max(0, order.indexOf(run.card.stage)))
   for (const stage of before) out.push(ask(`rerun:${stage}`, `Re-run from ${stageName(names, stage)}`, stageColumn(stage)))
   return out
 }

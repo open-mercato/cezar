@@ -48,6 +48,8 @@ export const runCardSchema = z.object({
   stages: z.record(z.string(), cardStageStatusSchema),
   /** Column order snapshot: the framework's stages at creation. */
   stageOrder: z.array(z.string()),
+  /** Stages that run inside the Ship column (framework `ship: true`), snapshotted with `stageOrder`. */
+  shipStages: z.array(z.string()).optional(),
   /** Backlog (D2): the scheduler skips a held card. */
   held: z.boolean().optional(),
   order: z.number().optional(),

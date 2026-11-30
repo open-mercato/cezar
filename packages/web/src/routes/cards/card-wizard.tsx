@@ -21,6 +21,7 @@ import {
   wantsRecheck,
   inConversation,
   isCard,
+  isShipStage,
   nextStage,
   openGate,
   RERUNNABLE,
@@ -209,6 +210,11 @@ export function CardWizard({
   const started = run.startedAt ?? run.createdAt
   const minutes = Math.max(0, Math.round(((run.finishedAt ? Date.parse(run.finishedAt) : Date.now()) - Date.parse(started)) / 60_000))
   const order = run.card.stageOrder
+  // Ship stages (framework `ship: true`, e.g. SDD Archive) are drawn inside the Ship step.
+  const steps = order.filter((s) => !isShipStage(run, s))
+  const shipStages = order.filter((s) => isShipStage(run, s))
+  const inShipStage = current !== SHIP && isShipStage(run, run.card.stage)
+  const shipSelected = selected === SHIP || isShipStage(run, selected)
   const round = cardRound(run)
   // The stretch the card already walked once: from its stage to the furthest it reached (spec § Rounds).
   const walkedFrom = round ? order.indexOf(run.card.stage) : -1
@@ -240,13 +246,18 @@ export function CardWizard({
 
       <nav aria-label="Stages" className="overflow-x-auto px-3 md:px-5">
         <ol data-slot="card-stepper" className="flex min-w-max items-start pt-4 pb-2">
-          {[...order, SHIP].map((stage, i) => {
+          {[...steps, SHIP].map((stage, i) => {
             const ship = stage === SHIP
-            const state: StepState = ship ? (run.status === 'review' ? 'waiting' : run.status === 'done' ? 'done' : 'pending') : stepState(run, stage)
-            const isCur = ship ? current === SHIP : stage === run.card.stage && current !== SHIP
-            const glyph = ship ? (state === 'done' ? '✓' : String(order.length + 1)) : stepGlyph(run, stage, state, i)
-            const sub = ship ? '🧑 human' : stepSub(run, stage, state, stageDef(stage))
-            const last = i === order.length
+            const state: StepState = ship
+              ? inShipStage
+                ? stepState(run, run.card.stage)
+                : run.status === 'review' ? 'waiting' : run.status === 'done' ? 'done' : 'pending'
+              : stepState(run, stage)
+            const isCur = ship ? current === SHIP || inShipStage : stage === run.card.stage && current !== SHIP
+            const isSel = ship ? shipSelected : selected === stage
+            const glyph = ship ? (state === 'done' ? '✓' : String(steps.length + 1)) : stepGlyph(run, stage, state, i)
+            const sub = ship ? [...shipStages.map((s) => name(s).toLowerCase()), '🧑 human'].join(' → ') : stepSub(run, stage, state, stageDef(stage))
+            const last = i === steps.length
             return (
               <li key={stage} className="relative flex w-[108px] shrink-0 flex-col items-center">
                 {last ? null : (
@@ -265,8 +276,8 @@ export function CardWizard({
                   type="button"
                   data-stage={ship ? 'ship' : stage}
                   data-state={state}
-                  aria-current={selected === stage ? 'step' : undefined}
-                  onClick={() => setSelected(stage)}
+                  aria-current={isSel ? 'step' : undefined}
+                  onClick={() => setSelected(ship && inShipStage ? run.card.stage : stage)}
                   className="group flex flex-col items-center gap-1.5 rounded-md px-1 pb-1 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                 >
                   <span
@@ -274,7 +285,7 @@ export function CardWizard({
                     className={cn(
                       'relative z-[1] inline-flex size-7 items-center justify-center rounded-full border-2 text-label font-bold',
                       DOT_TONE[state],
-                      selected === stage && 'ring-2 ring-ring/40 ring-offset-2 ring-offset-background',
+                      isSel && 'ring-2 ring-ring/40 ring-offset-2 ring-offset-background',
                     )}
                   >
                     {glyph}
@@ -284,7 +295,7 @@ export function CardWizard({
                       </span>
                     ) : null}
                   </span>
-                  <span className={cn('text-center text-label', isCur || selected === stage ? 'font-semibold text-foreground' : 'text-muted-foreground group-hover:text-foreground')}>
+                  <span className={cn('text-center text-label', isCur || isSel ? 'font-semibold text-foreground' : 'text-muted-foreground group-hover:text-foreground')}>
                     {ship ? 'Ship' : name(stage)}
                   </span>
                   {sub ? <span className="-mt-1 text-micro text-soft-foreground">{sub}</span> : null}
@@ -396,6 +407,14 @@ function StageBody({
               ? 'This card has shipped.'
               : 'Ship is the run’s own review gate — the card reaches it after its last stage.'}
         </p>
+        {run.card.stageOrder.filter((s) => isShipStage(run, s)).map((id) => (
+          <div key={id} data-slot="card-ship-stage" data-stage={id} className="mt-3 border-t border-border pt-3">
+            <p className="mb-1 text-label font-medium text-foreground">
+              {name(id)} · {displayStageStatus(run, id) ?? 'pending'}
+            </p>
+            <StageFacts run={run} stageId={id} stage={framework?.stages.find((st) => st.id === id)} />
+          </div>
+        ))}
       </Panel>
     )
   }

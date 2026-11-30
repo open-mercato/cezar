@@ -9397,6 +9397,7 @@ export class RunManager {
       stage: included[0]!.id,
       stages: initialCardStages(fw, skipped),
       stageOrder: ids,
+      ...(fw.stages.some((s) => s.ship) ? { shipStages: fw.stages.filter((s) => s.ship).map((s) => s.id) } : {}),
       held: !ready,
       order: this.nextCardOrder(),
       ...(input.autonomous ? { autonomous: true } : {}),
