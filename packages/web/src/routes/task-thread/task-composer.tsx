@@ -3,6 +3,7 @@ import { useMemo, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { useSkills } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { Composer } from '@/components/composer/composer'
+import type { ComposerOptionRow } from '@/components/composer/composer-options'
 import { toast } from '@/components/ui/toaster'
 import { Link } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
@@ -12,6 +13,7 @@ import { useDeliverPrompt } from './deliver-prompt'
 import { DiffCommentChips } from './diff-comment-chips'
 import {
   commentsRideWith,
+  isLineComment,
   slashCommandOf,
   messageWithReview,
   type DiffComment,
@@ -65,7 +67,7 @@ export function TaskComposer({
   // a 409 refetches it and, when the truth names the other endpoint, delivers there instead.
   const deliverPrompt = useDeliverPrompt(run, continueAction.continueWith)
 
-  const hasDiffComments = diffComments.comments.length > 0
+  const hasDiffComments = diffComments.all.length > 0
   // Only to tell a registry skill from a backend's own slash command (`commentsRideWith`) —
   // fetched only while there are comments to protect.
   const skillCatalog = useSkills(hasDiffComments)
@@ -85,18 +87,22 @@ export function TaskComposer({
   const providerBlocked = activeProviderBlocked || continuationProviderBlocked
   const providerReason = activeProviderBlocked ? activeProvider.reason : continueAction.reason
 
-  // The chat box always names its engine: the editable pills when a Continue can choose one,
-  // the same chips read-only otherwise (a live session cannot switch mid-turn).
-  const footerStatus = continuable ? continueAction.pills : (
-    <>
-      {providerBlocked && !continueAction.providerPending ? (
-        <Link to="/settings/agents#providers" className="text-xs font-medium text-foreground underline underline-offset-4">
-          Configure providers
-        </Link>
-      ) : null}
-      <RunEnginePills run={run} />
-    </>
-  )
+  // The chat box always names its engine (design Proposal 5: one `agent · model` chip in the
+  // control row): the editable pickers when a Continue can choose one, the same chip read-only
+  // otherwise (a live session cannot switch mid-turn). Effort, the one setting that is not a
+  // value pill, lives behind Options — only while a Continue can change it.
+  const engineChip = continuable ? continueAction.engine : <RunEnginePills run={run} />
+  const footerStatus = providerBlocked && !continueAction.providerPending ? (
+    <Link to="/settings/agents#providers" className="text-xs font-medium text-foreground underline underline-offset-4">
+      Configure providers
+    </Link>
+  ) : undefined
+  const optionRows: ComposerOptionRow[] = continuable
+    ? [
+        { id: 'engine', label: 'Agent · model', control: continueAction.engine },
+        ...(continueAction.effortOffered ? [{ id: 'effort', label: 'Effort', control: continueAction.effort }] : []),
+      ]
+    : []
   // While the agent is working, the empty box's send button is ■ Stop — where the reader is
   // looking when they decide the agent is going the wrong way. `waiting` is not "working": the
   // agent is waiting on the reader, so there the button stays a reply (Finish closes the session).
@@ -125,7 +131,8 @@ export function TaskComposer({
           try {
             return await draft.submit<unknown>(() => {
               if (hasDiffComments && !commentsRideWith(text, skillNames)) {
-                toast(`Diff comments kept — /${slashCommandOf(text)} is a command, so they go with your next message.`)
+                const kept = diffComments.all.every(isLineComment) ? 'Diff comments' : 'Comments'
+                toast(`${kept} kept — /${slashCommandOf(text)} is a command, so they go with your next message.`)
                 return deliverPrompt(text, images)
               }
               return diffComments.submit(async (held) => deliverPrompt(messageWithReview(text, held), images))
@@ -138,7 +145,7 @@ export function TaskComposer({
           hasDiffComments ?
             <DiffCommentChips
               runId={run.id}
-              comments={diffComments.comments}
+              comments={diffComments.all}
               onRemove={diffComments.remove}
               onOpen={onOpenComment}
             />
@@ -148,9 +155,13 @@ export function TaskComposer({
         // Only reachable now by a closed run with NO session to resume — which is exactly the one
         // case where Continue is not on offer either.
         disabledReason={providerBlocked ? providerReason : 'Session closed — no session to resume.'}
-        // The engine pills ride the enabled footer, so the picked runner/model and the typed prompt
-        // reach `POST /continue` in one request.
+        // The engine chip rides the enabled control row, so the picked runner/model and the typed
+        // prompt reach `POST /continue` in one request.
+        footerStart={engineChip}
         footerEnd={footerStatus}
+        // The same labelled panel /new opens, under the same trigger; nothing here is remembered
+        // per project, so the eyebrow is just its name.
+        options={{ eyebrow: 'Options', rows: optionRows }}
         // Continuing with nothing typed is the legacy one-click Continue, and pending diff comments
         // are a message on their own.
         allowEmptySubmit={continuable || hasDiffComments}

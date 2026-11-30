@@ -85,6 +85,24 @@ never its name, prompt or filters), `automation_toggled` (`enabled`, `paused`), 
 and global skills, projects with their own skills repos, and tracker connections this machine has
 — counts only, and only those above zero.
 
+Manager mode, never a manager's name, instructions, messages or projects: `manager_mode_opened`
+(how you got there — `sidebar`, `bottom_bar`, `palette`, `phone_default`, `deep_link`,
+`notification`, `task_card`, `other`), `manager_created` (whether it was your first, `all` or
+`some` projects, watching `on`/`off`, and the agent — e.g. `yes:all:on:claude`),
+`manager_deleted` (its age in days: `0`, `1-6`, `7-29`, `30+`), `manager_settings_changed`
+(`watch`, `runner`, `model`, `notify`, `projects`, `jobs`, `persona`, `connectors`, `confirm`), `manager_chat_opened`
+(`list`, `sidebar`, `notification`, `task_card`, `auto`, `other`), `manager_message_sent` (typed,
+a question card's answer or a command chip; with attachments or not; phone or desktop — e.g.
+`composer:no:desktop`), `manager_turn_completed` (`user`, `watch` or `job`, and `ok`, `error` or
+`stopped`), `manager_task_started` (`builtin` or `custom` workflow, never its name),
+`manager_action_proposed` (`merge`, `automation`, `job`, `connector` — never which connector or tool), `manager_action_decided` (that, plus
+`approve`, `reject` or `dismiss`), `manager_question_answered` (`card`, `typed`) and
+`manager_notification_clicked` (`approval`, `question`, `important`).
+
+Timings, sent in a batch at most every 15 seconds with no index key: `manager_turn` (how long a
+manager turn ran; its trigger and agent) and `manager_action_decision` (how long a proposal waited
+for your decision, capped at 24 hours).
+
 Error reports carry the error type, message and stack with your home directory, working
 directory, temp directory and registered project roots replaced by `~`, `<repo>` and `<tmp>`,
 plus technical context: build, uptime, memory, route shape, browser engine, enabled feature flags.
@@ -114,6 +132,24 @@ error code, output sizes, whether it was JSON, how the binary was found (an over
 location or `PATH`, and its extension) and the CLI's `--version`. Never its output.
 
 `cezar telemetry inspect` prints the envelope an event would carry, without sending it.
+
+### Unclean shutdowns
+
+A process killed outright (SIGKILL, an out-of-memory kill) runs no handler and cannot report
+itself. So a running cockpit keeps a small marker, `~/.cezar/telemetry/live/<pid>-<host>.json` (the
+host part is a hash of a local machine id, never sent in telemetry, so containers or hosts sharing
+a home stay apart), with its
+version, start time, memory and number of running tasks. The marker is refreshed every minute and
+deleted on every exit Node sees, a closed terminal included. When the next cockpit starts and
+finds a marker whose process is gone, it reports an `UncleanShutdown` (code `unclean_shutdown`)
+under the dead build's own version, carrying those numbers. When the desktop app's
+`~/.cezar/logs/cockpit.log` exists, the report also carries the time of that process's last output
+line and the app's own start/stop lines, rewritten without paths. It never sends what the cockpit
+printed. Nothing is sent when the machine restarted since the marker's last update, or when the
+desktop app stopped the process itself (a quit, a restart) or already saw it end and reported it.
+Under the desktop app, a cockpit whose shell disappeared without stopping it first reports
+`SupervisorGone` (code `supervisor_gone`) before shutting down. Without a yes, the marker is still
+kept and cleaned up, and nothing is sent.
 
 ### The desktop shell
 

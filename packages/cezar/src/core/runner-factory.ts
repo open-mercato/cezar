@@ -12,6 +12,7 @@ import { PiRunner } from './pi-runner.ts';
 import { OmpRpcRunner } from './omp-rpc-runner.ts';
 import { AntigravityRunner } from './antigravity-runner.ts';
 import { diskFloorRefusal } from '../disk-space.ts';
+import { instructSpec } from './global-instructions.ts';
 
 /**
  * The single place that maps a backend id onto a concrete runner. Everything
@@ -67,8 +68,37 @@ export function missingWorkingDirectoryMessage(backend: string, cwd: string): st
  * Node reports the missing cwd as the binary's ENOENT ("`claude` not found on PATH — install …").
  * Wraps by prototype so each runner's own state and extra members stay reachable.
  */
+/**
+ * Which backends can keep a read-only task read-only (AGENT_PROTOCOL.md). A Record, so a new
+ * runner does not compile until someone decides. Kimi runs Edit and Write without asking, and
+ * neither omp nor Antigravity has a verified read-only control, so those refuse the task.
+ */
+const READ_ONLY_ENFORCED: Record<AgentBackend, boolean> = {
+  claude: true,
+  'claude-cli': true,
+  codex: true,
+  opencode: true,
+  cursor: true,
+  pi: true,
+  junie: true,
+  copilot: true,
+  gemini: true,
+  kimi: false,
+  omp: false,
+  antigravity: true,
+};
+
+export function canEnforceReadOnly(backend: AgentBackend): boolean {
+  return READ_ONLY_ENFORCED[backend];
+}
+
+export function readOnlyUnsupportedMessage(backend: string): string {
+  return `${backend} cannot keep a read-only task from changing the repository, so cezar will not start it there. Pick another agent for this task.`;
+}
+
 function guardWorkingDirectory(runner: AgentRunner): AgentRunner {
   const check = (spec: AgentRunSpec): void => {
+    if (spec.enforceReadOnly && !READ_ONLY_ENFORCED[runner.backend]) throw new Error(readOnlyUnsupportedMessage(runner.backend));
     if (!existsSync(spec.cwd)) throw new Error(missingWorkingDirectoryMessage(runner.backend, spec.cwd));
     const lowDisk = diskFloorRefusal(runner.backend, spec.cwd);
     if (lowDisk) throw new Error(lowDisk);
@@ -76,7 +106,8 @@ function guardWorkingDirectory(runner: AgentRunner): AgentRunner {
   const guarded = Object.create(runner) as AgentRunner;
   guarded.startSession = function (spec, onEvent, opts) {
     check(spec);
-    return runner.startSession.call(this, spec, onEvent, opts);
+    // The one place every model call passes, so no caller can forget Settings → Global instructions.
+    return runner.startSession.call(this, instructSpec(spec), onEvent, opts);
   };
   guarded.run = function (spec, onEvent) {
     try {
@@ -84,7 +115,7 @@ function guardWorkingDirectory(runner: AgentRunner): AgentRunner {
     } catch (err) {
       return Promise.reject(err);
     }
-    return runner.run.call(this, spec, onEvent);
+    return runner.run.call(this, instructSpec(spec), onEvent);
   };
   return guarded;
 }

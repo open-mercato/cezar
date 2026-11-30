@@ -10,6 +10,7 @@
  */
 
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { installHintCommand } from './agent-install.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -90,12 +91,14 @@ export type BuildCursorArgsInput = {
   userPrompt: string;
   systemPrompt?: string;
   model?: string;
+  enforceReadOnly?: boolean;
 };
 
 /** CLI argv for headless write mode (prompt is the final positional). */
 export function buildCursorArgs(input: BuildCursorArgsInput): string[] {
   const prompt = prependSystemPrompt(input.systemPrompt, input.userPrompt);
-  const args = ['-p', '--force', '--trust', '--output-format', 'stream-json'];
+  // `--force` is what lets it run anything, so ask mode goes without it.
+  const args = ['-p', ...(input.enforceReadOnly ? ['--mode', 'ask'] : ['--force']), '--trust', '--output-format', 'stream-json'];
   if (input.model?.trim()) {
     args.push('--model', input.model.trim());
   }
@@ -128,7 +131,7 @@ function wrapSpawnError(err: unknown, bin: string): Error {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ENOENT') {
     return new Error(
-      `\`${bin}\` not found on PATH — install the Cursor CLI (curl https://cursor.com/install -fsS | bash) and run \`agent login\` (or set CEZ_CURSOR_AGENT_BIN)`,
+      `\`${bin}\` not found on PATH — install the Cursor CLI (${installHintCommand('cursor')}) and run \`agent login\` (or set CEZ_CURSOR_AGENT_BIN)`,
     );
   }
   return err instanceof Error ? err : new Error(String(err));
@@ -174,6 +177,7 @@ export class CursorAgentRunner implements AgentRunner {
       userPrompt: spec.userPrompt,
       systemPrompt: spec.systemPrompt,
       model: spec.model,
+      ...(spec.enforceReadOnly ? { enforceReadOnly: true } : {}),
     });
 
     let child: ChildProcessWithoutNullStreams;

@@ -798,14 +798,75 @@ describe('workspace projects API', () => {
       expect((await getProjects()).projects.map((p) => p.id)).toContain(other.id);
       expect(contexts.peek(other.id)).toBeDefined();
 
-      // Settle the run and the same call succeeds — the 409 is about live work, not about the
-      // project having history.
-      ctx!.store.updateRun(run.id, { status: 'done' });
+      // An idle park has no process to strand (spec 2026-11-04-idle-closed-attention-state § Revision).
+      ctx!.store.updateRun(run.id, { status: 'waiting' });
+      ctx!.store.updateRun(run.id, { status: 'waiting', idleClosedAt: new Date().toISOString() });
+      expect(ctx!.store.getRun(run.id)?.idleClosedAt).toBeDefined();
       const allowed = await del(other.id, { contexts });
       expect(allowed.status).toBe(200);
       // The store/manager handles are dropped with the entry (step 2.1's dispose).
       expect(contexts.peek(other.id)).toBeUndefined();
       contexts.disposeAll();
+    });
+
+    it.each(['project folder', 'task worktree'] as const)(
+      'removes a project whose %s was deleted under a waiting task, cancelling the stranded run', async (gone) => {
+        const contexts = new ProjectContexts({ listProjects });
+        const other = await registerProject(otherRoot);
+        const ctx = await contexts.context(other.id);
+        const worktreePath = join(otherRoot, '.ai/cezar/worktrees/stranded');
+        mkdirSync(worktreePath, { recursive: true });
+        const run = ctx.store.createRun({ title: 'stranded', workflow: 'quick-task', task: 'x', steps: [] });
+        ctx.store.updateRun(run.id, { status: 'waiting', worktreePath });
+        const cancel = vi.spyOn(ctx.manager, 'cancel');
+        rmSync(gone === 'project folder' ? otherRoot : worktreePath, { recursive: true, force: true });
+        try {
+          const { status, body } = await del(other.id, { contexts });
+          expect(status).toBe(200);
+          expect(body).toEqual({ removed: true, id: other.id });
+          expect(cancel).toHaveBeenCalledWith(run.id);
+          expect(contexts.peek(other.id)).toBeUndefined();
+        } finally {
+          contexts.disposeAll();
+          mkdirSync(otherRoot, { recursive: true });
+        }
+      },
+    );
+
+    it('still 409s a waiting task whose worktree exists', async () => {
+      const contexts = new ProjectContexts({ listProjects });
+      const other = await registerProject(otherRoot);
+      const ctx = await contexts.context(other.id);
+      const worktreePath = join(otherRoot, '.ai/cezar/worktrees/live');
+      mkdirSync(worktreePath, { recursive: true });
+      const run = ctx.store.createRun({ title: 'live', workflow: 'quick-task', task: 'x', steps: [] });
+      ctx.store.updateRun(run.id, { status: 'waiting', worktreePath });
+      const refused = await del(other.id, { contexts });
+      expect(refused.status).toBe(409);
+      expect(refused.body.runningTasks).toBe(1);
+      contexts.disposeAll();
+    });
+
+    // A reclaimed worktree comes back at dequeue (retention.ts), so a queued Continue is not stranded.
+    it.each([
+      ['a queued Continue', { status: 'queued' as const }],
+      ['a reclaimed worktree', { status: 'waiting' as const, worktreeReclaimedAt: new Date().toISOString() }],
+    ])('still 409s %s whose worktree is missing', async (_label, patch) => {
+      const contexts = new ProjectContexts({ listProjects });
+      const other = await registerProject(otherRoot);
+      const ctx = await contexts.context(other.id);
+      const worktreePath = join(otherRoot, '.ai/cezar/worktrees/reclaimed');
+      const run = ctx.store.createRun({ title: 'reclaimed', workflow: 'quick-task', task: 'x', steps: [] });
+      ctx.store.updateRun(run.id, { ...patch, worktreePath });
+      const cancel = vi.spyOn(ctx.manager, 'cancel');
+      try {
+        const refused = await del(other.id, { contexts });
+        expect(refused.status).toBe(409);
+        expect(refused.body.runningTasks).toBe(1);
+        expect(cancel).not.toHaveBeenCalled();
+      } finally {
+        contexts.disposeAll();
+      }
     });
 
     it('404s an unknown id and a malformed one, without touching the registry', async () => {
@@ -1034,8 +1095,12 @@ describe('workspace projects API', () => {
         terminal: true,
         designMode: true,
         followups: false,
+        projectWorkspace: true,
+        phonePairing: true,
         singleProject: false,
         automations: true,
+        managers: true,
+        managerSystemNotifications: expect.any(Boolean),
         dispatch: true,
         tokenMetrics: true,
       webhooks: false,

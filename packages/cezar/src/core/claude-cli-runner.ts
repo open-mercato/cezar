@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve as resolvePath } from 'node:path';
+import { cezarHomeDir } from '../paths.ts';
 import type {
   AgentEvent,
   AgentRunResult,
@@ -26,6 +27,7 @@ import { resolveClaudeBin } from './claude-bin.ts';
 import { costWeightedTokens, type RawUsage } from './usage.ts';
 import { readNdjson } from './ndjson.ts';
 import { claudeUsageStatus } from './claude-usage-status.ts';
+import { ClaudeSessionCost } from './claude-session-cost.ts';
 import { armInactivityDeadline, inactivityTimeoutMessage } from './inactivity-deadline.ts';
 import { claudeMcpAllowRules, toClaudeMcpConfig, type PrivateMcpServer } from './private-mcp.ts';
 import {
@@ -127,18 +129,32 @@ export class ClaudeCliRunner implements AgentRunner {
   ): AgentSession {
     const mcpConfig = writeClaudeMcpConfig(spec.mcpServers);
     const promptFile = writeClaudeSystemPromptFile(appendClaudeSystemPrompt(spec.systemPrompt));
-    const args = buildClaudeArgs(spec, process.env, mcpConfig?.path, promptFile?.path);
+    const settingsFile = writeClaudeSettingsFile(spec.claudeSettings);
+    // A fence that could not be written must not run unfenced.
+    if (spec.claudeSettings && !settingsFile) {
+      mcpConfig?.cleanup();
+      promptFile?.cleanup();
+      throw new Error('claude: could not write the --settings file');
+    }
+    const args = buildClaudeArgs(spec, process.env, mcpConfig?.path, promptFile?.path, settingsFile?.path);
     watchOwnSignals();
     const startedAt = Date.now();
 
     let child: ChildProcessWithoutNullStreams;
+    let sessionCost: ClaudeSessionCost;
     try {
       const env = buildChildEnv({ backend: this.backend, extraEnv: spec.env });
+      // `--strict-mcp-config` drops configured servers; claude.ai connectors need their own switch.
+      if (spec.noMcpServers) env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
+      sessionCost = new ClaudeSessionCost(spec.sessionId, spec.resume === true, spec.cwd, env.CLAUDE_CONFIG_DIR);
+      // Mock auth replays share one marker directory across worktrees.
+      if (this.bin === mockClaudePath()) env.CEZ_HOME = resolvePath(cezarHomeDir(env));
       const [file, argv] = disclaimedCommand(this.bin, args, env);
       child = nodeSpawn(file, argv, { cwd: spec.cwd, env });
     } catch (err) {
       mcpConfig?.cleanup();
       promptFile?.cleanup();
+      settingsFile?.cleanup();
       throw wrapSpawnError(err, this.bin);
     }
 
@@ -296,12 +312,19 @@ export class ClaudeCliRunner implements AgentRunner {
           // describes the intentional stop rather than an agent failure.
           // Normalize only this precise wire shape so genuine result errors
           // (authentication, limits, malformed sessions) stay authoritative.
-          const mappedMessage = normalizeIntentionalTeardownResult(msg, terminatedByCezar || receivedOwnSignalSince(startedAt));
+          const normalized = normalizeIntentionalTeardownResult(msg, terminatedByCezar || receivedOwnSignalSince(startedAt));
+          const raw = normalized as { type?: unknown; subtype?: unknown; model?: unknown; session_id?: unknown };
+          const isInit = raw.type === 'system' && raw.subtype === 'init';
+          if (isInit && typeof raw.session_id === 'string') sessionCost.identify(raw.session_id);
+          // Both v1 and v2 read this turn's own cost, never the session's running total.
+          const mappedMessage = raw.type === 'result' ? sessionCost.result(normalized) : normalized;
           emitUi((state) => mapClaudeMessage(mappedMessage, state));
 
-          const raw = mappedMessage as { type?: unknown; subtype?: unknown; model?: unknown };
-          const isInit = raw.type === 'system' && raw.subtype === 'init';
           if (isInit && typeof raw.model === 'string') initModel = raw.model;
+          if (isInit) {
+            const servers = claudeMcpServers(mappedMessage);
+            if (servers) onEvent?.(servers);
+          }
           const status = claudeUsageStatus(mappedMessage, initModel);
           // Every content block repeats its message's usage, so only a changed reading goes out.
           const statusKey = status === undefined ? '' : JSON.stringify(status);
@@ -324,9 +347,10 @@ export class ClaudeCliRunner implements AgentRunner {
             onEvent?.({ type: 'token-usage', tokensUsed });
           }
 
-          if (msg.type === 'result') {
-            if (typeof msg.total_cost_usd === 'number' && Number.isFinite(msg.total_cost_usd) && msg.total_cost_usd >= 0) {
-              onEvent?.({ type: 'cost', usd: msg.total_cost_usd });
+          if (mappedMessage.type === 'result') {
+            const usd = mappedMessage.total_cost_usd;
+            if (typeof usd === 'number' && Number.isFinite(usd) && usd >= 0) {
+              onEvent?.({ type: 'cost', usd });
             }
             onEvent?.({ type: 'turn-end' });
             if (opts.autoEndAfterFirstTurn && stdinOpen && !autoEndTimer) {
@@ -348,6 +372,7 @@ export class ClaudeCliRunner implements AgentRunner {
         // stdout closed: the CLI read `--mcp-config` at startup long ago, so the file can go.
         mcpConfig?.cleanup();
         promptFile?.cleanup();
+        settingsFile?.cleanup();
       }
 
       const exitCode = await waitForExit(child);
@@ -416,6 +441,9 @@ export class ClaudeCliRunner implements AgentRunner {
   }
 }
 
+/** What a read-only Claude run is denied, whatever the user's or repo's settings allow. */
+export const CLAUDE_WRITE_TOOLS = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+
 /**
  * Build the headless argv. `--print` is spelled out because both stream-json
  * formats are documented as "only works with --print"; `--input-format
@@ -432,6 +460,7 @@ export function buildClaudeArgs(
   env: NodeJS.ProcessEnv = process.env,
   mcpConfigPath?: string,
   systemPromptFilePath?: string,
+  settingsPath?: string,
 ): string[] {
   const args: string[] = [
     '--print',
@@ -442,7 +471,10 @@ export function buildClaudeArgs(
     '--verbose',
     '--include-partial-messages',
     '--permission-mode',
-    env.CEZ_APPROVAL_GATE === '1' ? 'acceptEdits' : 'dontAsk',
+    spec.strictPermissions || spec.enforceReadOnly ? 'dontAsk'
+      : spec.bypassPermissions
+        ? 'bypassPermissions'
+        : env.CEZ_APPROVAL_GATE === '1' ? 'acceptEdits' : 'dontAsk',
   ];
   if (systemPromptFilePath) args.push('--append-system-prompt-file', systemPromptFilePath);
   else args.push('--append-system-prompt', appendClaudeSystemPrompt(spec.systemPrompt));
@@ -457,15 +489,36 @@ export function buildClaudeArgs(
     }
   }
   const allowed = buildAllowedTools(spec.allowedTools ?? [], spec.bashAllowlist);
+  const artifactsRule = claudeArtifactsWriteRule(spec);
+  if (artifactsRule) allowed.push(artifactsRule);
   // Private MCP servers (spec 2026-10-07-private-project-mcp): `--mcp-config` ADDS to the repo's
   // own MCP config, and their tools are allowed — `dontAsk` would deny every one of them otherwise.
-  if (mcpConfigPath && spec.mcpServers?.length) {
+  if (spec.noMcpServers) {
+    args.push('--strict-mcp-config');
+  } else if (mcpConfigPath && spec.mcpServers?.length) {
     args.push('--mcp-config', mcpConfigPath);
     allowed.push(...claudeMcpAllowRules(spec.mcpServers));
   }
   if (allowed.length > 0) {
     args.push('--allowedTools', allowed.join(','));
   }
+  // A prefix rule cannot say "gh api GET only"; the hook can, and its deny outranks the allow rules.
+  const bashAllowed = allowed.some((rule) => rule === 'Bash' || rule.startsWith('Bash('));
+  const hook = spec.bashHookCommand && bashAllowed
+    ? { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: spec.bashHookCommand }] }] } }
+    : {};
+  // For a command the user's Bash sandbox would cut off from the loopback cockpit. Claude honors
+  // this key from `--settings` only for a plain command: every pipe stage must match, and a
+  // heredoc, a substitution, `?`, `*`, `[` or a leading `~` keeps it sandboxed (#2258).
+  const sandbox = spec.sandboxExcludedCommands?.length && bashAllowed
+    ? { sandbox: { excludedCommands: spec.sandboxExcludedCommands } }
+    : {};
+  if (Object.keys(hook).length > 0 || Object.keys(sandbox).length > 0) {
+    args.push('--settings', JSON.stringify({ ...hook, ...sandbox }));
+  }
+  // Settings allow rules widen `--allowedTools`; only a deny rule outranks them.
+  const disallowed = [...(spec.enforceReadOnly ? CLAUDE_WRITE_TOOLS : []), ...claudeReadOnlyPathRules(spec.readOnlyPaths)];
+  if (disallowed.length > 0) args.push('--disallowedTools', disallowed.join(','));
   if (spec.model) {
     args.push('--model', spec.model);
   }
@@ -476,7 +529,36 @@ export function buildClaudeArgs(
   for (const dir of spec.additionalDirectories ?? []) {
     args.push('--add-dir', dir);
   }
+  if (artifactsRule && !spec.additionalDirectories?.includes(spec.artifactsWriteDir!)) args.push('--add-dir', spec.artifactsWriteDir!);
+  if (settingsPath && spec.claudeSettings) args.push('--settings', settingsPath);
   return args;
+}
+
+/** `system/init`'s `mcp_servers` and `tools`, as a `mcp-servers` event; undefined when it has neither. */
+export function claudeMcpServers(msg: unknown): Extract<AgentEvent, { type: 'mcp-servers' }> | undefined {
+  const raw = msg as { mcp_servers?: unknown; tools?: unknown };
+  if (!Array.isArray(raw.mcp_servers) && !Array.isArray(raw.tools)) return undefined;
+  const servers = (Array.isArray(raw.mcp_servers) ? raw.mcp_servers : []).flatMap((server: unknown) => {
+    const { name, status } = (server ?? {}) as { name?: unknown; status?: unknown };
+    return typeof name === 'string' ? [{ name, status: typeof status === 'string' ? status : 'unknown' }] : [];
+  });
+  const tools = (Array.isArray(raw.tools) ? raw.tools : []).filter((tool: unknown): tool is string => typeof tool === 'string');
+  return { type: 'mcp-servers', servers, tools };
+}
+
+/** `AgentRunSpec.claudeSettings` in a `0600` temp file for `--settings`: a hook command stays out of `ps`. */
+export function writeClaudeSettingsFile(
+  settings: Record<string, unknown> | undefined,
+): { path: string; cleanup: () => void } | undefined {
+  if (!settings) return undefined;
+  try {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-settings-'));
+    const path = join(dir, 'settings.json');
+    writeFileSync(path, JSON.stringify(settings), { mode: 0o600 });
+    return { path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Windows caps a command line at 32,767 chars; a skill body plus cezar's rules blows past it (#1584). */
@@ -524,6 +606,26 @@ export function writeClaudeMcpConfig(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * A path-scoped `Edit(//<dir>/**)` rule — Claude applies Edit rules to every file-writing tool —
+ * for a restricted step's own artifacts directory. Undefined when the step may write anyway, when
+ * it must not write at all, or when the path cannot be expressed as a rule.
+ */
+export function claudeArtifactsWriteRule(spec: Pick<AgentRunSpec, 'artifactsWriteDir' | 'allowedTools' | 'enforceReadOnly'>): string | undefined {
+  const dir = spec.artifactsWriteDir;
+  if (!dir || spec.enforceReadOnly || !spec.allowedTools) return undefined;
+  if (spec.allowedTools.some((t) => t === 'Write' || t === 'Edit' || t === 'MultiEdit')) return undefined;
+  // Absolute POSIX paths only, and nothing a rule would read as a glob or end its specifier with.
+  if (!dir.startsWith('/') || /[*?[\](),\n]/.test(dir)) return undefined;
+  return `Edit(/${dir.replace(/\/+$/, '')}/**)`;
+}
+
+/** `Edit(//<path>)` deny rules — Claude applies Edit rules to every file-writing tool. A path a
+ *  rule cannot express (relative, or with a rule's own delimiters) is dropped, never widened. */
+export function claudeReadOnlyPathRules(paths: readonly string[] | undefined): string[] {
+  return (paths ?? []).filter((p) => p.startsWith('/') && !/[?[\](),\n]/.test(p)).map((p) => `Edit(/${p})`);
 }
 
 /**

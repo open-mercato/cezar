@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Strict, offline OpenCode 2.0.19 API fixture. No provider or model is contacted.
 import { createServer } from 'node:http';
-import { realpathSync } from 'node:fs';
+import { realpathSync, appendFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 const port = Number(args[args.indexOf('--port') + 1]);
@@ -25,9 +25,29 @@ const idle = (sendIdle = true) => {
   if (sendIdle) emit('session.idle', {});
   for (const res of waiters.splice(0)) { res.writeHead(204); res.end(); }
 };
+// MOCK_TREE_LOG: append every interrupt, so a test can prove which sessions were aborted.
+const logCall = (line) => { if (process.env.MOCK_TREE_LOG) appendFileSync(process.env.MOCK_TREE_LOG, `${line}\n`); };
+const children = { [sessionID]: ['ses_child_1'], ses_child_1: ['ses_grandchild'] };
+const foreign = [
+  { id: 'ses_old_same_dir', title: 'cezar task', location: { directory: process.cwd() } },
+  { id: 'ses_user_same_dir', title: 'my own work', location: { directory: process.cwd() } },
+  { id: 'ses_other_dir', title: 'cezar task', location: { directory: '/somewhere/else' } },
+];
+// Sessions a resume can reopen (GET /api/session/:id), shaped like 2.2.6 answers; any other id is a 404.
+const stored = {
+  [sessionID]: { id: sessionID, title: 'cezar task', location: { directory: process.cwd() } },
+  ses_moved_away: { id: 'ses_moved_away', title: 'cezar task', location: { directory: '/somewhere/else' } },
+};
 const server = createServer((req, res) => {
   if (!password || req.headers.authorization !== authorization) return json(res, { error: 'Unauthorized' }, 401);
   const path = req.url;
+  // MOCK_REQUESTS_FILE: append every request line, so a test can tell a reopen from a create.
+  if (process.env.MOCK_REQUESTS_FILE) appendFileSync(process.env.MOCK_REQUESTS_FILE, `${req.method} ${path}\n`);
+  if (req.method === 'GET' && /^\/api\/session\/[^/?]+$/.test(path)) {
+    const id = decodeURIComponent(path.split('/')[3]);
+    if (stored[id]) return json(res, { data: stored[id] });
+    return json(res, { _tag: 'SessionNotFoundError', sessionID: id, message: `Session not found: ${id}` }, 404);
+  }
   if (req.method === 'GET' && path === '/api/info') {
     if (process.env.MOCK_V2_PROBE_UNAUTHORIZED === '1') return json(res, { error: 'Unauthorized' }, 401);
     return json(res, { version: '2.0.19', pid: process.pid, urls: [] });
@@ -39,6 +59,12 @@ const server = createServer((req, res) => {
     stream = res;
     emit('server.connected', {});
     return;
+  }
+  if (req.method === 'GET' && path.startsWith('/api/session?') && process.env.MOCK_NO_TREE !== '1') {
+    const q = new URL(path, 'http://x').searchParams;
+    const parent = q.get('parentID');
+    if (parent === 'null') return json(res, { data: foreign.map((s) => ({ ...s, parentID: null })) });
+    return json(res, { data: (children[parent] ?? []).map((id) => ({ id, parentID: parent })) });
   }
   let body = '';
   req.on('data', (chunk) => { body += chunk; });
@@ -60,8 +86,10 @@ const server = createServer((req, res) => {
       else { res.writeHead(204); res.end(); }
       return;
     }
-    if (req.method === 'POST' && path === `/api/session/${sessionID}/interrupt`) {
-      idle();
+    if (req.method === 'POST' && /^\/api\/session\/[^/]+\/interrupt$/.test(path)) {
+      const id = path.split('/')[3];
+      logCall(id);
+      if (id === sessionID) idle();
       return json(res, { interrupted: true });
     }
     if (req.method === 'POST' && path === `/api/session/${sessionID}/prompt`) {
