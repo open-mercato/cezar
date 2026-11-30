@@ -1134,8 +1134,5 @@ svg.i.s16{width:16px;height:16px}
 .hsheet .nb{color:var(--violet)}
 [data-hold]{-webkit-touch-callout:none;user-select:none}
 .hhint{display:flex;align-items:center;gap:8px;margin:0 8px 6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--violet) 40%,var(--border));border-radius:10px;background:color-mix(in srgb,var(--violet) 8%,var(--card));font-size:12.5px;color:var(--muted-foreground);flex:none}
-.homeb{padding-bottom:90px}
 .wsw{display:flex;align-items:center;gap:10px;width:100%;border:1px solid var(--border);border-radius:12px;background:var(--card);padding:9px 12px;margin:14px 0 4px;cursor:pointer;text-align:left;color:var(--foreground);font-size:15px}
 .seeall{display:block;margin:6px 4px 4px;font-size:13px}
-.fab{position:absolute;right:16px;bottom:18px;z-index:20;display:inline-flex;align-items:center;gap:8px;height:46px;padding:0 18px;border-radius:999px;border:0;background:var(--primary);color:#fff;font-size:15px;font-weight:600;box-shadow:var(--shadow-pop);cursor:pointer}
-.homeb .hhint{margin:0 0 10px}

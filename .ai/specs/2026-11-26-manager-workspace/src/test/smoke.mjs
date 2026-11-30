@@ -161,14 +161,7 @@ const FLOWS = {
     if (!(await HOLD(h, 'pbar-now'))) throw new Error('no now tab'); await step(h, 'hold Now', `!!document.querySelector('[data-uc="h-next"]')`); await step(h, 'only Delivery', C('h-scope-dl')); await step(h, 'scoped', W(`S.ptab === 'now' && S.nowScope === 'dl'`) + ` && document.querySelectorAll('.pnow').length === 5`);
     await step(h, 'done', P.done('pnav-tabs'));
   },
-  async 'pnav-home'(h) {
-    if (!PHONE) return;
-    await step(h, 'no tab bar, one home', `!document.querySelector('.pbar') && !!document.querySelector('.homeb') && !!document.querySelector('[data-uc="fab-new-goal"]')`); await shotIt(h, 'pnav-home');
-    await step(h, 'switch workspace', C('ws-switch')); await step(h, 'the switcher', `!!document.querySelector('[data-uc="h-ws-ma"]')`); await step(h, 'Mobile app', C('h-ws-ma'));
-    await step(h, 'its chat', W(`S.mgr === 'ma'`)); await step(h, 'home again', C('p-back')); await step(h, 'home', `!!document.querySelector('.homeb')`);
-    if (!(await HOLD(h, 'row-push'))) throw new Error('no goal row'); await step(h, 'hold a goal', `!!document.querySelector('[data-uc="h-done"]')`); await step(h, 'mark done', C('h-done')); await step(h, 'done', P.done('pnav-home')); await step(h, 'goal done', W(`!!W.mgrs.ma.goals.push.done`));
-    await step(h, 'see all', C('home-see-all')); await step(h, 'Now, with a way home', `!!document.querySelector('[data-uc="p-home"]')`); await step(h, 'home', C('p-home')); await step(h, 'new goal', C('fab-new-goal')); await step(h, 'the workspace chat to say it', `!!document.querySelector('#ws-input')`);
-  },
+
   async tempjob(h) { await step(h, 'temporary job on a one-off goal', W(`W.mgrs.dl.goals.checkout.kind === 'once' && W.mgrs.dl.recs.watch2318.temp`)); if (PHONE) await step(h, 'tasks', C('ptab-tasks')); await step(h, 'listed', `/until this goal ends/.test(document.querySelector('.rail').textContent)`); if (PHONE) await step(h, 'back', C('tab-chat')); await step(h, 'arm', C('resp-yes')); await step(h, 'merge', C('resp-yes')); await step(h, 'job ends with the goal', P.done('tempjob'), 12000); await step(h, 'said so', W(`W.mgrs.dl.goals.checkout.chat.some((c) => /ended with the goal/.test(c.text || ''))`)); },
   async empty(h) { await step(h, 'done', P.done('empty')); await step(h, 'calm state', W(`!loudOf(W.mgrs[S.mgr])`.replace('loudOf(W.mgrs[S.mgr])', 'Object.values(W.mgrs[S.mgr].decs).some((d) => d.state === "open" && !d.quiet)')) + ` && !document.querySelector('#proto .wshead, #proto .hstatus')`); await shotIt(h, 'empty'); },
 };

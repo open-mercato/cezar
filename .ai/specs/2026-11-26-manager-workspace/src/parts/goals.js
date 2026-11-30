@@ -1438,9 +1438,6 @@ function act(el) {
     case 'hold-open': S.hold = v; seenHold(); break;
     case 'hold-close': break;
     case 'hold-hint-x': seenHold(); break;
-    case 'p-more': S.ptab = 'more'; break;
-    case 'p-now': S.ptab = 'now'; break;
-    case 'p-alltasks': S.ptab = 'tasks'; break;
     case 'h-scope': S.nowScope = v || ''; S.ptab = 'now'; S.flags.holdUsed = true; break;
     case 'h-tfilter': S.tfilter = v || ''; S.ptab = 'tasks'; S.flags.holdUsed = true; break;
     case 'h-goal': { const [mid, gid] = v.split(':'); go('goal', mid, gid); S.flags.holdUsed = true; break; }
@@ -1658,8 +1655,7 @@ const UC = [
   { id: 'agents', grp: 'Workspaces', label: 'Agents and their accounts', hint: 'The agent icon at the bottom left (on the phone: More › Agents and accounts) opens your agents any time. Add a second account to Claude Code, make it the default, or install another agent.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.accountAdded },
   { id: 'classic', grp: 'Workspaces', label: 'Switch to Classic and back', hint: 'Manager is a preview. Global Settings › View (or ⚙ › Switch to Classic view) shows today’s layout: Tasks, Workflows, Automations and Projects over the same data. Goals show up there as tags. Switch back with “Manager · Preview”.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.viewClassic && S.flags.viewBack) },
   { id: 'classic-same', grp: 'Workspaces', label: 'Start a task in Classic, see it in Manager', hint: 'In Classic, start a task (or create an automation, or pause one). Then switch to the manager preview: the task sits in “Started in the classic view” in the workspace that sees its project, still running.', need: () => true, setup: () => { go('home', 'dl'); setView('classic'); S.flags = {}; S.ptab = 'tasks'; }, done: () => !!S.flags.classicTask && VIEW === 'manager' && S.view === 'goal' && S.goal === 'classic' },
-  { id: 'pnav-tabs', grp: 'Phone', label: 'Phone: tab bar, hold for shortcuts', hint: 'Recommended. The app’s tabs: Now, Tasks, Manager, More. Tap opens; press and hold a tab, a goal, a workspace or a task for its shortcuts (hold Manager to switch workspace or start a goal; hold a goal to mark it done). Tap Manager again to go up a level. Best in the phone prototype.', need: () => true, setup: () => { setPnav('tabs'); go('home', 'dl'); S.pList = true; S.ptab = 'manager'; HOLD_SEEN = false; }, done: () => !!S.flags.holdUsed },
-  { id: 'pnav-home', grp: 'Phone', label: 'Phone: one home screen, no tab bar', hint: 'The alternative: one home screen with what needs you on top, then the current workspace and its goals, and a New goal button. Agents and ⚙ sit top right; tap the workspace name to switch. Press and hold works the same. Best in the phone prototype.', need: () => true, setup: () => { setPnav('home'); go('home', 'dl'); S.pList = true; S.ptab = 'manager'; HOLD_SEEN = false; }, done: () => !!(S.flags.holdUsed || S.flags.firstGoal) },
+  { id: 'pnav-tabs', grp: 'Phone', label: 'Phone: tab bar, hold for shortcuts', hint: 'The phone’s navigation. The app’s tabs: Now, Tasks, Manager, More. Tap opens; press and hold a tab, a goal, a workspace or a task for its shortcuts (hold Manager to switch workspace or start a goal; hold a goal to mark it done). Tap Manager again to go up a level. Best in the phone prototype.', need: () => true, setup: () => { go('home', 'dl'); S.pList = true; S.ptab = 'manager'; HOLD_SEEN = false; }, done: () => !!S.flags.holdUsed },
   { id: 'update', grp: 'Workspaces', label: 'A new version is out', hint: 'A subtle dot blinks on ⚙ at the bottom of the sidebar (on the phone, on More). Open it: the version row says v0.15.0 is available. Open it, read what changed and update.', need: () => hasUpdate(), setup: () => go('home', 'dl'), done: () => !!S.flags.updated },
   { id: 'diskwarn', grp: 'Workspaces', label: 'Something is wrong on this computer', hint: 'cezar shows no “Healthy” line; only a problem appears, as a banner at the top. Free up the space, or dismiss it.', need: () => true, setup: () => { go('home', 'dl'); W.health = { id: 'disk', t: 'Low disk space.', d: '3.1 GB left on this computer; new tasks may fail to start their worktrees.', fix: 'Remove old worktrees', done: 'Removed 14 old worktrees and freed 6.2 GB. Their branches stay.' }; }, done: () => !!(S.flags.healthDismissed || S.flags.healthFixed) },
   { id: 'gsmenu', grp: 'Workspaces', label: 'Settings and more', hint: 'The ⚙ at the bottom of the sidebar opens what the cockpit’s footer has today: this machine at a glance, Global Settings, Tools, What’s new, Star, the version, and the theme. Your phone sits beside it. Global Settings opens its own page; Back returns here. On the phone it is under More.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.gsettings && S.view !== 'gsettings' },
@@ -1721,7 +1717,7 @@ function startUC(id) {
   const u = UC.find((x) => x.id === id); if (!u) return;
   let fresh = false;
   if (W.kind !== 'full' || !u.need()) { resetWorld(); fresh = W.kind === 'full' && !['first', 'existing'].includes(id); }
-  S.flags = {}; S.modal = null; S.menu = null; S.palette = false; VIEW = 'manager'; PNAV = 'tabs';
+  S.flags = {}; S.modal = null; S.menu = null; S.palette = false; VIEW = 'manager';
   S.scn = id; S.scnDone = false; S.scnFresh = fresh;
   u.setup();
   S.toasts = S.toasts.filter((t) => !(t.mgr === S.mgr && (t.goal === S.goal || S.view === 'home')));

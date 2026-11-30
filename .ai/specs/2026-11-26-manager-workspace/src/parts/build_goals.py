@@ -123,8 +123,7 @@ USE_CASES = [
         ('empty', 'Nothing needs you', 'Docs site on a calm afternoon.'),
     ]),
     ('Phone', [
-        ('pnav-tabs', 'Phone: tab bar, hold for shortcuts', 'Recommended. The app’s tabs; tap opens, press and hold a tab or a row for its shortcuts.'),
-        ('pnav-home', 'Phone: one home screen, no tab bar', 'The alternative: needs-you on top, the current workspace and its goals below, a New goal button.'),
+        ('pnav-tabs', 'Phone: tab bar, hold for shortcuts', 'The phone’s navigation: the app’s tabs; tap opens, press and hold a tab or a row for its shortcuts.'),
     ]),
 ]
 
@@ -259,6 +258,8 @@ def index_page():
 └─ Goal     owns the work · its manager and chat · one-off or recurring
    ├─ Job   schedule or trigger · on a one-off goal, ends with it
    └─ Task  one agent session · a pull request or a change on main</pre>
+<h2>Phone navigation</h2>
+<p>Decided 30 Nov: the phone keeps the app’s tab bar (Now, Tasks, Manager, More) as its only navigation. A tap opens; press and hold (450 ms, as the app’s tab shortcuts) a tab, goal, workspace, task or Now item for its shortcuts, and tapping Manager again goes up a level. A one-time tip teaches the hold. The alternative, one home screen without a tab bar, was tried and dropped: it pushed Now, Tasks and More a level deeper and added a model the app does not have.</p>
 <h2>Classic and the manager preview</h2>
 <p>The manager view is a <b>preview</b>, and only a presentation and connection layer over the models cezar already has. Tasks, workflows and automations stay where they are and keep working; nothing is migrated away or deleted. The manager view adds its own settings on top (workspaces, goals, managers, jobs that point at automations). A switch in Global Settings › View goes back to Classic at any time, and anything made in either view shows up in the other: a task started in Classic lands in “Started in the classic view” in the workspace that sees its project, and an automation created there is a job of a recurring goal.</p>
 <h2>New in this round: chat first, tasks to the side</h2>

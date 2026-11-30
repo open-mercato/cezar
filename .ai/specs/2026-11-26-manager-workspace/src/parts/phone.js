@@ -104,13 +104,7 @@ function phoneMore() {
 function phoneView() { return phoneView0() + holdSheet(); }
 function phoneView0() {
   const m = M(); let html, foot = '';
-  const home = PNAV === 'home';
-  const back = (t) => ptop('Home', t, '', '', false, 'p-home');
-  const bar = home || (S.view === 'settings' && S.ptab === 'manager') ? '' : holdHint() + phoneBar();
-  if (home && S.ptab === 'now') return `<div class="pscreen">${back('Now')}${phoneNow().replace(/^<div class="ptop">[\s\S]*?<\/div><\/div>/, '')}</div>`;
-  if (home && S.ptab === 'tasks') return `<div class="pscreen">${back('Tasks')}${phoneTasks().replace(/^<div class="ptop">[\s\S]*?<\/div><\/div>/, '')}</div>`;
-  if (home && S.ptab === 'more') return `<div class="pscreen">${back('More')}${phoneMore().replace(/^<div class="ptop">[\s\S]*?<\/div><\/div>/, '')}</div>`;
-  if (home && S.pList && S.view !== 'gsettings') return `<div class="pscreen">${phoneHomeB().replace('<div class="scroll pbody homeb">', `<div class="scroll pbody homeb">${holdHint()}`)}</div>`;
+  const bar = S.view === 'settings' && S.ptab === 'manager' ? '' : holdHint() + phoneBar();
   if (S.ptab === 'now') return `<div class="pscreen">${phoneNow()}</div>${bar}`;
   if (S.ptab === 'tasks') return `<div class="pscreen">${phoneTasks()}</div>${bar}`;
   if (S.ptab === 'more') return `<div class="pscreen">${phoneMore()}</div>${bar}`;
@@ -126,7 +120,6 @@ function phoneTab(v) {
   S.ptab = v; S.drawer = []; S.menu = null;
 }
 function phoneBack() {
-  if (PNAV === 'home' && S.ptab !== 'manager') { S.ptab = 'manager'; S.pList = true; return; }
   if (S.view === 'gsettings') { gsBack(); return; }
   if (S.pList) return;
   if (S.view === 'goal') {
@@ -161,16 +154,13 @@ function reveal(uc) {
 function phoneToTasks() { S.tab = 'tasks'; S.prevTab = null; render(); }
 /* ============================== phone navigation (round 3i) ============================== */
 /* Tap opens, press and hold (450 ms, as the app's tab quick actions) shows that thing's actions, on tabs and rows
- * alike. PNAV picks the model: the app's tab bar (recommended) or one home screen with no bar. */
-let PNAV = 'tabs';
-try { PNAV = localStorage.getItem('cezar-proto-pnav') === 'home' ? 'home' : 'tabs'; } catch (e) { PNAV = 'tabs'; }
-function setPnav(v) { PNAV = v; try { localStorage.setItem('cezar-proto-pnav', v); } catch (e) { /* sandboxed */ } }
+ * alike, on the app's tab bar: the phone's one navigation model (chosen 30 Nov). */
 let HOLD_SEEN = false;
 try { HOLD_SEEN = localStorage.getItem('cezar-proto-hold-seen') === '1'; } catch (e) { HOLD_SEEN = false; }
 function seenHold() { HOLD_SEEN = true; try { localStorage.setItem('cezar-proto-hold-seen', '1'); } catch (e) { /* sandboxed */ } }
 function holdHint() {
   if (HOLD_SEEN) return '';
-  return `<div class="hhint" role="note" data-uc="hold-hint">${I('info', 's14')}<span class="grow">Tip: press and hold a ${PNAV === 'tabs' ? 'tab, ' : ''}goal, workspace or task for its shortcuts.</span><button class="linkbtn" data-act="hold-hint-x" data-uc="hold-hint-x">Got it</button></div>`;
+  return `<div class="hhint" role="note" data-uc="hold-hint">${I('info', 's14')}<span class="grow">Tip: press and hold a tab, goal, workspace or task for its shortcuts.</span><button class="linkbtn" data-act="hold-hint-x" data-uc="hold-hint-x">Got it</button></div>`;
 }
 const holdAttr = (key) => ` data-hold="${key}"`;
 function holdItems(key) {
@@ -214,12 +204,4 @@ function holdSheet() {
   if (!S.hold) return '';
   const h = holdItems(S.hold); if (!h) return '';
   return `<div class="hscrim" data-act="hold-close"></div><div class="hsheet" role="menu" aria-label="${esc(h.t)} shortcuts" data-uc="hold-sheet"><div class="hs-h">${esc(cut(h.t, 60))}</div>${h.b}</div>`;
-}
-function phoneHomeB() {
-  const m = M(); const all = W.morder.map((id) => W.mgrs[id]);
-  const needs = all.flatMap((x) => loudDecs(x).map((d) => ({ m: x, d })));
-  const nrow = ({ m: x, d }) => { const g = G(x, d.goal); return `<button class="pnow" data-act="p-open-dec" data-id="${x.id}:${d.id}" data-uc="now-${d.id}"${holdAttr(`now:${x.id}:${d.id}`)}><span class="grow"><span class="pn-k"><b>${esc(g ? (g.id === '__ws' ? 'Workspace chat' : g.title) : '')}</b> asks · ${esc(x.name)}</span><span class="pn-q">${esc(d.kind === 'send' ? chatQ(x, d) : d.q)}</span></span>${I('chev', 's14 soft')}</button>`; };
-  const right = `<button class="iconbtn agbtn" data-act="gsettings" data-v="agents" data-uc="agents-btn" aria-label="Agents and accounts">${I('bot')}${anySignedIn() ? '' : '<i class="udot warn"></i>'}</button><button class="iconbtn gearbtn" data-act="p-more" data-uc="home-more" aria-label="Settings and more">${I('gear')}${hasUpdate() ? '<i class="udot"></i>' : ''}</button>`;
-  const goals = m ? activeGoals(m).map((gid) => { const g = m.goals[gid]; const nd = goalNeeds(m, gid); return `<button class="pgoal ${nd ? 'is-need' : g.unread ? 'is-new' : ''}" data-act="goal" data-id="${gid}" data-uc="row-${gid}"${holdAttr(`goal:${m.id}:${gid}`)}><span class="soft">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span><span class="grow"><span class="pg-t">${esc(g.title)}</span></span><span class="soft tm">${esc(g.lastAt || '')}</span></button>`; }).join('') : '';
-  return `<div class="ptop"><span class="ptitle-c">${lockup()}</span><button class="pvtag" data-act="gsettings" data-v="view" data-uc="preview-tag">Preview</button><div class="pright">${right}</div></div><div class="scroll pbody homeb">${needs.length ? `<div class="plab">Needs you <span class="soft">${needs.length}</span></div>${needs.slice(0, 3).map(nrow).join('')}${needs.length > 3 ? `<button class="linkbtn seeall" data-act="p-now" data-uc="home-see-all">See all ${needs.length}</button>` : ''}` : '<p class="pempty"><b class="calm">Nothing needs you.</b></p>'}${m ? `<button class="wsw" data-act="hold-open" data-v="tab:manager" data-uc="ws-switch"${holdAttr(`ws:${m.id}`)}>${avatar(24, m.color)}<b class="grow">${esc(m.name)}</b>${I('down', 's14 soft')}</button><button class="pgoal sub" data-act="mgr" data-id="${m.id}" data-uc="nav-mgr-${m.id}"><span class="soft">${I('msg', 's14')}</span><span class="grow">Workspace chat</span></button>${goals}` : ''}<button class="linkbtn seeall" data-act="p-alltasks" data-uc="home-tasks">All tasks</button></div><button class="fab" data-act="new-goal" data-uc="fab-new-goal">${I('plus', 's16')}New goal</button>`;
 }
