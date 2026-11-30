@@ -336,6 +336,7 @@ import { configuredReclaimCandidates, enforceWorktreeRetention, isIdleReclaimabl
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
 import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
+import { runForecastRoutes } from './run-forecast.ts';
 import { resolveTagRefs } from '../workspace/task-tags.ts';
 import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFromRaw, withLifecycleConfigLock, applyLifecycleConfigUpdate, isLifecycleConfigTracked, LifecycleConfigError, TRACKED_CONFIG_ERROR } from '../worktree-lifecycle/config.ts';
 import { atomicLifecycleWrite, LifecycleStoreError } from '../worktree-lifecycle/store.ts';
@@ -9015,6 +9016,7 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', dispatchRoutes)
     .route('/', runsRoutes)
     .route('/', runTagsRoutes())
+    .route('/', runForecastRoutes())
     .route('/', draftRoutes)
     .route('/', layoutRoutes)
     .route('/', groupsRoutes)

@@ -83,6 +83,7 @@ import {
   getTrackerItems,
   getUiState,
   getWorkflows,
+  getRunForecast,
   getWorkflowNodes,
   getWorkspaceConfig,
   getWorkspaceUiState,
@@ -130,6 +131,7 @@ import { githubRepoBase } from '@/lib/tasks-table'
 import { normalizeTagsForDisplay } from '@/lib/project-tags'
 import type { ContinueOptions, RepoSyncAction } from './client'
 import type {
+  RunForecastQuery,
   RunsIndexResponse,
   CheckoutProjectInput,
   ImpactSubjectInput,
@@ -1690,6 +1692,25 @@ export function useWorkflowNodes() {
     queryKey: queryKeys.workflowNodes,
     queryFn: ({ signal }) => getWorkflowNodes({ signal }),
     staleTime: Infinity,
+  })
+}
+
+/** Prompt length is bucketed (powers of two) so typing does not refetch on every keystroke. */
+export function useRunForecast(query: Omit<RunForecastQuery, 'chars'> & { chars: number }, enabled = true) {
+  const chars = query.chars <= 0 ? 0 : 2 ** Math.round(Math.log2(query.chars))
+  const params = { ...query, chars }
+  return useQuery({
+    queryKey: ['run-forecast', queryScope(), params] as const,
+    queryFn: ({ signal }) => getRunForecast(params, { signal }),
+    enabled,
+    staleTime: 60_000,
+    // Keep the last numbers only while the prompt length moves; another agent, model or workflow
+    // must not show the previous one's forecast.
+    placeholderData: (previous, previousQuery) => {
+      const before = previousQuery?.queryKey[2] as typeof params | undefined
+      return before && before.source === params.source && before.ref === params.ref
+        && before.runner === params.runner && before.model === params.model ? previous : undefined
+    },
   })
 }
 
