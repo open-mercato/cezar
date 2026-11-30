@@ -1053,3 +1053,6 @@ svg.i.s16{width:16px;height:16px}
 .agx-moreb{margin:0 0 12px;font-size:13px}
 .pframe .agx-h{flex-wrap:wrap}
 .pframe .agx-acct{flex-wrap:wrap;gap:4px 12px}
+.fr-using{display:flex;align-items:center;gap:8px;margin:0 0 14px;font-size:13px;color:var(--muted-foreground)}
+.fr-using b{color:var(--foreground);font-weight:600}
+.fr-using .linkbtn{font-size:13px}
