@@ -76,13 +76,26 @@ export function CardWizardRoute() {
   return <CardWizardWithThread run={card} framework={framework.data?.framework} frameworkName={frameworkName ?? card.card.framework} names={names} />
 }
 
+/** When the card entered its current stage (its `<stage>-enter` node), if it has. */
+export function stageStartedAt(run: CardRun): string | undefined {
+  return run.steps.find((s) => s.id === `${run.card.stage}-enter`)?.startedAt
+}
+
+/** The events from `since` on (all of them without one); an event without a timestamp stays. */
+export function eventsSince<E extends { ts?: unknown }>(events: E[], since: string | undefined): E[] {
+  return since ? events.filter((e) => typeof e.ts !== 'string' || e.ts >= since) : events
+}
+
 /** The run's thread from the task view's own history hook (one SSE, no polling), reduced the same way. */
 function CardWizardWithThread({ run, ...rest }: { run: CardRun & ApiRun; framework?: FrameworkFile; frameworkName: string; names?: StageNames }) {
   const history = useRunHistory(run.id)
+  // Each stage is its own session: the chat shows the current stage only (the task view keeps the whole run).
+  const since = stageStartedAt(run)
+  const events = React.useMemo(() => eventsSince(history.visibleEvents, since), [history.visibleEvents, since])
   const thread = React.useMemo(
-    () => reduceThread(history.visibleEvents, { activeTurn: run.status === 'running', runner: run.runner, trackedAsks: trackedAsks(run) }),
+    () => reduceThread(events, { activeTurn: run.status === 'running', runner: run.runner, trackedAsks: trackedAsks(run) }),
     // Same dependencies as the task view's ConversationColumn.
-    [history.visibleEvents, run.status, run.runner, run.asks],
+    [events, run.status, run.runner, run.asks],
   )
   useRunRecordReconcile(run, history.visibleEvents)
   return (

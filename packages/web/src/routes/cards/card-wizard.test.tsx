@@ -8,7 +8,7 @@ import { setApiScope } from '@open-mercato/cezar-api-client'
 import { createQueryClient } from '@/api/query-client'
 import { cardAtGate, cardInConversation, cardRun, HUMAN_ASK } from '@/lib/card-fixtures'
 import type { CardRun } from '@/lib/cards'
-import { CardWizard } from './card-wizard'
+import { CardWizard, eventsSince, stageStartedAt } from './card-wizard'
 
 /** The card wizard's gate body (spec 2026-11-15-framework-board, mockup 2). */
 
@@ -168,5 +168,24 @@ describe('card wizard — a question the restart closed', () => {
     const body = document.querySelector('[data-slot="card-body"]') as HTMLElement
     expect(within(body).getByText('✕ Plan failed')).toBeTruthy()
     expect(document.querySelector('[data-slot="card-stepper"] [data-stage="plan"]')!.getAttribute('data-state')).toBe('failed')
+  })
+})
+
+describe('card wizard — the chat is the current stage only', () => {
+  it('starts at the stage\'s enter node, so a fresh stage does not show the previous stage\'s session', () => {
+    const run = cardRun({ id: 'card-s', status: 'running' }, { stage: 'build' })
+    run.steps = [
+      { id: 'plan-enter', status: 'done', startedAt: '2026-11-27T13:00:00.000Z' },
+      { id: 'build-enter', status: 'done', startedAt: '2026-11-30T08:34:30.887Z' },
+    ] as CardRun['steps']
+    const since = stageStartedAt(run)
+    expect(since).toBe('2026-11-30T08:34:30.887Z')
+    const events = [
+      { seq: 1, ts: '2026-11-27T13:05:00.000Z', text: 'plan said' },
+      { seq: 2 },
+      { seq: 3, ts: '2026-11-30T08:35:00.000Z', text: 'build said' },
+    ]
+    expect(eventsSince(events, since).map((e) => e.seq)).toEqual([2, 3])
+    expect(eventsSince(events, undefined)).toHaveLength(3)
   })
 })
