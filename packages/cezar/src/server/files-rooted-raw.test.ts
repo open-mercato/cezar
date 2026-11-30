@@ -39,7 +39,7 @@ describe('raw Files responses use the rooted reader payload (#2006)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it.each(['repo', 'run'] as const)('%s Files serves the rooted image payload', async surface => {
+  it.each(['repo', 'run'] as const)('%s Files uses the validated image payload and refuses a changed file', async surface => {
     const app = createApp({ repoRoot: root, store, manager: {} as unknown as RunManager, version: 'test' });
     const run = store.createRun({ title: 'demo', workflow: 'w', task: 't', worktree: false, steps: [] });
     const path = surface === 'repo' ? '/api/v1/repo/files' : `/api/v1/runs/${run.id}/files`;
@@ -49,6 +49,14 @@ describe('raw Files responses use the rooted reader payload (#2006)', () => {
     expect(response.headers.get('content-security-policy')).toContain('sandbox');
     expect(Buffer.from(await response.arrayBuffer())).toEqual(image);
     expect(readRootedFilePreview).toHaveBeenCalledTimes(1);
-    expect(readRootedFilePreview).toHaveBeenCalledWith(expect.any(String), 'image.png', 512_000, true);
+    expect(readRootedFilePreview).toHaveBeenCalledWith(expect.any(String), 'image.png', 512_000, true, {
+      root: expect.stringMatching(/^\d+:\d+$/),
+      file: expect.stringMatching(/^\d+:\d+$/),
+    });
+
+    vi.mocked(readRootedFilePreview).mockRejectedValueOnce(new Error('native identity changed'));
+    const refused = await apiRequest(app, `${path}?path=image.png&raw=1`);
+    expect(refused.status).toBe(409);
+    await expect(refused.json()).resolves.toEqual({ error: 'file changed or is unreadable: image.png' });
   });
 });

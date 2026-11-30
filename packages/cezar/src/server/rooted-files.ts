@@ -9,8 +9,15 @@ interface RootedPreview {
   bytes?: Buffer;
 }
 
+interface PreviewIdentity {
+  root: string;
+  file: string;
+}
+
 interface RootedFilesBinding {
-  readRootedPreview(root: string, path: string, limit: number, includeBinary: boolean): Promise<RootedPreview>;
+  readValidatedPreview(
+    root: string, path: string, limit: number, includeBinary: boolean, identity: PreviewIdentity,
+  ): Promise<RootedPreview>;
 }
 
 const require = createRequire(import.meta.url);
@@ -39,6 +46,7 @@ export async function readRootedFilePreview(
   path: string,
   limit: number,
   includeBinary: boolean,
+  identity: PreviewIdentity,
 ): Promise<RootedPreview> {
   const filename = platformAddon();
   if (!existsSync(filename)) throw new RootedFilesUnavailableError();
@@ -47,5 +55,7 @@ export async function readRootedFilePreview(
   } catch {
     throw new RootedFilesUnavailableError();
   }
-  return binding.readRootedPreview(root, path, limit, includeBinary);
+  // An addon from an older build cannot enforce the captured identities.
+  if (typeof binding.readValidatedPreview !== 'function') throw new RootedFilesUnavailableError();
+  return binding.readValidatedPreview(root, path, limit, includeBinary, identity);
 }

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { rmSync, type BigIntStats } from 'node:fs';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -692,9 +692,11 @@ export async function readWorktreePath(
   }
   const display = target === rootAbs ? '' : target.slice(rootAbs.length + 1).split(sep).join('/');
 
+  let rootInfo;
   let info;
   try {
-    info = await lstat(target);
+    rootInfo = await stat(rootAbs, { bigint: true });
+    info = await lstat(target, { bigint: true });
   } catch {
     return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
   }
@@ -740,7 +742,10 @@ export async function readWorktreePath(
 
   const rawImage = includeImageBytes && imageMimeType(display) !== null;
   try {
-    const { bytes, binary, size, tooLarge } = await readRootedFilePreview(realRoot, display, contentCap, rawImage);
+    const { bytes, binary, size, tooLarge } = await readRootedFilePreview(realRoot, display, contentCap, rawImage, {
+      root: fileIdentity(rootInfo),
+      file: fileIdentity(info),
+    });
     return {
       kind: 'file', path: display, size, binary, tooLarge,
       ...(bytes !== undefined && !binary ? { content: bytes.toString('utf8') } : {}),
@@ -752,6 +757,10 @@ export async function readWorktreePath(
       error: error instanceof RootedFilesUnavailableError ? error.message : `file changed or is unreadable: ${display}`,
     };
   }
+}
+
+function fileIdentity({ dev, ino }: BigIntStats): string {
+  return `${BigInt.asUintN(64, dev)}:${BigInt.asUintN(64, ino)}`;
 }
 
 // ---- branches -------------------------------------------------------------

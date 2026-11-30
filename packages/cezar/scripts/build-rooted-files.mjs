@@ -42,7 +42,7 @@ const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
 const rustupCargo = join(homedir(), '.cargo', 'bin', cargo);
 const result = spawnSync(existsSync(rustupCargo) ? rustupCargo : cargo, [
   subcommand, '--locked', '--release', '--manifest-path', join(source, 'Cargo.toml'), '--target-dir', target, ...buildArgs,
-], { stdio: 'inherit', env });
+], { stdio: 'inherit', env, ...(optional ? { timeout: 120_000 } : {}) });
 if (result.error) unavailable(result.error.message);
 if (result.status !== 0) unavailable('Cargo failed to build the native reader.');
 
