@@ -241,6 +241,25 @@ describe('ProjectContexts', () => {
     expect(release).toHaveBeenCalledTimes(2);
   });
 
+  it('shutdownAll() waits for every data-dir lock release before it resolves', async () => {
+    let released = false;
+    let finish!: () => void;
+    const release = vi.fn(() => new Promise<void>(resolve => { finish = () => { released = true; resolve(); }; }));
+    const contexts = new ProjectContexts({
+      listProjects: async () => [{ id: 'a', root: rootA, status: 'not-git' }],
+      claimDataDir: async () => ({ kind: 'owned', release }),
+    });
+    await contexts.context('a');
+    let settled = false;
+    const stopping = contexts.shutdownAll().then(() => { settled = true; });
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    finish();
+    await stopping;
+    expect(released).toBe(true);
+  });
+
   it('dispose() of a never-built project is a no-op returning false', () => {
     const contexts = makeContexts([{ id: 'a', root: rootA, status: 'not-git' }]);
     expect(contexts.dispose('a')).toBe(false);

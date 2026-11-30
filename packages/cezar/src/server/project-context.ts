@@ -120,6 +120,7 @@ export class ProjectContexts {
   private readonly semaphore: WorkspaceSemaphore;
   /** Data-dir lock release per built context; dropped on dispose. */
   private readonly dataLocks = new Map<string, () => Promise<void>>();
+  private readonly pendingReleases = new Set<Promise<void>>();
   /** A degraded lock warns once per data dir, not once per build attempt. */
   private readonly warnedDataDirs = new Set<string>();
   /** A held project is re-probed at most every HELD_RETRY_MS: each probe can spawn `ps`, and an
@@ -244,6 +245,8 @@ export class ProjectContexts {
       const newlyBuilt = [...this.contexts.values()].filter(ctx => !opened.has(ctx));
       const results = [...await existing, ...await Promise.allSettled(newlyBuilt.map(ctx => ctx.manager.lifecycle.shutdown()))];
       this.disposeAll();
+      // Before `process.exit`: a stranded owner.lock would 409 this project on a restart.
+      await Promise.allSettled([...this.pendingReleases]);
       const failure = results.find(result => result.status === 'rejected');
       if (failure?.status === 'rejected') throw failure.reason;
     })();
@@ -253,7 +256,10 @@ export class ProjectContexts {
   private releaseDataLock(projectId: string): void {
     const release = this.dataLocks.get(projectId);
     this.dataLocks.delete(projectId);
-    void release?.();
+    if (!release) return;
+    const pending = release().catch(() => { /* a dead pid is reclaimed by liveness */ });
+    this.pendingReleases.add(pending);
+    void pending.finally(() => this.pendingReleases.delete(pending));
   }
 
   private cleanupPreparation(context: ProjectContext): void {

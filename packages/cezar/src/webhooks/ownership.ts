@@ -88,7 +88,10 @@ function copiedFrom(recorded: string | undefined, directory: string): boolean {
   try {
     const a = statSync(recorded), b = statSync(directory);
     return a.dev !== b.dev || a.ino !== b.ino;
-  } catch { return true; } // The recorded original is gone or unreachable: this is a copy.
+  } catch {
+    // Gone or unreachable — EACCES included — counts as a copy, so the lock is taken over.
+    return true;
+  }
 }
 export interface WebhookOwnership {
   valid(): boolean;
