@@ -552,7 +552,7 @@ export function buildMcpServer(options: McpToolsOptions): McpServer {
     ({ projectId, taskId }, ctx) =>
       write(ctx, (c) =>
         inProject(c, projectId, taskId, async (pid) =>
-          cancelResponseSchema.parse(await readJson(await c.api.api.v1.p[':projectId'].runs[':id'].cancel.$post({ param: { projectId: pid, id: taskId } }))),
+          cancelResponseSchema.parse(await readJson(await c.api.api.v1.p[':projectId'].runs[':id'].cancel.$post({ param: { projectId: pid, id: taskId }, json: {} }))),
         ),
       ),
   );
