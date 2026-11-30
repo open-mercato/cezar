@@ -845,10 +845,11 @@ const anySignedIn = () => Object.values(agentsOf()).some((a) => a.accts.some((x)
 function agentCard(k, name, install, login, opts) {
   const a = agentsOf()[k]; const o = opts || {};
   const status = a.st === 'signed-in' ? `<span class="agx-st ok">${I('check-c', 's12')}Signed in${a.ver ? ` · v${a.ver}` : ''}</span>` : a.st === 'signing' ? '<span class="agx-st"><span class="spin"></span>Signing in… finish it in the terminal</span>' : a.st === 'installing' ? '<span class="agx-st"><span class="spin"></span>Installing… sign-in comes next</span>' : a.st === 'signed-out' ? '<span class="agx-st">Installed, not signed in</span>' : '<span class="agx-st">Not installed</span>';
-  const btn = a.st === 'signed-out' ? `<button class="btn btn-primary btn-sm" data-act="agx-signin" data-v="${k}" data-uc="agx-signin-${k}">${o.big ? `Sign in to ${name}` : 'Sign in'}</button>` : a.st === 'missing' ? `<button class="btn btn-quiet btn-sm" data-act="agx-install" data-v="${k}" data-uc="agx-install-${k}">Install</button>` : '';
+  const btn = W.signin && W.signin.k === k && W.signin.phase !== 'done' ? '' : a.st === 'signed-out' ? `<button class="btn btn-primary btn-sm" data-act="agx-signin" data-v="${k}" data-uc="agx-signin-${k}">${o.big ? `Sign in to ${name}` : 'Sign in'}</button>` : a.st === 'missing' ? `<button class="btn btn-quiet btn-sm" data-act="agx-install" data-v="${k}" data-uc="agx-install-${k}">Install</button>` : '';
   const accts = a.accts.length ? `<div class="agx-accts">${a.accts.map((x, i) => `<div class="agx-acct"><span class="grow"><b>${esc(x.n)}</b>${x.st === 'signing' ? '<span class="soft"> · signing in…</span>' : `<span class="soft"> · ${x.use || 0}% of this week</span>`}</span>${x.st === 'signing' ? '' : x.def ? '<span class="agx-def">Default</span>' : `<button class="linkbtn" data-act="agx-default" data-v="${k}:${i}" data-uc="agx-default-${k}-${i}">Make default</button>`}${o.compact || x.st === 'signing' ? '' : `<button class="linkbtn" data-act="agx-signout" data-v="${k}:${i}" data-uc="agx-signout-${k}-${i}">Sign out</button>`}</div>`).join('')}</div>` : '';
   const add = a.st === 'signed-in' ? `<button class="tbtn agx-add" data-act="agx-add" data-v="${k}" data-uc="agx-add-${k}">${I('plus', 's12')}Add an account</button>` : '';
-  const how = a.st === 'missing' && !o.compact ? `<p class="agx-how">Or in Terminal: <code class="mono">${install}</code>, then <code class="mono">${login}</code>. cezar checks by itself.</p>` : a.st === 'signed-out' ? `<p class="agx-how">Opens the login in Terminal.</p>` : '';
+  const live = W.signin && W.signin.k === k && !['done'].includes(W.signin.phase);
+  const how = live ? `<p class="agx-how"><span class="spin"></span>${W.signin.phase === 'installing' ? 'cezar is installing it…' : W.signin.phase === 'failed' ? 'The sign-in did not finish.' : 'Signing in through your browser…'} <button class="linkbtn" data-act="si-show" data-uc="si-show-${k}">Show</button></p>` : a.st === 'missing' ? '<p class="agx-how">cezar installs it for you, then signs you in.</p>' : a.st === 'signed-out' ? '<p class="agx-how">Signs in through your browser, from here.</p>' : '';
   return `<div class="agx ${a.st === 'signed-in' ? 'ok' : ''} ${o.big ? 'big' : ''}" data-uc="agx-${k}"><div class="agx-h"><div class="grow"><b>${name}</b>${status}</div>${btn}</div>${how}${accts}${add}</div>`;
 }
 function agentsSection(phone) {
@@ -885,7 +886,7 @@ function healthBanner() {
   const h = W.health; if (!h || (S.healthDismissed || {})[h.id]) return '';
   return `<div class="hbanner" role="status" data-uc="health-banner">${I('alert', 's16')}<span class="grow"><b>${esc(h.t)}</b> ${esc(h.d)}</span><button class="btn btn-quiet btn-sm" data-act="health-fix" data-uc="health-fix">${esc(h.fix)}</button><button class="iconbtn" data-act="health-dismiss" data-uc="health-dismiss" aria-label="Dismiss" title="Dismiss">${I('x', 's14')}</button></div>`;
 }
-const modals = () => `${S.modal === 'new-ws' ? newWsModal() : ''}${S.modal === 'version' ? versionModal() : ''}`;
+const modals = () => `${S.modal === 'new-ws' ? newWsModal() : ''}${S.modal === 'version' ? versionModal() : ''}${S.modal === 'signin' ? signinModal() : ''}`;
 function gsBack() { const b = S.gsBack || { view: 'home' }; S.view = b.view === 'gsettings' ? 'home' : b.view; S.goal = b.goal; S.tab = b.tab || 'chat'; if (b.mgr && W.mgrs[b.mgr]) S.mgr = b.mgr; if (b.ptab) S.ptab = b.ptab; if (S.view === 'goal' && (!M() || !M().goals[S.goal])) S.view = 'home'; }
 function applyTheme(v) {
   S.theme = v;
@@ -1180,6 +1181,43 @@ function firstRun(phone) {
 }
 const AG_ROWS = [['claude', 'Claude Code', 'npm i -g @anthropic-ai/claude-code', 'claude login'], ['codex', 'Codex', 'npm i -g @openai/codex', 'codex login']];
 /* The agent cezar will use, said once and quietly; changing it is one click away (feedback 30 Nov). */
+/* Signing in happens in cezar (feedback 30 Nov, "they need to sign with us"): cezar runs the agent's own
+ * login, installs the agent first when needed, and the browser window is where the account is chosen. */
+function openSignin(k, o) {
+  const a = agentsOf()[k];
+  W.signin = { k, add: !!o.add, phase: o.install || a.st === 'missing' ? 'installing' : 'starting', pick: '', prevSt: a.st, why: '' };
+  const si = W.signin; S.modal = 'signin'; S.menu = null;
+  if (si.phase === 'installing') later(1500, () => { if (W.signin !== si || si.phase !== 'installing') return; a.st = 'signed-out'; a.ver = k === 'codex' ? '0.63.0' : k === 'opencode' ? '1.0.12' : '2.1.4'; si.prevSt = 'signed-out'; si.phase = 'starting'; later(700, () => { if (W.signin === si && si.phase === 'starting') si.phase = 'browser'; }); });
+  else later(700, () => { if (W.signin === si && si.phase === 'starting') si.phase = 'browser'; });
+}
+function signinChoices(k) {
+  const a = agentsOf()[k]; const used = a.accts.map((x) => x.n);
+  return ['Work', 'Personal', 'Client', 'Spare'].filter((x) => !used.includes(x)).slice(0, 2);
+}
+function finishSignin(si) {
+  if (W.signin !== si) return;
+  const a = agentsOf()[si.k]; const n = si.pick || signinChoices(si.k)[0] || 'Work';
+  a.st = 'signed-in'; a.accts.push({ n, use: 0, def: !a.accts.length }); si.phase = 'done'; si.acct = n;
+  S.flags.agentSignedIn = true; if (si.add) S.flags.accountAdded = true;
+}
+function signinModal() {
+  const si = W.signin; if (!si) return '';
+  const [k, name] = AGX.find((x) => x[0] === si.k);
+  const site = { claude: 'claude.ai', codex: 'chatgpt.com', opencode: 'opencode.ai' }[k];
+  const steps = [...(si.prevSt === 'missing' || si.phase === 'installing' ? [['installing', `Install ${name}`]] : []), ['starting', 'Start the sign-in'], ['browser', 'Approve in your browser'], ['done', si.add ? 'Account added' : 'Signed in']];
+  const order = ['installing', 'starting', 'browser', 'finishing', 'done'];
+  const at = order.indexOf(si.phase === 'failed' ? 'browser' : si.phase);
+  const stepper = `<ol class="si-steps">${steps.map(([ph, l]) => { const idx = order.indexOf(ph); const st = si.phase === 'failed' && ph === 'browser' ? 'fail' : idx < at || (si.phase === 'done' && ph === 'done') ? 'done' : idx === at || (si.phase === 'finishing' && ph === 'browser') ? 'now' : ''; return `<li class="${st}"><span>${st === 'done' ? I('check', 's12') : st === 'fail' ? I('x', 's12') : ''}</span>${l}</li>`; }).join('')}</ol>`;
+  const picks = signinChoices(k); const pick = si.pick || picks[0];
+  let body;
+  if (si.phase === 'installing') body = `<p class="si-now"><span class="spin"></span>Installing ${name}. cezar does it for you; it takes about a minute.</p>`;
+  else if (si.phase === 'starting') body = `<p class="si-now"><span class="spin"></span>Starting ${name}’s sign-in…</p>`;
+  else if (si.phase === 'browser' || si.phase === 'finishing') body = `<p class="si-now"><span class="spin"></span>${si.phase === 'finishing' ? 'Finishing the sign-in…' : `Waiting for your browser. We opened ${site} in a new window${si.reopened ? ' again' : ''}; approve cezar there and come back.`}</p>${si.phase === 'browser' ? `<div class="si-acts"><button class="btn btn-ghost btn-sm" data-act="si-reopen" data-uc="si-reopen">Open the window again</button></div><div class="si-browser" aria-label="Browser window (simulated)"><div class="si-bar"><span class="dots"><i></i><i></i><i></i></span><span class="mono">${site}/oauth/authorize</span><span class="soft">prototype: the browser window</span></div><div class="si-page"><b>cezar wants to use ${name}</b><p class="soft">Sign in as</p>${picks.map((x) => `<label class="si-acct"><input type="radio" name="si-acct" ${pick === x ? 'checked' : ''} data-act="si-pick" data-v="${x}" data-uc="si-pick-${x}"><span>${x} account</span></label>`).join('')}<div class="si-acts"><button class="btn btn-primary btn-sm" data-act="si-authorize" data-uc="si-authorize">Authorize</button><button class="btn btn-ghost btn-sm" data-act="si-deny" data-uc="si-deny">Deny</button><button class="linkbtn" data-act="si-timeout" data-uc="si-close-window">Close the window</button></div></div></div>` : ''}`;
+  else if (si.phase === 'failed') body = `<p class="si-fail">${I('alert', 's14')}${esc(si.why)} Nothing changed.</p><div class="si-acts"><button class="btn btn-primary btn-sm" data-act="si-retry" data-uc="si-retry">Try again</button><button class="btn btn-ghost btn-sm" data-act="si-cancel" data-uc="si-cancel">Cancel</button></div>`;
+  else body = `<p class="si-ok">${I('check-c', 's16')}<span>${si.add ? 'Added' : 'Signed in to'} ${name} as <b>${esc(si.acct)}</b>.</span></p><div class="si-acts"><button class="btn btn-primary btn-sm" data-act="si-close" data-uc="si-done">Done</button></div>`;
+  const cancel = ['done', 'failed'].includes(si.phase) ? '' : `<button class="btn btn-ghost btn-sm" data-act="si-cancel" data-uc="si-cancel">Cancel</button>`;
+  return `<div class="scrim" data-act="si-close"><div class="modal simodal" role="dialog" aria-label="${si.add ? 'Add an account' : 'Sign in'} to ${name}" data-stop="1"><div class="modal-h"><h3>${si.add ? `Add a ${name} account` : `Sign in to ${name}`}</h3><span class="grow"></span><button class="iconbtn" data-act="si-close" aria-label="Close">${I('x', 's14')}</button></div><div class="modal-b">${stepper}${body}</div>${cancel ? `<div class="modal-f"><span class="soft small grow">cezar runs ${name}’s own sign-in; no Terminal, no API key.</span>${cancel}</div>` : ''}</div></div>`;
+}
 function usingLine() {
   const hit = AGX.map(([k, n]) => [n, agentsOf()[k]]).find(([, a]) => a.st === 'signed-in' && a.accts.length);
   if (!hit) return '';
@@ -1190,7 +1228,7 @@ function agentStep(phone) {
   const f = S.first; const ready = anySignedIn();
   const det = AGX.find(([k]) => agentsOf()[k].st !== 'missing') || AGX[0];
   const others = AGX.filter((x) => x !== det);
-  return `<div class="scroll firstrun" data-keep="first-ag"><div class="fr-in"><ol class="fr-steps"><li aria-current="step"><span>1</span>Agent</li><li><span>2</span>Goal</li></ol><h2>${ready ? 'You’re signed in' : 'First, sign in to an agent'}</h2><p class="lead">${ready ? 'cezar can start work now. Add another account any time, from Agents at the bottom left.' : 'cezar runs the coding agent you already use. No API key needed.'}</p><div class="agx-list">${agentCard(det[0], det[1], det[2], det[3], { big: true, compact: true })}</div>${ready ? '' : `<button class="tbtn agx-moreb" data-act="ag-more" data-uc="ag-other" aria-expanded="${!!f.moreAgents}">${I(f.moreAgents ? 'down' : 'chev', 's12')}Use another agent</button>${f.moreAgents ? `<div class="agx-list">${others.map(([k, n, i, l]) => agentCard(k, n, i, l, { compact: true })).join('')}</div>` : ''}`}<div class="ag-acts"><button class="btn btn-primary" data-act="ag-next" data-uc="ag-next" ${ready ? '' : 'disabled'}>Next: your first goal</button></div><p class="ag-links"><button class="linkbtn" data-act="ag-check" data-uc="ag-check">Check again</button><button class="linkbtn" data-act="ag-next" data-v="skip" data-uc="ag-skip">Skip for now</button></p></div></div>`;
+  return `<div class="scroll firstrun" data-keep="first-ag"><div class="fr-in"><ol class="fr-steps"><li aria-current="step"><span>1</span>Agent</li><li><span>2</span>Goal</li></ol><h2>${ready ? 'You’re signed in' : 'First, sign in to an agent'}</h2><p class="lead">${ready ? `cezar can start work now. Add another account any time, from ${phone ? 'More › Agents and accounts' : 'Agents at the bottom left'}.` : 'cezar runs the coding agent you already use and signs you in from here. No API key, no Terminal.'}</p><div class="agx-list">${agentCard(det[0], det[1], det[2], det[3], { big: true, compact: true })}</div>${ready ? '' : `<button class="tbtn agx-moreb" data-act="ag-more" data-uc="ag-other" aria-expanded="${!!f.moreAgents}">${I(f.moreAgents ? 'down' : 'chev', 's12')}Use another agent</button>${f.moreAgents ? `<div class="agx-list">${others.map(([k, n, i, l]) => agentCard(k, n, i, l, { compact: true })).join('')}</div>` : ''}`}<div class="ag-acts"><button class="btn btn-primary" data-act="ag-next" data-uc="ag-next" ${ready ? '' : 'disabled'}>Next: your first goal</button></div><p class="ag-links"><button class="linkbtn" data-act="ag-check" data-uc="ag-check">Check again</button><button class="linkbtn" data-act="ag-next" data-v="skip" data-uc="ag-skip">Skip for now</button></p></div></div>`;
 }
 
 function emptyWorld(newUser, agentReady) { epoch++; W = { clock: T0, seq: 0, prSeq: 2349, mgrs: {}, morder: [], events: [], held: {}, created: 0, flags: {}, notes: {}, kind: 'empty' }; S.mgr = null; S.view = 'home'; S.goal = null; S.pList = false; S.ptab = 'manager'; S.first = { text: '', projects: ['storefront'], extra: [], newUser: !!newUser, step: 1 }; S.firstErr = ''; W.agents = newUser && !agentReady ? { claude: { st: 'signed-out', ver: '2.1.4', accts: [] }, codex: { st: 'missing', accts: [] }, opencode: { st: 'missing', accts: [] } } : newUser ? { claude: { st: 'signed-in', ver: '2.1.4', accts: [{ n: 'Work', use: 0, def: true }] }, codex: { st: 'missing', accts: [] }, opencode: { st: 'missing', accts: [] } } : null; S.first.needAgent = !!newUser && !agentReady; }
@@ -1335,7 +1373,7 @@ function render() {
   const fid = ae && root.contains(ae) && ae.id ? ae.id : null;
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
   const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : wsPage();
-  if (!phone && S.view === 'gsettings') root.innerHTML = `<div class="frame"><div class="app nosidebar"><div class="main">${gsettingsPage()}${toasts()}</div></div></div>`;
+  if (!phone && S.view === 'gsettings') root.innerHTML = `<div class="frame"><div class="app nosidebar"><div class="main">${gsettingsPage()}${toasts()}</div></div>${modals()}</div>`;
   else if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${healthBanner()}${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
   else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${healthBanner()}${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
   for (const id in vals) { const e = document.getElementById(id); if (e) e.value = vals[id]; }
@@ -1425,9 +1463,18 @@ function act(el) {
     case 'addproj-menu': S.menu = S.menu === 'addproj' ? null : 'addproj'; break;
     case 'ap-add': { const it = AP_ITEMS.find((x) => x[0] === v); const f = S.first; S.menu = null; if (!it) break; if (!f.extra.includes(it[3])) f.extra.push(it[3]); if (!f.projects.includes(it[3])) f.projects.push(it[3]); S.flags.projectPicked = it[3]; break; }
     case 'ag-check': break;
-    case 'agx-signin': { const a = agentsOf()[v]; a.st = 'signing'; later(1400, () => { a.st = 'signed-in'; a.ver = a.ver || '2.1.4'; if (!a.accts.length) a.accts.push({ n: 'Work', use: 0, def: true }); S.flags.agentSignedIn = true; }); break; }
-    case 'agx-install': { const a = agentsOf()[v]; a.st = 'installing'; later(1600, () => { a.st = 'signed-out'; a.ver = v === 'codex' ? '0.63.0' : '1.0.12'; }); break; }
-    case 'agx-add': { const a = agentsOf()[v]; const used = a.accts.map((x) => x.n); const n = ACCT_NAMES.find((x) => !used.includes(x)) || `Account ${a.accts.length + 1}`; const acct = { n, use: 0, st: 'signing' }; a.accts.push(acct); later(1400, () => { delete acct.st; S.flags.accountAdded = true; }); break; }
+    case 'agx-signin': openSignin(v, {}); break;
+    case 'agx-install': openSignin(v, { install: true }); break;
+    case 'agx-add': openSignin(v, { add: true }); break;
+    case 'si-show': S.modal = 'signin'; break;
+    case 'si-pick': if (W.signin) W.signin.pick = v; break;
+    case 'si-authorize': { const si = W.signin; if (!si || si.phase !== 'browser') break; si.phase = 'finishing'; later(900, () => finishSignin(si)); break; }
+    case 'si-deny': { const si = W.signin; if (!si) break; si.phase = 'failed'; si.why = 'You cancelled the sign-in in the browser.'; S.flags.signinFailed = true; break; }
+    case 'si-timeout': { const si = W.signin; if (!si) break; si.phase = 'failed'; si.why = 'The browser window was closed before the sign-in finished.'; S.flags.signinFailed = true; break; }
+    case 'si-retry': { const si = W.signin; if (!si) break; si.phase = 'starting'; si.why = ''; later(700, () => { if (si.phase === 'starting') si.phase = 'browser'; }); break; }
+    case 'si-reopen': { const si = W.signin; if (si) si.reopened = (si.reopened || 0) + 1; break; }
+    case 'si-cancel': { const si = W.signin; W.signin = null; S.modal = null; if (si && si.prevSt) agentsOf()[si.k].st = si.prevSt; break; }
+    case 'si-close': S.modal = null; if (W.signin && W.signin.phase === 'done') W.signin = null; break;
     case 'agx-default': { const [k2, i2] = v.split(':'); agentsOf()[k2].accts.forEach((x, n) => { x.def = n === +i2; }); break; }
     case 'agx-signout': { const [k2, i2] = v.split(':'); const a = agentsOf()[k2]; const was = a.accts.splice(+i2, 1)[0]; if (was && was.def && a.accts[0]) a.accts[0].def = true; if (!a.accts.length) a.st = 'signed-out'; break; }
     case 'first-proj': { const f = S.first; const i = f.projects.indexOf(v); if (i >= 0) f.projects.splice(i, 1); else f.projects.push(v); S.firstErr = ''; break; }
@@ -1655,7 +1702,7 @@ function boot() {
   root.addEventListener('click', (ev) => {
     const el = ev.target.closest('[data-act]');
     if (!el || !root.contains(el)) return;
-    if (['pal-close', 'modal-close'].includes(el.dataset.act) && el.classList.contains('scrim') && ev.target.closest('[data-stop]')) return;
+    if (['pal-close', 'modal-close', 'si-close'].includes(el.dataset.act) && el.classList.contains('scrim') && ev.target.closest('[data-stop]')) return;
     if (el.tagName === 'INPUT') { act(el); return; }
     ev.preventDefault();
     act(el);

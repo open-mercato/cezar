@@ -1056,3 +1056,32 @@ svg.i.s16{width:16px;height:16px}
 .fr-using{display:flex;align-items:center;gap:8px;margin:0 0 14px;font-size:13px;color:var(--muted-foreground)}
 .fr-using b{color:var(--foreground);font-weight:600}
 .fr-using .linkbtn{font-size:13px}
+/* in-app sign-in */
+.simodal{width:520px}
+.simodal .modal-h h3{margin:0;font-size:16px}
+.si-steps{list-style:none;margin:0 0 16px;padding:0;display:flex;flex-direction:column;gap:8px;font-size:13.5px;color:var(--soft-foreground)}
+.si-steps li{display:flex;align-items:center;gap:10px}
+.si-steps span{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:99px;border:1px solid var(--border);flex:none}
+.si-steps li.now{color:var(--foreground);font-weight:600}
+.si-steps li.now span{border-color:var(--violet);box-shadow:0 0 0 3px color-mix(in srgb,var(--violet) 20%,transparent)}
+.si-steps li.done{color:var(--muted-foreground)}
+.si-steps li.done span{border-color:var(--success-strong);color:var(--success-strong)}
+.si-steps li.fail{color:var(--danger-strong)}
+.si-steps li.fail span{border-color:var(--danger-strong)}
+.si-now{display:flex;align-items:center;gap:10px;margin:0 0 12px;font-size:14px}
+.si-ok{display:flex;align-items:center;gap:10px;margin:0 0 14px;font-size:14.5px;color:var(--success-strong)}
+.si-ok span{color:var(--foreground)}
+.si-fail{display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:14px;color:var(--danger-strong)}
+.si-acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.si-browser{margin-top:14px;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--background)}
+.si-bar{display:flex;align-items:center;gap:10px;padding:6px 10px;border-bottom:1px solid var(--border);font-size:11.5px;background:var(--card)}
+.si-bar .dots{display:flex;gap:4px}.si-bar .dots i{width:8px;height:8px;border-radius:99px;background:var(--muted)}
+.si-bar .soft{margin-left:auto}
+.si-page{padding:14px 16px}
+.si-page b{display:block;font-size:15px;margin-bottom:6px}
+.si-page .soft{margin:0 0 6px;font-size:12.5px}
+.si-acct{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:13.5px;cursor:pointer}
+.si-acct input{accent-color:var(--violet)}
+.si-page .si-acts{margin-top:10px}
+.pframe .simodal{width:auto}
+.pframe .simodal{width:calc(100% - 16px);max-width:none}
