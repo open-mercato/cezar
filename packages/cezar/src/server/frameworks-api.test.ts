@@ -371,4 +371,53 @@ describe('the frameworks and cards API', () => {
       expect((await send('DELETE', `/cards/${adHoc}/preview`)).status).toBe(404);
     });
   });
+
+  describe('GET /cards/:runId/round-diff (spec § Rounds)', () => {
+    let worktree: string;
+    let runId: string;
+    let sha: string;
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: worktree, encoding: 'utf8' }).trim();
+    beforeEach(() => {
+      worktree = join(repoRoot, 'wt');
+      mkdirSync(join(worktree, 'docs'), { recursive: true });
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.name', 't');
+      git('config', 'user.email', 't@local');
+      writeFileSync(join(worktree, 'docs/spec.md'), '# Spec\n\n---\nold line\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'round 1');
+      sha = git('rev-parse', 'HEAD');
+      writeFileSync(join(worktree, 'docs/spec.md'), '# Spec\n\n---\nnew line\nanother\n');
+      const run = store.createRun({ title: 'Card', workflow: 'framework:generic', task: 'Card', steps: [] });
+      runId = run.id;
+      store.updateRun(runId, { card: CARD, worktreePath: worktree, status: 'running' });
+    });
+    const withReturn = (extra: Record<string, unknown> = {}) =>
+      store.updateRun(runId, { card: { ...CARD, returns: [{ at: 't', from: 'review', to: 'plan', reached: 'review', ...extra }] } });
+
+    it('answers the file diff since the last return sha', async () => {
+      withReturn({ sha });
+      const res = await send('GET', `/cards/${runId}/round-diff?path=docs/spec.md`);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { sha: string; patch: string; added: number; removed: number };
+      expect(body).toMatchObject({ sha, added: 2, removed: 1 });
+      expect(body.patch).toContain('+new line');
+    });
+
+    it('409 without a return sha, for a path outside the worktree or a directory; 404 for an ad-hoc run', async () => {
+      expect((await send('GET', `/cards/${runId}/round-diff?path=docs/spec.md`)).status).toBe(409);
+      withReturn();
+      expect((await send('GET', `/cards/${runId}/round-diff?path=docs/spec.md`)).status).toBe(409);
+      withReturn({ sha });
+      expect((await send('GET', `/cards/${runId}/round-diff?path=../../etc/hosts`)).status).toBe(409);
+      expect((await send('GET', `/cards/${runId}/round-diff?path=docs`)).status).toBe(409);
+      // `sha` must be one the card recorded.
+      expect((await send('GET', `/cards/${runId}/round-diff?path=docs/spec.md&sha=${sha}`)).status).toBe(200);
+      expect((await send('GET', `/cards/${runId}/round-diff?path=docs/spec.md&sha=deadbeef`)).status).toBe(409);
+      expect((await send('GET', `/cards/${runId}/round-diff?path=docs/spec.md&sha=HEAD`)).status).toBe(400);
+      expect((await send('GET', `/cards/${runId}/round-diff`)).status).toBe(400);
+      const adHoc = store.createRun({ title: 'ad-hoc', workflow: 'quick-task', task: 'ad-hoc', steps: [] }).id;
+      expect((await send('GET', `/cards/${adHoc}/round-diff?path=docs/spec.md`)).status).toBe(404);
+    });
+  });
 });

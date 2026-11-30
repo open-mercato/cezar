@@ -56,3 +56,23 @@ export function cardInConversation(over: Partial<RunRecord> = {}): CardRun {
     { stages: { plan: 'waiting', build: 'pending', review: 'pending' }, conversation: true },
   )
 }
+
+/** A card Review sent back to Plan with `no-go` (spec § Rounds): round 2, Build and Review visited. */
+export function cardWentBack(over: Partial<RunRecord> = {}, card: Partial<NonNullable<RunRecord['card']>> = {}): CardRun {
+  return cardRun(
+    {
+      graphState: {
+        loops: { 'review-no-go-loop': 1 },
+        taken: [],
+        outputs: { 'review-agent': { summary: 'The verdict is no-go: the plan names a command that does not exist.' }, 'review-no-go-loop': { iteration: 1, max: 2 } },
+      },
+      ...over,
+    },
+    {
+      stage: 'plan',
+      stages: { plan: 'running', build: 'pending', review: 'pending' },
+      returns: [{ at: '2026-11-30T08:48:00.000Z', from: 'review', to: 'plan', reached: 'review', reason: 'verdict no-go', sha: 'abc1234' }],
+      ...card,
+    },
+  )
+}

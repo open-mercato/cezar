@@ -6,6 +6,7 @@ import type {
   cardOkResponseSchema,
   cardPreviewStartResponseSchema,
   cardPreviewStatusResponseSchema,
+  cardRoundDiffResponseSchema,
   cardRunResponseSchema,
   duplicateFrameworkResponseSchema,
   frameworkDetailResponseSchema,
@@ -38,9 +39,11 @@ describe('frameworks/cards routes and contract agree in both directions', () => 
     Assert<Mutual<z.infer<typeof cardPreviewStatusResponseSchema>, InferResponseType<Card['preview']['$get'], 200>>>,
     Assert<Mutual<z.infer<typeof cardPreviewStartResponseSchema>, InferResponseType<Card['preview']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof cardOkResponseSchema>, InferResponseType<Card['preview']['$delete'], 200>>>,
+    Assert<Mutual<z.infer<typeof cardRoundDiffResponseSchema>, InferResponseType<Card['round-diff']['$get'], 200>>>,
   ];
   type Schema = ExtractSchema<AppType>;
   type HasJson<P extends keyof Schema, M extends PropertyKey> = Schema[P] extends Record<M, { input: { json: unknown } }> ? true : false;
+  type HasQuery<P extends keyof Schema, M extends PropertyKey> = Schema[P] extends Record<M, { input: { query: unknown } }> ? true : false;
   type HasParam<P extends keyof Schema, M extends PropertyKey> = Schema[P] extends Record<M, { input: { param: unknown } }> ? true : false;
   type _Inputs = [
     Assert<HasJson<'/api/v1/frameworks/:id/duplicate', '$post'>>,
@@ -58,6 +61,8 @@ describe('frameworks/cards routes and contract agree in both directions', () => 
     Assert<HasJson<'/api/v1/cards/:runId/preview', '$post'>>,
     Assert<HasParam<'/api/v1/cards/:runId/preview', '$get'>>,
     Assert<HasParam<'/api/v1/cards/:runId/preview', '$delete'>>,
+    Assert<HasParam<'/api/v1/cards/:runId/round-diff', '$get'>>,
+    Assert<HasQuery<'/api/v1/cards/:runId/round-diff', '$get'>>,
   ];
   it('pins the compile-time comparator', () => {
     const wider: Mutual<{ a: string }, { a: string; b: number }> = 'schema-is-wider';

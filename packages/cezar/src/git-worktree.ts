@@ -798,6 +798,34 @@ export async function worktreeDiffStat(
   return res.ok ? res.stdout.trim() : '';
 }
 
+/**
+ * One file since commit `sha` (spec 2026-11-15-framework-board § Rounds): `git diff <sha> -- <path>`
+ * in the worktree, with its +/- line counts. `path` must already be validated as worktree-relative.
+ */
+export async function fileDiffSince(
+  worktreePath: string,
+  sha: string,
+  path: string,
+  cap = DIFF_CAP,
+): Promise<{ ok: true; patch: string; added: number; removed: number } | { ok: false; error: string }> {
+  if (!/^[0-9a-f]{7,64}$/i.test(sha)) return { ok: false, error: 'not a commit sha' };
+  await git(worktreePath, ['add', '-N', '--', path]); // a file created since then shows up
+  const res = await git(worktreePath, ['diff', '--no-color', '--no-ext-diff', sha, '--', path]);
+  if (!res.ok) return { ok: false, error: res.stderr.trim() || 'git diff failed' };
+  let added = 0;
+  let removed = 0;
+  // One file, so its `---`/`+++` header precedes the first hunk; a Markdown `---` inside one is content.
+  let inHunk = false;
+  for (const line of res.stdout.split('\n')) {
+    if (line.startsWith('@@')) inHunk = true;
+    else if (!inHunk) continue;
+    else if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
+  }
+  const patch = res.stdout.length > cap ? `${res.stdout.slice(0, cap)}\n… (diff truncated)` : res.stdout;
+  return { ok: true, patch, added, removed };
+}
+
 /** Aggregate diff numbers (#389) — the shape stored on `RunRecord.diffStat`. */
 export interface DiffStat {
   adds: number;

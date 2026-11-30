@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, watch, type FSWatcher } from 'node:fs';
 import { join, relative } from 'node:path';
-import { CARD_HISTORY_CAP, type CardStageStatus, type FrameworkFile, type RunCard } from '@open-mercato/cezar-contract';
+import { CARD_HISTORY_CAP, CARD_RETURNS_CAP, type CardStageStatus, type FrameworkFile, type RunCard } from '@open-mercato/cezar-contract';
 import { globMatches, globStaticPrefix } from './artifacts.ts';
 import { frameworkHash, FRAMEWORKS_SUBDIR, listBuiltinFrameworks, parseFrameworkYaml, type LoadedFramework } from './load.ts';
 import { scrubbedEnv } from './state.ts';
@@ -46,9 +46,15 @@ export function withHistory(card: RunCard, text: string, at = new Date().toISOSt
 
 /**
  * The card after its walk reached a node of `stage` (D4): forward moves mark the stage it left
- * done, a back edge reopens every stage from the target on, and the stage itself shows `status`.
+ * done, a back edge reopens every stage from the target on (and is kept in `returns`, spec
+ * § Rounds, with `back.reason`), and the stage itself shows `status`.
  */
-export function tagCardStage(card: RunCard, stage: string, status: CardStageStatus = 'running'): RunCard {
+export function tagCardStage(
+  card: RunCard,
+  stage: string,
+  status: CardStageStatus = 'running',
+  back: { reason?: string; at?: string } = {},
+): RunCard {
   const order = card.stageOrder;
   const to = order.indexOf(stage);
   if (to === -1) return card;
@@ -64,10 +70,33 @@ export function tagCardStage(card: RunCard, stage: string, status: CardStageStat
         if (stages[id] !== 'skipped') stages[id] = 'pending';
       }
     }
-    next = withHistory({ ...card, stage }, `${from !== -1 && to < from ? 'back to' : 'moved to'} ${stage}`);
+    const at = back.at ?? new Date().toISOString();
+    next = withHistory({ ...card, stage }, `${from !== -1 && to < from ? 'back to' : 'moved to'} ${stage}`, at);
+    if (from !== -1 && to < from) next = withReturn(next, { at, from: card.stage, to: stage, reason: back.reason });
   }
   stages[stage] = status;
   return { ...next, stages };
+}
+
+/** Append a back edge (spec § Rounds); `reached` is the furthest stage over every earlier return. */
+function withReturn(card: RunCard, r: { at: string; from: string; to: string; reason?: string }): RunCard {
+  const order = card.stageOrder;
+  let reached = r.from;
+  for (const prev of card.returns ?? []) if (order.indexOf(prev.reached) > order.indexOf(reached)) reached = prev.reached;
+  const entry = { at: r.at, from: r.from, to: r.to, reached, ...(r.reason ? { reason: r.reason } : {}) };
+  return { ...card, returns: [...(card.returns ?? []), entry].slice(-CARD_RETURNS_CAP) };
+}
+
+/** The `reason` of a back edge through loop node `loopId` of `stage` (spec § Rounds). */
+export function returnReason(stage: string, loopId: string, gateComment?: unknown): string | undefined {
+  if (loopId === `${stage}-reject-loop`) {
+    // The cockpit sends `Request changes: <comment>`; a bare Reject click carries only the label.
+    const raw = typeof gateComment === 'string' ? gateComment.trim() : '';
+    const comment = raw.replace(/^(request changes|reject)\s*:?\s*/i, '').trim();
+    return comment ? `changes requested: ${comment.slice(0, 2_000)}` : 'changes requested';
+  }
+  const m = loopId.startsWith(`${stage}-`) && loopId.endsWith('-loop') ? loopId.slice(stage.length + 1, -'-loop'.length) : '';
+  return m && m !== 'check' ? `verdict ${m}` : undefined;
 }
 
 /** The card while parked at `node`: which gate holds it, or that a conversation waits for the user. */

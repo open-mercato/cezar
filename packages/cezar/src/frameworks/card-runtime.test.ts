@@ -6,7 +6,7 @@ import type { RunCard } from '@open-mercato/cezar-contract';
 import { buildChildEnv } from '../core/agent-env.ts';
 import { terminalEnv } from '../server/terminal/sessions.ts';
 import { globMatches, missingArtifacts, resolveArtifacts } from './artifacts.ts';
-import { endsWithStageDoneMarker, runPrecheck, stripStageDoneMarker, tagCardStage, takeNextQueued } from './card-runtime.ts';
+import { endsWithStageDoneMarker, returnReason, runPrecheck, stripStageDoneMarker, tagCardStage, takeNextQueued } from './card-runtime.ts';
 import { SDD_APPROVAL_ENV } from './state.ts';
 
 const card = (order: number, held = false): RunCard => ({
@@ -80,6 +80,35 @@ describe('tagCardStage (D4)', () => {
     expect(back.stages).toEqual({ a: 'running', b: 'pending', c: 'skipped' });
     expect(back.history?.at(-1)?.text).toBe('back to a');
     expect(tagCardStage(base, 'a')).toEqual(base);
+  });
+});
+
+describe('tagCardStage rounds (spec § Rounds)', () => {
+  const walk: RunCard = { ...card(1), stage: 'a', stageOrder: ['a', 'b', 'c', 'd'], stages: { a: 'running', b: 'pending', c: 'pending', d: 'pending' } };
+  it('a back edge records a return; reached is the furthest stage over every earlier return', () => {
+    let c = tagCardStage(tagCardStage(tagCardStage(walk, 'b'), 'c'), 'd');
+    expect(c.returns).toBeUndefined();
+    c = tagCardStage(c, 'a', 'running', { reason: 'verdict no-go', at: 't1' });
+    expect(c.returns).toEqual([{ at: 't1', from: 'd', to: 'a', reached: 'd', reason: 'verdict no-go' }]);
+    expect(c.history?.at(-1)).toEqual({ at: 't1', text: 'back to a' });
+    c = tagCardStage(tagCardStage(c, 'b'), 'a', 'running', { at: 't2' });
+    expect(c.returns?.at(-1)).toEqual({ at: 't2', from: 'b', to: 'a', reached: 'd' });
+    // Forward moves and staying put add nothing.
+    expect(tagCardStage(c, 'b').returns).toHaveLength(2);
+    expect(tagCardStage(c, 'a').returns).toHaveLength(2);
+  });
+  it('keeps at most 20 returns, oldest dropped', () => {
+    let c = walk;
+    for (let i = 0; i < 25; i++) c = tagCardStage(tagCardStage(c, 'b'), 'a', 'running', { at: `t${i}` });
+    expect(c.returns).toHaveLength(20);
+    expect(c.returns?.[0]?.at).toBe('t5');
+  });
+  it('reads the reason off the loop node', () => {
+    expect(returnReason('validate', 'validate-no-go-loop')).toBe('verdict no-go');
+    expect(returnReason('spec', 'spec-reject-loop', 'Request changes: drop the CLI')).toBe('changes requested: drop the CLI');
+    expect(returnReason('spec', 'spec-reject-loop', 'Reject')).toBe('changes requested');
+    expect(returnReason('spec', 'spec-reject-loop')).toBe('changes requested');
+    expect(returnReason('spec', 'spec-check-loop')).toBeUndefined();
   });
 });
 

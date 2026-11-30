@@ -23,6 +23,23 @@ export type CardIssue = z.infer<typeof cardIssueSchema>;
 /** Card history is capped so a long-lived card cannot grow its run record without bound. */
 export const CARD_HISTORY_CAP = 50;
 
+/** Rounds (spec § Rounds): a card keeps at most this many back edges on record, oldest dropped. */
+export const CARD_RETURNS_CAP = 20;
+
+/** One back edge into an earlier stage; the round number is `returns.length + 1`. */
+export const cardReturnSchema = z.object({
+  at: z.string(),
+  from: z.string(),
+  to: z.string(),
+  /** The furthest stage the card had reached so far. */
+  reached: z.string(),
+  /** `verdict <v>` or `changes requested[: comment]`, from the loop node the walk passed. */
+  reason: z.string().optional(),
+  /** The worktree's `HEAD` when it went back, filled asynchronously; absent hides the diff. */
+  sha: z.string().optional(),
+});
+export type CardReturn = z.infer<typeof cardReturnSchema>;
+
 export const runCardSchema = z.object({
   framework: z.string(),
   frameworkHash: z.string(),
@@ -52,6 +69,7 @@ export const runCardSchema = z.object({
   gate: z.object({ kind: z.enum(['approve', 'framework']), approve: z.string().nullable().optional() }).optional(),
   /** True while the card is parked in a conversation stage waiting for the user (D10). */
   conversation: z.boolean().optional(),
+  returns: z.array(cardReturnSchema).max(CARD_RETURNS_CAP).optional(),
 });
 export type RunCard = z.infer<typeof runCardSchema>;
 

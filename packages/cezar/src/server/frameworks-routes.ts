@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import {
+  cardRoundDiffQuerySchema,
   cardRunIdParamSchema,
   createCardBodySchema,
   duplicateFrameworkBodySchema,
@@ -13,6 +14,7 @@ import {
   putProjectFrameworkBodySchema,
   rerunCardBodySchema,
   type CardPreviewStatusResponse,
+  type CardRoundDiffResponse,
   type CardRunResponse,
   type FrameworkDetailResponse,
   type FrameworkSummary,
@@ -32,9 +34,11 @@ import { dryRunInstall, installFramework, installTarget } from '../frameworks/in
 import { FRAMEWORKS_SUBDIR, getFramework, listFrameworks, parseFrameworkYaml } from '../frameworks/load.ts';
 import { MockupPreviews, PreviewError, previewStage, readLaunchFile, type LaunchFile } from '../frameworks/preview.ts';
 import { cardForkBase, frameworkRequires, missingOnRef } from '../frameworks/requires.ts';
+import { fileDiffSince } from '../git-worktree.ts';
 import { discoverLocalSkills } from '../skills.ts';
+import { readWorktreePath } from './git-changes.ts';
 import type { ProjectContext } from './project-context.ts';
-import { jsonZodValidator, paramZodValidator } from './validators.ts';
+import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
 type ProjectApiEnv = { Variables: { project: ProjectContext } };
 
@@ -348,6 +352,28 @@ export function frameworksRoutes(deps: FrameworksRoutesDeps) {
         if (!cardRun(c, runId)) return c.json({ error: 'not found' }, 404);
         await previews.stop(c.get('project').dataDir, runId);
         return c.json({ ok: true as const });
+      })
+
+      // What changed in one file since the card last went back (spec § Rounds).
+      .get('/cards/:runId/round-diff', paramZodValidator(cardRunIdParamSchema), queryZodValidator(cardRoundDiffQuerySchema), async (c) => {
+        const { runId } = c.req.valid('param');
+        const run = cardRun(c, runId);
+        if (!run?.card) return c.json({ error: 'not found' }, 404);
+        const { path, sha: asked } = c.req.valid('query');
+        // Only a sha the card recorded: the route never diffs against an arbitrary ref.
+        const sha = asked === undefined ? run.card.returns?.at(-1)?.sha : run.card.returns?.find((r) => r.sha === asked)?.sha;
+        if (!sha) return c.json({ error: 'this card has no return with that commit to compare against' }, 409);
+        if (!run.worktreePath || !existsSync(run.worktreePath)) return c.json({ error: "the card's worktree is gone" }, 409);
+        // Same containment as `/runs/:id/files`; a file deleted since the return still diffs.
+        const target = await readWorktreePath(run.worktreePath, path, 0);
+        if (target.kind === 'invalid' || target.kind === 'dir') {
+          return c.json({ error: target.kind === 'dir' ? `not a file: ${path}` : target.error }, 409);
+        }
+        const rel = target.kind === 'file' ? target.path : path;
+        const diff = await fileDiffSince(run.worktreePath, sha, rel);
+        if (!diff.ok) return c.json({ error: diff.error }, 409);
+        const body: CardRoundDiffResponse = { sha, patch: diff.patch, added: diff.added, removed: diff.removed };
+        return c.json(body);
       })
   );
 }

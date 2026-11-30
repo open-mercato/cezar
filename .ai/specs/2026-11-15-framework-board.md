@@ -409,3 +409,49 @@ previewed stage is the card's current stage when it declares `preview`, else the
 one that does; the framework is read at click time. Sidecars get `HOST` but not `PORT`, so they
 never race the mockup for its port. `previews.json` records its owner pid, and boot leaves a
 still-running owner's previews alone.
+
+## Rounds — a card that went back (2026-11-30)
+
+A back edge (an `onVerdict` loop, a rejected `gate.human`) reopens every stage from the target on
+(`tagCardStage`), and the card loses the fact that it had already reached a later stage and why
+it came back. Live evidence: card 77481ca6 reached Validate, which returned `no-go`
+(`validation.md`: a CLI command that does not exist, five unplanned security controls), and the
+card showed a plain "Spec + plan running" with Mockup/Secure/Validate as untouched `pending`.
+
+**Record.** `card.returns?: Array<{ at, from, to, reached, reason?, sha? }>` (contract
+`card-record.ts`, max 20, oldest dropped). Appended by the engine when the walk takes a back
+edge into an earlier stage: `from` = the stage it left, `to` = the target, `reached` = the
+furthest stage the card had reached so far (max over earlier returns), `reason` = from the loop
+node the walk just passed — `<s>-<verdict>-loop` → `verdict <verdict>`, `<s>-reject-loop` →
+`changes requested` plus the gate's comment when there is one — and `sha` = the worktree's
+`HEAD` when it went back (filled asynchronously; a missing sha only hides the diff). The round
+number is `returns.length + 1`. Nothing else changes in the walk.
+
+**Stepper.** With a return on record: stages after the current one up to `reached` that are
+`pending` again render as "visited" (muted check, sub-label `round N`), the line from the
+current stage to `reached` is dashed in the warning tone, and a `↺` marker sits on the `to` dot.
+The current stage's sub-label reads `round N` too.
+
+**Round banner** (top of the current stage's body while the card is between the last return's
+`to` and its `reached`, inclusive — it walks back up with the card):
+`↺ Round N · <From> said <verdict> → back to <To> (loop k/max)`, the `from` stage's produced
+files as links (e.g. `validation.md`), and the `from` stage's agent summary (its last message,
+`graphState.outputs[<from>-agent].summary`) collapsed to a few lines with "Show more".
+
+**Running stage shows its files.** The running/answering body lists the stage's produced files
+(`StageArtifactRows`, compact) above the chat — the spec is reachable while Spec + plan runs.
+
+**What changes this round.** For each Markdown artifact of the current stage, a card with:
+the document's summary (its `## TLDR` section, else its first paragraph after the title), and,
+in round ≥ 2 with a `sha`, "Changes since round N−1: +a −b" with the unified diff on demand.
+`GET /cards/:runId/round-diff?path=<worktree path>` → `{ sha, patch, added, removed }` —
+`git diff <sha> -- <path>` in the card's worktree (path validated like `/runs/:id/files`;
+409 without a return sha or worktree). Chained into the frameworks family, schema in contract.
+A past stage selected in the stepper shows the same cards under its facts, diffed against the
+latest return whose `to` is that stage (optional `?sha=`, which must be one the card recorded);
+with none, only the summary.
+
+**As built.** A card that went back before `returns` existed gets a best-effort return derived
+from `card.history` ("back to <stage>", `from` = the stage named just before, `reached` = the
+furthest named so far) and `graphState.loops` (`<from>-<verdict>-loop` gives the verdict), without
+a sha — banner, stepper and summaries, no diff (`web/src/lib/card-rounds.ts`).

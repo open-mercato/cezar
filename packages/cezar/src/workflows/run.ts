@@ -241,6 +241,7 @@ import {
   LET_AGENT_DECIDE_PROMPT,
   loadFrameworkSync,
   readyOrder,
+  returnReason,
   runPrecheck,
   STAGE_DONE_HEADER,
   STAGE_DONE_NOT_YET,
@@ -267,6 +268,19 @@ const RESUMABLE_BACKENDS: ReadonlySet<RunnerId> = new Set<RunnerId>(['claude', '
 export function cardReply(text: string, header: string): string {
   const prefix = `${header}: `;
   return text.startsWith(prefix) ? text.slice(prefix.length) : text;
+}
+
+/** Why the walk just took a back edge into `nodeId`: the loop node it passed (spec § Rounds). */
+function backEdgeReason(
+  graph: WorkflowGraph,
+  transitions: readonly GraphTransition[],
+  nodeId: string,
+  outputs: ReadonlyMap<string, Record<string, string | number>>,
+): string | undefined {
+  const t = transitions.find((x) => x.to === nodeId && x.port === 'repeat');
+  const loop = t ? graph.nodes.find((n) => n.id === t.from && n.type === 'loop') : undefined;
+  if (!loop?.stage) return undefined;
+  return returnReason(loop.stage, loop.id, outputs.get(`${loop.stage}-gate`)?.comment);
 }
 
 /** A child run that settled with its work accepted (`review` is the gate, not a failure). */
@@ -7780,7 +7794,7 @@ export class RunManager {
       const resuming = resumeNode?.id === node.id && cursor === undefined;
       cursor = node.id;
       persistWalk();
-      this.tagCardNode(runId, node);
+      this.tagCardNode(runId, node, backEdgeReason(graph, step.transitions, node.id, outputs));
       const kind: 'agent' | 'check' = node.type === 'agent' ? 'agent' : 'check';
       const iteration = (this.store.getRun(runId)?.steps.find((s) => s.id === node.id)?.iterations ?? 0) + 1;
       this.store.updateRun(runId, { currentStepId: node.id });
@@ -8871,11 +8885,25 @@ export class RunManager {
     this.store.updateRun(runId, { card: next });
   }
 
-  /** D4: the walk reached `node`; the card's stage follows its tag. */
-  private tagCardNode(runId: string, node: ExecutableNode): void {
+  /** D4: the walk reached `node`; the card's stage follows its tag. A back edge records a return
+   *  (spec § Rounds) whose `sha` is the worktree's HEAD, patched in once git answers. */
+  private tagCardNode(runId: string, node: ExecutableNode, reason?: string): void {
     if (node.type !== 'stage.enter') this.admitting.delete(runId);
     const stage = node.stage;
-    this.updateCard(runId, (card) => (stage ? tagCardStage(clearCardPark(card), stage) : clearCardPark(card)));
+    const before = this.store.getRun(runId)?.card?.returns?.at(-1);
+    this.updateCard(runId, (card) => (stage ? tagCardStage(clearCardPark(card), stage, 'running', { reason }) : clearCardPark(card)));
+    const run = this.store.getRun(runId);
+    const added = run?.card?.returns?.at(-1);
+    if (!added || added === before || !run?.worktreePath) return;
+    void getHeadCommit(run.worktreePath).then((sha) => {
+      if (!sha) return;
+      this.updateCard(runId, (card) => {
+        const returns = card.returns ?? [];
+        const i = returns.findIndex((r) => r.at === added.at && r.to === added.to);
+        if (i === -1 || returns[i]!.sha) return card;
+        return { ...card, returns: returns.map((r, k) => (k === i ? { ...r, sha } : r)) };
+      });
+    });
   }
 
   /** A parked node shows `waiting` on the card's strip, and `running` again once it moves. */

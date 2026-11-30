@@ -69,7 +69,7 @@ interface Produced {
   path: string | null
 }
 
-function useStageArtifacts(run: CardRun, stage: string, globs: readonly string[]): Produced[] {
+export function useStageArtifacts(run: CardRun, stage: string, globs: readonly string[]): Produced[] {
   const rendered = globs.map((g) => renderCardGlob(g, run.card.fields))
   const recorded = recordedStageFiles(run, stage)
   const query = useQuery({

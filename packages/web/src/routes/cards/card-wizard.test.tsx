@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FrameworkFile } from '@open-mercato/cezar-api-client'
 import { setApiScope } from '@open-mercato/cezar-api-client'
 import { createQueryClient } from '@/api/query-client'
-import { cardAtGate, cardInConversation, cardRun, HUMAN_ASK } from '@/lib/card-fixtures'
+import { cardAtGate, cardInConversation, cardRun, cardWentBack, HUMAN_ASK } from '@/lib/card-fixtures'
 import type { CardRun } from '@/lib/cards'
 import { CardWizard, eventsSince, stageStartedAt } from './card-wizard'
 
@@ -187,5 +187,124 @@ describe('card wizard — the chat is the current stage only', () => {
     ]
     expect(eventsSince(events, since).map((e) => e.seq)).toEqual([2, 3])
     expect(eventsSince(events, undefined)).toHaveLength(3)
+  })
+})
+
+describe('card wizard — rounds (spec § Rounds)', () => {
+  const ROUND_FRAMEWORK: FrameworkFile = {
+    ...FRAMEWORK,
+    stages: [
+      { id: 'plan', name: 'Plan', artifacts: ['docs/plan.md'] },
+      { id: 'build', name: 'Build' },
+      { id: 'review', name: 'Review', artifacts: ['docs/review.md'], verdicts: ['go', 'no-go'], onVerdict: { 'no-go': 'plan' } },
+    ],
+  }
+  const files: Record<string, string> = {
+    'docs/plan.md': '# Plan\n\n## TLDR\n\nShip the parser first.\n\n## Steps\n\n1. x',
+    'docs/review.md': '# Review\n\nNo-go.',
+  }
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), 'http://x')
+        const path = url.searchParams.get('path') ?? ''
+        if (url.pathname.endsWith('/round-diff')) return json({ sha: 'abc1234', patch: '--- a/docs/plan.md\n+++ b/docs/plan.md\n@@ -1 +1 @@\n-old step\n+new step\n', added: 1, removed: 1 })
+        if (url.pathname.endsWith('/files') && files[path] !== undefined) {
+          return json({ type: 'file', path, size: files[path]!.length, binary: false, tooLarge: false, content: files[path] })
+        }
+        if (url.pathname.endsWith('/files')) return json({ error: 'missing' }, 409)
+        if (url.pathname.endsWith('/health')) return json({ capabilities: { localHandoff: true } })
+        return json({})
+      }),
+    )
+  })
+  function roundWizard(run: CardRun) {
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <CardWizard run={run} framework={ROUND_FRAMEWORK} frameworkName="Generic" names={NAMES} thread={{ turns: [] }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+  const step = (id: string) => document.querySelector(`[data-slot="card-stepper"] [data-stage="${id}"]`) as HTMLElement
+
+  it('the stepper shows the stages reached earlier as visited, the walked stretch dashed, and ↺ on the target', () => {
+    roundWizard(cardWentBack({ id: 'card-r', worktreePath: '/wt' }))
+    expect(step('build').getAttribute('data-state')).toBe('visited')
+    expect(step('review').getAttribute('data-state')).toBe('visited')
+    expect(step('build').textContent).toContain('round 2')
+    expect(step('plan').textContent).toContain('round 2')
+    expect(step('plan').querySelector('[data-slot="card-round-marker"]')).toBeTruthy()
+    expect(document.querySelectorAll('[data-slot="card-stepper"] [data-walked]')).toHaveLength(2)
+  })
+
+  it('the banner says who sent it back and why, with the from stage files and summary', async () => {
+    roundWizard(cardWentBack({ id: 'card-r', worktreePath: '/wt' }))
+    const banner = document.querySelector('[data-slot="card-round-banner"]') as HTMLElement
+    expect(banner.textContent).toContain('↺ Round 2 · Review said no-go → back to Plan')
+    expect(banner.textContent).toContain('(loop 1/2)')
+    expect(banner.textContent).toContain('a command that does not exist')
+    expect(await within(banner).findByRole('button', { name: 'docs/review.md' })).toBeTruthy()
+  })
+
+  it('what changes this round: the TLDR, and the diff since the return on demand', async () => {
+    roundWizard(cardWentBack({ id: 'card-r', worktreePath: '/wt' }))
+    const doc = await waitFor(() => {
+      const el = document.querySelector('[data-slot="card-round-doc"]') as HTMLElement | null
+      expect(el?.textContent).toContain('Ship the parser first.')
+      return el!
+    })
+    fireEvent.click(await within(doc).findByRole('button', { name: /Changes since round 1/ }))
+    expect(doc.querySelector('[data-slot="card-round-patch"]')?.textContent).toContain('+new step')
+    // The running stage also lists its own files above the chat.
+    expect(document.querySelector('[data-slot="card-stage-files"]')).toBeTruthy()
+  })
+
+  it('a card that went back before returns were recorded still shows its round, without a diff', async () => {
+    const run = cardRun(
+      { id: 'card-old', worktreePath: '/wt', graphState: { loops: { 'review-no-go-loop': 1 }, taken: [] } },
+      { stage: 'plan', history: [{ at: 't1', text: 'moved to build' }, { at: 't2', text: 'moved to review' }, { at: 't3', text: 'back to plan' }] },
+    )
+    roundWizard(run)
+    expect(document.querySelector('[data-slot="card-round-banner"]')?.textContent).toContain('Round 2 · Review said no-go → back to Plan')
+    expect(step('review').getAttribute('data-state')).toBe('visited')
+    await waitFor(() => expect(document.querySelector('[data-slot="card-round-doc"]')?.textContent).toContain('Ship the parser first.'))
+    expect(screen.queryByRole('button', { name: /Changes since round/ })).toBeNull()
+  })
+
+  it('the banner stays while the card walks back up to the stage it had reached', () => {
+    roundWizard(cardWentBack({ id: 'card-r', worktreePath: '/wt' }, { stage: 'build', stages: { plan: 'done', build: 'running', review: 'pending' } }))
+    expect(document.querySelector('[data-slot="card-round-banner"]')?.textContent).toContain('Round 2 · Review said no-go → back to Plan')
+    expect(step('review').getAttribute('data-state')).toBe('visited')
+  })
+
+  it('a past stage shows what changed in its documents since the card went back to it', async () => {
+    roundWizard(cardWentBack({ id: 'card-r', worktreePath: '/wt' }, { stage: 'build', stages: { plan: 'done', build: 'running', review: 'pending' } }))
+    fireEvent.click(step('plan'))
+    const body = document.querySelector('[data-slot="card-body"]') as HTMLElement
+    const doc = await waitFor(() => {
+      const el = body.querySelector('[data-slot="card-round-doc"]') as HTMLElement | null
+      expect(el?.textContent).toContain('Ship the parser first.')
+      return el!
+    })
+    expect(await within(doc).findByRole('button', { name: /Changes since round 1/ })).toBeTruthy()
+  })
+
+  it('a past stage no return went into shows its summary only', async () => {
+    const run = cardRun({ id: 'card-p', worktreePath: '/wt' }, { stage: 'build', stages: { plan: 'done', build: 'running', review: 'pending' } })
+    roundWizard(run)
+    fireEvent.click(step('plan'))
+    await waitFor(() => expect(document.querySelector('[data-slot="card-body"] [data-slot="card-round-doc"]')?.textContent).toContain('Ship the parser first.'))
+    expect(screen.queryByRole('button', { name: /Changes since round/ })).toBeNull()
+  })
+
+  it('guard: a card that never went back shows no round', () => {
+    roundWizard(cardRun({ id: 'card-n' }))
+    expect(document.querySelector('[data-slot="card-round-banner"]')).toBeNull()
+    expect(document.querySelectorAll('[data-slot="card-stepper"] [data-walked]')).toHaveLength(0)
+    expect(step('build').getAttribute('data-state')).toBe('pending')
+    expect(step('plan').textContent).not.toContain('round')
   })
 })

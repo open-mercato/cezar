@@ -106,6 +106,17 @@ stages:
   - id: discover
   - id: build
 `,
+  // Rounds (spec § Rounds): `check` says no-go and goes back to `draft`, once.
+  tround: `id: tround
+name: Test rounds
+stages:
+  - id: draft
+  - id: review
+  - id: check
+    verdicts: [ go, no-go ]
+    onVerdict: { no-go: draft }
+    loopMax: 1
+`,
   // A state watch whose directory does not exist: no fs watcher can be armed.
   tnowatch: `id: tnowatch
 name: Test no watch
@@ -411,6 +422,29 @@ describe('framework cards (spec 2026-11-15-framework-board, engine)', () => {
       await until(created.id, parkedAt('talk-agent'));
       manager.finishStage(created.id);
       expect((await until(created.id, terminal)).status).not.toBe('failed');
+    }, 60_000);
+  });
+
+  describe('rounds (spec § Rounds)', () => {
+    it('a verdict back edge records a return with the reason, the furthest stage and HEAD', async () => {
+      const created = await card({ framework: 'tround', brief: 'mock:verdict=no-go mock:done' });
+      const back = await until(created.id, (r) => Boolean(r.card?.returns?.[0]?.sha));
+      const head = (await sh('git', ['rev-parse', 'HEAD'], { cwd: back.worktreePath! })).stdout.trim();
+      expect(back.card?.returns?.[0]).toMatchObject({ from: 'check', to: 'draft', reached: 'check', reason: 'verdict no-go' });
+      expect(back.card?.returns?.[0]?.sha).toBe(head);
+      // The second no-go exhausts the loop: the walk ends there, with no second return.
+      const final = await until(created.id, terminal);
+      expect(final.card?.returns).toHaveLength(1);
+      expect(final.card?.history?.map((h) => h.text)).toContain('back to draft');
+    }, 60_000);
+
+    it('Request changes at a gate records "changes requested" with the comment', async () => {
+      const created = await card({ framework: 'twip' });
+      await until(created.id, parkedAt('build-gate'));
+      manager.sendMessage(created.id, [{ type: 'text', text: 'Approval: Request changes: split the plan' }]);
+      const back = await until(created.id, (r) => Boolean(r.card?.returns?.length));
+      expect(back.card?.returns?.[0]).toMatchObject({ from: 'build', to: 'plan', reached: 'build', reason: 'changes requested: split the plan' });
+      manager.cancel(created.id);
     }, 60_000);
   });
 

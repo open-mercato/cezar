@@ -29,6 +29,7 @@ import {
   type StageNames,
 } from '@/lib/cards'
 import { isAwaitingAnswer } from '@/lib/attention'
+import { cardRound, visitedStages } from '@/lib/card-rounds'
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { Link } from '@/lib/project-router'
 import { runRoute } from '@/lib/task-route'
@@ -37,6 +38,7 @@ import { useRunRecordReconcile } from '../task-thread/run-reconcile'
 import { reduceThread, trackedAsks, type ThreadState } from '../task-thread/thread-state'
 import { CardConfirmDialog, useCardActions } from './card-actions'
 import { CardChat } from './card-chat'
+import { RoundChanges, RoundPanel } from './round-panel'
 import { LivePreviewRow, renderCardGlob, StageArtifactRows } from './stage-artifacts'
 
 
@@ -108,7 +110,7 @@ function CardWizardWithThread({ run, ...rest }: { run: CardRun & ApiRun; framewo
   )
 }
 
-type StepState = 'done' | 'current' | 'waiting' | 'running' | 'failed' | 'skipped' | 'stale' | 'pending'
+type StepState = 'done' | 'current' | 'waiting' | 'running' | 'failed' | 'skipped' | 'stale' | 'visited' | 'pending'
 
 /** A stepper dot's state (mockup `.st.d/.a/.w/.f`): the engine's `card.stages`, never a guess. */
 export function stepState(run: CardRun, stage: string): StepState {
@@ -121,6 +123,8 @@ export function stepState(run: CardRun, stage: string): StepState {
   if (status === 'waiting') return 'waiting'
   if (status === 'running') return 'running'
   if (status === 'stale') return 'stale'
+  // Reached in an earlier round, pending again since the card went back (spec § Rounds).
+  if (status === 'pending' && visitedStages(run).has(stage)) return 'visited'
   return run.card.stage === stage && run.status !== 'queued' ? 'current' : 'pending'
 }
 
@@ -132,6 +136,7 @@ const DOT_TONE: Record<StepState, string> = {
   failed: 'border-danger text-danger bg-card',
   skipped: 'border-border border-dashed text-soft-foreground bg-card',
   stale: 'border-pending text-pending-strong bg-card',
+  visited: 'border-border bg-muted text-soft-foreground',
   pending: 'border-border text-muted-foreground bg-card',
 }
 
@@ -143,11 +148,12 @@ const STATE_LABEL: Record<StepState, string> = {
   failed: 'failed',
   skipped: 'skipped',
   stale: 'stale — re-run',
+  visited: 'reached in an earlier round',
   pending: 'pending',
 }
 
 function stepGlyph(run: CardRun, stage: string, state: StepState, index: number): string {
-  if (state === 'done') return '✓'
+  if (state === 'done' || state === 'visited') return '✓'
   if (state === 'failed') return '✕'
   if (state === 'skipped') return '–'
   if (state === 'stale') return '↺'
@@ -162,6 +168,8 @@ function stepGlyph(run: CardRun, stage: string, state: StepState, index: number)
 
 /** The small line under a step (mockup `.sub`): what a person most needs to know about it. */
 function stepSub(run: CardRun, stage: string, state: StepState, def?: FrameworkStage): string | undefined {
+  const round = cardRound(run)
+  if (round && (state === 'visited' || (stage === run.card.stage && state !== 'done' && state !== 'skipped'))) return `round ${round.round}`
   if (state === 'waiting') return run.card.stage === stage && inConversation(run) ? 'your turn' : 'waiting for you'
   if (state === 'running') return 'running'
   if (state === 'failed') return 'failed'
@@ -201,6 +209,10 @@ export function CardWizard({
   const started = run.startedAt ?? run.createdAt
   const minutes = Math.max(0, Math.round(((run.finishedAt ? Date.parse(run.finishedAt) : Date.now()) - Date.parse(started)) / 60_000))
   const order = run.card.stageOrder
+  const round = cardRound(run)
+  // The stretch the card already walked once: from its stage to the furthest it reached (spec § Rounds).
+  const walkedFrom = round ? order.indexOf(run.card.stage) : -1
+  const walkedTo = round ? order.indexOf(round.last.reached) : -1
 
   return (
     <div data-route="card-wizard" data-run-id={run.id} className="flex min-h-full flex-col pb-[env(safe-area-inset-bottom)]">
@@ -240,7 +252,13 @@ export function CardWizard({
                 {last ? null : (
                   <span
                     aria-hidden="true"
-                    className={cn('absolute top-[14px] right-[calc(-50%+17px)] left-[calc(50%+17px)] h-0.5', state === 'done' ? 'bg-success' : 'bg-border')}
+                    data-walked={!ship && i >= walkedFrom && i < walkedTo ? '' : undefined}
+                    className={cn(
+                      'absolute top-[14px] right-[calc(-50%+17px)] left-[calc(50%+17px)]',
+                      !ship && walkedFrom !== -1 && i >= walkedFrom && i < walkedTo
+                        ? 'h-0 border-t-2 border-dashed border-pending'
+                        : cn('h-0.5', state === 'done' ? 'bg-success' : 'bg-border'),
+                    )}
                   />
                 )}
                 <button
@@ -254,18 +272,23 @@ export function CardWizard({
                   <span
                     aria-hidden="true"
                     className={cn(
-                      'z-[1] inline-flex size-7 items-center justify-center rounded-full border-2 text-label font-bold',
+                      'relative z-[1] inline-flex size-7 items-center justify-center rounded-full border-2 text-label font-bold',
                       DOT_TONE[state],
                       selected === stage && 'ring-2 ring-ring/40 ring-offset-2 ring-offset-background',
                     )}
                   >
                     {glyph}
+                    {!ship && round?.last.to === stage ? (
+                      <span data-slot="card-round-marker" className="absolute -top-1.5 -right-2 rounded-full border border-pending bg-card px-0.5 text-micro leading-none text-pending-strong">
+                        ↺
+                      </span>
+                    ) : null}
                   </span>
                   <span className={cn('text-center text-label', isCur || selected === stage ? 'font-semibold text-foreground' : 'text-muted-foreground group-hover:text-foreground')}>
                     {ship ? 'Ship' : name(stage)}
                   </span>
                   {sub ? <span className="-mt-1 text-micro text-soft-foreground">{sub}</span> : null}
-                  <span className="sr-only"> — {ship ? 'a human merges' : STATE_LABEL[state]}</span>
+                  <span className="sr-only"> — {ship ? 'a human merges' : STATE_LABEL[state]}{!ship && round?.last.to === stage ? `, round ${round.round}` : ''}</span>
                 </button>
               </li>
             )
@@ -275,6 +298,7 @@ export function CardWizard({
 
       <div className="grid flex-1 border-t border-border lg:grid-cols-[minmax(0,1fr)_280px]">
         <main data-slot="card-body" className="flex min-w-0 flex-col gap-4 p-3 md:px-5 md:py-4">
+          {selected === run.card.stage && current !== SHIP && !cardNotStarted(run) ? <RoundPanel run={run} framework={framework} names={names} /> : null}
           <StageBody run={run} selected={selected} framework={framework} names={names} thread={thread} older={older} actions={actions} />
         </main>
         <CardSidePanel run={run} stage={selected === SHIP ? undefined : stageDef(selected)} stageId={selected} names={names} />
@@ -412,6 +436,11 @@ function StageBody({
       <Panel title={`Stage ${order.indexOf(selected) + 1} · ${name(selected)} · ${displayStageStatus(run, selected) ?? 'pending'}`}>
         <StageFacts run={run} stageId={selected} stage={stage} />
         {rerunButton ? <div className="mt-3">{rerunButton}</div> : null}
+        {earlier ? (
+          <div className="mt-3">
+            <RoundChanges run={run} stage={selected} globs={stage?.artifacts} />
+          </div>
+        ) : null}
       </Panel>
     )
   }
@@ -512,6 +541,13 @@ function StageBody({
     )
   }
 
+  // The stage's own files, reachable while it runs or answers (spec § Rounds).
+  const stageFiles = stage?.artifacts?.length ? (
+    <ul data-slot="card-stage-files" className="flex flex-wrap gap-x-3 gap-y-1 text-label">
+      <StageArtifactRows run={run} stage={run.card.stage} globs={stage.artifacts} compact />
+    </ul>
+  ) : null
+
   const conversationStage = stage?.mode === 'conversation' && !run.card.autonomous
   // Mockup 3's right-hand pair: in a conversation turn, and in a live question inside a conversation stage.
   const conversationButtons =
@@ -533,7 +569,12 @@ function StageBody({
     ) : undefined
 
   if (inConversation(run)) {
-    return <div data-slot="card-conversation">{chat(conversationButtons)}</div>
+    return (
+      <div data-slot="card-conversation" className="flex flex-col gap-3">
+        {stageFiles}
+        {chat(conversationButtons)}
+      </div>
+    )
   }
 
   if (isAwaitingAnswer(run)) {
@@ -546,6 +587,7 @@ function StageBody({
             {agent} asked — answer to continue (the session ended; sending reopens it).
           </p>
         ) : null}
+        {stageFiles}
         {chat(conversationButtons)}
         {rerunButton ? <div className="flex flex-wrap items-center gap-2">{rerunButton}</div> : null}
       </>
@@ -570,6 +612,7 @@ function StageBody({
         title={`${run.status === 'waiting' ? '💬' : '●'} ${name(run.card.stage)} — ${run.status === 'waiting' ? 'a question for you' : 'running'}`}
         stage={stage}
       />
+      {stageFiles}
       {chat()}
     </>
   )

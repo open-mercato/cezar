@@ -2,6 +2,7 @@ import {
   queryScope,
   type ApiRun,
   type CardPreviewStatusResponse,
+  type CardRoundDiffResponse,
   type CreateCardBody,
   type FrameworkDetailResponse,
   type FrameworksResponse,
@@ -27,6 +28,7 @@ export const frameworkKeys = {
   list: () => [queryScope(), 'frameworks', 'list'] as const,
   detail: (id: string) => [queryScope(), 'frameworks', 'detail', id] as const,
   preview: (runId: string) => [queryScope(), 'card-preview', runId] as const,
+  roundDiff: (runId: string, sha: string, path: string) => [queryScope(), 'card-round-diff', runId, sha, path] as const,
 }
 
 const scoped = () => cez.api.v1.p[':projectId']
@@ -102,6 +104,14 @@ export async function stopCardPreview(runId: string): Promise<void> {
   await unwrap(await scoped().cards[':runId'].preview.$delete({ param: cardParam(runId) }), `/cards/${runId}/preview`)
 }
 
+/** One file since the card's last return (spec § Rounds); 409 without a return sha. */
+export async function getCardRoundDiff(runId: string, path: string, sha: string, signal?: AbortSignal): Promise<CardRoundDiffResponse> {
+  return unwrap(
+    await scoped().cards[':runId']['round-diff'].$get({ param: cardParam(runId), query: { path, sha } }, signalInit(signal)),
+    `/cards/${runId}/round-diff`,
+  )
+}
+
 /** Ask the framework's state again (engine step 3) — the cockpit-focus half of the watcher. */
 export async function recheckCards(): Promise<void> {
   await unwrap(await scoped().cards.recheck.$post({ param: { projectId: projectId() }, json: {} }), '/cards/recheck')
@@ -138,6 +148,16 @@ export function useCardPreview(run: CardRun, enabled = true) {
     queryKey: [...frameworkKeys.preview(run.id), run.card.stage, run.status, run.archived],
     queryFn: ({ signal }) => getCardPreview(run.id, signal),
     enabled,
+  })
+}
+
+/** Keyed on the return's sha: a new round is a new baseline. The file moves while the stage runs. */
+export function useCardRoundDiff(runId: string, sha: string | undefined, path: string | null) {
+  return useQuery({
+    queryKey: frameworkKeys.roundDiff(runId, sha ?? '', path ?? ''),
+    queryFn: ({ signal }) => getCardRoundDiff(runId, path!, sha!, signal),
+    enabled: Boolean(sha && path),
+    staleTime: 10_000,
   })
 }
 

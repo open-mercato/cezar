@@ -89,3 +89,19 @@ export const cardPreviewStatusResponseSchema = z.object({
   output: z.string().optional(),
 });
 export type CardPreviewStatusResponse = z.infer<typeof cardPreviewStatusResponseSchema>;
+
+// ---- rounds (spec 2026-11-15-framework-board § Rounds) --------------------------------------
+
+/** `GET /cards/:runId/round-diff?path=` — a worktree-relative file; `sha` picks an earlier
+ *  return's (a past stage's baseline), default the last one's. */
+export const cardRoundDiffQuerySchema = z.object({ path: z.string().min(1).max(1_000), sha: z.string().regex(/^[0-9a-f]{7,64}$/i).optional() });
+export type CardRoundDiffQuery = z.infer<typeof cardRoundDiffQuerySchema>;
+
+/** `git diff <sha> -- <path>` against the card's last return. */
+export const cardRoundDiffResponseSchema = z.object({
+  sha: z.string(),
+  patch: z.string(),
+  added: z.number(),
+  removed: z.number(),
+});
+export type CardRoundDiffResponse = z.infer<typeof cardRoundDiffResponseSchema>;
