@@ -1425,6 +1425,7 @@ function act(el) {
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
   const m = M();
   if (a !== 'decide' && a !== 'rv-send' && a !== 'rv-send-all') S.armed = null;
+  if (a !== 'hold-open') S.hold = null;
   if (a.startsWith('rv-') && rvAct(a, el, m)) { render(); return; }
   switch (a) {
     case 'mgr': go('home', id); break;
@@ -1434,6 +1435,27 @@ function act(el) {
     case 'open-dec': { const d = m.decs[id]; if (!d) break; if (d.goal === '__ws') go('ws'); else go('goal', null, d.goal); break; }
     case 'ev': openRef(m, v); break;
     case 'p-back': phoneBack(); break;
+    case 'hold-open': S.hold = v; seenHold(); break;
+    case 'hold-close': break;
+    case 'hold-hint-x': seenHold(); break;
+    case 'p-more': S.ptab = 'more'; break;
+    case 'p-now': S.ptab = 'now'; break;
+    case 'p-alltasks': S.ptab = 'tasks'; break;
+    case 'h-scope': S.nowScope = v || ''; S.ptab = 'now'; S.flags.holdUsed = true; break;
+    case 'h-tfilter': S.tfilter = v || ''; S.ptab = 'tasks'; S.flags.holdUsed = true; break;
+    case 'h-goal': { const [mid, gid] = v.split(':'); go('goal', mid, gid); S.flags.holdUsed = true; break; }
+    case 'h-goal-tasks': { const [mid, gid] = v.split(':'); go('goal', mid, gid); S.tab = 'tasks'; S.flags.holdUsed = true; break; }
+    case 'h-goal-done': case 'h-goal-reopen': { const [mid, gid] = v.split(':'); const mm = W.mgrs[mid]; const gg = mm.goals[gid]; if (a === 'h-goal-done') { gg.done = `Today ${now()}`; gg.state = 'Done: you marked it as done.'; gg.next = ''; Object.values(mm.decs).forEach((d) => { if (d.goal === gid && d.state === 'open') { d.state = 'done'; d.answer = 'Closed with the goal'; } }); post(mm, gid, { who: 'quiet', text: 'You marked this goal as done.' }); S.flags.goalClosed = true; } else { gg.done = ''; gg.state = 'Reopened.'; post(mm, gid, { who: 'quiet', text: 'You reopened this goal.' }); } S.flags.holdUsed = true; break; }
+    case 'h-goal-mem': { const [mid, gid] = v.split(':'); go('goal', mid, gid); openDrawer('gmem:' + gid); S.flags.holdUsed = true; break; }
+    case 'h-goal-set': { const [mid, gid] = v.split(':'); go('goal', mid, gid); S.flags.holdUsed = true; toast(`Goal settings: what “${W.mgrs[mid].goals[gid].title}” inherits from ${W.mgrs[mid].name}, and what it overrides. Not designed yet.`); break; }
+    case 'h-ws': go('home', v); S.flags.holdUsed = true; break;
+    case 'h-ws-new': go('home', v); act({ dataset: { act: 'new-goal' } }); S.flags.holdUsed = true; return;
+    case 'h-ws-set': go('settings', v); S.flags.holdUsed = true; break;
+    case 'h-ws-pause': W.mgrs[v].paused = `until ${hm(W.clock + 60)}`; S.flags.holdUsed = true; toast(`${W.mgrs[v].name} is paused for an hour.`); break;
+    case 'h-ws-resume': W.mgrs[v].paused = null; S.flags.holdUsed = true; break;
+    case 'h-task-goal': { const [mid, tid] = v.split(':'); go('goal', mid, W.mgrs[mid].tasks[tid].goal); S.flags.holdUsed = true; break; }
+    case 'h-task-stop': { const [mid, tid] = v.split(':'); const t = W.mgrs[mid].tasks[tid]; t.st = 'closed'; t.summary = 'Stopped by you.'; post(W.mgrs[mid], t.goal, { who: 'quiet', text: `You stopped “${t.t}”.` }); S.flags.holdUsed = true; break; }
+    case 'h-delegate': { const [mid, did] = v.split(':'); const mm = W.mgrs[mid]; const d = mm.decs[did]; if (d && d.state === 'open') decide(mm, d, d.opts[0], 'delegated'); S.flags.holdUsed = true; break; }
     case 'set-view': setView(v); if (v === 'classic') S.ptab = 'tasks'; else S.ptab = 'manager'; break;
     case 'c-sec': S.csec = v; S.cErr = ''; if (isPhone()) S.ptab = v === 'now' ? 'now' : 'tasks'; break;
     case 'c-task': S.cOpen = S.cOpen === v ? null : v; break;
@@ -1636,6 +1658,8 @@ const UC = [
   { id: 'agents', grp: 'Workspaces', label: 'Agents and their accounts', hint: 'The agent icon at the bottom left (on the phone: More › Agents and accounts) opens your agents any time. Add a second account to Claude Code, make it the default, or install another agent.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.accountAdded },
   { id: 'classic', grp: 'Workspaces', label: 'Switch to Classic and back', hint: 'Manager is a preview. Global Settings › View (or ⚙ › Switch to Classic view) shows today’s layout: Tasks, Workflows, Automations and Projects over the same data. Goals show up there as tags. Switch back with “Manager · Preview”.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.viewClassic && S.flags.viewBack) },
   { id: 'classic-same', grp: 'Workspaces', label: 'Start a task in Classic, see it in Manager', hint: 'In Classic, start a task (or create an automation, or pause one). Then switch to the manager preview: the task sits in “Started in the classic view” in the workspace that sees its project, still running.', need: () => true, setup: () => { go('home', 'dl'); setView('classic'); S.flags = {}; S.ptab = 'tasks'; }, done: () => !!S.flags.classicTask && VIEW === 'manager' && S.view === 'goal' && S.goal === 'classic' },
+  { id: 'pnav-tabs', grp: 'Phone', label: 'Phone: tab bar, hold for shortcuts', hint: 'Recommended. The app’s tabs: Now, Tasks, Manager, More. Tap opens; press and hold a tab, a goal, a workspace or a task for its shortcuts (hold Manager to switch workspace or start a goal; hold a goal to mark it done). Tap Manager again to go up a level. Best in the phone prototype.', need: () => true, setup: () => { setPnav('tabs'); go('home', 'dl'); S.pList = true; S.ptab = 'manager'; HOLD_SEEN = false; }, done: () => !!S.flags.holdUsed },
+  { id: 'pnav-home', grp: 'Phone', label: 'Phone: one home screen, no tab bar', hint: 'The alternative: one home screen with what needs you on top, then the current workspace and its goals, and a New goal button. Agents and ⚙ sit top right; tap the workspace name to switch. Press and hold works the same. Best in the phone prototype.', need: () => true, setup: () => { setPnav('home'); go('home', 'dl'); S.pList = true; S.ptab = 'manager'; HOLD_SEEN = false; }, done: () => !!(S.flags.holdUsed || S.flags.firstGoal) },
   { id: 'update', grp: 'Workspaces', label: 'A new version is out', hint: 'A subtle dot blinks on ⚙ at the bottom of the sidebar (on the phone, on More). Open it: the version row says v0.15.0 is available. Open it, read what changed and update.', need: () => hasUpdate(), setup: () => go('home', 'dl'), done: () => !!S.flags.updated },
   { id: 'diskwarn', grp: 'Workspaces', label: 'Something is wrong on this computer', hint: 'cezar shows no “Healthy” line; only a problem appears, as a banner at the top. Free up the space, or dismiss it.', need: () => true, setup: () => { go('home', 'dl'); W.health = { id: 'disk', t: 'Low disk space.', d: '3.1 GB left on this computer; new tasks may fail to start their worktrees.', fix: 'Remove old worktrees', done: 'Removed 14 old worktrees and freed 6.2 GB. Their branches stay.' }; }, done: () => !!(S.flags.healthDismissed || S.flags.healthFixed) },
   { id: 'gsmenu', grp: 'Workspaces', label: 'Settings and more', hint: 'The ⚙ at the bottom of the sidebar opens what the cockpit’s footer has today: this machine at a glance, Global Settings, Tools, What’s new, Star, the version, and the theme. Your phone sits beside it. Global Settings opens its own page; Back returns here. On the phone it is under More.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.gsettings && S.view !== 'gsettings' },
@@ -1682,7 +1706,7 @@ UC.push(
   { id: 'tokens', grp: 'Follow the work', label: 'Run out of tokens', hint: 'Mobile app has no backup agent, so when it runs out of tokens it sleeps. The message links to its agent settings, where you choose what happens next time.', need: () => !W.mgrs.ma.sleeping, setup: () => { go('goal', 'ma', 'beta'); later(1200, () => outOfTokens(W.mgrs.ma)); }, done: () => !!S.flags.agentCfg },
   { id: 'ar-mode', grp: 'Assisted review', label: 'Send one project’s reviews automatically', hint: 'In Reviews’ settings, switch admin-web to “Send automatically”. billing-api still waits for you. The next admin-web request is reviewed and sent without asking.', need: () => !W.mgrs.rv.tasks.d819, setup: () => go('settings', 'rv'), done: () => !!(W.mgrs.rv.tasks.d819 && W.mgrs.rv.tasks.d819.draft.sent) },
 );
-const GROUPS = ['Start', 'Decide', 'Follow the work', 'Talk', 'Assisted review', 'Notes', 'Workspaces'];
+const GROUPS = ['Start', 'Decide', 'Follow the work', 'Talk', 'Assisted review', 'Notes', 'Workspaces', 'Phone'];
 function hintBar() {
   document.querySelectorAll('[data-uc-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ucBtn === S.scn)));
   const h = $('#hint'); if (!h) return;
@@ -1697,7 +1721,7 @@ function startUC(id) {
   const u = UC.find((x) => x.id === id); if (!u) return;
   let fresh = false;
   if (W.kind !== 'full' || !u.need()) { resetWorld(); fresh = W.kind === 'full' && !['first', 'existing'].includes(id); }
-  S.flags = {}; S.modal = null; S.menu = null; S.palette = false; VIEW = 'manager';
+  S.flags = {}; S.modal = null; S.menu = null; S.palette = false; VIEW = 'manager'; PNAV = 'tabs';
   S.scn = id; S.scnDone = false; S.scnFresh = fresh;
   u.setup();
   S.toasts = S.toasts.filter((t) => !(t.mgr === S.mgr && (t.goal === S.goal || S.view === 'home')));
@@ -1719,6 +1743,15 @@ function boot() {
     ev.preventDefault();
     act(el);
   });
+  let holdT = null, holdXY = null, holdFired = false;
+  const holdEl = (t) => (isPhone() && t && t.closest ? t.closest('[data-hold]') : null);
+  root.addEventListener('pointerdown', (ev) => { const el = holdEl(ev.target); if (!el) return; holdFired = false; holdXY = [ev.clientX, ev.clientY]; clearTimeout(holdT); holdT = setTimeout(() => { holdFired = true; S.hold = el.dataset.hold; seenHold(); render(); }, 450); });
+  const holdStop = () => { clearTimeout(holdT); holdT = null; if (holdFired) setTimeout(() => { holdFired = false; }, 80); };
+  root.addEventListener('pointerup', holdStop); root.addEventListener('pointercancel', holdStop);
+  root.addEventListener('pointermove', (ev) => { if (holdT && holdXY && Math.hypot(ev.clientX - holdXY[0], ev.clientY - holdXY[1]) > 10) holdStop(); });
+  root.addEventListener('click', (ev) => { if (holdFired) { holdFired = false; ev.preventDefault(); ev.stopImmediatePropagation(); } }, true);
+  root.addEventListener('contextmenu', (ev) => { const el = holdEl(ev.target); if (!el) return; ev.preventDefault(); holdStop(); S.hold = el.dataset.hold; seenHold(); render(); });
+  root.addEventListener('keydown', (ev) => { const el = holdEl(ev.target); if (el && (ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey))) { ev.preventDefault(); S.hold = el.dataset.hold; seenHold(); render(); } });
   root.addEventListener('change', (ev) => {
     const el = ev.target; const a = el.dataset && el.dataset.actChange; if (!a) return;
     const m = M();
@@ -1767,6 +1800,7 @@ function boot() {
     const t = ev.target;
     if ((ev.key === 'Enter' || ev.key === ' ') && t && t.matches && t.matches('[role="button"][data-act]')) { ev.preventDefault(); act(t); return; }
     if (ev.key === 'Enter' && t && t.dataset && t.dataset.enter) { ev.preventDefault(); act({ dataset: { act: t.dataset.enter, id: t.dataset.id } }); return; }
+    if (ev.key === 'Escape' && S.hold) { S.hold = null; render(); return; }
     if (ev.key === 'Escape') { if (S.modal) S.modal = null; else if (S.menu) S.menu = null; else if (S.drawer.length) S.drawer = []; else if (S.armed) S.armed = null; else if (S.view === 'goal' && S.tab !== 'chat') S.tab = 'chat'; else return; render(); }
   });
   document.addEventListener('click', (ev) => {

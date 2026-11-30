@@ -122,6 +122,10 @@ USE_CASES = [
         ('palette', 'Find anything with ⌘K', 'Every workspace’s goals, tasks and pull requests.'),
         ('empty', 'Nothing needs you', 'Docs site on a calm afternoon.'),
     ]),
+    ('Phone', [
+        ('pnav-tabs', 'Phone: tab bar, hold for shortcuts', 'Recommended. The app’s tabs; tap opens, press and hold a tab or a row for its shortcuts.'),
+        ('pnav-home', 'Phone: one home screen, no tab bar', 'The alternative: needs-you on top, the current workspace and its goals below, a New goal button.'),
+    ]),
 ]
 
 # The model every screen follows (round 3c). Shown above the prototype's controls; not part of the design.

@@ -1123,3 +1123,19 @@ svg.i.s16{width:16px;height:16px}
 .cseg button{flex:1;border:0;background:transparent;border-radius:8px;padding:6px 8px;font-size:12.5px;color:var(--muted-foreground);cursor:pointer;white-space:nowrap}
 .cseg button[aria-pressed="true"]{background:var(--background);color:var(--foreground);font-weight:600}
 .pframe .crow .grow{flex-basis:100%}.pframe .cnew .inp{flex-basis:100%}.pframe .cnew .sel{flex:1}
+/* phone: press-and-hold shortcuts, the hint, and the home-screen model */
+.pmain{position:relative}
+.hscrim{position:absolute;inset:0;background:rgba(0,0,0,.45);z-index:60}
+.hsheet{position:absolute;left:8px;right:8px;bottom:8px;z-index:61;background:var(--card-2);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-modal);padding:6px;animation:enter .18s ease-out}
+.hs-h{font-size:12px;color:var(--soft-foreground);padding:8px 12px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hsheet button{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;text-align:left;padding:11px 12px;border-radius:10px;font-size:15px;color:var(--foreground);cursor:pointer}
+.hsheet button:hover{background:var(--muted)}
+.hsheet .ph{font-size:11.5px;color:var(--soft-foreground);padding:8px 12px 2px}
+.hsheet .nb{color:var(--violet)}
+[data-hold]{-webkit-touch-callout:none;user-select:none}
+.hhint{display:flex;align-items:center;gap:8px;margin:0 8px 6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--violet) 40%,var(--border));border-radius:10px;background:color-mix(in srgb,var(--violet) 8%,var(--card));font-size:12.5px;color:var(--muted-foreground);flex:none}
+.homeb{padding-bottom:90px}
+.wsw{display:flex;align-items:center;gap:10px;width:100%;border:1px solid var(--border);border-radius:12px;background:var(--card);padding:9px 12px;margin:14px 0 4px;cursor:pointer;text-align:left;color:var(--foreground);font-size:15px}
+.seeall{display:block;margin:6px 4px 4px;font-size:13px}
+.fab{position:absolute;right:16px;bottom:18px;z-index:20;display:inline-flex;align-items:center;gap:8px;height:46px;padding:0 18px;border-radius:999px;border:0;background:var(--primary);color:#fff;font-size:15px;font-weight:600;box-shadow:var(--shadow-pop);cursor:pointer}
+.homeb .hhint{margin:0 0 10px}

@@ -17,6 +17,17 @@ const results = [];
 async function step(h, label, expr, ms = 4000) { if (!(await h.waitFor(expr, ms))) throw new Error(`step failed: ${label}`); }
 const C = (uc) => (PHONE ? `(window.__proto.reveal(${JSON.stringify(uc)}) === 'done' || ${P.click(uc)})` : P.click(uc));
 const GOAL = (gid) => (PHONE ? 'row-' : 'nav-goal-') + gid;
+// A real press and hold: mouse down, wait past the app's 450 ms, mouse up (the click that follows must not fire).
+async function HOLD(h, uc) {
+  const pt = await h.ev(`(() => { const e = [...document.querySelectorAll('#proto [data-uc=${JSON.stringify(uc)}]')].find((x) => x.getClientRects().length); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  if (!pt) return false;
+  await h.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt[0], y: pt[1] });
+  await h.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt[0], y: pt[1], button: 'left', clickCount: 1 });
+  await sleep(560);
+  await h.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt[0], y: pt[1], button: 'left', clickCount: 1 });
+  await sleep(120);
+  return true;
+}
 const PILL = (txt) => `[...document.querySelectorAll('${PHONE ? '#proto .vd' : '.rail .vd, .tabs .tstat'}')].some((e) => e.textContent === ${JSON.stringify(txt)})`;
 const W = (expr) => `(() => { const W = window.__proto.W, S = window.__proto.S; return !!(${expr}); })()`;
 const rq = (txt) => `(() => { const e = document.querySelector('#proto .resp .rq'); return !!e && e.textContent.includes(${JSON.stringify(txt)}); })()`;
@@ -136,6 +147,27 @@ const FLOWS = {
     await step(h, 'listed in Classic', `[...document.querySelectorAll('.ctable .crow')].some((r) => /Fix the coupon rounding/.test(r.textContent))`);
     const tid = await h.ev(`window.__proto.S.flags.classicTask.tid`); await step(h, 'open it', C('c-task-' + tid)); await step(h, 'in the manager view', C('c-open-' + tid));
     await step(h, 'done', P.done('classic-same')); await step(h, 'a goal in Delivery holds it, still running', W(`W.mgrs.dl.goals.classic && W.mgrs.dl.tasks[S.flags.classicTask.tid].st === 'running' && S.mgr === 'dl'`)); await shotIt(h, 'classic-same');
+  },
+  async 'pnav-tabs'(h) {
+    if (!PHONE) { await step(h, 'desktop unchanged', `!!document.querySelector('#proto .side')`); return; }
+    await step(h, 'the hint, once', `!!document.querySelector('.hhint')`); await step(h, 'no leftovers in More', `(() => { window.__proto.S.ptab = 'more'; return true; })()`);
+    await step(h, 'more', C('pbar-more')); await step(h, 'no placeholders', `!/Not in this prototype/.test(document.querySelector('.pscreen').textContent)`); await step(h, 'manager', C('pbar-manager'));
+    if (!(await HOLD(h, 'pbar-manager'))) throw new Error('no manager tab');
+    await step(h, 'hold Manager: its shortcuts', `!!document.querySelector('.hsheet') && !!document.querySelector('[data-uc="h-new-goal"]') && !!document.querySelector('[data-uc="h-ws-rv"]')`); await shotIt(h, 'pnav-hold-manager');
+    await step(h, 'the hint is gone', `!document.querySelector('.hhint')`); await step(h, 'switch to Reviews', C('h-ws-rv')); await step(h, 'Reviews', W(`S.mgr === 'rv' && !S.hold`));
+    await step(h, 'the list', C('p-back')); if (!(await HOLD(h, 'row-waiting'))) throw new Error('no goal row');
+    await step(h, 'hold a goal: its actions', `!!document.querySelector('[data-uc="h-done"]') && !!document.querySelector('[data-uc="h-memory"]')`); await step(h, 'its tasks', C('h-goal-tasks')); await step(h, 'tasks screen', W(`S.view === 'goal' && S.tab === 'tasks'`));
+    await step(h, 'tap opens: a task', C('rail-task-d812')); await step(h, 'opened', W(`S.tab === 'd812'`));
+    if (!(await HOLD(h, 'pbar-now'))) throw new Error('no now tab'); await step(h, 'hold Now', `!!document.querySelector('[data-uc="h-next"]')`); await step(h, 'only Delivery', C('h-scope-dl')); await step(h, 'scoped', W(`S.ptab === 'now' && S.nowScope === 'dl'`) + ` && document.querySelectorAll('.pnow').length === 5`);
+    await step(h, 'done', P.done('pnav-tabs'));
+  },
+  async 'pnav-home'(h) {
+    if (!PHONE) return;
+    await step(h, 'no tab bar, one home', `!document.querySelector('.pbar') && !!document.querySelector('.homeb') && !!document.querySelector('[data-uc="fab-new-goal"]')`); await shotIt(h, 'pnav-home');
+    await step(h, 'switch workspace', C('ws-switch')); await step(h, 'the switcher', `!!document.querySelector('[data-uc="h-ws-ma"]')`); await step(h, 'Mobile app', C('h-ws-ma'));
+    await step(h, 'its chat', W(`S.mgr === 'ma'`)); await step(h, 'home again', C('p-back')); await step(h, 'home', `!!document.querySelector('.homeb')`);
+    if (!(await HOLD(h, 'row-push'))) throw new Error('no goal row'); await step(h, 'hold a goal', `!!document.querySelector('[data-uc="h-done"]')`); await step(h, 'mark done', C('h-done')); await step(h, 'done', P.done('pnav-home')); await step(h, 'goal done', W(`!!W.mgrs.ma.goals.push.done`));
+    await step(h, 'see all', C('home-see-all')); await step(h, 'Now, with a way home', `!!document.querySelector('[data-uc="p-home"]')`); await step(h, 'home', C('p-home')); await step(h, 'new goal', C('fab-new-goal')); await step(h, 'the workspace chat to say it', `!!document.querySelector('#ws-input')`);
   },
   async tempjob(h) { await step(h, 'temporary job on a one-off goal', W(`W.mgrs.dl.goals.checkout.kind === 'once' && W.mgrs.dl.recs.watch2318.temp`)); if (PHONE) await step(h, 'tasks', C('ptab-tasks')); await step(h, 'listed', `/until this goal ends/.test(document.querySelector('.rail').textContent)`); if (PHONE) await step(h, 'back', C('tab-chat')); await step(h, 'arm', C('resp-yes')); await step(h, 'merge', C('resp-yes')); await step(h, 'job ends with the goal', P.done('tempjob'), 12000); await step(h, 'said so', W(`W.mgrs.dl.goals.checkout.chat.some((c) => /ended with the goal/.test(c.text || ''))`)); },
   async empty(h) { await step(h, 'done', P.done('empty')); await step(h, 'calm state', W(`!loudOf(W.mgrs[S.mgr])`.replace('loudOf(W.mgrs[S.mgr])', 'Object.values(W.mgrs[S.mgr].decs).some((d) => d.state === "open" && !d.quiet)')) + ` && !document.querySelector('#proto .wshead, #proto .hstatus')`); await shotIt(h, 'empty'); },
