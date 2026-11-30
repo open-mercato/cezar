@@ -1032,3 +1032,24 @@ svg.i.s16{width:16px;height:16px}
 .mhead.ghd .hright{display:flex;align-items:center;gap:4px;flex:none}
 .mhead.ghd .pop{right:0;left:auto;top:calc(100% + 6px)}
 .mhead.ghd .iconbtn.on{color:var(--foreground)}
+/* agents and accounts */
+.agbtn,.gearbtn{position:relative}
+.udot.warn{background:var(--pending)}
+.agx-list{display:flex;flex-direction:column;gap:12px;margin:6px 0 14px}
+.agx{border:1px solid var(--border);border-radius:14px;background:var(--card);padding:13px 16px}
+.agx.ok{border-color:color-mix(in srgb,var(--success) 35%,var(--border))}
+.agx.big{padding:18px 18px}
+.agx-h{display:flex;align-items:center;gap:12px}
+.agx-h b{display:block;font-size:15px;font-weight:600}
+.agx-st{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted-foreground);margin-top:2px}
+.agx-st.ok{color:var(--success-strong)}
+.agx-how{margin:8px 0 0;font-size:12.5px;color:var(--soft-foreground)}
+.agx-how code{font-size:12px;background:var(--background);border:1px solid var(--border);border-radius:6px;padding:1px 6px}
+.agx-accts{margin:10px 0 0;border-top:1px solid var(--border)}
+.agx-acct{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);font-size:13.5px}
+.agx-acct b{font-weight:600}
+.agx-def{font-size:11px;font-weight:600;color:var(--violet);border:1px solid color-mix(in srgb,var(--violet) 45%,transparent);border-radius:999px;padding:0 7px}
+.agx-add{margin-top:6px;font-size:13px}
+.agx-moreb{margin:0 0 12px;font-size:13px}
+.pframe .agx-h{flex-wrap:wrap}
+.pframe .agx-acct{flex-wrap:wrap;gap:4px 12px}

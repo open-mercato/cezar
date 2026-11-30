@@ -39,7 +39,7 @@ PHONE = 'manager-goals-phone.html'
 # Mirrors UC in goals.js; the smoke test fails when an id here is unknown there, or the reverse.
 USE_CASES = [
     ('Start', [
-        ('first', 'Start from nothing', 'The very first start: one outcome and its projects (with the cockpit’s Add project picker), then sign in to an agent, and the goal opens on its own chat.'),
+        ('first', 'Start from nothing', 'The very first start with no agent signed in: sign in first, with one button, then one outcome and its projects; the goal opens on its own chat.'),
         ('ob-tasks', 'Existing user, first visit: tasks and projects', 'cezar proposes arranging your projects and tasks into one default workspace. Set it up, or set it up yourself.'),
         ('ob-auto', 'Existing user, first visit: with automations', 'Each automation becomes a job of a recurring goal; untick one before you accept.'),
         ('ob-managers', 'Existing user, first visit: with managers', 'Each manager you had becomes a recurring goal in the smallest workspace that sees its projects, keeping its memory as the goal’s own.'),
@@ -111,6 +111,7 @@ USE_CASES = [
         ('tour', 'Visit all six workspaces', 'Delivery, Reviews, Notes, Mobile app, Triage and Docs site, each with its own goals and chats.'),
         ('newws', 'Create a new workspace', 'Pick what it is for, a first goal and projects; its manager starts and asks its first question.'),
         ('settings', 'Change how much a workspace does alone', 'Projects, autonomy, rules, notifications, checks, agent and memory on one page.'),
+        ('agents', 'Agents and their accounts', 'An agent icon at the bottom left opens your agents any time: add an account, pick the default, install another agent.'),
         ('update', 'A new version is out', 'A subtle dot on ⚙; the version row in its menu opens what changed and the update.'),
         ('diskwarn', 'Something is wrong on this computer', 'No “Healthy” line: only a problem shows, as a banner you can act on or dismiss.'),
         ('gsmenu', 'Settings and more', 'The sidebar’s ⚙ opens the cockpit’s footer menu; Global settings is a page of its own.'),
