@@ -1,7 +1,7 @@
 import { buildChildEnv } from '../core/agent-env.ts';
 import * as trackerAccess from '../server/tracker/task-access.ts';
 import { TrackerAgentBindingError } from '../server/tracker/agent-credentials.ts';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -102,7 +102,15 @@ describe('RunManager agent-profile resolution', () => {
     expect(env.CEZ_API_URL).toBe('http://127.0.0.1:3456');
   });
 
-  it('delivers fresh tracker context on steps and continuations even when automation dispatch is denied (#2382)', async () => {
+  it('creates the dispatch tree dir before an env names it (#1485)', async () => {
+    const run = newRun();
+    store.updateRun(run.id, { dispatch: { rootRunId: run.id } });
+    const { env } = await seam().agentEnvForStep(run.id, 'claude');
+    expect(env.CEZ_TREE_DIR).toBe(join(repoRoot, '.ai/cezar/dispatch', run.id));
+    expect(existsSync(env.CEZ_TREE_DIR!)).toBe(true);
+  });
+
+  it('keeps tracker context and scoped access on steps and continuations when Dispatch is denied (#2382)', async () => {
     vi.stubEnv('CEZ_API_URL', 'http://127.0.0.1:3456');
     vi.stubEnv('CEZ_BIN', '/synthetic/cezar.js');
     const read = vi.spyOn(trackerAccess, 'trackerTaskContext').mockResolvedValue({ issueId: '100', statusId: 'todo', fetchedAt: new Date().toISOString(), comments: [], transitions: [], limitations: [], item: { kind: 'issue', id: 'SAM-1', title: 'Example', body: 'Current requirements', bodyTruncated: false, unsupportedContent: false, url: 'https://example.com', labels: [], author: '', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', status: 'To Do' } });

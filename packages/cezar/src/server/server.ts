@@ -3565,7 +3565,8 @@ export function createAppParts(deps: ServerDeps) {
         );
       }
 
-      const active = activeRunCount(id);
+      const { live, stranded } = activeRuns(id, entry.root);
+      const active = live.length;
       if (active > 0) {
         return c.json(
           {
@@ -3594,6 +3595,15 @@ export function createAppParts(deps: ServerDeps) {
       trackerWatches.invalidateProject(entry.root);
       // Its terminals live in the app-level registry, which no project route reaches once it is gone.
       for (const run of contexts.peek(id)?.store.listRuns() ?? []) stopTaskProcesses(run.id);
+      // dispose() leaves providers alive on purpose; a stranded run's agent must not outlive its folder.
+      for (const run of stranded) {
+        try {
+          if (!contexts.peek(id)?.manager.cancel(run.id)) console.error(`[cez] could not cancel stranded run ${run.id.slice(0, 8)} while removing project ${id}`);
+        } catch (err) {
+          // Best effort: the registry row is already gone.
+          console.error(`[cez] could not cancel stranded run ${run.id.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       stopTaskProcesses(projectTerminalOwner(entry.root));
       contexts.dispose(id);
       workspaceEvents.emit('project-removed', { id });
@@ -3933,11 +3943,23 @@ export function createAppParts(deps: ServerDeps) {
    * directories, and a stale `running` row left by a crashed process would
    * become a 409 the user could never clear.
    */
-  const activeRunCount = (projectId: string): number => {
+  const activeRuns = (projectId: string, root: string): { live: RunRecord[]; stranded: RunRecord[] } => {
     const ctx = contexts.peek(projectId);
-    if (!ctx) return 0;
-    // An idle park has no agent process to strand.
-    return ctx.store.listRuns().filter((run) => ACTIVE_RUN_STATUSES.has(run.status) && !isIdleParked(run)).length;
+    const live: RunRecord[] = [];
+    const stranded: RunRecord[] = [];
+    if (!ctx) return { live, stranded };
+    const rootGone = !existsSync(root);
+    for (const run of ctx.store.listRuns()) {
+      // An idle park has no agent process to strand.
+      if (!ACTIVE_RUN_STATUSES.has(run.status) || isIdleParked(run)) continue;
+      // Deleted from disk under a live run: nothing is left to protect, and it can never finish.
+      // A queued run's missing worktree is restored at dequeue (reclaim, retention.ts), so it is not stranded.
+      const worktreeGone = run.status !== 'queued' && !run.worktreeReclaimedAt
+        && run.worktreePath !== undefined && !existsSync(run.worktreePath);
+      if (rootGone || worktreeGone) stranded.push(run);
+      else live.push(run);
+    }
+    return { live, stranded };
   };
 
   // Workspace-level by design: update state spans project and global installs,
@@ -5447,9 +5469,10 @@ export function createAppParts(deps: ServerDeps) {
     .post('/runs/:id/dispatch', jsonZodValidator(dispatchInputSchema), async (c) => {
       const { manager, store, automationStore } = c.get('project');
       const input = c.req.valid('json');
+      const parentId = c.req.param('id');
       // An explicit account is checked like POST /runs checks one (#1497): unknown = refusal.
       if (input.account !== undefined) {
-        const parent = store.getRun(c.req.param('id'));
+        const parent = store.getRun(parentId);
         const root = parent && store.getRun(parent.dispatch?.rootRunId ?? parent.id);
         const runner = input.runner ?? root?.dispatch?.intent?.runner ?? parent?.runner ?? 'claude';
         const account = await resolveWorkspaceProfile(runner, input.account);
@@ -5457,14 +5480,16 @@ export function createAppParts(deps: ServerDeps) {
       }
       let tags: RunTag[] = [];
       if (input.tags && input.tags.length > 0) {
-        if (!store.getRun(c.req.param('id'))) return c.json({ error: `no such run: ${c.req.param('id')}` }, 409);
+        if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
+        const refused = manager.dispatchAuthorizationRefusal(parentId);
+        if (refused) return c.json({ error: refused }, 409);
         try {
           tags = (await resolveTagRefs(input.tags, c.get('project').root)).tags;
         } catch (error) {
           return taskTagError(c, error);
         }
       }
-      const outcome = manager.dispatch(c.req.param('id'), input, {
+      const outcome = manager.dispatch(parentId, input, {
         automationPaused: (id) => pauseHoldsDispatch(automationStore.get(id)),
         ...(tags.length > 0 ? { tags } : {}),
       });
