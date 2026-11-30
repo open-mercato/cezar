@@ -32,3 +32,8 @@ Temporary preview on Cloudflare (static assets only, with the prototype control 
 `../wrangler.jsonc` describes the same Worker for `wrangler deploy` (assets from `../site`); cf does not read it.
 
 The whole suite (no ids, about 2.5 minutes) and `node test/csp-run.mjs /tmp/proto /tmp/proto-csp` are for closing a round.
+
+## Classic and the manager preview
+
+The manager view is a preview: only a presentation and connection layer over the models cezar already has (tasks, workflows, automations, projects). Nothing is migrated away or deleted; the manager view only adds its own settings (workspaces, goals, managers, jobs that point at automations). Global Settings › View switches back to Classic at any time, and anything made in either view shows up and keeps working in the other. `parts/classic.js` is the Classic stand-in over the same prototype data.
+

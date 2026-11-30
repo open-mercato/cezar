@@ -21,6 +21,8 @@ assert JS.count('/*@PHONE@*/') == 1
 JS = JS.replace('/*@PHONE@*/', (P / 'phone.js').read_text())
 assert JS.count('/*@ONBOARD@*/') == 1
 JS = JS.replace('/*@ONBOARD@*/', (P / 'onboard.js').read_text())
+assert JS.count('/*@CLASSIC@*/') == 1
+JS = JS.replace('/*@CLASSIC@*/', (P / 'classic.js').read_text())
 ROUND1 = (P / 'round1-index.html').read_text()
 DEVBAR = (P / 'devbar.html').read_text()
 DESIGN = (P / 'design.html').read_text()
@@ -44,7 +46,6 @@ USE_CASES = [
         ('ob-tasks', 'Existing user, first visit: tasks and projects', 'cezar proposes arranging your projects and tasks into one default workspace. Set it up, or set it up yourself.'),
         ('ob-auto', 'Existing user, first visit: with automations', 'Each automation becomes a job of a recurring goal; untick one before you accept.'),
         ('ob-managers', 'Existing user, first visit: with managers', 'Each manager you had becomes a recurring goal in the smallest workspace that sees its projects, keeping its memory as the goal’s own.'),
-        ('newproject', 'A new project appears', 'The default workspace asks before adding a project that appears later.'),
         ('narrow', 'A manager lands in the smallest workspace', 'With Mobile (mobile-app only) next to All projects, a manager from before becomes a goal in Mobile, says why, and keeps its memory as the goal’s own.'),
         ('existing', 'An existing user’s default workspace', 'Every project in one default workspace, opening on its chat, with the first goal one tap away.'),
         ('wsprojects', 'Manage a workspace’s projects', 'A regular workspace sees only its own projects: add, remove or switch to read only, from the workspace itself.'),
@@ -113,6 +114,8 @@ USE_CASES = [
         ('newws', 'Create a new workspace', 'Pick what it is for, a first goal and projects; its manager starts and asks its first question.'),
         ('settings', 'Change how much a workspace does alone', 'Projects, autonomy, rules, notifications, checks, agent and memory on one page.'),
         ('agents', 'Agents and their accounts', 'An agent icon at the bottom left opens your agents any time: add an account, pick the default, install another agent.'),
+        ('classic', 'Switch to Classic and back', 'Manager is a preview: Global Settings › View switches to today’s layout over the same data, and back.'),
+        ('classic-same', 'Start a task in Classic, see it in Manager', 'A task, automation or pause made in Classic shows up and keeps working in the manager preview.'),
         ('update', 'A new version is out', 'A subtle dot on ⚙; the version row in its menu opens what changed and the update.'),
         ('diskwarn', 'Something is wrong on this computer', 'No “Healthy” line: only a problem shows, as a banner you can act on or dismiss.'),
         ('gsmenu', 'Settings and more', 'The sidebar’s ⚙ opens the cockpit’s footer menu; Global settings is a page of its own.'),
@@ -127,7 +130,7 @@ TERMS = [
     ('Workspace chat', 'The workspace’s own chat, for setup and quick questions.', 'Adding projects, rules and jobs; turning new work into a goal', 'Inside a workspace', 'Its manager answers a question itself and starts no task; new work becomes a goal after you confirm.'),
     ('Goal', 'An outcome you want. It owns the work and acts like a manager for it.', 'Its chat, its questions, its tasks and jobs, and its own memory; talking to you; starting tasks and jobs', 'Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.', 'Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.'),
     ('Manager', 'The agent behind a chat: the one that plans, decides and talks to you.', 'Nothing of its own: it acts for its goal, or for the workspace chat', 'Every goal has one; so does the workspace chat. All run on the workspace’s agent setting.', 'It acts within the workspace’s rules and the goal’s settings.'),
-    ('Project', 'A repository a workspace can see, with read or write access.', 'Nothing; it is code', 'Can be in several workspaces. A new project is never added on its own: the workspace asks you.', 'You add or remove it (Manage, or the question when it appears).'),
+    ('Project', 'A repository a workspace can see, with read or write access.', 'Nothing; it is code', 'Can be in several workspaces. You point cezar at a project (Add project); nothing is added on its own.', 'You add or remove it (Manage, or the question when it appears).'),
     ('Job', 'A schedule or trigger that starts work again without you: “every night at 02:00”, “when a review is requested”.', 'When the next run starts', 'Inside one goal. Recurring goals keep their jobs; on a one-off goal a job is temporary and ends with the goal.', 'The job starts runs; you add, pause or turn it on.'),
     ('Task', 'One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.', 'Its changes, its pull request or change on main, its log', 'Inside exactly one goal; listed in All tasks', 'Its agent does the work; started by the goal or one of its jobs.'),
     ('Light check', 'A job run that needs no agent, like the hourly smoke test.', 'A pass or fail', 'Shows only in its job’s runs, not in All tasks', 'The job runs it.'),
@@ -144,10 +147,11 @@ CHOICES = [
     'The goal is the unit that owns work: it talks to you, starts tasks and jobs. A workspace only groups goals and shares settings.',
     '“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.',
     'An existing manager becomes a goal in the smallest workspace whose projects cover its own, else All projects. What it remembered becomes the goal’s own memory.',
-    'A workspace never adds a project by itself. When a new one appears, it asks you.',
+    'Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.',
     'A one-off goal can have a temporary job (“check every hour until #2318 merges”); the job ends with the goal, and the goal stays one-off.',
     'Light checks show only as job runs. Everything else a job starts is a task, listed in All tasks.',
     'A question in the workspace chat that belongs to no goal is answered by its manager, with no task.',
+    'The manager view is a preview: only a presentation and connection layer over the existing tasks, workflows and automations. Nothing is migrated away or deleted, it only adds its own settings (workspaces, goals, managers), and Classic stays one switch away.',
     'What needs you is named by the goal that asks: in the sidebar (“Ship the checkout redesign” asks you), in Now and in notifications.',
     'Memory has two levels: shared by a workspace’s goals, and a goal’s own. The goal’s own facts are shown apart from the shared ones.',
     '“Approval” is a yes that changes something outside cezar, always with a second click. A document is “accepted”. “Review” is only a review task and the review you send.',
@@ -251,6 +255,8 @@ def index_page():
 └─ Goal     owns the work · its manager and chat · one-off or recurring
    ├─ Job   schedule or trigger · on a one-off goal, ends with it
    └─ Task  one agent session · a pull request or a change on main</pre>
+<h2>Classic and the manager preview</h2>
+<p>The manager view is a <b>preview</b>, and only a presentation and connection layer over the models cezar already has. Tasks, workflows and automations stay where they are and keep working; nothing is migrated away or deleted. The manager view adds its own settings on top (workspaces, goals, managers, jobs that point at automations). A switch in Global Settings › View goes back to Classic at any time, and anything made in either view shows up in the other: a task started in Classic lands in “Started in the classic view” in the workspace that sees its project, and an automation created there is a job of a recurring goal.</p>
 <h2>New in this round: chat first, tasks to the side</h2>
 <ul>
 <li><b>Onboarding an existing user.</b> On a first visit to the manager view, cezar shows what it found (projects, tasks, automations, managers) and what it would create: one default workspace with every project, goals made from your managers, jobs made from your automations, open tasks in “Finish open work” and the rest kept in “Earlier work”. One click sets it up; “Set it up myself” leads to the empty start. Adjust any line first.</li>
