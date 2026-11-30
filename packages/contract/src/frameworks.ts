@@ -176,6 +176,8 @@ export const frameworkSummarySchema = z.object({
       total: z.number().int().nonnegative(),
       /** `POST /frameworks/:id/install` can install it (it carries `install`). */
       installable: z.boolean(),
+      /** Installed, but older than the pinned release: the built-in's stages no longer match it. */
+      outdated: z.boolean().optional(),
     })
     .optional(),
   install: frameworkInstallInfoSchema.optional(),

@@ -35,18 +35,21 @@ export const SPEC_KIT = {
 
 /**
  * Open Mercato SDD's own installer (`node install.mjs <repo>`, README "Install"), pinned to one
- * commit so a click never runs a script nobody reviewed. Checked 2026-11-24 at `04ba2cc`.
+ * commit so a click never runs a script nobody reviewed. Checked 2026-11-30 at `4f40a48`
+ * (six stages; the installer also removes the retired om-sdd-secure/-validate skills).
  */
 export const OPEN_MERCATO_SDD_INSTALL = {
-  checked: '2026-11-24',
+  checked: '2026-11-30',
   name: 'Open Mercato SDD',
   repo: 'https://github.com/open-mercato/sdd.git',
   /** Shown in the confirm dialog. */
   label: 'open-mercato/sdd',
-  ref: '04ba2cc1102a1157f55091c8941544bb721e0253',
+  ref: '4f40a48485e9c7e824e66043e955688a4fae63c2',
   installer: 'install.mjs',
   /** What the installer writes; a trailing `/` is a directory, `*` a glob. */
   writes: ['.claude/skills/om-sdd*/', '.ai/sdd/', '.ai/agentic.config.json'],
   /** Exists once installed: re-installing over it with local changes is refused. */
   marker: '.ai/sdd/sdd.mjs',
+  /** Before 4f40a48 the state script gated implement on the retired secure/validate stages. */
+  outdatedIf: { path: '.ai/sdd/sdd.mjs', contains: "'secure', 'validate'" },
 } as const;

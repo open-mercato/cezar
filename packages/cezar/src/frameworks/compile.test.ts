@@ -58,7 +58,10 @@ describe('compileFramework — shape', () => {
     expect(graph.edges).toContainEqual({ from: 'implement-check.fail', to: 'implement-check-loop' });
     expect(graph.edges).toContainEqual({ from: 'implement-check-loop.repeat', to: 'implement-agent' });
     expect(graph.edges).toContainEqual({ from: 'verify-fail-loop.repeat', to: 'implement-enter' });
-    expect(graph.edges).toContainEqual({ from: 'validate-no-go-loop.repeat', to: 'spec-enter' });
+    // Security and validation live inside the spec stage: nothing after an approval loops back to it.
+    expect(graph.nodes.some((n) => n.stage === 'secure' || n.stage === 'validate')).toBe(false);
+    expect(graph.edges).toContainEqual({ from: 'spec-gate.approve', to: 'mockup-enter' });
+    expect(graph.edges.filter((e) => e.to === 'spec-enter').map((e) => e.from)).toEqual(['discover-gate.approve']);
     const prompt = (graph.nodes.find((n) => n.id === 'spec-agent') as { prompt: string }).prompt;
     expect(prompt).toContain("Never run the framework's approve command yourself");
     expect(prompt).toContain('Tax rules engine v2');
@@ -72,17 +75,17 @@ describe('compileFramework — shape', () => {
 
   it('skips by startAt, skip list and skipUnless; back edges retarget past a skipped stage', () => {
     const fw = builtin('open-mercato-sdd');
-    const card = { ...CARD, fields: { ui: false }, startAt: 'spec', skip: ['secure'] };
-    expect(compiledStages(fw, card).skipped).toEqual(['discover', 'mockup', 'secure']);
+    const card = { ...CARD, fields: { ui: false }, startAt: 'spec' };
+    expect(compiledStages(fw, card).skipped).toEqual(['discover', 'mockup']);
     const graph = compileFramework(fw, card);
     expect(graph.nodes.some((n) => n.stage === 'mockup' || n.stage === 'discover')).toBe(false);
     expect(graph.edges).toContainEqual({ from: 'start.next', to: 'spec-enter' });
-    expect(graph.edges).toContainEqual({ from: 'spec-gate.approve', to: 'validate-enter' });
+    expect(graph.edges).toContainEqual({ from: 'spec-gate.approve', to: 'implement-enter' });
     expect(graphIssues(graph, { frameworkNodes: true })).toEqual([]);
 
-    const noSpec = compileFramework(fw, { ...CARD, skip: ['spec'] });
-    // validate's no-go targets spec, which is skipped → the first compiled stage after it.
-    expect(noSpec.edges).toContainEqual({ from: 'validate-no-go-loop.repeat', to: 'mockup-enter' });
+    const noImplement = compileFramework(fw, { ...CARD, skip: ['implement'] });
+    // verify's fail targets implement, which is skipped → the first compiled stage after it.
+    expect(noImplement.edges).toContainEqual({ from: 'verify-fail-loop.repeat', to: 'verify-enter' });
   });
 
   it('autonomous cards compile conversation stages without mode, and say so in the prompt', () => {

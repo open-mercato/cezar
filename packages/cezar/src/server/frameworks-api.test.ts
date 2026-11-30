@@ -171,12 +171,23 @@ describe('the frameworks and cards API', () => {
       const body = await getJson<{ frameworks: { id: string; availability?: { installable: boolean }; install?: Record<string, unknown> }[] }>('/frameworks');
       const sdd = body.frameworks.find((f) => f.id === 'open-mercato-sdd')!;
       expect(sdd.availability?.installable).toBe(true);
-      expect(sdd.install).toMatchObject({ source: 'open-mercato/sdd', ref: '04ba2cc', writes: ['.claude/skills/om-sdd*/', '.ai/sdd/', '.ai/agentic.config.json'] });
+      expect(sdd.install).toMatchObject({ source: 'open-mercato/sdd', ref: '4f40a48', writes: ['.claude/skills/om-sdd*/', '.ai/sdd/', '.ai/agentic.config.json'] });
       for (const id of ['generic', 'openspec', 'spec-kit']) {
         const f = body.frameworks.find((x) => x.id === id)!;
         expect(f.availability?.installable).toBe(false);
         expect(f).not.toHaveProperty('install');
       }
+    });
+
+    it('flags an SDD install older than the pinned release, and only that', async () => {
+      const sddOf = async () =>
+        (await getJson<{ frameworks: { id: string; availability?: { outdated?: boolean } }[] }>('/frameworks')).frameworks.find((f) => f.id === 'open-mercato-sdd')!;
+      expect((await sddOf()).availability).not.toHaveProperty('outdated');
+      mkdirSync(join(repoRoot, '.ai/sdd'), { recursive: true });
+      writeFileSync(join(repoRoot, '.ai/sdd/sdd.mjs'), "const STAGES = ['discover', 'spec', 'mockup', 'implement', 'verify', 'archive'];\n");
+      expect((await sddOf()).availability).not.toHaveProperty('outdated');
+      writeFileSync(join(repoRoot, '.ai/sdd/sdd.mjs'), "const STAGES = ['discover', 'spec', 'mockup', 'secure', 'validate', 'implement'];\n");
+      expect((await sddOf()).availability?.outdated).toBe(true);
     });
 
     it('404 unknown, 400 without an installer, never reaching it', async () => {
@@ -203,7 +214,7 @@ describe('the frameworks and cards API', () => {
       expect(installer).toHaveBeenCalledWith(
         repoRoot,
         'open-mercato-sdd',
-        expect.objectContaining({ ref: '04ba2cc1102a1157f55091c8941544bb721e0253', installer: 'install.mjs' }),
+        expect.objectContaining({ ref: '4f40a48485e9c7e824e66043e955688a4fae63c2', installer: 'install.mjs' }),
         { commit: true },
       );
     });
@@ -213,7 +224,7 @@ describe('the frameworks and cards API', () => {
       let res = await send('POST', '/frameworks/open-mercato-sdd/install', {});
       expect(res.status).toBe(409);
       expect(await res.json()).toEqual({ error: 'commit or discard local changes first' });
-      withInstaller({ ok: false, code: 'failed', error: 'could not download open-mercato/sdd at 04ba2cc: offline' });
+      withInstaller({ ok: false, code: 'failed', error: 'could not download open-mercato/sdd at 4f40a48: offline' });
       res = await send('POST', '/frameworks/open-mercato-sdd/install', {});
       expect(res.status).toBe(502);
     });

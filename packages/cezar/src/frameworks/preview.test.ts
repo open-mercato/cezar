@@ -157,7 +157,7 @@ describe('MockupPreviews', () => {
   }, 30_000);
 
   it.each([
-    ['leaving the stage', { stage: 'secure', status: 'running', archived: false }],
+    ['leaving the stage', { stage: 'implement', status: 'running', archived: false }],
     ['settling', { stage: 'mockup', status: 'review', archived: false }],
     ['being archived', { stage: 'mockup', status: 'waiting', archived: true }],
   ])('the card %s stops it', async (_name, change) => {

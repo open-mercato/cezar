@@ -47,6 +47,9 @@ function availabilityLine(fw: FrameworkSummary): { text: string; missing: boolea
   const n = fw.stages.length
   const count = `${n} ${n === 1 ? 'stage' : 'stages'}`
   if (!a) return { text: count, missing: false }
+  if (a.outdated) {
+    return { text: `${count} · the version installed in this repo is older than ${fw.install?.ref ?? 'this release'} — update it, or cards stop at a stage it no longer has`, missing: true }
+  }
   if (a.found >= a.total) return { text: `${count} · all skills and commands found`, missing: false }
   return { text: `${count} · ${a.total - a.found} of ${a.total} skills or commands not found in this repo`, missing: true }
 }
@@ -112,6 +115,7 @@ export function FrameworkChooser({ onOpenDetail, embedded = false }: { onOpenDet
         {frameworks.data.frameworks.map((fw) => {
           const inUse = fw.id === active.id
           const avail = availabilityLine(fw)
+          const outdated = Boolean(fw.availability?.outdated)
           const installable = Boolean(fw.availability?.installable && fw.install && avail.missing && !fw.error)
           return (
             <li
@@ -146,7 +150,7 @@ export function FrameworkChooser({ onOpenDetail, embedded = false }: { onOpenDet
                   {installable ? (
                     <Button type="button" variant="outline" size="sm" data-action="framework-install" onClick={() => setInstalling({ fw, thenUse: false })}>
                       <DownloadIcon className="size-3.5" aria-hidden="true" />
-                      Install into this repo
+                      {outdated ? `Update to ${fw.install?.ref}` : 'Install into this repo'}
                     </Button>
                   ) : null}
                   {!(inUse && active.source === 'explicit') && !fw.error ? (
@@ -158,7 +162,7 @@ export function FrameworkChooser({ onOpenDetail, embedded = false }: { onOpenDet
                       disabled={put.isPending}
                       onClick={() => (installable ? setInstalling({ fw, thenUse: true }) : choose(fw.id))}
                     >
-                      {installable ? 'Install & use' : 'Use'} {fw.name}
+                      {installable ? (outdated ? 'Update & use' : 'Install & use') : 'Use'} {fw.name}
                     </Button>
                   ) : null}
                 </span>
@@ -222,7 +226,9 @@ export function InstallFrameworkDialog({
     <Dialog open onOpenChange={(open) => !open && !install.isPending && onClose()}>
       <DialogContent data-slot="framework-install-dialog" className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{result ? `${fw.name} installed` : `Install ${fw.name} into this repo?`}</DialogTitle>
+          <DialogTitle>
+            {result ? `${fw.name} installed` : fw.availability?.outdated ? `Update ${fw.name} in this repo?` : `Install ${fw.name} into this repo?`}
+          </DialogTitle>
           <DialogDescription>
             {result ? (
               (result.note ?? (result.committed ? 'Committed.' : 'Left uncommitted.'))

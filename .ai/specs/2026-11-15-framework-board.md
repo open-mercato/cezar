@@ -1,7 +1,7 @@
 # Frameworks & stage board
 
 Status: DRAFT (2026-11-23) · Mockups: `assets/framework-board/mockups.html` · Framework reference:
-[open-mercato/sdd](https://github.com/open-mercato/sdd) @ `04ba2cc` (2026-11-22, "preview") ·
+[open-mercato/sdd](https://github.com/open-mercato/sdd) @ `4f40a48` (2026-11-30, six stages; was `04ba2cc` with eight) ·
 Builds on: spec `2026-09-30-workflow-node-editor` (graph engine), `2026-09-10-dispatch`, #347
 (waiting holds no slot), #472 (editable queued prompt) · Touches: `workflows/graph.ts`,
 `workflows/run.ts`, `runs/store.ts`, new `frameworks/`, `packages/contract/src/{frameworks,cards}.ts`,
@@ -67,7 +67,7 @@ on-by-default exit or is explicitly a human's decision that holds no slot; every
 ```yaml
 id: open-mercato-sdd
 name: Open Mercato SDD
-description: Discover, spec + plan, mockup, threat model, validate, implement, verify, archive.
+description: Discover, spec + security + plan with one review, mockup, implement, verify, archive.
 detect:                       # suggestions only (D6); every entry is a path that must exist
   - .ai/sdd/sdd.mjs
   - .claude/skills/om-sdd/SKILL.md
@@ -125,18 +125,18 @@ review gate.
 ### Open Mercato SDD (replaces the mockup's provisional 7 stages)
 
 The mockup was drawn before the framework landed (`om-discovery`, `om-spec-writing`, 7 stages). The
-real framework has eight stages and a state script; the board follows it:
+real framework has six stages and a state script; the board follows it. (It had eight until security and
+validation moved inside the spec stage: each ran after `approve spec`, and every control they added sent the
+spec back through approval, mockup and validation again — a small change looped for hours.)
 
 | # | Stage | Skill | Mode | Gate (from `sdd.mjs`) | Back edge | Holds slot |
 |---|---|---|---|---|---|---|
 | 1 | Discover | `om-sdd-discover` | 💬 conversation (autonomous → `--unconfirmed`) | owner confirms scope (`done discover`) | — | only while the agent works |
-| 2 | Spec + plan | `om-sdd-spec` (`--auto` when autonomous) | autonomous, stops on open questions as an ask | ⏸ `approve spec` (D9) | request changes → 2 | no while parked |
+| 2 | Spec + plan | `om-sdd-spec` (`--auto` when autonomous) | autonomous, stops on open questions as an ask; writes the Security and Performance sections and gets one independent review (`review.md`, at most two rounds) | ⏸ `approve spec` (D9), which also accepts proposed risks; `done spec` refuses a `no-go` review | request changes → 2 | no while parked |
 | 3 | Mockup | `om-sdd-mockup` | autonomous; review link (`server.mjs`, port 4747) shown on the card | ⏸ `approve mockup`; skipped when `ui: false` | substantive comment → 2 | no while parked |
-| 4 | Secure | `om-sdd-secure` | autonomous | ⏸ `approve secure` only when a risk is accepted | — | — |
-| 5 | Validate | `om-sdd-validate` | autonomous, read-only | verdict `go`/`conditional` passes | `no-go` → 2 | — |
-| 6 | Implement | `om-sdd-implement` | autonomous, `wip: 2` | `run-gate` green, draft PR | — | yes |
-| 7 | Verify | `om-sdd-verify` | autonomous, `review: true`, fresh session | verdict `pass` | `fail` → 6 (max 2) | yes |
-| 8 | Archive | `om-sdd-archive` | autonomous | — | — | yes |
+| 4 | Implement | `om-sdd-implement` | autonomous, `wip: 2` | `run-gate` green, draft PR | — | yes |
+| 5 | Verify | `om-sdd-verify` | autonomous, `review: true`, fresh session | verdict `pass` | `fail` → 4 (max 2) | yes |
+| 6 | Archive | `om-sdd-archive` | autonomous | — | — | yes |
 | — | Ship | (cezar review gate) | 🧑 human | merge | — | no |
 
 Notes that follow from the framework, not from cezar:
@@ -152,14 +152,17 @@ Notes that follow from the framework, not from cezar:
 ### Installing Open Mercato SDD (one click)
 
 A built-in may carry an install recipe (`vendor-catalog.ts`, dated): only SDD does —
-`open-mercato/sdd` pinned to `04ba2cc1102a…`, installer `install.mjs`. "Install into this repo"
+`open-mercato/sdd` pinned to `4f40a48485e9…`, installer `install.mjs`. "Install into this repo"
 (Framework settings and the board's Choose-framework state; "Use" becomes "Install & use") calls
 `POST /frameworks/:id/install {commit?}`: the source is fetched at that commit into
 `~/.cache/cez/frameworks/<id>/<sha>/` (verified, reused), `node install.mjs <repo>` runs with a
 scrubbed env, serialized per repo. Local-only like approve (409 off `localHandoff`); refused (409)
 when `.ai/sdd/sdd.mjs` exists and the paths it writes have local changes. With `commit`, the changed
 paths are committed only when the checked-out branch is the one cards fork from — cards run in
-worktrees off it, so uncommitted skills are invisible to them. An explicit click, so no `CEZ_*`
+worktrees off it, so uncommitted skills are invisible to them. A recipe may name an `outdatedIf`
+marker (`{ path, contains }`); when an existing install matches it, `GET /frameworks` reports
+`availability.outdated` and Settings offers "Update to <ref>" through the same route — an
+eight-stage `sdd.mjs` would otherwise park every new six-stage card at `gate implement`. An explicit click, so no `CEZ_*`
 flag; `CEZ_DRY_RUN=1` answers success without network or writes.
 
 ### Generic (default)
@@ -327,7 +330,7 @@ opens. A repo that has `.ai/sdd/` gets SDD as its board framework, but its ad-ho
 | Q1 | How does a person approve an SDD gate from a card? | In the cockpit: cezar runs `approve` with `SDD_NONINTERACTIVE_APPROVAL`, recorded as non-interactive (D9). |
 | Q2 | Repo has `.ai/sdd/sdd.mjs` — which framework do new cards use? | SDD automatically; an explicit Settings choice wins (D6). |
 | Q3 | Shape of Generic | `Plan ⏸ → Build → Review`. |
-| Q4 | SDD Mockup and Secure in parallel? | Sequential in v1. |
+| Q4 | SDD Mockup and Secure in parallel? | Moot since `4f40a48`: security runs inside the spec stage. |
 | Q5 | Board scope | Per project. |
 | Q6 | OpenSpec and spec-kit | Built-in templates in phase 3, marked provisional. |
 
@@ -455,3 +458,9 @@ with none, only the summary.
 from `card.history` ("back to <stage>", `from` = the stage named just before, `reached` = the
 furthest named so far) and `graphState.loops` (`<from>-<verdict>-loop` gives the verdict), without
 a sha — banner, stepper and summaries, no diff (`web/src/lib/card-rounds.ts`).
+
+**Six-stage SDD (2026-11-30).** Since `4f40a48` the evidence above cannot recur on SDD: security
+and the review run inside the spec stage, so SDD has no back edge before Implement. Rounds still
+matter for Verify `fail → implement`, rejected human gates and project frameworks. A card compiled
+before the update keeps its eight-stage graph (`frameworkHash` snapshot) and runs on the framework
+files of its own branch.

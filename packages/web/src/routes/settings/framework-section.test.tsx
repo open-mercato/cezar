@@ -35,10 +35,11 @@ let active: ActiveFramework
 let puts: unknown[] = []
 let installs: unknown[] = []
 let installed = false
+let outdated = false
 let installAnswer: () => Response
 const INSTALL_INFO = {
   source: 'open-mercato/sdd',
-  ref: '04ba2cc',
+  ref: '4f40a48',
   writes: ['.claude/skills/om-sdd*/', '.ai/sdd/', '.ai/agentic.config.json'],
   currentBranch: 'main',
   baseBranch: 'main',
@@ -48,6 +49,7 @@ beforeEach(() => {
   puts = []
   installs = []
   installed = false
+  outdated = false
   installAnswer = () => {
     installed = true
     return json({ ok: true, changedPaths: ['.ai/sdd/sdd.mjs', '.claude/skills/om-sdd/SKILL.md'], committed: true, note: 'Committed on main.', output: 'Skills installed' })
@@ -78,7 +80,7 @@ beforeEach(() => {
               name: 'Open Mercato SDD',
               source: 'builtin',
               stages: [{ id: 'discover', name: 'Discover' }],
-              availability: { found: installed ? 1 : 0, total: 1, installable: true },
+              availability: { found: installed || outdated ? 1 : 0, total: 1, installable: true, ...(outdated && !installed ? { outdated: true } : {}) },
               install: INSTALL_INFO,
             },
           ],
@@ -133,7 +135,7 @@ describe('settings — framework', () => {
     fireEvent.click(await within(row('open-mercato-sdd')).findByRole('button', { name: /Install into this repo/ }))
     const dialog = await screen.findByRole('dialog')
     expect(dialog.textContent).toContain('open-mercato/sdd')
-    expect(dialog.textContent).toContain('04ba2cc')
+    expect(dialog.textContent).toContain('4f40a48')
     expect(within(dialog).getByText('.ai/sdd/')).toBeTruthy()
     const commit = within(dialog).getByRole('checkbox') as HTMLInputElement
     expect(commit.checked).toBe(true)
@@ -151,11 +153,20 @@ describe('settings — framework', () => {
     expect(within(row('open-mercato-sdd')).queryByRole('button', { name: /Install into this repo/ })).toBeNull()
   })
 
+  it('offers an update for an install older than the pinned release, even with every skill found', async () => {
+    outdated = true
+    section()
+    await screen.findByRole('list', { name: 'Frameworks' })
+    expect(within(row('open-mercato-sdd')).getByText(/older than/).textContent).toContain(INSTALL_INFO.ref)
+    fireEvent.click(within(row('open-mercato-sdd')).getByRole('button', { name: `Update to ${INSTALL_INFO.ref}` }))
+    expect(within(await screen.findByRole('dialog')).getByText('Update Open Mercato SDD in this repo?')).toBeTruthy()
+  })
+
   it('“Install & use” chooses the framework after installing; an error stays inline', async () => {
     active = { id: 'generic', source: 'fallback' }
     let fail = true
     installAnswer = () => {
-      if (fail) return new Response(JSON.stringify({ error: 'could not download open-mercato/sdd at 04ba2cc: offline' }), { status: 502, headers: { 'content-type': 'application/json' } })
+      if (fail) return new Response(JSON.stringify({ error: 'could not download open-mercato/sdd at 4f40a48: offline' }), { status: 502, headers: { 'content-type': 'application/json' } })
       installed = true
       return json({ ok: true, changedPaths: [], committed: false, note: 'Left uncommitted.', output: '' })
     }

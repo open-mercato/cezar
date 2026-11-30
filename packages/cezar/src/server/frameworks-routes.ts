@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import {
   cardRoundDiffQuerySchema,
@@ -25,7 +25,7 @@ import { Hono, type Context, type TypedResponse } from 'hono';
 import { parseDocument } from 'yaml';
 import { loadConfig } from '../config.ts';
 import { availabilitySummary, stageAvailability } from '../frameworks/availability.ts';
-import { builtinInstallSource } from '../frameworks/builtins.ts';
+import { builtinInstallSource, type FrameworkInstallSource } from '../frameworks/builtins.ts';
 import { CardOperationError } from '../frameworks/card-runtime.ts';
 import { writeProjectFrameworkChoice } from '../frameworks/choice.ts';
 import { compileFramework, resolveCardFields } from '../frameworks/compile.ts';
@@ -102,6 +102,13 @@ async function cardLaunch(project: ProjectContext, run: RunRecord): Promise<Laun
   return { ...(await readLaunchFile(run.worktreePath, f.framework, run, stage)), stage: stage.id };
 }
 
+/** An older install of a built-in (its `outdatedIf` marker): cards would park at a gate the new stages never pass. */
+async function installOutdated(root: string, recipe: FrameworkInstallSource | undefined): Promise<boolean> {
+  if (!recipe?.outdatedIf) return false;
+  const text = await readFile(join(root, recipe.outdatedIf.path), 'utf8').catch(() => null);
+  return text !== null && text.includes(recipe.outdatedIf.contains);
+}
+
 /**
  * The `/frameworks` and `/cards` families (spec 2026-11-15-framework-board § API), one chain so
  * every route reaches `AppType`. Detection is computed per request (D6), never polled.
@@ -133,7 +140,15 @@ export function frameworksRoutes(deps: FrameworksRoutesDeps) {
               source: f.source,
               ...(f.path ? { path: relative(root, f.path) } : {}),
               stages: fw ? fw.stages.map((s) => ({ id: s.id, name: s.name ?? s.id })) : [],
-              ...(fw ? { availability: { ...availabilitySummary(await stageAvailability(fw, root, skills)), installable: Boolean(recipe) } } : {}),
+              ...(fw
+                ? {
+                    availability: {
+                      ...availabilitySummary(await stageAvailability(fw, root, skills)),
+                      installable: Boolean(recipe),
+                      ...((await installOutdated(root, recipe)) ? { outdated: true } : {}),
+                    },
+                  }
+                : {}),
               ...(recipe && target
                 ? { install: { source: recipe.label, ref: recipe.ref.slice(0, 7), writes: [...recipe.writes], ...target } }
                 : {}),

@@ -117,7 +117,7 @@ describe('stageAvailability', () => {
     const stages = await stageAvailability(sdd, repoRoot);
     expect(stages.find((s) => s.stage === 'spec')).toEqual({ stage: 'spec', kind: 'skill', name: 'om-sdd-spec', present: true });
     expect(stages.find((s) => s.stage === 'verify')?.present).toBe(false);
-    expect(availabilitySummary(stages)).toEqual({ found: 1, total: 8 });
+    expect(availabilitySummary(stages)).toEqual({ found: 1, total: 6 });
 
     const openspec = (await getFramework(repoRoot, dataDir, 'openspec'))!.framework!;
     const os = await stageAvailability(openspec, repoRoot);

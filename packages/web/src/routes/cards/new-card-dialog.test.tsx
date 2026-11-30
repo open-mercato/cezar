@@ -138,7 +138,7 @@ describe('new card — dialog', () => {
       baseRef: 'main',
       missingOnBase: ['.ai/sdd/CONVENTIONS.md'],
       availability: { found: 0, total: 4, installable: true },
-      install: { source: 'open-mercato/sdd', ref: '04ba2cc', writes: ['.ai/sdd/'], currentBranch: 'main', baseBranch: 'main' },
+      install: { source: 'open-mercato/sdd', ref: '4f40a48', writes: ['.ai/sdd/'], currentBranch: 'main', baseBranch: 'main' },
     })
     await screen.findByLabelText('Change id')
     const warning = screen.getByText(/SDD is not installed on main — cards fork from main/)

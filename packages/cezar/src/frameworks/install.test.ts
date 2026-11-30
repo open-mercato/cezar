@@ -12,7 +12,7 @@ import { installFramework } from './install.ts';
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=Test', ...args], { cwd, encoding: 'utf8' }).trim();
 
-/** Mirrors install.mjs @ 04ba2cc: copy skills/*, vendor .ai/sdd/, create the config if missing. */
+/** Mirrors install.mjs @ 4f40a48: copy skills/* (dropping retired ones), vendor .ai/sdd/, create the config if missing. */
 const INSTALLER = `import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -8,7 +8,7 @@ const run = promisify(execFile);
 /**
  * A framework's own state (D7) and the in-cockpit SDD approval (D9).
  *
- * `sdd.mjs status --json` (open-mercato/sdd @ 04ba2cc) prints
+ * `sdd.mjs status --json` (open-mercato/sdd @ 4f40a48) prints
  * `{ id, ui, stages: { <stage>: { status, … } }, next, blockers }`. The parser also accepts the
  * stages as an array of `{ stage | name, status }`, so a reshaped future release degrades to
  * "read" rather than "unknown".

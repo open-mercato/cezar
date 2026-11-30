@@ -32,10 +32,14 @@ stages:
     loopMax: 2
 `;
 
-/** Open Mercato SDD — open-mercato/sdd @ 04ba2cc (2026-11-22). Stage names are \`sdd.mjs\`'s own. */
+/**
+ * Open Mercato SDD — open-mercato/sdd @ 4f40a48 (2026-11-30), six stages. Threat modeling and the
+ * readiness review run inside the spec stage, so no stage after an approval sends the spec back
+ * around. Stage names are \`sdd.mjs\`'s own.
+ */
 const OPEN_MERCATO_SDD = `id: open-mercato-sdd
 name: Open Mercato SDD
-description: Discover, spec + plan, mockup, threat model, validate, implement, verify, archive.
+description: Discover, spec + security + plan with one review, mockup, implement, verify, archive.
 detect:
   - .ai/sdd/sdd.mjs
 requires:
@@ -58,7 +62,7 @@ stages:
     name: Spec + plan
     skill: om-sdd-spec
     precheck: ${SDD} gate spec
-    artifacts: [ '.ai/specs/*-{{card.slug}}/spec.md' ]
+    artifacts: [ '.ai/specs/*-{{card.slug}}/spec.md', '.ai/specs/*-{{card.slug}}/review.md' ]
     gate: { kind: framework, approve: spec }
   - id: mockup
     name: Mockup
@@ -68,19 +72,6 @@ stages:
     artifacts: [ '.ai/specs/*-{{card.slug}}/mockup/README.md', '.ai/specs/*-{{card.slug}}/mockup/screenshots' ]
     preview: '.ai/specs/*-{{card.slug}}/mockup/preview.json'
     gate: { kind: framework, approve: mockup }
-  - id: secure
-    name: Secure
-    skill: om-sdd-secure
-    precheck: ${SDD} gate secure
-    artifacts: [ '.ai/specs/*-{{card.slug}}/security.md' ]
-    gate: { kind: framework, approve: secure }
-  - id: validate
-    name: Validate
-    skill: om-sdd-validate
-    precheck: ${SDD} gate validate
-    artifacts: [ '.ai/specs/*-{{card.slug}}/validation.md' ]
-    verdicts: [ go, conditional, no-go ]
-    onVerdict: { no-go: spec }
   - id: implement
     name: Implement
     skill: om-sdd-implement
@@ -172,6 +163,8 @@ export interface FrameworkInstallSource {
   installer: string;
   writes: readonly string[];
   marker: string;
+  /** An install older than `ref`: `path` exists and contains `contains`. Settings then offers the update. */
+  outdatedIf?: { readonly path: string; readonly contains: string };
 }
 
 export function builtinInstallSource(id: string): FrameworkInstallSource | undefined {
