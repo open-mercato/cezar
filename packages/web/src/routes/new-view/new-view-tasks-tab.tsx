@@ -1,9 +1,10 @@
 import { TASK_STATE_META, TASK_STATES, type GoalSummary, type ManagerSummary, type RunIndexEntry } from '@open-mercato/cezar-api-client'
-import { ArrowRightLeftIcon, EllipsisIcon, RepeatIcon, SearchIcon, TargetIcon, XIcon } from 'lucide-react'
+import { ArrowRightLeftIcon, EllipsisIcon, ListChecksIcon, RepeatIcon, SearchIcon, TargetIcon, XIcon } from 'lucide-react'
 import * as React from 'react'
 import { Link, useSearchParams } from 'react-router'
 
 import { useProjects, useRunsIndex } from '@/api/queries'
+import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { TaskStateDescription, TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
@@ -165,6 +166,25 @@ export function NewViewTasksTab() {
   })
 
   if (runsIndex.isPending || index.loading) return <ScreenLoading label="Loading tasks…" />
+  // F2's review: a failed load says so and can retry, instead of an empty list.
+  if (runsIndex.isError) {
+    return (
+      <NewViewPage title="Tasks" slot="new-view-tasks-tab">
+        <CenteredState
+          icon={<ListChecksIcon />}
+          tone="danger"
+          heading="h2"
+          title="Tasks did not load"
+          subtitle={runsIndex.error.message}
+          action={
+            <Button type="button" variant="outline" data-action="retry-new-view-tasks" onClick={() => void runsIndex.refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      </NewViewPage>
+    )
+  }
 
   const subtitle = scope ? (
     <>
