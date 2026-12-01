@@ -19,7 +19,7 @@ import {
   deleteWorkflowForProject,
   getSkillsForProject,
 } from '@/api/client'
-import { useGoals, useWorkspaceRoutines } from '@/api/goals'
+import { useWorkspaceRoutines } from '@/api/goals'
 import { useProjects, useRunsForProject } from '@/api/queries'
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
@@ -43,10 +43,10 @@ import {
   type ManagerSummary,
   type ProjectListEntry,
   type WorkflowCatalogEntry,
-  type WorkflowStepDef,
 } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage } from './new-view-shell'
+import { routineKeys } from './routines-source'
 import {
   NEW_VIEW_HOME,
   newWorkflowPath,
@@ -59,73 +59,20 @@ import {
   resolveWorkspaceProjects,
   useWorkspaceWorkflows,
   workflowCapabilityChips,
+  workflowItemKey,
+  type WorkspaceWorkflowItem,
 } from './use-workspace-workflows'
+import {
+  defaultStepDraft,
+  draftStepId,
+  draftToStep,
+  findWorkflowItem,
+  slugify,
+  stepToDraft,
+  type StepDraft,
+} from './workflow-draft'
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-const READ_ONLY_TOOLS = ['Read', 'Grep', 'Glob', 'LS']
-
-interface StepDraft {
-  id: string
-  kind: 'agent' | 'check'
-  name: string
-  prompt: string
-  skill: string
-  command: string
-  retry: string
-}
-
-function slugify(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-}
-
-function stepToDraft(step: WorkflowStepDef, index: number): StepDraft {
-  const isCheck = Boolean(step.command)
-  return {
-    id: step.id || `step-${index + 1}`,
-    kind: isCheck ? 'check' : 'agent',
-    name: step.name ?? step.id ?? (isCheck ? 'Run checks' : 'Do the task'),
-    prompt: step.prompt ?? '',
-    skill: step.skill ?? '',
-    command: step.command ?? '',
-    retry: step.onFail?.retry ?? '',
-  }
-}
-
-function draftToStep(draft: StepDraft, index: number, readOnly: boolean): WorkflowStepDef {
-  const stepId = slugify(draft.id || draft.name) || `step-${index + 1}`
-  if (draft.kind === 'check') {
-    return {
-      id: stepId,
-      ...(draft.name.trim() ? { name: draft.name.trim() } : {}),
-      command: draft.command.trim(),
-      ...(draft.retry.trim() ? { onFail: { retry: draft.retry.trim(), max: 2 } } : {}),
-    }
-  }
-  return {
-    id: stepId,
-    ...(draft.name.trim() ? { name: draft.name.trim() } : {}),
-    ...(draft.prompt.trim() ? { prompt: draft.prompt.trim() } : {}),
-    ...(draft.skill.trim() ? { skill: draft.skill.trim() } : {}),
-    ...(readOnly ? { allowedTools: READ_ONLY_TOOLS } : {}),
-  }
-}
-
-function defaultStepDraft(kind: 'agent' | 'check', index: number): StepDraft {
-  return {
-    id: kind === 'agent' ? `agent-${index + 1}` : `check-${index + 1}`,
-    kind,
-    name: kind === 'agent' ? 'New agent step' : 'Run the tests',
-    prompt: '',
-    skill: '',
-    command: kind === 'check' ? 'npm test' : '',
-    retry: '',
-  }
-}
 
 function defaultWriteProject(
   workspace: ManagerSummary | null,
@@ -173,13 +120,7 @@ export function WorkflowDetailPage({
     const lookupName = mode === 'new' ? copyFromName : workflowName
     if (!lookupName) return undefined
     const lookupProject = mode === 'new' ? copyFromProject : queryProjectId
-    if (lookupProject) {
-      const exact = allItems.find(
-        (item) => item.workflow.name === lookupName && item.projectId === lookupProject,
-      )
-      if (exact) return exact
-    }
-    return allItems.find((item) => item.workflow.name === lookupName)
+    return findWorkflowItem(allItems, lookupName, lookupProject)
   }, [allItems, mode, copyFromName, copyFromProject, workflowName, queryProjectId])
 
   const [editing, setEditing] = useState(mode === 'new')
@@ -249,6 +190,7 @@ export function WorkflowDetailPage({
     <WorkflowReadView
       workspace={workspace}
       item={targetItem!}
+      allItems={allItems}
       projects={scopedProjects}
       back={backLink}
       onEdit={() => setEditing(true)}
@@ -259,12 +201,14 @@ export function WorkflowDetailPage({
 function WorkflowReadView({
   workspace,
   item,
+  allItems,
   projects,
   back,
   onEdit,
 }: {
   workspace: ManagerSummary | null
-  item: { workflow: WorkflowCatalogEntry; projectId: string | undefined; projectName: string | undefined }
+  item: WorkspaceWorkflowItem
+  allItems: readonly WorkspaceWorkflowItem[]
   projects: readonly ProjectListEntry[]
   back: { to: string; label: string }
   onEdit: () => void
@@ -281,8 +225,13 @@ function WorkflowReadView({
   // Routines in this workspace using this workflow
   const routinesQuery = useWorkspaceRoutines(workspace?.id)
   const usedByRoutines = useMemo(
-    () => (routinesQuery.data?.routines ?? []).filter((routine) => routine.target.kind === 'run-task' && routine.target.workflow === workflow.name),
-    [routinesQuery.data?.routines, workflow.name],
+    () =>
+      (routinesQuery.data?.routines ?? []).filter((routine) => {
+        if (routine.target.kind !== 'run-task' || routine.target.workflow !== workflow.name) return false
+        const resolved = findWorkflowItem(allItems, routine.target.workflow, routine.target.projectId)
+        return resolved !== undefined && workflowItemKey(resolved) === workflowItemKey(item)
+      }),
+    [routinesQuery.data?.routines, workflow.name, allItems, item],
   )
 
   // Tasks in the owning project (or workspace's first project) using this workflow
@@ -293,9 +242,6 @@ function WorkflowReadView({
     return (runsQuery.data ?? []).filter((run) => run.workflow === workflow.name && !run.archived).length
   }, [runsProjectId, runsQuery.data, workflow.name])
 
-  // Goals count (optional context)
-  useGoals(workspace?.id)
-
   const fileDisplay = isBuiltIn
     ? 'Built into cezar'
     : workflow.path ?? `.ai/cezar/workflows/${workflow.name}.yaml`
@@ -305,7 +251,10 @@ function WorkflowReadView({
     setDeleting(true)
     try {
       await deleteWorkflowForProject(projectId, workflow.name)
-      await queryClient.invalidateQueries({ queryKey: projectWorkflowsQueryKey(projectId) })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: projectWorkflowsQueryKey(projectId) }),
+        queryClient.invalidateQueries({ queryKey: routineKeys.workflows(projectId) }),
+      ])
       toast(`Deleted ${workflow.name}.`)
       setDeleteOpen(false)
       void navigate(workspace ? `${workspaceSettingsPath(workspace.id)}#workflows` : NEW_VIEW_HOME, {
@@ -464,16 +413,13 @@ function WorkflowReadView({
               </Button>
             ) : null
           ) : workflow.graph && projectId ? (
+            // A `version: 2` graph has no linear form to save back; it is edited on its canvas.
             <>
               <Button asChild variant="outline" size="sm">
                 <Link to={`/p/${encodeURIComponent(projectId)}/workflows/${encodeURIComponent(workflow.name)}`}>
                   <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
                   Open in graph editor
                 </Link>
-              </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={onEdit}>
-                <PencilIcon className="size-3.5" aria-hidden="true" />
-                Edit as steps
               </Button>
             </>
           ) : (
@@ -556,11 +502,12 @@ function WorkflowEditorView({
   const [projectId, setProjectId] = useState(initialProjectId)
   const [name, setName] = useState(initialName)
   const [description, setDescription] = useState(sourceWorkflow?.description ?? '')
-  const [readOnly, setReadOnly] = useState(() => {
+  const [initialReadOnly] = useState(() => {
     if (!sourceWorkflow) return false
     const c = sourceWorkflow.capabilities
     return !c.push && !c.openPr && !c.postToGithub
   })
+  const [readOnly, setReadOnly] = useState(initialReadOnly)
   const [steps, setSteps] = useState<StepDraft[]>(() => {
     if (sourceWorkflow?.steps.length) {
       return sourceWorkflow.steps.map(stepToDraft)
@@ -649,14 +596,18 @@ function WorkflowEditorView({
     setError(null)
     setSaving(true)
     try {
-      const payloadSteps = steps.map((step, index) => draftToStep(step, index, readOnly))
+      const tools = readOnly === initialReadOnly ? 'keep' : readOnly ? 'readonly' : 'standard'
+      const payloadSteps = steps.map((step, index) => draftToStep(step, index, tools, readOnly))
       const saved = await createWorkflowForProject(projectId, {
         name: cleanName,
         ...(description.trim() ? { description: description.trim() } : {}),
         steps: payloadSteps,
         overwrite: !isNew,
       })
-      await queryClient.invalidateQueries({ queryKey: projectWorkflowsQueryKey(projectId) })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: projectWorkflowsQueryKey(projectId) }),
+        queryClient.invalidateQueries({ queryKey: routineKeys.workflows(projectId) }),
+      ])
       toast(`Saved to ${saved.path}.`)
       if (workspace) {
         void navigate(workflowPath(workspace.id, saved.name, projectId), { replace: true })
@@ -917,7 +868,7 @@ function WorkflowEditorView({
                         >
                           <option value="">Stop (no retry)</option>
                           {steps.slice(0, index).map((prev, prevIdx) => {
-                            const prevId = slugify(prev.id || prev.name) || `step-${prevIdx + 1}`
+                            const prevId = draftStepId(prev, prevIdx)
                             return (
                               <option key={prevId} value={prevId}>
                                 {prev.name || prevId}

@@ -52,7 +52,9 @@ import {
   resolveWorkspaceProjects,
   useWorkspaceWorkflows,
   workflowCapabilityChips,
+  workflowItemKey,
 } from './use-workspace-workflows'
+import { findWorkflowItem } from './workflow-draft'
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -736,18 +738,19 @@ function WorkflowsSettingsSection({
   workspace: ManagerSummary
   projects: ReturnType<typeof resolveWorkspaceProjects>
 }) {
-  const { groups, loading } = useWorkspaceWorkflows(projects)
+  const { groups, allItems, loading } = useWorkspaceWorkflows(projects)
   const routinesQuery = useWorkspaceRoutines(workspace.id)
 
+  // A routine runs its project's file of that name, else the built-in: count it on that entry.
   const routineCounts = useMemo(() => {
     const counts = new Map<string, number>()
     for (const routine of routinesQuery.data?.routines ?? []) {
-      if (routine.target.kind === 'run-task') {
-        counts.set(routine.target.workflow, (counts.get(routine.target.workflow) ?? 0) + 1)
-      }
+      if (routine.target.kind !== 'run-task') continue
+      const item = findWorkflowItem(allItems, routine.target.workflow, routine.target.projectId)
+      if (item) counts.set(workflowItemKey(item), (counts.get(workflowItemKey(item)) ?? 0) + 1)
     }
     return counts
-  }, [routinesQuery.data?.routines])
+  }, [routinesQuery.data?.routines, allItems])
 
   return (
     <SettingsBlock
@@ -767,7 +770,7 @@ function WorkflowsSettingsSection({
               <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
                 {group.items.map((item) => {
                   const chips = workflowCapabilityChips(item.workflow.capabilities)
-                  const routineCount = routineCounts.get(item.workflow.name) ?? 0
+                  const routineCount = routineCounts.get(workflowItemKey(item)) ?? 0
                   return (
                     <Link
                       key={`${group.key}:${item.workflow.name}`}

@@ -1,6 +1,6 @@
 import { CircleDotIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SettingsIcon, SparklesIcon, TargetIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Link, Navigate, Route, Routes, useParams } from 'react-router'
+import { Link, Navigate, Route, Routes, useParams, useSearchParams } from 'react-router'
 
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
@@ -17,7 +17,7 @@ import { NewViewPill } from './new-view-pill'
 import { RoutinesPage } from './routines-page'
 import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
-import { goalSettingsPath, NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
+import { goalSettingsPath, NEW_VIEW_HOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
 import { WorkflowDetailPage } from './workflow-page'
 import { WorkspaceSettingsPage } from './workspace-settings-page'
@@ -52,12 +52,9 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
 /** Reached from outside a workspace URL (for example a task header's workflow chip). */
 function StandaloneWorkflowRoute() {
   const { workflowName = '' } = useParams()
+  const [searchParams] = useSearchParams()
   const { workspaces } = useWorkspaces()
-  const remembered = rememberedWorkspace()
-  const workspace =
-    (remembered ? workspaces.find((candidate) => candidate.id === remembered) : undefined) ??
-    workspaces[0] ??
-    null
+  const workspace = standaloneWorkflowWorkspace(workspaces, rememberedWorkspace(), searchParams.get('project'))
   return <WorkflowDetailPage workspace={workspace} mode="view" workflowName={workflowName} />
 }
 

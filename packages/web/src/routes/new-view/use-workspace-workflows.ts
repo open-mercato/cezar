@@ -26,6 +26,10 @@ export interface WorkspaceWorkflowGroup {
   items: WorkspaceWorkflowItem[]
 }
 
+/** One key per catalog entry: a project's file and a built-in of the same name differ. */
+export const workflowItemKey = (item: Pick<WorkspaceWorkflowItem, 'projectId' | 'workflow'>) =>
+  `${item.projectId ?? 'built-in'}:${item.workflow.name}`
+
 export const projectWorkflowsQueryKey = (projectId: string) => [projectId, 'workflows'] as const
 
 /** Resolve the concrete list of projects connected to a workspace (`'all'` expands to the registry). */

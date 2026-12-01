@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { goalIdOf, goalPath, isNewViewPathname, rememberedWorkspace, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
+import { goalIdOf, goalPath, goalSettingsPath, isNewViewPathname, newWorkflowPath, rememberedWorkspace, rememberWorkspace, runWorkflowChipTarget, standaloneWorkflowPath, standaloneWorkflowWorkspace, workflowPath, workspaceIdOf, workspacePath } from './paths'
 
 afterEach(() => {
   localStorage.clear()
@@ -56,5 +56,49 @@ describe('the remembered workspace', () => {
     })
     expect(() => rememberWorkspace('m1')).not.toThrow()
     expect(rememberedWorkspace()).toBeNull()
+  })
+})
+
+describe('workflow URLs', () => {
+  it('encodes the name and carries the project', () => {
+    expect(workflowPath('m 1', 'a/b')).toBe('/ws/m%201/workflows/a%2Fb')
+    expect(workflowPath('m1', 'review', 'p 1')).toBe('/ws/m1/workflows/review?project=p%201')
+    expect(newWorkflowPath('m1')).toBe('/ws/m1/workflows/new')
+    expect(newWorkflowPath('m1', { projectId: 'p1', copyFrom: 'quick-task' })).toBe('/ws/m1/workflows/new?project=p1&copy=quick-task')
+    expect(standaloneWorkflowPath('review', 'p1')).toBe('/w/workflows/review?project=p1')
+    expect(goalSettingsPath('m1', 'g1')).toBe('/ws/m1/goals/g1/settings')
+  })
+})
+
+describe('runWorkflowChipTarget', () => {
+  it('opens Classic’s own project-scoped page outside the new view', () => {
+    expect(runWorkflowChipTarget('review', { newView: false, projectId: 'p1' })).toEqual({ to: '/workflows/review', scoped: true })
+  })
+
+  it('opens the standalone page in the new view, with the project', () => {
+    expect(runWorkflowChipTarget('review', { newView: true, projectId: 'p1' })).toEqual({ to: '/w/workflows/review?project=p1', scoped: false })
+  })
+
+  it('has no target for an inline chain or a missing workflow', () => {
+    expect(runWorkflowChipTarget('(planned)', { newView: false })).toBeNull()
+    expect(runWorkflowChipTarget(undefined, { newView: true })).toBeNull()
+  })
+})
+
+describe('standaloneWorkflowWorkspace', () => {
+  const a = { id: 'a', projects: ['p1'] as string[] | 'all' }
+  const b = { id: 'b', projects: ['p2'] as string[] | 'all' }
+  const all = { id: 'all', projects: 'all' as const }
+
+  it('borrows the remembered workspace, else the first', () => {
+    expect(standaloneWorkflowWorkspace([a, b], 'b', null)).toBe(b)
+    expect(standaloneWorkflowWorkspace([a, b], 'gone', null)).toBe(a)
+    expect(standaloneWorkflowWorkspace([], null, null)).toBeNull()
+  })
+
+  it('only borrows a workspace that includes the named project', () => {
+    expect(standaloneWorkflowWorkspace([a, b], 'a', 'p2')).toBe(b)
+    expect(standaloneWorkflowWorkspace([a, all], 'a', 'p9')).toBe(all)
+    expect(standaloneWorkflowWorkspace([a, b], 'a', 'p9')).toBeNull()
   })
 })

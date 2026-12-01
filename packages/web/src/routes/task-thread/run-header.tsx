@@ -14,7 +14,8 @@ import { cloneElement, Fragment, isValidElement, memo, useEffect, useId, useMemo
 import { RunTagChips, RunTagsEditor } from '@/components/run-tags'
 import { Link as RouterLink } from 'react-router'
 import { Link, useActiveProjectId, useNavigate } from '@/lib/project-router'
-import { standaloneWorkflowPath } from '@/routes/new-view/paths'
+import { runWorkflowChipTarget } from '@/routes/new-view/paths'
+import { storedView } from '@/routes/new-view/view-preference'
 
 import {
   useConfig,
@@ -849,6 +850,7 @@ function MetaRow({
   // such a link may name is the one on screen — never the transcript's.
   const repoBase = useProjectRepoBase()
   const activeProjectId = useActiveProjectId()
+  const managersOn = useHealth().data?.capabilities?.managers === true
   const phoneOnly = 'md:hidden'
   // Behind the phone's "Show run details" until it is opened; always shown on desktop.
   const desktopOnly = detailsOpen ? undefined : 'max-md:hidden'
@@ -857,18 +859,23 @@ function MetaRow({
   else if (quietWord) parts.push(<QuietStatusWord key="status" word={quietWord} title={idleClosedDetail(run)} className={phoneOnly} />)
   // `workflowLabel` so an inline chain shows its first step's name, not the bare "(planned)"
   // placeholder — which reads like a status next to the live status chip.
-  const isNamedWorkflow = Boolean(run.workflow && !run.workflow.startsWith('('))
+  // Classic opens its own workflow page; only the new view (managers on) opens `/w/workflows`.
+  const chipTarget = runWorkflowChipTarget(run.workflow, {
+    newView: managersOn && storedView() === 'new',
+    projectId: activeProjectId ?? undefined,
+  })
+  const ChipLink = chipTarget?.scoped ? Link : RouterLink
   parts.push(
-    isNamedWorkflow ? (
-      <RouterLink
+    chipTarget ? (
+      <ChipLink
         key="workflow"
-        to={standaloneWorkflowPath(run.workflow, activeProjectId ?? undefined)}
+        to={chipTarget.to}
         data-slot="run-workflow-chip"
         className={cn(desktopOnly, 'underline-offset-4 hover:text-foreground hover:underline')}
         title={`Open workflow ${run.workflow}`}
       >
         {workflowLabel(run)}
-      </RouterLink>
+      </ChipLink>
     ) : (
       <span key="workflow" className={desktopOnly}>
         {workflowLabel(run)}

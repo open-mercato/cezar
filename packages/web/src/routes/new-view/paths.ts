@@ -3,6 +3,8 @@
  * its pages hang off the manager id under `/ws`; the pages that span every workspace (the phone
  * tabs) live under `/w`, where no manager id can shadow them.
  */
+import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+
 export const NEW_VIEW_HOME = '/w'
 export const NEW_VIEW_NOW = '/w/now'
 export const NEW_VIEW_TASKS = '/w/tasks'
@@ -45,6 +47,39 @@ export const newWorkflowPath = (
 /** Reach a workflow page from outside a workspace URL (for example a task header's workflow chip). */
 export const standaloneWorkflowPath = (workflowName: string, projectId?: string) =>
   `/w/workflows/${seg(workflowName)}${projectId ? `?project=${seg(projectId)}` : ''}`
+
+/**
+ * Where a task header's workflow chip goes: Classic's own project-scoped `/workflows/:name`
+ * (a flat path the project router prefixes), or the new view's standalone page. Null for an
+ * inline chain (`(planned)` and friends), which has no page.
+ */
+export function runWorkflowChipTarget(
+  workflow: string | undefined,
+  opts: { newView: boolean; projectId?: string | undefined },
+): { to: string; scoped: boolean } | null {
+  if (!workflow || workflow.startsWith('(')) return null
+  if (opts.newView) return { to: standaloneWorkflowPath(workflow, opts.projectId), scoped: false }
+  return { to: `/workflows/${seg(workflow)}`, scoped: true }
+}
+
+/**
+ * The workspace a standalone workflow page borrows: the remembered one, else the first. With a
+ * `?project=`, only a workspace that includes that project; none → null, scoped by the project.
+ */
+export function standaloneWorkflowWorkspace<W extends Pick<ManagerSummary, 'id' | 'projects'>>(
+  workspaces: readonly W[],
+  remembered: string | null,
+  projectId: string | null,
+): W | null {
+  const candidates = projectId
+    ? workspaces.filter((candidate) => candidate.projects === 'all' || candidate.projects.includes(projectId))
+    : workspaces
+  return (
+    (remembered ? candidates.find((candidate) => candidate.id === remembered) : undefined) ??
+    candidates[0] ??
+    null
+  )
+}
 
 /** The workspace a new-view URL is about, or null on the cross-workspace pages. */
 export function workspaceIdOf(pathname: string): string | null {
