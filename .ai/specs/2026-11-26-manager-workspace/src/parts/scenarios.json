@@ -44,20 +44,13 @@
     {
       "id": "ws-brief",
       "grp": "Start",
-      "label": "The workspace page: Brief (recommended)",
+      "label": "The workspace page",
       "of": [
         "declare-goal",
         "newgoal",
         "empty"
       ],
       "desc": "What changed and what needs you, a line each; one line to say what you want next; one row of settings."
-    },
-    {
-      "id": "ws-launch",
-      "grp": "Start",
-      "label": "The workspace page: Launcher",
-      "of": [],
-      "desc": "One line; what needs you, what changed, new goal and settings are items under it, filtered as you type."
     },
     {
       "id": "merge",

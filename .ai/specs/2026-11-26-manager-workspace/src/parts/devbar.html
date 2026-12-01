@@ -7,7 +7,7 @@ body.has-devbar .doc-top{top:38px}
 #devbar button,#devbar a{flex:none;height:26px;display:inline-flex;align-items:center;border-radius:6px;border:1px solid #6b5a1e;background:transparent;color:#f5e6b8;font:inherit;padding:0 9px;cursor:pointer;text-decoration:none}
 #devbar a[aria-current="page"]{background:#e7c64f;color:#1a1505;border-color:#e7c64f}
 #devbar .db-sep{flex:1}
-#devbar .db-s{display:none}#devbar #db-design{order:-1;background:#3a2f0c;border-color:#e7c64f;color:#fff3c4;font-weight:600}#devbar #db-design[aria-pressed="true"]{background:#e7c64f;color:#1a1505;border-color:#e7c64f}#devbar #db-dn{margin-left:6px;font-size:11px;background:#1a1505;color:#e7c64f;border-radius:99px;padding:1px 6px}
+#devbar .db-s{display:none}#devbar #db-design{order:-1;background:#3a2f0c;border-color:#e7c64f;color:#fff3c4;font-weight:600}#devbar #db-design[aria-pressed="true"]{background:#e7c64f;color:#1a1505;border-color:#e7c64f}#devbar #db-qn{margin-left:6px;font-size:11px;background:#e7c64f;color:#1a1505;border-radius:99px;padding:1px 6px}#devbar #db-qn:empty{display:none}#devbar #db-dn{margin-left:6px;font-size:11px;background:#1a1505;color:#e7c64f;border-radius:99px;padding:1px 6px}
 @media (max-width:720px){#devbar .db-l{display:none}#devbar .db-s{display:inline}#devbar a[aria-current="page"]{display:none}#devbar select{min-width:70px}#devbar #db-design{padding:0 8px}#devbar{gap:5px;padding:0 6px;font-size:12px}#devbar button,#devbar a{padding:0 7px}#devbar .db-tag{font-size:9.5px;padding:3px 4px}#devbar .db-next{display:none}body.has-devbar .doc-top,body.has-devbar .ctl,body.has-devbar .uc-toggle,body.has-devbar .uc{display:none!important}body.has-devbar .wrapdoc{padding-top:6px}body.has-devbar .frame,body.has-devbar .frame.pframe{height:calc(100dvh - 42px)}}
 </style>
 <div id="devbar" role="toolbar" aria-label="Prototype controls (not part of the design)">
@@ -16,6 +16,7 @@ body.has-devbar .doc-top{top:38px}
 <button type="button" class="db-next" id="db-next" title="Fire the next scripted event">Next event</button>
 <button type="button" id="db-reset" title="Start the afternoon over"><span class="db-l">Reset</span><span class="db-s">↺</span></button>
 <button type="button" id="db-concepts" title="What each term means"><span class="db-l">Concepts</span><span class="db-s">?</span></button>
+<button type="button" id="db-questions" title="Open questions: the defaults being built, and your answers"><span class="db-l">Questions</span><span class="db-s">Q</span><b id="db-qn"></b></button>
 <button type="button" id="db-design" aria-pressed="false" title="Design mode: click anything to pin a comment, then copy them all as Markdown">✎ Design · comment<b id="db-dn" hidden></b></button>
 <span class="db-sep"></span>
 <a id="db-desk" href="manager-goals-desktop.html">Desktop</a>
@@ -48,6 +49,7 @@ body.has-devbar .doc-top{top:38px}
     if (onProto) { location.hash = 'uc=' + sel.value; if (window.__proto && window.__proto.S.scn === sel.value) window.dispatchEvent(new HashChangeEvent('hashchange')); }
     else location.href = 'manager-goals-desktop.html#uc=' + sel.value;
   });
+  document.getElementById('db-questions').addEventListener('click', function () { if (window.__questions) window.__questions(); else location.href = 'manager-goals-desktop.html'; });
   document.getElementById('db-concepts').addEventListener('click', function () { if (window.__concepts) window.__concepts(); else location.href = 'manager-goals-desktop.html'; });
   document.getElementById('db-next').addEventListener('click', function () { var b = document.getElementById('next'); if (b) b.click(); else location.href = 'manager-goals-desktop.html'; });
   document.getElementById('db-reset').addEventListener('click', function () {

@@ -120,7 +120,6 @@ const FLOWS = {
   async 'declare-goal'(h) { await step(h, 'type', P.type('ws-input', 'Ship the share relay')); await step(h, 'a goal preview', `!!document.querySelector('#proto .icard [data-uc="say-kind-goal"][aria-pressed="true"]')`, 3000); await step(h, 'start', C('say-yes')); await step(h, 'done', P.done('declare-goal')); await step(h, 'goal', W(`Object.values(W.mgrs.dl.goals).some((g) => g.title === 'Ship the share relay')`)); },
   async 'declare-routine'(h) { await step(h, 'type', P.type('ws-input', 'Every night, check dependencies for security advisories')); await step(h, 'a routine preview', `!!document.querySelector('#proto .icard [data-uc="say-kind-routine"][aria-pressed="true"]')`, 3000); await shotIt(h, 'declare-routine'); await step(h, 'add', C('say-yes')); await step(h, 'confirm', C('say-yes')); await step(h, 'done', P.done('declare-routine')); },
   async 'ws-brief'(h) { await step(h, 'two lines, one input, settings, no goal list', `!!document.querySelector('#proto [data-uc="ws-changed"]') && !!document.querySelector('#proto [data-uc="ws-needs"]') && !!document.querySelector('#proto [data-uc="ws-input"]') && !!document.querySelector('#proto [data-uc="ws-settings-row"]') && !document.querySelector('#proto [data-uc^="ov-goal-"]')`); await shotIt(h, 'ws-brief'); await step(h, 'what changed', C('ws-changes')); await step(h, 'listed', `document.querySelectorAll('.drawer .chrow').length > 2`); await shotIt(h, 'ws-changes'); await step(h, 'seen', C('dr-seen')); await step(h, 'done', P.done('ws-brief')); await step(h, 'nothing new now', `/nothing new/.test(document.querySelector('[data-uc="ws-changed"]').textContent)`); await step(h, 'a setting', C('ws-set-merges')); await step(h, 'its block', W(`S.view === 'settings'`)); },
-  async 'ws-launch'(h) { await step(h, 'one line and items', `!!document.querySelector('#proto [data-uc="ws-launch"]') && document.querySelectorAll('#proto .lch-i').length >= 4`); await shotIt(h, 'ws-launch'); await step(h, 'type', P.fill('ws-input', 'Ship the share relay')); await step(h, 'goal first', `/Start a goal/.test((document.querySelector('#proto .lch-i.on') || {}).textContent || '')`, 2000); await shotIt(h, 'ws-launch-typed'); await step(h, 'pick', C('lch-0')); await step(h, 'preview', `!!document.querySelector('#proto .icard [data-uc="say-kind-goal"][aria-pressed="true"]')`, 3000); await step(h, 'done', P.done('ws-launch')); await step(h, 'back to the default', C('wsv-brief')); },
   async 'task-states'(h) { await step(h, 'legend', C(PHONE ? 'dot-legend-all' : 'dot-legend')); await step(h, 'seven states', `document.querySelectorAll('.drawer .legend .lg-r .dot').length === 7`); await shotIt(h, 'task-states'); await step(h, 'done', P.done('task-states')); await step(h, 'closed after inactivity, not failed', `!!document.querySelector('#proto [title="Closed after inactivity"]')`); if (!PHONE) { await step(h, 'see all is pressed', `document.querySelector('[data-uc="rail-all"]').getAttribute('aria-pressed') === 'true'`); await step(h, 'click again', C('rail-all')); await step(h, 'back to the chat', W(`S.tab === 'chat'`)); } },
   async workflows(h) { await step(h, 'the workflow in the routine editor', `!!document.querySelector('.drawer .wfline')`); await step(h, 'open it', C('wf-open-nightly-tests')); await step(h, 'its page', `/npm run test:e2e/.test(document.querySelector('.drawer').textContent) && !!document.querySelector('[data-uc="dr-back"]')`); await shotIt(h, 'workflow'); await step(h, 'edit', C('wf-edit')); await step(h, 'add a step', C('wf-add-check')); await step(h, 'its command', P.fill('wf-step-1-body', 'npm run test:visual')); await step(h, 'save', C('wf-save')); await step(h, 'done', P.done('workflows')); await step(h, 'saved', W(`W.wfs.find((w) => w.id === 'nightly-tests').steps.length === 2`)); await step(h, 'new one', C('wf-new')); await step(h, 'name', P.fill('wf-name', 'visual-check')); await step(h, 'step', P.fill('wf-step-0-body', 'Compare screenshots with main')); await step(h, 'save new', C('wf-save')); await step(h, 'created', W(`!!W.wfs.find((w) => w.id === 'visual-check')`)); await shotIt(h, 'workflow-new'); },
   async 'run-dest'(h) { await step(h, 'where it was posted', `/Posted in “Keep meeting notes current”/.test(document.querySelector('.drawer .jhist').textContent)`); await step(h, 'open a run', C('jb-run-1')); await step(h, 'the posted brief', `/car service/.test(document.querySelector('.drawer .jrun.open').textContent)`); await shotIt(h, 'run-dest'); await step(h, 'open it', C('run-msg')); await step(h, 'done', P.done('run-dest')); await step(h, 'the message, highlighted', `!!document.querySelector('#proto .flash')`); },
@@ -259,6 +258,23 @@ async function explore(h) {
   }
 }
 
+async function questionsCheck(h) {
+  const t0 = Date.now();
+  try {
+    await h.go(`${PAGE}?r=${++reload}#auto=off`);
+    const ok1 = await h.waitFor(`!!document.getElementById('q-open') && Number(document.getElementById('q-n').textContent) > 0`, 4000);
+    await h.ev(`document.getElementById('q-open').click()`);
+    const ok2 = await h.waitFor(`!document.getElementById('questions').hidden && document.querySelectorAll('#q-list .qq').length > 3`, 3000);
+    await h.ev(`document.querySelector('#q-list .qq:not(.decided) [data-pick]:not([aria-checked="true"])').click()`);
+    await h.ev(`(() => { const t = document.querySelector('#q-list .qq:not(.decided) textarea'); t.value = 'Test answer'; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    const ok3 = await h.waitFor(`/Answer: |Note: Test answer/.test(window.__questionsText()) && /answered/.test(document.getElementById('q-sum').textContent) && !!localStorage.getItem('cezar-proto-answers')`, 2000);
+    await h.shot(join(shots, 'questions.png'), 'body');
+    const ok4 = await h.waitFor(`!!document.querySelector('#q-list a[data-qgo]')`, 1000);
+    await h.ev(`localStorage.removeItem('cezar-proto-answers')`);
+    const ok = ok1 && ok2 && ok3 && ok4 && h.errors.length === 0;
+    results.push({ id: 'questions', ok, ms: Date.now() - t0, err: [...(ok ? [] : [`panel ${ok1} open ${ok2} answer ${ok3} links ${ok4}`]), ...h.errors] });
+  } catch (e) { results.push({ id: 'questions', ok: false, ms: Date.now() - t0, err: [e.message, ...h.errors] }); }
+}
 async function indexCheck(h) {
   h.errors.length = 0;
   await h.go(`${base}/index.html?r=${++reload}`);
@@ -281,6 +297,7 @@ const h = await launch(PHONE ? { width: 390, height: 844 } : undefined);
 try {
   for (const id of only || Object.keys(FLOWS)) if (FLOWS[id]) await runFlow(h, id);
   if (!PHONE && (!only || only.includes('explore'))) await explore(h);
+  if (!PHONE && (!only || only.includes('questions'))) await questionsCheck(h);
   if (!PHONE && (!only || only.includes('index'))) await indexCheck(h);
 } finally { h.close(); }
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.id.padEnd(10)} ${String(r.ms).padStart(6)} ms${r.note ? '  ' + r.note : ''}${r.err && r.err.length ? '\n      ' + r.err.join('\n      ') : ''}`);

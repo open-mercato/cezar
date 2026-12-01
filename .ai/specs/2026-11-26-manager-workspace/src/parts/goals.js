@@ -1504,7 +1504,7 @@ function act(el) {
   if (a.startsWith('ng-') && ngAct(a, el, m)) { render(); return; }
   if (a.startsWith('say-') && sayAct(a, el, m)) { render(); return; }
   if ((a.startsWith('rt-') || a === 'rtv' || a === 'routines') && rtAct(a, el, m)) { render(); return; }
-  if ((a.startsWith('ws-chat') || ['wsv', 'ws-seen', 'ws-set', 'lch-pick', 'lch-go'].includes(a)) && wsAct(a, el, m)) { render(); return; }
+  if ((a.startsWith('ws-chat') || ['ws-seen', 'ws-set'].includes(a)) && wsAct(a, el, m)) { render(); return; }
   if (a.startsWith('wf-') && wfAct(a, el, m)) { render(); return; }
   if (a === 'dr-back') { S.drawer.pop(); S.wfEdit = null; render(); return; }
   if (a === 'run-msg') { const [gid, mid] = (el.dataset.v || '').split('|'); S.drawer = []; if (gid === '__ws') go('home'); else go('goal', m.id, gid); render(); setTimeout(() => { const e = document.getElementById('m-' + mid); if (e) { e.scrollIntoView({ block: 'center' }); e.classList.add('flash'); } }, 60); S.flags.runMsgOpened = true; return; }
@@ -1780,8 +1780,7 @@ UC.push(
 );
 UC.push(
   { id: 'declare-goal', grp: 'Start', label: 'Declare a goal from the workspace page', hint: 'Say what you want done in the line on the workspace page, e.g. “Make checkout errors rarer”. It comes back as a goal preview: Start goal, Adjust, or switch it to a routine or a task.', need: () => true, setup: () => { S.say = null; go('home', 'dl'); }, done: () => !!S.flags.sayGoal },
-  { id: 'ws-brief', grp: 'Start', label: 'The workspace page: Brief (recommended)', hint: 'Only what the workspace adds: what changed since you last looked and what needs you, a line each; one line to say what you want next; one row of settings. Goals stay in the sidebar. Open what changed, mark it as seen, or say something.', need: () => true, setup: () => { setWsv('brief'); S.say = null; go('home', 'dl'); }, done: () => !!(S.flags.wsSeen || S.flags.sayGoal || S.flags.sayRoutine || S.flags.sayTask || S.flags.wsSetChip) },
-  { id: 'ws-launch', grp: 'Start', label: 'The workspace page: Launcher', hint: 'One line, and everything the workspace offers as items under it: what needs you, what changed, new goal, settings. Type and the items become a goal, a routine, a task or a question, plus matching goals and settings. Arrow keys and Enter work.', need: () => true, setup: () => { setWsv('launch'); S.say = null; S.lsel = 0; go('home', 'dl'); }, done: () => !!S.flags.lchUsed },
+  { id: 'ws-brief', grp: 'Start', label: 'The workspace page', hint: 'Only what the workspace adds: what changed since you last looked and what needs you, a line each; one line to say what you want next; one row of settings. Goals stay in the sidebar. Open what changed, mark it as seen, or say something.', need: () => true, setup: () => { setWsv('brief'); S.say = null; go('home', 'dl'); }, done: () => !!(S.flags.wsSeen || S.flags.sayGoal || S.flags.sayRoutine || S.flags.sayTask || S.flags.wsSetChip) },
   { id: 'declare-routine', grp: 'Start', label: 'Declare a routine from the workspace page', hint: 'Type “Every night, check dependencies for security advisories” into the line on the workspace page. It comes back as a routine preview; Add and turn on (two clicks), or Adjust to shape its sentence.', need: () => true, setup: () => { S.say = null; go('home', 'dl'); }, done: () => !!S.flags.sayRoutine },
   { id: 'newgoal', grp: 'Start', label: 'Define a new goal', hint: 'On the workspace page, “New goal page” under the line opens the full goal page: the goal, when it is done, one-off or recurring, its projects and, if you like, its routines.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.goalDefined },
   { id: 'first-ready', grp: 'Start', label: 'Start from nothing, agent signed in', hint: 'cezar’s very first start, with Claude Code already signed in. It starts like a chat: describe the outcome in the big box; the agent and account sit in a select inside it. Below, every project in one list: tick it, pick Read or Write and its branch (HEAD by default). Tick orders-api too and the workspace is named after their owner, northwind.', need: () => false, setup: () => emptyWorld(true, true), done: () => !!S.flags.firstGoal && S.view === 'goal' },
@@ -1913,7 +1912,7 @@ function boot() {
     if (b === 'first-name') S.first.name = ev.target.value.trim();
     if (b === 'rt-gname') S.rtName = ev.target.value;
     if (b === 'wf-field') wfInput(ev.target);
-    if (b === 'say-text') { const sv = S.say || (S.say = { text: '' }); sv.text = ev.target.value; if (WSV === 'launch') { S.lsel = 0; setTimeout(render, 0); } }
+    if (b === 'say-text') { const sv = S.say || (S.say = { text: '' }); sv.text = ev.target.value; }
     if ((b === 'ng-title' || b === 'ng-outcome') && S.ng) { S.ng[b.slice(3)] = ev.target.value; if (b === 'ng-title' && S.ng.err && S.ng.err.title) { delete S.ng.err.title; ev.target.classList.remove('bad'); const er = document.getElementById('ng-err-title'); if (er) er.remove(); } }
     if (b === 'first-text') { S.first.text = ev.target.value; S.firstErr = ''; }
     if (b === 'atq') { S.atQ = ev.target.value; S.atLimit = 40; render(); }
@@ -1930,7 +1929,6 @@ function boot() {
     }
     const t = ev.target;
     if ((ev.key === 'Enter' || ev.key === ' ') && t && t.matches && t.matches('[role="button"][data-act]')) { ev.preventDefault(); act(t); return; }
-    if (WSV === 'launch' && t && t.id === 'ws-input' && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) { ev.preventDefault(); const n = launchItems(M()).length; S.lsel = Math.max(0, Math.min(n - 1, (S.lsel || 0) + (ev.key === 'ArrowDown' ? 1 : -1))); render(); return; }
     if (ev.key === 'Enter' && !ev.shiftKey && t && t.dataset && t.dataset.enter) { ev.preventDefault(); act({ dataset: { act: t.dataset.enter, id: t.dataset.id } }); return; }
     if (ev.key === 'Escape' && S.hold) { S.hold = null; render(); return; }
     if (ev.key === 'Escape') { if (S.modal) S.modal = null; else if (S.menu) S.menu = null; else if (S.drawer.length) S.drawer = []; else if (S.armed) S.armed = null; else if (S.view === 'goal' && S.tab !== 'chat') S.tab = 'chat'; else return; render(); }

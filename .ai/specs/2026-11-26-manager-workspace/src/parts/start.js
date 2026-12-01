@@ -247,16 +247,11 @@ function wsThread(m) {
 /* ---------- the workspace page (2 Dec, round 2): only what the workspace level adds ----------
  * Goals live in the sidebar and keep their own state; the workspace page does not repeat them. It says what changed
  * since you last looked and what needs you (a line each), takes the next thing you want, and reaches settings.
- * Two directions, switchable on the strip: Brief (recommended) and Launcher. */
-let WSV = 'brief';
-try { WSV = localStorage.getItem('cezar-proto-wsv2') || 'brief'; } catch (e) { WSV = 'brief'; }
-if (!['brief', 'launch'].includes(WSV)) WSV = 'brief';
-function setWsv(v) { WSV = v; try { localStorage.setItem('cezar-proto-wsv2', v); } catch (e) { /* sandboxed */ } }
-const WSVS = [['brief', 'Brief', true], ['launch', 'Launcher', false]];
+ */
+/* The workspace page is the Brief (chosen 2 Dec; the Launcher direction was removed). */
+const WSV = 'brief';
+function setWsv() { /* one direction left; kept so older scenario links still open */ }
 const wsChatShown = () => S.view === 'home';
-function wsvSwitch() {
-  return `<div class="protosw" data-uc="wsv-switch"><span class="pt">Prototype</span><span class="soft">The workspace page as</span><span class="seg">${WSVS.map(([k, l, r]) => `<button aria-pressed="${WSV === k}" data-act="wsv" data-v="${k}" data-uc="wsv-${k}">${l}${r ? ' ★' : ''}</button>`).join('')}</span><span class="soft small">★ recommended</span></div>`;
-}
 function sayRoute(m, t) {
   const s = t.toLowerCase();
   const routine = /\b(every|each|nightly|daily|weekly|hourly|weekdays?)\b/.test(s) || /^(when|whenever)\b/.test(s) || /^review [\w-]+[’']s (prs|pull requests)/.test(s);
@@ -315,10 +310,10 @@ function sayThread(m) {
   const dec = openDecs(m, '__ws').length ? `<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div>` : '';
   return `<div class="saythread" data-uc="say-thread">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="ws-chat" data-uc="say-history">${S.pws ? 'Show only the latest' : `Earlier in this conversation (${earlier})`}</button>` : ''}<div class="conv" data-keep="conv-ws-${m.id}">${msgs.map((c) => msgHTML(m, c)).join('')}</div>${dec}</div>`;
 }
-function sayInput(m, launch) {
+function sayInput(m) {
   const sv = S.say || (S.say = { text: '' });
-  const ph = launch ? 'Say what you want, or search goals and settings' : 'Say what you want: something to get done, something to do regularly, or a question';
-  return `<div class="decl say-in ${launch ? 'lch-in' : ''}"><textarea id="ws-input" rows="${launch ? 1 : 2}" placeholder="${ph}" data-bind="say-text" data-enter="${launch ? 'lch-go' : 'say-go'}" data-uc="ws-input">${esc(sv.text)}</textarea>${launch ? '' : `<div class="decl-f"><span class="soft small">${I('bot', 's12')} A goal, a routine or a task comes back as a preview you confirm.</span><span class="grow"></span><button class="tbtn" data-act="new-goal" data-uc="decl-more">New goal page</button><button class="btn btn-primary btn-sm" data-act="say-go" data-uc="say-go" aria-label="Send">${I('send', 's14')}</button></div>`}</div>`;
+  const ph = 'Say what you want: something to get done, something to do regularly, or a question';
+  return `<div class="decl say-in"><textarea id="ws-input" rows="2" placeholder="${ph}" data-bind="say-text" data-enter="say-go" data-uc="ws-input">${esc(sv.text)}</textarea>${`<div class="decl-f"><span class="soft small">${I('bot', 's12')} A goal, a routine or a task comes back as a preview you confirm.</span><span class="grow"></span><button class="tbtn" data-act="new-goal" data-uc="decl-more">New goal page</button><button class="btn btn-primary btn-sm" data-act="say-go" data-uc="say-go" aria-label="Send">${I('send', 's14')}</button></div>`}</div>`;
 }
 /* Brief: two lines of news, one line to say what you want, one row of settings. */
 function briefPage(m, phone) {
@@ -326,55 +321,22 @@ function briefPage(m, phone) {
   const ex = !sv.text && !m.ws.chat.some((c) => c.who === 'you') ? `<p class="say-ex">${SAY_EX.slice(0, 4).map((x, i) => `<button class="chipbtn" data-act="say-ex" data-v="${i}" data-uc="say-ex-${i}">${esc(x)}</button>`).join('')}</p>` : '';
   return `<div class="brief" data-uc="ws-brief">${briefLines(m, phone)}${sayInput(m)}${ex}${sayThread(m)}${wsSettingsRow(m)}</div>`;
 }
-/* Launcher: one line; everything the workspace offers is an item under it, filtered as you type. */
-function launchItems(m) {
-  const t = ((S.say || {}).text || '').trim(); const s = t.toLowerCase(); const items = [];
-  const SET = [['Projects', 'set-projects', 'projects repos repositories access'], ['Merge proposals', 'set-merges', 'merge merges proposals chip card'], ['Rules', 'set-rules', 'rules never always'], ['Agents and accounts', 'agents', 'agent account backup claude codex'], ['Notifications', 'set-notify', 'notify notifications'], ['Pause the workspace', 'pause', 'pause stop quiet']];
-  if (!t) {
-    const { ch, text } = changesLine(m);
-    needHeads(m).slice(0, 3).forEach((d) => items.push({ ic: 'alert', t: d.q, s: d.goal === '__ws' ? 'Needs you · here' : `Needs you · ${G(m, d.goal).title}`, act: d.goal === '__ws' ? ['ws-chat', ''] : ['goal', d.goal] }));
-    if (ch.length) items.push({ ic: 'refresh', t: text.charAt(0).toUpperCase() + text.slice(1), s: `Since you looked at ${m.seenAt || 'the start'}`, act: ['drawer', 'changes:' + m.id] });
-    if (needCount(m)) items.push({ ic: 'repeat', t: `${word(needCount(m))} routine ${needCount(m) === 1 ? 'thing' : 'things'} to look at`, s: 'Routines', act: ['routines', ''] });
-    items.push({ ic: 'target', t: 'New goal…', s: 'Type it here, or open the full goal page', act: ['new-goal', ''] });
-    items.push({ ic: 'set', t: 'Workspace settings', s: 'Projects, agents, merges, rules', act: ['settings', ''] });
-    return items.slice(0, 7);
-  }
-  const k = sayRoute(m, t);
-  const lab = { goal: ['target', `Start a goal: “${tidyTitle(t)}”`], routine: ['repeat', `Add a routine: “${tidyTitle(t)}”`], task: ['play', `Start a task: “${tidyTitle(t)}”`], chat: ['msg', `Ask ${m.name}: “${cut(t, 60)}”`] };
-  const order = [k, ...['goal', 'routine', 'task', 'chat'].filter((x) => x !== k)];
-  order.forEach((x, i) => items.push({ ic: lab[x][0], t: lab[x][1], s: i ? 'Or make it this' : 'Best fit · shows a preview first', act: ['lch-say', x] }));
-  activeGoals(m).filter((gid) => m.goals[gid].title.toLowerCase().includes(s)).slice(0, 2).forEach((gid) => items.splice(1, 0, { ic: 'chev', t: `Open “${m.goals[gid].title}”`, s: 'Goal', act: ['goal', gid] }));
-  SET.filter(([l, , kw]) => s.split(/\s+/).some((w) => w.length > 2 && (l.toLowerCase().includes(w) || kw.includes(w)))).slice(0, 2).forEach(([l, v]) => items.splice(1, 0, { ic: 'set', t: l, s: 'Workspace settings', act: ['ws-set', v] }));
-  return items.slice(0, 7);
-}
-function launchPage(m, phone) {
-  const items = launchItems(m); const sel = Math.min(S.lsel || 0, items.length - 1);
-  return `<div class="launch" data-uc="ws-launch">${sayInput(m, true)}<div class="lch" role="listbox" aria-label="What you can do">${items.map((it, i) => `<button class="lch-i ${i === sel ? 'on' : ''}" role="option" aria-selected="${i === sel}" data-act="lch-pick" data-v="${i}" data-uc="lch-${i}">${I(it.ic, 's14')}<span class="grow"><span class="lch-t">${esc(it.t)}</span><span class="lch-s">${esc(it.s)}</span></span>${i === sel ? '<kbd>↵</kbd>' : ''}</button>`).join('')}</div>${sayThread(m)}</div>`;
-}
-function wsOverview(m, phone) { return WSV === 'launch' ? launchPage(m, phone) : briefPage(m, phone); }
+function wsOverview(m, phone) { return briefPage(m, phone); }
 function wsPage() {
   const m = M();
-  return `<div class="gpage norail wspage ov"><div class="scroll ovw" data-keep="ov-${m.id}"><div class="ov-in">${wsOverview(m)}${wsvSwitch()}</div></div></div>`;
+  return `<div class="gpage norail wspage ov"><div class="scroll ovw" data-keep="ov-${m.id}"><div class="ov-in">${wsOverview(m)}</div></div></div>`;
 }
 function wsAct(a, el, m) {
   const v = el.dataset && el.dataset.v;
   if (a === 'ws-chat') { S.pws = !S.pws; m.ws.unread = false; S.flags.wsChatOpened = true; return true; }
   if (a === 'ws-chat-open') { S.pws = true; m.ws.unread = false; return true; }
   if (a === 'ws-chat-close') { S.pws = false; return true; }
-  if (a === 'wsv') { setWsv(v); S.pws = false; S.lsel = 0; S.flags['wsv-' + WSV] = true; return true; }
   if (a === 'ws-seen') { const ats = changesSince(m).map((x) => x.at).sort(); m.seenAt = ats.length ? ats[ats.length - 1] : now(); S.flags.wsSeen = true; toast('Marked as seen. New changes show here as they come.'); return true; }
   if (a === 'ws-set') { if (v === 'agents') { act({ dataset: { act: 'gsettings', v: 'agents' } }); return true; } if (v === 'pause') { go('settings'); return true; } go('settings'); S.flags.wsSetChip = v; setTimeout(() => { const e = document.getElementById(v); if (e && e.scrollIntoView) e.scrollIntoView({ block: 'start' }); }, 40); return true; }
-  if (a === 'lch-pick' || a === 'lch-go') {
-    const items = launchItems(m); const it = items[a === 'lch-go' ? Math.min(S.lsel || 0, items.length - 1) : +v]; if (!it) return true;
-    S.lsel = 0; S.flags.lchUsed = true;
-    const [k, x] = it.act;
-    if (k === 'lch-say') { const sv = S.say || (S.say = { text: '' }); const t = sv.text.trim(); sv.text = ''; S.flags.saySaid = true; post(m, '__ws', { who: 'you', text: t }); if (x === 'chat') { S.flags.sayAsked = true; wsHandle(m, t); } else later(300, () => post(m, '__ws', { who: 'intent', kind: x, text: t, spec: saySpec(m, t, x), state: 'open' })); return true; }
-    act({ dataset: k === 'goal' ? { act: 'goal', id: x } : { act: k, v: x } }); return true;
-  }
   return false;
 }
 function phoneWsOverview(m) {
   const others = W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id])) || activeGoals(m).some((g) => goalNeeds(m, g));
   const right = `<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
-  return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}${wsvSwitch()}</div></div>`, foot: '' };
+  return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}</div></div>`, foot: '' };
 }

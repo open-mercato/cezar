@@ -45,6 +45,7 @@ CSS = re.sub(r'/\*[\s\S]*?\*/\n?', '', CSS)
 assert 'packages/' not in CSS + JS
 CSS += '\n' + (P / 'brand-font.css').read_text()
 SPEC = P.parent.parent
+SPEC_DIR = SPEC
 HISTORY = sorted(SPEC.glob('concept-*.html'))
 
 PROTO = 'manager-goals-desktop.html'
@@ -189,7 +190,7 @@ CHOICES = [
     '“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.',
     'An existing manager becomes a goal in the smallest workspace whose projects cover its own, else All projects. What it remembered becomes the goal’s own memory.',
     'Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.',
-    'The workspace page shows only what the workspace adds (2 Dec): what changed since you last looked and what needs you, a line each; one line to say what you want next (it comes back as a goal, routine or task preview to confirm; a question is answered in place); and one row of settings. Goals stay in the sidebar. Two directions are switchable: Brief (recommended) and Launcher, where everything is an item under one line.',
+    'The workspace page shows only what the workspace adds (2 Dec): what changed since you last looked and what needs you, a line each; one line to say what you want next (it comes back as a goal, routine or task preview to confirm; a question is answered in place); and one row of settings. Goals stay in the sidebar. (the Brief; chosen 2 Dec, the Launcher direction was removed).',
     'One rule for every task dot: queued, in progress (also while it waits on CI or another task), waiting on you (an open question, review or draft names it), done, failed, cancelled (stopped by you or replaced), closed after inactivity (not a failure). The ⓘ by Tasks explains them.',
     'A workflow lives in its project as a file next to the code, reviewed like code; built-ins ship with cezar. Workspace settings list every workflow of the workspace’s projects; a routine or task opens the one it runs, shows what it may do (read only, push, open pull requests, post on GitHub), and edits its steps.',
     'Every routine run says where its result went (a goal’s chat, a pull request, a task, or nowhere if silent) and opens it.',
@@ -205,6 +206,40 @@ CHOICES = [
     'Memory has two levels: shared by a workspace’s goals, and a goal’s own. The goal’s own facts are shown apart from the shared ones.',
     '“Approval” is a yes that changes something outside cezar, always with a second click. A document is “accepted”. “Review” is only a review task and the review you send.',
 ]
+def parse_questions(text):
+    """OPEN-QUESTIONS.md: '## id · question', '- key: value' lines, then context lines."""
+    out, cur, fence = [], None, False
+    for line in text.split('\n'):
+        if line.startswith('```'):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        if line.startswith('## ') and ' · ' in line:
+            qid, q = line[3:].split(' · ', 1)
+            cur = {'id': qid.strip(), 'q': q.strip(), 'ctx': []}
+            out.append(cur)
+        elif cur is not None and line.startswith('- ') and ':' in line:
+            k, v = line[2:].split(':', 1)
+            k = k.strip()
+            cur[k] = [x.strip() for x in v.split('|')] if k == 'options' else v.strip()
+        elif cur is not None and line.strip() and not line.startswith('#'):
+            cur['ctx'].append(line.strip())
+    for x in out:
+        x['ctx'] = ' '.join(x['ctx'])
+        assert x.get('default') and x.get('options'), 'question %s needs default and options' % x['id']
+    return out
+QUESTIONS = parse_questions((SPEC_DIR / 'OPEN-QUESTIONS.md').read_text())
+_UC_IDS = set(re.findall(r"^  \{ id: '([^']+)', grp:", JS, re.M))
+for _q in QUESTIONS:
+    assert not _q.get('scenario') or _q['scenario'] in _UC_IDS, 'question %s names unknown scenario %s' % (_q['id'], _q['scenario'])
+def questions_html():
+    n = sum(1 for x in QUESTIONS if x.get('status', 'open') != 'decided')
+    return ('<aside class="qpanel" id="questions" hidden aria-label="Open questions"><div class="cx-h"><h2>Open questions</h2>'
+            '<span class="soft" id="q-sum"></span><span class="grow"></span><button class="btn btn-quiet btn-sm" type="button" id="q-copy">Copy answers as text</button>'
+            '<button class="btn btn-ghost btn-sm" type="button" id="q-close" aria-label="Close open questions">Close</button></div>'
+            '<p class="soft q-lede">Each question shows what is being built now. Pick an answer or write your own; it stays in this browser. Copy the answers and send them on.</p>'
+            '<div id="q-list"></div><textarea id="q-out" readonly hidden aria-label="Answers as text"></textarea></aside>'), n
 def concepts_html():
     rows = ''.join('<div class="cx-t"><h4>%s</h4><p>%s</p><dl><dt>Owns</dt><dd>%s</dd><dt>Where</dt><dd>%s</dd><dt>Who acts</dt><dd>%s</dd></dl></div>' % tuple(html.escape(x) for x in t) for t in TERMS)
     tree = ('<pre class="cx-tree" aria-label="Structure">'
@@ -217,10 +252,13 @@ def concepts_html():
     who = '<p class="cx-who"><b>Who acts:</b> you state goals, answer questions and set the workspace · a goal’s manager plans, starts tasks and jobs · jobs start runs · tasks do the work.</p>'
     ch = '<h3>Choices made</h3><ol class="cx-ch">%s</ol>' % ''.join('<li>%s</li>' % html.escape(c) for c in CHOICES)
     return ('<div class="cx-line"><span class="soft">Structure</span> <b>Workspace</b> › <b>Goal</b> › <b>Job</b> / <b>Task</b>'
-            '<button class="btn btn-ghost btn-sm" type="button" id="concepts-open" aria-expanded="false" aria-controls="concepts">Concepts</button></div>'
+            '<button class="btn btn-ghost btn-sm" type="button" id="concepts-open" aria-expanded="false" aria-controls="concepts">Concepts</button>'
+            '<button class="btn btn-ghost btn-sm" type="button" id="q-open" aria-expanded="false" aria-controls="questions">Open questions <b id="q-n">%d</b></button></div>' % questions_html()[1]
+            + questions_html()[0] +
             '<aside class="concepts" id="concepts" hidden aria-label="Concepts"><div class="cx-h"><h2>Concepts</h2><span class="soft">The model every screen uses. Not part of the design.</span>'
             '<button class="btn btn-ghost btn-sm" type="button" id="concepts-close" aria-label="Close concepts">Close</button></div>'
             + tree + who + '<div class="cx-grid">' + rows + '</div>' + ch + '</aside>')
+QUESTIONS_JS = '<script>window.__QUESTIONS = %s;</script>\n<script>\n%s</script>\n' % (json.dumps(QUESTIONS, ensure_ascii=False).replace('</', '<\\/'), (P / 'questions.js').read_text())
 CONCEPTS_JS = """<script>
 (function () {
   var box = document.getElementById('concepts'), open = document.getElementById('concepts-open'); if (!box || !open) return;
@@ -284,7 +322,7 @@ def proto_page(phone=False):
     title = 'Workspaces and goals · %s prototype · design (2026-11-26)' % ('phone' if phone else 'desktop')
     pre = "<script>window.PROTO_LAYOUT = 'phone';</script>\n" if phone else ''
     return (HEAD.format(title=title, css=CSS) + SVG + body + pre
-            + '<script>\n' + JS + '\n</script>\n' + CONCEPTS_JS + '</body>\n</html>\n')
+            + '<script>\n' + JS + '\n</script>\n' + CONCEPTS_JS + QUESTIONS_JS + '</body>\n</html>\n')
 
 
 def index_page():
