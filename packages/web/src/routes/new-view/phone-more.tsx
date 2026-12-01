@@ -1,0 +1,69 @@
+import { BotIcon, ChevronRightIcon, ListChecksIcon, PlusIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersHorizontalIcon, SmartphoneIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { Link } from 'react-router'
+
+import { openCommandPalette } from '@/components/command-palette'
+import { HostUsageWidget } from '@/components/host-usage-widget'
+import { ThemeToggle } from '@/components/theme-toggle'
+
+import { NewViewPage } from './new-view-shell'
+import { useWorkspaces } from './new-view-sidebar'
+import { NEW_VIEW_SETUP, rememberedWorkspace, workspaceSettingsPath } from './paths'
+import { useSwitchView } from './view-preference'
+
+// Prototype `.pmore`: one row per destination, a hairline under each, a chevron on the right.
+const ROW = 'flex min-h-12 w-full items-center gap-3 border-b border-border px-1 py-3 text-left text-[15px] outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50'
+
+function Row({ icon, children, to, onClick, slot }: { icon: ReactNode; children: ReactNode; to?: string; onClick?: () => void; slot?: string }) {
+  const body = (
+    <>
+      <span className="text-muted-foreground [&>svg]:size-[18px]">{icon}</span>
+      <span className="min-w-0 flex-1">{children}</span>
+      <ChevronRightIcon className="size-4 text-soft-foreground" aria-hidden="true" />
+    </>
+  )
+  return to ? (
+    <Link to={to} className={ROW} data-slot={slot}>{body}</Link>
+  ) : (
+    <button type="button" className={ROW} onClick={onClick} data-slot={slot}>{body}</button>
+  )
+}
+
+/**
+ * The phone's More tab (prototype `phoneMore()`): the way back to Classic first, this machine's
+ * meters, then everything the desktop sidebar's footer and ⚙ menu hold, and the theme.
+ */
+export function PhoneMore() {
+  const switchView = useSwitchView()
+  const { workspaces } = useWorkspaces()
+  const remembered = rememberedWorkspace()
+  const workspace = workspaces.find((candidate) => candidate.id === remembered) ?? workspaces[0]
+  return (
+    <NewViewPage title="More" slot="new-view-more-tab">
+      <button type="button" className={ROW} onClick={() => switchView('classic')} data-slot="more-switch-classic">
+        <ListChecksIcon className="size-[18px] text-muted-foreground" aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">Switch to Classic view</span>
+          <span className="block text-label text-muted-foreground">You can come back any time</span>
+        </span>
+      </button>
+      <div className="border-b border-border px-1 py-3" data-slot="more-host">
+        <p className="mb-1.5 text-label text-soft-foreground">This machine</p>
+        <HostUsageWidget />
+      </div>
+      <Row icon={<BotIcon aria-hidden="true" />} to="/settings/global/agents">Agents and accounts</Row>
+      <Row icon={<SearchIcon aria-hidden="true" />} onClick={() => openCommandPalette()}>Search everything</Row>
+      {workspace ? (
+        <Row icon={<SlidersHorizontalIcon aria-hidden="true" />} to={workspaceSettingsPath(workspace.id)}>Settings for {workspace.name}</Row>
+      ) : null}
+      <Row icon={<SettingsIcon aria-hidden="true" />} to="/settings/global">Global settings</Row>
+      <Row icon={<PlusIcon aria-hidden="true" />} to="/manager/new">New workspace</Row>
+      <Row icon={<SmartphoneIcon aria-hidden="true" />} to="/settings/global/phones">Your phone</Row>
+      <Row icon={<RepeatIcon aria-hidden="true" />} to={NEW_VIEW_SETUP} slot="more-setup">First-visit setup</Row>
+      <div className="mt-4 px-1">
+        <p className="mb-2 text-label text-soft-foreground">Theme</p>
+        <ThemeToggle full />
+      </div>
+    </NewViewPage>
+  )
+}

@@ -1,10 +1,9 @@
-import { CircleDotIcon, ListChecksIcon, PlusIcon, RepeatIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
+import { CircleDotIcon, PlusIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useParams } from 'react-router'
 
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
-import { ThemeToggle } from '@/components/theme-toggle'
 import { Button } from '@/components/ui/button'
 import { managerRowPreview } from '@/lib/managers'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
@@ -20,9 +19,9 @@ import { NewGoalPage } from './new-goal-page'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
+import { PhoneMore } from './phone-more'
 import { PhoneWorkspaces } from './phone-workspaces'
 import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
-import { useSwitchView } from './view-preference'
 import { WorkspaceBrief } from './workspace-brief'
 
 /** Every new-view page. Mounted under `/w/*` and `/ws/*` by `AppRoutes`; later stack PRs replace the placeholders. */
@@ -111,6 +110,7 @@ function WorkspaceScope({ page }: { page: WorkspacePage }) {
 }
 
 function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSummary; page: WorkspacePage; goalId: string }) {
+  const phone = useNewViewPhone()
   const home = workspacePath(workspace.id)
   const upToWorkspace = { to: home, label: workspace.name }
   const settings = (
@@ -123,7 +123,8 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
       <NewViewPage
         title={workspace.name}
         subtitle={managerRowPreview(workspace)}
-        leading={<ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-8" sizes="32px" />}
+        // The prototype's phone Brief header has no avatar: back, name and purpose, settings.
+        leading={phone ? undefined : <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-8" sizes="32px" />}
         actions={settings}
         back={{ to: NEW_VIEW_HOME, label: 'Workspaces' }}
         slot="new-view-workspace-page"
@@ -184,25 +185,5 @@ function Coming({ title, text, children }: { title: string; text: string; childr
 
 /** The phone's More tab (prototype `phoneMore()`): the view switch first, then settings and theme. */
 function MoreTab() {
-  const switchView = useSwitchView()
-  const setupOn = useSetupAvailability() === 'on'
-  const row = 'flex min-h-12 w-full items-center gap-3 rounded-xl px-2 text-left text-ui hover:bg-muted'
-  return (
-    <NewViewPage title="More" slot="new-view-more-tab">
-      <button type="button" className={row} onClick={() => switchView('classic')} data-slot="more-switch-classic">
-        <ListChecksIcon className="size-[18px]" aria-hidden="true" />
-        <span className="flex-1">
-          <span className="block font-semibold">Switch to Classic view</span>
-          <span className="block text-meta text-muted-foreground">You can come back any time</span>
-        </span>
-      </button>
-      {setupOn ? <Link to={NEW_VIEW_SETUP} className={row} data-slot="more-setup"><RepeatIcon className="size-[18px]" aria-hidden="true" />First-visit setup</Link> : null}
-      <Link to="/settings/global/agents" className={row}><SparklesIcon className="size-[18px]" aria-hidden="true" />Agents and accounts</Link>
-      <Link to="/settings/global" className={row}><SettingsIcon className="size-[18px]" aria-hidden="true" />Settings</Link>
-      <div className="mt-4 px-2">
-        <p className="mb-2 eyebrow text-soft-foreground">Theme</p>
-        <ThemeToggle full />
-      </div>
-    </NewViewPage>
-  )
+  return <PhoneMore />
 }
