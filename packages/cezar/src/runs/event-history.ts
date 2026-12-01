@@ -319,12 +319,16 @@ async function reverseEventsUntil(
   };
 }
 
-async function readFileTail(handle: FileHandle | undefined, fileSize: number): Promise<{ fileHighWater: number; bytesRead: number }> {
+async function readFileTail(
+  handle: FileHandle | undefined,
+  fileSize: number,
+): Promise<{ fileHighWater: number; resumeOffset: number; bytesRead: number }> {
   if (handle === undefined) {
-    return { fileHighWater: 0, bytesRead: 0 };
+    return { fileHighWater: 0, resumeOffset: 0, bytesRead: 0 };
   }
   let suffix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let totalBytesRead = 0;
+  let resumeOffset: number | undefined;
   let position = fileSize;
   while (position > 0) {
     const length = Math.min(READ_CHUNK_BYTES, position);
@@ -332,16 +336,21 @@ async function readFileTail(handle: FileHandle | undefined, fileSize: number): P
     const buffer = Buffer.allocUnsafe(length);
     const { bytesRead } = await handle.read(buffer, 0, length, position);
     totalBytesRead += bytesRead;
-    const split = completeReverseLines(buffer.subarray(0, bytesRead), suffix);
+    const chunk = buffer.subarray(0, bytesRead);
+    const split = completeReverseLines(chunk, suffix);
     suffix = split.prefix;
     const { lines } = split;
     for (let index = lines.length - 1; index >= 0; index -= 1) {
       const event = parseLine(lines[index]!);
-      if (event) return { fileHighWater: event.seq, bytesRead: totalBytesRead };
+      // The first line encountered may still be appending. Resume from its first byte.
+      resumeOffset ??= event ? fileSize : position + chunk.lastIndexOf(0x0a) + 1;
+      if (event) return { fileHighWater: event.seq, resumeOffset, bytesRead: totalBytesRead };
     }
   }
+  const first = parseLine(suffix.toString('utf8'));
   return {
-    fileHighWater: parseLine(suffix.toString('utf8'))?.seq ?? 0,
+    fileHighWater: first?.seq ?? 0,
+    resumeOffset: resumeOffset ?? (first ? fileSize : 0),
     bytesRead: totalBytesRead,
   };
 }
@@ -492,7 +501,7 @@ async function readHistoryPageFromFile(
     : (forward?.endOffsets ?? reverse?.endOffsets)?.get(pageEnd.seq);
   const bounded = pageEnd !== undefined && pageEndOffset !== undefined;
   const asOfSeq = bounded ? pageEnd.seq : highWaterRead.fileHighWater;
-  const liveOffset = bounded ? Math.min(pageEndOffset, fileSize) : fileSize;
+  const liveOffset = Math.min(pageEndOffset ?? fileSize, highWaterRead.resumeOffset);
   onRead?.({
     fileSize,
     bytesRead: (reverse?.bytesRead ?? forward?.bytesRead ?? 0) + highWaterRead.bytesRead,

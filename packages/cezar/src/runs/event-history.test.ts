@@ -248,6 +248,39 @@ describe('live cursor replay and compact context', () => {
     expect(replay.events.map(({ seq }) => seq)).toEqual([4]);
   });
 
+  it.each([
+    { earlier: true, padding: 0 },
+    { earlier: true, padding: 70 * 1024 },
+    { earlier: false, padding: 0 },
+  ])('replays a record completed after the page read (earlier=$earlier, padding=$padding)', async ({ earlier, padding }) => {
+    const file = fixture([{ seq: 1, type: 'note', message: 'before' }]);
+    if (!earlier) writeFileSync(file, '');
+    const record = { seq: 2, ts: 'x', type: 'note', message: '🧪'.repeat(padding) + 'later' };
+    const line = JSON.stringify(record);
+    appendFileSync(file, line.slice(0, -1));
+
+    const page = await readRunHistoryPage(file);
+    expect(page.events.map(({ seq }) => seq)).toEqual(earlier ? [1] : []);
+    appendFileSync(file, line.slice(-1) + '\n');
+
+    expect(await readEventsAfterLiveCursor(file, page.liveCursor)).toEqual({
+      events: [record],
+      boundarySeq: earlier ? 1 : 0,
+    });
+  });
+
+  it('does not replay a complete final record without a newline', async () => {
+    const file = fixture([{ seq: 1, type: 'note' }]);
+    const record = { seq: 2, ts: 'x', type: 'note', message: 'complete' };
+    appendFileSync(file, JSON.stringify(record));
+
+    const page = await readRunHistoryPage(file);
+    expect(page.events.at(-1)).toEqual(record);
+    appendFileSync(file, '\n');
+
+    expect(await readEventsAfterLiveCursor(file, page.liveCursor)).toEqual({ events: [], boundarySeq: 2 });
+  });
+
   it('returns 409 when a valid live cursor points beyond a replaced transcript', async () => {
     const file = fixture([
       { seq: 1, type: 'note', message: 'long enough to capture an offset' },
