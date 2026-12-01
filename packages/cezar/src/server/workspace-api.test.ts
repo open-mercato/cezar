@@ -572,6 +572,17 @@ describe('the workspace settings API (step 2.7)', () => {
     expect(rawUiState().savedLayouts).toEqual([review]);
   });
 
+  it('keeps the picked view (spec 2026-11-26-manager-workspace), and reads an unknown one as absent', async () => {
+    expect((await putUiState({ view: 'new' })).status).toBe(200);
+    expect(rawUiState().view).toBe('new');
+    expect(await (await getUiState()).json()).toMatchObject({ view: 'new' });
+    expect((await putUiState({ view: 'classic' })).status).toBe(200);
+    expect(rawUiState().view).toBe('classic');
+    // A newer cockpit's view id never fails a write; this cezar reads it as Classic (absent).
+    expect((await putUiState({ view: 'later' })).status).toBe(200);
+    expect(await (await getUiState()).json()).not.toHaveProperty('view');
+  });
+
   it('GET answers {} when no file exists yet', async () => {
     const res = await getUiState();
     expect(res.status).toBe(200);

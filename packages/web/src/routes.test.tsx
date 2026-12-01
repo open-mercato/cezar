@@ -967,6 +967,35 @@ describe('a fresh load of / on a phone (spec 2026-10-31-managers, Phones)', () =
   })
 })
 
+describe('the new view preference on a fresh / (spec 2026-11-26-manager-workspace)', () => {
+  const MANAGER_HEALTH = { ...HEALTH, capabilities: { ...HEALTH.capabilities, managers: true } } as typeof HEALTH
+  const load = (entry: string, view: string | null, options: Parameters<typeof renderAt>[1] = {}) => {
+    rememberLocation({ projectId: 'other', pathname: '/p/other/git' })
+    if (view !== null) localStorage.setItem('cez-view', view)
+    return renderAt(entry, { health: MANAGER_HEALTH, managers: [], ...options })
+  }
+
+  it('opens the new view when it was picked last', () => {
+    load('/', 'new')
+    expect(currentPathname()).toBe('/w')
+  })
+
+  it.each([['classic'], ['bogus'], [null]])('keeps the restore when the stored view is %s', (view) => {
+    load('/', view)
+    expect(currentPathname()).toBe('/p/other/git')
+  })
+
+  it('keeps a deep link even with the new view picked', () => {
+    load('/p/other/git/commits', 'new')
+    expect(currentPathname()).toBe('/p/other/git/commits')
+  })
+
+  it('falls back to Classic without looping when managers are off', () => {
+    load('/', 'new', { health: HEALTH })
+    expect(currentPathname()).toBe('/p/other/git')
+  })
+})
+
 describe('the Manager routes', () => {
   const MANAGERS_ON = { ...HEALTH, capabilities: { ...HEALTH.capabilities, managers: true } }
 
