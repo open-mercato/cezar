@@ -653,10 +653,10 @@ describe('the controlled-images seam (#939)', () => {
 
     fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('new.png')] } })
     await waitFor(() => expect(seen.length).toBeGreaterThan(0))
-    expect(seen.at(-1)).toEqual([HELD, expect.objectContaining({ name: 'new.png' })])
+    expect(seen.at(-1)).toEqual([HELD, expect.objectContaining({ label: 'new.png' })])
 
     fireEvent.click(screen.getByLabelText('Remove restored.png'))
-    expect(seen.at(-1)).toEqual([expect.objectContaining({ name: 'new.png' })])
+    expect(seen.at(-1)).toEqual([expect.objectContaining({ label: 'new.png' })])
     expect(reasons.every((reason) => reason === 'edit')).toBe(true)
   })
 

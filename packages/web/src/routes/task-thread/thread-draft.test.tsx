@@ -422,7 +422,7 @@ describe('useDraft', () => {
       await waitFor(() => expect(result.current.images).toHaveLength(1))
       expect(result.current.images[0]).toMatchObject({
         id: 'img1',
-        name: 'shot.png',
+        label: 'shot.png',
         preview: 'data:image/png;base64,AAA',
       })
     })
@@ -475,7 +475,7 @@ describe('useDraft', () => {
       const { result } = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
 
       await waitFor(() => expect(result.current.images).toHaveLength(1))
-      expect(result.current.images[0]).toMatchObject({ name: 'pasted.md' })
+      expect(result.current.images[0]).toMatchObject({ label: 'pasted.md' })
       expect(toAttachmentInput(result.current.images[0]!)).not.toHaveProperty('name')
     })
   })
