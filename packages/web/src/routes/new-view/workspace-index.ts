@@ -20,31 +20,29 @@ export interface WorkspaceIndex {
 
 export function useWorkspaceIndex({ routines = false }: { routines?: boolean } = {}): WorkspaceIndex {
   const { workspaces, loading } = useWorkspaces()
-  const goalQueries = useQueries({
+  // `combine` keeps each map's identity until a query's data changes, so callers can memo on it.
+  const goals = useQueries({
     queries: workspaces.map((workspace) => ({
       queryKey: goalQueryKeys.list(workspace.id),
       queryFn: ({ signal }: { signal: AbortSignal }) => getGoals(workspace.id, { signal }),
     })),
+    combine: (results) => results.map((result) => result.data?.goals),
   })
-  const routineQueries = useQueries({
+  const routineLists = useQueries({
     queries: (routines ? workspaces : []).map((workspace) => ({
       queryKey: goalQueryKeys.routines(workspace.id),
       queryFn: ({ signal }: { signal: AbortSignal }) => getWorkspaceRoutines(workspace.id, { signal }),
     })),
+    combine: (results) => results.map((result) => result.data?.routines),
   })
-  const goalData = goalQueries.map((query) => query.data)
-  const routineData = routineQueries.map((query) => query.data)
-  const goals = useMemo(
-    () => new Map(workspaces.map((workspace, index) => [workspace.id, goalData[index]?.goals ?? []])),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the data objects themselves are the deps
-    [workspaces, ...goalData],
-  )
-  const routineMap = useMemo(
-    () => new Map(routines ? workspaces.map((workspace, index) => [workspace.id, routineData[index]?.routines ?? []]) : []),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the data objects themselves are the deps
-    [routines, workspaces, ...routineData],
-  )
-  return { workspaces, goals, routines: routineMap, loading }
+  const goalMap = useMemo(() => byWorkspace(workspaces, goals), [workspaces, goals])
+  const routineMap = useMemo(() => byWorkspace(routines ? workspaces : [], routineLists), [routines, workspaces, routineLists])
+  return useMemo(() => ({ workspaces, goals: goalMap, routines: routineMap, loading }), [workspaces, goalMap, routineMap, loading])
+}
+
+/** Pairs each workspace with its query's list, in the order the queries were built. */
+export function byWorkspace<T>(workspaces: readonly ManagerSummary[], lists: readonly (readonly T[] | undefined)[]): Map<string, readonly T[]> {
+  return new Map(workspaces.map((workspace, position) => [workspace.id, lists[position] ?? []]))
 }
 
 /** Where a task sits in the new view: its workspace and goal, or the reason it has none. */

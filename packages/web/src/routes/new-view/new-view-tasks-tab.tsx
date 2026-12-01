@@ -137,7 +137,16 @@ export function NewViewTasksTab() {
   const shown = matched.filter((row) => states.includes(row.state))
   const groups = groupRows(shown, index.workspaces, index.goals)
 
-  const selectedRuns = all.filter((row) => selected.has(rowKey(row.run))).map((row) => ({ ...row.run, projectId: row.run.projectId }))
+  // Bulk actions reach only what is on screen, like Classic's `useTasksOverviewSelection`.
+  const selectedRuns = shown.filter((row) => selected.has(rowKey(row.run))).map((row) => row.run)
+  const shownKeys = shown.map((row) => rowKey(row.run)).join('\n')
+  React.useEffect(() => {
+    const visible = new Set(shownKeys.split('\n'))
+    setSelected((current) => {
+      const next = new Set([...current].filter((key) => visible.has(key)))
+      return next.size === current.size ? current : next
+    })
+  }, [shownKeys])
   const toggle = (key: string) => setSelected((current) => {
     const next = new Set(current)
     if (next.has(key)) next.delete(key)
@@ -201,9 +210,9 @@ export function NewViewTasksTab() {
             )
           })}
         </div>
-        {selected.size > 0 ? (
+        {selectedRuns.length > 0 ? (
           <div data-slot="new-view-tasks-selection" className="sticky top-16 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
-            <span className="text-ui font-medium">{selected.size} selected</span>
+            <span className="text-ui font-medium">{selectedRuns.length} selected</span>
             <span className="flex-1" />
             <TasksBulkActions selected={selectedRuns} archived={false} disabled={false} onDone={() => setSelected(new Set())} />
             <Button type="button" size="icon-sm" variant="ghost" aria-label="Clear the selection" onClick={() => setSelected(new Set())}>

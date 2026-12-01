@@ -77,12 +77,21 @@ export function bulkResultMessage(action: BulkRunAction, response: BulkRunsRespo
   return { message: `${parts.join(', ')}.`, failed: failures.length > 0 }
 }
 
-/** One bulk call per project; rows without a project go to the active one. */
-async function bulkAcrossProjects(action: BulkRunAction, runs: readonly BulkRun[]): Promise<BulkRunsResponse> {
+/** One bulk call per project; rows without a project go to the active one. A project whose call fails reports each of its tasks as failed. */
+export async function bulkAcrossProjects(
+  action: BulkRunAction,
+  runs: readonly BulkRun[],
+  send: typeof bulkRunAction = bulkRunAction,
+): Promise<BulkRunsResponse> {
   const byProject = new Map<string | undefined, string[]>()
   for (const run of runs) byProject.set(run.projectId, [...(byProject.get(run.projectId) ?? []), run.id])
-  const responses = await Promise.all([...byProject].map(([projectId, ids]) => bulkRunAction(action, ids, projectId)))
-  return { results: responses.flatMap((response) => response.results) }
+  const batches = [...byProject.values()]
+  const settled = await Promise.allSettled([...byProject].map(([projectId, ids]) => send(action, ids, projectId)))
+  return {
+    results: settled.flatMap((outcome, position) => outcome.status === 'fulfilled'
+      ? outcome.value.results
+      : batches[position]!.map((id) => ({ id, status: 'error' as const, reason: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason) }))),
+  }
 }
 
 /** Stop / Archive / Delete over the selected tasks, each behind a confirmation (Tasks page only). */
