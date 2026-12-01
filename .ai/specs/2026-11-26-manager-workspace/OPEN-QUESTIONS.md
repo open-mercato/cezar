@@ -161,3 +161,59 @@ The prototype says the goal’s manager plans the first step. The data layer sto
 - from: cez/nv-workspace-page
 - status: open
 Rules and workflow counts have no data yet; the chips open the workspace settings page at `#projects`, `#agent`, `#merges` and `#notify`, which F5 builds.
+
+## nv-setup-managers · What does an existing manager become on the first visit?
+- default: Its own workspace, unchanged (same projects, rules, agent, memory and chat); goals are suggested inside it
+- options: Its own workspace | A recurring goal in the smallest workspace that sees its projects (prototype `ob-managers`)
+- scenario: ob-managers
+- from: cez/nv-first-run (F7)
+- status: open
+The build brief and the data layer make a manager the workspace; the prototype folds managers into goals of one “All projects” workspace. Folding would move memory and chat, which undo could not cleanly reverse.
+
+## nv-setup-no-manager · Without any manager, where does existing work go?
+- default: Set it up creates one workspace, “All projects”, on every project, and the suggested goals land in it
+- options: One “All projects” workspace | One workspace per project | Nothing until the user starts one
+- scenario: ob-tasks
+- from: cez/nv-first-run (F7)
+- status: open
+As the prototype's `obAccept`. Undo removes the goals it made but keeps the workspace (a manager is never deleted unattended).
+
+## nv-setup-grouping · How are open tasks grouped into suggested goals?
+- default: In order: the chat request a manager-started task followed, a shared tag, one pull request, a shared significant title word; the rest in “Finish open work”
+- options: That heuristic | One “Finish open work” goal (prototype) | Ask a model to name groups
+- scenario: ob-tasks
+- from: cez/nv-first-run (F7)
+- status: open
+Deterministic and free: no model call on a first visit. Open means queued, running or waiting on you, plus failed or closed after inactivity in the last 14 days.
+
+## nv-setup-earlier-work · Do finished tasks become an “Earlier work” goal?
+- default: No: finished tasks stay in Tasks and in Classic, unlinked
+- options: Leave them unlinked | A done goal “Earlier work” holding them (prototype)
+- scenario: ob-tasks
+- from: cez/nv-first-run (F7)
+- status: open
+A goal holds at most 2,000 task links, and hundreds of links would add nothing the Tasks page does not already show.
+
+## nv-setup-routines · Does every routine get a recurring goal?
+- default: Only when its name or prompt matches a known kind (tests, reviews, dependencies, releases, triage, docs); the rest stay with the workspace
+- options: Matching kinds only | Every routine gets a goal (prototype `ob-auto`) | None, all stay with the workspace
+- scenario: ob-auto
+- from: cez/nv-first-run (F7)
+- status: open
+Routines are linked, never edited: they keep their schedule, enabled state and history. An automation seen by several workspaces goes to the smallest one.
+
+## nv-setup-undo · Where does the user undo the setup?
+- default: More › First-visit setup (`/w/setup`): Undo removes only the goals setup made, and shows the review again
+- options: There | Workspace settings | Nowhere after the first day
+- scenario: ob-tasks
+- from: cez/nv-first-run (F7)
+- status: open
+Goals the user made later, and links the user changed by hand inside a setup goal, go with that goal on undo.
+
+## nv-first-run-goal-landing · Where does Start land on the first run?
+- default: On the workspace page, with the first goal in its sidebar and the outcome as the goal's first chat message
+- options: The workspace page | The new goal's page (prototype)
+- scenario: first-ready
+- from: cez/nv-first-run (F7)
+- status: open
+The build brief asked for the workspace page. Branch per project (prototype's HEAD select) and the agent select are not built: the workspace uses each project's checked-out branch and the default agent.
