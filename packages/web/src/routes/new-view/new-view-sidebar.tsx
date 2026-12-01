@@ -15,6 +15,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals, type ShellGoal } from './goals-source'
 import { NewViewPill } from './new-view-pill'
+import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { doneGoalsPath, goalIdOf, goalPath, routinesPath, workspaceIdOf, workspacePath } from './paths'
 
 /** Workspaces keep their place (prototype: a fixed order), unlike Manager's most-recent-first list. */
@@ -101,13 +102,16 @@ function WorkspaceRow({ workspace, current, pathname, onNavigate }: { workspace:
           <span className={cn('block truncate text-label leading-[1.35]', needsYou ? 'text-foreground' : 'text-soft-foreground')}>{managerRowPreview(workspace)}</span>
         </span>
       </Link>
-      {current ? <WorkspaceGoalsNav workspaceId={workspace.id} pathname={pathname} onNavigate={onNavigate} /> : null}
+      {current ? <WorkspaceGoalsNav workspace={workspace} pathname={pathname} onNavigate={onNavigate} /> : null}
     </div>
   )
 }
 
-function WorkspaceGoalsNav({ workspaceId, pathname, onNavigate }: { workspaceId: string; pathname: string; onNavigate?: (() => void) | undefined }) {
+function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: ManagerSummary; pathname: string; onNavigate?: (() => void) | undefined }) {
+  const workspaceId = workspace.id
   const { goals } = useWorkspaceGoals(workspaceId)
+  const routines = useRoutinesNavCount(workspace)
+  const onRoutines = pathname === routinesPath(workspaceId)
   const currentGoal = goalIdOf(pathname)
   const open = goals.filter((goal) => !goal.done)
   const done = goals.length - open.length
@@ -119,7 +123,7 @@ function WorkspaceGoalsNav({ workspaceId, pathname, onNavigate }: { workspaceId:
       {done > 0 ? (
         <SubRow to={doneGoalsPath(workspaceId)} current={pathname === doneGoalsPath(workspaceId)} icon={<CheckIcon className="size-3" aria-hidden="true" />} label="Done" count={done} onNavigate={onNavigate} />
       ) : null}
-      <SubRow to={routinesPath(workspaceId)} current={pathname === routinesPath(workspaceId)} icon={<RepeatIcon className="size-3" aria-hidden="true" />} label="Routines" onNavigate={onNavigate} />
+      <SubRow to={routinesPath(workspaceId)} current={onRoutines} icon={<RepeatIcon className="size-3" aria-hidden="true" />} label="Routines" count={routinesNavLabel(routines)} needs={!onRoutines && !!routines?.toLookAt} onNavigate={onNavigate} />
     </div>
   )
 }

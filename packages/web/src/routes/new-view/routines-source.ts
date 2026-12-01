@@ -184,12 +184,16 @@ export function everyText(minutes: number): string {
 
 // ---- the hook ----------------------------------------------------------------------------------
 
-export function useWorkspaceRoutines(workspace: ManagerSummary): WorkspaceRoutines {
+const NO_PROJECTS: readonly string[] = []
+
+/** `undefined` while the sidebar has not resolved the workspace yet: reads nothing. */
+export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): WorkspaceRoutines {
   const health = useHealth()
   const automationsOff = health.data !== undefined && health.data.capabilities?.automations !== true
   const projectsQuery = useProjects()
-  const query = useRoutineReadModel(workspace.id)
-  const projectIds = workspace.connectedProjectIds
+  const query = useRoutineReadModel(workspace?.id)
+  const projectIds = workspace?.connectedProjectIds ?? NO_PROJECTS
+  const workspaceId = workspace?.id
   const names = useMemo(() => {
     const map = new Map<string, string>()
     for (const project of projectsQuery.data?.projects ?? []) map.set(project.id, project.name)
@@ -200,15 +204,15 @@ export function useWorkspaceRoutines(workspace: ManagerSummary): WorkspaceRoutin
   useEffect(() => onWorkspaceEvent((name, payload) => {
     if (name !== 'automation-change') return
     const project = (payload as { project?: unknown }).project
-    if (typeof project === 'string' && projectIds.includes(project)) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspace.id) })
-  }), [projectIds, queryClient, workspace.id])
+    if (workspaceId && typeof project === 'string' && projectIds.includes(project)) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspaceId) })
+  }), [projectIds, queryClient, workspaceId])
   const routines = useMemo(
-    () => (query.data?.routines ?? []).map((routine) => fromReadModel(routine, workspace, names)),
+    () => (workspace ? (query.data?.routines ?? []).map((routine) => fromReadModel(routine, workspace, names)) : []),
     [query.data, workspace, names],
   )
   return {
     routines,
-    loading: query.isPending,
+    loading: !!workspace && query.isPending,
     automationsOff,
     projects: projectIds.map((id) => ({ id, name: names.get(id) ?? id })),
   }

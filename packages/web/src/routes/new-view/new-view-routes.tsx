@@ -147,13 +147,7 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
       </NewViewPage>
     )
   }
-  if (page === 'routines') {
-    return (
-      <NewViewPage title="Routines" subtitle={workspace.name} back={upToWorkspace} slot="new-view-routines-page">
-        <RoutinesPage workspace={workspace} />
-      </NewViewPage>
-    )
-  }
+  if (page === 'routines') return <RoutinesRoute workspace={workspace} back={upToWorkspace} />
   return <WorkspaceSubPage workspace={workspace} page={page} />
 }
 
@@ -170,6 +164,16 @@ function WorkspaceSubPage({ workspace, page }: { workspace: ManagerSummary; page
   return (
     <NewViewPage {...crumb} back={{ to: workspacePath(workspace.id), label: workspace.name }} slot={`new-view-${page}-page`}>
       <Coming title={title} text={text} />
+    </NewViewPage>
+  )
+}
+
+/** Hooks need a component of their own: `WorkspacePageBody` branches before this page renders. */
+function RoutinesRoute({ workspace, back }: { workspace: ManagerSummary; back: { to: string; label: string } }) {
+  const crumb = useWorkspaceCrumb(workspace.id, 'Routines')
+  return (
+    <NewViewPage {...crumb} back={back} slot="new-view-routines-page">
+      <RoutinesPage workspace={workspace} />
     </NewViewPage>
   )
 }

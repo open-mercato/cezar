@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals } from './goals-source'
+import { useNewViewPhone } from './new-view-shell'
 import { goalPath } from './paths'
 import { RoutineSheet } from './routine-detail'
 import {
@@ -18,6 +19,7 @@ import {
   groupRoutines,
   groupStrip,
   groupSummary,
+  needItems,
   readKeptApart,
   reportWords,
   stateDot,
@@ -86,6 +88,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   const { goals } = useWorkspaceGoals(workspace.id)
   const actions = useRoutineActions(workspace)
   const [params, setParams] = useSearchParams()
+  const phone = useNewViewPhone()
   const [keptApart, setKeptApart] = useState(readKeptApart)
   const [open, setOpen] = useState<Record<string, boolean>>({})
 
@@ -112,7 +115,8 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
 
   const needs = needItems(data.routines, attention, overlaps)
   return (
-    <div data-slot="new-view-routines" className="mx-auto w-full max-w-3xl">
+    <div data-slot="new-view-routines" className="mx-auto w-full max-w-[860px]">
+      {phone ? null : <h2 className="mb-1.5 text-[22px] font-semibold tracking-[-0.02em]">Routines</h2>}
       <Verdict data={data} needs={needs.length} groups={groups.length} />
       {data.routines.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border px-5 py-6 text-meta text-muted-foreground">
@@ -172,13 +176,6 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   )
 }
 
-function needItems(routines: readonly Routine[], attention: Map<string, Attention | null>, overlaps: readonly Overlap[]): string[] {
-  const own = routines.flatMap((routine) => {
-    const flag = attention.get(routine.id)
-    return flag && !flag.overlap ? [flag.short] : []
-  })
-  return [...own, ...overlaps.map(() => 'Overlap')]
-}
 
 /** "Two things need a look, flagged below. This week 40 runs kept three goals going." */
 function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: number; groups: number }) {

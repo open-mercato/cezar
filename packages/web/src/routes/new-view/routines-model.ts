@@ -101,6 +101,15 @@ export function stateDot(routine: Routine, attention: Attention | null): 'wait' 
   return 'done'
 }
 
+/** What needs a look: each flagged routine once, and an overlap once however many routines it spans. */
+export function needItems(routines: readonly Routine[], attention: ReadonlyMap<string, Attention | null>, overlaps: readonly Overlap[]): string[] {
+  const own = routines.flatMap((routine) => {
+    const flag = attention.get(routine.id)
+    return flag && !flag.overlap ? [flag.short] : []
+  })
+  return [...own, ...overlaps.map(() => 'Overlap')]
+}
+
 // ---- overlaps -----------------------------------------------------------------------------------
 
 /**
