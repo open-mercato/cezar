@@ -1949,14 +1949,15 @@ export function createAppParts(deps: ServerDeps) {
     if (MUTATING_METHODS.has(c.req.method)) {
       const origin = c.req.header('origin');
       if (origin !== undefined) {
-        const originHost = hostnameOfOrigin(origin);
+        const parsedOrigin = parseOrigin(origin);
+        const originHost = parsedOrigin?.hostname ?? null;
         // Compare the whole authority, not just the hostname: a different PORT
         // is a different web origin, and on a dev machine `http://localhost:3000`
         // is every bit as foreign as `https://evil.tld`. Matching on hostname
         // alone would let any page served from another loopback port (a local
         // dev server rendering attacker content, an XSS in a local app) start a
         // shell-capable agent here.
-        const sameOrigin = !!originHost && authorityOfOrigin(origin) === authorityOfHost(c.req.header('host'));
+        const sameOrigin = !!originHost && parsedOrigin?.authority === authorityOfHost(c.req.header('host'));
         // The one legitimate cross-port case is the `npm run dev` Vite proxy:
         // the browser fetches same-origin from `localhost:5173`, Vite's
         // `changeOrigin` rewrites Host to `127.0.0.1:<api port>` but forwards
@@ -10349,8 +10350,9 @@ export function verifyWsUpgrade(req: IncomingMessage, bindHost?: string): WsUpgr
   // null for anything that is not an http(s) URL, so the opaque `"null"` origin
   // of a sandboxed iframe AND a `ftp://127.0.0.1`-shaped one both stay out
   // rather than reaching the loopback test below on hostname alone.
-  const originAuthority = authorityOfOrigin(origin);
-  const originHost = hostnameOfOrigin(origin);
+  const parsedOrigin = parseOrigin(origin);
+  const originAuthority = parsedOrigin?.authority ?? null;
+  const originHost = parsedOrigin?.hostname;
   if (originAuthority === null || !originHost) return false;
   if (originAuthority === authorityOfHost(host)) return { trusted: true }; // the cockpit itself
   // The dev-proxy fallback. An explicit `cross-site`/`same-site` is an attacker
@@ -10373,39 +10375,40 @@ function hostnameOfHost(host: string | undefined): string {
   return host ? normalizeHostname(host) : '';
 }
 
-/** The `hostname:port` authority of a `Host` header, e.g. `127.0.0.1:4321`.
+/** `hostname:port` for comparing a `Host` with an `Origin`. An IPv6 hostname is
+ *  bracketed so its own colons never read as a port separator, and a missing
+ *  port adds no trailing colon (#576). */
+function formatAuthority(hostname: string, port: string): string {
+  const name = hostname.includes(':') ? `[${hostname}]` : hostname;
+  return port ? `${name}:${port}` : name;
+}
+
+/** The authority of a `Host` header, e.g. `127.0.0.1:4321`, or `''` when the
+ *  header is absent or does not parse (which matches no Origin authority).
  *
- *  The port is kept verbatim and is `''` when the header omits it — which is
+ *  The port is kept verbatim and is empty when the header omits it — which is
  *  exactly when a browser also omits it from `Origin` (both drop the scheme's
  *  default port). That symmetry is what lets us compare the two without knowing
  *  our own scheme, which we cannot know behind a TLS-terminating proxy. */
-function authorityOfHost(host: string | undefined): string {
+export function authorityOfHost(host: string | undefined): string {
   if (!host) return '';
+  const hostname = normalizeHostname(host);
+  if (!hostname) return '';
   const port = host.match(/^\[[^\]]*\]:(\d+)$/)?.[1] ?? host.match(/^[^:]*:(\d+)$/)?.[1] ?? '';
-  return `${normalizeHostname(host)}:${port}`;
+  return formatAuthority(hostname, port);
 }
 
-/** The `hostname:port` authority of an `Origin` header, or `null` when it is not
- *  a parseable http(s) URL (the opaque `"null"` origin of a sandboxed iframe, a
- *  `file://` page). `URL.port` is `''` for a scheme's default port, matching
- *  `authorityOfHost`. */
-function authorityOfOrigin(origin: string): string | null {
+/** An `Origin` header parsed once (#577): its normalized hostname, and its
+ *  authority — `null` unless the scheme is http(s) (the opaque `"null"` origin
+ *  of a sandboxed iframe, a `file://` page). Normalized through the same path as
+ *  `hostnameOfHost` so IPv6 and trailing-dot FQDNs compare equal. `null` when
+ *  the header is not a parseable URL. */
+export function parseOrigin(origin: string): { hostname: string; authority: string | null } | null {
   try {
     const u = new URL(origin);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    return `${normalizeHostname(u.hostname)}:${u.port}`;
-  } catch {
-    return null;
-  }
-}
-
-/** The hostname of an `Origin` header, or `null` when it is not a parseable URL
- *  (e.g. the opaque `"null"` origin of a sandboxed iframe). Normalized through
- *  the same path as `hostnameOfHost` so the two compare equal for IPv6 and for
- *  trailing-dot FQDNs. */
-function hostnameOfOrigin(origin: string): string | null {
-  try {
-    return normalizeHostname(new URL(origin).hostname);
+    const hostname = normalizeHostname(u.hostname);
+    const web = u.protocol === 'http:' || u.protocol === 'https:';
+    return { hostname, authority: web ? formatAuthority(hostname, u.port) : null };
   } catch {
     return null;
   }
