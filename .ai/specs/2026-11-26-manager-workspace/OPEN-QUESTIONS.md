@@ -522,3 +522,67 @@ Managers run a 15-minute watch cadence and follow-up turns by default; one per g
 - from: review of PR #2596
 - status: open
 “Workspace” already names `~/.cezar` config and `/api/v1/workspace/*`; a second meaning invites mistakes.
+
+## nv-urls · Which URLs does the new view use?
+- default: /w for the cross-workspace pages (/w/now, /w/tasks, /w/more), /ws/<workspace> for a workspace, /ws/<workspace>/goals/<goal> for a goal
+- options: /w and /ws as built | /w/<workspace>/g/<goal> (map's proposal) | Something else
+- scenario: classic
+- from: cez/78b662fd (shell)
+- status: open
+Workspace ids are generated (UUIDs), so one prefix would also work; two keep the cross-workspace pages from ever sharing a namespace with workspace ids.
+
+## nv-view-value · How is the view choice stored?
+- default: `view: 'classic' | 'new'` in ~/.cezar/ui-state.json, mirrored in the browser; absent means Classic
+- options: Per user on the server (as built) | Per browser only | Per device
+- scenario: classic
+- from: cez/78b662fd (shell)
+- status: open
+One answer for every browser and the phone, like appearance. A deep link always opens the view it names; only a bare launch follows the choice.
+
+## nv-try-entry · Where does Classic offer the new view?
+- default: A “Try the new view” row under the Projects | Manager switch, in the desktop sidebar and the phone drawer
+- options: Sidebar row (as built) | Only in the ⚙ menu | A dismissible banner
+- scenario: classic
+- from: cez/78b662fd (shell)
+- status: open
+The folded icon rail has no entry yet. A Settings › View row is planned with the switch's later polish.
+
+## nv-ws-order · In what order are workspaces listed?
+- default: The order they were created, inactive ones last
+- options: Creation order | Most recent activity first (Manager's order) | Drag to reorder
+- scenario: tour
+- from: cez/78b662fd (shell)
+- status: open
+The prototype keeps a fixed order; Manager's most-recent-first list would make rows jump while you work.
+
+## nv-phone-tab · What is the phone's third tab called?
+- default: Manager, as in the prototype and Classic; it opens the workspace you were in, and the workspace list from inside one
+- options: Manager | Workspaces | Goals
+- scenario: pnav-tabs
+- from: cez/78b662fd (shell)
+- status: open
+Now and Tasks are placeholders in the shell PR; they span every workspace.
+
+## nv-no-managers · What does the new view do with managers turned off (CEZ_MANAGERS=0)?
+- default: The entry is hidden and /w sends you back to Classic
+- options: Hide it (as built) | Show it with a notice
+- scenario: classic
+- from: cez/78b662fd (shell)
+- status: open
+A workspace is a manager, so there is nothing to show without them.
+
+## nv-bare-phone · Does the phone keep its tab bar during onboarding?
+- default: yes: the bare mode drops the desktop sidebar only; the phone keeps Now · Tasks · Manager · More, as the prototype's phoneBar() does on the first run
+- options: Keep the tab bar | Hide it until the first goal exists
+- scenario: first
+- from: cez/78b662fd (shell)
+- status: open
+F7 hid it on its own branch; the prototype keeps it, so the shell keeps it until you decide.
+
+## nv-sidebar-width · How wide is the new view's sidebar?
+- default: Classic's width (264px, resizable, one width shared by both views) instead of the prototype's fixed 268px
+- options: Share Classic's width | Fixed 268px for the new view
+- scenario: classic
+- from: cez/78b662fd (shell)
+- status: open
+A 4px difference; sharing keeps one remembered width when you switch views.
