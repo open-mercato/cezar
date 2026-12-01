@@ -96,6 +96,7 @@ function Review({ plan, onApplied }: { plan: SetupPlanResponse; onApplied: (made
   const skip = useSkipSetup()
   const createManager = useCreateManager()
   const [open, setOpen] = useState<string | null>(null)
+  const [goalOpen, setGoalOpen] = useState<string | null>(null)
   // Everything starts ticked (prototype): the user unticks what should stay as it is.
   const [offGoals, setOffGoals] = useState<ReadonlySet<string>>(new Set())
   const [offItems, setOffItems] = useState<ReadonlySet<string>>(new Set())
@@ -108,6 +109,20 @@ function Review({ plan, onApplied }: { plan: SetupPlanResponse; onApplied: (made
   const openTasks = all.flatMap(({ s }) => s.tasks.map((t) => ({ t, goal: s })))
   const routines = [...all.flatMap(({ s }) => s.routines), ...plan.workspaces.flatMap((ws) => ws.workspaceRoutines)]
   const kept = all.filter(({ ws, s }) => !offGoals.has(sKey(ws, s)))
+  const routineGoals = all.filter(({ s }) => s.reason === 'routine')
+  const keptRoutineGoals = routineGoals.filter(({ ws, s }) => !offGoals.has(sKey(ws, s)))
+  const keptRoutines = keptRoutineGoals.reduce((n, { s }) => n + s.routines.filter((r) => !offItems.has(r.routineId)).length, 0)
+  const sKey2 = (s: SetupSuggestion) => sKey(all.find((x) => x.s === s)!.ws, s)
+  const lineProps: LineProps = {
+    offGoals,
+    offItems,
+    titles,
+    goalOpen,
+    setGoalOpen,
+    onGoal: (k) => setOffGoals(flip(offGoals, k)),
+    onItem: (k) => setOffItems(flip(offItems, k)),
+    onTitle: (k, v) => setTitles({ ...titles, [k]: v }),
+  }
   const linkedTasks = kept.reduce((n, { s }) => n + s.tasks.filter((t) => !offItems.has(tKey(t))).length, 0)
   const foundLine = [
     count(found.projects.length, 'project'),
@@ -145,7 +160,6 @@ function Review({ plan, onApplied }: { plan: SetupPlanResponse; onApplied: (made
 
   return (
     <OnboardingScreen slot="new-view-first-visit">
-      <StepRail steps={[{ id: 'review', label: 'Review what cezar found', state: 'current' }, { id: 'ready', label: 'Ready', state: 'next' }]} />
       <p className="kick">New view · your first visit</p>
       <h2>Set up cezar around your work?</h2>
       <p className="lead">You already use cezar. I can arrange what is here so this view becomes your default. Nothing is deleted, moved off your disk or re-run.</p>
@@ -172,19 +186,30 @@ function Review({ plan, onApplied }: { plan: SetupPlanResponse; onApplied: (made
             ws={ws}
             open={open}
             setOpen={setOpen}
-            offGoals={offGoals}
-            offItems={offItems}
-            titles={titles}
-            onGoal={(k) => setOffGoals(flip(offGoals, k))}
-            onItem={(k) => setOffItems(flip(offItems, k))}
-            onTitle={(k, v) => setTitles({ ...titles, [k]: v })}
+            line={lineProps}
           />
         ))}
+        {routineGoals.length > 0 ? (
+          <>
+            <Row
+              icon={<RepeatIcon className="size-3.5" />}
+              title={keptRoutines ? <>{word(keptRoutines)} {keptRoutines === 1 ? 'automation or job becomes a routine' : 'automations and jobs become routines'}</> : <>No automations moved</>}
+              sub={keptRoutineGoals.length ? `Each belongs to a recurring goal: ${keptRoutineGoals.map(({ s }) => titles[sKey2(s)] ?? s.title).join(', ')}` : 'They keep running as they are'}
+              action={<AdjustButton open={open === 'routines'} onClick={() => setOpen(open === 'routines' ? null : 'routines')} slot="ob-adjust-routines" />}
+            />
+            {open === 'routines' ? (
+              <div className="ob-more">
+                {routineGoals.map(({ ws, s }) => <GoalLine key={sKey(ws, s)} ws={ws} s={s} {...lineProps} />)}
+                <p className="soft small">They run exactly as before: same schedule, same history. Unticked ones stay with their workspace.</p>
+              </div>
+            ) : null}
+          </>
+        ) : null}
         <Row
           icon={<ListIcon className="size-3.5" />}
           title={<>Your {count(found.tasks, 'task')} keep their history</>}
           sub={`${linkedTasks} open ${linkedTasks === 1 ? 'one lands' : 'ones land'} in the goals above; the rest stay in Tasks and in Classic, for the record`}
-          action={<button type="button" className="tbtn" onClick={() => setOpen(open === 'tasks' ? null : 'tasks')} aria-expanded={open === 'tasks'} data-slot="ob-adjust-tasks">{open === 'tasks' ? 'Done' : 'See where'}</button>}
+          action={<AdjustButton open={open === 'tasks'} onClick={() => setOpen(open === 'tasks' ? null : 'tasks')} slot="ob-adjust-tasks" label="See where" />}
         />
         {open === 'tasks' ? (
           <div className="ob-more">
@@ -222,82 +247,109 @@ function goalsOf(ws: SetupWorkspace, offGoals: ReadonlySet<string>, offItems: Re
     .filter((g) => g.tasks.length > 0 || g.routines.length > 0)
 }
 
-function WorkspaceBlock(props: {
-  ws: SetupWorkspace
-  open: string | null
-  setOpen: (key: string | null) => void
+interface LineProps {
   offGoals: ReadonlySet<string>
   offItems: ReadonlySet<string>
   titles: Record<string, string>
+  goalOpen: string | null
+  setGoalOpen: (key: string | null) => void
   onGoal: (key: string) => void
   onItem: (key: string) => void
   onTitle: (key: string, value: string) => void
-}) {
-  const { ws, open, setOpen } = props
-  const projects = ws.projects === 'all' ? 'every project' : ws.projects.join(', ')
-  const routinesLeft = ws.workspaceRoutines.length
-  const kept = ws.suggestions.filter((s) => !props.offGoals.has(sKey(ws, s)))
+}
+
+function AdjustButton({ open, onClick, slot, label = 'Adjust' }: { open: boolean; onClick: () => void; slot: string; label?: string }) {
+  return (
+    <button type="button" className="tbtn" onClick={onClick} aria-expanded={open} data-slot={slot}>
+      {open ? 'Done' : label}
+    </button>
+  )
+}
+
+/** Prototype `obRow` for one workspace: a line, and under Adjust the goals made from its open work. */
+function WorkspaceBlock({ ws, open, setOpen, line }: { ws: SetupWorkspace; open: string | null; setOpen: (key: string | null) => void; line: LineProps }) {
+  const key = `ws:${ws.managerId ?? '__new'}`
+  const goals = ws.suggestions.filter((s) => s.reason !== 'routine')
+  const kept = goals.filter((s) => !line.offGoals.has(sKey(ws, s)))
+  const projects = ws.projects === 'all' ? 'All your projects' : ws.projects.join(', ')
+  const sub = [
+    ws.managerId ? `${projects}; same rules, agent and memory` : `${projects}, write access. Its goals share them, with its rules and agent`,
+    kept.length ? `${word(kept.length).toLowerCase()} ${kept.length === 1 ? 'goal' : 'goals'} from open work: ${kept.map((s) => line.titles[sKey(ws, s)] ?? s.title).join(', ')}` : 'no goals from open work',
+  ].join(' · ')
   return (
     <>
       <Row
         icon={ws.managerId ? <BotIcon className="size-3.5" /> : <HomeIcon className="size-3.5" />}
         title={ws.managerId ? <>Your manager <b>{ws.name}</b> becomes a workspace</> : <>One workspace, <b>{ws.name}</b></>}
-        sub={[
-          ws.managerId ? `Same projects (${projects}), rules and agent` : `${projects === 'every project' ? 'All your projects' : projects}, write access. Its goals share them, with its rules and agent`,
-          ws.memoryCount ? `its ${count(ws.memoryCount, 'memory', 'memories')} stay its own` : '',
-          `${word(kept.length).toLowerCase()} ${kept.length === 1 ? 'goal' : 'goals'} from what is open`,
-          routinesLeft ? `${count(routinesLeft, 'routine')} ${routinesLeft === 1 ? 'stays' : 'stay'} with the workspace` : '',
-        ].filter(Boolean).join(' · ')}
+        sub={sub}
+        action={goals.length ? <AdjustButton open={open === key} onClick={() => setOpen(open === key ? null : key)} slot={`ob-adjust-ws-${ws.managerId ?? 'new'}`} /> : undefined}
       />
-      {ws.suggestions.length === 0 ? (
-        <p className="ob-s" style={{ padding: '0 0 10px 26px' }}>Nothing open to group here{ws.goalCount ? `; its ${count(ws.goalCount, 'goal')} stay as they are` : ''}.</p>
+      {open === key ? (
+        <div className="ob-more">
+          {goals.map((s) => <GoalLine key={sKey(ws, s)} ws={ws} s={s} {...line} />)}
+          {ws.memoryCount ? <p className="soft small">Its {count(ws.memoryCount, 'memory', 'memories')} stay the workspace’s own.</p> : null}
+        </div>
       ) : null}
-      {ws.suggestions.map((s) => {
-        const key = sKey(ws, s)
-        const on = !props.offGoals.has(key)
-        const isOpen = open === key
-        const tasks = s.tasks.filter((t) => !props.offItems.has(tKey(t))).length
-        const routines = s.routines.filter((r) => !props.offItems.has(r.routineId)).length
-        const what = [tasks ? count(tasks, 'task') : '', routines ? count(routines, 'routine') : ''].filter(Boolean).join(' and ')
-        const title = props.titles[key] ?? s.title
-        return (
-          <div key={key}>
-            <div className={`ob-row${on ? '' : ' off'}`} style={{ paddingLeft: 26 }}>
-              <input type="checkbox" checked={on} onChange={() => props.onGoal(key)} aria-label={`Create the goal ${title}`} data-slot={`ob-goal-${s.key}`} />
-              <span className="ob-ic">{s.kind === 'ongoing' ? <RepeatIcon className="size-3.5" /> : <TargetIcon className="size-3.5" />}</span>
-              <span className="grow">
-                <span className="ob-t">{title}</span>
-                <span className="ob-s">
-                  {s.kind === 'ongoing' ? 'Recurring goal' : 'Goal'}{what ? ` with ${what}` : ''} · {s.reason === 'routine' ? `${s.why}: ran as ${s.routines.length === 1 ? 'a job or automation' : 'jobs and automations'} before, and run exactly as before` : s.why}
-                </span>
-              </span>
-              <button type="button" className="tbtn" onClick={() => setOpen(isOpen ? null : key)} aria-expanded={isOpen} data-slot={`ob-adjust-${s.key}`}>{isOpen ? 'Done' : 'Adjust'}</button>
-            </div>
-            {isOpen ? (
-              <div className="ob-more" style={{ marginLeft: 36 }}>
-                <p className="ob-map">
-                  <span className="soft">Name</span>
-                  <input className="inp" style={{ height: 32, fontSize: 13.5 }} value={title} onChange={(e) => props.onTitle(key, e.target.value)} aria-label="Goal name" />
-                </p>
-                {s.tasks.map((t) => (
-                  <label key={tKey(t)} className={`ob-chk${props.offItems.has(tKey(t)) ? ' off' : ''}`}>
-                    <input type="checkbox" checked={!props.offItems.has(tKey(t))} onChange={() => props.onItem(tKey(t))} />
-                    <span className="grow"><span className="ob-map"><span className={`dot ${DOT[t.taskState]}`} />{t.title}</span><span className="ob-s">{t.projectId} · {STATE_WORD[t.taskState]}{t.prNumber ? ` · #${t.prNumber}` : ''}</span></span>
-                  </label>
-                ))}
-                {s.routines.map((r) => (
-                  <label key={r.routineId} className={`ob-chk${props.offItems.has(r.routineId) ? ' off' : ''}`}>
-                    <input type="checkbox" checked={!props.offItems.has(r.routineId)} onChange={() => props.onItem(r.routineId)} />
-                    <span className="grow"><span>{r.name}</span><span className="ob-s">{r.when} · a routine of “{title}”</span></span>
-                  </label>
-                ))}
-                <p className="soft small">Unticked ones stay where they are. Nothing is re-run or deleted.</p>
-              </div>
-            ) : null}
-          </div>
-        )
-      })}
     </>
+  )
+}
+
+/** One suggested goal: tick it, and Adjust its name and what goes in it. */
+function GoalLine({ ws, s, ...line }: { ws: SetupWorkspace; s: SetupSuggestion } & LineProps) {
+  const key = sKey(ws, s)
+  const on = !line.offGoals.has(key)
+  const isOpen = line.goalOpen === key
+  const title = line.titles[key] ?? s.title
+  const tasks = s.tasks.filter((t) => !line.offItems.has(tKey(t))).length
+  const routines = s.routines.filter((r) => !line.offItems.has(r.routineId)).length
+  const what = [tasks ? count(tasks, 'task') : '', routines ? count(routines, 'routine') : ''].filter(Boolean).join(', ')
+  return (
+    <div>
+      <label className={`ob-chk${on ? '' : ' off'}`}>
+        <input type="checkbox" checked={on} onChange={() => line.onGoal(key)} data-slot={`ob-goal-${s.key}`} />
+        <span className="grow">
+          <span className="ob-map">
+            {s.kind === 'ongoing' ? <RepeatIcon className="size-3 soft" aria-hidden="true" /> : <TargetIcon className="size-3 soft" aria-hidden="true" />}
+            {title}
+          </span>
+          <span className="ob-s">{what ? `${what} · ` : ''}{s.reason === 'routine' ? `in ${ws.name}` : s.why}</span>
+        </span>
+        <button
+          type="button"
+          className="tbtn"
+          style={{ fontSize: 12.5, padding: 0 }}
+          onClick={(e) => {
+            e.preventDefault()
+            line.setGoalOpen(isOpen ? null : key)
+          }}
+          aria-expanded={isOpen}
+          data-slot={`ob-adjust-${s.key}`}
+        >
+          {isOpen ? 'Done' : 'Adjust'}
+        </button>
+      </label>
+      {isOpen ? (
+        <div className="ob-more" style={{ marginLeft: 22 }}>
+          <p className="ob-map">
+            <span className="soft">Name</span>
+            <input className="inp" style={{ height: 30, fontSize: 13 }} value={title} onChange={(e) => line.onTitle(key, e.target.value)} aria-label="Goal name" />
+          </p>
+          {s.tasks.map((t) => (
+            <label key={tKey(t)} className={`ob-chk${line.offItems.has(tKey(t)) ? ' off' : ''}`}>
+              <input type="checkbox" checked={!line.offItems.has(tKey(t))} onChange={() => line.onItem(tKey(t))} />
+              <span className="grow"><span className="ob-map"><span className={`dot ${DOT[t.taskState]}`} />{t.title}</span><span className="ob-s">{t.projectId} · {STATE_WORD[t.taskState]}{t.prNumber ? ` · #${t.prNumber}` : ''}</span></span>
+            </label>
+          ))}
+          {s.routines.map((r) => (
+            <label key={r.routineId} className={`ob-chk${line.offItems.has(r.routineId) ? ' off' : ''}`}>
+              <input type="checkbox" checked={!line.offItems.has(r.routineId)} onChange={() => line.onItem(r.routineId)} />
+              <span className="grow"><span>{r.name}</span><span className="ob-s">{r.when}</span></span>
+            </label>
+          ))}
+          <p className="soft small">Unticked ones stay where they are. Nothing is re-run or deleted.</p>
+        </div>
+      ) : null}
+    </div>
   )
 }
 

@@ -124,7 +124,7 @@ export function NewViewFirstRun({ note }: { note?: string | undefined }) {
         </div>
       ) : null}
       {step === 'done' ? (
-        result ? <Finished result={result} onOpen={() => navigate(workspacePath(result.workspaceId), { replace: true })} onGoal={() => navigate(goalPath(result.workspaceId, result.goalId), { replace: true })} /> : <Lost onRestart={() => go('goal')} />
+        result ? <Finished result={result} onOpen={() => navigate(goalPath(result.workspaceId, result.goalId), { replace: true })} onWorkspace={() => navigate(workspacePath(result.workspaceId), { replace: true })} /> : <Lost onRestart={() => go('goal')} />
       ) : null}
     </OnboardingScreen>
   )
@@ -132,8 +132,8 @@ export function NewViewFirstRun({ note }: { note?: string | undefined }) {
 
 const AUTO_OPEN_MS = 4_000
 
-/** What Start made, said once; then the workspace opens with its sidebar and the new goal in it. */
-function Finished({ result, onOpen, onGoal }: { result: FirstRunResult; onOpen: () => void; onGoal: () => void }) {
+/** What Start made, said once; then the new goal opens on its own chat (prototype `first`; decided 1 Dec). */
+function Finished({ result, onOpen, onWorkspace }: { result: FirstRunResult; onOpen: () => void; onWorkspace: () => void }) {
   const [paused, setPaused] = useState(false)
   useEffect(() => {
     if (paused) return
@@ -159,10 +159,10 @@ function Finished({ result, onOpen, onGoal }: { result: FirstRunResult; onOpen: 
         <p>{tick}<span>First goal <b>{result.goalTitle}</b></span></p>
       </div>
       <div className="ob-acts">
-        <button type="button" className="btn btn-primary" onClick={onOpen} data-slot="first-open">Open the workspace</button>
-        <button type="button" className="btn btn-ghost" onClick={onGoal} data-slot="first-open-goal">Open the goal</button>
+        <button type="button" className="btn btn-primary" onClick={onOpen} data-slot="first-open-goal">Open the goal</button>
+        <button type="button" className="btn btn-ghost" onClick={onWorkspace} data-slot="first-open">Open the workspace</button>
       </div>
-      <p className="soft small">{paused ? 'Take your time.' : 'Opening the workspace in a moment…'}</p>
+      <p className="soft small">{paused ? 'Take your time.' : 'Opening its chat in a moment…'}</p>
     </div>
   )
 }
