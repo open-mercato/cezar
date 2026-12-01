@@ -92,6 +92,10 @@ if (scenario === 'first') {
       const goalIds = writeGoals(goalsStore, managerId, goals);
       summary.push(`${managerId}: ${goalIds.length} goals (${goalIds.join(', ')})`);
     }
+    // A user who already works in goals has had their first visit: `/w` opens a workspace, and More ›
+    // First-visit setup can still show the review.
+    writeFileSync(join(home, 'new-view-setup.json'), `${JSON.stringify({ version: 1, status: 'skipped', at: new Date().toISOString(), created: [] })}\n`);
+    summary.push('first-visit setup: already done (skipped)');
   } else {
     summary.push('goals: none (onboarding / migration)');
   }
