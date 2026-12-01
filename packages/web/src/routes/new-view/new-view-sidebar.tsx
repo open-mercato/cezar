@@ -1,14 +1,53 @@
-import { BotIcon, CheckIcon, PlusIcon, RepeatIcon, SearchIcon, SettingsIcon, SmartphoneIcon, TargetIcon } from 'lucide-react'
-import { memo, useMemo, type ReactNode } from 'react'
-import { Link, useLocation } from 'react-router'
+import {
+  BotIcon,
+  CheckIcon,
+  ListChecksIcon,
+  MonitorIcon,
+  MoonIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  RepeatIcon,
+  SearchIcon,
+  SettingsIcon,
+  SmartphoneIcon,
+  StarIcon,
+  SunIcon,
+  TargetIcon,
+} from 'lucide-react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
+import { Link, NavLink, useLocation } from 'react-router'
 
 import { useManagers } from '@/api/managers'
-import { useHealth, useWorkspaceConfig } from '@/api/queries'
+import {
+  useHealth,
+  useProviderStatus,
+  useStarCount,
+  useWorkspaceConfig,
+  useWorkspaceUiState,
+} from '@/api/queries'
 import { BrandLockup } from '@/components/brand-mark'
 import { openCommandPalette } from '@/components/command-palette'
+import { WhatsNewNavItem } from '@/components/first-run'
+import { HostUsageWidget } from '@/components/host-usage-widget'
 import { Kbd } from '@/components/kbd'
+import { SelfUpdateDialog } from '@/components/self-update-dialog'
+import { StatusDot } from '@/components/status-dot'
+import { useTheme } from '@/components/theme-provider'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { isInactive, managerAttention, managerRowPreview, MANAGER_ATTENTION_TEXT } from '@/lib/managers'
+import { whatsNewHasUnseen } from '@/lib/onboarding'
+import { CEZAR_REPO_URL, formatStarCount } from '@/lib/star-promo'
+import type { Theme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
@@ -17,6 +56,7 @@ import { useWorkspaceGoals, type ShellGoal } from './goals-source'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { doneGoalsPath, goalIdOf, goalPath, routinesPath, workspaceIdOf, workspacePath } from './paths'
+import { useSwitchView } from './view-preference'
 
 /** Workspaces keep their place (prototype: a fixed order), unlike Manager's most-recent-first list. */
 export function orderWorkspaces(managers: readonly ManagerSummary[]): ManagerSummary[] {
@@ -156,21 +196,213 @@ function SubRow({ to, current, icon, label, count, needs, onNavigate }: { to: st
   )
 }
 
-/** Footer (prototype `footStatus()`): agents, phone, settings. Global settings are Classic's own pages. */
+const THEMES: ReadonlyArray<{ value: Theme; label: string; Icon: typeof MonitorIcon }> = [
+  { value: 'system', label: 'System', Icon: MonitorIcon },
+  { value: 'dark', label: 'Dark', Icon: MoonIcon },
+  { value: 'light', label: 'Light', Icon: SunIcon },
+]
+
+/**
+ * Footer (prototype `footStatus()` & `moreMenu()`):
+ * - Far left: Agents and accounts icon (with a subtle dot when no agent is ready).
+ * - Right: Phone icon and the Settings / More menu (NO Tools submenu).
+ */
 export function NewViewSidebarFooter({ onNavigate }: { onNavigate?: (() => void) | undefined }) {
-  const item = (to: string, label: string, Icon: typeof SettingsIcon) => (
-    <IconTooltip label={label} side="top">
-      <Link to={to} aria-label={label} onClick={onNavigate} className="flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
-        <Icon className="size-4" aria-hidden="true" />
-      </Link>
-    </IconTooltip>
+  const [updaterOpen, setUpdaterOpen] = useState(false)
+  const { theme, setTheme } = useTheme()
+  const switchView = useSwitchView()
+  const health = useHealth().data
+  const workspaceConfig = useWorkspaceConfig().data
+  const branding = workspaceConfig?.branding
+  const brandName = branding?.name ?? 'cezar'
+  const customBranding = branding !== undefined && (branding.name !== 'cezar' || branding.logoUrl !== null)
+  const starCount = useStarCount(!customBranding && workspaceConfig !== undefined).data?.count ?? null
+  const providers = useProviderStatus().data
+  const noAgentReady =
+    providers !== undefined &&
+    providers.providers.length > 0 &&
+    !providers.providers.some((provider) => provider.status === 'connected')
+
+  const uiState = useWorkspaceUiState().data
+  const [now] = useState(() => Date.now())
+  const whatsNewUnseen = whatsNewHasUnseen(
+    uiState?.onboarding,
+    { designMode: health?.capabilities.designMode, automations: health?.capabilities.automations },
+    now,
   )
+
+  const version = health?.version ?? null
+  const latestVersion = health?.latestVersion ?? null
+  const updateAvailable = Boolean(version && latestVersion && latestVersion !== version)
+  const phonePairing = health?.capabilities.phonePairing !== false
+
   return (
     <div data-slot="new-view-sidebar-footer" className="flex items-center gap-0.5 px-3.5 pt-3 pb-2.5">
-      {item('/settings/global/agents', 'Agents and accounts', BotIcon)}
+      <IconTooltip label={noAgentReady ? 'Agents and accounts (none signed in)' : 'Agents and accounts'} side="top">
+        <Link
+          to="/settings/global/agents"
+          data-slot="new-view-agents-btn"
+          aria-label={noAgentReady ? 'Agents and accounts, none signed in' : 'Agents and accounts'}
+          onClick={onNavigate}
+          className="relative flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          <BotIcon className="size-4" aria-hidden="true" />
+          {noAgentReady ? (
+            <span
+              aria-hidden="true"
+              className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-pending"
+            />
+          ) : null}
+        </Link>
+      </IconTooltip>
+
       <span className="flex-1" />
-      {item('/settings/global/phones', 'Your phone', SmartphoneIcon)}
-      {item('/settings/global', 'Settings', SettingsIcon)}
+
+      {phonePairing ? (
+        <IconTooltip label="Your phone" side="top">
+          <Link
+            to="/settings/global/phones"
+            data-slot="new-view-phone-btn"
+            aria-label="Your phone"
+            onClick={onNavigate}
+            className="flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            <SmartphoneIcon className="size-4" aria-hidden="true" />
+          </Link>
+        </IconTooltip>
+      ) : null}
+
+      <DropdownMenu>
+        <IconTooltip label="Settings and more" side="top">
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              data-slot="new-view-more-btn"
+              aria-label={updateAvailable ? 'Settings and more, an update is available' : 'Settings and more'}
+              className="relative flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            >
+              <SettingsIcon className="size-4" aria-hidden="true" />
+              {updateAvailable || whatsNewUnseen ? (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'absolute top-1.5 right-1.5 size-1.5 rounded-full',
+                    updateAvailable ? 'bg-pending' : 'bg-violet',
+                  )}
+                />
+              ) : null}
+            </button>
+          </DropdownMenuTrigger>
+        </IconTooltip>
+
+        <DropdownMenuContent
+          side="top"
+          align="end"
+          data-slot="new-view-more-content"
+          className="w-64 max-w-[calc(100vw-2rem)]"
+        >
+          <DropdownMenuItem
+            data-slot="new-view-more-switch-classic"
+            onSelect={() => {
+              onNavigate?.()
+              switchView('classic')
+            }}
+            className="items-start gap-2.5 py-2 text-ui"
+          >
+            <ListChecksIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium text-foreground">Switch to Classic view</span>
+              <span className="block text-meta text-muted-foreground">You can come back any time</span>
+            </span>
+          </DropdownMenuItem>
+
+          <DropdownMenuSeparator />
+
+          <DropdownMenuLabel className="eyebrow px-2 pt-1.5 pb-1 text-meta font-semibold text-soft-foreground">
+            This machine
+          </DropdownMenuLabel>
+          <div data-slot="new-view-more-host" className="px-1 pb-1">
+            <HostUsageWidget />
+          </div>
+
+          <DropdownMenuSeparator />
+
+          <DropdownMenuItem asChild className="text-ui">
+            <NavLink to="/settings/global" onClick={onNavigate}>
+              <SettingsIcon aria-hidden="true" />
+              Global Settings
+            </NavLink>
+          </DropdownMenuItem>
+
+          <WhatsNewNavItem menuItem />
+
+          {starCount !== null ? (
+            <DropdownMenuItem asChild className="text-ui">
+              <a
+                href={CEZAR_REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`Star cezar on GitHub — ${starCount.toLocaleString()} stars`}
+              >
+                <StarIcon aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate">Star cezar on GitHub</span>
+                <span className="shrink-0 text-label text-soft-foreground tabular-nums">
+                  {formatStarCount(starCount)}
+                </span>
+              </a>
+            </DropdownMenuItem>
+          ) : null}
+
+          {version ? (
+            <DropdownMenuItem
+              data-slot="new-view-more-version"
+              onSelect={() => setUpdaterOpen(true)}
+              className="text-ui"
+            >
+              <RefreshCwIcon aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate font-mono">v{version}</span>
+              {updateAvailable ? (
+                <span className="inline-flex shrink-0 items-center gap-1 text-micro font-medium text-pending-strong">
+                  <StatusDot tone="pending" className="size-1.5" />
+                  v{latestVersion}
+                </span>
+              ) : (
+                <span className="shrink-0 text-meta text-muted-foreground">Up to date</span>
+              )}
+            </DropdownMenuItem>
+          ) : null}
+
+          <DropdownMenuSeparator />
+
+          <DropdownMenuLabel className="eyebrow px-2 pt-1.5 pb-1 text-meta font-semibold text-soft-foreground">
+            Theme
+          </DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={theme}
+            onValueChange={(value) => setTheme(value as Theme)}
+            data-slot="theme-toggle"
+            data-theme-pref={theme}
+            className="grid grid-cols-3 gap-1 px-1 pb-1"
+          >
+            {THEMES.map(({ value, label, Icon }) => (
+              <DropdownMenuRadioItem
+                key={value}
+                value={value}
+                data-theme={value}
+                className={cn(
+                  'flex-col justify-center gap-1 rounded-md px-1 py-2 text-micro text-muted-foreground [&>span:first-child]:hidden',
+                  'data-[state=checked]:bg-muted data-[state=checked]:text-foreground data-[state=checked]:ring-1 data-[state=checked]:ring-border',
+                )}
+              >
+                <Icon className="size-4" aria-hidden="true" />
+                {label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {updaterOpen ? <SelfUpdateDialog open={updaterOpen} onOpenChange={setUpdaterOpen} brandName={brandName} /> : null}
     </div>
   )
 }

@@ -11,13 +11,16 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals } from './goals-source'
+import { GoalSettingsPage } from './goal-settings-page'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
 import { RoutinesPage } from './routines-page'
 import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
-import { NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
+import { goalSettingsPath, NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
+import { WorkflowDetailPage } from './workflow-page'
+import { WorkspaceSettingsPage } from './workspace-settings-page'
 
 /** Every new-view page. Mounted under `/w/*` and `/ws/*` by `AppRoutes`; later stack PRs replace the placeholders. */
 export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
@@ -27,6 +30,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route path="now" element={<PlaceholderTab title="Now" icon={<CircleDotIcon />} text="What needs you, across your workspaces." />} />
       <Route path="tasks" element={<NewViewTasksTab />} />
       <Route path="more" element={<MoreTab />} />
+      <Route path="workflows/:workflowName" element={<StandaloneWorkflowRoute />} />
       <Route path="*" element={<Navigate to={NEW_VIEW_HOME} replace />} />
     </Routes>
   ) : (
@@ -34,12 +38,27 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route path=":workspaceId" element={<WorkspaceScope page="brief" />} />
       <Route path=":workspaceId/goals/new" element={<WorkspaceScope page="new-goal" />} />
       <Route path=":workspaceId/goals/:goalId" element={<WorkspaceScope page="goal" />} />
+      <Route path=":workspaceId/goals/:goalId/settings" element={<WorkspaceScope page="goal-settings" />} />
       <Route path=":workspaceId/routines" element={<WorkspaceScope page="routines" />} />
       <Route path=":workspaceId/done" element={<WorkspaceScope page="done" />} />
       <Route path=":workspaceId/settings" element={<WorkspaceScope page="settings" />} />
+      <Route path=":workspaceId/workflows/new" element={<WorkspaceScope page="workflow-new" />} />
+      <Route path=":workspaceId/workflows/:workflowName" element={<WorkspaceScope page="workflow" />} />
       <Route path="*" element={<Navigate to={NEW_VIEW_HOME} replace />} />
     </Routes>
   )
+}
+
+/** Reached from outside a workspace URL (for example a task header's workflow chip). */
+function StandaloneWorkflowRoute() {
+  const { workflowName = '' } = useParams()
+  const { workspaces } = useWorkspaces()
+  const remembered = rememberedWorkspace()
+  const workspace =
+    (remembered ? workspaces.find((candidate) => candidate.id === remembered) : undefined) ??
+    workspaces[0] ??
+    null
+  return <WorkflowDetailPage workspace={workspace} mode="view" workflowName={workflowName} />
 }
 
 /** `/w`: a phone lists the workspaces (the Manager tab's list); desktop opens the last one. */
@@ -90,11 +109,20 @@ function NewViewHome() {
   )
 }
 
-type WorkspacePage = 'brief' | 'new-goal' | 'goal' | 'routines' | 'done' | 'settings'
+type WorkspacePage =
+  | 'brief'
+  | 'new-goal'
+  | 'goal'
+  | 'goal-settings'
+  | 'routines'
+  | 'done'
+  | 'settings'
+  | 'workflow'
+  | 'workflow-new'
 
 /** Resolves `:workspaceId` to its manager once, for every workspace page. */
 function WorkspaceScope({ page }: { page: WorkspacePage }) {
-  const { workspaceId = '', goalId = '' } = useParams()
+  const { workspaceId = '', goalId = '', workflowName = '' } = useParams()
   const { workspaces, loading } = useWorkspaces()
   if (loading) return <ScreenLoading label="Loading workspace…" />
   const workspace = workspaces.find((candidate) => candidate.id === workspaceId)
@@ -108,10 +136,20 @@ function WorkspaceScope({ page }: { page: WorkspacePage }) {
       />
     )
   }
-  return <WorkspacePageBody workspace={workspace} page={page} goalId={goalId} />
+  return <WorkspacePageBody workspace={workspace} page={page} goalId={goalId} workflowName={workflowName} />
 }
 
-function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSummary; page: WorkspacePage; goalId: string }) {
+function WorkspacePageBody({
+  workspace,
+  page,
+  goalId,
+  workflowName,
+}: {
+  workspace: ManagerSummary
+  page: WorkspacePage
+  goalId: string
+  workflowName: string
+}) {
   const { goals, available } = useWorkspaceGoals(workspace.id)
   const home = workspacePath(workspace.id)
   const upToWorkspace = { to: home, label: workspace.name }
@@ -120,6 +158,18 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
       <Link to={workspaceSettingsPath(workspace.id)}><SettingsIcon aria-hidden="true" /></Link>
     </Button>
   )
+  if (page === 'settings') {
+    return <WorkspaceSettingsPage workspace={workspace} />
+  }
+  if (page === 'goal-settings') {
+    return <GoalSettingsPage workspace={workspace} goalId={goalId} />
+  }
+  if (page === 'workflow') {
+    return <WorkflowDetailPage workspace={workspace} mode="view" workflowName={workflowName} />
+  }
+  if (page === 'workflow-new') {
+    return <WorkflowDetailPage workspace={workspace} mode="new" />
+  }
   if (page === 'brief') {
     return (
       <NewViewPage
@@ -141,8 +191,20 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
   if (page === 'goal') {
     const goal = goals.find((candidate) => candidate.id === goalId)
     const Icon = goal?.kind === 'recurring' ? RepeatIcon : TargetIcon
+    const goalSettingsAction = goal ? (
+      <Button asChild variant="ghost" size="icon-sm" aria-label={`Settings for ${goal.title}`} title="Goal settings">
+        <Link to={goalSettingsPath(workspace.id, goal.id)}><SettingsIcon aria-hidden="true" /></Link>
+      </Button>
+    ) : undefined
     return (
-      <NewViewPage title={goal?.title ?? 'Goal'} subtitle={workspace.name} leading={<Icon className="size-4 text-muted-foreground" aria-hidden="true" />} back={upToWorkspace} slot="new-view-goal-page">
+      <NewViewPage
+        title={goal?.title ?? 'Goal'}
+        subtitle={workspace.name}
+        leading={<Icon className="size-4 text-muted-foreground" aria-hidden="true" />}
+        actions={goalSettingsAction}
+        back={upToWorkspace}
+        slot="new-view-goal-page"
+      >
         {available && !goal ? <Coming title="This goal is gone" text="It was deleted, or the link is from another computer." /> : <Coming title="The goal" text="Its chat, its tasks and pull requests, and the routines that serve it." />}
       </NewViewPage>
     )
@@ -151,10 +213,9 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
   return <WorkspaceSubPage workspace={workspace} page={page} />
 }
 
-const SUB_PAGES: Record<Exclude<WorkspacePage, 'brief' | 'goal' | 'routines'>, { title: string; text: string }> = {
+const SUB_PAGES: Record<'new-goal' | 'done', { title: string; text: string }> = {
   'new-goal': { title: 'New goal', text: 'Say what you want done; it comes back as a goal you confirm.' },
   done: { title: 'Done goals', text: 'Goals you finished, with what they produced.' },
-  settings: { title: 'Settings', text: 'Projects, agent, merge proposals, rules, routines and the workflows of each project.' },
 }
 
 /** A workspace's sub-page placeholder, under the workspace crumb its real page will have. */

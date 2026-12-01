@@ -16,6 +16,7 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SmartphoneIcon,
+  SparklesIcon,
   TagIcon,
 } from 'lucide-react'
 import type { ComponentType, SVGProps } from 'react'
@@ -40,6 +41,7 @@ import { TrackerSection } from './tracker-section'
 import { ProjectSecretsSection } from './secrets-section'
 import { WebhooksSection } from './webhooks-section'
 import { IntegrationsSection } from './integrations-section'
+import { ViewSection } from './view-section'
 
 /**
  * The Settings section registry (R6 Step 1.3, spec §"Settings"): the ONE place a section is
@@ -55,6 +57,7 @@ import { IntegrationsSection } from './integrations-section'
  */
 
 export type SettingsSectionId =
+  | 'view'
   | 'bookmarklets'
   | 'appearance'
   | 'accounts'
@@ -209,6 +212,15 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     scope: 'project',
   },
   // ---- global scope (`/settings/global/…`), "You": the person at the keyboard --------------
+  {
+    id: 'view',
+    title: 'View',
+    description: 'Switch between Classic and the new workspace view.',
+    icon: SparklesIcon,
+    component: ViewSection,
+    scope: 'global',
+    group: 'you',
+  },
   {
     id: 'appearance',
     title: 'Appearance',

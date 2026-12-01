@@ -12,7 +12,9 @@ import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
 import { ManagerBackLink } from '../manager/manager-back-link'
 import { cloneElement, Fragment, isValidElement, memo, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { RunTagChips, RunTagsEditor } from '@/components/run-tags'
-import { Link, useNavigate } from '@/lib/project-router'
+import { Link as RouterLink } from 'react-router'
+import { Link, useActiveProjectId, useNavigate } from '@/lib/project-router'
+import { standaloneWorkflowPath } from '@/routes/new-view/paths'
 
 import {
   useConfig,
@@ -846,6 +848,7 @@ function MetaRow({
   // #526: the issue chip may be synthesized from the CEZ:ISSUE marker, and the only repository
   // such a link may name is the one on screen — never the transcript's.
   const repoBase = useProjectRepoBase()
+  const activeProjectId = useActiveProjectId()
   const phoneOnly = 'md:hidden'
   // Behind the phone's "Show run details" until it is opened; always shown on desktop.
   const desktopOnly = detailsOpen ? undefined : 'max-md:hidden'
@@ -854,10 +857,23 @@ function MetaRow({
   else if (quietWord) parts.push(<QuietStatusWord key="status" word={quietWord} title={idleClosedDetail(run)} className={phoneOnly} />)
   // `workflowLabel` so an inline chain shows its first step's name, not the bare "(planned)"
   // placeholder — which reads like a status next to the live status chip.
+  const isNamedWorkflow = Boolean(run.workflow && !run.workflow.startsWith('('))
   parts.push(
-    <span key="workflow" className={desktopOnly}>
-      {workflowLabel(run)}
-    </span>,
+    isNamedWorkflow ? (
+      <RouterLink
+        key="workflow"
+        to={standaloneWorkflowPath(run.workflow, activeProjectId ?? undefined)}
+        data-slot="run-workflow-chip"
+        className={cn(desktopOnly, 'underline-offset-4 hover:text-foreground hover:underline')}
+        title={`Open workflow ${run.workflow}`}
+      >
+        {workflowLabel(run)}
+      </RouterLink>
+    ) : (
+      <span key="workflow" className={desktopOnly}>
+        {workflowLabel(run)}
+      </span>
+    ),
   )
   if (run.steps.length > 0) {
     const tally = stepTally(run.steps)

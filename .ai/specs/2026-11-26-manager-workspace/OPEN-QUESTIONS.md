@@ -107,6 +107,26 @@ Pausing can be undone and loses nothing. Overlaps are found by the same workflow
 - status: open
 A routine added for a goal is linked to that goal at once, so its reports belong to the goal once goal chats receive them.
 
-# Open Questions — Manager Workspace Data Layer
+## settings-timed-pause · Does workspace pause support timed durations ("for an hour", "until tomorrow")?
+- default: Pause until resumed (`active: false`), reusing the existing manager deactivation toggle
+- options: Pause until resumed | Add a `pausedUntil` wake timer on managers
+- scenario: pause
+- from: cez/nv-settings-workflows
+- status: open
+The manager store currently persists `active: boolean`. Reusing it avoids adding a new wake-timer field now; timed pause can layer on top later.
 
-Decisions made during the data-layer build while the user is away. Each entry records the question, the sensible default chosen, and why.
+## wf-capabilities-edit · Are workflow capabilities edited as flags or derived from step tools?
+- default: Displayed as server-derived badges (Read only, Pushes a branch, Opens pull requests, Posts on GitHub); the editor offers Standard vs Read only (`allowedTools: ['Read', 'Grep', 'Glob', 'LS']`)
+- options: Standard vs Read only mapped to step tools | Independent capability flags stored in workflow YAML
+- scenario: workflows
+- from: cez/nv-settings-workflows
+- status: open
+Keeps what the UI promises honest with what the runner and `workflows/capabilities.ts` actually enforce.
+
+## wf-v2-graph-edit · How should the new view edit `version: 2` graph workflows?
+- default: Show derived steps and capabilities, with "Open in graph editor" as primary and "Edit as steps" secondary
+- options: Open in graph editor as primary | Always edit as linear steps
+- scenario: workflows
+- from: cez/nv-settings-workflows
+- status: open
+Prevents flattening a branched v2 graph workflow into a linear v1 chain while still letting users inspect every workflow from one place.
