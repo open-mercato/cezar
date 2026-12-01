@@ -7,6 +7,7 @@ import { useWorkspaceConfig } from '@/api/queries'
 import { BrandLockup } from '@/components/brand-mark'
 import { openCommandPalette } from '@/components/command-palette'
 import { isInactive, managerAttention, managerRowPreview, MANAGER_ATTENTION_TEXT } from '@/lib/managers'
+import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client'
@@ -87,7 +88,7 @@ function WorkspaceRow({ workspace, open, onToggle }: { workspace: ManagerSummary
   const needsYou = attention === 'needs-you'
   return (
     <div data-slot="phone-workspace" data-open={open || undefined} className={cn('flex items-center rounded-xl', open && 'bg-muted')}>
-      <button type="button" onClick={onToggle} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 py-2.5 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+      <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={open ? phoneGoalsId(workspace.id) : undefined} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 py-2.5 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={isInactive(workspace)} className="size-9" sizes="36px" />
         <span className="min-w-0 flex-1">
           <span className={cn('block truncate text-[15.5px] leading-tight', needsYou ? 'font-bold text-foreground' : open ? 'font-medium text-foreground' : 'font-medium text-muted-foreground')}>
@@ -104,15 +105,19 @@ function WorkspaceRow({ workspace, open, onToggle }: { workspace: ManagerSummary
   )
 }
 
+const phoneGoalsId = (workspaceId: string) => `phone-goals-${workspaceId}`
+
 const GOAL_ROW = 'flex w-full items-start gap-3 border-b border-border px-1 py-[9px] text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
 function OpenGoals({ workspaceId }: { workspaceId: string }) {
   const goals = useGoals(workspaceId).data?.goals
+  // A minute tick, so a row's clock time turns into a date at midnight without a data update.
+  const now = new Date(useNow(60_000))
   if (!goals) return null
   const open = goals.filter((goal) => goal.status !== 'done')
   const done = goals.length - open.length
   return (
-    <div data-slot="phone-goals" className="mb-1.5 ml-[22px] border-l border-border pl-2">
+    <div id={phoneGoalsId(workspaceId)} data-slot="phone-goals" className="mb-1.5 ml-[22px] border-l border-border pl-2">
       {open.map((goal) => {
         const next = goalNextLine(goal)
         const Icon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
@@ -123,7 +128,7 @@ function OpenGoals({ workspaceId }: { workspaceId: string }) {
               <span className={cn('block text-body', next ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
               {next ? <span className="mt-0.5 block text-[12.5px] font-semibold text-foreground">{next}</span> : null}
             </span>
-            <span className="shrink-0 text-label whitespace-nowrap text-soft-foreground tabular-nums">{goalRowTime(goal.updatedAt)}</span>
+            <span className="shrink-0 text-label whitespace-nowrap text-soft-foreground tabular-nums">{goalRowTime(goal.updatedAt, now)}</span>
           </Link>
         )
       })}

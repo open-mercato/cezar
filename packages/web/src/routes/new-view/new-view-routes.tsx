@@ -31,7 +31,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route index element={<NewViewHome />} />
       <Route path="now" element={<PlaceholderTab title="Now" icon={<CircleDotIcon />} text="What needs you, across your workspaces." />} />
       <Route path="tasks" element={<NewViewTasksTab />} />
-      <Route path="more" element={<MoreTab />} />
+      <Route path="more" element={<PhoneMore />} />
       <Route path="welcome" element={<NewViewFirstRun />} />
       <Route path="setup" element={<NewViewFirstVisit />} />
       <Route path="*" element={<Navigate to={NEW_VIEW_HOME} replace />} />
@@ -181,9 +181,4 @@ function Coming({ title, text, children }: { title: string; text: string; childr
       {children ? <div className="mt-3 flex flex-wrap gap-2">{children}</div> : null}
     </div>
   )
-}
-
-/** The phone's More tab (prototype `phoneMore()`): the view switch first, then settings and theme. */
-function MoreTab() {
-  return <PhoneMore />
 }
