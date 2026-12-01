@@ -211,12 +211,52 @@ Routines are linked, never edited: they keep their schedule, enabled state and h
 Goals the user made later, and links the user changed by hand inside a setup goal, go with that goal on undo.
 
 ## nv-first-run-goal-landing · Where does Start land on the first run?
-- default: On the workspace page, with the first goal in its sidebar and the outcome as the goal's first chat message
+- default: The new goal's page, on its own chat, after a short "Your workspace is ready" summary (prototype)
 - options: The workspace page | The new goal's page (prototype)
 - scenario: first-ready
 - from: cez/nv-first-run (F7)
+- status: decided
+Decided 1 Dec: follow the prototype. The summary also offers "Open the workspace".
+
+## nv-first-run-steps · Does the first run show a step rail and a GitHub step?
+- default: Yes: Agent · GitHub · First goal, with Back and the done steps clickable; GitHub is skippable, and a signed-in agent or GitHub shows as done
+- options: Agent · GitHub · First goal | Agent · Goal (prototype) | No rail when the agent is already signed in (prototype first-ready)
+- scenario: first
+- from: cez/nv-first-run (F7)
 - status: open
-The build brief asked for the workspace page. Branch per project (prototype's HEAD select) and the agent select are not built: the workspace uses each project's checked-out branch and the default agent.
+The prototype has no GitHub step and shows its rail only when sign-in is needed. The step lives in the URL (`?step=`), so the browser's Back works too.
+
+## nv-first-run-branch · What does the branch picked on the first run change?
+- default: It is saved on the workspace (`projectBranches`) and shown; tasks still start from the project's configured base branch until the manager engine reads it
+- options: Save only, for now | Start the workspace's tasks from it | Set the project's base branch (Classic sees it too)
+- scenario: first-ready
+- from: cez/nv-first-run (F7)
+- status: open
+No run input takes a start branch yet, and changing the project's own base would change Classic.
+
+## nv-first-run-agent · What does the agent picked on the first run set?
+- default: The workspace's own agent and the agent its tasks run on (`runner`, `taskRunner`, `agentProfile`)
+- options: Both | The workspace's agent only
+- scenario: first-ready
+- from: cez/nv-first-run (F7)
+- status: open
+"Add an account…" opens Classic's add-account dialog in place; "Manage agents…" goes back to the Agent step.
+
+## nv-first-run-found-repos · Which repositories does the first run offer?
+- default: Registered projects first, then "Found on this computer" (Classic's repo suggestions: agent CLI history and the browse root), four at a time, one click to add
+- options: Registered and found | Registered only (prototype)
+- scenario: first-ready
+- from: cez/nv-first-run (F7)
+- status: open
+Add project keeps the user in the flow: folder, GitHub clone and new project tick the new project instead of opening it.
+
+## nv-setup-layout · How much does the first-visit review show at once?
+- default: The prototype's compact lines: one per workspace, one for automations and jobs, one for task history; goals and their tasks open under Adjust
+- options: Compact lines (prototype) | Every suggested goal as its own line
+- scenario: ob-auto
+- from: cez/nv-first-run (F7)
+- status: open
+Applying shows a "Set up from what was here" summary, then opens the first workspace.
 
 ## nv-routines-shared-project · Which workspace lists an automation of a project several workspaces share?
 - default: The routines read model lists it in every workspace connected to the project; first-visit setup links it only in the smallest one
