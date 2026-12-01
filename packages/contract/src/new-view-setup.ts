@@ -87,7 +87,7 @@ export const setupPlanResponseSchema = z.object({
   }),
   workspaces: z.array(setupWorkspaceSchema),
   /** Goals the last apply created that still exist; undo removes exactly these. */
-  created: z.array(z.object({ managerId: z.string(), goalId: z.string(), key: z.string() })),
+  created: z.array(z.object({ managerId: z.string(), goalId: z.string(), key: z.string(), title: z.string().optional() })),
 });
 export type SetupPlanResponse = z.infer<typeof setupPlanResponseSchema>;
 

@@ -25,6 +25,9 @@ import { goalPath, NEW_VIEW_HOME, NEW_VIEW_WELCOME, workspacePath } from './path
  */
 export function NewViewFirstVisit() {
   const plan = useSetupPlan()
+  // Held here: applying flips the plan to `applied`, which would otherwise swap the finished state out.
+  const [made, setMade] = useState<Made | null>(null)
+  if (made) return <Applied made={made} />
   if (plan.isPending) {
     return (
       <OnboardingScreen slot="new-view-first-visit">
@@ -44,7 +47,7 @@ export function NewViewFirstVisit() {
     )
   }
   if (plan.data.status !== 'pending') return <SetupDone plan={plan.data} />
-  return <Review plan={plan.data} />
+  return <Review plan={plan.data} onApplied={setMade} />
 }
 
 const DOT: Record<TaskState, string> = {
@@ -87,7 +90,7 @@ interface Made {
   workspaces: Array<{ managerId: string; name: string; goals: Array<{ title: string; kind: 'once' | 'ongoing'; tasks: number; routines: number }> }>
 }
 
-function Review({ plan }: { plan: SetupPlanResponse }) {
+function Review({ plan, onApplied }: { plan: SetupPlanResponse; onApplied: (made: Made) => void }) {
   const navigate = useNavigate()
   const apply = useApplySetup()
   const skip = useSkipSetup()
@@ -98,7 +101,6 @@ function Review({ plan }: { plan: SetupPlanResponse }) {
   const [offItems, setOffItems] = useState<ReadonlySet<string>>(new Set())
   const [titles, setTitles] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
-  const [made, setMade] = useState<Made | null>(null)
   const busy = apply.isPending || skip.isPending || createManager.isPending
 
   const found = plan.found
@@ -128,7 +130,7 @@ function Review({ plan }: { plan: SetupPlanResponse }) {
         summary.workspaces.push({ managerId, name: ws.name, goals: goals.map((g) => ({ title: g.title, kind: g.kind, tasks: g.tasks.length, routines: g.routines.length })) })
       }
       await apply.mutateAsync({ workspaces })
-      setMade(summary)
+      onApplied(summary)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not set it up. Try again.')
     }
@@ -140,8 +142,6 @@ function Review({ plan }: { plan: SetupPlanResponse }) {
     // With workspaces already there, the first goal is one of theirs; otherwise the first run starts one.
     navigate(found.managers > 0 ? NEW_VIEW_HOME : `${NEW_VIEW_WELCOME}?step=goal`, { state: { note } })
   }
-
-  if (made) return <Applied made={made} />
 
   return (
     <OnboardingScreen slot="new-view-first-visit">
@@ -380,7 +380,7 @@ function SetupDone({ plan }: { plan: SetupPlanResponse }) {
             <p key={w.managerId}>
               <CheckCircle2Icon className="ic size-4" aria-hidden="true" />
               <span><b>{w.name}</b>: {plan.created.filter((c) => c.managerId === w.managerId).map((c, i) => (
-                <span key={c.goalId}>{i ? ', ' : ''}<button type="button" className="linkbtn" onClick={() => navigate(goalPath(w.managerId!, c.goalId))}>{c.goalId.replace(/-/g, ' ')}</button></span>
+                <span key={c.goalId}>{i ? ', ' : ''}<button type="button" className="linkbtn" onClick={() => navigate(goalPath(w.managerId!, c.goalId))}>{c.title ?? c.goalId}</button></span>
               ))}</span>
             </p>
           ))}

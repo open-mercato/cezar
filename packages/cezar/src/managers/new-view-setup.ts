@@ -357,7 +357,10 @@ export function planSetup(input: PlanSetupInput): SetupPlanResponse {
     };
   });
 
-  const created = record.created.filter((c) => goalsByManager.get(c.managerId)?.some((g) => g.id === c.goalId));
+  const created = record.created.flatMap((c) => {
+    const goal = goalsByManager.get(c.managerId)?.find((g) => g.id === c.goalId);
+    return goal ? [{ ...c, title: goal.title }] : [];
+  });
   const anything = managers.length > 0 || taskTotal > 0;
   const suggested = workspaces.some((w) => w.suggestions.length > 0);
   const status: SetupStatus = record.status ?? (!anything ? 'new' : suggested ? 'pending' : 'nothing');
