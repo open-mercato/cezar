@@ -20,6 +20,7 @@ import {
   formatDiffComments,
   MESSAGE_TEXT_MAX,
   messageWithReview,
+  newQuoteComment,
   parseDiffComments,
   parseReviewMessage,
   RANGE_EXCERPT_MAX,
@@ -322,6 +323,31 @@ describe('reply quote comments', () => {
     expect(holdsBareQuote([{ ...Q, body: '' }], `\n${Q.excerpt}\n`)).toBe(true)
     // A quote with a note is a comment, not the bare quote Add to chat would make.
     expect(holdsBareQuote([Q], Q.excerpt)).toBe(false)
+  })
+
+  it("names the quoted message in the item header, and reads its ref back for Jump to message", () => {
+    const review = formatDiffComments([{ ...Q, ref: 12 }])
+    expect(review).toContain('- On this passage of your reply (message #12):\n')
+    expect(parseReviewMessage(review)?.items[0]).toMatchObject({ quote: true, ref: 12, excerpt: Q.excerpt, body: Q.body })
+    // A review sent before the ref existed reads back without one (no jump).
+    expect(parseReviewMessage(formatDiffComments([Q]))?.items[0]?.ref).toBeUndefined()
+  })
+
+  it('keeps a valid ref through the stored JSON and drops a malformed one', () => {
+    const stored = JSON.stringify([{ ...Q, ref: 3 }, { ...Q, id: 'n', ref: -1 }, { ...Q, id: 's', ref: '4' }])
+    expect(parseDiffComments(stored)).toEqual([{ ...Q, ref: 3 }, { ...Q, id: 'n' }, { ...Q, id: 's' }])
+  })
+
+  it('builds a quote capped like the run list, keeping its ref', () => {
+    const quote = newQuoteComment({ excerpt: 'x'.repeat(QUOTE_EXCERPT_MAX + 5), body: 'why', ref: 9 })
+    expect(quote).toMatchObject({ kind: 'quote', body: 'why', ref: 9, excerpt: `${'x'.repeat(QUOTE_EXCERPT_MAX)}…` })
+    expect('ref' in newQuoteComment({ excerpt: 'a', body: '' })).toBe(false)
+  })
+
+  it('tells the same passage of two messages apart', () => {
+    const held = [{ ...Q, body: '', ref: 1 }]
+    expect(holdsBareQuote(held, Q.excerpt, 1)).toBe(true)
+    expect(holdsBareQuote(held, Q.excerpt, 2)).toBe(false)
   })
 
   it('sets aside entries of a kind it does not know, for the next save to carry back', () => {

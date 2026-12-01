@@ -1,11 +1,12 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
 
-import { formatDiffComments, type DiffComment } from './diff-comments'
+import { formatDiffComments, type DiffComment, type ReviewItem } from './diff-comments'
+import { QuoteJumpContext } from './review-comments-block'
 import { UserBubble } from './thread-items'
 
 afterEach(cleanup)
@@ -19,14 +20,16 @@ const COMMENT: DiffComment = {
   excerpt: '| `diff-comments` | Changes-tab line comments |',
 }
 
-function renderBubble(text: string) {
+function renderBubble(text: string, jump?: (item: ReviewItem) => void) {
   // The bubble hosts a (here inert) draft hook, which needs a query client.
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter initialEntries={['/tasks/r1']}>
-        <Routes>
-          <Route path="/tasks/:id" element={<UserBubble text={text} />} />
-        </Routes>
+        <QuoteJumpContext.Provider value={jump}>
+          <Routes>
+            <Route path="/tasks/:id" element={<UserBubble text={text} />} />
+          </Routes>
+        </QuoteJumpContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -79,6 +82,21 @@ describe('a sent asset comment in the transcript', () => {
     expect(card.querySelector('[data-slot="review-comment-quote"]')?.textContent).toBe('beats outline')
     expect(card.querySelector('[data-slot="review-comment-body"]')?.textContent).toBe('why?')
     expect(screen.getByText('1 comment on the reply')).not.toBeNull()
+  })
+
+  it('offers Jump to message on a quote that names its message, when the view can jump', () => {
+    const jump = vi.fn()
+    renderBubble(formatDiffComments([{ kind: 'quote', id: 'q', excerpt: 'beats outline', body: '', ref: 5 }]), jump)
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to message: beats outline' }))
+    expect(jump).toHaveBeenCalledWith(expect.objectContaining({ quote: true, ref: 5, excerpt: 'beats outline' }))
+  })
+
+  it('offers no jump for a quote without a ref, nor in a view that cannot jump', () => {
+    renderBubble(formatDiffComments([{ kind: 'quote', id: 'q', excerpt: 'beats outline', body: '' }]), vi.fn())
+    expect(screen.queryByRole('button', { name: /Jump to message/ })).toBeNull()
+    cleanup()
+    renderBubble(formatDiffComments([{ kind: 'quote', id: 'q', excerpt: 'beats outline', body: '', ref: 5 }]))
+    expect(screen.queryByRole('button', { name: /Jump to message/ })).toBeNull()
   })
 
   it('renders an Add-to-chat quote without an empty note', () => {

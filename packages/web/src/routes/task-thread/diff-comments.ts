@@ -59,6 +59,9 @@ export interface QuoteComment {
   /** The selected text, as selected. */
   excerpt: string
   body: string
+  /** The quoted message, for Jump to message: the task thread's turn seq, the manager chat's
+   *  message seq. Absent when the message has none (a turn without a seq). */
+  ref?: number
 }
 
 export type NewQuoteComment = Omit<QuoteComment, 'id' | 'kind'>
@@ -87,12 +90,14 @@ export function quoteExcerpt(excerpt: string): string {
   return capExcerpt(excerpt, QUOTE_EXCERPT_MAX)
 }
 
-/** Is this passage already held as a bare quote (Add to chat, no note)? Compared as stored, so a
- *  passage past the cap still matches its own earlier quote. */
-export function holdsBareQuote(comments: readonly ReviewComment[], excerpt: string): boolean {
+/** Is this passage of this message already held as a bare quote (Add to chat, no note)? Compared
+ *  as stored, so a passage past the cap still matches its own earlier quote. */
+export function holdsBareQuote(comments: readonly ReviewComment[], excerpt: string, ref?: number): boolean {
   const stored = quoteExcerpt(excerpt)
-  return comments.some((c) => isQuoteComment(c) && c.body === '' && c.excerpt === stored)
+  return comments.some((c) => isQuoteComment(c) && c.body === '' && c.excerpt === stored && c.ref === ref)
 }
+
+const isRef = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0
 
 /** How much of an element's markup an asset comment keeps — see `EXCERPT_MAX` for why bounded. */
 export const ASSET_EXCERPT_MAX = 600
@@ -170,7 +175,7 @@ export function parseDiffComments(text: string): ReviewComment[] {
     }
     if (c.kind === 'quote') {
       if (typeof c.id === 'string' && typeof c.excerpt === 'string' && c.excerpt !== '' && typeof c.body === 'string') {
-        out.push({ kind: 'quote', id: c.id, excerpt: c.excerpt, body: c.body })
+        out.push({ kind: 'quote', id: c.id, excerpt: c.excerpt, body: c.body, ...(isRef(c.ref) ? { ref: c.ref } : {}) })
       }
       continue
     }
@@ -239,8 +244,11 @@ export const REVIEW_REPLY_HEADING = 'Comments on your reply:'
 export const REVIEW_GENERIC_HEADING = 'Review comments:'
 const REVIEW_HEADINGS = [REVIEW_HEADING, REVIEW_ASSETS_HEADING, REVIEW_MIXED_HEADING, REVIEW_REPLY_HEADING, REVIEW_GENERIC_HEADING]
 
-/** A reply quote's item header — no file, so it is its own line rather than `ITEM_HEADER`'s shape. */
-const QUOTE_ITEM_HEADER = '- On this passage of your reply:'
+/** A reply quote's item header — no file, so it is its own line rather than `ITEM_HEADER`'s shape.
+ *  The `(message #n)` names the quoted message, which is what a sent card jumps back to. */
+const QUOTE_ITEM_HEADER = /^- On this passage of your reply(?: \(message #(\d+)\))?:$/
+const quoteItemHeader = (ref: number | undefined) =>
+  `- On this passage of your reply${ref === undefined ? '' : ` (message #${ref})`}:`
 
 function reviewHeading(comments: readonly ReviewComment[]): string {
   const quotes = comments.filter(isQuoteComment).length
@@ -270,7 +278,7 @@ export function formatDiffComments(comments: readonly ReviewComment[]): string {
     if (isQuoteComment(comment)) {
       // Add to chat leaves no note: the passage alone is the context.
       const note = comment.body.trim() === '' ? '' : `\n\n${indent(comment.body)}`
-      return `${QUOTE_ITEM_HEADER}\n\n${indent(fence(comment.excerpt))}${note}`
+      return `${quoteItemHeader(comment.ref)}\n\n${indent(fence(comment.excerpt))}${note}`
     }
     if (isAssetComment(comment)) {
       // The asset's file name and the element's selector: what the agent needs to find it again.
@@ -303,10 +311,12 @@ export interface ReviewItem {
   asset?: { selector: string }
   /** A comment on a passage of the agent's reply: `path` and `label` are empty, `excerpt` the passage. */
   quote?: true
+  /** A quote's source message (`QuoteComment.ref`), when the review named it. */
+  ref?: number
 }
 
 const ITEM_HEADER = /^- `([^`]+)` (.+):$/
-const isItemHeader = (line: string) => line === QUOTE_ITEM_HEADER || ITEM_HEADER.test(line)
+const isItemHeader = (line: string) => QUOTE_ITEM_HEADER.test(line) || ITEM_HEADER.test(line)
 
 /**
  * Read a review block back out of a sent message, so the transcript can render it as comment
@@ -328,7 +338,7 @@ export function parseReviewMessage(text: string): { lead: string; items: ReviewI
   const items: ReviewItem[] = []
   let index = 0
   while (index < lines.length) {
-    const quote = lines[index] === QUOTE_ITEM_HEADER
+    const quote = QUOTE_ITEM_HEADER.exec(lines[index] ?? '')
     const header = quote ? null : ITEM_HEADER.exec(lines[index] ?? '')
     if (!header && !quote) {
       if ((lines[index] ?? '').trim() === '') {
@@ -346,7 +356,8 @@ export function parseReviewMessage(text: string): { lead: string; items: ReviewI
     if (header) items.push(readItem(header[1]!, header[2]!, content))
     else {
       const { excerpt, body } = readContent(content)
-      items.push({ path: '', label: '', side: 'new', excerpt, body, quote: true })
+      const ref = quote?.[1] === undefined ? undefined : Number(quote[1])
+      items.push({ path: '', label: '', side: 'new', excerpt, body, quote: true, ...(ref !== undefined ? { ref } : {}) })
     }
   }
   return items.length > 0 ? { lead, items } : undefined
@@ -489,6 +500,17 @@ export function messageWithReview(text: string, comments: readonly ReviewComment
 
 function newId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+/** A quote as every list stores it: capped like the run's, also for the manager chat's own list. */
+export function newQuoteComment(comment: NewQuoteComment): QuoteComment {
+  return {
+    kind: 'quote',
+    id: newId(),
+    excerpt: quoteExcerpt(comment.excerpt),
+    body: comment.body.slice(0, COMMENT_MAX),
+    ...(isRef(comment.ref) ? { ref: comment.ref } : {}),
+  }
 }
 
 export interface DiffComments {
@@ -746,16 +768,7 @@ export function useDiffComments(runId: string): DiffComments {
     [current, write],
   )
   const addQuote = useCallback(
-    (comment: NewQuoteComment) =>
-      write([
-        ...current(),
-        {
-          kind: 'quote',
-          id: newId(),
-          excerpt: quoteExcerpt(comment.excerpt),
-          body: comment.body.slice(0, COMMENT_MAX),
-        },
-      ]),
+    (comment: NewQuoteComment) => write([...current(), newQuoteComment(comment)]),
     [current, write],
   )
   const update = useCallback(

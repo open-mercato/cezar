@@ -29,6 +29,8 @@ import {
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { Markdown, TranscriptLink } from '@/routes/task-thread/markdown'
+import { parseReviewMessage } from '@/routes/task-thread/diff-comments'
+import { ReviewCommentsBlock } from '@/routes/task-thread/review-comments-block'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
@@ -361,13 +363,16 @@ function AssistantMessage({
       <OriginContext.Provider value={origin}>
         <ReferenceStatusProvider requests={references}>
           <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
-            {segments.map((segment, index) =>
-              segment.kind === 'markdown' ? (
-                <Markdown key={index} components={MARKDOWN_COMPONENTS}>{segment.text}</Markdown>
-              ) : (
-                <SessionCard key={index} projectId={segment.projectId} runId={segment.runId} origin={origin} />
-              ),
-            )}
+            {/* What a selection may quote (`managerChatScope`); the seq is the quote's ref. */}
+            <div data-slot="manager-assistant-body" data-message-seq={message.seq}>
+              {segments.map((segment, index) =>
+                segment.kind === 'markdown' ? (
+                  <Markdown key={index} components={MARKDOWN_COMPONENTS}>{segment.text}</Markdown>
+                ) : (
+                  <SessionCard key={index} projectId={segment.projectId} runId={segment.runId} origin={origin} />
+                ),
+              )}
+            </div>
           </ClampedBody>
         </ReferenceStatusProvider>
       </OriginContext.Provider>
@@ -523,6 +528,25 @@ function ResumeHint({ managerId, at }: { managerId: string; at: string }) {
   )
 }
 
+/** A sent message that quoted the manager's replies: the typed lead, then one card per quote
+ *  (#2554's `ReviewCommentsBlock`, whose Jump to message the chat provides). */
+function UserMessageText({ text }: { text: string }) {
+  const review = useMemo(() => {
+    const parsed = parseReviewMessage(text)
+    // Only quotes are the manager's to draw: a typed diff review stays the text it was.
+    return parsed?.items.every((item) => item.quote) ? parsed : undefined
+  }, [text])
+  const lead = review ? review.lead : text
+  return (
+    <>
+      {lead ? (
+        <p data-slot="manager-user-bubble" className="max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words whitespace-pre-wrap">{lead}</p>
+      ) : null}
+      {review ? <div className="w-full max-w-[80%] text-sm"><ReviewCommentsBlock items={review.items} /></div> : null}
+    </>
+  )
+}
+
 /** One chat row. Memoized: a streaming reply re-renders only the message that grew. */
 export const ManagerMessageRow = memo(function ManagerMessageRow({
   message,
@@ -583,9 +607,7 @@ function MessageBody({
     case 'user':
       return (
         <div data-slot="manager-user" data-message-id={message.id} className="flex flex-col items-end gap-2">
-          {message.text ? (
-            <p data-slot="manager-user-bubble" className="max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words whitespace-pre-wrap">{message.text}</p>
-          ) : null}
+          {message.text ? <UserMessageText text={message.text} /> : null}
           {message.attachments ? <UserAttachments managerId={origin.id} attachments={message.attachments} /> : null}
         </div>
       )

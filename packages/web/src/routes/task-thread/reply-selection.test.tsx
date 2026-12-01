@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { ReplySelection, replySelectionText, selectedExtent, SETTLE_MS } from './reply-selection'
+import { managerChatScope, ReplySelection, replySelection, replySelectionText, selectedExtent, SETTLE_MS, taskThreadScope } from './reply-selection'
+
+const R1 = taskThreadScope('r1')
 
 afterEach(cleanup)
 
@@ -93,13 +95,50 @@ describe('replySelectionText', () => {
   })
 })
 
+describe('replySelection refs', () => {
+  it("names the task thread turn a reply sits in, from its row's `turn-seq-<n>` key", () => {
+    render(
+      <div data-route="task-thread" data-run-id="r1">
+        <div data-slot="thread-row" data-row-key="turn-seq-7:b3">
+          <div data-slot="assistant-message"><p id="reply">Seven.</p></div>
+        </div>
+        <div data-slot="thread-row" data-row-key="turn-fallback-1:b1">
+          <div data-slot="assistant-message"><p id="fallback">No seq.</p></div>
+        </div>
+      </div>,
+    )
+    select('reply')
+    expect(replySelection(window.getSelection(), R1)).toEqual({ text: 'Seven.', ref: 7 })
+    select('fallback')
+    expect(replySelection(window.getSelection(), R1)).toEqual({ text: 'No seq.', ref: undefined })
+  })
+
+  it("answers in a manager chat for that manager's reply bodies only, with the message seq as the ref", () => {
+    render(
+      <div data-route="manager-chat" data-manager-id="m1">
+        <article data-slot="manager-assistant">
+          <p id="meta">2:31 PM</p>
+          <div data-slot="manager-assistant-body" data-message-seq="12"><p id="body">Merged #41.</p></div>
+        </article>
+      </div>,
+    )
+    select('body')
+    expect(replySelection(window.getSelection(), managerChatScope('m1'))).toEqual({ text: 'Merged #41.', ref: 12 })
+    expect(replySelection(window.getSelection(), managerChatScope('m2'))).toBeUndefined()
+    // A task thread's scope never answers for a manager reply.
+    expect(replySelection(window.getSelection(), R1)).toBeUndefined()
+    select('meta')
+    expect(replySelection(window.getSelection(), managerChatScope('m1'))).toBeUndefined()
+  })
+})
+
 describe('ReplySelection', () => {
   async function selectReply(props: Partial<Parameters<typeof ReplySelection>[0]> = {}) {
     const onAddToChat = vi.fn()
     const onComment = vi.fn(() => true)
     render(
       <div data-route="task-thread" data-run-id="r1">
-        <ReplySelection runId="r1" onAddToChat={onAddToChat} onComment={onComment} canComment {...props} />
+        <ReplySelection scope={R1} onAddToChat={onAddToChat} onComment={onComment} canComment {...props} />
         <div data-slot="assistant-message"><p id="reply">Pill.tsx works out which state applies.</p></div>
       </div>,
     )
@@ -114,8 +153,27 @@ describe('ReplySelection', () => {
   it('offers Add to chat on a selected passage and hands it over', async () => {
     const { onAddToChat } = await selectReply()
     fireEvent.click(screen.getByRole('button', { name: /Add to chat/ }))
-    expect(onAddToChat).toHaveBeenCalledWith('Pill.tsx works out which state applies.')
+    expect(onAddToChat).toHaveBeenCalledWith({ excerpt: 'Pill.tsx works out which state applies.' })
     expect(screen.queryByRole('toolbar')).toBeNull()
+  })
+
+  it("hands over the quoted turn's ref with the passage", async () => {
+    const onAddToChat = vi.fn()
+    render(
+      <div data-route="task-thread" data-run-id="r1">
+        <ReplySelection scope={R1} onAddToChat={onAddToChat} onComment={vi.fn(() => true)} canComment />
+        <div data-slot="thread-row" data-row-key="turn-seq-4:b2">
+          <div data-slot="assistant-message"><p id="reply">Four.</p></div>
+        </div>
+      </div>,
+    )
+    select('reply')
+    await act(async () => {
+      fireEvent.pointerUp(document.getElementById('reply')!)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Add to chat/ }))
+    expect(onAddToChat).toHaveBeenCalledWith({ excerpt: 'Four.', ref: 4 })
   })
 
   it('Reply opens a comment box under the quote, and Enter keeps the comment', async () => {
@@ -176,7 +234,7 @@ describe('ReplySelection', () => {
   it('follows a touch selection once it settles — the OS handles fire no pointer events', async () => {
     render(
       <div data-route="task-thread" data-run-id="r1">
-        <ReplySelection runId="r1" onAddToChat={vi.fn()} onComment={vi.fn(() => true)} canComment />
+        <ReplySelection scope={R1} onAddToChat={vi.fn()} onComment={vi.fn(() => true)} canComment />
         <div data-slot="assistant-message"><p id="reply">Pill.tsx works out which state applies.</p></div>
       </div>,
     )
@@ -193,7 +251,7 @@ describe('ReplySelection', () => {
   it('does not open the toolbar mid-drag for a mouse selection', async () => {
     render(
       <div data-route="task-thread" data-run-id="r1">
-        <ReplySelection runId="r1" onAddToChat={vi.fn()} onComment={vi.fn(() => true)} canComment />
+        <ReplySelection scope={R1} onAddToChat={vi.fn()} onComment={vi.fn(() => true)} canComment />
         <div data-slot="assistant-message"><p id="reply">Pill.tsx works out which state applies.</p></div>
       </div>,
     )

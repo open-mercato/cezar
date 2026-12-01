@@ -22,15 +22,56 @@ import { trimBlankEdges } from './diff-comments'
  * under the quote first. Either rides the next message like a diff comment does (`addQuote`).
  *
  * One listener set per thread, not per message: the toolbar follows the document selection and
- * only answers when BOTH ends of it sit in assistant messages of this run's thread.
+ * only answers when BOTH ends of it sit in assistant messages of this view (`ReplyScope`) — the
+ * task thread's, or the manager chat's.
  */
 
-const REPLY_SLOT = '[data-slot="assistant-message"]'
+/** Where a view's replies live, and which message a quote of one came from. */
+export interface ReplyScope {
+  /** A reply's element. */
+  reply: string
+  /** The view the reply sits in, when it is THIS view — both ends must share it. */
+  root: (reply: Element) => Element | null
+  /** The quoted message's ref (`QuoteComment.ref`); undefined when it has none. */
+  refOf: (reply: Element) => number | undefined
+}
+
+/** A task thread's replies: the turn's seq is the ref (`turn-seq-<n>:<block>` row keys). */
+export function taskThreadScope(runId: string): ReplyScope {
+  return {
+    reply: '[data-slot="assistant-message"]',
+    root: (reply) => {
+      const thread = reply.closest('[data-route="task-thread"]')
+      return thread?.getAttribute('data-run-id') === runId ? thread : null
+    },
+    refOf: (reply) => {
+      const key = reply.closest('[data-slot="thread-row"]')?.getAttribute('data-row-key') ?? ''
+      const match = /^turn-seq-(\d+):/.exec(key)
+      return match ? Number(match[1]) : undefined
+    },
+  }
+}
+
+/** A manager chat's replies: the message's own seq is the ref. */
+export function managerChatScope(managerId: string): ReplyScope {
+  return {
+    reply: '[data-slot="manager-assistant-body"]',
+    root: (reply) => {
+      const chat = reply.closest('[data-route="manager-chat"]')
+      return chat?.getAttribute('data-manager-id') === managerId ? chat : null
+    },
+    refOf: (reply) => {
+      const seq = Number(reply.getAttribute('data-message-seq') ?? '')
+      return Number.isInteger(seq) && seq >= 0 && reply.hasAttribute('data-message-seq') ? seq : undefined
+    },
+  }
+}
 /** How long a touch selection must stay unchanged before the toolbar reads it. */
 export const SETTLE_MS = 250
 
 interface Anchor {
   text: string
+  ref: number | undefined
   rect: { top: number; bottom: number; left: number; width: number }
 }
 
@@ -62,17 +103,26 @@ export function selectedExtent(range: Range): Range {
   return trimmed
 }
 
-/** The selected text when the whole selection lies in this run's assistant replies, else undefined. */
-export function replySelectionText(selection: Selection | null, runId: string): string | undefined {
+/** The selection when it lies wholly in this view's assistant replies, else undefined. `ref` is
+ *  the message it starts in — a quote spanning two replies jumps to the first. */
+export function replySelection(
+  selection: Selection | null,
+  scope: ReplyScope,
+): { text: string; ref: number | undefined } | undefined {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return undefined
   const range = selectedExtent(selection.getRangeAt(0))
-  const start = elementOf(range.startContainer)?.closest(REPLY_SLOT)
-  const end = elementOf(range.endContainer)?.closest(REPLY_SLOT)
+  const start = elementOf(range.startContainer)?.closest(scope.reply)
+  const end = elementOf(range.endContainer)?.closest(scope.reply)
   if (!start || !end) return undefined
-  const thread = start.closest('[data-route="task-thread"]')
-  if (!thread || thread.getAttribute('data-run-id') !== runId || !thread.contains(end)) return undefined
+  const root = scope.root(start)
+  if (!root || !root.contains(end)) return undefined
   const text = trimBlankEdges(selection.toString())
-  return text.trim() === '' ? undefined : text
+  return text.trim() === '' ? undefined : { text, ref: scope.refOf(start) }
+}
+
+/** The selected text when the whole selection lies in this run's assistant replies, else undefined. */
+export function replySelectionText(selection: Selection | null, runId: string): string | undefined {
+  return replySelection(selection, taskThreadScope(runId))?.text
 }
 
 function rectOf(range: Range): Anchor['rect'] | undefined {
@@ -82,16 +132,17 @@ function rectOf(range: Range): Anchor['rect'] | undefined {
 }
 
 export function ReplySelection({
-  runId,
+  scope,
   onAddToChat,
   onComment,
   canComment,
 }: {
-  runId: string
+  /** Whose replies answer — `taskThreadScope(runId)`, `managerChatScope(id)`. Kept stable by the caller. */
+  scope: ReplyScope
   /** Attach the passage to the next message as a quote chip. */
-  onAddToChat: (excerpt: string) => void
+  onAddToChat: (quote: { excerpt: string; ref?: number }) => void
   /** Keep a comment on the passage; `false` when it could not be kept (the box stays open). */
-  onComment: (comment: { excerpt: string; body: string }) => boolean
+  onComment: (comment: { excerpt: string; body: string; ref?: number }) => boolean
   /** The comment list has loaded — until then both actions are off, like the diff's "+". */
   canComment: boolean
 }) {
@@ -115,16 +166,16 @@ export function ReplySelection({
   const read = useCallback(() => {
     if (modeRef.current === 'reply') return
     const selection = window.getSelection()
-    const text = replySelectionText(selection, runId)
-    const picked = text !== undefined && selection ? selectedExtent(selection.getRangeAt(0)).cloneRange() : undefined
+    const found = replySelection(selection, scope)
+    const picked = found !== undefined && selection ? selectedExtent(selection.getRangeAt(0)).cloneRange() : undefined
     const rect = picked ? rectOf(picked) : undefined
-    if (text === undefined || !picked || !rect) {
+    if (found === undefined || !picked || !rect) {
       if (range.current) close()
       return
     }
     range.current = picked
-    setAnchor({ text, rect })
-  }, [close, runId])
+    setAnchor({ text: found.text, ref: found.ref, rect })
+  }, [close, scope])
 
   useEffect(() => {
     // Read once the gesture ends, not on every `selectionchange` of a drag; a selection that
@@ -187,7 +238,7 @@ export function ReplySelection({
 
   const addToChat = useCallback(() => {
     if (!anchor) return
-    onAddToChat(anchor.text)
+    onAddToChat(withRef({ excerpt: anchor.text }, anchor.ref))
     window.getSelection()?.removeAllRanges()
     close()
   }, [anchor, close, onAddToChat])
@@ -227,7 +278,7 @@ export function ReplySelection({
         onCancel={close}
         onSubmit={() => {
           if (body.trim() === '') return
-          if (onComment({ excerpt: anchor.text, body: body.trim() })) {
+          if (onComment(withRef({ excerpt: anchor.text, body: body.trim() }, anchor.ref))) {
             window.getSelection()?.removeAllRanges()
             close()
           }
@@ -235,6 +286,10 @@ export function ReplySelection({
       />,
     document.body,
   )
+}
+
+function withRef<T extends object>(quote: T, ref: number | undefined): T & { ref?: number } {
+  return ref === undefined ? quote : { ...quote, ref }
 }
 
 const MARGIN = 8

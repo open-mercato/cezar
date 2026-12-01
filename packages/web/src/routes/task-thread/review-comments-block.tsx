@@ -1,4 +1,5 @@
-import { FileIcon, MousePointerClickIcon, TextQuoteIcon } from 'lucide-react'
+import { ArrowUpRightIcon, FileIcon, MousePointerClickIcon, TextQuoteIcon } from 'lucide-react'
+import { createContext, useContext } from 'react'
 import { useParams } from 'react-router'
 
 import { IconTooltip } from '@/components/ui/icon-tooltip'
@@ -6,6 +7,10 @@ import { Link } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
 
 import type { ReviewItem } from './diff-comments'
+
+/** Jumps a sent quote card back to the message it quotes — provided by the view that can scroll
+ *  to it (the task thread, the manager chat). Absent, or a quote with no `ref`: no button. */
+export const QuoteJumpContext = createContext<((item: ReviewItem) => void) | undefined>(undefined)
 
 /**
  * A sent review, as the transcript shows it: one card per comment — the file (a link that opens
@@ -17,6 +22,7 @@ import type { ReviewItem } from './diff-comments'
  */
 export function ReviewCommentsBlock({ items }: { items: readonly ReviewItem[] }) {
   const { id } = useParams<{ id: string }>()
+  const jump = useContext(QuoteJumpContext)
   return (
     <div data-slot="review-comments" className="mt-1 flex flex-col gap-2 text-left">
       <p className="text-label font-medium text-muted-foreground">
@@ -32,6 +38,18 @@ export function ReviewCommentsBlock({ items }: { items: readonly ReviewItem[] })
           <div className="flex min-w-0 items-center gap-1.5 border-b border-border/60 px-2.5 py-1.5 text-label text-muted-foreground">
             <TextQuoteIcon aria-hidden="true" className="size-3.5 shrink-0" />
             <span>On the agent’s reply</span>
+            {jump && item.ref !== undefined ? (
+              <button
+                type="button"
+                data-slot="review-comment-jump"
+                aria-label={`Jump to message: ${quoteLabel(item.excerpt)}`}
+                onClick={() => jump(item)}
+                className="ml-auto flex shrink-0 items-center gap-1 rounded px-1 text-foreground underline-offset-2 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+              >
+                Jump to message
+                <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
+              </button>
+            ) : null}
           </div>
           <blockquote
             data-slot="review-comment-quote"
@@ -95,6 +113,12 @@ export function ReviewCommentsBlock({ items }: { items: readonly ReviewItem[] })
       ))}
     </div>
   )
+}
+
+/** The passage's start on one line, so every card's jump button has its own accessible name. */
+function quoteLabel(excerpt: string): string {
+  const flat = excerpt.replace(/\s+/g, ' ').trim()
+  return flat.length <= 40 ? flat : `${flat.slice(0, 40).trimEnd()}…`
 }
 
 function whereLabel(items: readonly ReviewItem[]): string {
