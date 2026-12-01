@@ -123,7 +123,10 @@ function BareTop() {
  */
 export function useWorkspaceCrumb(workspaceId: string, label: string): { title: ReactNode; subtitle: ReactNode; leading: ReactNode } {
   const workspace = useWorkspaces().workspaces.find((candidate) => candidate.id === workspaceId)
+  const phone = useNewViewPhone()
   const home = workspacePath(workspaceId)
+  // A phone's top bar already has "‹ <workspace>" as its way back (prototype `ptop`): just the page's name.
+  if (phone) return { title: label, subtitle: undefined, leading: undefined }
   const link = 'rounded-md outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
   return {
     leading: workspace ? (
