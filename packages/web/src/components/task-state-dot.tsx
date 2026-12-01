@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils'
  *  - failed: red
  *  - cancelled: muted solid
  *  - closed (closed after inactivity): dashed ring, never a failure
+ * Sized like `StatusDot`: the design system's one 7px status dot.
  */
 const DOT_CLASS: Record<TaskState, string> = {
   queued: 'bg-transparent shadow-[inset_0_0_0_1.5px_var(--soft-foreground)]',
@@ -81,7 +82,7 @@ export function TaskStateDot({
       data-task-state={resolved}
       role="img"
       aria-label={label}
-      className={cn('inline-block size-2 shrink-0 rounded-full', DOT_CLASS[resolved], !showLabel && className)}
+      className={cn('inline-block size-[7px] shrink-0 rounded-full', DOT_CLASS[resolved], !showLabel && className)}
     />
   )
 

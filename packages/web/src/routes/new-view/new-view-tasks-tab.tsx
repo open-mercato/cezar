@@ -90,6 +90,19 @@ export function NewViewTasksTab() {
     >
       {runsQuery.isPending ? (
         <ScreenLoading label="Loading tasks…" />
+      ) : runsQuery.isError ? (
+        <CenteredState
+          icon={<ListChecksIcon />}
+          tone="danger"
+          heading="h2"
+          title="Tasks did not load"
+          subtitle={runsQuery.error.message}
+          action={
+            <Button type="button" variant="outline" data-action="retry-new-view-tasks" onClick={() => void runsQuery.refetch()}>
+              Try again
+            </Button>
+          }
+        />
       ) : grouped.total === 0 ? (
         <CenteredState
           icon={<ListChecksIcon />}
@@ -99,15 +112,16 @@ export function NewViewTasksTab() {
         />
       ) : (
         <div className="flex flex-col gap-5">
-          <div role="tablist" aria-label="Filter tasks" className="flex flex-wrap gap-1.5">
+          {/* Toggle buttons, not tabs: they re-slice one list in place (the `Segmented` rule). */}
+          <div role="group" aria-label="Filter tasks" className="flex flex-wrap gap-1.5">
             {filters
               .filter((item) => item.id === 'all' || item.count > 0 || filter === item.id)
               .map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  role="tab"
-                  aria-selected={filter === item.id}
+                  aria-pressed={filter === item.id}
+                  data-filter={item.id}
                   onClick={() => setFilter(item.id)}
                   className={cn(
                     'inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-label transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',

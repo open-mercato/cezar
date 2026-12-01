@@ -183,13 +183,13 @@ describe('NowView — the three sections', () => {
     expect(row('live').querySelector('[data-slot="now-why"]')?.textContent).toBe('implement-and-verify · step 2 of 3 · Verify')
     const bar = row('live').querySelector('[role="progressbar"]')
     expect(bar?.getAttribute('aria-valuenow')).toBe('50')
-    expect(row('live').querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('violet')
+    expect(row('live').querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('in_progress')
     expect(row('live').querySelector('[data-slot="now-cost"]')?.textContent).toBe('12m · $4.10')
     expect(row('q1').querySelector('[data-slot="now-why"]')?.textContent).toBe('quick-task · #1 in queue')
     expect(row('q1').querySelector('[role="progressbar"]')).toBeNull()
   })
 
-  it('keeps Finished today calm: a mark per outcome, capped at eight with the rest on the table, plus the sweep', () => {
+  it('keeps Finished today calm: a dot per outcome, capped at eight with the rest on the table, plus the sweep', () => {
     const onArchiveFinished = vi.fn()
     renderNow({
       onArchiveFinished,
@@ -199,7 +199,7 @@ describe('NowView — the three sections', () => {
     })
     expect(rowsOf('finished-today')).toHaveLength(8)
     expect(section('finished-today').getAttribute('data-count')).toBe('11')
-    expect(row('f0').querySelector('[data-slot="status-mark"]')?.getAttribute('data-state')).toBe('done')
+    expect(row('f0').querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('done')
     expect(row('f0').querySelector('[data-slot="pill"]')).toBeNull()
     const more = within(section('finished-today')).getByRole('link', { name: 'Show 3 more' })
     expect(more.getAttribute('href')).toBe('/p/cezar/tasks')
@@ -207,7 +207,7 @@ describe('NowView — the three sections', () => {
     expect(onArchiveFinished).toHaveBeenCalledTimes(1)
   })
 
-  it('tells done, cancelled and idle apart by shape, not by colour alone (WCAG 1.4.1)', () => {
+  it('tells done, cancelled and idle apart by their canonical state, named for assistive tech', () => {
     renderNow({
       runs: [
         run({ id: 'ok', title: 'Shipped it', status: 'done', finishedAt: ago(60_000) }),
@@ -215,16 +215,15 @@ describe('NowView — the three sections', () => {
         run({ id: 'idle', status: 'failed', idleClosedAt: ago(180_000), finishedAt: ago(180_000) }),
       ],
     })
-    const mark = (id: string) => row(id).querySelector('[data-slot="status-mark"]') as HTMLElement
-    expect(mark('ok').getAttribute('data-state')).toBe('done')
-    expect(mark('ok').getAttribute('data-tone')).toBe('success')
-    expect(mark('stop').getAttribute('data-state')).toBe('cancelled')
-    expect(mark('idle').getAttribute('data-state')).toBe('idle')
-    expect(within(row('idle')).getByRole('img', { name: 'idle' })).toBe(mark('idle'))
-    const shapes = new Set(['ok', 'stop', 'idle'].map((id) => mark(id).querySelector('svg')?.getAttribute('class')))
-    expect(shapes.size).toBe(3)
+    const dot = (id: string) => row(id).querySelector('[data-slot="task-state-dot"]') as HTMLElement
+    expect(dot('ok').getAttribute('data-task-state')).toBe('done')
+    expect(dot('stop').getAttribute('data-task-state')).toBe('cancelled')
+    expect(dot('idle').getAttribute('data-task-state')).toBe('closed_after_inactivity')
+    // Closed after inactivity is a dashed ring, never a failure's solid red.
+    expect(dot('idle').className).toContain('border-dashed')
+    expect(within(row('idle')).getByRole('img', { name: 'Closed after inactivity' })).toBe(dot('idle'))
     // The title link is described by the state, so a keyboard user hears it with the task.
-    expect(within(row('ok')).getByRole('link', { name: /^Shipped it/, description: 'done' })).toBeTruthy()
+    expect(within(row('ok')).getByRole('link', { name: /^Shipped it/, description: 'Done' })).toBeTruthy()
   })
 
   it('says when a section has nothing, and shows the hero when the project has no tasks at all', () => {

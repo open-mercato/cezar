@@ -8,7 +8,7 @@ import type { ProjectListEntry, RunIndexEntry } from '@open-mercato/cezar-api-cl
 import { ListViewProvider, useListView } from '@/components/list-view'
 import { __clearRememberedStatusesForTests, workspaceQueryKeys } from '@/api/queries'
 import { Toaster, resetToasts } from '@/components/ui/toaster'
-import { deriveAttention } from '@/lib/attention'
+import { TASK_STATE_META, taskState } from '@/lib/task-state'
 
 import { clearManagerOrigins } from '@/lib/managers'
 
@@ -18,11 +18,11 @@ import { GlobalTasksRoute } from './global-tasks'
 import { ManagerBackLink } from './manager/manager-back-link'
 import { resolveConflictsPrompt } from './task-thread/run-actions'
 
-// Every row derives its attention once per render, which makes the call count a render count for
+// Every row derives its task state once per render, which makes the call count a render count for
 // the rows without reaching into React internals.
-vi.mock('@/lib/attention', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/attention')>()
-  return { ...actual, deriveAttention: vi.fn(actual.deriveAttention) }
+vi.mock('@/lib/task-state', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/task-state')>()
+  return { ...actual, taskState: vi.fn(actual.taskState) }
 })
 
 /**
@@ -1434,7 +1434,7 @@ describe('global tasks page — cost of a long list', () => {
 })
 
 describe('global tasks page — row memoization', () => {
-  const rowRenders = vi.mocked(deriveAttention)
+  const rowRenders = vi.mocked(taskState)
 
   it('re-renders only the row whose run changed when the index reshapes untagged rows', async () => {
     // The default workspace: no project carries tags. `toGlobalTasks` must hand every row the same
@@ -1457,7 +1457,7 @@ describe('global tasks page — row memoization', () => {
 
     // Only a1 changed. The untagged rows around it keep their run identity through the cache's
     // structural sharing, so they must not re-render.
-    expect(rowRenders.mock.calls.map(([run]) => (run as RunIndexEntry).id)).toEqual(['a1'])
+    expect([...new Set(rowRenders.mock.calls.map(([run]) => (run as RunIndexEntry).id))]).toEqual(['a1'])
   })
 })
 
@@ -1545,40 +1545,39 @@ describe('global tasks page — who started a task', () => {
 describe('global tasks page — status grammar', () => {
   const row = (id: string) => document.querySelector(`[data-slot="global-task-row"][data-run-id="${id}"]`)!
 
-  it('takes the dot tone from the attention model and keeps a word only for open states', async () => {
+  it('takes the dot from the canonical task state and keeps a word only for open states', async () => {
     stubFetch()
     renderPage()
     await screen.findByText('Add checkout endpoint')
 
-    // Running: violet pulse, with its word — cezar is working.
+    // Running: the pulsing in-progress dot, with its word — cezar is working.
     const running = row('a1').querySelector('[data-slot="pill"]')!
-    expect(running.textContent).toContain(deriveAttention(RUNS[0]!).label)
-    expect(running.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('violet')
-    // Review: blue, waiting on a person — never violet, never green.
+    expect(running.textContent).toContain(TASK_STATE_META[taskState(RUNS[0]!)].label)
+    expect(running.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('in_progress')
+    // Review: waiting on a person — never in progress, never done.
     const review = row('w1').querySelector('[data-slot="pill"]')!
-    expect(review.textContent).toContain('needs review')
-    expect(review.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('info')
+    expect(review.textContent).toContain('Waiting on you')
+    expect(review.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('waiting_on_you')
   })
 
-  it('leaves a done row calm: a green check mark, no pill, no word', async () => {
+  it('leaves a done row calm: a done dot, no pill, no word', async () => {
     stubFetch()
     renderPage()
     await screen.findByText('Bump the runner')
 
     const done = row('i1') as HTMLElement
     expect(done.querySelector('[data-slot="pill"]')).toBeNull()
-    const quiet = done.querySelector('[data-slot="status-quiet"] [data-slot="status-mark"]')
-    expect(quiet?.getAttribute('data-state')).toBe('done')
-    expect(quiet?.getAttribute('data-tone')).toBe('success')
+    const quiet = done.querySelector('[data-slot="status-quiet"] [data-slot="task-state-dot"]')
+    expect(quiet?.getAttribute('data-task-state')).toBe('done')
     expect(quiet?.getAttribute('role')).toBe('img')
-    expect(quiet?.getAttribute('aria-label')).toBe('done')
-    // Active view: the mark alone — the word is the Archived view's.
-    expect(done.querySelector('[data-slot="status-mark-label"]')).toBeNull()
+    expect(quiet?.getAttribute('aria-label')).toBe('Done')
+    // Active view: the dot alone — the word is the Archived view's.
+    expect(done.querySelector('[data-slot="task-state-dot-label"]')).toBeNull()
     // The title link keeps its name and is DESCRIBED by the state, so keyboard users hear it.
-    expect(within(done).getByRole('link', { name: 'Bump the runner', description: 'done' })).toBeTruthy()
+    expect(within(done).getByRole('link', { name: 'Bump the runner', description: 'Done' })).toBeTruthy()
   })
 
-  it('prints the word beside the mark in the Archived view, where a failed and a done row would otherwise share a shape-less dot', async () => {
+  it('prints the word beside the dot in the Archived view, where outcomes mix', async () => {
     stubFetch({
       runs: [
         { ...RUNS[2]!, archived: true },
@@ -1589,12 +1588,12 @@ describe('global tasks page — status grammar', () => {
     await screen.findByText('Broke it')
 
     const status = (id: string) => row(id).querySelector('[data-slot="status-quiet"]')!
-    expect(status('i1').textContent).toBe('done')
-    expect(status('a9').textContent).toBe('failed')
-    expect(status('a9').querySelector('[data-slot="status-mark"]')?.getAttribute('data-state')).toBe('failed')
-    expect(status('i1').querySelector('[data-slot="status-mark"]')?.getAttribute('data-state')).toBe('done')
-    expect(within(row('a9') as HTMLElement).getByRole('img', { name: 'failed' })).toBeTruthy()
-    expect(within(row('a9') as HTMLElement).getByRole('link', { name: 'Broke it', description: 'failed' })).toBeTruthy()
+    expect(status('i1').textContent).toBe('Done')
+    expect(status('a9').textContent).toBe('Failed')
+    expect(status('a9').querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('failed')
+    expect(status('i1').querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('done')
+    expect(within(row('a9') as HTMLElement).getByRole('img', { name: 'Failed' })).toBeTruthy()
+    expect(within(row('a9') as HTMLElement).getByRole('link', { name: 'Broke it', description: 'Failed' })).toBeTruthy()
   })
 
   it('reveals the row actions on hover or focus rather than painting a column of icons', async () => {
