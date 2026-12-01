@@ -13,6 +13,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 import { useWorkspaceGoals } from './goals-source'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
+import { RoutinesPage } from './routines-page'
 import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
 import { NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
@@ -146,12 +147,18 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
       </NewViewPage>
     )
   }
+  if (page === 'routines') {
+    return (
+      <NewViewPage title="Routines" subtitle={workspace.name} back={upToWorkspace} slot="new-view-routines-page">
+        <RoutinesPage workspace={workspace} />
+      </NewViewPage>
+    )
+  }
   return <WorkspaceSubPage workspace={workspace} page={page} />
 }
 
-const SUB_PAGES: Record<Exclude<WorkspacePage, 'brief' | 'goal'>, { title: string; text: string }> = {
+const SUB_PAGES: Record<Exclude<WorkspacePage, 'brief' | 'goal' | 'routines'>, { title: string; text: string }> = {
   'new-goal': { title: 'New goal', text: 'Say what you want done; it comes back as a goal you confirm.' },
-  routines: { title: 'Routines', text: 'Manager jobs and project automations as one list, one line per goal.' },
   done: { title: 'Done goals', text: 'Goals you finished, with what they produced.' },
   settings: { title: 'Settings', text: 'Projects, agent, merge proposals, rules, routines and the workflows of each project.' },
 }
