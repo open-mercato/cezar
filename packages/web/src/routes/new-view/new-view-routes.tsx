@@ -1,6 +1,6 @@
 import { CircleDotIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SettingsIcon, SparklesIcon, TargetIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Link, Navigate, Route, Routes, useParams, useSearchParams } from 'react-router'
+import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
@@ -11,13 +11,13 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals } from './goals-source'
-import { GoalSettingsPage } from './goal-settings-page'
+import { GoalSettingsPopover } from './goal-settings-page'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
 import { RoutinesPage } from './routines-page'
 import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
-import { goalSettingsPath, NEW_VIEW_HOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspacePath, workspaceSettingsPath } from './paths'
+import { goalPath, goalSettingsPath, NEW_VIEW_HOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
 import { WorkflowDetailPage } from './workflow-page'
 import { WorkspaceSettingsPage } from './workspace-settings-page'
@@ -55,7 +55,12 @@ function StandaloneWorkflowRoute() {
   const [searchParams] = useSearchParams()
   const { workspaces } = useWorkspaces()
   const workspace = standaloneWorkflowWorkspace(workspaces, rememberedWorkspace(), searchParams.get('project'))
-  return <WorkflowDetailPage workspace={workspace} mode="view" workflowName={workflowName} />
+  return (
+    <>
+      {workspace ? <WorkspaceSettingsPage workspace={workspace} /> : null}
+      <WorkflowDetailPage workspace={workspace} mode="view" workflowName={workflowName} />
+    </>
+  )
 }
 
 /** `/w`: a phone lists the workspaces (the Manager tab's list); desktop opens the last one. */
@@ -147,6 +152,8 @@ function WorkspacePageBody({
   goalId: string
   workflowName: string
 }) {
+  const navigate = useNavigate()
+  const location = useLocation()
   const { goals, available } = useWorkspaceGoals(workspace.id)
   const home = workspacePath(workspace.id)
   const upToWorkspace = { to: home, label: workspace.name }
@@ -158,14 +165,22 @@ function WorkspacePageBody({
   if (page === 'settings') {
     return <WorkspaceSettingsPage workspace={workspace} />
   }
-  if (page === 'goal-settings') {
-    return <GoalSettingsPage workspace={workspace} goalId={goalId} />
-  }
-  if (page === 'workflow') {
-    return <WorkflowDetailPage workspace={workspace} mode="view" workflowName={workflowName} />
-  }
-  if (page === 'workflow-new') {
-    return <WorkflowDetailPage workspace={workspace} mode="new" />
+  if (page === 'workflow' || page === 'workflow-new') {
+    const fromRoutines = (location.state as { from?: string } | null)?.from === 'routines'
+    return (
+      <>
+        {fromRoutines ? (
+          <RoutinesRoute workspace={workspace} back={upToWorkspace} />
+        ) : (
+          <WorkspaceSettingsPage workspace={workspace} />
+        )}
+        <WorkflowDetailPage
+          workspace={workspace}
+          mode={page === 'workflow-new' ? 'new' : 'view'}
+          workflowName={page === 'workflow' ? workflowName : undefined}
+        />
+      </>
+    )
   }
   if (page === 'brief') {
     return (
@@ -185,13 +200,34 @@ function WorkspacePageBody({
       </NewViewPage>
     )
   }
-  if (page === 'goal') {
+  if (page === 'goal' || page === 'goal-settings') {
     const goal = goals.find((candidate) => candidate.id === goalId)
     const Icon = goal?.kind === 'recurring' ? RepeatIcon : TargetIcon
-    const goalSettingsAction = goal ? (
-      <Button asChild variant="ghost" size="icon-sm" aria-label={`Settings for ${goal.title}`} title="Goal settings">
-        <Link to={goalSettingsPath(workspace.id, goal.id)}><SettingsIcon aria-hidden="true" /></Link>
-      </Button>
+    const settingsOpen = page === 'goal-settings'
+    const goalSettingsAction = goalId ? (
+      <GoalSettingsPopover
+        workspace={workspace}
+        goalId={goalId}
+        open={settingsOpen}
+        onOpenChange={(next) => {
+          void navigate(
+            next ? goalSettingsPath(workspace.id, goalId) : goalPath(workspace.id, goalId),
+            { replace: true },
+          )
+        }}
+        trigger={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Settings for ${goal?.title ?? 'goal'}`}
+            title="Goal settings"
+            data-slot="goal-settings-trigger"
+          >
+            <SettingsIcon aria-hidden="true" />
+          </Button>
+        }
+      />
     ) : undefined
     return (
       <NewViewPage

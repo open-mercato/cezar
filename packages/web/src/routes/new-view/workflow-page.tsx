@@ -11,7 +11,7 @@ import {
   WorkflowIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import {
@@ -22,7 +22,6 @@ import {
 import { useWorkspaceRoutines } from '@/api/goals'
 import { useProjects, useRunsForProject } from '@/api/queries'
 import { CenteredState } from '@/components/centered-state'
-import { ScreenLoading } from '@/components/loading-state'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,6 +34,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
@@ -45,7 +45,7 @@ import {
   type WorkflowCatalogEntry,
 } from '@open-mercato/cezar-api-client'
 
-import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
+import { useNewViewPhone } from './new-view-shell'
 import { routineKeys } from './routines-source'
 import {
   NEW_VIEW_HOME,
@@ -91,12 +91,18 @@ export function WorkflowDetailPage({
   workspace,
   mode,
   workflowName,
+  onClose,
 }: {
   /** Null when reached via `/w/workflows/:name` without a workspace context. */
   workspace: ManagerSummary | null
   mode: 'view' | 'new'
   workflowName?: string
+  /** Optional custom close handler; defaults to navigating back or to workspace settings. */
+  onClose?: () => void
 }) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const phone = useNewViewPhone()
   const [searchParams] = useSearchParams()
   const queryProjectId = searchParams.get('project') ?? undefined
   const copyFromName = searchParams.get('copy') ?? undefined
@@ -131,54 +137,69 @@ export function WorkflowDetailPage({
     setEditing(mode === 'new')
   }, [mode, workflowName, queryProjectId, copyFromName])
 
-  const backLink = workspace
-    ? { to: `${workspaceSettingsPath(workspace.id)}#workflows`, label: 'Settings' }
-    : { to: NEW_VIEW_HOME, label: 'Workspaces' }
-
-  const notFoundCrumb = useWorkspaceCrumb(workspace?.id ?? '', 'Workflows')
-
-  if (loading && !targetItem && (mode === 'view' || copyFromName)) {
-    return <ScreenLoading label="Loading workflow…" />
+  const fallbackPath = workspace ? `${workspaceSettingsPath(workspace.id)}#workflows` : NEW_VIEW_HOME
+  const closeSheet = () => {
+    if (onClose) {
+      onClose()
+      return
+    }
+    if (location.key !== 'default' && window.history.length > 1) {
+      void navigate(-1)
+    } else {
+      void navigate(fallbackPath, { replace: true })
+    }
   }
 
-  if (mode === 'view' && !targetItem) {
-    const headerProps = workspace
-      ? notFoundCrumb
-      : { title: workflowName ?? 'Workflow', subtitle: 'Workflow' }
-    return (
-      <NewViewPage {...headerProps} back={backLink} slot="new-view-workflow-page">
+  let body: React.ReactNode
+  if (loading && !targetItem && (mode === 'view' || copyFromName)) {
+    body = (
+      <div className="p-6">
+        <SheetHeader className="sr-only">
+          <SheetTitle>Workflow</SheetTitle>
+          <SheetDescription>Loading workflow</SheetDescription>
+        </SheetHeader>
+        <p className="text-meta text-muted-foreground">Loading workflow…</p>
+      </div>
+    )
+  } else if (mode === 'view' && !targetItem) {
+    body = (
+      <div className="p-6">
+        <SheetHeader className="sr-only">
+          <SheetTitle>{workflowName ?? 'Workflow'}</SheetTitle>
+          <SheetDescription>Workflow not found</SheetDescription>
+        </SheetHeader>
         <CenteredState
           icon={<WorkflowIcon />}
           title="Workflow not found"
           subtitle="It may have been deleted, or it lives in a project that isn’t in this workspace."
           action={
-            <Button asChild variant="outline">
-              <Link to={backLink.to}>Back</Link>
+            <Button type="button" variant="outline" onClick={closeSheet}>
+              Close
             </Button>
           }
         />
-      </NewViewPage>
+      </div>
     )
-  }
-
-  if (editing && targetItem?.workflow.graph) {
-    return (
-      <NewViewPage title={targetItem.workflow.name} subtitle="Workflow" back={backLink} slot="new-view-workflow-editor">
+  } else if (editing && targetItem?.workflow.graph) {
+    body = (
+      <div className="p-6">
+        <SheetHeader className="sr-only">
+          <SheetTitle>{targetItem.workflow.name}</SheetTitle>
+          <SheetDescription>Graph workflow</SheetDescription>
+        </SheetHeader>
         <CenteredState
           icon={<WorkflowIcon />}
           title="A graph workflow is edited on its canvas"
           subtitle="Saving it as a list of steps would drop its branches, gates and pushes."
           action={
-            <Button asChild variant="outline">
-              <Link to={backLink.to}>Back</Link>
+            <Button type="button" variant="outline" onClick={() => setEditing(false)}>
+              Back
             </Button>
           }
         />
-      </NewViewPage>
+      </div>
     )
-  }
-
-  if (editing) {
+  } else if (editing) {
     const fallbackProject = defaultWriteProject(workspace, scopedProjects)
     const initialProjectId =
       mode === 'new'
@@ -190,7 +211,7 @@ export function WorkflowDetailPage({
           ? `${targetItem.workflow.name}-${slugify(scopedProjects.find((p) => p.id === initialProjectId)?.name ?? 'custom') || 'custom'}`
           : ''
         : (targetItem?.workflow.name ?? '')
-    return (
+    body = (
       <WorkflowEditorView
         workspace={workspace}
         projects={scopedProjects}
@@ -198,27 +219,41 @@ export function WorkflowDetailPage({
         initialProjectId={initialProjectId}
         initialName={initialName}
         sourceWorkflow={targetItem?.workflow}
-        back={backLink}
         onCancel={() => {
           if (mode === 'new') {
-            window.history.back()
+            closeSheet()
           } else {
             setEditing(false)
           }
         }}
       />
     )
+  } else {
+    body = (
+      <WorkflowReadView
+        workspace={workspace}
+        item={targetItem!}
+        allItems={allItems}
+        projects={scopedProjects}
+        onEdit={() => setEditing(true)}
+        onDeleted={closeSheet}
+      />
+    )
   }
 
   return (
-    <WorkflowReadView
-      workspace={workspace}
-      item={targetItem!}
-      allItems={allItems}
-      projects={scopedProjects}
-      back={backLink}
-      onEdit={() => setEditing(true)}
-    />
+    <Sheet open onOpenChange={(next) => { if (!next) closeSheet() }}>
+      <SheetContent
+        side={phone ? 'bottom' : 'right'}
+        data-slot="workflow-sheet"
+        className={cn(
+          'gap-0 overflow-y-auto p-0',
+          phone ? 'max-h-[92dvh] rounded-t-2xl' : 'w-full sm:max-w-[560px]',
+        )}
+      >
+        {body}
+      </SheetContent>
+    </Sheet>
   )
 }
 
@@ -227,17 +262,16 @@ function WorkflowReadView({
   item,
   allItems,
   projects,
-  back,
   onEdit,
+  onDeleted,
 }: {
   workspace: ManagerSummary | null
   item: WorkspaceWorkflowItem
   allItems: readonly WorkspaceWorkflowItem[]
   projects: readonly ProjectListEntry[]
-  back: { to: string; label: string }
   onEdit: () => void
+  onDeleted: () => void
 }) {
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -281,9 +315,7 @@ function WorkflowReadView({
       ])
       toast(`Deleted ${workflow.name}.`)
       setDeleteOpen(false)
-      void navigate(workspace ? `${workspaceSettingsPath(workspace.id)}#workflows` : NEW_VIEW_HOME, {
-        replace: true,
-      })
+      onDeleted()
     } catch (error) {
       toast(errorMessage(error), { tone: 'danger' })
     } finally {
@@ -302,36 +334,23 @@ function WorkflowReadView({
       })
     : null
 
-  const crumb = useWorkspaceCrumb(workspace?.id ?? '', 'Workflows')
-  const headerProps = workspace
-    ? crumb
-    : {
-        title: workflow.name,
-        subtitle: `Workflow · ${isBuiltIn ? 'Built into cezar' : (projectName ?? projectId)}`,
-        leading: <WorkflowIcon className="size-4 text-muted-foreground" aria-hidden="true" />,
-      }
-
   return (
-    <NewViewPage
-      {...headerProps}
-      back={back}
-      slot="new-view-workflow-page"
-    >
-      <div className="flex flex-col gap-6">
-        {/* Title & Description & Capabilities */}
-        <div className="flex flex-col gap-3">
-          <div>
-            <p className="text-meta text-muted-foreground">
-              Workflow · {isBuiltIn ? 'Built into cezar' : (projectName ?? projectId)}
-            </p>
-            <h2 className="mt-0.5 font-mono text-xl font-semibold tracking-tight text-foreground">
-              {workflow.name}
-            </h2>
-          </div>
-          {workflow.description ? (
-            <p className="text-body text-muted-foreground">{workflow.description}</p>
-          ) : null}
-          <div className="flex flex-wrap gap-1.5" data-slot="nv-workflow-capabilities">
+    <div data-slot="new-view-workflow-page" className="flex flex-col">
+      <SheetHeader className="px-5 pt-5 pb-0">
+        <p className="text-meta text-muted-foreground">
+          Workflow · {isBuiltIn ? 'Built into cezar' : (projectName ?? projectId)}
+        </p>
+        <SheetTitle className="font-mono text-xl font-semibold tracking-tight text-foreground">
+          {workflow.name}
+        </SheetTitle>
+        <SheetDescription className={workflow.description ? 'text-ui text-muted-foreground' : 'sr-only'}>
+          {workflow.description ?? `Workflow ${workflow.name}`}
+        </SheetDescription>
+      </SheetHeader>
+
+      <div className="flex flex-col gap-5 px-5 pt-3 pb-6">
+        {/* Capabilities */}
+        <div className="flex flex-wrap gap-1.5" data-slot="nv-workflow-capabilities">
             {chips.map((chip) => (
               <span
                 key={chip.id}
@@ -347,7 +366,6 @@ function WorkflowReadView({
               </span>
             ))}
           </div>
-        </div>
 
         {/* Steps */}
         <section className="flex flex-col gap-2.5">
@@ -510,7 +528,7 @@ function WorkflowReadView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </NewViewPage>
+    </div>
   )
 }
 
@@ -521,7 +539,6 @@ function WorkflowEditorView({
   initialProjectId,
   initialName,
   sourceWorkflow,
-  back,
   onCancel,
 }: {
   workspace: ManagerSummary | null
@@ -530,7 +547,6 @@ function WorkflowEditorView({
   initialProjectId: string
   initialName: string
   sourceWorkflow?: WorkflowCatalogEntry
-  back: { to: string; label: string }
   onCancel: () => void
 }) {
   const navigate = useNavigate()
@@ -666,33 +682,19 @@ function WorkflowEditorView({
 
   const selectedProject = projects.find((project) => project.id === projectId)
   const previewSlug = slugify(name) || '<name>'
-  const crumb = useWorkspaceCrumb(workspace?.id ?? '', isNew ? 'New workflow' : 'Workflows')
-  const headerProps = workspace
-    ? crumb
-    : {
-        title: isNew ? 'New workflow' : `Edit ${initialName}`,
-        subtitle: selectedProject ? `Saves to ${selectedProject.name}/.ai/cezar/workflows/${previewSlug}.yaml` : 'Workflow editor',
-        leading: <WorkflowIcon className="size-4 text-muted-foreground" aria-hidden="true" />,
-      }
 
   return (
-    <NewViewPage
-      {...headerProps}
-      back={back}
-      slot="new-view-workflow-editor"
-    >
-      <div className="flex flex-col gap-5">
-        <div>
-          <h2 className="text-xl font-semibold tracking-tight text-foreground">
-            {isNew ? 'New workflow' : `Edit ${initialName}`}
-          </h2>
-          {selectedProject ? (
-            <p className="mt-0.5 font-mono text-meta text-muted-foreground">
-              {selectedProject.name}/.ai/cezar/workflows/{previewSlug}.yaml
-            </p>
-          ) : null}
-        </div>
+    <div data-slot="new-view-workflow-editor" className="flex flex-col">
+      <SheetHeader className="px-5 pt-5 pb-0">
+        <SheetTitle className="text-xl font-semibold tracking-tight text-foreground">
+          {isNew ? 'New workflow' : `Edit ${initialName}`}
+        </SheetTitle>
+        <SheetDescription className="font-mono text-meta text-muted-foreground">
+          {selectedProject ? `${selectedProject.name}/.ai/cezar/workflows/${previewSlug}.yaml` : 'Workflow editor'}
+        </SheetDescription>
+      </SheetHeader>
 
+      <div className="flex flex-col gap-5 px-5 pt-4 pb-6">
         {/* Project & Name */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1.5">
@@ -965,6 +967,6 @@ function WorkflowEditorView({
           </Button>
         </div>
       </div>
-    </NewViewPage>
+    </div>
   )
 }

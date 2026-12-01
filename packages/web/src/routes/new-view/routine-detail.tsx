@@ -216,6 +216,7 @@ function Sentence({ routine, workspaceId }: { routine: Routine; workspaceId: str
         <>
           <Link
             to={wfHref!}
+            state={{ from: 'routines' }}
             data-slot="routine-sentence-workflow"
             className="inline rounded-lg border border-border bg-card px-2 py-0.5 text-[14.5px] leading-normal transition-colors [box-decoration-break:clone] hover:bg-muted"
           >
@@ -243,7 +244,7 @@ function WorkflowBlock({ workspaceId, projectId, name }: { workspaceId: string; 
         <span className="text-soft-foreground">Its workflow</span>
         <b className="font-semibold">{name}</b>
         <span className="flex-1" />
-        <Link to={workflowPath(workspaceId, name, projectId)} className="text-xs text-muted-foreground hover:text-foreground hover:underline">Open workflow</Link>
+        <Link to={workflowPath(workspaceId, name, projectId)} state={{ from: 'routines' }} className="text-xs text-muted-foreground hover:text-foreground hover:underline">Open workflow</Link>
       </p>
       {workflow ? <WorkflowFacts workflow={workflow} /> : <p className="mt-1 text-muted-foreground">{query.isPending ? 'Reading the workflow…' : 'This project has no workflow by that name any more.'}</p>}
     </div>
