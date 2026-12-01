@@ -46,7 +46,7 @@ import {
   type WorkspaceNotifyMode,
 } from '@open-mercato/cezar-api-client'
 
-import { NewViewPage } from './new-view-shell'
+import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
 import { NEW_VIEW_HOME, newWorkflowPath, workflowPath, workspacePath } from './paths'
 import {
   resolveWorkspaceProjects,
@@ -320,15 +320,20 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   const mergeProposals: MergeProposalsMode = workspace.mergeProposals ?? 'card'
   const failback = workspace.failback ?? 'available'
   const backups = workspace.backups ?? []
+  const crumb = useWorkspaceCrumb(workspace.id, 'Settings')
 
   return (
     <NewViewPage
-      title={workspace.name}
-      subtitle="Workspace settings"
+      {...crumb}
       back={{ to: workspacePath(workspace.id), label: workspace.name }}
       slot="new-view-settings-page"
     >
       <div className="flex flex-col">
+        <div data-slot="nv-settings-title" className="pb-4">
+          <h2 className="text-xl font-semibold tracking-tight text-foreground">{workspace.name}</h2>
+          <p className="mt-0.5 text-ui text-muted-foreground">Workspace settings</p>
+        </div>
+
         {/* Name and purpose */}
         <SettingsBlock title="Name and purpose" description="How the workspace introduces itself and guides its goals.">
           <Input

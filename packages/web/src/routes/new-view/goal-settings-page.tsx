@@ -2,23 +2,27 @@ import {
   CheckIcon,
   PauseIcon,
   PlayIcon,
+  PlusIcon,
   RepeatIcon,
   SettingsIcon,
   TargetIcon,
   Trash2Icon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 
 import {
   deleteGoal,
+  deleteGoalMemory,
   goalQueryKeys,
   markGoalDone,
   pauseGoal,
   resumeGoal,
+  setGoalMemory,
   updateGoal,
   useGoalDetail,
+  useGoalMemory,
   type UpdateGoalInput,
 } from '@/api/goals'
 import { useProjects } from '@/api/queries'
@@ -48,7 +52,7 @@ import type {
   ManagerSummary,
 } from '@open-mercato/cezar-api-client'
 
-import { NewViewPage } from './new-view-shell'
+import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
 import { goalPath, workspacePath, workspaceSettingsPath } from './paths'
 import { resolveWorkspaceProjects } from './use-workspace-workflows'
 import {
@@ -61,6 +65,17 @@ import {
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+function slugifyMemoryKey(text: string): string {
+  const base = text
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+  const suffix = Math.random().toString(36).slice(2, 6)
+  return base ? `${base}-${suffix}` : `note-${suffix}`
+}
+
 export function GoalSettingsPage({
   workspace,
   goalId,
@@ -69,8 +84,10 @@ export function GoalSettingsPage({
   goalId: string
 }) {
   const navigate = useNavigate()
+  const { hash } = useLocation()
   const queryClient = useQueryClient()
   const detailQuery = useGoalDetail(workspace.id, goalId)
+  const memoryQuery = useGoalMemory(workspace.id, goalId)
   const projectsQuery = useProjects()
   const allProjects = useMemo(
     () => (projectsQuery.data?.projects ?? []).filter((project) => project.status !== 'missing'),
@@ -82,9 +99,13 @@ export function GoalSettingsPage({
   )
 
   const goal = detailQuery.data?.goal
+  const crumb = useWorkspaceCrumb(workspace.id, goal ? `${goal.title} · Settings` : 'Goal settings')
   const [title, setTitle] = useState('')
   const [purpose, setPurpose] = useState('')
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [highlightedSection, setHighlightedSection] = useState<string | null>(null)
+  const [memoryText, setMemoryText] = useState('')
+  const [resumeRoutines, setResumeRoutines] = useState(false)
 
   useEffect(() => {
     if (!goal) return
@@ -92,9 +113,26 @@ export function GoalSettingsPage({
     setPurpose(goal.purpose ?? '')
   }, [goal?.id, goal?.title, goal?.purpose])
 
+  useEffect(() => {
+    const targetId = hash.replace(/^#/, '').trim()
+    if (!targetId || !goal) {
+      setHighlightedSection(null)
+      return
+    }
+    const element = document.getElementById(targetId)
+    if (!element) return
+    element.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setHighlightedSection(targetId)
+    const timer = window.setTimeout(() => {
+      setHighlightedSection((current) => (current === targetId ? null : current))
+    }, 2200)
+    return () => window.clearTimeout(timer)
+  }, [hash, goal])
+
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
     void queryClient.invalidateQueries({ queryKey: goalQueryKeys.detail(workspace.id, goalId) })
+    void queryClient.invalidateQueries({ queryKey: goalQueryKeys.memory(workspace.id, goalId) })
   }
 
   const updateMutation = useMutation({
@@ -107,11 +145,35 @@ export function GoalSettingsPage({
     mutationFn: async (action: 'pause' | 'resume' | 'done') => {
       if (action === 'pause') return pauseGoal(workspace.id, goalId)
       if (action === 'done') return markGoalDone(workspace.id, goalId)
-      return resumeGoal(workspace.id, goalId, { resumeRoutines: false })
+      return resumeGoal(workspace.id, goalId, { resumeRoutines })
     },
     onSuccess: (_data, action) => {
       invalidate()
-      toast(action === 'done' ? 'Marked goal as done.' : action === 'pause' ? 'Goal paused.' : 'Goal resumed.')
+      toast(action === 'done' ? 'Marked goal as done.' : action === 'pause' ? 'Goal paused.' : 'Goal reopened.')
+    },
+    onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
+  })
+
+  const addMemoryMutation = useMutation({
+    mutationFn: (text: string) =>
+      setGoalMemory(workspace.id, goalId, slugifyMemoryKey(text), {
+        kind: 'preference',
+        text: text.trim(),
+        source: 'user',
+      }),
+    onSuccess: () => {
+      setMemoryText('')
+      invalidate()
+      toast('Saved to goal memory.')
+    },
+    onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
+  })
+
+  const forgetMemoryMutation = useMutation({
+    mutationFn: (key: string) => deleteGoalMemory(workspace.id, goalId, key),
+    onSuccess: () => {
+      invalidate()
+      toast('Forgot.')
     },
     onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
   })
@@ -133,8 +195,7 @@ export function GoalSettingsPage({
   if (!goal) {
     return (
       <NewViewPage
-        title="Goal settings"
-        subtitle={workspace.name}
+        {...crumb}
         back={{ to: workspacePath(workspace.id), label: workspace.name }}
         slot="new-view-goal-settings-page"
       >
@@ -214,16 +275,24 @@ export function GoalSettingsPage({
     MERGE_PROPOSAL_OPTIONS.find((option) => option.value === workspaceMerges)?.label ?? workspaceMerges
 
   const Icon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
+  const memoryEntries = memoryQuery.data?.entries ?? []
+  const pausedWithGoalCount = goal.routineRefs.filter((ref) => ref.pausedWithGoal).length
 
   return (
     <NewViewPage
-      title={goal.title}
-      subtitle={`Goal settings · ${workspace.name}`}
-      leading={<Icon className="size-4 text-muted-foreground" aria-hidden="true" />}
+      {...crumb}
       back={{ to: goalPath(workspace.id, goal.id), label: goal.title }}
       slot="new-view-goal-settings-page"
     >
       <div className="flex flex-col">
+        <div data-slot="nv-goal-settings-title" className="pb-4">
+          <h2 className="flex items-center gap-2 text-xl font-semibold tracking-tight text-foreground">
+            <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="truncate">{goal.title}</span>
+          </h2>
+          <p className="mt-0.5 text-ui text-muted-foreground">Goal settings</p>
+        </div>
+
         {/* Goal identity & kind */}
         <SettingsBlock title="Goal" description="What this goal is about and whether it finishes or keeps running.">
           <Input
@@ -266,6 +335,8 @@ export function GoalSettingsPage({
 
         {/* Projects */}
         <SettingsBlock
+          id="projects"
+          highlighted={highlightedSection === 'projects'}
           title="Projects"
           description={`By default, this goal uses every project in ${workspace.name}. Narrow it here if it only touches a subset.`}
         >
@@ -303,6 +374,8 @@ export function GoalSettingsPage({
 
         {/* Autonomy override */}
         <SettingsBlock
+          id="rules"
+          highlighted={highlightedSection === 'rules'}
           title="How much it does alone"
           description={`Overrides ${workspace.name}’s setting for this goal only.`}
         >
@@ -376,6 +449,8 @@ export function GoalSettingsPage({
 
         {/* Notifications override */}
         <SettingsBlock
+          id="notify"
+          highlighted={highlightedSection === 'notify'}
           title="Notifications"
           description={`Follows ${workspace.name} (${workspaceNotifyLabel}) unless overridden here.`}
         >
@@ -393,6 +468,8 @@ export function GoalSettingsPage({
 
         {/* Merge proposals override */}
         <SettingsBlock
+          id="merges"
+          highlighted={highlightedSection === 'merges'}
           title="Merge proposals"
           description={`How this goal asks you to merge. Follows ${workspace.name} (${workspaceMergeLabel}) unless overridden here.`}
         >
@@ -406,13 +483,84 @@ export function GoalSettingsPage({
             disabled={updateMutation.isPending}
             onChange={(mergeProposals) => patchSettings({ mergeProposals })}
           />
+          <p className="text-meta text-muted-foreground">
+            A chip is one line in the reply box; Off leaves merging to you on GitHub.
+          </p>
+        </SettingsBlock>
+
+        {/* Goal memory */}
+        <SettingsBlock
+          id="memory"
+          highlighted={highlightedSection === 'memory'}
+          title="Goal memory"
+          description={`Facts this goal keeps in mind, alongside ${workspace.name}’s shared memory.`}
+        >
+          {memoryEntries.length > 0 ? (
+            <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
+              {memoryEntries.map((entry) => (
+                <div key={entry.key} className="flex items-start gap-3 px-3 py-2.5 text-ui">
+                  <span className="min-w-0 flex-1 text-foreground">{entry.text}</span>
+                  <button
+                    type="button"
+                    disabled={forgetMemoryMutation.isPending}
+                    onClick={() => forgetMemoryMutation.mutate(entry.key)}
+                    className="shrink-0 text-meta text-muted-foreground hover:text-foreground disabled:opacity-50"
+                  >
+                    Forget
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-meta text-muted-foreground">Nothing remembered for this goal yet.</p>
+          )}
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!memoryText.trim()) return
+              addMemoryMutation.mutate(memoryText)
+            }}
+          >
+            <Input
+              aria-label="Add a fact to goal memory"
+              value={memoryText}
+              maxLength={280}
+              disabled={addMemoryMutation.isPending}
+              onChange={(event) => setMemoryText(event.target.value)}
+              placeholder="Remember something for this goal…"
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              disabled={!memoryText.trim() || addMemoryMutation.isPending}
+            >
+              <PlusIcon className="size-3.5" aria-hidden="true" />
+              Add
+            </Button>
+          </form>
         </SettingsBlock>
 
         {/* Status & lifecycle */}
         <SettingsBlock
+          id="status"
+          highlighted={highlightedSection === 'status'}
           title="Status"
-          description="Pause or mark this goal as done. Tasks it started stay where they are."
+          description="Pause, reopen or mark this goal as done. Tasks it started stay where they are."
         >
+          {goal.status !== 'active' && pausedWithGoalCount > 0 ? (
+            <label className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card/50 px-3 py-2 text-ui">
+              <span>
+                Turn its {pausedWithGoalCount} paused {pausedWithGoalCount === 1 ? 'routine' : 'routines'} back on when reopening
+              </span>
+              <Switch
+                aria-label="Resume paused routines on reopen"
+                checked={resumeRoutines}
+                onCheckedChange={setResumeRoutines}
+              />
+            </label>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             {goal.status === 'active' ? (
               <>
@@ -446,7 +594,7 @@ export function GoalSettingsPage({
                 onClick={() => lifecycleMutation.mutate('resume')}
               >
                 <PlayIcon className="size-3.5" aria-hidden="true" />
-                Reopen goal
+                Reopen this goal
               </Button>
             )}
             <Button

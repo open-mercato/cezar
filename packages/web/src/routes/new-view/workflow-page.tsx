@@ -45,7 +45,7 @@ import {
   type WorkflowCatalogEntry,
 } from '@open-mercato/cezar-api-client'
 
-import { NewViewPage } from './new-view-shell'
+import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
 import { routineKeys } from './routines-source'
 import {
   NEW_VIEW_HOME,
@@ -135,13 +135,18 @@ export function WorkflowDetailPage({
     ? { to: `${workspaceSettingsPath(workspace.id)}#workflows`, label: 'Settings' }
     : { to: NEW_VIEW_HOME, label: 'Workspaces' }
 
+  const notFoundCrumb = useWorkspaceCrumb(workspace?.id ?? '', 'Workflows')
+
   if (loading && !targetItem && (mode === 'view' || copyFromName)) {
     return <ScreenLoading label="Loading workflow…" />
   }
 
   if (mode === 'view' && !targetItem) {
+    const headerProps = workspace
+      ? notFoundCrumb
+      : { title: workflowName ?? 'Workflow', subtitle: 'Workflow' }
     return (
-      <NewViewPage title={workflowName ?? 'Workflow'} subtitle="Workflow" back={backLink} slot="new-view-workflow-page">
+      <NewViewPage {...headerProps} back={backLink} slot="new-view-workflow-page">
         <CenteredState
           icon={<WorkflowIcon />}
           title="Workflow not found"
@@ -297,17 +302,32 @@ function WorkflowReadView({
       })
     : null
 
+  const crumb = useWorkspaceCrumb(workspace?.id ?? '', 'Workflows')
+  const headerProps = workspace
+    ? crumb
+    : {
+        title: workflow.name,
+        subtitle: `Workflow · ${isBuiltIn ? 'Built into cezar' : (projectName ?? projectId)}`,
+        leading: <WorkflowIcon className="size-4 text-muted-foreground" aria-hidden="true" />,
+      }
+
   return (
     <NewViewPage
-      title={workflow.name}
-      subtitle={`Workflow · ${isBuiltIn ? 'Built into cezar' : (projectName ?? projectId)}`}
-      leading={<WorkflowIcon className="size-4 text-muted-foreground" aria-hidden="true" />}
+      {...headerProps}
       back={back}
       slot="new-view-workflow-page"
     >
       <div className="flex flex-col gap-6">
-        {/* Description & Capabilities */}
+        {/* Title & Description & Capabilities */}
         <div className="flex flex-col gap-3">
+          <div>
+            <p className="text-meta text-muted-foreground">
+              Workflow · {isBuiltIn ? 'Built into cezar' : (projectName ?? projectId)}
+            </p>
+            <h2 className="mt-0.5 font-mono text-xl font-semibold tracking-tight text-foreground">
+              {workflow.name}
+            </h2>
+          </div>
           {workflow.description ? (
             <p className="text-body text-muted-foreground">{workflow.description}</p>
           ) : null}
@@ -646,16 +666,33 @@ function WorkflowEditorView({
 
   const selectedProject = projects.find((project) => project.id === projectId)
   const previewSlug = slugify(name) || '<name>'
+  const crumb = useWorkspaceCrumb(workspace?.id ?? '', isNew ? 'New workflow' : 'Workflows')
+  const headerProps = workspace
+    ? crumb
+    : {
+        title: isNew ? 'New workflow' : `Edit ${initialName}`,
+        subtitle: selectedProject ? `Saves to ${selectedProject.name}/.ai/cezar/workflows/${previewSlug}.yaml` : 'Workflow editor',
+        leading: <WorkflowIcon className="size-4 text-muted-foreground" aria-hidden="true" />,
+      }
 
   return (
     <NewViewPage
-      title={isNew ? 'New workflow' : `Edit ${initialName}`}
-      subtitle={selectedProject ? `Saves to ${selectedProject.name}/.ai/cezar/workflows/${previewSlug}.yaml` : 'Workflow editor'}
-      leading={<WorkflowIcon className="size-4 text-muted-foreground" aria-hidden="true" />}
+      {...headerProps}
       back={back}
       slot="new-view-workflow-editor"
     >
       <div className="flex flex-col gap-5">
+        <div>
+          <h2 className="text-xl font-semibold tracking-tight text-foreground">
+            {isNew ? 'New workflow' : `Edit ${initialName}`}
+          </h2>
+          {selectedProject ? (
+            <p className="mt-0.5 font-mono text-meta text-muted-foreground">
+              {selectedProject.name}/.ai/cezar/workflows/{previewSlug}.yaml
+            </p>
+          ) : null}
+        </div>
+
         {/* Project & Name */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1.5">
