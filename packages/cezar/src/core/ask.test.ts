@@ -424,9 +424,26 @@ describe('a long manager question', () => {
     for (const text of ['It emitted CEZ:ASK "card"', 'Asked CEZ:ASK 2', 'CEZ:ASK null']) {
       expect(parseAskMarkerResult(text).kind).toBe('invalid-json');
       expect(stripAskMarker(text)).toBe(text);
-      expect(askMarkerAttempted(text)).toBe(false);
     }
+    expect(askMarkerAttempted('It emitted CEZ:ASK "card"')).toBe(false);
+    expect(askMarkerAttempted('Asked CEZ:ASK 2')).toBe(false);
+    // A broken marker line the turn ends on is still a card attempt (the compaction case, #955).
+    expect(askMarkerAttempted('CEZ:ASK null')).toBe(true);
+    expect(askMarkerAttempted('CEZ:ASK not-json\nand then more prose')).toBe(false);
     expect(askMarkerAttempted('Pick.\nCEZ:ASK \n{"questions": [')).toBe(true);
+  });
+
+  it('treats only a CEZ:ASK the turn ends on as a card attempt', () => {
+    const prose = [
+      'Use CEZ:ASK {"questions":[]} for questions.',
+      'Pick.\nCEZ:ASK {"questions":[]} is the format I meant.',
+    ];
+    for (const text of prose) {
+      expect(askMarkerAttempted(text)).toBe(false);
+      expect(stripAskMarker(text)).toBe(text);
+    }
+    expect(askMarkerAttempted('Pick.\nCEZ:ASK {"questions":[]}\nCEZ:DONE')).toBe(true);
+    expect(askMarkerAttempted('Pick.\n  CEZ:ASK {"questions":[{"header":"a}"')).toBe(true);
   });
 
   it('names the refused field for the agent', () => {

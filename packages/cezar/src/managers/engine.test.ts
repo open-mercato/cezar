@@ -1677,6 +1677,17 @@ describe('ManagerEngine', () => {
       expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
     });
 
+    it('leaves a mid-sentence CEZ:ASK {…} mention as written, with no refusal note', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const text = 'Last time I wrote CEZ:ASK {"questions":[]} by mistake; nothing to ask now.';
+      backend.scripts.push(say(text));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]?.text).toBe(text);
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
+    });
+
     it('tells the agent when its CEZ:ASK line was not valid JSON', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
