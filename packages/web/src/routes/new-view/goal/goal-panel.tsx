@@ -6,9 +6,9 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { Button } from '@/components/ui/button'
 import { shortAge } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 
 import { TASK_STATE_META, type GoalTask } from './goal-data'
-import { TaskStateDot, TaskStateLegend } from './task-dot'
 
 const LIVE = new Set(['queued', 'in_progress', 'waiting_on_you'])
 const isLive = (task: GoalTask) => LIVE.has(task.taskState)
@@ -27,7 +27,7 @@ function PrChip({ task }: { task: GoalTask }) {
 function TaskRow({ task }: { task: GoalTask }) {
   return (
     <div data-slot="goal-panel-task" className="group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted">
-      <TaskStateDot state={task.taskState} className="mt-0.5" />
+      <TaskStateDot state={task.taskState} tooltip={false} className="mt-0.5" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <Link to={taskHref(task)} className="truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50" title={task.title}>
           {task.title}
@@ -79,7 +79,7 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onHide, className }: {
       <div className="flex items-center gap-1 px-1">
         <b className="text-ui font-semibold">Tasks</b>
         <span className="text-meta text-muted-foreground tabular-nums">{tasks.length}</span>
-        <TaskStateLegend />
+        <TaskStateLegendButton />
         <span className="flex-1" />
         <Button variant="ghost" size="icon-sm" aria-label="Hide the task panel" title="Hide tasks" onClick={onHide}>
           <XIcon aria-hidden="true" />
@@ -158,7 +158,7 @@ export function AllTasksView({ tasks, onClose }: { tasks: readonly GoalTask[]; o
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1 text-ui">
             <b className="font-semibold">{all.length} tasks</b>
-            <TaskStateLegend />
+            <TaskStateLegendButton />
             <span className="text-muted-foreground">· everything this goal ran, for the record</span>
           </p>
           {oldest ? <p className="text-meta text-muted-foreground">Since {dayOf(oldest.createdAt)}</p> : null}
