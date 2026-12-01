@@ -276,6 +276,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const updated = deps.goalsStore.linkTask(id, goalId, c.req.valid('json'), iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+        if ('error' in updated) return c.json({ error: updated.error }, updated.status);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
           goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
@@ -309,6 +310,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const updated = deps.goalsStore.linkRoutine(id, goalId, c.req.valid('json'), iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+        if ('error' in updated) return c.json({ error: updated.error }, updated.status);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
           goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),

@@ -4802,6 +4802,45 @@ export function createAppParts(deps: ServerDeps) {
     store.appendLog({ automationId: automation.id, revision: automation.revision, result: 'baseline', reason: 'Enabled from a current-time baseline; existing records were not launched.' });
   };
 
+  type AutomationToggle = { automation: AutomationDefinition } | { error: string; status: 400 | 404 | 409 };
+  /** The one enable path: the enable route and goal resume both arm, re-check and re-time it. */
+  const enableAutomation = async (project: ProjectContext, id: string): Promise<AutomationToggle> => {
+    const store = project.automationStore;
+    const current = store.get(id);
+    if (!current) return { error: 'not found', status: 404 };
+    if (current.deferredStart) return { error: 'Use the scheduled task actions in Tasks.', status: 409 };
+    if (current.kind === 'tracker') {
+      const issue = await trackerTriggerIssue(project, current.trackerTrigger);
+      if (issue) return { error: issue, status: 400 };
+    }
+    const passedIssue = oncePassedIssue(current.schedule, true);
+    if (passedIssue) return { error: passedIssue, status: 409 };
+    let automation: AutomationDefinition;
+    try {
+      automation = store.update(
+        current.id, current.revision,
+        { ...editableAutomation(current), enabled: true },
+        definition => armAutomation(store, definition),
+      );
+    }
+    catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
+    emitAutomationChange(project, automation.id, automation.revision);
+    automationsChanged();
+    return { automation };
+  };
+  const pauseAutomation = (project: ProjectContext, id: string): AutomationToggle => {
+    const store = project.automationStore;
+    const current = store.get(id);
+    if (!current) return { error: 'not found', status: 404 };
+    if (current.deferredStart) return { error: 'Use the scheduled task actions in Tasks.', status: 409 };
+    let automation: AutomationDefinition;
+    try { automation = store.update(current.id, current.revision, { ...editableAutomation(current), enabled: false }); }
+    catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
+    emitAutomationChange(project, automation.id, automation.revision);
+    automationsChanged();
+    return { automation };
+  };
+
   /** The schedule runner's view of a project: the store, the zone, and a launcher onto its RunManager. */
   const scheduleHandle = (project: Parameters<typeof emitAutomationChange>[0]) => ({
     deferredHoldUntil,
@@ -5215,43 +5254,19 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/automations/:id/enable', async (c) => {
-      const store = c.get('project').automationStore;
-      const current = store.get(c.req.param('id'));
-      if (!current) return c.json({ error: 'not found' }, 404);
-      if (current.deferredStart) return c.json({ error: 'Use the scheduled task actions in Tasks.' }, 409);
-      if (current.kind === 'tracker') {
-        const issue = await trackerTriggerIssue(c.get('project'), current.trackerTrigger);
-        if (issue) return c.json({ error: issue }, 400);
-      }
-      const passedIssue = oncePassedIssue(current.schedule, true);
-      if (passedIssue) return c.json({ error: passedIssue }, 409);
-      let automation: AutomationDefinition;
-      try {
-        automation = store.update(
-          current.id, current.revision,
-          { ...editableAutomation(current), enabled: true },
-          definition => armAutomation(store, definition),
-        );
-      }
-      catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
-      emitAutomationChange(c.get('project'), automation.id, automation.revision);
-      automationsChanged();
-      if (!current.enabled) track('automation_toggled', { label: 'enabled' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return c.json({ automation });
+      const wasEnabled = c.get('project').automationStore.get(c.req.param('id'))?.enabled;
+      const result = await enableAutomation(c.get('project'), c.req.param('id'));
+      if ('error' in result) return c.json({ error: result.error }, result.status);
+      if (wasEnabled === false) track('automation_toggled', { label: 'enabled' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+      return c.json({ automation: result.automation });
     })
 
     .post('/automations/:id/pause', (c) => {
-      const store = c.get('project').automationStore;
-      const current = store.get(c.req.param('id'));
-      if (!current) return c.json({ error: 'not found' }, 404);
-      if (current.deferredStart) return c.json({ error: 'Use the scheduled task actions in Tasks.' }, 409);
-      let automation: AutomationDefinition;
-      try { automation = store.update(current.id, current.revision, { ...editableAutomation(current), enabled: false }); }
-      catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
-      emitAutomationChange(c.get('project'), automation.id, automation.revision);
-      automationsChanged();
-      if (current.enabled) track('automation_toggled', { label: 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return c.json({ automation });
+      const wasEnabled = c.get('project').automationStore.get(c.req.param('id'))?.enabled;
+      const result = pauseAutomation(c.get('project'), c.req.param('id'));
+      if ('error' in result) return c.json({ error: result.error }, result.status);
+      if (wasEnabled === true) track('automation_toggled', { label: 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+      return c.json({ automation: result.automation });
     })
 
     // What a pause leaves running (#1980): the queued and active tasks of its trees.
@@ -9890,17 +9905,11 @@ export function createAppParts(deps: ServerDeps) {
       if (!ctx) return false;
       const current = ctx.automationStore.get(automationId);
       if (!current || current.deferredStart || current.enabled === enabled) return false;
-      try {
-        const updated = ctx.automationStore.update(current.id, current.revision, {
-          ...editableAutomation(current),
-          enabled,
-        });
-        emitAutomationChange(ctx, updated.id, updated.revision);
-        return true;
-      } catch {
-        return false;
-      }
+      // The automation routes' own paths: enabling arms a poll's baseline, so a resume never launches a backlog.
+      const result = enabled ? await enableAutomation(ctx, automationId) : pauseAutomation(ctx, automationId);
+      return !('error' in result);
     },
+    onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
   });
 
   // ---- chained family: phones (workspace-level, spec 2026-11-01-relay-qr-pairing) ----

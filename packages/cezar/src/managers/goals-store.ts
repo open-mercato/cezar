@@ -58,6 +58,11 @@ function mergeGoalRow(row: GoalRow): Record<string, unknown> {
   return { ...extras, ...row.goal };
 }
 
+/** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
+export const GOAL_TASK_REFS_MAX = 2000;
+export const GOAL_ROUTINE_REFS_MAX = 500;
+export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
+
 function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
   const base = title
     .toLowerCase()
@@ -239,10 +244,17 @@ export class GoalsStore {
   }
 
   /** Link a task to this goal; enforces at most one goal per task within a workspace. */
-  linkTask(managerId: string, goalId: string, input: LinkGoalTaskInput, at: string): Goal | undefined {
+  linkTask(managerId: string, goalId: string, input: LinkGoalTaskInput, at: string): Goal | typeof GOAL_LINKS_FULL | undefined {
     let target: Goal | undefined;
+    let full = false;
     this.mutate(managerId, (goals) => {
-      if (!goals.some((goal) => goal.id === goalId)) return goals;
+      const goal = goals.find((candidate) => candidate.id === goalId);
+      if (!goal) return goals;
+      const linked = goal.taskRefs.some((ref) => ref.projectId === input.projectId && ref.runId === input.runId);
+      if (!linked && goal.taskRefs.length >= GOAL_TASK_REFS_MAX) {
+        full = true;
+        return goals;
+      }
       return goals.map((goal) => {
         const filtered = goal.taskRefs.filter(
           (ref) => !(ref.projectId === input.projectId && ref.runId === input.runId),
@@ -260,7 +272,7 @@ export class GoalsStore {
         return target;
       });
     });
-    return target;
+    return full ? GOAL_LINKS_FULL : target;
   }
 
   unlinkTask(managerId: string, goalId: string, projectId: string, runId: string, at: string): Goal | undefined {
@@ -277,11 +289,17 @@ export class GoalsStore {
   }
 
   /** Link a manager job or project automation to this goal; unlinks from any other goal in this workspace. */
-  linkRoutine(managerId: string, goalId: string, input: LinkGoalRoutineInput, at: string): Goal | undefined {
+  linkRoutine(managerId: string, goalId: string, input: LinkGoalRoutineInput, at: string): Goal | typeof GOAL_LINKS_FULL | undefined {
     const rid = routineIdOf(input);
     let target: Goal | undefined;
+    let full = false;
     this.mutate(managerId, (goals) => {
-      if (!goals.some((goal) => goal.id === goalId)) return goals;
+      const goal = goals.find((candidate) => candidate.id === goalId);
+      if (!goal) return goals;
+      if (!goal.routineRefs.some((ref) => routineIdOf(ref) === rid) && goal.routineRefs.length >= GOAL_ROUTINE_REFS_MAX) {
+        full = true;
+        return goals;
+      }
       return goals.map((goal) => {
         const filtered = goal.routineRefs.filter((ref) => routineIdOf(ref) !== rid);
         if (goal.id !== goalId) {
@@ -297,7 +315,7 @@ export class GoalsStore {
         return target;
       });
     });
-    return target;
+    return full ? GOAL_LINKS_FULL : target;
   }
 
   unlinkRoutine(managerId: string, goalId: string, routineId: string, at: string): Goal | undefined {

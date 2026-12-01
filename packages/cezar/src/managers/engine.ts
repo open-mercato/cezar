@@ -4151,6 +4151,12 @@ export class ManagerEngine {
     return job;
   }
 
+  /** A caller outside the engine (goal pause/resume) toggled jobs in the store: re-arm the timer and tell the cockpit. */
+  jobsChanged(id: string): void {
+    this.reschedule();
+    this.emitChange(id);
+  }
+
   async removeJob(id: string, jobId: string): Promise<{ ok: true } | ManagerRefusal> {
     const scope = await this.toolScope(id, undefined, true);
     if ('error' in scope) return scope;

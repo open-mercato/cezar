@@ -166,4 +166,18 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(routines.status).toBe(200);
     expect((routines.body.routines as Array<{ id: string }>).map((r) => r.id)).toEqual(['job:j1']);
   });
+
+  it('refuses a link past the schema cap instead of writing a goal that no longer parses', async () => {
+    const created = await jsonReq('/workspace/managers/m1/goals', { method: 'POST', body: { title: 'Full goal' } });
+    const goalId = (created.body.goal as { id: string }).id;
+    goalsStore.mutate('m1', (goals) => goals.map((goal) => ({
+      ...goal,
+      taskRefs: Array.from({ length: 2000 }, (_, i) => ({ projectId: 'p1', runId: `r-${i}`, linkedAt: '2026-12-01T00:00:00.000Z' })),
+    })));
+    const refused = await jsonReq(`/workspace/managers/m1/goals/${goalId}/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'one-more' } });
+    expect(refused.status).toBe(409);
+    // Re-linking a task already on the goal is still fine at the cap.
+    expect((await jsonReq(`/workspace/managers/m1/goals/${goalId}/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'r-5' } })).status).toBe(200);
+    expect(goalsStore.get('m1', goalId)?.taskRefs).toHaveLength(2000);
+  });
 });
