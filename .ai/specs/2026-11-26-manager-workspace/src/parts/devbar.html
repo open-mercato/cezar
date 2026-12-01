@@ -1,0 +1,65 @@
+<style>
+body.has-devbar{padding-top:38px}
+body.has-devbar .doc-top{top:38px}
+#devbar{position:fixed;top:0;left:0;right:0;z-index:1000;height:38px;display:flex;align-items:center;gap:8px;padding:0 10px;background:repeating-linear-gradient(135deg,#2b2410 0 10px,#241e0d 10px 20px);border-bottom:1px solid #6b5a1e;font:12.5px/1 system-ui,-apple-system,sans-serif;color:#f5e6b8}
+#devbar .db-tag{flex:none;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:10.5px;color:#1a1505;background:#e7c64f;border-radius:4px;padding:3px 6px}
+#devbar select{min-width:0;flex:1;max-width:420px;height:26px;border-radius:6px;border:1px solid #6b5a1e;background:#141107;color:#f5e6b8;font:inherit;padding:0 6px}
+#devbar button,#devbar a{flex:none;height:26px;display:inline-flex;align-items:center;border-radius:6px;border:1px solid #6b5a1e;background:transparent;color:#f5e6b8;font:inherit;padding:0 9px;cursor:pointer;text-decoration:none}
+#devbar a[aria-current="page"]{background:#e7c64f;color:#1a1505;border-color:#e7c64f}
+#devbar .db-sep{flex:1}
+#devbar .db-s{display:none}#devbar #db-design{order:-1;background:#3a2f0c;border-color:#e7c64f;color:#fff3c4;font-weight:600}#devbar #db-design[aria-pressed="true"]{background:#e7c64f;color:#1a1505;border-color:#e7c64f}#devbar #db-qn{margin-left:6px;font-size:11px;background:#e7c64f;color:#1a1505;border-radius:99px;padding:1px 6px}#devbar #db-qn:empty{display:none}#devbar #db-dn{margin-left:6px;font-size:11px;background:#1a1505;color:#e7c64f;border-radius:99px;padding:1px 6px}
+@media (max-width:720px){#devbar .db-l{display:none}#devbar .db-s{display:inline}#devbar a[aria-current="page"]{display:none}#devbar select{min-width:70px}#devbar #db-design{padding:0 8px}#devbar{gap:5px;padding:0 6px;font-size:12px}#devbar button,#devbar a{padding:0 7px}#devbar .db-tag{font-size:9.5px;padding:3px 4px}#devbar .db-next{display:none}body.has-devbar .doc-top,body.has-devbar .ctl,body.has-devbar .uc-toggle,body.has-devbar .uc{display:none!important}body.has-devbar .wrapdoc{padding-top:6px}body.has-devbar .frame,body.has-devbar .frame.pframe{height:calc(100dvh - 42px)}}
+</style>
+<div id="devbar" role="toolbar" aria-label="Prototype controls (not part of the design)">
+<span class="db-tag" title="Prototype controls, not part of the design">Proto</span>
+<select id="db-uc" aria-label="Jump to a scenario"><option value="">Jump to a scenario…</option></select>
+<button type="button" class="db-next" id="db-next" title="Fire the next scripted event">Next event</button>
+<button type="button" id="db-reset" title="Start the afternoon over"><span class="db-l">Reset</span><span class="db-s">↺</span></button>
+<button type="button" id="db-concepts" title="What each term means"><span class="db-l">Concepts</span><span class="db-s">?</span></button>
+<button type="button" id="db-questions" title="Open questions: the defaults being built, and your answers"><span class="db-l">Questions</span><span class="db-s">Q</span><b id="db-qn"></b></button>
+<button type="button" id="db-design" aria-pressed="false" title="Design mode: click anything to pin a comment, then copy them all as Markdown">✎ Design · comment<b id="db-dn" hidden></b></button>
+<span class="db-sep"></span>
+<a id="db-desk" href="manager-goals-desktop.html">Desktop</a>
+<a id="db-phone" href="manager-goals-phone.html">Phone</a>
+</div>
+<script>
+(function () {
+  document.body.classList.add('has-devbar');
+  var page = (location.pathname.split('/').pop() || 'index').replace(/\.html$/, '');
+  var onProto = /^manager-goals-(desktop|phone)$/.test(page);
+  var desk = document.getElementById('db-desk'), phone = document.getElementById('db-phone');
+  if (page === 'manager-goals-desktop') desk.setAttribute('aria-current', 'page');
+  if (page === 'manager-goals-phone') phone.setAttribute('aria-current', 'page');
+  var sel = document.getElementById('db-uc');
+  function qcount() { var qn = document.getElementById('db-qn'); if (qn && window.__QUESTIONS) qn.textContent = String(window.__QUESTIONS.filter(function (q) { return q.status !== 'decided'; }).length); }
+  function fill() {
+    var list = (window.__proto && window.__proto.UCL) || window.__DEVBAR_UC || [];
+    var groups = {};
+    list.forEach(function (u) { (groups[u[1]] = groups[u[1]] || []).push(u); });
+    Object.keys(groups).forEach(function (g) {
+      var og = document.createElement('optgroup'); og.label = g;
+      groups[g].forEach(function (u) { var o = document.createElement('option'); o.value = u[0]; o.textContent = u[2]; og.appendChild(o); });
+      sel.appendChild(og);
+    });
+    var m = /uc=([\w-]+)/.exec(location.hash); if (m) sel.value = m[1];
+    qcount();
+  }
+  function keepHash(a) { a.addEventListener('click', function () { var m = /uc=([\w-]+)/.exec(location.hash); if (m) a.href = a.getAttribute('href').split('#')[0] + '#uc=' + m[1]; }); }
+  keepHash(desk); keepHash(phone);
+  sel.addEventListener('change', function () {
+    if (!sel.value) return;
+    if (onProto) { location.hash = 'uc=' + sel.value; if (window.__proto && window.__proto.S.scn === sel.value) window.dispatchEvent(new HashChangeEvent('hashchange')); }
+    else location.href = 'manager-goals-desktop.html#uc=' + sel.value;
+  });
+  document.getElementById('db-questions').addEventListener('click', function () { if (window.__questions) window.__questions(); else location.href = 'manager-goals-desktop.html'; });
+  document.getElementById('db-concepts').addEventListener('click', function () { if (window.__concepts) window.__concepts(); else location.href = 'manager-goals-desktop.html'; });
+  document.getElementById('db-next').addEventListener('click', function () { var b = document.getElementById('next'); if (b) b.click(); else location.href = 'manager-goals-desktop.html'; });
+  document.getElementById('db-reset').addEventListener('click', function () {
+    var b = document.getElementById('reset'); if (!b) { location.reload(); return; }
+    history.replaceState(null, '', location.pathname + location.search); sel.value = '';
+    if (window.__proto) window.__proto.S.scn = null;
+    b.click();
+  });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(fill, 0); }); else setTimeout(fill, 0);
+})();
+</script>

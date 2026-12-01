@@ -1,0 +1,365 @@
+{
+  "_": "One chip per distinct screen or state (2 Dec). Other actions on that screen stay clickable inside it; their old ids (of) still open by deep link.",
+  "groups": [
+    "Start",
+    "Decide",
+    "Follow the work",
+    "Routines",
+    "Talk",
+    "Assisted review",
+    "Notes",
+    "Workspaces",
+    "Phone"
+  ],
+  "chips": [
+    {
+      "id": "first",
+      "grp": "Start",
+      "label": "Start from nothing",
+      "of": [
+        "first-ready"
+      ],
+      "desc": "The very first start: sign in to an agent if none is, then one outcome in a chat-like box, projects with access and branch.",
+      "hint": "cezar’s very first start. With no agent signed in, sign in first (one button); then describe the first outcome in the big box, pick its projects with Read or Write and a branch, and Start. Already signed in? Open “first-ready” to skip the sign-in step."
+    },
+    {
+      "id": "ob-tasks",
+      "grp": "Start",
+      "label": "Existing user, first visit",
+      "of": [
+        "ob-auto",
+        "ob-managers",
+        "existing"
+      ],
+      "desc": "What cezar found and what it would set up, accepted in one click or set up by hand.",
+      "hint": "On a first visit cezar shows what it found and what it would set up. Open each line to adjust it (untick an automation or a manager), then Set it up, or Set it up myself."
+    },
+    {
+      "id": "narrow",
+      "grp": "Start",
+      "label": "A manager lands in the smallest workspace",
+      "of": [],
+      "desc": "An earlier manager is brought in where its projects fit best, and the goal says why."
+    },
+    {
+      "id": "ws-brief",
+      "grp": "Start",
+      "label": "The workspace page",
+      "of": [
+        "declare-goal",
+        "newgoal",
+        "empty"
+      ],
+      "desc": "What changed and what needs you, a line each; one line to say what you want next; one row of settings."
+    },
+    {
+      "id": "merge",
+      "grp": "Decide",
+      "label": "A merge waits for you",
+      "of": [
+        "reject",
+        "ghmerge",
+        "evidence",
+        "merge-style"
+      ],
+      "desc": "Merge, send it back, merge on GitHub or dismiss; proposals as a card, a chip or off, per workspace and per goal.",
+      "hint": "The merge question waits in the reply box. Merge (two clicks), type what should change to send it back, Merge on GitHub, or Dismiss. Its ⚙ opens this goal’s setting: pick “As a chip” for one line, or “Don’t propose”. Workspace settings have the same choice for every goal."
+    },
+    {
+      "id": "onebyone",
+      "grp": "Decide",
+      "label": "Questions, one by one",
+      "of": [
+        "delegate"
+      ],
+      "desc": "Two questions answered in turn; or let the workspace decide.",
+      "hint": "Mobile app has two questions about iOS. Answer the first; the second takes its place. On any question, “You decide” lets the workspace pick its own recommendation."
+    },
+    {
+      "id": "design",
+      "grp": "Decide",
+      "label": "Review a finished design",
+      "of": [],
+      "desc": "A design opens with its question below: accept it, or say what should change."
+    },
+    {
+      "id": "retry",
+      "grp": "Decide",
+      "label": "A task failed",
+      "of": [],
+      "desc": "Retry it on the CI image, or close it."
+    },
+    {
+      "id": "signin",
+      "grp": "Decide",
+      "label": "Sign in again",
+      "of": [],
+      "desc": "Work that waits for a sign-in picks up again."
+    },
+    {
+      "id": "handoff",
+      "grp": "Decide",
+      "label": "Hand work to another workspace",
+      "of": [],
+      "desc": "A workspace that cannot write hands the fix over."
+    },
+    {
+      "id": "taskview",
+      "grp": "Follow the work",
+      "label": "A goal’s tasks and their changes",
+      "of": [
+        "single",
+        "manytasks",
+        "pinned",
+        "reviewtab"
+      ],
+      "desc": "The task panel: your pull request stack pinned first, a task’s changes, a review’s result; All tasks for hundreds.",
+      "hint": "Code changes are pinned at the top of the task panel, #2341 stacked on #2318. Open a task to see its changes, or “Review #2318” for its result. For a goal with hundreds of tasks, open “Keep pull requests reviewed” and See all tasks."
+    },
+    {
+      "id": "task-states",
+      "grp": "Follow the work",
+      "label": "Task states",
+      "of": [],
+      "desc": "One rule for every task dot, with a legend one click away; See all tasks toggles."
+    },
+    {
+      "id": "goalreached",
+      "grp": "Follow the work",
+      "label": "Finishing a goal",
+      "of": [
+        "pausegoal",
+        "donegoals",
+        "tempjob"
+      ],
+      "desc": "A goal looks reached and is closed; done goals sit in one searchable list; their routines pause.",
+      "hint": "“Make search faster” held its target for a day, so the manager proposes closing it: close it or keep it open. Mark goal as done sits in every goal’s title row; Done in the sidebar lists tens of done goals. A done goal’s routines pause, and reopening asks to resume them."
+    },
+    {
+      "id": "limit",
+      "grp": "Follow the work",
+      "label": "Out of tokens",
+      "of": [
+        "tokens"
+      ],
+      "desc": "With a backup, work carries on (shown on the dashboard); without one, it sleeps until the limit resets.",
+      "hint": "Delivery hit its limit and answers with the backup account; the dashboard’s agent line says “on backup”: click it to switch back. Mobile app has no backup, so it sleeps until 15:00 and its message links to the agent settings."
+    },
+    {
+      "id": "notify",
+      "grp": "Follow the work",
+      "label": "Something new needs you while you work",
+      "of": [],
+      "desc": "Nothing pops up: the workspace turns bold in the sidebar."
+    },
+    {
+      "id": "goalmemory",
+      "grp": "Follow the work",
+      "label": "A goal’s own memory",
+      "of": [],
+      "desc": "Its own facts, apart from what it shares with the workspace."
+    },
+    {
+      "id": "maint-routines",
+      "grp": "Routines",
+      "label": "Routines at a glance",
+      "of": [
+        "rt-depcheck",
+        "rt-prby",
+        "rt-changelog",
+        "rt-check4h",
+        "rt-goals",
+        "recurring"
+      ],
+      "desc": "A maintenance workspace with 20 routines: one line per goal, what it achieved, a run strip and a flag.",
+      "hint": "A maintenance workspace with 15 automations and a few manager jobs. One line per goal says what its routines achieved this week. Open a goal for its routines and rename it; open a routine for its sentence, runs and settings: try the nightly dependency check, the deps-bot reviews or the 4-hour check-in."
+    },
+    {
+      "id": "rt-failing",
+      "grp": "Routines",
+      "label": "A routine needs you",
+      "of": [
+        "rt-approval",
+        "rt-cancelled",
+        "jobfail",
+        "enable"
+      ],
+      "desc": "A failed run, mostly cancelled runs or a routine waiting for your yes, each explained with its next step.",
+      "hint": "Fix autofix-marked issues failed twice: main was already red. Read why and Run it again. In the same list, Auto QA is mostly cancelled (one-click fix) and Weekly dependency updates waits for your yes (two clicks)."
+    },
+    {
+      "id": "rt-overlap",
+      "grp": "Routines",
+      "label": "Merge routines that do the same thing",
+      "of": [],
+      "desc": "Three security routines keep picking the same alerts: merge them into one."
+    },
+    {
+      "id": "declare-routine",
+      "grp": "Routines",
+      "label": "Set up a routine",
+      "of": [
+        "rt-new",
+        "jobs",
+        "jobedit"
+      ],
+      "desc": "Said in one line on the workspace page, previewed as a sentence, turned on with your yes.",
+      "hint": "Type “Every night, check dependencies for security advisories” into the line on the workspace page. A routine preview comes back: Add and turn on (two clicks), or Adjust to shape its sentence. Routines also start from a goal’s panel and from the Routines page."
+    },
+    {
+      "id": "workflows",
+      "grp": "Routines",
+      "label": "Workflows: see, edit, create",
+      "of": [],
+      "desc": "From a routine or a task, what its workflow may do; open it, edit its steps, make a new one."
+    },
+    {
+      "id": "run-dest",
+      "grp": "Routines",
+      "label": "Where a routine’s results went",
+      "of": [],
+      "desc": "Each run says where its result went and opens it."
+    },
+    {
+      "id": "goalchat",
+      "grp": "Talk",
+      "label": "Talk to a goal or a task",
+      "of": [
+        "taskchat"
+      ],
+      "desc": "Ask a goal how it is going, or write to a running task.",
+      "hint": "Type “How is it going?” and press Enter: the answer stays in this goal. Open the running task in the panel and write to it: it answers in its Activity."
+    },
+    {
+      "id": "route",
+      "grp": "Talk",
+      "label": "Talk to the workspace",
+      "of": [
+        "addproject"
+      ],
+      "desc": "A loose message finds its goal; the workspace adds a project when asked.",
+      "hint": "In the workspace chat, type “What did the search profile show?” and choose Post it there. Or ask “Add the storefront-admin repo” and answer in the reply box."
+    },
+    {
+      "id": "ar-draft",
+      "grp": "Assisted review",
+      "label": "Read and act on a drafted review",
+      "of": [
+        "ar-decide",
+        "ar-own",
+        "ar-ask",
+        "ar-teach",
+        "ar-auto"
+      ],
+      "desc": "The summary, then each comment under its line: accept, edit, dismiss, ask, add your own, teach it.",
+      "hint": "Open “Review #812”: the summary, then the diff with each comment under its line. Accept, edit or dismiss each one; ask the draft to check something; add a comment of your own; dismiss a nit and teach it not to suggest that again."
+    },
+    {
+      "id": "ar-send",
+      "grp": "Assisted review",
+      "label": "Send a review",
+      "of": [
+        "ar-all",
+        "ar-mode"
+      ],
+      "desc": "Send under your name, a small one straight from the chat, or one project’s reviews automatically.",
+      "hint": "Send the review under your name from the reply box. A small draft can go straight from the chat; in settings, one project’s reviews can be sent automatically."
+    },
+    {
+      "id": "ar-rereview",
+      "grp": "Assisted review",
+      "label": "Re-review",
+      "of": [],
+      "desc": "What was handled since the last review is resolved."
+    },
+    {
+      "id": "nt-landed",
+      "grp": "Notes",
+      "label": "What changed on main",
+      "of": [
+        "nt-revert",
+        "nt-capture"
+      ],
+      "desc": "Changes land on main without pull requests; one click undoes one; a fact saves in a sentence.",
+      "hint": "Notes writes straight to main. Open a change to see its diff, Revert to undo it, or type “Pixel weighs 12.4 kg today” to save a fact."
+    },
+    {
+      "id": "nt-calc",
+      "grp": "Notes",
+      "label": "Ask and decide in Notes",
+      "of": [
+        "nt-owners",
+        "nt-calendar"
+      ],
+      "desc": "A quick sum stays in the chat; action items get owners one by one; a calendar reminder needs your yes.",
+      "hint": "Ask “How much do I save if I overpay 2,000 now?”: the answer stays in the chat. The meeting goal asks owners for action items one by one, and a calendar reminder waits for your yes."
+    },
+    {
+      "id": "nt-prep",
+      "grp": "Notes",
+      "label": "Documents it writes for you",
+      "of": [
+        "nt-pick"
+      ],
+      "desc": "A one-page meeting prep, and a comparison you pick from.",
+      "hint": "Ask for a one-page meeting prep: it lands on main. In the research goal, pick from the comparison; your pick is written into it."
+    },
+    {
+      "id": "tour",
+      "grp": "Workspaces",
+      "label": "Visit the workspaces, find anything",
+      "of": [
+        "palette"
+      ],
+      "desc": "Six workspaces, each with its own goals; ⌘K searches them all.",
+      "hint": "Open Reviews, Notes, Mobile app, Triage and Docs site in the sidebar, then Delivery again. ⌘K searches every workspace’s goals, tasks and pull requests: type 2318."
+    },
+    {
+      "id": "newws",
+      "grp": "Workspaces",
+      "label": "Create a new workspace",
+      "of": [],
+      "desc": "A name, a first goal, projects; its manager starts and asks its first question."
+    },
+    {
+      "id": "settings",
+      "grp": "Workspaces",
+      "label": "Workspace settings",
+      "of": [
+        "pause",
+        "wsprojects"
+      ],
+      "desc": "How much it does alone, pausing it, and its projects.",
+      "hint": "Open the workspace settings (top right): pick how much it does alone, pause it for an hour, or switch a project to read only."
+    },
+    {
+      "id": "classic",
+      "grp": "Workspaces",
+      "label": "Classic and the manager view",
+      "of": [
+        "classic-same"
+      ],
+      "desc": "Switch to Classic and back; a task started there shows up here.",
+      "hint": "Switch to Classic from ⚙ › View and back. Start a task in Classic: it shows up in the manager view too."
+    },
+    {
+      "id": "gsmenu",
+      "grp": "Workspaces",
+      "label": "Settings, agents and updates",
+      "of": [
+        "agents",
+        "update",
+        "diskwarn"
+      ],
+      "desc": "⚙ for settings and a new version; the agents icon for accounts; a problem shows as a banner.",
+      "hint": "⚙ at the bottom of the sidebar opens settings and the version (a dot means an update is out). The agents icon on the far left opens agents and accounts. Problems on this computer show as a banner at the top."
+    },
+    {
+      "id": "pnav-tabs",
+      "grp": "Phone",
+      "label": "Phone: tab bar, hold for shortcuts",
+      "of": [],
+      "desc": "The app’s tabs; tap opens, press and hold for shortcuts."
+    }
+  ]
+}

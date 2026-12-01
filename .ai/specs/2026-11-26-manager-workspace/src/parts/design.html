@@ -1,0 +1,214 @@
+<style>
+#dm-strip{position:fixed;top:38px;left:0;right:0;z-index:999;height:38px;box-sizing:border-box;display:flex;align-items:center;gap:8px;flex-wrap:nowrap;overflow-x:auto;padding:0 10px;background:#1a1505;border-bottom:1px solid #6b5a1e;font:12.5px/1.3 system-ui,-apple-system,sans-serif;color:#f5e6b8}
+#dm-strip[hidden],#dm-list[hidden],#dm-pop[hidden]{display:none}
+#dm-strip .dm-hint{flex:1;min-width:0;color:#d9c88f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#dm-strip button{flex:none}.dm-s{display:none}
+#dm-strip button,#dm-list button,#dm-pop button{height:26px;border-radius:6px;border:1px solid #6b5a1e;background:transparent;color:#f5e6b8;font:inherit;padding:0 9px;cursor:pointer}
+#dm-strip button.dm-pri,#dm-pop button.dm-pri{background:#e7c64f;color:#1a1505;border-color:#e7c64f;font-weight:600}
+body.dm-on #proto{cursor:crosshair}
+#dm-hover{position:fixed;z-index:996;pointer-events:none;border:2px solid #e7c64f;border-radius:4px;background:rgba(231,198,79,.08);display:none}
+.dm-pin{position:fixed;z-index:997;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:99px;background:#e7c64f;color:#1a1505;font:700 11px/22px system-ui,sans-serif;text-align:center;border:2px solid #1a1505;box-shadow:0 2px 6px rgba(0,0,0,.5);cursor:pointer;padding:0}
+#dm-pop{position:fixed;z-index:1002;width:300px;max-width:calc(100vw - 16px);background:#1a1505;border:1px solid #e7c64f;border-radius:10px;padding:10px;box-shadow:0 10px 30px rgba(0,0,0,.6);font:12.5px/1.4 system-ui,sans-serif;color:#f5e6b8}
+#dm-pop .dm-what{color:#d9c88f;margin:0 0 6px;word-break:break-word}
+#dm-pop textarea,#dm-list textarea{width:100%;min-height:70px;box-sizing:border-box;border-radius:6px;border:1px solid #6b5a1e;background:#0f0c04;color:#f5e6b8;font:13px/1.45 system-ui,sans-serif;padding:7px;resize:vertical}
+#dm-pop .dm-acts,#dm-list .dm-acts{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+#dm-list{position:fixed;top:76px;right:0;bottom:0;z-index:1001;width:min(440px,100vw);overflow:auto;background:#141107;border-left:1px solid #6b5a1e;padding:12px 14px 40px;font:13px/1.45 system-ui,sans-serif;color:#f5e6b8;box-sizing:border-box}
+#dm-list h3{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:#d9c88f;margin:14px 0 6px}
+#dm-list .dm-c{border-top:1px solid #3a3115;padding:8px 0}
+#dm-list .dm-n{display:inline-block;min-width:20px;height:20px;border-radius:99px;background:#e7c64f;color:#1a1505;font-weight:700;font-size:11px;text-align:center;line-height:20px;margin-right:6px}
+#dm-list .dm-el{color:#d9c88f;font-size:12px}
+#dm-list .dm-t{margin:4px 0 0;white-space:pre-wrap}
+#dm-list .dm-empty{color:#d9c88f}
+#dm-md{width:100%;min-height:160px;margin-top:10px}
+body.dm-on.has-devbar{padding-top:76px}
+body.dm-on.has-devbar .concepts{top:76px}
+@media (max-width:720px){.dm-l{display:none}.dm-s{display:inline}#dm-strip{gap:5px;padding:0 6px}#dm-strip button{padding:0 7px}#dm-list{top:76px}body.dm-on.has-devbar .frame,body.dm-on.has-devbar .frame.pframe{height:calc(100dvh - 80px)}}
+</style>
+<div id="dm-strip" hidden role="region" aria-label="Design mode">
+<span class="dm-hint"><span class="dm-l">Design mode: click anything in the prototype to pin a comment. It does not react until you press Done.</span><span class="dm-s">Tap anything to comment</span></span>
+<button type="button" id="dm-view"><span class="dm-l">Comment on this view</span><span class="dm-s">View</span></button>
+<button type="button" id="dm-open"><span class="dm-l">Comments </span><span class="dm-s">List </span><span id="dm-count">0</span></button>
+<button type="button" class="dm-pri" id="dm-copy"><span class="dm-l">Copy as Markdown</span><span class="dm-s">Copy</span></button>
+<button type="button" id="dm-off">Done</button>
+</div>
+<div id="dm-hover"></div>
+<div id="dm-pins"></div>
+<div id="dm-pop" hidden role="dialog" aria-label="Comment"><p class="dm-what" id="dm-what"></p><textarea id="dm-text" placeholder="What should change here?"></textarea><div class="dm-acts"><button type="button" class="dm-pri" id="dm-save">Save</button><button type="button" id="dm-cancel">Cancel</button><button type="button" id="dm-del" hidden>Delete</button></div></div>
+<aside id="dm-list" hidden aria-label="Design comments"></aside>
+<script>
+(function () {
+  var KEY = 'cezar-proto-design-comments-v1';
+  var page = /phone/.test(location.pathname) ? 'Phone' : /desktop/.test(location.pathname) ? 'Desktop' : /concept|round-1/.test(location.pathname) ? 'History page' : 'Overview';
+  var mem = [], stored = true;
+  function load() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { stored = false; return mem; } }
+  function save(list) { mem = list; try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { stored = false; } }
+  var $ = function (id) { return document.getElementById(id); };
+  var proto = $('proto') || document.querySelector('main, .ix') || document.body, strip = $('dm-strip'), hover = $('dm-hover'), pins = $('dm-pins'), pop = $('dm-pop'), list = $('dm-list'), btn = $('db-design');
+  var on = false, editing = null, draft = null;
+  try { on = sessionStorage.getItem(KEY + ':on') === '1'; } catch (e) { on = false; }
+  if (/[?&#]design=1\b/.test(location.search + location.hash)) on = true;
+
+  var AREAS = [['dm-', ''], ['palette', 'search palette'], ['modal', 'new-workspace dialog'], ['drawer', 'side drawer'], ['popcard', 'popover'], ['pop', 'menu'], ['concepts', 'Concepts panel'], ['onboard', 'onboarding screen'], ['firstrun', 'first-run screen'], ['firstcard', 'first-goal card'], ['pbar', 'bottom bar'], ['ptop', 'top bar'], ['resp', 'reply box'], ['gcompose', 'composer'], ['rail', 'task panel'], ['tv', 'task preview'], ['conv', 'chat'], ['ghead', 'goal header'], ['wshead', 'workspace header'], ['mhead', 'page header'], ['side', 'sidebar'], ['settings', 'settings page'], ['pghead', 'goal header'], ['plist', 'workspace list'], ['hint', 'scenario hint']];
+  function area(el) { for (var e = el; e && e !== document.body; e = e.parentElement) { for (var i = 0; i < AREAS.length; i++) if (e.classList && e.classList.contains(AREAS[i][0])) return AREAS[i][1]; } return 'page'; }
+  function text(el) { return (el.innerText || el.value || '').replace(/\s+/g, ' ').trim(); }
+  function target(el) { var e = el.closest('button,a,input,select,textarea,label,[role="button"],[data-uc],tr,li,.mt,.mm,.mq,.mu,.ritem,.rvc,.chip-ref,h2,h3,h4,p'); return e && proto.contains(e) ? e : el; }
+  function kind(el) { var t = el.tagName.toLowerCase(); if (el.matches('.chip-ref')) return 'chip'; if (t === 'button' || el.getAttribute('role') === 'button') return 'button'; if (t === 'a') return 'link'; if (t === 'input') return el.type === 'checkbox' ? 'checkbox' : 'input field'; if (t === 'select') return 'dropdown'; if (t === 'textarea') return 'text box'; if (/^h\d$/.test(t)) return 'heading'; if (el.matches('.mt')) return 'task card'; if (el.matches('.mm')) return 'manager message'; if (el.matches('.mu')) return 'your message'; if (el.matches('.mq')) return 'quiet line'; if (el.matches('.ritem')) return 'task row'; if (el.matches('.rvc')) return 'comment card'; if (t === 'tr') return 'table row'; if (t === 'p') return 'text'; return 'element'; }
+  function cssPath(el) {
+    if (el === proto) return '#proto';
+    var uc = el.getAttribute('data-uc'); if (uc) return '[data-uc="' + uc + '"]';
+    var parts = [];
+    for (var e = el; e && e !== proto && parts.length < 7; e = e.parentElement) {
+      var u = e.getAttribute('data-uc'); if (u) { parts.unshift('[data-uc="' + u + '"]'); break; }
+      var s = e.tagName.toLowerCase(); var cls = [].slice.call(e.classList).filter(function (c) { return !/^(on|is-|enter|armed)/.test(c); }).slice(0, 2);
+      if (cls.length) s += '.' + cls.join('.');
+      var sib = e.parentElement ? [].filter.call(e.parentElement.children, function (x) { return x.tagName === e.tagName; }) : [];
+      if (sib.length > 1) s += ':nth-of-type(' + (sib.indexOf(e) + 1) + ')';
+      parts.unshift(s);
+    }
+    return '#proto ' + parts.join(' > ');
+  }
+  function describe(el) {
+    if (!el || el === proto) return { desc: 'the whole view', sel: '#proto', text: '' };
+    var name = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || text(el);
+    name = name.length > 90 ? name.slice(0, 89) + '…' : name;
+    var uc = el.getAttribute('data-uc');
+    return { desc: kind(el) + (name ? ' “' + name + '”' : '') + ' in the ' + area(el), sel: cssPath(el), uc: uc || '', text: name };
+  }
+  function view() {
+    var P = window.__proto; if (!P) { var l = page + ' · ' + (document.title.split(' · ')[0] || 'page'); return { key: l, label: l, scn: '' }; }
+    var S = P.S, W = P.W, phone = P.isPhone(), parts = [];
+    var m = W.mgrs[S.mgr];
+    if (!W.morder.length) parts.push(W.ob && !W.ob.done ? 'Onboarding (existing user)' : 'First run');
+    else if (phone && S.ptab && S.ptab !== 'manager') parts.push({ now: 'Now tab', tasks: 'Tasks tab', more: 'More tab' }[S.ptab]);
+    else if (phone && S.pList) parts.push('Workspace list');
+    else if (m) {
+      parts.push('Workspace “' + m.name + '”');
+      if (S.view === 'settings') parts.push('Settings');
+      else if (S.view === 'goal' && m.goals[S.goal]) {
+        parts.push('Goal “' + m.goals[S.goal].title + '”');
+        if (S.tab === 'all') parts.push('All tasks'); else if (S.tab === 'tasks') parts.push('Tasks panel');
+        else if (S.tab !== 'chat' && m.tasks[S.tab]) parts.push('Task “' + m.tasks[S.tab].t + '”' + (S.shownSub ? ' (' + S.shownSub + ')' : ''));
+        else parts.push('Chat');
+      } else parts.push('Workspace chat');
+    }
+    if (S.drawer && S.drawer.length) parts.push('Drawer ' + S.drawer[S.drawer.length - 1]);
+    if (S.modal) parts.push('Dialog ' + S.modal);
+    if (S.palette) parts.push('Search palette');
+    if (S.menu) parts.push('Menu ' + S.menu);
+    var scn = ''; if (S.scn) { var u = (P.UCL || []).filter(function (x) { return x[0] === S.scn; })[0]; scn = u ? u[2] + ' (' + u[0] + ')' : S.scn; }
+    var label = (phone ? 'Phone' : 'Desktop') + ' · ' + parts.join(' › ');
+    return { key: label, label: label, scn: scn };
+  }
+  function count() { var n = load().length; $('dm-count').textContent = n; var b = $('db-dn'); b.textContent = n; b.hidden = !n; }
+  function setOn(v) {
+    on = v; document.body.classList.toggle('dm-on', v); strip.hidden = !v; btn.setAttribute('aria-pressed', String(v));
+    try { sessionStorage.setItem(KEY + ':on', v ? '1' : '0'); } catch (e) { /* private mode */ }
+    if (!v) { closePop(); list.hidden = true; hover.style.display = 'none'; }
+    drawPins();
+  }
+  function placePop(x, y) { pop.hidden = false; var w = pop.offsetWidth, h = pop.offsetHeight; pop.style.left = Math.max(8, Math.min(x + 12, innerWidth - w - 8)) + 'px'; pop.style.top = Math.max(84, Math.min(y + 12, innerHeight - h - 8)) + 'px'; }
+  function openNew(el, x, y) {
+    var d = describe(el), r = el.getBoundingClientRect();
+    draft = { el: d, view: view(), fx: r.width ? (x - r.left) / r.width : 0.5, fy: r.height ? (y - r.top) / r.height : 0.5 };
+    editing = null; $('dm-what').textContent = 'On ' + d.desc + ' · ' + draft.view.label; $('dm-text').value = ''; $('dm-del').hidden = true;
+    placePop(x, y); setTimeout(function () { $('dm-text').focus(); }, 0);
+  }
+  function openEdit(c, x, y) { editing = c.id; draft = null; $('dm-what').textContent = '#' + c.n + ' on ' + c.el.desc + ' · ' + c.view; $('dm-text').value = c.text; $('dm-del').hidden = false; placePop(x, y); setTimeout(function () { $('dm-text').focus(); }, 0); }
+  function closePop() { pop.hidden = true; editing = null; draft = null; }
+  function saveText() {
+    var t = $('dm-text').value.trim(); var all = load();
+    if (editing) { all.forEach(function (c) { if (c.id === editing) c.text = t; }); if (!t) all = all.filter(function (c) { return c.id !== editing; }); }
+    else if (draft && t) { var n = all.reduce(function (a, c) { return Math.max(a, c.n); }, 0) + 1; all.push({ id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), n: n, text: t, page: page, view: draft.view.label, scn: draft.view.scn, el: draft.el, fx: draft.fx, fy: draft.fy, at: new Date().toISOString() }); }
+    save(all); closePop(); count(); drawPins(); if (!list.hidden) drawList();
+  }
+  function del(id) { save(load().filter(function (c) { return c.id !== id; })); closePop(); count(); drawPins(); if (!list.hidden) drawList(); }
+  function drawPins() {
+    pins.innerHTML = ''; if (!on) return;
+    var v = view().label;
+    load().forEach(function (c) {
+      if (c.view !== v || c.el.sel === '#proto') return;
+      var el; try { el = document.querySelector(c.el.sel); } catch (e) { el = null; }
+      if (!el || !el.getClientRects().length) return;
+      var r = el.getBoundingClientRect(); var x = r.left + r.width * (c.fx || 0.5), y = r.top + r.height * (c.fy || 0.5);
+      if (y < 76 || y > innerHeight || x < 0 || x > innerWidth) return;
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'dm-pin'; b.textContent = c.n; b.title = c.text; b.style.left = x + 'px'; b.style.top = y + 'px';
+      b.addEventListener('click', function (ev) { ev.stopPropagation(); openEdit(c, x, y); });
+      pins.appendChild(b);
+    });
+  }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function groups(all) { var g = {}, order = []; all.slice().sort(function (a, b) { return a.n - b.n; }).forEach(function (c) { var k = c.view + '\u0000' + (c.scn || ''); if (!g[k]) { g[k] = []; order.push(k); } g[k].push(c); }); return order.map(function (k) { return { view: k.split('\u0000')[0], scn: k.split('\u0000')[1], items: g[k] }; }); }
+  function drawList() {
+    var all = load();
+    var h = '<div class="dm-acts" style="margin:0 0 6px"><b style="flex:1;align-self:center">Design comments · ' + all.length + '</b><button type="button" data-dm="copy">Copy as Markdown</button><button type="button" data-dm="close">Close</button></div>' + (stored ? '' : '<p class="dm-empty">This browser blocks storage here: comments last until you reload.</p>');
+    if (!all.length) h += '<p class="dm-empty">No comments yet. With Design on, click anything in the prototype.</p>';
+    groups(all).forEach(function (g) {
+      h += '<h3>' + esc(g.view) + (g.scn ? ' · ' + esc(g.scn) : '') + '</h3>';
+      g.items.forEach(function (c) {
+        h += '<div class="dm-c" data-id="' + c.id + '"><span class="dm-n">' + c.n + '</span><span class="dm-el">' + esc(c.el.desc) + '</span>' + (c.editing ? '<textarea data-dm-edit="' + c.id + '">' + esc(c.text) + '</textarea><div class="dm-acts"><button type="button" data-dm="save" data-id="' + c.id + '">Save</button><button type="button" data-dm="cancel">Cancel</button></div>' : '<p class="dm-t">' + esc(c.text) + '</p><div class="dm-acts"><button type="button" data-dm="edit" data-id="' + c.id + '">Edit</button><button type="button" data-dm="del" data-id="' + c.id + '">Delete</button></div>') + '</div>';
+      });
+    });
+    if (all.length) h += '<div class="dm-acts" style="margin-top:16px"><button type="button" data-dm="clear">' + (list.dataset.clear ? 'Press again to delete all ' + all.length : 'Delete all') + '</button></div>';
+    list.innerHTML = h;
+  }
+  function markdown() {
+    var all = load(); var out = ['# Design comments on the manager prototype', '', 'From ' + location.origin + location.pathname.replace(/[^/]*$/, '') + ' · ' + new Date().toISOString().slice(0, 16).replace('T', ' ') + ' · ' + all.length + ' comments', ''];
+    groups(all).forEach(function (g) {
+      out.push('## ' + g.view); if (g.scn) out.push('Scenario: ' + g.scn); out.push('');
+      g.items.forEach(function (c) {
+        out.push(c.n + '. ' + c.text.replace(/\n+/g, ' '));
+        out.push('   - On: ' + c.el.desc);
+        if (c.el.sel !== '#proto') out.push('   - Find it: `' + c.el.sel + '`' + (c.el.uc ? ' (data-uc `' + c.el.uc + '`)' : ''));
+      });
+      out.push('');
+    });
+    return out.join('\n');
+  }
+  function copy() {
+    var md = markdown();
+    function fallback() { list.hidden = false; drawList(); var t = document.createElement('textarea'); t.id = 'dm-md'; t.value = md; list.insertBefore(t, list.children[1] || null); t.focus(); t.select(); try { document.execCommand('copy'); } catch (e) { /* select manually */ } }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(md).then(function () { flash('Copied ' + load().length + ' comments as Markdown'); }, fallback); else fallback();
+  }
+  function flash(t) { var h = strip.querySelector('.dm-hint'); var o = h.innerHTML; h.textContent = t; setTimeout(function () { h.innerHTML = o; }, 2200); }
+  function inUi(e) { return !!e.closest('#devbar,#dm-strip,#dm-pop,#dm-list,.dm-pin,#concepts,.doc-top'); }
+  document.addEventListener('mousedown', function (ev) { if (on && proto.contains(ev.target) && !inUi(ev.target)) ev.preventDefault(); }, true);
+  document.addEventListener('click', function (ev) {
+    if (!on || inUi(ev.target) || !proto.contains(ev.target)) return;
+    ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+    openNew(target(ev.target), ev.clientX, ev.clientY);
+  }, true);
+  document.addEventListener('keydown', function (ev) {
+    if (!on) return;
+    if (ev.target && ev.target.id === 'dm-text') { if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); saveText(); } if (ev.key === 'Escape') { ev.preventDefault(); closePop(); } ev.stopPropagation(); return; }
+    if (proto.contains(ev.target)) { ev.stopPropagation(); if (ev.key === 'Enter' || ev.key === ' ') ev.preventDefault(); }
+  }, true);
+  document.addEventListener('mousemove', function (ev) {
+    if (!on || inUi(ev.target) || !proto.contains(ev.target)) { hover.style.display = 'none'; return; }
+    var r = target(ev.target).getBoundingClientRect(); hover.style.display = 'block'; hover.style.left = r.left + 'px'; hover.style.top = r.top + 'px'; hover.style.width = r.width + 'px'; hover.style.height = r.height + 'px';
+  }, true);
+  btn.addEventListener('click', function () { setOn(!on); });
+  $('dm-off').addEventListener('click', function () { setOn(false); });
+  $('dm-open').addEventListener('click', function () { list.hidden = !list.hidden; if (!list.hidden) drawList(); });
+  $('dm-copy').addEventListener('click', copy);
+  $('dm-view').addEventListener('click', function () { var r = proto.getBoundingClientRect(); draft = { el: describe(proto), view: view(), fx: 0.5, fy: 0.1 }; editing = null; $('dm-what').textContent = 'On the whole view · ' + draft.view.label; $('dm-text').value = ''; $('dm-del').hidden = true; placePop(r.left + 20, 90); setTimeout(function () { $('dm-text').focus(); }, 0); });
+  $('dm-save').addEventListener('click', saveText);
+  $('dm-cancel').addEventListener('click', closePop);
+  $('dm-del').addEventListener('click', function () { if (editing) del(editing); });
+  list.addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-dm]'); if (!b) return; var a = b.dataset.dm, id = b.dataset.id; var all = load();
+    if (a === 'close') list.hidden = true;
+    else if (a === 'copy') copy();
+    else if (a === 'edit') { all.forEach(function (c) { c.editing = c.id === id; }); mem = all; drawListWith(all); return; }
+    else if (a === 'save') { var t = list.querySelector('[data-dm-edit="' + id + '"]').value.trim(); all.forEach(function (c) { if (c.id === id) c.text = t; delete c.editing; }); if (!t) all = all.filter(function (c) { return c.id !== id; }); save(all); }
+    else if (a === 'cancel') { /* redraw */ }
+    else if (a === 'del') del(id);
+    else if (a === 'clear') { if (list.dataset.clear) { save([]); delete list.dataset.clear; } else { list.dataset.clear = '1'; setTimeout(function () { delete list.dataset.clear; if (!list.hidden) drawList(); }, 4000); } }
+    count(); drawPins(); if (!list.hidden) drawList();
+  });
+  function drawListWith(all) { var keep = load; load = function () { return all; }; drawList(); load = keep; }
+  var raf = 0; function later() { if (raf) return; raf = requestAnimationFrame(function () { raf = 0; drawPins(); }); }
+  new MutationObserver(later).observe(proto, { childList: true, subtree: true });
+  addEventListener('scroll', later, true); addEventListener('resize', later);
+  window.__design = { on: function (v) { setOn(v); }, markdown: markdown, list: function () { return load(); } };
+  count(); setOn(on);
+})();
+</script>
