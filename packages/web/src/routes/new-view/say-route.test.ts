@@ -116,4 +116,11 @@ describe('saySuggestions', () => {
       'Keep dependencies up to date in orders-api every night',
     ])
   })
+
+  it('asks how an idle goal is going when no goal has open tasks', () => {
+    expect(saySuggestions([goal({ title: 'Ship the share relay' })], projects)).toEqual([
+      'How is “Ship the share relay” going?',
+      'Keep dependencies up to date in storefront every night',
+    ])
+  })
 })

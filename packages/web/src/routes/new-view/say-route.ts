@@ -55,11 +55,12 @@ export function saySuggestions(goals: readonly SuggestionGoal[], projects: reado
   const live = goals.filter((goal) => goal.status !== 'done' && !skip.includes(goal.title))
   if (live.length === 0) return []
   const out: string[] = []
-  const busiest = [...live].sort((a, b) => b.waitingTaskCount + b.activeTaskCount - (a.waitingTaskCount + a.activeTaskCount))[0]
-  if (busiest && busiest.waitingTaskCount + busiest.activeTaskCount > 0) out.push(`What is blocking ${named(busiest.title)}?`)
+  const open = (goal: SuggestionGoal) => goal.waitingTaskCount + goal.activeTaskCount
+  const busiest = [...live].sort((a, b) => open(b) - open(a))[0]
+  if (busiest && open(busiest) > 0) out.push(`What is blocking ${named(busiest.title)}?`)
   const unwatched = live.find((goal) => goal.kind === 'ongoing' && goal.routineCount === 0)
   if (unwatched) out.push(`Check on ${named(unwatched.title)} every morning`)
-  const idle = live.find((goal) => goal.kind === 'once' && goal.activeTaskCount + goal.waitingTaskCount === 0 && goal !== busiest)
+  const idle = live.find((goal) => goal.kind === 'once' && open(goal) === 0)
   if (idle) out.push(`How is ${named(idle.title)} going?`)
   const repoId = live.flatMap((goal) => goal.projects ?? [])[0]
   const repo = projects.find((project) => project.id === repoId) ?? projects[0]

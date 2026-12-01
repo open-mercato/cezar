@@ -12,6 +12,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { DoneGoalsPage } from './goal/done-goals'
 import { GoalPage } from './goal/goal-page'
+import { NewGoalPage } from './new-goal-page'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
 import { useWorkspaces } from './new-view-sidebar'
@@ -19,7 +20,6 @@ import { NewViewTasksTab } from './new-view-tasks-tab'
 import { NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
 import { WorkspaceBrief } from './workspace-brief'
-import { NewGoalPage } from './new-goal-page'
 
 /** Every new-view page. Mounted under `/w/*` and `/ws/*` by `AppRoutes`; later stack PRs replace the placeholders. */
 export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
@@ -138,11 +138,7 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
   }
   if (page === 'goal') return <GoalPage key={goalId} manager={workspace} goalId={goalId} back={upToWorkspace} />
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
-  if (page === 'new-goal') {
-    return (
-      <NewGoalRoute workspace={workspace} back={upToWorkspace} />
-    )
-  }
+  if (page === 'new-goal') return <NewGoalRoute workspace={workspace} back={upToWorkspace} />
   return <WorkspaceSubPage workspace={workspace} page={page} />
 }
 

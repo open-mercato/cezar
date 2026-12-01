@@ -85,7 +85,7 @@ function useChanges(workspaceId: string, goals: readonly GoalSummary[], since: s
     })
     return [...byTask.values()].sort((a, b) => (a.at < b.at ? 1 : -1))
     // `stamp` and the ids stand for the query results and goals, which are new arrays every render.
-  },[stamp, since, withTasks.map((goal) => goal.id).join(',')])
+  }, [stamp, since, withTasks.map((goal) => goal.id).join(',')])
 }
 
 const count = (n: number, one: string, many = `${one}s`) => `${n === 1 ? 'one' : n === 2 ? 'two' : n === 3 ? 'three' : String(n)} ${n === 1 ? one : many}`
@@ -501,7 +501,7 @@ function PreviewCard({
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant={card.armed ? 'contrast' : 'primary'} onClick={onConfirm} disabled={card.busy || (spec.kind === 'routine' && !spec.routine.name.trim())} data-slot="ws-say-yes">
+        <Button size="sm" variant={card.armed ? 'contrast' : 'primary'} onClick={onConfirm} disabled={card.busy || (spec.kind === 'routine' && !spec.routine.name.trim()) || (spec.kind === 'task' && !spec.task.projectId)} data-slot="ws-say-yes">
           {yes}
         </Button>
         <Button size="sm" variant="ghost" onClick={onAdjust} data-slot="ws-say-adjust">{card.adjusting ? 'Done adjusting' : 'Adjust'}</Button>

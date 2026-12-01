@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { goalPath, workspacePath } from './paths'
-import { INTERVALS } from './say-route'
+import { INTERVALS, routineName } from './say-route'
 
 interface JobDraft {
   prompt: string
@@ -74,11 +74,15 @@ export function NewGoalPage({ workspace }: { workspace: ManagerSummary }) {
         try {
           const existing = workspace.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled }))
           const before = new Set(existing.map((job) => job.id))
-          const added = ready.map((job) => ({ name: jobName(job.prompt), prompt: job.prompt.trim(), everyMinutes: job.everyMinutes, enabled: true }))
+          const added = ready.map((job) => ({ name: routineName(job.prompt), prompt: job.prompt.trim(), everyMinutes: job.everyMinutes, enabled: true }))
           const manager = await updateManager.mutateAsync({ jobs: [...existing, ...added] })
+          let unlinked = 0
           for (const job of manager.jobs.filter((candidate) => !before.has(candidate.id))) {
-            await linkRoutineToGoal(workspace.id, goal.id, { kind: 'manager-job', jobId: job.id }).catch(() => undefined)
+            await linkRoutineToGoal(workspace.id, goal.id, { kind: 'manager-job', jobId: job.id }).catch(() => {
+              unlinked += 1
+            })
           }
+          if (unlinked) toast(`Created the goal and its routines, but ${unlinked === 1 ? 'one routine' : `${unlinked} routines`} could not be attached to it; they serve the workspace.`, { tone: 'danger' })
         } catch (failure) {
           const why = failure instanceof Error ? ` ${failure.message}` : ''
           toast(`Created the goal, but its routines could not be added.${why}`, { tone: 'danger' })
@@ -187,10 +191,4 @@ export function NewGoalPage({ workspace }: { workspace: ManagerSummary }) {
       </div>
     </div>
   )
-}
-
-function jobName(prompt: string): string {
-  const text = prompt.trim().replace(/[.!?]+$/, '')
-  const name = text.charAt(0).toUpperCase() + text.slice(1)
-  return name.length > 80 ? `${name.slice(0, 79)}…` : name
 }
