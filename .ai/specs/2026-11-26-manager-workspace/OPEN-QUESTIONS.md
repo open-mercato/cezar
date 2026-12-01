@@ -124,9 +124,9 @@ The manager store currently persists `active: boolean`. Reusing it avoids adding
 Keeps what the UI promises honest with what the runner and `workflows/capabilities.ts` actually enforce.
 
 ## wf-v2-graph-edit · How should the new view edit `version: 2` graph workflows?
-- default: Show derived steps and capabilities, with "Open in graph editor" as primary and "Edit as steps" secondary
-- options: Open in graph editor as primary | Always edit as linear steps
+- default: Show derived steps and capabilities, with "Open in graph editor" as the only edit action
+- options: Open in graph editor only | Also offer "Edit as steps" (saves a linear file over the graph)
 - scenario: workflows
 - from: cez/nv-settings-workflows
 - status: open
-Prevents flattening a branched v2 graph workflow into a linear v1 chain while still letting users inspect every workflow from one place.
+Saving a step list over a `version: 2` file would drop its graph, so the new view never offers it; every workflow can still be inspected from one place.
