@@ -20,6 +20,7 @@ import { storedView } from '@/routes/new-view/view-preference'
 import {
   useConfig,
   useHealth,
+  useWorkspaceUiState,
   usePatchRun,
   useProjectRepoBase,
   useReferenceProjectId,
@@ -851,6 +852,8 @@ function MetaRow({
   const repoBase = useProjectRepoBase()
   const activeProjectId = useActiveProjectId()
   const managersOn = useHealth().data?.capabilities?.managers === true
+  // ui-state is the per-user truth; the localStorage mirror only answers until it loads.
+  const servedView = useWorkspaceUiState().data?.view
   const phoneOnly = 'md:hidden'
   // Behind the phone's "Show run details" until it is opened; always shown on desktop.
   const desktopOnly = detailsOpen ? undefined : 'max-md:hidden'
@@ -861,7 +864,7 @@ function MetaRow({
   // placeholder — which reads like a status next to the live status chip.
   // Classic opens its own workflow page; only the new view (managers on) opens `/w/workflows`.
   const chipTarget = runWorkflowChipTarget(run.workflow, {
-    newView: managersOn && storedView() === 'new',
+    newView: managersOn && (servedView ?? storedView()) === 'new',
     projectId: activeProjectId ?? undefined,
   })
   const ChipLink = chipTarget?.scoped ? Link : RouterLink

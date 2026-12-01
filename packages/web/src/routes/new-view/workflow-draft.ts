@@ -36,7 +36,8 @@ export function stepToDraft(step: WorkflowStepDef, index: number): StepDraft {
   return {
     id: step.id || `step-${index + 1}`,
     kind: isCheck ? 'check' : 'agent',
-    name: step.name ?? step.id ?? (isCheck ? 'Run checks' : 'Do the task'),
+    // No fallback: a step saved without a name stays without one.
+    name: step.name ?? '',
     prompt: step.prompt ?? '',
     skill: step.skill ?? '',
     command: step.command ?? '',
@@ -46,7 +47,9 @@ export function stepToDraft(step: WorkflowStepDef, index: number): StepDraft {
 }
 
 /** The step id a draft saves under (and that a later step's retry names). */
-export function draftStepId(draft: Pick<StepDraft, 'id' | 'name'>, index: number): string {
+export function draftStepId(draft: Pick<StepDraft, 'id' | 'name' | 'source'>, index: number): string {
+  // An existing step keeps its id verbatim: later steps' `onFail.retry` names it as written.
+  if (draft.source?.id) return draft.source.id
   return slugify(draft.id || draft.name) || `step-${index + 1}`
 }
 
@@ -127,4 +130,20 @@ export function findWorkflowItem(
   const named = items.filter((item) => item.workflow.name === name)
   if (!projectId) return named[0]
   return named.find((item) => item.projectId === projectId) ?? named.find((item) => item.projectId === undefined)
+}
+
+/** The most a saved step list may hold (`saveWorkflowInputSchema`). */
+export const MAX_WORKFLOW_STEPS = 8
+
+/**
+ * How the workflow page offers editing. A `version: 2` graph — a built-in one too — is only ever
+ * edited on its canvas: a step list saved from it (or copied from it) would drop its graph.
+ */
+export function workflowEditAction(
+  workflow: { source?: string; graph?: unknown },
+  projectId: string | undefined,
+): 'graph' | 'copy' | 'edit' | 'none' {
+  if (workflow.graph) return projectId ? 'graph' : 'none'
+  if (workflow.source === 'built-in') return 'copy'
+  return projectId ? 'edit' : 'none'
 }

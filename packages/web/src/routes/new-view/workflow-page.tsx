@@ -68,7 +68,9 @@ import {
   draftToStep,
   findWorkflowItem,
   slugify,
+  MAX_WORKFLOW_STEPS,
   stepToDraft,
+  workflowEditAction,
   type StepDraft,
 } from './workflow-draft'
 
@@ -144,6 +146,23 @@ export function WorkflowDetailPage({
           icon={<WorkflowIcon />}
           title="Workflow not found"
           subtitle="It may have been deleted, or it lives in a project that isn’t in this workspace."
+          action={
+            <Button asChild variant="outline">
+              <Link to={backLink.to}>Back</Link>
+            </Button>
+          }
+        />
+      </NewViewPage>
+    )
+  }
+
+  if (editing && targetItem?.workflow.graph) {
+    return (
+      <NewViewPage title={targetItem.workflow.name} subtitle="Workflow" back={backLink} slot="new-view-workflow-editor">
+        <CenteredState
+          icon={<WorkflowIcon />}
+          title="A graph workflow is edited on its canvas"
+          subtitle="Saving it as a list of steps would drop its branches, gates and pushes."
           action={
             <Button asChild variant="outline">
               <Link to={backLink.to}>Back</Link>
@@ -268,6 +287,8 @@ function WorkflowReadView({
   }
 
   const copyTargetProject = defaultWriteProject(workspace, projects)
+  const graphProjectId = projectId ?? copyTargetProject?.id
+  const editAction = workflowEditAction(workflow, isBuiltIn ? graphProjectId : projectId)
   const copyHref = workspace
     ? newWorkflowPath(workspace.id, {
         copyFrom: workflow.name,
@@ -403,31 +424,27 @@ function WorkflowReadView({
 
         {/* Actions */}
         <div className="flex flex-wrap items-center gap-2">
-          {isBuiltIn ? (
-            copyHref ? (
-              <Button asChild variant="outline" size="sm">
-                <Link to={copyHref}>
-                  <CopyIcon className="size-3.5" aria-hidden="true" />
-                  Copy into a project to edit
-                </Link>
-              </Button>
-            ) : null
-          ) : workflow.graph && projectId ? (
+          {editAction === 'copy' && copyHref ? (
+            <Button asChild variant="outline" size="sm">
+              <Link to={copyHref}>
+                <CopyIcon className="size-3.5" aria-hidden="true" />
+                Copy into a project to edit
+              </Link>
+            </Button>
+          ) : editAction === 'graph' && graphProjectId ? (
             // A `version: 2` graph has no linear form to save back; it is edited on its canvas.
-            <>
-              <Button asChild variant="outline" size="sm">
-                <Link to={`/p/${encodeURIComponent(projectId)}/workflows/${encodeURIComponent(workflow.name)}`}>
-                  <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
-                  Open in graph editor
-                </Link>
-              </Button>
-            </>
-          ) : (
+            <Button asChild variant="outline" size="sm">
+              <Link to={`/p/${encodeURIComponent(graphProjectId)}/workflows/${encodeURIComponent(workflow.name)}`}>
+                <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+                Open in graph editor
+              </Link>
+            </Button>
+          ) : editAction === 'edit' ? (
             <Button type="button" variant="outline" size="sm" onClick={onEdit}>
               <PencilIcon className="size-3.5" aria-hidden="true" />
               Edit
             </Button>
-          )}
+          ) : null}
 
           {workspace ? (
             <Button asChild variant="ghost" size="sm">
@@ -565,8 +582,10 @@ function WorkflowEditorView({
   }
 
   const addStep = (kind: 'agent' | 'check') => {
-    setSteps((current) => (current.length >= 8 ? current : [...current, defaultStepDraft(kind, current.length)]))
+    setSteps((current) => (current.length >= MAX_WORKFLOW_STEPS ? current : [...current, defaultStepDraft(kind, current.length)]))
   }
+
+  const tooManySteps = `A workflow saved here holds at most ${MAX_WORKFLOW_STEPS} steps; remove ${steps.length - MAX_WORKFLOW_STEPS} to save.`
 
   const handleSave = async () => {
     const cleanName = slugify(name)
@@ -576,6 +595,10 @@ function WorkflowEditorView({
     }
     if (!projectId) {
       setError('Pick a project to save this workflow into.')
+      return
+    }
+    if (steps.length > MAX_WORKFLOW_STEPS) {
+      setError(tooManySteps)
       return
     }
     if (steps.length === 0) {
@@ -720,13 +743,13 @@ function WorkflowEditorView({
         {/* Steps editor */}
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-meta font-medium text-muted-foreground">Steps ({steps.length}/8)</span>
+            <span className="text-meta font-medium text-muted-foreground">Steps ({steps.length}/{MAX_WORKFLOW_STEPS})</span>
             <div className="flex items-center gap-1.5">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={saving || steps.length >= 8}
+                disabled={saving || steps.length >= MAX_WORKFLOW_STEPS}
                 onClick={() => addStep('agent')}
               >
                 <PlusIcon className="size-3.5" aria-hidden="true" />
@@ -736,7 +759,7 @@ function WorkflowEditorView({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={saving || steps.length >= 8}
+                disabled={saving || steps.length >= MAX_WORKFLOW_STEPS}
                 onClick={() => addStep('check')}
               >
                 <PlusIcon className="size-3.5" aria-hidden="true" />
@@ -885,6 +908,11 @@ function WorkflowEditorView({
           </div>
         </div>
 
+        {!error && steps.length > MAX_WORKFLOW_STEPS ? (
+          <p role="alert" className="text-ui text-danger">
+            {tooManySteps}
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="text-ui text-danger">
             {error}
@@ -892,7 +920,7 @@ function WorkflowEditorView({
         ) : null}
 
         <div className="flex items-center gap-2 border-t border-border pt-4">
-          <Button type="button" size="sm" disabled={saving} onClick={() => void handleSave()}>
+          <Button type="button" size="sm" disabled={saving || steps.length > MAX_WORKFLOW_STEPS} onClick={() => void handleSave()}>
             {saving ? 'Saving…' : 'Save workflow'}
           </Button>
           <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onCancel}>
