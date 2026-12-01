@@ -2556,10 +2556,14 @@ export class RunManager {
    * before — restart recovery re-queues it through `pendingJobs`, not `pendingContinuations` — and
    * the pause persists across restarts, so holding it would strand a task that must finish. The
    * restart gate needs no such exemption: its hold ends with the restart that recovers these runs.
+   * A started graph walk keeps `graphState.cursor` through recovery's reset of steps to pending.
+   * Runs recovered before any agent session ("had not reached its agent session", worktree setup)
+   * stay held on purpose: no agent work exists to finish, so they are still plain queued tasks.
    */
   private heldByPause(run: RunRecord): boolean {
     return this.semaphore.queuePaused()
       && this.heldFromAdmission(run)
+      && run.graphState?.cursor === undefined
       && run.steps.every((step) => step.status === 'pending');
   }
 

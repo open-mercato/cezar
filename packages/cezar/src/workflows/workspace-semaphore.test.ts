@@ -234,7 +234,11 @@ describe('workspace semaphore across RunManagers (step 2.5)', () => {
       store.updateStep(recovered.id, 'a', { status: 'done' });
       store.updateRun(recovered.id, { status: 'queued' });
       expect(internals.heldByPause(store.getRun(recovered.id)!)).toBe(false);
-      for (const id of [recovered.id, parent.id, child.id, fresh.id]) store.updateRun(id, { status: 'cancelled' });
+      // A graph run interrupted in its first node: recovery reset every step to pending, the cursor stays.
+      const graph = store.createRun({ title: 'graph', workflow: 'quick-task', task: 't', steps: [{ id: 'n', name: 'n', kind: 'agent' }] });
+      store.updateRun(graph.id, { status: 'queued', graphState: { loops: {}, taken: [], cursor: 'n' } });
+      expect(internals.heldByPause(store.getRun(graph.id)!)).toBe(false);
+      for (const id of [graph.id, recovered.id, parent.id, child.id, fresh.id]) store.updateRun(id, { status: 'cancelled' });
     });
 
     it('persists the pause in the workspace config and defaults to not paused', async () => {
