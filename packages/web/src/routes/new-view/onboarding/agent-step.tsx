@@ -3,13 +3,11 @@ import { useEffect, useState } from 'react'
 
 import {
   useAgentProfiles,
-  useAgentSetup,
   useConnectAgentAccount,
   useProviderStatus,
   useRefreshProviderStatus,
 } from '@/api/queries'
 import { AddAccountDialog } from '@/components/add-account/add-account-dialog'
-import { AgentSetupList } from '@/components/agent-setup'
 import { CommandBox } from '@/components/first-run'
 import { useOnboardingWrite } from '@/components/onboarding-kit'
 import { agentSetupRows, hasSignedInAgent } from '@/lib/onboarding'
@@ -32,7 +30,6 @@ export function AgentStep({ onNext }: { onNext: () => void }) {
   const phone = useNewViewPhone()
   const providers = useProviderStatus()
   const profiles = useAgentProfiles()
-  const setup = useAgentSetup()
   const refresh = useRefreshProviderStatus()
   const write = useOnboardingWrite()
   const [more, setMore] = useState(false)
@@ -59,7 +56,6 @@ export function AgentStep({ onNext }: { onNext: () => void }) {
   const detected = known.find((p) => rows.find((r) => r.provider === p)?.status === 'connected') ?? known.find((p) => rows.find((r) => r.provider === p)?.status === 'disconnected') ?? known[0]
   const others = known.filter((p) => p !== detected)
   const capable = profiles.data?.profileCapableProviders ?? []
-  const interactive = setup.data?.available === true && setup.data.interactive === true
 
   return (
     <>
@@ -90,12 +86,6 @@ export function AgentStep({ onNext }: { onNext: () => void }) {
             </div>
           ) : null}
         </>
-      ) : null}
-      {interactive && !ready && setup.data ? (
-        <div className="agx-embed" data-slot="ag-install-here">
-          <p className="fr-l">Or let cezar install and sign in for you, right here:</p>
-          <AgentSetupList setup={setup.data} status={providers.data} />
-        </div>
       ) : null}
       <div className="ag-acts">
         <button type="button" className="btn btn-primary" onClick={onNext} disabled={!ready} data-slot="ag-next">
@@ -216,7 +206,7 @@ function AgentCard({ provider, big, onAdd }: { provider: ProviderId; big?: boole
             <div key={account.id} className="agx-acct">
               <span className="grow">
                 <b>{account.label}</b>
-                {account.status?.status && account.status.status !== 'connected' ? <span className="soft"> · not signed in</span> : null}
+                {!account.isDefault && account.status?.status && account.status.status !== 'connected' ? <span className="soft"> · not signed in</span> : null}
               </span>
               {account.isDefault ? <span className="agx-def">Default</span> : null}
             </div>

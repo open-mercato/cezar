@@ -333,8 +333,8 @@ export async function createProject(opts: CreateProjectOptions): Promise<CreateP
  *  the signed-in user first, then their organisations, each with its avatar
  *  (and an org's description) for the dialog's owner cards. */
 export async function listGithubOwners(run?: CommandRunner): Promise<GithubOwnersResponse> {
+  if (mockGithubSignedOut()) return { available: false, reason: 'GitHub CLI is not signed in (CEZ_MOCK_GITHUB_SIGNED_OUT).' };
   if (!run && process.env.CEZ_DRY_RUN === '1') {
-    if (mockGithubSignedOut()) return { available: false, reason: 'GitHub CLI is not signed in (CEZ_MOCK_GITHUB_SIGNED_OUT).' };
     return {
       available: true,
       owners: [

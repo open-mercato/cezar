@@ -217,7 +217,10 @@ export function GoalStep({
           aria-label="Describe one outcome"
           rows={phone ? 4 : 5}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value)
+            if (error) setError('')
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()

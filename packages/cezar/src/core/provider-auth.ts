@@ -100,7 +100,7 @@ const mockSignedIn = new Set<string>();
 export function mockProviderSignedOut(provider: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.CEZ_DRY_RUN !== '1') return false;
   const listed = (env.CEZ_MOCK_PROVIDERS_SIGNED_OUT ?? '').split(',').map((p) => p.trim()).filter(Boolean);
-  return listed.includes(provider) && !mockSignedIn.has(provider);
+  return (listed.includes('*') || listed.includes(provider)) && !mockSignedIn.has(provider);
 }
 export function mockProviderSignIn(provider: string, afterMs = 4_000): void {
   setTimeout(() => mockSignedIn.add(provider), afterMs).unref?.();

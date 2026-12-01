@@ -42,6 +42,7 @@ export function NewViewFirstRun({ note }: { note?: string | undefined }) {
   const owners = useGithubOwners()
   const agentSkipped = useWorkspaceUiState().data?.onboarding?.agentCheckSkipped === true
   const [result, setResult] = useState<FirstRunResult | null>(null)
+  const [goalSeen, setGoalSeen] = useState(false)
   const stateNote = (location.state as { note?: string } | null)?.note
   const agentDone = hasSignedInAgent(providers.data) === true
   const githubDone = owners.data?.available === true
@@ -62,6 +63,17 @@ export function NewViewFirstRun({ note }: { note?: string | undefined }) {
         ? 'github'
         : 'goal'
 
+  useEffect(() => {
+    if (step === 'goal') setGoalSeen(true)
+    if (step === 'done') setGoalSeen(false)
+  }, [step])
+  // Pin the step once known, so signing in shows "You're signed in" instead of jumping ahead.
+  useEffect(() => {
+    if (asked || loading) return
+    const next = new URLSearchParams(params)
+    next.set('step', step)
+    setParams(next, { replace: true, state: location.state })
+  }, [asked, loading, step, params, setParams, location.state])
   const index = STEPS.findIndex((s) => s.id === step)
   const rail: RailStep[] = STEPS.map((s, i) => {
     const done = step === 'done' || i < index || (s.id === 'agent' && agentDone) || (s.id === 'github' && githubDone)
@@ -97,7 +109,9 @@ export function NewViewFirstRun({ note }: { note?: string | undefined }) {
           }}
         />
       ) : null}
-      {step === 'goal' ? (
+      {/* Kept mounted once seen, so going back to Agent or GitHub keeps the draft (text, picks, name). */}
+      {step === 'goal' || goalSeen ? (
+        <div hidden={step !== 'goal'}>
         <GoalStep
           note={note ?? stateNote}
           onAgents={() => go('agent')}
@@ -107,6 +121,7 @@ export function NewViewFirstRun({ note }: { note?: string | undefined }) {
             go('done')
           }}
         />
+        </div>
       ) : null}
       {step === 'done' ? (
         result ? <Finished result={result} onOpen={() => navigate(workspacePath(result.workspaceId), { replace: true })} onGoal={() => navigate(goalPath(result.workspaceId, result.goalId), { replace: true })} /> : <Lost onRestart={() => go('goal')} />
