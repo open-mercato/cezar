@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { GoalTask } from './goal-data'
+import { TASK_STATE_META, type GoalTask } from './goal-data'
 import { AllTasksView, GoalPanel, taskHref } from './goal-panel'
 
 afterEach(cleanup)
@@ -57,6 +57,12 @@ describe('GoalPanel', () => {
     renderPanel([task(), task(), task(), task({ title: 'Ship', prNumber: 9 })])
     fireEvent.change(screen.getByLabelText('Find a task or pull request'), { target: { value: 'nothing like it' } })
     expect(screen.getByText('No task matches.')).toBeTruthy()
+  })
+
+  it('names each task dot and keeps it above the row link, so hovering it shows the state', () => {
+    renderPanel([task({ taskState: 'failed' })])
+    const dot = screen.getByRole('img', { name: TASK_STATE_META.failed.label })
+    expect(dot.closest('.z-10')).toBeTruthy()
   })
 
   it('opens a task with changes on its Changes tab', () => {

@@ -40,7 +40,8 @@ function TaskRow({ task }: { task: GoalTask }) {
   const href = useTaskHref()
   return (
     <div data-slot="goal-panel-task" className="group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted">
-      <TaskStateDot state={task.taskState} className="mt-0.5" />
+      {/* Above the row's link overlay, so hovering the dot shows its state name. */}
+      <span className="relative z-10 mt-0.5 flex"><TaskStateDot state={task.taskState} /></span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <Link to={href(task)} className="truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50" title={task.title}>
           {task.title}
@@ -206,7 +207,7 @@ export function AllTasksView({ tasks, onClose }: { tasks: readonly GoalTask[]; o
             <div key={`${task.projectId}/${task.runId}`}>
               {head}
               <div className="relative flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-muted">
-                <TaskStateDot state={task.taskState} />
+                <span className="relative z-10 flex"><TaskStateDot state={task.taskState} /></span>
                 <Link to={href(task)} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{task.title}</Link>
                 <span className="relative z-10 empty:hidden"><PrChip task={task} /></span>
                 <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
