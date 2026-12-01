@@ -19,6 +19,7 @@
     "build:web": "npm run build -w @open-mercato/cezar-web",
     "check:pack": "npm run check:pack -w @open-mercato/cezar",
     "dev": "node scripts/dev.mjs",
+    "dev:fixtures": "node scripts/dev-fixtures.mjs",
     "dev:server": "npm run dev -w @open-mercato/cezar --",
     "dev:web": "npm run dev -w @open-mercato/cezar-web --",
     "docs:dev": "npm --prefix docs/site install --no-audit --no-fund && npm --prefix docs/site run dev",
