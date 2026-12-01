@@ -49,3 +49,7 @@ A job is owned by its goal and reads as one sentence (job model, 30 Nov): when �
 ## Routines (1 Dec): jobs and automations as one thing
 
 `parts/routines.js`: a routine is a manager job (ask the manager) or an automation (a workflow in a project), grouped under the goal it serves, with week outcomes (`r.week`), run outcomes (`done`, `nothing`, `cancelled`, `failed`, `running`, `queued`) and plain-language reasons, attention flags (`rtAttn`), overlaps with a merge (`m.overlaps`) and approval to turn on. `maintWorld()` builds the maintenance stress case (15 automations from a real instance’s shape, made-up data). One place: the Routines page, one line per goal (the goal digest; the inside-each-goal and day-lanes variants were removed on 2 Dec).
+
+## 2 Dec: the dashboard, Say it, merge proposals, one chip per screen
+
+The workspace dashboard (`start.js`) starts with a box to declare a goal or a routine and shows goals as a list or a board. `WSV = 'say'` (“Say it”) makes that box the workspace conversation too: `sayKind` reads the text as goal, routine, task or question, `intentCard` previews it in the thread. Merge proposals follow `mergeStyle` (workspace, then goal: card, chip or off) and can be dismissed. The scenario panel follows `parts/scenarios.json`: one chip per distinct screen; folded scenarios keep their ids for deep links and tests.

@@ -1316,6 +1316,23 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 .pframe .ov-in{padding:12px 16px 30px}
 .pframe .dockwrap{max-height:none;border:0}
 .pframe .dockth{padding:8px 0 0}
+/* Say it (2 Dec): one line for chat and creation */
+.say{margin:0 0 18px}
+.say .decl{margin:4px 0 10px}
+.say-ex{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px}
+.say-ex .chipbtn{font-size:12.5px;padding:4px 10px}
+.saythread{border-left:2px solid color-mix(in srgb,var(--violet) 35%,var(--border));padding:2px 0 2px 14px;margin:0 0 8px}
+.saythread .conv{padding:0;overflow:visible}
+.saythread .gcompose{padding:6px 0 0}
+.icard{border:1px solid var(--border);border-radius:12px;background:var(--card);padding:10px 12px;margin:6px 0 10px;font-size:13.5px}
+.icard .ik{margin:0 0 6px;font-size:12px;color:var(--soft-foreground)}
+.icard .ikinds{margin:0 0 8px;flex-wrap:wrap}
+.icard .ikinds button{display:inline-flex;align-items:center;gap:5px;font-size:12px;padding:3px 9px}
+.icard .ip{margin:0 0 2px}
+.icard .soft.small{margin:0 0 10px}
+.icard.done{display:flex;align-items:center;gap:8px;padding:8px 12px;color:var(--muted-foreground)}
+.icard.done svg{color:var(--success-strong)}
+.pframe .say-ex .chipbtn{font-size:12px}
 .pframe .wschat-b .udot{top:6px;right:6px}
 /* sidebar blended into the background, as on the first-run screen (comment 30 Nov) */
 .side{background:var(--background);border-right:0}
@@ -1364,9 +1381,9 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 .rgl-tools{display:flex;align-items:center;gap:12px;margin:0 0 6px}
 .rgl-tools .tbtn{font-size:12.5px;padding:2px 0}
 .rgl-ren{display:flex;gap:8px;margin:0 0 8px}.rgl-ren .inp{height:32px;font-size:13.5px;max-width:320px}
-.rrow{display:flex;align-items:flex-start;gap:10px;width:100%;border:0;border-top:1px solid var(--border);background:transparent;padding:9px 4px;cursor:pointer;text-align:left;color:var(--foreground)}
-.rrow:hover{background:var(--muted)}
-.rrow .dot{margin-top:6px}
+.rtrow{display:flex;align-items:flex-start;gap:10px;width:100%;border:0;border-top:1px solid var(--border);background:transparent;padding:9px 4px;cursor:pointer;text-align:left;color:var(--foreground)}
+.rtrow:hover{background:var(--muted)}
+.rtrow .dot{margin-top:6px}
 .rr-t{display:block;font-size:13.5px;font-weight:500}
 .rr-s{display:block;font-size:12.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rr-a{display:inline-block;font-size:12px;margin-top:3px}
@@ -1413,3 +1430,6 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 .kempty{margin:2px 0}
 .acct-state{display:inline-flex;align-items:center;gap:4px;color:var(--pending-strong);text-decoration:none}
 .pframe .kboard{grid-template-columns:1fr}
+/* merge proposals as a chip (2 Dec) */
+.resp.mchip .acts{flex-wrap:nowrap}
+.resp .acts .iconbtn[data-act="merge-settings"]{width:28px;height:28px}

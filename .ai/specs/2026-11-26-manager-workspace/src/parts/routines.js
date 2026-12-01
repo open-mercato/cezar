@@ -82,7 +82,7 @@ function rtStateDot(m, r) { const a = rtAttn(m, r); if (r.pending) return 'd-wai
 /* ---------- rows ---------- */
 function rtRow(m, r) {
   const a = rtAttn(m, r); const w = rtWeek(r); const got = gotLine(w.got, 1);
-  return `<button class="rrow" data-act="drawer" data-v="rec:${r.id}" data-uc="rt-row-${r.id}"><span class="dot ${rtStateDot(m, r)}"></span><span class="grow"><span class="rr-t">${esc(r.t)}${!r.on && !r.pending ? ' <span class="soft">· paused</span>' : ''}</span><span class="rr-s">${esc(plainLine(r))}</span>${a ? `<span class="rr-a ${a.tone}">${esc(a.short)}</span>` : ''}</span><span class="rr-r">${rtStrip(r)}<span class="rr-o">${esc(got || (w.runs ? `${w.nothing} with nothing to do` : 'No runs yet'))}</span></span></button>`;
+  return `<button class="rtrow" data-act="drawer" data-v="rec:${r.id}" data-uc="rt-row-${r.id}"><span class="dot ${rtStateDot(m, r)}"></span><span class="grow"><span class="rr-t">${esc(r.t)}${!r.on && !r.pending ? ' <span class="soft">· paused</span>' : ''}</span><span class="rr-s">${esc(plainLine(r))}</span>${a ? `<span class="rr-a ${a.tone}">${esc(a.short)}</span>` : ''}</span><span class="rr-r">${rtStrip(r)}<span class="rr-o">${esc(got || (w.runs ? `${w.nothing} with nothing to do` : 'No runs yet'))}</span></span></button>`;
 }
 function overlapCard(m, ov) {
   const armed = S.armed === 'rtmerge:' + ov.id;
