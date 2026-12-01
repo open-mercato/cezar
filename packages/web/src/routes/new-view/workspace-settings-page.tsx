@@ -116,7 +116,7 @@ export function SettingsBlock({
     <section
       id={id}
       data-slot="nv-settings-block"
-      className="grid grid-cols-1 gap-4 border-t border-border py-6 first:border-t-0 first:pt-2 md:grid-cols-[220px_minmax(0,1fr)] md:gap-8"
+      className="scroll-mt-20 grid grid-cols-1 gap-4 border-t border-border py-6 first:border-t-0 first:pt-2 md:grid-cols-[220px_minmax(0,1fr)] md:gap-8"
     >
       <div>
         <h2 className="text-ui font-semibold text-foreground">{title}</h2>
@@ -174,19 +174,27 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   const navigate = useNavigate()
   const { hash } = useLocation()
   // The workspace page's chips (#projects, #agent, #merges, #notify) and workflow pages (#workflows) land on a section.
-  // Sections mount once their data answers, so look for the target for up to a second.
+  // Sections above the target fill in as their data answers, so keep it in view while the page settles.
   useEffect(() => {
     if (!hash) return
     const id = decodeURIComponent(hash.slice(1))
     let frame = 0
+    let stopped = false
     const started = performance.now()
+    const stop = () => { stopped = true }
+    window.addEventListener('wheel', stop, { once: true, passive: true })
+    window.addEventListener('touchstart', stop, { once: true, passive: true })
     const seek = () => {
-      const target = document.getElementById(id)
-      if (target) target.scrollIntoView({ block: 'start' })
-      else if (performance.now() - started < 1000) frame = requestAnimationFrame(seek)
+      if (stopped) return
+      document.getElementById(id)?.scrollIntoView({ block: 'start' })
+      if (performance.now() - started < 1200) frame = requestAnimationFrame(seek)
     }
     frame = requestAnimationFrame(seek)
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('wheel', stop)
+      window.removeEventListener('touchstart', stop)
+    }
   }, [hash])
   const update = useUpdateManager(workspace.id)
   const remove = useDeleteManager(workspace.id)
