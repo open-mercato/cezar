@@ -21,7 +21,7 @@ import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shel
 import { NewViewPill } from './new-view-pill'
 import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
-import { NEW_VIEW_HOME, NEW_VIEW_SETUP, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
 import { WorkspaceBrief } from './workspace-brief'
 
@@ -58,10 +58,12 @@ function NewViewHome() {
   // F7: a first visit reviews what is here; a first run starts the first workspace.
   const setup = useSetupPlan()
   if (loading || (setup.isPending && setup.fetchStatus !== 'idle')) return <ScreenLoading label="Loading workspaces…" />
-  if (setup.data?.status === 'pending') return <NewViewFirstVisit />
+  // Onboarding has its own URLs, so finishing it (a workspace appears) cannot yank it away mid-step.
+  if (setup.data?.status === 'pending') return <Navigate to={NEW_VIEW_SETUP} replace />
   if (workspaces.length === 0 && setup.data) {
     const skipped = setup.data.status === 'skipped' && setup.data.found.tasks > 0
-    return <NewViewFirstRun note={skipped ? `Your ${setup.data.found.tasks} tasks stay as they are; they are all in Tasks and in Classic.` : undefined} />
+    const note = skipped ? `Your ${setup.data.found.tasks} tasks stay as they are; they are all in Tasks and in Classic.` : undefined
+    return <Navigate to={NEW_VIEW_WELCOME} replace state={note ? { note } : null} />
   }
   if (workspaces.length === 0) {
     return (
@@ -73,7 +75,7 @@ function NewViewHome() {
         subtitle="A workspace looks after a few projects for you: it holds your goals, their tasks and the routines that keep them going."
         action={
           <Button asChild>
-            <Link to="/manager/new"><PlusIcon aria-hidden="true" />New workspace</Link>
+            <Link to={NEW_VIEW_WELCOME}><PlusIcon aria-hidden="true" />New workspace</Link>
           </Button>
         }
       />
