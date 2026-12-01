@@ -10,7 +10,8 @@ import { managerRowPreview } from '@/lib/managers'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
-import { useWorkspaceGoals } from './goals-source'
+import { DoneGoals } from './goal/done-goals'
+import { GoalPage } from './goal/goal-page'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
 import { useWorkspaces } from './new-view-sidebar'
@@ -111,7 +112,6 @@ function WorkspaceScope({ page }: { page: WorkspacePage }) {
 }
 
 function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSummary; page: WorkspacePage; goalId: string }) {
-  const { goals, available } = useWorkspaceGoals(workspace.id)
   const home = workspacePath(workspace.id)
   const upToWorkspace = { to: home, label: workspace.name }
   const settings = (
@@ -137,22 +137,20 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
       </NewViewPage>
     )
   }
-  if (page === 'goal') {
-    const goal = goals.find((candidate) => candidate.id === goalId)
-    const Icon = goal?.kind === 'recurring' ? RepeatIcon : TargetIcon
+  if (page === 'goal') return <GoalPage key={goalId} manager={workspace} goalId={goalId} back={upToWorkspace} />
+  if (page === 'done') {
     return (
-      <NewViewPage title={goal?.title ?? 'Goal'} subtitle={workspace.name} leading={<Icon className="size-4 text-muted-foreground" aria-hidden="true" />} back={upToWorkspace} slot="new-view-goal-page">
-        {available && !goal ? <Coming title="This goal is gone" text="It was deleted, or the link is from another computer." /> : <Coming title="The goal" text="Its chat, its tasks and pull requests, and the routines that serve it." />}
+      <NewViewPage title="Done goals" subtitle={workspace.name} back={upToWorkspace} slot="new-view-done-page">
+        <DoneGoals workspaceId={workspace.id} />
       </NewViewPage>
     )
   }
   return <WorkspaceSubPage workspace={workspace} page={page} />
 }
 
-const SUB_PAGES: Record<Exclude<WorkspacePage, 'brief' | 'goal'>, { title: string; text: string }> = {
+const SUB_PAGES: Record<Exclude<WorkspacePage, 'brief' | 'goal' | 'done'>, { title: string; text: string }> = {
   'new-goal': { title: 'New goal', text: 'Say what you want done; it comes back as a goal you confirm.' },
   routines: { title: 'Routines', text: 'Manager jobs and project automations as one list, one line per goal.' },
-  done: { title: 'Done goals', text: 'Goals you finished, with what they produced.' },
   settings: { title: 'Settings', text: 'Projects, agent, merge proposals, rules, routines and the workflows of each project.' },
 }
 

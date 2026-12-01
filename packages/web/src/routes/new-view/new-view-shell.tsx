@@ -167,6 +167,7 @@ export function NewViewPage({
   back,
   children,
   slot,
+  fill = false,
 }: {
   title: ReactNode
   subtitle?: ReactNode
@@ -176,10 +177,12 @@ export function NewViewPage({
   back?: { to: string; label: string }
   children?: ReactNode
   slot?: string
+  /** The body takes the whole height and width and scrolls on its own (the goal page's chat and panel). */
+  fill?: boolean
 }) {
   const phone = useNewViewPhone()
   return (
-    <div data-slot={slot ?? 'new-view-page'} className="flex min-h-full flex-col">
+    <div data-slot={slot ?? 'new-view-page'} className={cn('flex flex-col', fill ? 'h-full' : 'min-h-full')}>
       <header
         data-slot="new-view-header"
         className={cn('sticky top-0 z-10 flex items-center border-b border-border bg-background', phone ? 'min-h-[58px] gap-2 px-3 pt-3 pb-2.5' : 'min-h-[62px] gap-3 px-[22px] py-3')}
@@ -197,7 +200,7 @@ export function NewViewPage({
         </div>
         {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
       </header>
-      <div data-slot="new-view-body" className={cn('mx-auto flex w-full max-w-3xl flex-1 flex-col', phone ? 'px-4 py-4' : 'px-[30px] py-[22px]')}>
+      <div data-slot="new-view-body" className={cn('flex w-full flex-1 flex-col', fill ? 'min-h-0' : cn('mx-auto max-w-3xl', phone ? 'px-4 py-4' : 'px-[30px] py-[22px]'))}>
         {children}
       </div>
     </div>
