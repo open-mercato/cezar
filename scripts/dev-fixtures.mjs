@@ -13,12 +13,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const scenario = process.argv[2] ?? 'full';
-if (!['full', 'existing', 'first'].includes(scenario)) {
-  console.error(`dev:fixtures: unknown scenario "${scenario}" (full, existing or first)`);
+const asked = process.argv[2] ?? 'full';
+// `first` starts with the agent and GitHub signed out (the whole first run); `first-ready` skips to the goal.
+const SCENARIOS = { full: 'full', existing: 'existing', first: 'first', 'first-ready': 'first' };
+const scenario = SCENARIOS[asked];
+if (!scenario) {
+  console.error(`dev:fixtures: unknown scenario "${asked}" (full, existing, first or first-ready)`);
   process.exit(1);
 }
-const home = path.join(homedir(), '.cache', 'cez', 'new-view-fixtures', scenario);
+const home = path.join(homedir(), '.cache', 'cez', 'new-view-fixtures', asked);
 
 const seeded = spawnSync(
   process.execPath,
@@ -54,6 +57,7 @@ const env = {
   CEZ_SKILLS_AUTO_UPDATE: '0',
   CEZ_TELEMETRY: '0',
   CEZ_NO_BANNER: '1',
+  ...(asked === 'first' ? { CEZ_MOCK_PROVIDERS_SIGNED_OUT: 'claude,codex', CEZ_MOCK_GITHUB_SIGNED_OUT: '1' } : {}),
 };
 const run = (script, extraArgs) => {
   const args = ['run', script, '--', ...extraArgs];

@@ -199,6 +199,8 @@ import {
   providerAuthChecksDisabled,
   type ProviderId,
   type ProviderStatusResponse,
+  mockProviderSignedOut,
+  mockProviderSignIn,
 } from '../core/provider-auth.ts';
 import { applyProviderEnablement } from '../core/provider-availability.ts';
 import {
@@ -2668,6 +2670,11 @@ export function createAppParts(deps: ServerDeps) {
         return c.json({ error: 'Authentication could not be verified. Try again.' }, 500);
       }
 
+      // Dry run: a mock signed-out agent "signs in" without a terminal (CEZ_MOCK_PROVIDERS_SIGNED_OUT).
+      if (mockProviderSignedOut(provider)) {
+        mockProviderSignIn(provider);
+        return c.json({ opened: true as const, command });
+      }
       if (row.status === 'connected' && !body.data.reconnect) {
         trackLoginNotOpened(provider, 'already_connected', sid);
         return c.json({ opened: false, connected: true, command });

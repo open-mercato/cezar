@@ -5,7 +5,8 @@ Click through every page of the workspaces-and-goals view offline, with no agent
 ```bash
 npm run dev:fixtures            # full (default)
 npm run dev:fixtures existing   # an existing user's first visit: managers and automations, no goals
-npm run dev:fixtures first      # first run: an empty home
+npm run dev:fixtures first      # first run: an empty home, agents and GitHub signed out (every step)
+npm run dev:fixtures first-ready  # first run with the agent and GitHub already signed in (straight to the goal)
 ```
 
 The launcher reseeds `~/.cache/cez/new-view-fixtures/<scenario>` on every start, so a click that changes data
@@ -101,3 +102,10 @@ automations become routines, and open tasks are grouped under suggested goals. `
 The home is empty apart from one unregistered repo, `projects/my-app`. No managers, goals or automations
 exist. The server registers `my-app` when it boots, as a first `cezar` run does. This drives the first-run
 flow (`#uc=first-ready`, "Start from nothing").
+
+## First run: signed-out agents and GitHub
+
+`first` sets two dry-run-only knobs (documented in `.env.example`): `CEZ_MOCK_PROVIDERS_SIGNED_OUT=claude,codex`
+starts those agents signed out, and a Sign in "succeeds" a few seconds later without opening a terminal;
+`CEZ_MOCK_GITHUB_SIGNED_OUT=1` reads GitHub as not connected until the fake GitHub login (code `DRY1-RUN2`)
+approves. Restart to replay. `first-ready` leaves both signed in.
