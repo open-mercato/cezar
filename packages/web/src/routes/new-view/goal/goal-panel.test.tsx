@@ -81,12 +81,21 @@ describe('AllTasksView', () => {
   it('filters by state and pages in forties', () => {
     const tasks = [...Array.from({ length: 45 }, () => task()), task({ title: 'Broke', taskState: 'failed' })]
     renderAll(tasks)
-    expect(screen.queryByRole('tab', { name: /Running/ })).toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: /Failed/ }))
+    expect(screen.queryByRole('button', { name: /Running/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Failed/ }))
     expect(screen.getAllByRole('link').map((a) => a.textContent)).toEqual(['Broke'])
-    fireEvent.click(screen.getByRole('tab', { name: /All/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^All/ }))
     expect(screen.getAllByRole('link')).toHaveLength(40)
     fireEvent.click(screen.getByRole('button', { name: 'Show 6 more of 6' }))
     expect(screen.getAllByRole('link')).toHaveLength(46)
+  })
+
+  it('dates the record from the earliest-created task, not the least recently active one', () => {
+    renderAll([
+      task({ createdAt: '2026-11-05T10:00:00.000Z', lastActivityAt: '2026-11-06T10:00:00.000Z' }),
+      task({ createdAt: '2026-11-02T10:00:00.000Z', lastActivityAt: '2026-11-20T10:00:00.000Z' }),
+    ])
+    const since = new Date('2026-11-02T10:00:00.000Z').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
+    expect(screen.getByText(`Since ${since}`)).toBeTruthy()
   })
 })

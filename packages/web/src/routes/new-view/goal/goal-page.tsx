@@ -111,7 +111,12 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
   const [panel, setPanel] = useState(!phone)
   const [allTasks, setAllTasks] = useState(false)
   useEffect(() => { setAllTasks(false) }, [goalId])
-  useEffect(() => { if (taskRun) setAllTasks(false) }, [taskRun])
+  // On a phone the panel covers the main column: opening a task must close it, or the task stays hidden.
+  useEffect(() => {
+    if (!taskRun) return
+    setAllTasks(false)
+    if (phone) setPanel(false)
+  }, [taskRun, phone])
 
   if (detail.isPending) return <ScreenLoading label="Loading goal…" />
   if (detail.isError && !(detail.error instanceof ApiError && detail.error.status === 404)) {

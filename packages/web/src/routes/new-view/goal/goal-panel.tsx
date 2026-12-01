@@ -17,7 +17,7 @@ const isCode = (task: GoalTask) => task.prNumber !== undefined
 const newest = (a: GoalTask, b: GoalTask) => (a.lastActivityAt < b.lastActivityAt ? 1 : a.lastActivityAt > b.lastActivityAt ? -1 : 0)
 const hay = (task: GoalTask) => `${task.title} ${task.prNumber ? `#${task.prNumber}` : ''} ${task.branch ?? ''}`.toLowerCase()
 
-/** Where a task opens: its changes when it has some, else its thread (the task view stays Classic's for now). */
+/** Where a task opens: inside its goal's page when the goal is known, else Classic's task page; its changes when it has a pull request. */
 export function taskHref(task: GoalTask, scope?: GoalScope | null): string {
   if (scope) return goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId, isCode(task) ? 'changes' : undefined)
   return `/p/${encodeURIComponent(task.projectId)}/tasks/${encodeURIComponent(task.runId)}${isCode(task) ? '/changes' : ''}`
@@ -161,7 +161,7 @@ export function AllTasksView({ tasks, onClose }: { tasks: readonly GoalTask[]; o
   const list = all
     .filter((task) => filter === 'all' || (filter === 'live' ? isLive(task) : task.taskState === 'failed'))
     .filter((task) => !q || hay(task).includes(q))
-  const oldest = all.at(-1)
+  const since = all.reduce<string | undefined>((min, task) => (min === undefined || task.createdAt < min ? task.createdAt : min), undefined)
   let lastDay = ''
   return (
     <div data-slot="goal-all-tasks" className="mx-auto flex w-full max-w-[860px] flex-col gap-3 px-4 py-4 md:px-6">
@@ -175,22 +175,21 @@ export function AllTasksView({ tasks, onClose }: { tasks: readonly GoalTask[]; o
             <TaskStateLegendButton />
             <span className="text-muted-foreground">· everything this goal ran, for the record</span>
           </p>
-          {oldest ? <p className="text-meta text-muted-foreground">Since {dayOf(oldest.createdAt)}</p> : null}
+          {since ? <p className="text-meta text-muted-foreground">Since {dayOf(since)}</p> : null}
         </div>
         <label className="flex w-64 items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-meta focus-within:ring-[3px] focus-within:ring-ring/50 max-md:w-full">
           <SearchIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a task or pull request" aria-label="Find a task or pull request" className="min-w-0 flex-1 bg-transparent outline-none" />
         </label>
       </div>
-      <div role="tablist" aria-label="Filter tasks" className="flex gap-1 border-b border-border">
+      <div role="group" aria-label="Filter tasks" className="flex gap-1 border-b border-border">
         {([['all', 'All'], ['live', 'Running'], ['failed', 'Failed']] as const)
           .filter(([key]) => key === 'all' || key === filter || counts[key] > 0)
           .map(([key, label]) => (
             <button
               key={key}
               type="button"
-              role="tab"
-              aria-selected={filter === key}
+              aria-pressed={filter === key}
               onClick={() => { setFilter(key); setLimit(PAGE) }}
               className={cn('-mb-px border-b-2 px-2.5 py-1.5 text-ui', filter === key ? 'border-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground')}
             >

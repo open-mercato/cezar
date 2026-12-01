@@ -50,15 +50,6 @@ Follows `packages/cezar/src/workspace/migrations.ts`'s rule that state files use
 - status: open
 Matches the prototype's defaults (`mergeStyle: 'card'`, `autonomy: 'routine'`, `notify: 'decisions'`) and lets each goal override or inherit from its workspace.
 
-## <id> · <the question>
-- default: <what is being built now>
-- options: <option> | <option> | …
-- scenario: <prototype scenario id it affects>
-- from: <who asked: prototype, or a branch>
-- status: open | decided
-<one or two lines of context>
-```
-
 ## nv-goal-decisions · Which decisions show in a goal’s reply box?
 - default: The goal’s own open questions and approvals, plus the workspace’s that name one of its tasks or pull requests
 - options: The goal’s own, plus the workspace’s that name its tasks or pull requests | Only the goal’s own | Every open decision of the workspace
@@ -68,28 +59,28 @@ Matches the prototype's defaults (`mergeStyle: 'card'`, `autonomy: 'routine'`, `
 The engine does not file decisions under goals yet, so a merge proposal or question reaches a goal when it names one of the goal’s pull requests or tasks. The rest stay in the workspace chat.
 
 ## nv-goal-chat-reply · Who answers what you write in a goal’s chat?
-- default: Nobody yet: the message is kept in the goal’s chat, and the manager answers there once goal turns exist
-- options: Kept in the goal’s chat until goal turns exist | Also sent to the workspace manager, prefixed with the goal | Hide the box until goal turns exist
+- default: The workspace manager, in the goal’s own chat (`POST /goals/:goalId/messages` starts a goal turn)
+- options: The workspace manager, in the goal’s own chat | Also sent to the workspace manager’s chat, prefixed with the goal | Hide the box until goal turns exist
 - scenario: goalchat
 - from: cez/nv-goal
-- status: open
-The data layer stores goal messages without a model turn (its question 4). Forwarding to the workspace chat would split one conversation across two places.
+- status: decided
+Follows the data layer’s `goal-chat-turn`: goal turns run on their own session and never write to the Classic manager chat.
 
 ## nv-goal-task-open · Where does a task open from the goal’s panel?
-- default: Its Classic task page (its changes when it has a pull request)
+- default: Inside the goal page, in place of the chat (its changes when it has a pull request)
 - options: Its Classic task page | Inside the goal page, in place of the chat | A side sheet over the goal page
 - scenario: taskview
 - from: cez/nv-goal
-- status: open
-The prototype opens a task in place of the chat. That task view is its own piece of work; until then the panel links to the existing task page.
+- status: decided
+As the prototype does: `/ws/:id/goals/:goal/tasks/:project/:run` mounts the task workspace in place of the chat, with a way back to it.
 
 ## nv-goal-settings · One ⚙ for the goal, or ⚙ and ⋯?
-- default: One ⚙ popover: kind, does alone, merges, notify me, goal memory, reopen
-- options: One ⚙ popover | ⚙ for settings and ⋯ for memory and reopen
+- default: One ⚙ that opens the goal’s settings page (F5): kind, does alone, merges, notify me, memory, status
+- options: One ⚙ to the goal settings page | ⚙ for settings and ⋯ for memory and reopen
 - scenario: merge
 - from: cez/nv-goal
-- status: open
-The prototype header has both; one menu keeps the title row calmer, and the merge proposal’s ⚙ opens it with Merges highlighted.
+- status: decided
+Goal settings live in one place, F5’s page; the merge proposal’s ⚙ opens its Merges section and Reopen its Status section.
 
 ## nv-goal-close-proposal · Who proposes closing a goal that looks reached?
 - default: Nobody yet: you mark it done from the title row

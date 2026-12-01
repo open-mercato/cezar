@@ -51,7 +51,7 @@ describe('goal messages', () => {
 })
 
 describe('useGoalDecide', () => {
-  it('re-reads the goal chat and the approvals after a decision, even a failed one', async () => {
+  it('re-reads the goal chat, its tasks and the approvals after a decision, even a failed one', async () => {
     const { client, wrapper } = setup()
     const invalidate = vi.spyOn(client, 'invalidateQueries')
     const { result } = renderHook(() => useGoalDecide('w1', 'g1'), { wrapper })
@@ -59,10 +59,10 @@ describe('useGoalDecide', () => {
     await expect(result.current('a1', 'approve')).resolves.toEqual({ ok: true })
     expect(api.decideManagerAction).toHaveBeenCalledWith('w1', 'a1', 'approve', undefined)
     const keys = invalidate.mock.calls.map(([filters]) => filters?.queryKey)
-    expect(keys).toEqual(expect.arrayContaining([goalQueryKeys.messages('w1', 'g1'), managerKeys.approvals('w1'), managerKeys.list]))
+    expect(keys).toEqual(expect.arrayContaining([goalQueryKeys.messages('w1', 'g1'), goalQueryKeys.detail('w1', 'g1'), managerKeys.approvals('w1'), managerKeys.list]))
     invalidate.mockClear()
     api.decideManagerAction.mockRejectedValueOnce(new Error('409'))
     await expect(result.current('a1', 'dismiss')).rejects.toThrow('409')
-    expect(invalidate).toHaveBeenCalledTimes(3)
+    expect(invalidate).toHaveBeenCalledTimes(4)
   })
 })

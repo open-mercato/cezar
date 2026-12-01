@@ -36,7 +36,6 @@ export function useGoalDetail(managerId: string, goalId: string) {
   })
 }
 
-/** The goal's own conversation, in the manager message shape, so the manager's rows render it. */
 /** The goal's own chat: the user's messages and the manager's goal-scoped replies, kept live by
  *  the `manager-message`/`manager-delta` events that carry this goal's id (`applyManagerEvent`). */
 export function useGoalMessages(managerId: string, goalId: string, enabled: boolean) {
@@ -65,6 +64,8 @@ export function useGoalDecide(managerId: string, goalId: string): DecideAction {
     } finally {
       await Promise.allSettled([
         client.invalidateQueries({ queryKey: goalQueryKeys.messages(managerId, goalId), exact: true }),
+        // A merge changes its task's state: refresh the panel now, not on the next poll.
+        client.invalidateQueries({ queryKey: goalQueryKeys.detail(managerId, goalId), exact: true }),
         client.invalidateQueries({ queryKey: managerKeys.approvals(managerId) }),
         client.invalidateQueries({ queryKey: managerKeys.list }),
       ])
