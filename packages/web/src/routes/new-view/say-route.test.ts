@@ -110,9 +110,9 @@ describe('saySuggestions', () => {
       goal({ title: 'Ship the share relay' }),
     ]
     expect(saySuggestions(goals, projects)).toEqual([
-      'What is blocking checkout errors?',
-      'Check on keep the docs current every morning',
-      'How is ship the share relay going?',
+      'What is blocking “Checkout errors”?',
+      'Check on “Keep the docs current” every morning',
+      'How is “Ship the share relay” going?',
       'Keep dependencies up to date in orders-api every night',
     ])
   })
