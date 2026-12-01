@@ -166,8 +166,9 @@ export function NewViewTasksTab() {
   })
 
   if (runsIndex.isPending || index.loading) return <ScreenLoading label="Loading tasks…" />
-  // F2's review: a failed load says so and can retry, instead of an empty list.
-  if (runsIndex.isError) {
+  // F2's review: a failed load says so and can retry, instead of an empty list. A failed
+  // background refetch keeps the list it already has.
+  if (runsIndex.isError && !runsIndex.data) {
     return (
       <NewViewPage title="Tasks" slot="new-view-tasks-tab">
         <CenteredState

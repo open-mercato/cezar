@@ -101,4 +101,13 @@ describe('NewViewTasksTab', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Tasks did not load' })).toBeTruthy(), { timeout: 5000 })
     expect(screen.queryByText(/No tasks yet/)).toBeNull()
   })
+
+  it('keeps a loaded list when a background refetch fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'boom' }), { status: 500 })))
+    const client = renderTab([run({ id: 'kept', title: 'Kept one' })])
+    await client.refetchQueries({ queryKey: workspaceQueryKeys.runsIndex }).catch(() => undefined)
+    await waitFor(() => expect(client.getQueryState(workspaceQueryKeys.runsIndex)?.status).toBe('error'), { timeout: 5000 })
+    expect(screen.queryByRole('heading', { name: 'Tasks did not load' })).toBeNull()
+    expect(rows().map((row) => row.title)).toEqual([expect.stringContaining('Kept one')])
+  })
 })
