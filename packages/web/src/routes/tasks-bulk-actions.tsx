@@ -7,16 +7,17 @@ import { queryKeys, workspaceQueryKeys } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toaster'
+import { isRunActive } from '@/lib/run-status'
 import { runTitle } from '@/lib/task-groups'
 
-/** Running or queued: a bulk Archive or Delete stops these first. */
+/** Running or queued: the agent is at work or about to be. */
 export function isLiveRun(run: RunRecord): boolean {
   return run.status === 'running' || run.status === 'queued'
 }
 
-/** What Stop acts on: live, or waiting on the user (a question or the review gate). */
+/** What Stop acts on, and what bulk Archive or Delete stops first: the single Stop's own rule (`run-actions.ts`). */
 export function isStoppableRun(run: RunRecord): boolean {
-  return isLiveRun(run) || run.status === 'waiting' || run.status === 'review'
+  return isRunActive(run.status)
 }
 
 const plural = (n: number) => `${n} task${n === 1 ? '' : 's'}`
@@ -31,7 +32,9 @@ const verbs: Record<BulkRunAction, { label: string; done: string }> = {
 export function bulkConfirmation(action: BulkRunAction, runs: readonly RunRecord[]) {
   const live = runs.filter(isLiveRun).length
   const stoppable = runs.filter(isStoppableRun)
-  const liveLine = live > 0 ? `${plural(live)} running or queued will be stopped first.` : 'None of them is running or queued.'
+  const liveLine = stoppable.length > 0
+    ? `${plural(stoppable.length)} running, queued or waiting will be stopped first.`
+    : 'None of them is running, queued or waiting.'
   if (action === 'cancel') {
     const waiting = stoppable.length - live
     const skipped = runs.length - stoppable.length
@@ -40,7 +43,7 @@ export function bulkConfirmation(action: BulkRunAction, runs: readonly RunRecord
       title: `Stop ${plural(stoppable.length)}`,
       description: [
         `${live} running or queued${waiting > 0 ? `, ${waiting} waiting on you` : ''}.`,
-        skipped > 0 ? `${plural(skipped)} already finished will be skipped.` : '',
+        skipped > 0 ? `${plural(skipped)} not running will be skipped.` : '',
         'Stopping a task also stops the tasks it dispatched.',
       ].filter(Boolean).join(' '),
     }

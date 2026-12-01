@@ -5671,7 +5671,15 @@ export function createAppParts(deps: ServerDeps) {
     })
     .post('/runs/bulk-delete', jsonZodValidator(bulkRunsInputSchema), async (c) => {
       const project = c.get('project');
-      const results = await bulkDelete(c.req.valid('json').ids, bulkRunDeps(project));
+      const { ids } = c.req.valid('json');
+      // Labelled with the status the task had when asked, as `DELETE /runs/:id` labels its event.
+      const statuses = new Map(ids.map((id) => [id, project.store.getRun(id)?.status]));
+      const results = await bulkDelete(ids, bulkRunDeps(project));
+      const sid = deviceSid(c.req.header('x-cezar-sid'));
+      for (const r of results) {
+        const status = statuses.get(r.id);
+        if (r.status === 'ok' && status) track('task_deleted', { label: status }, { sid });
+      }
       return c.json({ results });
     })
 

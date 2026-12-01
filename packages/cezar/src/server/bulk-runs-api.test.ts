@@ -11,6 +11,9 @@ import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
+import { track } from '../telemetry.ts';
+
+vi.mock('../telemetry.ts', async (importOriginal) => ({ ...(await importOriginal<object>()), track: vi.fn() }));
 
 const exec = promisify(execFile);
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
@@ -27,6 +30,7 @@ describe('POST /runs/bulk-{cancel,archive,delete}', () => {
   const savedHome = process.env.CEZ_HOME;
 
   beforeEach(async () => {
+    vi.mocked(track).mockClear();
     cezHome = mkdtempSync(join(tmpdir(), 'cez-bulk-home-'));
     process.env.CEZ_HOME = cezHome;
     repo = mkdtempSync(join(tmpdir(), 'cez-bulk-'));
@@ -119,6 +123,9 @@ describe('POST /runs/bulk-{cancel,archive,delete}', () => {
     expect(existsSync(wt.path)).toBe(false);
     const { stdout } = await exec('git', ['branch', '--list', wt.branch], { cwd: repo });
     expect(stdout.trim()).toBe('');
+    // One `task_deleted` per removed task, labelled like single delete's; none for the unknown id.
+    const deletedLabels = vi.mocked(track).mock.calls.filter(([event]) => event === 'task_deleted').map(([, props]) => props?.label);
+    expect(deletedLabels).toEqual(['running', 'done']);
   });
 
   it('rejects an empty or malformed id list', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunRecord } from '@open-mercato/cezar-api-client'
-import { bulkConfirmation, bulkResultMessage } from './tasks-bulk-actions'
+import { bulkConfirmation, bulkResultMessage, isStoppableRun } from './tasks-bulk-actions'
 
 const run = (id: string, status: RunRecord['status'] = 'done'): RunRecord => ({
   id, title: `Task ${id}`, task: id, workflow: 'default', status, archived: false,
@@ -20,9 +20,18 @@ describe('bulk action copy', () => {
   })
 
   it('counts only stoppable tasks for Stop, and the whole selection for Archive and Delete', () => {
-    const runs = [run('a', 'running'), run('b', 'review'), run('c')]
+    const runs = [run('a', 'running'), run('b', 'waiting'), run('c')]
     expect(bulkConfirmation('cancel', runs)).toMatchObject({ count: 2, title: 'Stop 2 tasks' })
     expect(bulkConfirmation('archive', runs)).toMatchObject({ count: 3, title: 'Archive 3 tasks' })
-    expect(bulkConfirmation('delete', [run('c')]).description).toBe('None of them is running or queued. Each task is removed with its worktree and branch. This cannot be undone.')
+    expect(bulkConfirmation('archive', runs).description).toContain('2 tasks running, queued or waiting will be stopped first.')
+    expect(bulkConfirmation('delete', [run('c')]).description).toBe('None of them is running, queued or waiting. Each task is removed with its worktree and branch. This cannot be undone.')
+  })
+
+  it('treats a review-gated task as not stoppable, like the single Stop', () => {
+    expect(isStoppableRun(run('a', 'review'))).toBe(false)
+    expect(['running', 'queued', 'waiting'].every((status) => isStoppableRun(run('x', status as RunRecord['status'])))).toBe(true)
+    expect(bulkConfirmation('cancel', [run('a', 'review'), run('b', 'running')])).toMatchObject({
+      count: 1, title: 'Stop 1 task', description: expect.stringContaining('1 task not running will be skipped.'),
+    })
   })
 })
