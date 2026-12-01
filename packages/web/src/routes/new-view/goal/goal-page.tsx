@@ -16,6 +16,8 @@ import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-cli
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { goalPath, NEW_VIEW_HOME } from '../paths'
 import { GoalTaskView } from './goal-task-view'
+import { NEW_VIEW_HOME } from '../paths'
+import { GoalSettingsPopover } from '../goal-settings-page'
 import {
   useGoalDecide,
   useGoalDetail,
@@ -87,7 +89,7 @@ function GoalChat({ manager, goal, messages, decisions, decide }: { manager: Man
  * A goal's page (prototype `goalPage()`, scenarios merge, onebyone, taskview, goalreached,
  * goalchat, goalmemory): its chat and reply box, with its task panel beside them.
  */
-export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; goalId: string; back: { to: string; label: string } }) {
+export function GoalPage({ manager, goalId, back, settingsOpen = false }: { manager: ManagerSummary; goalId: string; back: { to: string; label: string }; settingsOpen?: boolean }) {
   const phone = useNewViewPhone()
   const detail = useGoalDetail(manager.id, goalId)
   const goal = detail.data?.goal
@@ -180,9 +182,18 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
         <ListIcon aria-hidden="true" />
         Tasks{tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
       </Button>
-      <Button asChild variant="ghost" size="icon-sm" aria-label="Goal settings" title="Goal settings">
-        <Link to={goalSettingsHref(manager.id, goalId)} data-slot="goal-settings"><SettingsIcon aria-hidden="true" /></Link>
-      </Button>
+      {/* F5's popover (sheet on a phone) over this page; `/goals/:goal/settings#section` opens it (preview integration). */}
+      <GoalSettingsPopover
+        workspace={manager}
+        goalId={goalId}
+        open={settingsOpen}
+        onOpenChange={(next) => void navigate(next ? goalSettingsHref(manager.id, goalId) : goalPath(manager.id, goalId), { replace: true })}
+        trigger={
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Goal settings" title="Goal settings" data-slot="goal-settings">
+            <SettingsIcon aria-hidden="true" />
+          </Button>
+        }
+      />
     </>
   )
 
