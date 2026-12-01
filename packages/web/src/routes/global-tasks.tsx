@@ -1099,7 +1099,7 @@ const TaskRow = React.memo(function TaskRow({
         {quiet ? (
           <QuietStatus run={run} archived={Boolean(run.archived)} />
         ) : (
-          <Pill leading={<TaskStateDot state={state} tooltip={false} />}>
+          <Pill leading={<TaskStateDot state={state} decorative />}>
             {taskStateMeta(state).label}
           </Pill>
         )}

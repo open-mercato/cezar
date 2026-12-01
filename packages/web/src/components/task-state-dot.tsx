@@ -44,6 +44,8 @@ export interface TaskStateDotProps {
   tooltip?: boolean
   /** Print the state name beside the dot (e.g. Archived views where outcomes mix). */
   showLabel?: boolean
+  /** Hide the dot from assistive tech when the word sits beside it (a pill), so it is said once. */
+  decorative?: boolean
   /** Override the accessible/hover label while keeping the canonical dot shape. */
   label?: string
   id?: string
@@ -60,6 +62,7 @@ export function TaskStateDot({
   options,
   tooltip = true,
   showLabel = false,
+  decorative = false,
   label: explicitLabel,
   id,
   className,
@@ -80,8 +83,7 @@ export function TaskStateDot({
       id={id}
       data-slot="task-state-dot"
       data-task-state={resolved}
-      role="img"
-      aria-label={label}
+      {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label })}
       className={cn('inline-block size-[7px] shrink-0 rounded-full', DOT_CLASS[resolved], !showLabel && className)}
     />
   )
@@ -97,7 +99,7 @@ export function TaskStateDot({
     )
   }
 
-  if (!tooltip) return dot
+  if (!tooltip || decorative) return dot
 
   return (
     <IconTooltip label={label} side="top">

@@ -1402,7 +1402,7 @@ function TaskTableCell({
           ) : (
             /* A scheduled run wears its appointment in the pill, the way a queued one wears its
                queue position — the row's whole answer to "what is this waiting for?". */
-            <Pill leading={<TaskStateDot run={run} tooltip={false} />} title={scheduled?.title}>
+            <Pill leading={<TaskStateDot run={run} decorative />} title={scheduled?.title}>
               {taskStateMeta(taskState(run)).label}
               {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
             </Pill>
@@ -1776,7 +1776,7 @@ const TaskCard = React.memo(function TaskCard({
         {quiet ? (
           <QuietStatus run={run} archived={Boolean(run.archived)} className="mt-1.5 px-1" />
         ) : (
-          <Pill leading={<TaskStateDot run={run} tooltip={false} />} className="mt-px shrink-0" title={scheduled?.title}>
+          <Pill leading={<TaskStateDot run={run} decorative />} className="mt-px shrink-0" title={scheduled?.title}>
             {taskStateMeta(taskState(run)).label}
             {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
           </Pill>

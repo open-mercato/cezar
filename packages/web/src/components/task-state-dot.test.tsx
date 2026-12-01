@@ -42,6 +42,15 @@ describe('TaskStateDot', () => {
   })
 })
 
+describe('TaskStateDot decorative', () => {
+  it('stays out of the accessibility tree beside a word that already says the state', () => {
+    render(<span>In progress<TaskStateDot state="in_progress" decorative /></span>)
+    expect(dot().getAttribute('aria-hidden')).toBe('true')
+    expect(dot().getAttribute('role')).toBeNull()
+    expect(screen.queryByRole('img')).toBeNull()
+  })
+})
+
 describe('TaskStateDescription', () => {
   it('describes a row link with the state name, hidden from sight', () => {
     render(

@@ -249,6 +249,8 @@ describe('TasksOverview — the table', () => {
     expect(pillOf('v')?.textContent).toBe('Waiting on you')
     expect(pillOf('f')?.textContent).toBe('Failed')
     expect(pillOf('w')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('waiting_on_you')
+    // The pill already says the word, so its dot is decorative — said once to assistive tech.
+    expect(pillOf('w')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('aria-hidden')).toBe('true')
     // The status grammar (spec: attention-first cockpit, Proposal 7): a finished row wears its
     // dot and no word — the word only where the state is still open.
     expect(pillOf('d')).toBeNull()

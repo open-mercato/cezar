@@ -39,7 +39,8 @@ function classifyGroup(state: TaskState): 'waiting' | 'running' | 'finished' {
  * Uses the single `taskState()` rule, `TaskStateDot` with hover name, and the `ⓘ` legend button.
  */
 export function NewViewTasksTab() {
-  const runsQuery = useRunsIndex(true, 15_000)
+  // No interval: the run stream already invalidates this index (`useRunsIndex`).
+  const runsQuery = useRunsIndex()
   const projectsQuery = useProjects()
   const now = useNow(30_000)
   const [filter, setFilter] = React.useState<TaskFilter>('all')
