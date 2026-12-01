@@ -833,6 +833,10 @@ export type DeleteRunResponse = z.infer<typeof deleteRunResponseSchema>;
 export const finishResponseSchema = z.object({ finished: z.literal(true) });
 export type FinishResponse = z.infer<typeof finishResponseSchema>;
 
+/** `POST /runs/:id/mark-done` (#2053): only an idle-closed run takes it; anything else is `409`. */
+export const markDoneResponseSchema = z.object({ done: z.literal(true) });
+export type MarkDoneResponse = z.infer<typeof markDoneResponseSchema>;
+
 /** `POST /runs/:id/start-now` — start a queued run over the parallel cap; not queued, or its account
  *  held by a usage limit, is a 409. */
 export const startNowResponseSchema = z.object({ started: z.literal(true) });

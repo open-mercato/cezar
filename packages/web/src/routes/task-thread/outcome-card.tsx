@@ -1,7 +1,7 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
-import { getRunCommits } from '@/api/client'
+import { getRunCommits, markRunDone } from '@/api/client'
 import { queryKeys, useArchiveRun } from '@/api/queries'
 import type { ApiRun, RunCommitsResponse, StepState } from '@open-mercato/cezar-api-client'
 import { DiffStatLabel } from '@/components/diff-stat'
@@ -156,6 +156,12 @@ export function OutcomeCard({
   })
   const commitCount = commits.data?.commits.length
   const archive = useArchiveRun('task_view')
+  const queryClient = useQueryClient()
+  const markDone = useMutation({
+    mutationFn: () => markRunDone(run.id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.runs.all }),
+    onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+  })
   const changesTo = `/tasks/${run.id}/changes`
   const hasChanges = run.diffStat !== undefined && (run.diffStat.files > 0 || run.diffStat.adds > 0 || run.diffStat.dels > 0)
   const retry = onContinue ? <ContinueButton primary={kind === 'failed'} label={kind === 'failed' ? 'Retry' : 'Continue'} onContinue={onContinue} blockedReason={blockedReason} /> : null
@@ -280,6 +286,19 @@ export function OutcomeCard({
             ) : null}
           </>
         )}
+        {kind === 'idle' ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-action="mark-done"
+            disabled={markDone.isPending}
+            title="It was finished — count it as done"
+            onClick={() => markDone.mutate()}
+          >
+            Mark as done
+          </Button>
+        ) : null}
         {!run.archived ? (
           <Button
             type="button"

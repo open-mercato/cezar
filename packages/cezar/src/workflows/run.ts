@@ -6172,6 +6172,38 @@ export class RunManager {
     return false;
   }
 
+  /**
+   * "Mark as done" (#2053): the user's call that an idle-closed run (`failed` + `idleClosedAt`,
+   * no open question) was in fact finished. It settles like Finish — `review` when the gate
+   * applies, else `done`/`accepted` — and rewrites the idle-closing step to `done` in the same
+   * write. `false` for any other run, so the route answers 409.
+   */
+  async markDone(runId: string): Promise<boolean> {
+    const run = this.store.getRun(runId);
+    if (!run || run.status !== 'failed' || run.idleClosedAt === undefined || run.awaitingAnswerSince !== undefined || this.isActive(runId)) return false;
+    // The closing step: the failed step that finished last, else the last failed one.
+    let closing: StepState | undefined;
+    for (const step of run.steps) {
+      if (step.status !== 'failed') continue;
+      const at = step.finishedAt === undefined ? NaN : Date.parse(step.finishedAt);
+      const best = closing?.finishedAt === undefined ? NaN : Date.parse(closing.finishedAt);
+      if (!closing || (!Number.isNaN(at) && (Number.isNaN(best) || at >= best))) closing = step;
+    }
+    const review = await this.reviewGateApplies(runId);
+    const current = this.store.getRun(runId);
+    if (current !== run || current.status !== 'failed' || this.isActive(runId)) return false;
+    if (closing) this.store.updateStep(runId, closing.id, { status: 'done', error: undefined });
+    this.store.updateRun(runId, {
+      status: review ? 'review' : 'done',
+      completionReason: review ? undefined : 'accepted',
+      error: undefined,
+      currentStepId: undefined,
+    });
+    this.noteUserAction(runId, { type: 'lifecycle', message: review ? 'marked as done by user — changes ready for review' : 'marked as done by user' });
+    this.store.setRead(runId);
+    return true;
+  }
+
   /** `withCurrentGlobalInstructions` for one session, echoed on the record so it shows what ran. */
   private async refreshedExtraPrompt(runId: string, stored: string | undefined): Promise<string | undefined> {
     const refreshed = withCurrentGlobalInstructions(stored, (await loadWorkspaceConfig().catch(() => null))?.systemPrompt);

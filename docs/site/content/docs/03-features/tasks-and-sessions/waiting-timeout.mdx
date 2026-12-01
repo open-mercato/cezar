@@ -26,6 +26,6 @@ Settings → Global → Resources → Waiting-session idle timeout
 
 Closing an idle session is housekeeping, not a state change. The task keeps the state it had before: a task waiting for you still shows **needs you**, its thread still ends on the agent's last message, and the composer stays the ordinary one. Cezar does not mark it failed or closed, does not send a notification, and does not tell a manager about it. A task waiting on an answer to an agent's question keeps that question too.
 
-Tasks dispatched by another task are the exception: their session still settles when it closes, so the parent receives a report. Tasks closed by an older version of Cezar show a neutral **idle** mark.
+Tasks dispatched by another task are the exception: their session still settles when it closes, so the parent receives a report. Tasks closed by an older version of Cezar show a neutral **idle** mark. If such a task was in fact finished, **Mark as done** in its closing card settles it like Finish (at **review** when the review gate applies, otherwise **done**) so it counts as completed.
 
 > **Good to know**: Sessions marked as monitoring are exempt from this timeout.

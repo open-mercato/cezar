@@ -91,6 +91,16 @@ describe('dashboard insights', () => {
     expect(result.backends).toEqual([]);
   });
 
+  it('counts a marked-as-done idle close as a completed task (#2053)', () => {
+    const idle = run({ status: 'failed', error: 'idle', idleClosedAt: '2026-09-30T11:00:00.000Z' });
+    expect(build([idle]).delivered.completedTasks).toBe(0);
+    // Mark as done settles it `done` with the marker retired by the store.
+    const marked = run({ status: 'done', completionReason: 'accepted' });
+    const result = build([marked]);
+    expect(result.delivered.completedTasks).toBe(1);
+    expect(result.failures.total).toBe(0);
+  });
+
   it('groups failures by classified reason and keeps the most recent example', () => {
     const result = build([
       run({ status: 'failed', error: 'HTTP 429: rate limit', finishedAt: '2026-09-29T09:00:00.000Z' }),

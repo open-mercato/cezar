@@ -90,6 +90,7 @@ import type {
   RunDraftsResponse,
   SetRunDraftInput,
   FinishResponse,
+  MarkDoneResponse,
   StartNowResponse,
   LandResponse,
   FsBrowseResponse,
@@ -1893,6 +1894,16 @@ export async function finishRun(id: string): Promise<FinishResponse> {
       param: { projectId: queryScope(), id: encodeURIComponent(id) },
     }),
     runPath(id, '/finish'),
+  )
+}
+
+/** "Mark as done" (#2053): settle an idle-closed task like Finish. 409 on any other task. */
+export async function markRunDone(id: string): Promise<MarkDoneResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].runs[':id']['mark-done'].$post({
+      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+    }),
+    runPath(id, '/mark-done'),
   )
 }
 
