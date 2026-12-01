@@ -33,11 +33,13 @@ import {
   LineCommentThread,
   markClass,
   rangeTarget,
+  createSelectionStore,
+  SelectionStoreContext,
   tapToComment,
+  useFileSelection,
   useLineComments,
   type FileLines,
   type LineCommentsApi,
-  type LineSelection,
 } from './line-comments'
 
 import {
@@ -195,12 +197,9 @@ export function DiffView({
   const focusRequest = useRef<string | null>(null)
   // A range being dragged out with the "+". The dragged file's line list rides a ref: the release
   // handler needs it, and it never has to re-render anything.
-  const [selection, setSelection] = useState<LineSelection | null>(null)
-  // Mirrored synchronously: the release handler reads THIS, so a fast release cannot finish on a
-  // render that had not yet caught up with the last row the pointer entered.
-  const selectionRef = useRef<LineSelection | null>(null)
+  // It lives in its own store (#1285), so a drag re-renders the dragged file only — not this view.
+  const selectionStore = useState(createSelectionStore)[0]
   const selectionLines = useRef<readonly HunkLine[]>([])
-  const selecting = selection !== null
   const editingRef = useRef(editing)
   editingRef.current = editing
   // Where focus goes back to when the editor closes (Comment, Save, Cancel, Escape): the control
@@ -270,19 +269,21 @@ export function DiffView({
   )
 
   // Releasing the button ANYWHERE ends the drag — over a row, between rows, or off the diff.
-  useEffect(() => {
-    if (!selecting) return
-    const finish = () => {
-      const done = selectionRef.current
-      selectionRef.current = null
-      setSelection(null)
-      if (!done) return
-      const target = rangeTarget(done.path, selectionLines.current, done.from, done.to)
-      if (target) openEditor(target.anchor, target.excerpt, target.start)
-    }
-    window.addEventListener('mouseup', finish)
-    return () => window.removeEventListener('mouseup', finish)
-  }, [openEditor, selecting])
+  const openEditorRef = useRef(openEditor)
+  openEditorRef.current = openEditor
+  const endDrag = useRef<(() => void) | null>(null)
+  const finishDrag = useCallback(() => {
+    if (endDrag.current) window.removeEventListener('mouseup', endDrag.current)
+    endDrag.current = null
+    const done = selectionStore.get()
+    selectionStore.set(null)
+    if (!done) return
+    const target = rangeTarget(done.path, selectionLines.current, done.from, done.to)
+    if (target) openEditorRef.current(target.anchor, target.excerpt, target.start)
+  }, [selectionStore])
+  useEffect(() => () => {
+    if (endDrag.current) window.removeEventListener('mouseup', endDrag.current)
+  }, [])
   const commentsApi = useMemo((): LineCommentsApi | null => {
     if (!onAddComment && (comments?.length ?? 0) === 0) return null
     const byKey = new Map<string, DiffLineComment[]>()
@@ -294,19 +295,20 @@ export function DiffView({
       comments: comments ?? [],
       byKey,
       editing,
-      selection,
       canAdd: onAddComment !== undefined,
       open: openEditor,
       beginSelect: (path, order, lines) => {
         selectionLines.current = lines
-        selectionRef.current = { path, from: order, to: order }
-        setSelection(selectionRef.current)
+        selectionStore.set({ path, from: order, to: order })
+        if (!endDrag.current) {
+          endDrag.current = finishDrag
+          window.addEventListener('mouseup', finishDrag)
+        }
       },
       extendSelect: (path, order) => {
-        const current = selectionRef.current
+        const current = selectionStore.get()
         if (current === null || current.path !== path || current.to === order) return
-        selectionRef.current = { ...current, to: order }
-        setSelection(selectionRef.current)
+        selectionStore.set({ ...current, to: order })
       },
       edit: onEditComment
         ? (comment: DiffLineComment) => {
@@ -344,7 +346,7 @@ export function DiffView({
       pendingText,
       focusRequest,
     }
-  }, [comments, editing, onAddComment, onEditComment, onRemoveComment, openEditor, pendingText, selection])
+  }, [comments, editing, onAddComment, onEditComment, onRemoveComment, openEditor, pendingText, finishDrag, selectionStore])
 
   // Over EVERY file, open or not: opening one must never swap the flat list for the virtualized one
   // (or back), which remounts the list and moves the reader away from the file they just loaded.
@@ -443,6 +445,7 @@ export function DiffView({
   }
 
   return (
+    <SelectionStoreContext.Provider value={selectionStore}>
     <LineCommentsContext.Provider value={commentsApi}>
     <div
       ref={(el) => {
@@ -496,6 +499,7 @@ export function DiffView({
       )}
     </div>
     </LineCommentsContext.Provider>
+    </SelectionStoreContext.Provider>
   )
 }
 
@@ -825,6 +829,7 @@ function DiffFileBody({
   // Which rows a range or a comment covers, by position in `lineList`. Recomputed when comments,
   // the open editor or a drag change — never per keystroke (the editor's text is not state).
   const commentsApi = useLineComments()
+  const selection = useFileSelection(file.path)
   const fileLines = useMemo((): FileLines | null => {
     if (!commentsApi) return null
     const orderByKey = new Map<string, number>()
@@ -847,11 +852,11 @@ function DiffFileBody({
     for (const comment of commentsApi.comments) {
       if (comment.path === file.path) markEnds(comment, comment.start, 'commented')
     }
-    const { editing, selection } = commentsApi
+    const { editing } = commentsApi
     if (editing && editing.anchor.path === file.path) markEnds(editing.anchor, editing.start, 'selected')
-    if (selection && selection.path === file.path) mark(selection.from, selection.to, 'selected')
+    if (selection) mark(selection.from, selection.to, 'selected')
     return { path: file.path, lines: lineList, orderOf: lineIndex, markAt: (order) => marks.get(order) }
-  }, [commentsApi, file.path, lineList, lineIndex])
+  }, [commentsApi, selection, file.path, lineList, lineIndex])
 
   const rows = useMemo(
     () => (mode === 'unified' ? buildUnifiedRows(parsed.hunks, gaps, expanded) : null),
@@ -1106,7 +1111,7 @@ function UnifiedRowView({
         data-mark={mark}
         {...tap}
         onMouseEnter={
-          comments?.selection && order !== undefined ? () => comments.extendSelect(path, order) : undefined
+          comments?.canAdd && order !== undefined ? () => comments.extendSelect(path, order) : undefined
         }
         className={cn('group/line flex', LINE_BG[line.kind], markClass(mark), FLASH)}
       >
@@ -1182,7 +1187,7 @@ function SplitCell({
       data-mark={mark}
       {...tapToComment(comments, anchor, line.text)}
       onMouseEnter={
-        comments?.selection && order !== undefined && anchor ? () => comments.extendSelect(anchor.path, order) : undefined
+        comments?.canAdd && order !== undefined && anchor ? () => comments.extendSelect(anchor.path, order) : undefined
       }
       className={cn(
         'group/line flex min-w-0 overflow-x-auto',

@@ -2,6 +2,19 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { Diff } from './diff'
+
+// Every row calls `markClass` once per render, so its call count is a row render count.
+const markClassCalls: unknown[] = vi.hoisted(() => [])
+vi.mock('./line-comments', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./line-comments')>()
+  return {
+    ...actual,
+    markClass: (mark: Parameters<typeof actual.markClass>[0]) => {
+      markClassCalls.push(mark)
+      return actual.markClass(mark)
+    },
+  }
+})
 import type { DiffFileChange, DiffLineComment } from './types'
 
 afterEach(cleanup)
@@ -452,5 +465,28 @@ describe('Diff line comments after the agent changed the code', () => {
     await renderDiff(<Diff files={[MODIFIED]} comments={current} />)
     expect(document.querySelectorAll('[data-slot="diff-line-comment"]')).toHaveLength(2)
     expect(document.querySelector('[data-slot="diff-line-comment-outdated"]')).toBeNull()
+  })
+})
+
+describe('Diff line comments — a drag re-renders only the dragged file (#1285)', () => {
+  const FILE_B: DiffFileChange = {
+    ...MODIFIED,
+    path: 'src/b.ts',
+    patch: MODIFIED.patch.replaceAll('src/a.ts', 'src/b.ts'),
+  }
+
+  it('does not re-render the rows of an unrelated file while the selection is extended', async () => {
+    await renderDiff(<Diff files={[MODIFIED, FILE_B]} onAddComment={vi.fn()} />, 'src/b.ts')
+    const all = [...document.querySelectorAll<HTMLElement>('[data-slot="diff-line"]')]
+    expect(all).toHaveLength(8)
+    const [a0, , , a3, b0] = all
+    fireEvent.mouseDown(a0!.querySelector('[data-slot="diff-add-comment"]')!, { button: 0 })
+    markClassCalls.length = 0
+    fireEvent.mouseEnter(a3!)
+    // One extend: file A's four rows may redraw; file B's four must not.
+    expect(markClassCalls.length).toBeLessThanOrEqual(4)
+    expect(b0!.dataset.mark).toBeUndefined()
+    expect(a3!.dataset.mark).toBe('selected')
+    fireEvent.mouseUp(window)
   })
 })
