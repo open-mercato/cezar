@@ -16,6 +16,7 @@ import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-cli
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { goalPath } from '../paths'
 import { GoalTaskView } from './goal-task-view'
+import { NEW_VIEW_HOME } from '../paths'
 import {
   useGoalDecide,
   useGoalDetail,
@@ -188,11 +189,18 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
 
   return (
     <NewViewPage
-      title={goal.title}
-      subtitle={phone ? manager.name : undefined}
-      leading={<KindIcon className="size-4 text-muted-foreground" aria-label={goal.kind === 'ongoing' ? 'Recurring goal' : 'One-off goal'} />}
+      // Phone (prototype phone goal header): "‹ Goals" back to the Manager tab, the title on up to two
+      // lines, its kind underneath instead of a leading icon.
+      title={phone ? <span className="line-clamp-2 whitespace-normal">{goal.title}</span> : goal.title}
+      subtitle={phone ? (
+        <span className="inline-flex items-center gap-1">
+          <KindIcon className="size-3" aria-hidden="true" />
+          {goal.kind === 'ongoing' ? 'Recurring' : 'One-off'}
+        </span>
+      ) : undefined}
+      leading={phone ? undefined : <KindIcon className="size-4 text-muted-foreground" aria-label={goal.kind === 'ongoing' ? 'Recurring goal' : 'One-off goal'} />}
       actions={actions}
-      back={back}
+      back={phone ? { to: NEW_VIEW_HOME, label: 'Goals' } : back}
       slot="new-view-goal-page"
       fill
     >

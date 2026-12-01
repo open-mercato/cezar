@@ -114,7 +114,8 @@ function clock(iso: string): string {
 }
 
 const LINE = 'flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5 text-ui text-muted-foreground'
-const LINE_KEY = 'mr-1 text-meta text-soft-foreground'
+// On a phone each line's key sits on its own row, as in the prototype's phone Brief.
+const LINE_KEY = 'mr-1 text-meta text-soft-foreground max-sm:basis-full'
 const LINK = 'text-foreground underline decoration-foreground/35 underline-offset-2 hover:decoration-foreground'
 
 function StatusLines({ workspace }: { workspace: ManagerSummary }) {
@@ -153,7 +154,7 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
             <button type="button" className={LINK} aria-expanded={listOpen} onClick={() => setListOpen((open) => !open)} data-slot="ws-changes">
               {changesSentence(changes)}
             </button>
-            <button type="button" className="text-meta text-muted-foreground hover:text-foreground" onClick={onSeen} data-slot="ws-seen">Mark as seen</button>
+            <button type="button" className="text-meta text-muted-foreground hover:text-foreground max-sm:basis-full max-sm:text-left" onClick={onSeen} data-slot="ws-seen">Mark as seen</button>
           </>
         ) : (
           <span className="text-soft-foreground">nothing new.</span>

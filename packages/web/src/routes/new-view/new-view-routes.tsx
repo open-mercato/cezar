@@ -18,9 +18,9 @@ import { NewViewFirstVisit } from './first-visit'
 import { GoalPage } from './goal/goal-page'
 import { NewGoalPage } from './new-goal-page'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
-import { NewViewPill } from './new-view-pill'
 import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
+import { PhoneWorkspaces } from './phone-workspaces'
 import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
 import { WorkspaceBrief } from './workspace-brief'
@@ -86,26 +86,7 @@ function NewViewHome() {
     const target = workspaces.find((workspace) => workspace.id === remembered) ?? workspaces[0]!
     return <Navigate to={workspacePath(target.id)} replace />
   }
-  return (
-    <NewViewPage title="Workspaces" actions={<NewViewPill />} slot="new-view-workspaces">
-      <ul className="flex flex-col gap-1">
-        {workspaces.map((workspace) => (
-          <li key={workspace.id}>
-            <Link to={workspacePath(workspace.id)} className="flex min-h-14 items-center gap-3 rounded-xl px-2 py-2 hover:bg-muted">
-              <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-9" sizes="36px" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-ui font-semibold">{workspace.name}</span>
-                <span className="block truncate text-meta text-muted-foreground">{managerRowPreview(workspace)}</span>
-              </span>
-            </Link>
-          </li>
-        ))}
-      </ul>
-      <Button asChild variant="outline" className="mt-4 self-start">
-        <Link to={NEW_VIEW_WELCOME}><PlusIcon aria-hidden="true" />New workspace</Link>
-      </Button>
-    </NewViewPage>
-  )
+  return <PhoneWorkspaces workspaces={workspaces} />
 }
 
 type WorkspacePage = 'brief' | 'new-goal' | 'goal' | 'routines' | 'done' | 'settings'
