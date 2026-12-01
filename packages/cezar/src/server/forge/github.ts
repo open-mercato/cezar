@@ -356,7 +356,10 @@ async function gh(repoRoot: string, args: string[], timeout = 15_000): Promise<s
   return stdout;
 }
 
-// ---- comment counts (#499 Phase 1) -----------------------------------------
+/** `gh` for sibling forge modules, with the same Enterprise host pin and auth env. */
+export const runGh = gh;
+
+// ---- comment counts (#499 Phase 1)-----------------------------------------
 // `gh … --json comments` is off the table for the list calls — it ships every
 // comment body for every row (the reason `comments` was hard-coded to 0). Real
 // counts come from one lightweight GraphQL query per kind returning only
