@@ -11,6 +11,7 @@ import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import type { AutomationSchedule, CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
 
+import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { weekLine, type Attention } from './routines-model'
 import { RoutineDot, RunStrip, cut } from './routines-page'
@@ -69,6 +70,7 @@ function RoutineDetail({ workspace, routine, actions, attention, onClose, onShow
   onShowOverlap: () => void
 }) {
   const [armed, setArmed] = useState<'enable' | 'delete' | null>(null)
+  const { goals } = useWorkspaceGoals(workspace.id)
   useEffect(() => {
     if (!armed) return
     const timer = window.setTimeout(() => setArmed(null), 4000)
@@ -84,7 +86,7 @@ function RoutineDetail({ workspace, routine, actions, attention, onClose, onShow
   }
   const owner = routine.source.kind === 'job' ? `${workspace.name}’s manager · a manager job` : `the ${routine.source.projectName} project · an automation`
   const classic = routine.source.kind === 'automation'
-    ? `/p/${encodeURIComponent(routine.source.projectId)}/automations/${encodeURIComponent(routine.source.automation.id)}`
+    ? `/p/${encodeURIComponent(routine.source.projectId)}/automations/${encodeURIComponent(routine.source.automationId)}`
     : `/manager/${encodeURIComponent(workspace.id)}`
   const status = routine.pending ? null : routine.on
     ? routine.nextRunAt ? `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
@@ -96,14 +98,26 @@ function RoutineDetail({ workspace, routine, actions, attention, onClose, onShow
         <p className="eyebrow text-soft-foreground">Routine</p>
         <SheetTitle className="text-lg">{routine.title}</SheetTitle>
         <SheetDescription asChild>
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-meta">
-            <span><span className="text-soft-foreground">Serves </span>{routine.goalId ? 'its goal' : 'the workspace itself'}</span>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta">
+            <label className="inline-flex items-center gap-1.5">
+              <span className="text-soft-foreground">Serves</span>
+              <select
+                className="h-7 max-w-56 rounded-md border border-border bg-card px-1.5 text-meta text-foreground"
+                aria-label="The goal it serves"
+                value={routine.goalId ?? ''}
+                disabled={actions.busy}
+                onChange={(event) => void act(() => actions.setGoal(routine, event.target.value || null), event.target.value ? 'Moved to its goal.' : 'It serves the workspace itself now.')}
+              >
+                <option value="">the workspace itself</option>
+                {goals.filter((goal) => !goal.done || goal.id === routine.goalId).map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
+              </select>
+            </label>
             <span><span className="text-soft-foreground">Owned by </span>{owner}</span>
           </div>
         </SheetDescription>
       </SheetHeader>
       <div className="flex flex-col gap-3 px-5 pt-3 pb-6">
-        {routine.pending ? (
+        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending ? (
           <p className="flex flex-wrap items-center gap-2 text-ui">
             Off until you say yes.
             <Button size="sm" variant={armed === 'enable' ? 'contrast' : 'primary'} disabled={actions.busy} onClick={() => {
@@ -149,9 +163,9 @@ function RoutineDetail({ workspace, routine, actions, attention, onClose, onShow
               {routine.source.kind === 'automation'
                 ? `In cezar: an automation in ${routine.source.projectName}. Its runs are tasks.`
                 : 'In cezar: a saved prompt of the manager (a manager job), run as its own turn.'}
-              {' '}Reports land in {routine.reportsElsewhere ? `the chat of another workspace (${routine.reportsElsewhere})` : 'the workspace chat'}.
+              {' '}Reports land in {routine.goalId ? 'its goal’s chat' : 'the workspace chat'}.
             </p>
-            <p className="text-muted-foreground">{routine.source.kind === 'automation' && routine.source.automation.kind !== 'schedule' ? 'What cezar listens to' : 'Schedule'}: <span className="font-mono text-xs">{routine.raw}</span></p>
+            <p className="text-muted-foreground">{routine.source.kind === 'automation' && routine.source.automationKind !== 'schedule' ? 'What cezar listens to' : 'Schedule'}: <span className="font-mono text-xs">{routine.raw}</span></p>
             <Link to={classic} className="inline-flex items-center gap-1 text-foreground underline-offset-2 hover:underline">
               {routine.source.kind === 'automation' ? 'Edit every setting in the automation editor' : 'Open the manager’s chat'}<ChevronRightIcon className="size-3" aria-hidden="true" />
             </Link>
@@ -263,6 +277,11 @@ function Runs({ routine }: { routine: Routine }) {
           {open === run.id ? (
             <div className="pb-2.5 pl-7 text-meta text-muted-foreground">
               {run.why ? <p className="mb-1.5">{run.why}</p> : null}
+              {run.dest.extra?.length ? (
+                <p className="mb-1.5 flex flex-wrap gap-1.5">
+                  {run.dest.extra.map((ref, index) => ref.to ? <Link key={index} to={ref.to} className="rounded-full border border-border px-2 text-xs hover:bg-muted">{ref.label}</Link> : ref.href ? <a key={index} href={ref.href} target="_blank" rel="noreferrer" className="rounded-full border border-border px-2 text-xs hover:bg-muted">{ref.label}</a> : <span key={index} className="rounded-full border border-border px-2 text-xs">{ref.label}</span>)}
+                </p>
+              ) : null}
               {run.dest.to ? (
                 <Button size="sm" variant="ghost" asChild><Link to={run.dest.to}>{run.dest.openLabel ?? 'Open it'}<ChevronRightIcon aria-hidden="true" /></Link></Button>
               ) : run.dest.href ? (
@@ -318,6 +337,7 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
   onCancel: () => void
 }) {
   const canTask = !data.automationsOff && data.projects.length > 0
+  const { goals } = useWorkspaceGoals(workspace.id)
   const [kind, setKind] = useState<'ask' | 'task'>('ask')
   const [when, setWhen] = useState<When>({ k: 'every', minutes: 240 })
   const [prompt, setPrompt] = useState('')
@@ -359,6 +379,10 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
           task: { prompt: prompt.trim(), ...(workflow !== 'quick-task' ? { workflow } : {}) },
           report: { managerId: workspace.id, mode: report === 'every' ? 'post-result' : report === 'fail' ? 'notify-on-failure' : 'none' },
         } satisfies CreateAutomationInput)
+      if (goalId) {
+        const created = { id, goalId: null, source: kind === 'ask' ? { kind: 'job', managerId: workspace.id, job: { id: id.slice(4), name: title, prompt, everyMinutes: 60, enabled: false } } : { kind: 'automation', projectId, projectName, automationId: id.split(':').slice(2).join(':'), automationKind: 'schedule' } } as Routine
+        await actions.setGoal(created, goalId)
+      }
       toast(`Added “${title}”. It waits for your yes.`)
       onCreated(id)
     } catch (cause) {
@@ -379,7 +403,7 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
         <p className="eyebrow text-soft-foreground">New routine</p>
         <SheetTitle className="text-lg">{title}</SheetTitle>
         <SheetDescription className="text-meta">
-          Serves {goalId ? 'its goal' : 'the workspace itself'} · say it as a sentence; tap a part to change it.
+          Serves {goalId ? goals.find((goal) => goal.id === goalId)?.title ?? 'its goal' : 'the workspace itself'} · tap a part of the sentence to change it.
         </SheetDescription>
       </SheetHeader>
       <div className="flex flex-col gap-3 px-5 pt-2 pb-6">

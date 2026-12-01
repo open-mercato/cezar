@@ -1,6 +1,6 @@
 import { ChevronDownIcon, ChevronUpIcon, CopyIcon, FolderIcon, HomeIcon, PlusIcon, TargetIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 
 import { ScreenLoading } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals } from './goals-source'
+import { goalPath } from './paths'
 import { RoutineSheet } from './routine-detail'
 import {
   achievedLine,
@@ -122,6 +123,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
           {groups.map((group) => (
             <GoalLine
               key={group.key}
+              workspaceId={workspace.id}
               group={group}
               open={!!open[group.key]}
               onToggle={() => setOpen((was) => ({ ...was, [group.key]: !was[group.key] }))}
@@ -182,7 +184,7 @@ function needItems(routines: readonly Routine[], attention: Map<string, Attentio
 function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: number; groups: number }) {
   if (data.routines.length === 0) return null
   let runs = 0
-  for (const routine of data.routines) runs += routine.runs7d ?? routine.runs.filter((run) => Date.now() - Date.parse(run.at) < 7 * 864e5).length
+  for (const routine of data.routines) runs += routine.runs7d
   return (
     <p data-slot="routine-verdict" className="mb-4 text-ui leading-relaxed text-muted-foreground">
       {needs ? (
@@ -197,6 +199,7 @@ function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: numb
 }
 
 function GoalLine({
+  workspaceId,
   group,
   open,
   onToggle,
@@ -208,6 +211,7 @@ function GoalLine({
   onMerge,
   onKeepApart,
 }: {
+  workspaceId: string
   group: RoutineGroup
   open: boolean
   onToggle: () => void
@@ -250,6 +254,11 @@ function GoalLine({
       </button>
       {open ? (
         <div className="pb-3.5 pl-8">
+          {group.goalId ? (
+            <p className="mb-1.5 flex justify-end">
+              <Link to={goalPath(workspaceId, group.goalId)} className="text-xs text-muted-foreground hover:text-foreground hover:underline">Open the goal</Link>
+            </p>
+          ) : null}
           {overlaps.map((overlap) => <OverlapCard key={overlap.id} overlap={overlap} routines={all} onMerge={onMerge} onKeepApart={onKeepApart} />)}
           {group.routines.map((routine) => <RoutineRow key={routine.id} routine={routine} attention={attention.get(routine.id) ?? null} onOpen={() => onOpen(routine.id)} />)}
           <Button variant="ghost" size="sm" className="mt-1.5" onClick={onAdd}>

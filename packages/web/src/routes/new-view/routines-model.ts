@@ -22,8 +22,8 @@ export function weekOf(routine: Routine, now = Date.now()): Week {
     week.runs++
     if (run.state === 'done' || run.state === 'nothing' || run.state === 'cancelled' || run.state === 'failed') week[run.state]++
   }
-  // The automation list counts launches over 7 × 24 h even when the log read is capped.
-  if (routine.runs7d !== undefined && routine.runs7d > week.runs) week.runs = routine.runs7d
+  // The read model counts every run of the week; `runs` holds only the newest few.
+  if (routine.runs7d > week.runs) week.runs = routine.runs7d
   return week
 }
 
@@ -78,7 +78,6 @@ export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now 
     const hours = Math.floor((now - Date.parse(running.at)) / 3_600_000)
     return { tone: 'bad', short: `Running for ${hours} hours`, text: `This run started ${hours} hours ago. It may be stuck.`, ...(running.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
   }
-  if (routine.checkProblem) return { tone: 'bad', short: 'Its checks fail', text: routine.checkProblem }
   const last = lastFinished(routine)
   if (last?.state === 'failed') {
     return { tone: 'bad', short: 'Last run failed', text: last.why ?? 'The last run failed.', fix: routine.canRunNow ? { label: 'Run it again', action: 'run-now' } : last.dest.to ? { label: 'Open its task', action: 'open-task' } : undefined }
@@ -105,8 +104,8 @@ export function stateDot(routine: Routine, attention: Attention | null): 'wait' 
 // ---- overlaps -----------------------------------------------------------------------------------
 
 /**
- * Routines that do the same thing: automations running the same workflow (and skill) on the same
- * trigger kind, or listening to the same GitHub events. `quick-task` runs differ by prompt, so two
+ * Routines that do the same thing: automations running the same workflow on a timer, or on the
+ * same GitHub events. `quick-task` runs differ by prompt, so two
  * of them overlap only when the prompt is the same too. Manager jobs overlap on an identical prompt.
  */
 export function findOverlaps(routines: readonly Routine[], keptApart: ReadonlySet<string>): Overlap[] {
@@ -127,7 +126,7 @@ export function findOverlaps(routines: readonly Routine[], keptApart: ReadonlySe
     const first = list[0]!
     const why = first.what.kind === 'ask'
       ? 'They ask the manager the same thing.'
-      : first.source.kind === 'automation' && first.source.automation.kind === 'github'
+      : first.triggerKind === 'github-event'
         ? `They listen for the same GitHub events and run ${first.what.workflow}. The first to see an item usually takes it, so the others are cancelled or never run.`
         : `They run ${first.what.workflow} on a timer${new Set(list.map((routine) => routine.what.kind === 'task' ? routine.what.project : '')).size > 1 ? ' across these projects' : ''}, so they keep picking up the same work.`
     const goals = new Set(list.map((routine) => routine.goalId))
@@ -138,12 +137,9 @@ export function findOverlaps(routines: readonly Routine[], keptApart: ReadonlySe
 
 function overlapKey(routine: Routine): string | null {
   if (routine.what.kind === 'ask') return `ask|${routine.what.prompt.trim().toLowerCase()}`
-  if (routine.source.kind !== 'automation') return null
-  const automation = routine.source.automation
-  const skill = automation.task.steps?.map((step) => step.skill ?? '').join(',') ?? ''
   const prompt = routine.what.workflow === 'quick-task' ? `|${routine.what.prompt.trim().toLowerCase()}` : ''
-  if (automation.kind === 'github') return `gh|${[...(automation.events ?? [])].sort().join(',')}|${routine.what.workflow}|${skill}${prompt}`
-  return `${automation.kind}|${routine.what.workflow}|${skill}${prompt}`
+  if (routine.triggerKind === 'github-event' || routine.triggerKind === 'tracker-event') return `${routine.triggerKind}|${routine.raw.split(', ').sort().join(',')}|${routine.what.workflow}${prompt}`
+  return `timer|${routine.what.workflow}${prompt}`
 }
 
 const KEPT_KEY = 'cez-new-view-routines-kept-apart'
@@ -177,8 +173,9 @@ export interface RoutineGroup {
 }
 
 /**
- * One line per goal (prototype `rtGroups`). Until routines carry a goal [routine-goal-link], the
- * automations of each project form their own line and manager jobs serve the workspace itself.
+ * One line per goal (prototype `rtGroups`). A routine with no goal serves the workspace itself;
+ * unlinked automations get a line per project, so a workspace with no goals yet still reads in
+ * groups [routines-unlinked-groups].
  */
 export function groupRoutines(routines: readonly Routine[], goals: ReadonlyArray<{ id: string; title: string; done: boolean }>): RoutineGroup[] {
   const groups = new Map<string, RoutineGroup>()
