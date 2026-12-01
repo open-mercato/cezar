@@ -61,7 +61,7 @@ import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { agentModelsLocked } from '../core/agent-model-policy.ts';
-import { parseAskCloseMarkers, parseAskMarker, stripAskCloseMarkers, stripAskMarker, type AskCloseMarker } from '../core/ask.ts';
+import { askMarkerAttempted, describeAskIssues, parseAskCloseMarkers, parseAskMarkerResult, stripAskCloseMarkers, stripAskMarker, type AskCloseMarker } from '../core/ask.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
 import { chooseTaskAgent, type AccountOption, type RoleRouting, type TaskAgentChoice } from './task-agent-choice.ts';
@@ -581,14 +581,20 @@ interface Judged {
   ask?: ManagerAsk;
   /** `CEZ:ASK-CLOSE` lines, stripped from `text` (Questions inbox spec). */
   closes: AskCloseMarker[];
+  /** Why a `CEZ:ASK` line became no card: the agent hears it on its next turn. */
+  askRefused?: string;
 }
 
 function judged(raw: string): Judged {
   const closes = parseAskCloseMarkers(raw);
   // Before the ask parse: a close line after `CEZ:ASK` would end up in its JSON.
   const plain = closes.length > 0 ? stripAskCloseMarkers(raw) : raw;
-  const ask = parseAskMarker(plain) ?? undefined;
-  const body = ask ? stripAskMarker(plain) : plain;
+  const parsed = parseAskMarkerResult(plain);
+  const ask = parsed.kind === 'valid' ? parsed.request : undefined;
+  // Unparseable is only a refused card when the agent began one: "CEZ:ASK" in prose is not an ask.
+  const askRefused = askMarkerAttempted(plain) ? describeAskIssues(parsed) : undefined;
+  // A refused card reads as prose, never as its JSON.
+  const body = stripAskMarker(plain);
   const match = IMPORTANT_LINE.exec(body);
   const headline = (match?.[1] ?? '').trim().slice(0, HEADLINE_LIMIT);
   return {
@@ -597,8 +603,13 @@ function judged(raw: string): Judged {
     ...(headline ? { headline } : {}),
     ...(ask ? { ask } : {}),
     closes,
+    ...(askRefused ? { askRefused } : {}),
   };
 }
+
+/** What the agent hears next turn about a card that rendered as text instead. */
+const askRefusedNote = (issues: string): string =>
+  `Your last CEZ:ASK line was refused, so the user saw it as text with no card: ${issues}. Ask again with a corrected CEZ:ASK line (same id) if you still need the answer.`.slice(0, 2_000);
 
 const judgedFields = ({ important, headline, ask }: Judged) => ({
   ...(important ? { important } : {}),
@@ -1726,6 +1737,7 @@ export class ManagerEngine {
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
     this.settleAsks(id, final, judgement.closes);
+    if (judgement.askRefused && !turn.stopped) this.addNote(id, askRefusedNote(judgement.askRefused));
     if (resetAt) {
       this.armResume(id, resetAt, base.id, chat);
       return 'limited';
@@ -2361,6 +2373,7 @@ export class ManagerEngine {
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
     this.settleAsks(id, written, closes);
+    if (judgement.askRefused) this.addNote(id, askRefusedNote(judgement.askRefused));
     const body = alertBody(judgement);
     if (body) this.alert(id, written, body, judgement.important ? 'message' : 'question');
   }

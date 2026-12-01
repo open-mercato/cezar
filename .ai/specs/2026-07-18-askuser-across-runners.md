@@ -144,7 +144,8 @@ the existing sink, so no per-backend mapper work is required.
 - **Marker + parser** — `src/workflows/run.ts`: add `ASK_MARKER_RE`
   (`/CEZ:ASK[ \t]+(\{[\s\S]*\})\s*$/`) and a `parseAskMarker(text)` that returns
   `{ request, cleanedText }` or `null` (invalid JSON / schema → `null`, text left
-  intact). Hooked into both turn-end sites (`~:789-836`, `~:1232-1277`) with the
+  intact; since #2586 a schema-refused payload is replaced by its questions as readable prose, and only
+  unparseable JSON stays as written). Hooked into both turn-end sites (`~:789-836`, `~:1232-1277`) with the
   precedence above; on a valid ask it mints a `requestId`, calls
   `sink.handle({type:'ask.requested', requestId, questions})`, records the id on
   the in-memory run state, and parks `waiting`.
