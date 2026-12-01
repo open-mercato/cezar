@@ -16,6 +16,7 @@ import type { CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { ASK_EVERY, TASK_EVERY, askEvery, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
+import { workflowPath } from './paths'
 import { RunStrip, cut } from './routines-page'
 import { everyText, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type WorkspaceRoutines } from './routines-source'
 
@@ -140,7 +141,7 @@ function RoutineDetail({ workspace, routine, actions, attention, onClose, onShow
             {attention.fix?.action === 'overlap' ? <Button size="sm" variant="ghost" onClick={onShowOverlap}>{attention.fix.label}</Button> : null}
           </div>
         ) : null}
-        <Sentence routine={routine} />
+        <Sentence routine={routine} workspaceId={workspace.id} />
         <div className="flex items-center gap-2">
           {routine.pending ? null : (
             <>
@@ -156,7 +157,7 @@ function RoutineDetail({ workspace, routine, actions, attention, onClose, onShow
             void act(async () => { await actions.remove(routine); onClose() }, `Deleted “${routine.title}”. Its past runs stay in All tasks.`)
           }}>{armed === 'delete' ? 'Press again to delete' : 'Delete'}</Button>
         </div>
-        {routine.what.kind === 'task' && routine.source.kind === 'automation' ? <WorkflowBlock projectId={routine.source.projectId} name={routine.what.workflow} /> : (
+        {routine.what.kind === 'task' && routine.source.kind === 'automation' ? <WorkflowBlock workspaceId={workspace.id} projectId={routine.source.projectId} name={routine.what.workflow} /> : (
           <p className="text-meta text-muted-foreground">Answered by {workspace.name}’s manager as its own turn: no task and no worktree.</p>
         )}
         <Runs routine={routine} />
@@ -196,23 +197,40 @@ const Arrow = () => <span className="text-muted-foreground" aria-hidden="true">�
 const W = ({ children }: { children: ReactNode }) => <span className="text-muted-foreground">{children}</span>
 
 /** The routine as one sentence (prototype `jobSentence`): when → what runs → how it reports. */
-function Sentence({ routine }: { routine: Routine }) {
+function Sentence({ routine, workspaceId }: { routine: Routine; workspaceId: string }) {
   const what = routine.what
+  const wfHref =
+    what.kind === 'task'
+      ? workflowPath(
+          workspaceId,
+          what.workflow,
+          routine.source.kind === 'automation' ? routine.source.projectId : undefined,
+        )
+      : null
   return (
     <p data-slot="routine-sentence" className="my-1 text-[15.5px] leading-[2.05]">
       <Chip>{routine.when}</Chip> <Arrow />{' '}
       {what.kind === 'ask' ? (
         <><Chip>ask the manager</Chip> <Chip quiet>“{cut(what.prompt, 70)}”</Chip></>
       ) : (
-        <><Chip>run workflow {what.workflow}</Chip> <W>in</W> <Chip>{what.project}</Chip></>
+        <>
+          <Link
+            to={wfHref!}
+            data-slot="routine-sentence-workflow"
+            className="inline rounded-lg border border-border bg-card px-2 py-0.5 text-[14.5px] leading-normal transition-colors [box-decoration-break:clone] hover:bg-muted"
+          >
+            run workflow {what.workflow}
+          </Link>{' '}
+          <W>in</W> <Chip>{what.project}</Chip>
+        </>
       )}{' '}
       <Arrow /> {routine.report === 'silent' ? <Chip>stay silent</Chip> : <><W>tell me</W> <Chip>{REPORT_TEXT[routine.report]}</Chip></>}
     </p>
   )
 }
 
-/** The workflow a routine runs and what it may do (IMPLEMENTATION-MAP § 7; the full page is S7's). */
-function WorkflowBlock({ projectId, name }: { projectId: string; name: string }) {
+/** The workflow a routine runs and what it may do (IMPLEMENTATION-MAP § 7). */
+function WorkflowBlock({ workspaceId, projectId, name }: { workspaceId: string; projectId: string; name: string }) {
   const query = useQuery({
     queryKey: routineKeys.workflows(projectId),
     queryFn: ({ signal }) => projectWorkflows(projectId, signal),
@@ -225,7 +243,7 @@ function WorkflowBlock({ projectId, name }: { projectId: string; name: string })
         <span className="text-soft-foreground">Its workflow</span>
         <b className="font-semibold">{name}</b>
         <span className="flex-1" />
-        <Link to={`/p/${encodeURIComponent(projectId)}/workflows/${encodeURIComponent(name)}`} className="text-xs text-muted-foreground hover:text-foreground hover:underline">Open it</Link>
+        <Link to={workflowPath(workspaceId, name, projectId)} className="text-xs text-muted-foreground hover:text-foreground hover:underline">Open workflow</Link>
       </p>
       {workflow ? <WorkflowFacts workflow={workflow} /> : <p className="mt-1 text-muted-foreground">{query.isPending ? 'Reading the workflow…' : 'This project has no workflow by that name any more.'}</p>}
     </div>
