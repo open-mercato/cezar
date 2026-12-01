@@ -51,23 +51,25 @@ monitoring its PR once the base branch turns green so it merges the base in and 
 
 ## Progress
 
+PR: #2592
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Server
 
-- [ ] 1.1 Base-CI summariser and cached gh fetch
-- [ ] 1.2 Contract schema and /github/base-ci route
+- [x] 1.1 Base-CI summariser and cached gh fetch — 6a4322078
+- [x] 1.2 Contract schema and /github/base-ci route — be3ff6313
 
 ### Phase 2: Cockpit
 
-- [ ] 2.1 Base-CI chip in the GitHub tab
-- [ ] 2.2 Also-failing-on-base tag in the merge panel
+- [x] 2.1 Base-CI chip in the GitHub tab — 8b57a0321
+- [x] 2.2 Also-failing-on-base tag in the merge panel — 8b57a0321
 
 ### Phase 3: Monitoring wake
 
-- [ ] 3.1 Wake a watched PR's task when its base turns green
-- [ ] 3.2 Env and AGENTS.md documentation
+- [x] 3.1 Wake a watched PR's task when its base turns green — 3666fe9c5
+- [x] 3.2 Env and AGENTS.md documentation — 93fc6e370
 
 ### Phase 4: Docs
 
-- [ ] 4.1 Spec and docs page
+- [x] 4.1 Spec and docs page — 93fc6e370
