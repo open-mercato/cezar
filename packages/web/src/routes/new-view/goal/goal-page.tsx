@@ -27,6 +27,7 @@ import {
   type GoalSummary,
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext } from './goal-panel'
+import { GoalRoutines } from './goal-routines'
 import { GoalReplyBox, useGoalDecisions, type Decision } from './goal-reply'
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -246,6 +247,7 @@ export function GoalPage({ manager, goalId, back, settingsOpen = false }: { mana
             allOpen={allTasks}
             onToggleAll={() => { setAllTasks(!allTasks); if (phone) setPanel(false) }}
             onHide={() => setPanel(false)}
+            routines={<GoalRoutines manager={manager} goalId={goalId} />}
             className={phone ? 'flex-1' : 'w-80 shrink-0 border-l border-border'}
           />
         ) : null}

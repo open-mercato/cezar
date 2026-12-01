@@ -71,8 +71,10 @@ function Section({ title, count, children, pinned = false }: { title: string; co
  * The goal's task panel (prototype `rail()`): code changes pinned first, then the other tasks, live
  * ones before finished ones; "See all tasks" toggles the full list in the main column.
  */
-export function GoalPanel({ tasks, allOpen, onToggleAll, onHide, className }: {
+export function GoalPanel({ tasks, allOpen, onToggleAll, onHide, className, routines }: {
   tasks: readonly GoalTask[]
+  /** The Routines section (`GoalRoutines`), under the tasks. */
+  routines?: React.ReactNode
   allOpen: boolean
   onToggleAll: () => void
   onHide: () => void
@@ -130,6 +132,7 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onHide, className }: {
           {allOpen ? <XIcon aria-hidden="true" className="size-3.5" /> : <ChevronRightIcon aria-hidden="true" className="size-3.5" />}
         </button>
       ) : null}
+      {routines}
     </aside>
   )
 }
