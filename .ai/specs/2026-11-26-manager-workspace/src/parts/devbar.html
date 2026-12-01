@@ -31,6 +31,7 @@ body.has-devbar .doc-top{top:38px}
   if (page === 'manager-goals-desktop') desk.setAttribute('aria-current', 'page');
   if (page === 'manager-goals-phone') phone.setAttribute('aria-current', 'page');
   var sel = document.getElementById('db-uc');
+  function qcount() { var qn = document.getElementById('db-qn'); if (qn && window.__QUESTIONS) qn.textContent = String(window.__QUESTIONS.filter(function (q) { return q.status !== 'decided'; }).length); }
   function fill() {
     var list = (window.__proto && window.__proto.UCL) || window.__DEVBAR_UC || [];
     var groups = {};
@@ -41,6 +42,7 @@ body.has-devbar .doc-top{top:38px}
       sel.appendChild(og);
     });
     var m = /uc=([\w-]+)/.exec(location.hash); if (m) sel.value = m[1];
+    qcount();
   }
   function keepHash(a) { a.addEventListener('click', function () { var m = /uc=([\w-]+)/.exec(location.hash); if (m) a.href = a.getAttribute('href').split('#')[0] + '#uc=' + m[1]; }); }
   keepHash(desk); keepHash(phone);
