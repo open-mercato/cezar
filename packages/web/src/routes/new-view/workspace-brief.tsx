@@ -18,7 +18,7 @@ import { Markdown } from '@/routes/task-thread/markdown'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { goalPath, newGoalPath, routinesPath, workspaceSettingsPath } from './paths'
-import { SAY_EXAMPLES, sayKind, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
+import { INTERVALS, SAY_EXAMPLES, sayKind, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
 import { useSeenAt } from './seen-at'
 
 /**
@@ -225,13 +225,6 @@ const KINDS: { kind: SayKind; label: string; icon: ReactNode }[] = [
 ]
 
 const QUICK_TASKS = 'Quick tasks'
-
-const INTERVALS: { minutes: number; label: string }[] = [
-  { minutes: 60, label: 'Every hour' },
-  { minutes: 240, label: 'Every 4 hours' },
-  { minutes: 1440, label: 'Every day' },
-  { minutes: 10_080, label: 'Every week' },
-]
 
 function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects: readonly SayProject[] }) {
   const [text, setText] = useState('')

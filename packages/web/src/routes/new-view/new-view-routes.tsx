@@ -19,6 +19,7 @@ import { NewViewTasksTab } from './new-view-tasks-tab'
 import { NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
 import { WorkspaceBrief } from './workspace-brief'
+import { NewGoalPage } from './new-goal-page'
 
 /** Every new-view page. Mounted under `/w/*` and `/ws/*` by `AppRoutes`; later stack PRs replace the placeholders. */
 export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
@@ -137,11 +138,17 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
   }
   if (page === 'goal') return <GoalPage key={goalId} manager={workspace} goalId={goalId} back={upToWorkspace} />
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
+  if (page === 'new-goal') {
+    return (
+      <NewViewPage title="New goal" subtitle={workspace.name} back={upToWorkspace} slot="new-view-new-goal-page">
+        <NewGoalPage workspace={workspace} />
+      </NewViewPage>
+    )
+  }
   return <WorkspaceSubPage workspace={workspace} page={page} />
 }
 
-const SUB_PAGES: Record<Exclude<WorkspacePage, 'brief' | 'goal' | 'done'>, { title: string; text: string }> = {
-  'new-goal': { title: 'New goal', text: 'Say what you want done; it comes back as a goal you confirm.' },
+const SUB_PAGES: Record<Exclude<WorkspacePage, 'brief' | 'goal' | 'done' | 'new-goal'>, { title: string; text: string }> = {
   routines: { title: 'Routines', text: 'Manager jobs and project automations as one list, one line per goal.' },
   settings: { title: 'Settings', text: 'Projects, agent, merge proposals, rules, routines and the workflows of each project.' },
 }

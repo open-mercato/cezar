@@ -97,3 +97,67 @@ The prototype’s “looks reached, mark it as done?” needs the engine to judg
 - from: cez/nv-goal
 - status: open
 Goal tasks carry a pull request number but not its base, so a stack needs one more read per pull request.
+
+## nv-ws-seen-store · Where is “since you last looked” kept?
+- default: In this browser (localStorage, per workspace); only Mark as seen moves it
+- options: In this browser | On the workspace, shared by every device | Both: the workspace’s, overridden by this browser
+- scenario: ws-brief
+- from: cez/nv-workspace-page
+- status: open
+The data layer has no `seenAt` yet. Kept per browser, a phone and a laptop each have their own line; without a mark the line counts from midnight.
+
+## nv-ws-changes · What counts as a change on the workspace page?
+- default: Tasks of the workspace’s open goals that finished, wait on you, failed or are in progress, by their last activity
+- options: Tasks only | Tasks, landed commits and routine reports, as the prototype | Everything the workspace chat posted
+- scenario: ws-brief
+- from: cez/nv-workspace-page
+- status: open
+Landed changes and routine reports need a feed per workspace that does not exist yet; tasks come from each goal’s detail. The list opens inline under the line, not in a drawer.
+
+## nv-ws-needs · What does the workspace page’s Needs you line name?
+- default: Goals with a task waiting on you, then the workspace chat’s own open questions and approvals as one link
+- options: Goals, then the workspace chat’s questions | Every open decision answerable in place | Goals only
+- scenario: ws-brief
+- from: cez/nv-workspace-page
+- status: open
+The prototype answers a workspace-level question in the say thread. The engine files those in the workspace chat, so the line links there rather than copying the cards.
+
+## nv-say-routine · What does a routine said on the workspace page become?
+- default: A manager job on the workspace (an interval, not a clock time), on after two clicks; “when a pull request…” goes to the workspace chat
+- options: A manager job | A project automation when it runs tasks, a job otherwise | Always ask the manager to set it up
+- scenario: declare-routine
+- from: cez/nv-workspace-page
+- status: open
+Jobs run every N minutes, so “every night” is every 24 hours from now. Event routines need an automation, which the manager can propose for approval.
+
+## nv-say-ask · Where does a question typed on the workspace page go?
+- default: To the workspace’s manager chat; its reply shows in place under the line, with a link to continue in the chat
+- options: The workspace chat, reply shown in place | A short-lived thread on the page only | The goal it is about, when one matches
+- scenario: ws-brief
+- from: cez/nv-workspace-page
+- status: open
+Rules (“always…”, “never…”) and “add the X repository” go the same way, since the manager handles setup.
+
+## nv-say-task-project · Where does a one-off task said on the workspace page run?
+- default: The project its text names, else the workspace’s first; Adjust picks another; filed under a “Quick tasks” goal
+- options: Named, else the first | Always ask which project | The project of the last task you started here
+- scenario: ws-brief
+- from: cez/nv-workspace-page
+- status: open
+It runs the built-in `quick-task` workflow and ends at review, as every task does.
+
+## nv-new-goal-kickoff · Does a new goal start work on its own?
+- default: Its first message is what you said, kept in the goal’s chat; work starts once goal turns exist
+- options: Kept until goal turns exist | Also ask the workspace manager to plan it now | Wait for you to write in the goal
+- scenario: declare-goal
+- from: cez/nv-workspace-page
+- status: open
+The prototype says the goal’s manager plans the first step. The data layer stores goal messages without a model turn (its question 4), so nothing runs unattended yet.
+
+## nv-ws-chips · Which settings chips does the workspace page show?
+- default: Projects, Agent, Merges, Notify, Routines (when any are on) and All settings
+- options: These | The prototype’s Projects, Agent, Merges, Rules, Workflows, Routines | Only All settings
+- scenario: ws-brief
+- from: cez/nv-workspace-page
+- status: open
+Rules and workflow counts have no data yet; the chips open the workspace settings page at `#projects`, `#agent`, `#merges` and `#notify`, which F5 builds.

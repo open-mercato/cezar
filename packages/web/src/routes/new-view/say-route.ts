@@ -39,6 +39,14 @@ export const SAY_EXAMPLES = [
   'What is blocking the release?',
 ] as const
 
+/** The intervals a routine's Adjust offers; a manager job runs on an interval, not a clock time. */
+export const INTERVALS: readonly { minutes: number; label: string }[] = [
+  { minutes: 60, label: 'Every hour' },
+  { minutes: 240, label: 'Every 4 hours' },
+  { minutes: 1440, label: 'Every day' },
+  { minutes: 10_080, label: 'Every week' },
+]
+
 const ROUTINE = /\b(every|each|nightly|daily|weekly|hourly|weekdays?)\b/
 const EVENT = /^(when|whenever)\b/
 
