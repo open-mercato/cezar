@@ -9,17 +9,18 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import type { DecideAction } from '@/routes/manager/manager-approval'
+import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { goalPath } from '../paths'
-import { sendToGoal, useGoalThread } from './goal-chat'
 import { GoalTaskView } from './goal-task-view'
 import {
   useGoalDecide,
   useGoalDetail,
   useGoalMessages,
+  useSendGoalMessage,
   useMarkGoalDone,
   type GoalSummary,
 } from './goal-data'
@@ -92,13 +93,18 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
   const goal = detail.data?.goal
   const tasks = useMemo(() => detail.data?.tasks ?? [], [detail.data])
   const messages = useGoalMessages(manager.id, goalId, Boolean(goal))
-  const stored = useMemo(() => messages.data ?? [], [messages.data])
-  const goalMessages = useGoalThread(manager, goalId, stored)
+  const goalMessages = useMemo(() => messages.data ?? [], [messages.data])
+  const send = useSendGoalMessage(manager.id, goalId)
+  const activity = useManagerActivityActions()
+  // A 409 says the manager is inactive even when the cached summary has not caught up yet.
+  const [refused, setRefused] = useState(false)
+  const paused = manager.inactive !== undefined || refused
+  useEffect(() => { if (manager.inactive === undefined) setRefused(false) }, [manager.inactive])
   const navigate = useNavigate()
   const { projectId: taskProject, id: taskRun, view: taskViewParam } = useParams()
   const openTask = taskProject && taskRun ? { projectId: taskProject, view: taskViewParam === 'changes' ? 'changes' as const : undefined } : null
   const scope = useMemo(() => ({ workspaceId: manager.id, goalId }), [manager.id, goalId])
-  const decisions = useGoalDecisions(manager, tasks, stored, goal?.effectiveMergeProposals ?? 'card')
+  const decisions = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card')
   const answered = useAnswered(decisions, goalId)
   const decide = useGoalDecide(manager.id, goalId)
   const markDone = useMarkGoalDone(manager.id, goalId)
@@ -128,8 +134,25 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
   })
   const KindIcon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
   const showPanel = panel && (!phone || !allTasks)
+  const sendToGoal = async (text: string) => {
+    try {
+      return await send.mutateAsync(text)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setRefused(true)
+        throw new Error(`Not sent: ${manager.name} is paused. Resume it to get an answer.`)
+      }
+      throw error
+    }
+  }
   const actions = (
     <>
+      {paused ? (
+        // Prototype `header()`: a paused workspace shows "Paused · Resume" in the title row.
+        <Button variant="outline" size="sm" className="rounded-full" data-slot="goal-manager-paused" title={`${manager.name} is inactive: nothing answers here until you resume it`} onClick={() => void activity.reactivate(manager)}>
+          Paused · Resume
+        </Button>
+      ) : null}
       {done ? (
         <span data-slot="goal-done-pill" className="rounded-full bg-muted px-2.5 py-0.5 text-meta text-muted-foreground">
           Done{goal.doneAt ? ` ${new Date(goal.doneAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : ''}
@@ -186,7 +209,7 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
                 goal={goal}
                 decisions={decisions}
                 answered={answered}
-                onSend={(text) => sendToGoal(manager, goal, text)}
+                onSend={sendToGoal}
                 onDecide={decide}
                 onMergeSettings={() => navigate(goalSettingsHref(manager.id, goalId, 'merges'))}
                 onReopen={startReopen}
@@ -205,6 +228,7 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
         ) : null}
       </div>
       </GoalScopeContext.Provider>
+      {activity.dialog}
     </NewViewPage>
   )
 }

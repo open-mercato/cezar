@@ -11,10 +11,10 @@ import type { DecideAction } from '@/routes/manager/manager-approval'
 
 import {
   getGoalDetail,
-  getGoalMessages,
   goalQueryKeys,
   markGoalDone,
   sendGoalMessage,
+  useGoalMessages as useGoalMessagesQuery,
   useGoals,
 } from '@/api/goals'
 
@@ -37,18 +37,12 @@ export function useGoalDetail(managerId: string, goalId: string) {
 }
 
 /** The goal's own conversation, in the manager message shape, so the manager's rows render it. */
+/** The goal's own chat: the user's messages and the manager's goal-scoped replies, kept live by
+ *  the `manager-message`/`manager-delta` events that carry this goal's id (`applyManagerEvent`). */
 export function useGoalMessages(managerId: string, goalId: string, enabled: boolean) {
-  return useQuery({
-    // The cache holds the response shape `@/api/goals`' own hook shares this key with.
-    queryKey: goalQueryKeys.messages(managerId, goalId),
-    queryFn: ({ signal }) => getGoalMessages(managerId, goalId, { limit: 200, signal }),
-    select: selectMessages,
-    enabled,
-    refetchInterval: 5_000,
-  })
+  const query = useGoalMessagesQuery(enabled ? managerId : undefined, enabled ? goalId : undefined)
+  return { ...query, data: query.data?.messages }
 }
-
-const selectMessages = (response: ManagerMessagesResponse) => response.messages
 
 export function useSendGoalMessage(managerId: string, goalId: string) {
   const client = useQueryClient()

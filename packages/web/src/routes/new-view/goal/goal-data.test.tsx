@@ -24,12 +24,19 @@ function setup() {
 }
 
 describe('goal messages', () => {
-  it('caches the response shape the shared @/api/goals hook uses, and reads its messages', async () => {
+  it('reads the messages out of the shared @/api/goals cache entry, which live events patch', async () => {
     const { client, wrapper } = setup()
-    api.getGoalMessages.mockResolvedValue({ messages: [userMessage(1)], hasMore: false })
+    client.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } })
+    client.setQueryData(goalQueryKeys.messages('w1', 'g1'), { messages: [userMessage(1)], hasMore: false })
     const { result } = renderHook(() => useGoalMessages('w1', 'g1', true), { wrapper })
     await waitFor(() => expect(result.current.data).toEqual([userMessage(1)]))
-    expect(client.getQueryData(goalQueryKeys.messages('w1', 'g1'))).toEqual({ messages: [userMessage(1)], hasMore: false })
+  })
+
+  it('reads nothing until the goal is known', () => {
+    const { wrapper } = setup()
+    const { result } = renderHook(() => useGoalMessages('w1', 'g1', false), { wrapper })
+    expect(result.current.data).toBeUndefined()
+    expect(result.current.fetchStatus).toBe('idle')
   })
 
   it('appends a sent message to the cached response', async () => {
