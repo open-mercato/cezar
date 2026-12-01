@@ -1,15 +1,18 @@
 import { BotIcon, ChevronLeftIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { useAttention } from '@/api/attention'
+import { useWorkspaceConfig } from '@/api/queries'
+import { BrandLockup } from '@/components/brand-mark'
 import { useDesktopShell, SidebarFrame, useSidebarWidth } from '@/components/sidebar-frame'
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
 import { isCezarShell } from '@/lib/phone-app'
 import { useCompactNavigation } from '@/lib/use-compact-navigation'
 import { cn } from '@/lib/utils'
 
-import { NewViewSidebar } from './new-view-sidebar'
+import { NewViewPill } from './new-view-pill'
+import { NewViewSidebar, NewViewSidebarFooter, useWorkspaces } from './new-view-sidebar'
 import { NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, rememberedWorkspace, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
 
 /** Phone layout: compact width, or the native shell at any width (as Classic decides). */
@@ -17,6 +20,32 @@ const NewViewPhoneContext = createContext(false)
 
 export function useNewViewPhone(): boolean {
   return useContext(NewViewPhoneContext)
+}
+
+/**
+ * The sidebar's two modes. `bare` is the prototype's onboarding chrome (`.app.nosidebar`): no
+ * sidebar column, the lockup at the top left and the footer's ⚙ and phone at the bottom left.
+ */
+export type NewViewSidebarMode = 'full' | 'bare'
+
+const SidebarModeContext = createContext<(mode: NewViewSidebarMode | null) => void>(() => {})
+
+/**
+ * A page asks for a sidebar mode while it is mounted (F7's first run and first visit ask for
+ * `bare`). Without a request the shell is `bare` while there are no workspaces, as in the prototype.
+ */
+export function useNewViewSidebarMode(mode: NewViewSidebarMode): void {
+  const request = useContext(SidebarModeContext)
+  useLayoutEffect(() => {
+    request(mode)
+    return () => request(null)
+  }, [request, mode])
+}
+
+/** The mode the shell shows: a page's request wins; otherwise bare once it is known there are no workspaces. */
+export function resolveSidebarMode(requested: NewViewSidebarMode | null, workspaces: { loading: boolean; count: number }): NewViewSidebarMode {
+  if (requested) return requested
+  return !workspaces.loading && workspaces.count === 0 ? 'bare' : 'full'
 }
 
 /**
@@ -32,6 +61,9 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
   const desktop = useDesktopShell()
   const { pathname } = useLocation()
   const workspaceId = workspaceIdOf(pathname)
+  const [requested, setRequested] = useState<NewViewSidebarMode | null>(null)
+  const { workspaces, loading } = useWorkspaces()
+  const bare = resolveSidebarMode(requested, { loading, count: workspaces.length }) === 'bare'
   useEffect(() => {
     if (workspaceId !== null) rememberWorkspace(workspaceId)
   }, [workspaceId])
@@ -40,24 +72,46 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
       ref={shellRef}
       data-slot="new-view-shell"
       data-phone-nav={phone ? '' : undefined}
+      data-sidebar-mode={bare ? 'bare' : 'full'}
       className="flex h-dvh overflow-hidden bg-background text-foreground pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
     >
       {desktop === 'macos' ? <div data-tauri-drag-region="" className="fixed inset-x-0 top-0 z-[60] h-[28px] select-none" /> : null}
-      {phone ? null : (
-        <SidebarFrame slot="new-view-sidebar-frame" width={width} onWidthChange={setWidth} titlebarInset={desktop === 'macos'}>
+      {phone || bare ? null : (
+        <SidebarFrame slot="new-view-sidebar-frame" width={width} onWidthChange={setWidth} titlebarInset={desktop === 'macos'} className="border-r-0 bg-background">
           <NewViewSidebar />
         </SidebarFrame>
       )}
       <div className={cn('relative grid min-w-0 flex-1 grid-rows-[auto_1fr_auto] overflow-hidden', desktop === 'macos' ? 'pt-[28px]' : 'pt-[env(safe-area-inset-top)]')}>
-        <div data-slot="banner-slot" className="row-start-1">{banner}</div>
-        <NewViewPhoneContext.Provider value={phone}>
-          <main data-slot="main" className="row-start-2 min-h-0 overflow-y-auto overscroll-contain">{children}</main>
-        </NewViewPhoneContext.Provider>
+        <div data-slot="banner-slot" className="row-start-1">
+          {banner}
+          {bare && !phone ? <BareTop /> : null}
+        </div>
+        <SidebarModeContext.Provider value={setRequested}>
+          <NewViewPhoneContext.Provider value={phone}>
+            <main data-slot="main" className="row-start-2 min-h-0 overflow-y-auto overscroll-contain">{children}</main>
+          </NewViewPhoneContext.Provider>
+        </SidebarModeContext.Provider>
+        {bare && !phone ? (
+          <div data-slot="new-view-bare-foot" className="absolute bottom-0 left-0 z-10 pb-[env(safe-area-inset-bottom)]" style={{ width }}>
+            <NewViewSidebarFooter />
+          </div>
+        ) : null}
         <div data-slot="composer" className="row-start-3 pb-[env(safe-area-inset-bottom)]">
           {footerBanner}
           {phone ? <NewViewTabBar /> : null}
         </div>
       </div>
+    </div>
+  )
+}
+
+/** The bare chrome's top (prototype `.bare-top`): the lockup, and the pill as the way back to Classic. */
+function BareTop() {
+  const branding = useWorkspaceConfig().data?.branding
+  return (
+    <div data-slot="new-view-bare-top" className="flex items-center gap-2 px-[22px] pt-4">
+      <BrandLockup name={branding?.name ?? 'cezar'} logoUrl={branding?.logoUrl ?? null} />
+      <NewViewPill className="ml-2" />
     </div>
   )
 }
@@ -90,7 +144,7 @@ export function NewViewPage({
     <div data-slot={slot ?? 'new-view-page'} className="flex min-h-full flex-col">
       <header
         data-slot="new-view-header"
-        className={cn('sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background/95 backdrop-blur', phone ? 'min-h-14 px-3' : 'min-h-16 px-6')}
+        className={cn('sticky top-0 z-10 flex items-center border-b border-border bg-background', phone ? 'min-h-[58px] gap-2 px-3 pt-3 pb-2.5' : 'min-h-[62px] gap-3 px-[22px] py-3')}
       >
         {phone && back ? (
           <Link to={back.to} data-slot="new-view-back" className="-ml-1 flex h-11 shrink-0 items-center gap-0.5 rounded-md pr-1 text-ui font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
@@ -99,13 +153,13 @@ export function NewViewPage({
           </Link>
         ) : null}
         {leading ? <span className="flex shrink-0 items-center">{leading}</span> : null}
-        <div className="min-w-0 flex-1 py-2">
-          <h1 className="truncate text-body font-semibold">{title}</h1>
-          {subtitle ? <p className="truncate text-meta text-muted-foreground">{subtitle}</p> : null}
+        <div className="min-w-0 flex-1">
+          <h1 className={cn('truncate leading-[1.3]', phone ? 'text-base font-[650]' : 'text-lead font-semibold')}>{title}</h1>
+          {subtitle ? <p className={cn('truncate text-soft-foreground', phone ? 'text-label' : 'text-[12.5px]')}>{subtitle}</p> : null}
         </div>
         {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
       </header>
-      <div data-slot="new-view-body" className={cn('mx-auto flex w-full max-w-3xl flex-1 flex-col', phone ? 'px-4 py-4' : 'px-6 py-6')}>
+      <div data-slot="new-view-body" className={cn('mx-auto flex w-full max-w-3xl flex-1 flex-col', phone ? 'px-4 py-4' : 'px-[30px] py-[22px]')}>
         {children}
       </div>
     </div>
@@ -113,7 +167,7 @@ export function NewViewPage({
 }
 
 const TAB =
-  'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-meta font-medium text-muted-foreground outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50'
+  'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11.5px] font-medium text-muted-foreground outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50'
 const TAB_CURRENT = 'font-semibold text-foreground'
 
 type TabId = 'now' | 'tasks' | 'manager' | 'more'

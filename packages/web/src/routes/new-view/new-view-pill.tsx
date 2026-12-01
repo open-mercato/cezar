@@ -19,7 +19,8 @@ export function NewViewPill({ className }: { className?: string }) {
           data-slot="new-view-pill"
           title="You are trying the new view"
           className={cn(
-            'inline-flex h-6 shrink-0 items-center rounded-full border border-violet/50 bg-violet/10 px-2.5 text-meta font-medium text-foreground outline-none transition-colors hover:bg-violet/20 focus-visible:ring-[3px] focus-visible:ring-ring/50',
+            // Prototype `.vpill`.
+            'inline-flex shrink-0 items-center rounded-full border border-[color-mix(in_srgb,var(--violet)_50%,var(--border))] bg-violet/12 px-[9px] py-[3px] text-[11.5px] leading-normal text-foreground outline-none transition-colors hover:bg-violet/20 focus-visible:ring-[3px] focus-visible:ring-ring/50',
             className,
           )}
         >

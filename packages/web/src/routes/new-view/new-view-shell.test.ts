@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { currentTab, managerTabHref } from './new-view-shell'
+import { currentTab, managerTabHref, resolveSidebarMode } from './new-view-shell'
 
 describe('currentTab', () => {
   it.each([
@@ -27,5 +27,19 @@ describe('managerTabHref', () => {
   it('opens the list from another tab with nothing remembered, and from the list itself', () => {
     expect(managerTabHref('/w/tasks', null)).toBe('/w')
     expect(managerTabHref('/w', 'm1')).toBe('/w')
+  })
+})
+
+describe('resolveSidebarMode', () => {
+  it('is bare once it is known there are no workspaces (the prototype onboarding)', () => {
+    expect(resolveSidebarMode(null, { loading: false, count: 0 })).toBe('bare')
+  })
+  it('stays full while workspaces are loading, so a reload never flashes the bare chrome', () => {
+    expect(resolveSidebarMode(null, { loading: true, count: 0 })).toBe('full')
+    expect(resolveSidebarMode(null, { loading: false, count: 2 })).toBe('full')
+  })
+  it('lets a page ask for either mode', () => {
+    expect(resolveSidebarMode('bare', { loading: false, count: 3 })).toBe('bare')
+    expect(resolveSidebarMode('full', { loading: false, count: 0 })).toBe('full')
   })
 })

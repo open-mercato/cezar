@@ -23,14 +23,18 @@ export function orderWorkspaces(managers: readonly ManagerSummary[]): ManagerSum
 }
 
 export function useWorkspaces(): { workspaces: ManagerSummary[]; loading: boolean } {
-  const available = useHealth().data?.capabilities.managers === true
+  const health = useHealth().data
+  const available = health?.capabilities.managers === true
   const query = useManagers(available)
   const managers = query.data?.managers
   const workspaces = useMemo(() => orderWorkspaces(managers ?? []), [managers])
-  return { workspaces, loading: query.isPending && available }
+  // Unknown until health answers: "no workspaces" must not flash the bare chrome on every load.
+  return { workspaces, loading: health === undefined || (query.isPending && available) }
 }
 
-const ROW = 'flex w-full items-center gap-2 rounded-md px-2 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50'
+// Prototype goals.css (`.mrow`, `.grow-btn`, `.lab`, `.search`): the sidebar is blended into the page.
+const ROW = 'flex w-full items-center text-left outline-none transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50'
+const SUB_ROW = cn(ROW, 'gap-2 rounded-lg px-2 py-[5px] text-ui leading-normal hover:text-foreground')
 
 /** The new view's sidebar (prototype `sidebar()`): brand and pill, search, workspaces, and the open one's goals. */
 export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onNavigate?: () => void }) {
@@ -40,35 +44,35 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
   const current = workspaceIdOf(pathname)
   return (
     <div data-slot="new-view-sidebar" className="flex min-h-0 flex-1 flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-      <div className="flex items-center gap-2 px-3.5 pt-3.5 pb-2">
+      <div className="flex items-center gap-2 px-3.5 pt-4 pb-3">
         <BrandLockup name={branding?.name ?? 'cezar'} logoUrl={branding?.logoUrl ?? null} />
         <NewViewPill className="ml-auto" />
       </div>
-      <div className="px-3 pb-2">
+      <div className="px-2.5 pt-1 pb-2.5">
         <button
           type="button"
           onClick={() => openCommandPalette()}
           data-slot="new-view-search"
-          className="flex h-9 w-full items-center gap-2 rounded-md bg-muted px-2.5 text-ui text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="flex h-8 w-full items-center gap-2 rounded-[9px] bg-foreground/5 px-2.5 text-[12.5px] text-soft-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <SearchIcon className="size-3.5" aria-hidden="true" />
           <span className="flex-1 text-left">Search everything</span>
           <Kbd>⌘K</Kbd>
         </button>
       </div>
-      <nav aria-label="Workspaces" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pb-2">
-        <div className="flex items-center px-2 pt-2 pb-1">
-          <h2 className="flex-1 eyebrow text-soft-foreground">Workspaces</h2>
+      <nav aria-label="Workspaces" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2.5">
+        <div className="flex items-center pt-2.5 pr-0.5 pb-1.5 pl-2">
+          <h2 className="flex-1 text-[11.5px] font-normal text-soft-foreground">Workspaces</h2>
           <IconTooltip label="New workspace" side="right">
-            <Link to="/manager/new" aria-label="New workspace" onClick={onNavigate} className="flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground">
-              <PlusIcon className="size-3.5" aria-hidden="true" />
+            <Link to="/manager/new" aria-label="New workspace" onClick={onNavigate} className="flex size-[22px] items-center justify-center rounded-md text-soft-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+              <PlusIcon className="size-3" aria-hidden="true" />
             </Link>
           </IconTooltip>
         </div>
         {workspaces.map((workspace) => (
           <WorkspaceRow key={workspace.id} workspace={workspace} current={workspace.id === current} pathname={pathname} onNavigate={onNavigate} />
         ))}
-        {!loading && workspaces.length === 0 ? <p className="px-2 py-1.5 text-meta text-muted-foreground">No workspaces yet.</p> : null}
+        {!loading && workspaces.length === 0 ? <p className="px-2 py-1 text-ui text-soft-foreground">No workspaces yet.</p> : null}
       </nav>
       <NewViewSidebarFooter onNavigate={onNavigate} />
     </div>
@@ -77,6 +81,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
 
 function WorkspaceRow({ workspace, current, pathname, onNavigate }: { workspace: ManagerSummary; current: boolean; pathname: string; onNavigate?: (() => void) | undefined }) {
   const attention = managerAttention(workspace)
+  const needsYou = attention === 'needs-you'
   const home = workspacePath(workspace.id)
   return (
     <div data-slot="new-view-workspace" data-current={current || undefined}>
@@ -84,15 +89,16 @@ function WorkspaceRow({ workspace, current, pathname, onNavigate }: { workspace:
         to={home}
         onClick={onNavigate}
         aria-current={current && pathname === home ? 'page' : undefined}
-        className={cn(ROW, 'min-h-12 py-1.5', current && 'bg-muted')}
+        className={cn(ROW, 'gap-2.5 rounded-[9px] px-2 py-[7px]', current && 'bg-muted')}
       >
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={isInactive(workspace)} className="size-7" sizes="28px" />
         <span className="min-w-0 flex-1">
-          <span className={cn('block truncate text-ui', attention === 'needs-you' ? 'font-semibold text-foreground' : 'font-medium')}>
+          {/* Needs you = bold white, the open one = white, the rest muted (prototype review 6: no dots). */}
+          <span className={cn('block truncate text-[13.5px] leading-[1.25]', needsYou ? 'font-bold text-foreground' : cn('font-medium', current ? 'text-foreground' : 'text-muted-foreground'))}>
             {workspace.name}
             {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
           </span>
-          <span className="block truncate text-meta text-muted-foreground">{managerRowPreview(workspace)}</span>
+          <span className={cn('block truncate text-label leading-[1.35]', needsYou ? 'text-foreground' : 'text-soft-foreground')}>{managerRowPreview(workspace)}</span>
         </span>
       </Link>
       {current ? <WorkspaceGoalsNav workspaceId={workspace.id} pathname={pathname} onNavigate={onNavigate} /> : null}
@@ -106,7 +112,7 @@ function WorkspaceGoalsNav({ workspaceId, pathname, onNavigate }: { workspaceId:
   const open = goals.filter((goal) => !goal.done)
   const done = goals.length - open.length
   return (
-    <div data-slot="new-view-goals" className="ml-4 border-l border-border pl-2 pb-1">
+    <div data-slot="new-view-goals" className="mt-0.5 mb-2 ml-3.5 flex flex-col gap-px border-l border-border pl-2">
       {open.map((goal) => (
         <GoalRow key={goal.id} goal={goal} to={goalPath(workspaceId, goal.id)} current={goal.id === currentGoal} onNavigate={onNavigate} />
       ))}
@@ -127,26 +133,26 @@ function GoalRow({ goal, to, current, onNavigate }: { goal: ShellGoal; to: strin
       aria-current={current ? 'page' : undefined}
       title={`${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`}
       data-slot="new-view-goal"
-      className={cn(ROW, 'h-11 md:h-[30px]', current && 'bg-muted text-foreground', goal.needsYou ? 'font-semibold text-foreground' : 'text-muted-foreground')}
+      className={cn(SUB_ROW, current && 'bg-muted', goal.needsYou ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
     >
       <Icon className="size-3 shrink-0 text-soft-foreground" aria-label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
-      <span className="min-w-0 flex-1 truncate text-ui">{goal.title}</span>
+      <span className="min-w-0 flex-1 truncate">{goal.title}</span>
     </Link>
   )
 }
 
 function SubRow({ to, current, icon, label, count, onNavigate }: { to: string; current: boolean; icon: React.ReactNode; label: string; count?: number; onNavigate?: (() => void) | undefined }) {
   return (
-    <Link to={to} onClick={onNavigate} aria-current={current ? 'page' : undefined} className={cn(ROW, 'h-11 text-muted-foreground md:h-[30px]', current && 'bg-muted text-foreground')}>
+    <Link to={to} onClick={onNavigate} aria-current={current ? 'page' : undefined} className={cn(SUB_ROW, current ? 'bg-muted text-foreground' : 'text-muted-foreground')}>
       <span className="text-soft-foreground">{icon}</span>
-      <span className="flex-1 text-ui">{label}</span>
-      {count !== undefined ? <span className="text-meta tabular-nums">{count}</span> : null}
+      <span className="flex-1">{label}</span>
+      {count !== undefined ? <span className="font-mono text-label text-soft-foreground tabular-nums">{count}</span> : null}
     </Link>
   )
 }
 
 /** Footer (prototype `footStatus()`): agents, phone, settings. Global settings are Classic's own pages. */
-function NewViewSidebarFooter({ onNavigate }: { onNavigate?: (() => void) | undefined }) {
+export function NewViewSidebarFooter({ onNavigate }: { onNavigate?: (() => void) | undefined }) {
   const item = (to: string, label: string, Icon: typeof SettingsIcon) => (
     <IconTooltip label={label} side="top">
       <Link to={to} aria-label={label} onClick={onNavigate} className="flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
@@ -155,7 +161,7 @@ function NewViewSidebarFooter({ onNavigate }: { onNavigate?: (() => void) | unde
     </IconTooltip>
   )
   return (
-    <div data-slot="new-view-sidebar-footer" className="flex items-center gap-1 border-t border-border px-3 py-2">
+    <div data-slot="new-view-sidebar-footer" className="flex items-center gap-0.5 px-3.5 pt-3 pb-2.5">
       {item('/settings/global/agents', 'Agents and accounts', BotIcon)}
       <span className="flex-1" />
       {item('/settings/global/phones', 'Your phone', SmartphoneIcon)}
