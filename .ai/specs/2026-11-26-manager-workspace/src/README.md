@@ -53,3 +53,7 @@ A job is owned by its goal and reads as one sentence (job model, 30 Nov): when �
 ## 2 Dec: the dashboard, Say it, merge proposals, one chip per screen
 
 The workspace dashboard (`start.js`) starts with a box to declare a goal or a routine and shows goals as a list or a board. `WSV = 'say'` (“Say it”) makes that box the workspace conversation too: `sayKind` reads the text as goal, routine, task or question, `intentCard` previews it in the thread. Merge proposals follow `mergeStyle` (workspace, then goal: card, chip or off) and can be dismissed. The scenario panel follows `parts/scenarios.json`: one chip per distinct screen; folded scenarios keep their ids for deep links and tests.
+
+## 2 Dec, round 3: workspace page, task states, workflows, run destinations
+
+`start.js`: the workspace page is Brief (recommended: changes since you looked, needs you, one line to say what you want, settings chips) or Launcher (`WSV`, stored as `cezar-proto-wsv2`); the say line routes chat-like text to `wsHandle` and creation to a preview card. `goals.js`: `taskState`/`TSTATES` is the one rule for task dots, with a legend drawer (`legend:x`). `workflows.js`: workflows per project (`W.wfs`), opened from routines, tasks and settings, editable. `jobs.js` `runDest`: where each run's result went. The view switch is a visible pill in the sidebar (and a card in Classic); Tools left the More menu.

@@ -132,33 +132,6 @@ function ngCreate(m, s) {
   S.ng = null; S.flags.goalDefined = true;
 }
 
-/* ---------- the workspace (comment 6): an overview, with its chat one step away ---------- */
-/* Three ways to reach the chat, switchable while we decide; the drawer is the recommendation. */
-let WSV = 'drawer';
-try { WSV = localStorage.getItem('cezar-proto-wsv') || 'drawer'; } catch (e) { WSV = 'drawer'; }
-if (!['drawer', 'dock', 'bar', 'say'].includes(WSV)) WSV = 'drawer';
-function setWsv(v) { WSV = v; try { localStorage.setItem('cezar-proto-wsv', v); } catch (e) { /* sandboxed */ } }
-const WSVS = [['say', 'Say it', 'New'], ['drawer', 'Chat drawer', ''], ['dock', 'Docked chat', ''], ['bar', 'Command bar', '']];
-const wsChatShown = () => S.view === 'home' && (WSV === 'dock' || WSV === 'say' || !!S.pws);
-function wsvSwitch() {
-  return `<div class="protosw" data-uc="wsv-switch"><span class="pt">Prototype</span><span class="soft">The workspace chat as</span><span class="seg">${WSVS.map(([k, l, r]) => `<button aria-pressed="${WSV === k}" data-act="wsv" data-v="${k}" data-uc="wsv-${k}">${l}${r ? ' ★' : ''}</button>`).join('')}</span><span class="soft small">★ the new proposal</span></div>`;
-}
-function wsChatButton(m, phone) {
-  const dot = m.ws.unread || loudDecs(m, '__ws').length ? '<i class="udot static"></i>' : '';
-  if (WSV === 'dock' || WSV === 'say') return '';
-  if (WSV === 'bar' && !phone) return `<button class="askbar" data-act="ws-chat" data-uc="ws-chat">${I('msg', 's14')}<span class="grow">Ask ${esc(m.name)}, or describe new work…</span>${dot}<kbd>⌘J</kbd></button>`;
-  return `<button class="${phone ? 'iconbtn' : 'btn btn-quiet btn-sm'} wschat-b ${S.pws ? 'on' : ''}" data-act="ws-chat" data-uc="ws-chat" aria-pressed="${!!S.pws}" aria-label="Chat with ${esc(m.name)}" title="Chat with ${esc(m.name)}">${I('msg', 's14')}${phone ? '' : 'Chat'}${dot}</button>`;
-}
-/* The workspace dashboard (2 Dec): declare the next goal or routine in one box, then see the goals as a list or a board. */
-let OVB = false;
-try { OVB = localStorage.getItem('cezar-proto-ovboard') === '1'; } catch (e) { OVB = false; }
-function setOvb(b) { OVB = b; try { localStorage.setItem('cezar-proto-ovboard', b ? '1' : '0'); } catch (e) { /* sandboxed */ } }
-const ROUTINE_RX = /^(every|each|daily|nightly|weekly|hourly|on weekdays|when|whenever)\b/i;
-function declMode() { const d = S.decl || (S.decl = { text: '', mode: '' }); return d.mode || (ROUTINE_RX.test(d.text.trim()) ? 'routine' : 'goal'); }
-function declareBox(m, phone) {
-  const d = S.decl || (S.decl = { text: '', mode: '' }); const md = declMode();
-  return `<div class="decl" data-uc="ov-declare"><textarea id="decl-input" rows="${phone ? 2 : 2}" placeholder="What next? A goal, e.g. “Make search faster”, or a routine, e.g. “Every night, check dependencies”" data-bind="decl-text" data-enter="decl-go" data-uc="decl-input">${esc(d.text)}</textarea><div class="decl-f"><span class="seg" role="radiogroup" aria-label="Declare a"><button role="radio" aria-checked="${md === 'goal'}" aria-pressed="${md === 'goal'}" data-act="decl-mode" data-v="goal" data-uc="decl-goal">${I('target', 's12')}Goal</button><button role="radio" aria-checked="${md === 'routine'}" aria-pressed="${md === 'routine'}" data-act="decl-mode" data-v="routine" data-uc="decl-routine">${I('repeat', 's12')}Routine</button></span><span class="grow"></span><button class="tbtn" data-act="decl-more" data-uc="decl-more">${md === 'goal' ? 'More options' : 'Set it up'}</button><button class="btn btn-primary btn-sm" data-act="decl-go" data-uc="decl-go">${md === 'goal' ? 'Start goal' : 'Add routine'} ${I('send', 's14')}</button></div>${S.declErr ? `<p class="ferr">${esc(S.declErr)}</p>` : ''}</div>`;
-}
 function whenFromText(t) {
   const s = t.toLowerCase(); let x;
   if ((x = /every (\d+) hours?/.exec(s))) return { k: 'every', n: Math.min(720, +x[1] * 60) };
@@ -171,47 +144,6 @@ function whenFromText(t) {
   if (/pull request|\bpr\b/.test(s) && /^when/.test(s)) return { k: 'event', ev: 'pr', poll: 5 };
   return { k: 'daily', at: '09:00' };
 }
-function declAct(a, el, m) {
-  const d = S.decl || (S.decl = { text: '', mode: '' }); const t = d.text.trim(); const md = declMode();
-  if (a === 'decl-mode') { d.mode = el.dataset.v; S.declErr = ''; return true; }
-  if (a === 'decl-go' || a === 'decl-more') {
-    if (md === 'goal') {
-      if (a === 'decl-more') { S.ng = null; ngState(m).title = t; S.decl = null; go('newgoal'); setTimeout(() => { const i = $('#ng-title'); if (i) i.focus(); }, 40); return true; }
-      if (!t) { S.declErr = 'Say what you want done, in a few words.'; return true; }
-      S.decl = null; S.declErr = ''; startGoal(m, t); S.flags.goalDeclared = true; return true;
-    }
-    if (!t && a === 'decl-go') { S.declErr = 'Say what should run, and when.'; return true; }
-    const r = newJobDraft(m, null); r.when = whenFromText(t); r.what = { k: 'ask', prompt: t.replace(ROUTINE_RX, '').replace(/^[\s,]+/, '') || '' };
-    if (r.what.prompt) r.what.prompt = r.what.prompt.charAt(0).toUpperCase() + r.what.prompt.slice(1);
-    r.t = jobName(r); syncJob(r); S.jbDraft = r; S.decl = null; S.declErr = ''; openDrawer('jobnew:__ws'); S.flags.routineDeclared = true; return true;
-  }
-  if (a === 'ov-board') { setOvb(el.dataset.v === 'board'); return true; }
-  return false;
-}
-function goalCard(m, gid) {
-  const g = m.goals[gid]; const nd = goalNeeds(m, gid);
-  return `<button class="kcard ${g.unread ? 'is-new' : ''} ${g.done ? 'done' : ''}" data-act="goal" data-id="${gid}" data-uc="kb-${gid}"><span class="kc-t">${esc(g.title)}</span><span class="kc-s">${esc(nd ? 'Next: ' + lc(g.next || 'your answer') : g.state || '')}</span><span class="kc-m soft">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's12')}${esc(g.done ? lc(g.done) : g.lastAt || '')}</span></button>`;
-}
-function goalBoard(m) {
-  const act = activeGoals(m); const dn = doneGoals(m);
-  const cols = [['Needs you', act.filter((x) => goalNeeds(m, x))], ['Working', act.filter((x) => !goalNeeds(m, x) && m.goals[x].kind !== 'ongoing')], ['Kept going', act.filter((x) => !goalNeeds(m, x) && m.goals[x].kind === 'ongoing')], ['Done', dn.slice(0, 3)]];
-  return `<div class="kboard" data-uc="ov-kanban">${cols.map(([l, ids], i) => `<div class="kcol"><h5>${l} <span class="cnt">${i === 3 ? dn.length : ids.length}</span></h5>${ids.map((x) => goalCard(m, x)).join('') || '<p class="soft small kempty">None</p>'}${i === 3 && dn.length > 3 ? `<button class="linkbtn" data-act="done-list" data-uc="ov-done">See all ${dn.length}</button>` : ''}</div>`).join('')}</div>`;
-}
-function wsOverview(m, phone) {
-  const act = activeGoals(m); const held = (W.held[m.id] || []).length; const n = m.handled.length;
-  const heads = needHeads(m); const rn = needCount(m);
-  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="hstatus">${m.paused ? `Paused ${esc(m.paused)}: running tasks finish, nothing new starts. ` : ''}${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${heads.length ? '' : rn ? `<b>${word(rn)} routine ${rn === 1 ? 'thing needs' : 'things need'} a look.</b> ` : '<b class="calm">Nothing needs you.</b> '}${act.length ? `Working on ${word(act.length, true)} ${act.length === 1 ? 'goal' : 'goals'}.` : 'No goals yet.'}${m.trunk ? ' Changes go straight to main.' : ''} Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} until you resume.` : ''}${n ? ` <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">Took care of ${word(n, true)} ${n === 1 ? 'thing' : 'things'} without asking</button>` : ''}</p>`;
-  const need = heads.length && !OVB ? `<div class="ovsec"><h4>Needs you</h4>${heads.map((d) => { const ws = d.goal === '__ws'; const g = G(m, d.goal); return `<button class="ovrow need" data-act="${ws ? 'ws-chat-open' : 'goal'}" data-id="${ws ? '' : d.goal}" data-uc="ov-need-${d.id}"><span class="dot d-wait"></span><span class="grow"><span class="ov-t">${esc(d.q)}</span><span class="ov-s">${ws ? 'In the workspace chat' : esc(g.title)}</span></span>${I('chev', 's14 soft')}</button>`; }).join('')}</div>` : '';
-  const sw = act.length + doneGoals(m).length ? `<span class="seg ovsw" role="radiogroup" aria-label="Show goals as"><button role="radio" aria-checked="${!OVB}" aria-pressed="${!OVB}" data-act="ov-board" data-v="list" data-uc="ov-list">List</button><button role="radio" aria-checked="${OVB}" aria-pressed="${OVB}" data-act="ov-board" data-v="board" data-uc="ov-board">Board</button></span>` : '';
-  const list = `${act.map((gid) => { const g = m.goals[gid]; const nd = goalNeeds(m, gid); return `<button class="ovrow ${g.unread ? 'is-new' : ''}" data-act="goal" data-id="${gid}" data-uc="ov-goal-${gid}"><span class="soft">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span><span class="grow"><span class="ov-t">${esc(g.title)}</span><span class="ov-s">${esc(g.state || '')}</span></span>${nd ? '<span class="ov-you">Needs you</span>' : `<span class="soft tm">${esc(g.lastAt || '')}</span>`}</button>`; }).join('')}${doneGoals(m).length ? `<button class="linkbtn ov-done" data-act="done-list" data-uc="ov-done">${doneGoals(m).length} done</button>` : ''}`;
-  const goals = act.length + doneGoals(m).length ? `<div class="ovsec"><div class="ovsec-h"><h4>Goals <span class="cnt">${act.length}</span></h4>${sw}</div>${OVB ? goalBoard(m) : list}</div>` : '';
-  const rts = liveRoutines(m);
-  const rtl = rts.length ? `<div class="ovsec"><button class="ovrow" data-act="routines" data-uc="ov-routines"><span class="soft">${I('repeat', 's14')}</span><span class="grow"><span class="ov-t">Routines</span><span class="ov-s">${rts.length} run on their own${rn ? ` · ${rn} to look at` : ''}</span></span>${I('chev', 's14 soft')}</button></div>` : '';
-  const backup = m.onBackup ? ` <span class="anchor"><button class="linkbtn acct-state" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account">${I('info', 's12')}on backup</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
-  const facts = `<div class="ovsec ovfacts">${projLine(m)}<p class="soft small">${m.rules.length} ${m.rules.length === 1 ? 'rule' : 'rules'} · agent ${esc(m.agents.main)} · ${esc(m.agents.mainAcct)}${backup}. <button class="linkbtn" data-act="settings" data-uc="ov-settings">Settings</button></p></div>`;
-  return `${WSV === 'say' ? sayBox(m, phone) : declareBox(m, phone)}${status}${need}${goals}${rtl}${facts}`;
-}
-
 /* ---------- Say it (2 Dec): chat and creation in one line ----------
  * You say what you want; the workspace reads it as a goal, a routine, a one-off task or a question, and shows a
  * short preview to confirm or adjust before anything starts. Questions get their answer right there. */
@@ -246,15 +178,6 @@ function sayAnswer(m, text) {
   if (/routine|job|automation|schedule/.test(s)) { const n = liveRoutines(m).length; return { text: n ? `${word(n)} routines run here; ${needCount(m) ? needCount(m) + ' need a look' : 'all fine'}. They are on the Routines page.` : 'No routines yet. Say one, like “every night, check dependencies”.' }; }
   return { text: 'Nothing here covers that yet. Say it as something to do, and I will propose a goal or a routine.' };
 }
-function sayBox(m, phone) {
-  const sv = S.say || (S.say = { text: '' });
-  const { recent, earlier } = wsThread(m);
-  const showThread = m.ws.chat.some((c) => c.who === 'you') || S.pws;
-  const msgs = S.pws ? m.ws.chat : recent;
-  const thread = showThread ? `<div class="saythread" data-uc="say-thread">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="ws-chat" data-uc="say-history">${S.pws ? 'Show only the latest' : `Earlier in this conversation (${earlier})`}</button>` : ''}<div class="conv">${msgs.map((c) => msgHTML(m, c)).join('')}</div>${loudDecs(m, '__ws').length ? `<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div>` : ''}</div>` : '';
-  const ex = !sv.text && !showThread ? `<p class="say-ex soft small">${SAY_EX.map((x, i) => `<button class="chipbtn" data-act="say-ex" data-v="${i}" data-uc="say-ex-${i}">${esc(x)}</button>`).join('')}</p>` : '';
-  return `<div class="say" data-uc="ws-say"><div class="decl"><textarea id="say-input" rows="2" placeholder="Say what you want: something to get done, something to do regularly, or a question" data-bind="say-text" data-enter="say-go" data-uc="say-input">${esc(sv.text)}</textarea><div class="decl-f"><span class="soft small">${I('bot', 's12')} I’ll suggest a goal, a routine or a task, and you confirm.</span><span class="grow"></span><button class="btn btn-primary btn-sm" data-act="say-go" data-uc="say-go" aria-label="Send">${I('send', 's14')}</button></div></div>${ex}${thread}</div>`;
-}
 function intentCard(m, c) {
   const k = c.kind; const sp = c.spec || {};
   if (c.state === 'done') return `<div class="icard done" id="m-${c.id}">${I('check-c', 's14')}<span class="grow">${esc(c.result)}</span>${c.link ? `<button class="tbtn" data-act="${c.link[0]}" ${c.link[0] === 'drawer' ? `data-v="${c.link[1]}"` : `data-id="${c.link[1]}"`} data-uc="say-open-${c.id}">Open ${I('chev', 's12')}</button>` : ''}</div>`;
@@ -276,17 +199,17 @@ function sayAct(a, el, m) {
   const sv = S.say || (S.say = { text: '' }); const id = el.dataset.id, v = el.dataset.v;
   const c = id ? m.ws.chat.find((x) => x.id === id) : null;
   switch (a) {
-    case 'say-ex': sv.text = SAY_EX[+v].replace(/’/g, '’'); setTimeout(() => { const i = $('#say-input'); if (i) i.focus(); }, 30); return true;
+    case 'say-ex': sv.text = SAY_EX[+v]; setTimeout(() => { const i = $('#ws-input'); if (i) i.focus(); }, 30); return true;
     case 'say-go': {
       const t = sv.text.trim(); if (!t) return true;
       sv.text = ''; S.flags.saySaid = true;
       post(m, '__ws', { who: 'you', text: t });
-      const k = sayKind(t);
-      if (k === 'ask') { S.flags.sayAsked = true; later(700, () => { const ans = sayAnswer(m, t); post(m, '__ws', Object.assign({ who: 'mgr', text: ans.text }, ans.link ? { link: ans.link } : {})); }); return true; }
+      const k = sayRoute(m, t);
+      if (k === 'chat') { S.flags.sayAsked = true; wsHandle(m, t); return true; }
       later(450, () => post(m, '__ws', { who: 'intent', kind: k, text: t, spec: saySpec(m, t, k), state: 'open' }));
       return true;
     }
-    case 'say-kind': if (!c || c.state !== 'open') return true; if (v === 'ask') { c.state = 'dropped'; later(500, () => { const ans = sayAnswer(m, c.text); post(m, '__ws', Object.assign({ who: 'mgr', text: ans.text }, ans.link ? { link: ans.link } : {})); }); S.flags.sayAsked = true; return true; } c.kind = v; c.spec = saySpec(m, c.text, v); S.armed = null; return true;
+    case 'say-kind': if (!c || c.state !== 'open') return true; if (v === 'ask') { c.state = 'dropped'; wsHandle(m, c.text); S.flags.sayAsked = true; return true; } c.kind = v; c.spec = saySpec(m, c.text, v); S.armed = null; return true;
     case 'say-drop': if (c) c.state = 'dropped'; return true;
     case 'say-adjust': {
       if (!c) return true;
@@ -321,35 +244,137 @@ function wsThread(m) {
   const earlier = m.ws.chat.length - recent.length;
   return { recent, earlier };
 }
+/* ---------- the workspace page (2 Dec, round 2): only what the workspace level adds ----------
+ * Goals live in the sidebar and keep their own state; the workspace page does not repeat them. It says what changed
+ * since you last looked and what needs you (a line each), takes the next thing you want, and reaches settings.
+ * Two directions, switchable on the strip: Brief (recommended) and Launcher. */
+let WSV = 'brief';
+try { WSV = localStorage.getItem('cezar-proto-wsv2') || 'brief'; } catch (e) { WSV = 'brief'; }
+if (!['brief', 'launch'].includes(WSV)) WSV = 'brief';
+function setWsv(v) { WSV = v; try { localStorage.setItem('cezar-proto-wsv2', v); } catch (e) { /* sandboxed */ } }
+const WSVS = [['brief', 'Brief', true], ['launch', 'Launcher', false]];
+const wsChatShown = () => S.view === 'home';
+function wsvSwitch() {
+  return `<div class="protosw" data-uc="wsv-switch"><span class="pt">Prototype</span><span class="soft">The workspace page as</span><span class="seg">${WSVS.map(([k, l, r]) => `<button aria-pressed="${WSV === k}" data-act="wsv" data-v="${k}" data-uc="wsv-${k}">${l}${r ? ' ★' : ''}</button>`).join('')}</span><span class="soft small">★ recommended</span></div>`;
+}
+function sayRoute(m, t) {
+  const s = t.toLowerCase();
+  const routine = /\b(every|each|nightly|daily|weekly|hourly|weekdays?)\b/.test(s) || /^(when|whenever)\b/.test(s) || /^review [\w-]+[’']s (prs|pull requests)/.test(s);
+  if (m.trunk && !routine) return 'chat';
+  if (/\b(add|connect|watch|include)\b/.test(s) && /\b(repo|repository|project)\b/.test(s)) return 'chat';
+  if (/^(always|never|don['’]?t|do not)\b/i.test(t)) return 'chat';
+  if (routine) return 'routine';
+  const k = sayKind(t);
+  if (k === 'ask') return 'chat';
+  if (k === 'task') return 'task';
+  if (activeGoals(m).some((gid) => m.goals[gid].keys && m.goals[gid].keys.test(s))) return 'chat';
+  return 'goal';
+}
+const HHMM = /^\d\d:\d\d$/;
+function changesSince(m) {
+  const since = m.seenAt || ''; const seen = {}; const out = [];
+  m.gorder.forEach((gid) => { const g = m.goals[gid]; let today = !g.chat.some((c) => c.who === 'day'); g.chat.forEach((c) => {
+    if (c.who === 'day') { today = c.text === 'Today'; return; }
+    if (!today || !c.at || !HHMM.test(c.at) || (since && c.at <= since)) return;
+    if (c.who === 'task') { const t = m.tasks[c.task]; if (t) seen[t.id] = { gid, at: c.at, k: taskState(t), text: `${t.t}: ${c.text}`, tid: t.id }; }
+    else if (c.who === 'change') { const k = m.commits[c.commit]; if (k) out.push({ gid, at: c.at, k: 'landed', text: k.revertOf ? `Reverted ${k.revertOf}` : `Landed on main: ${k.msg}` }); }
+    else if (c.who === 'rec') { const r = m.recs[c.rec]; if (r) out.push({ gid, at: c.at, k: 'routine', text: `${r.t}: ${c.text}` }); }
+  }); });
+  return [...Object.values(seen), ...out].sort((a, b) => (a.at < b.at ? 1 : -1));
+}
+function changesLine(m) {
+  const ch = changesSince(m); const n = (k) => ch.filter((x) => x.k === k).length;
+  const parts = [];
+  if (n('done')) parts.push(`${word(n('done'), true)} ${n('done') === 1 ? 'task' : 'tasks'} finished`);
+  if (n('you')) parts.push(`${word(n('you'), true)} ready for you`);
+  if (n('failed')) parts.push(`${word(n('failed'), true)} failed`);
+  if (n('running')) parts.push(`${word(n('running'), true)} in progress`);
+  if (n('landed')) parts.push(`${word(n('landed'), true)} ${n('landed') === 1 ? 'change' : 'changes'} landed`);
+  if (n('routine')) parts.push(`routines reported ${n('routine') === 1 ? 'once' : n('routine') + ' times'}`);
+  return { ch, text: parts.join(', ') };
+}
+function briefLines(m, phone) {
+  const { ch, text } = changesLine(m); const heads = needHeads(m); const rn = needCount(m);
+  const since = m.seenAt ? `Since you looked at ${esc(m.seenAt)}` : 'Today';
+  const changed = `<p class="bline" data-uc="ws-changed"><span class="bl-k">${since}</span>${ch.length ? `<button class="linkbtn" data-act="drawer" data-v="changes:${m.id}" data-uc="ws-changes">${esc(text.charAt(0).toUpperCase() + text.slice(1))}</button><button class="tbtn bl-seen" data-act="ws-seen" data-uc="ws-seen">Mark as seen</button>` : '<span class="soft">nothing new.</span>'}</p>`;
+  const needs = heads.length || rn ? `<p class="bline need" data-uc="ws-needs"><span class="bl-k">Needs you</span>${heads.slice(0, 2).map((d) => d.goal === '__ws' ? `<span class="soft">a question below</span>` : `<button class="linkbtn" data-act="goal" data-id="${d.goal}" data-uc="ov-need-${d.id}">${esc(G(m, d.goal).title)}</button>`).join(', ')}${heads.length > 2 ? ` <span class="soft">and ${word(heads.length - 2, true)} more</span>` : ''}${rn ? `${heads.length ? ' · ' : ''}<button class="linkbtn" data-act="routines" data-uc="ov-routines">${word(rn, !!heads.length)} routine ${rn === 1 ? 'thing' : 'things'}</button>` : ''}</p>` : '<p class="bline hstatus"><b class="calm">Nothing needs you.</b></p>';
+  const status = m.paused ? `<p class="bline"><span class="bl-k">Paused</span>${esc(m.paused)}: running tasks finish, nothing new starts. <button class="linkbtn" data-act="resume" data-uc="resume">Resume</button></p>` : m.sleeping ? `<p class="bline"><span class="bl-k">Asleep</span>out of tokens, ${esc(m.sleeping)}.</p>` : '';
+  return `${m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : ''}${status}${changed}${needs}`;
+}
+function wsSettingsRow(m) {
+  const rts = liveRoutines(m).length; const ms = (MSTY.find((x) => x[0] === (m.mergeStyle || 'card')) || MSTY[0])[1];
+  const chip = (uc, label, val, act, v) => `<button class="wschip" data-act="${act}" data-v="${v || ''}" data-uc="${uc}"><span class="soft">${label}</span>${val}</button>`;
+  const backup = m.onBackup ? `<span class="anchor"><button class="wschip warn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account"><span class="soft">Agent</span>on backup ${I('info', 's12')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : chip('ws-set-agent', 'Agent', esc(`${m.agents.main.split(' · ')[0]} · ${m.agents.mainAcct}`), 'ws-set', 'agents');
+  return `<div class="wsset" data-uc="ws-settings-row">${chip('ws-set-projects', 'Projects', esc(m.all ? 'all' : m.projects.length), 'ws-set', 'set-projects')}${backup}${chip('ws-set-merges', 'Merges', esc(lc(ms)), 'ws-set', 'set-merges')}${chip('ws-set-rules', 'Rules', m.rules.length, 'ws-set', 'set-rules')}${chip('ws-set-workflows', 'Workflows', wfStore().filter((w) => !w.proj || m.projects.some((p) => p[0] === w.proj)).length, 'ws-set', 'set-workflows')}${rts ? chip('ws-set-routines', 'Routines', rts, 'routines', '') : ''}${chip('ws-set-all', '', `${I('set', 's12')}All settings`, 'settings', '')}</div>`;
+}
+function sayThread(m) {
+  const { recent, earlier } = wsThread(m);
+  const show = !!S.flags.saySaid || !!S.flags.sayAsked || !m.seenAt || openDecs(m, '__ws').length > 0;
+  if (!show && !S.pws) return '';
+  const msgs = S.pws ? m.ws.chat : recent;
+  const dec = openDecs(m, '__ws').length ? `<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div>` : '';
+  return `<div class="saythread" data-uc="say-thread">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="ws-chat" data-uc="say-history">${S.pws ? 'Show only the latest' : `Earlier in this conversation (${earlier})`}</button>` : ''}<div class="conv" data-keep="conv-ws-${m.id}">${msgs.map((c) => msgHTML(m, c)).join('')}</div>${dec}</div>`;
+}
+function sayInput(m, launch) {
+  const sv = S.say || (S.say = { text: '' });
+  const ph = launch ? 'Say what you want, or search goals and settings' : 'Say what you want: something to get done, something to do regularly, or a question';
+  return `<div class="decl say-in ${launch ? 'lch-in' : ''}"><textarea id="ws-input" rows="${launch ? 1 : 2}" placeholder="${ph}" data-bind="say-text" data-enter="${launch ? 'lch-go' : 'say-go'}" data-uc="ws-input">${esc(sv.text)}</textarea>${launch ? '' : `<div class="decl-f"><span class="soft small">${I('bot', 's12')} A goal, a routine or a task comes back as a preview you confirm.</span><span class="grow"></span><button class="tbtn" data-act="new-goal" data-uc="decl-more">New goal page</button><button class="btn btn-primary btn-sm" data-act="say-go" data-uc="say-go" aria-label="Send">${I('send', 's14')}</button></div>`}</div>`;
+}
+/* Brief: two lines of news, one line to say what you want, one row of settings. */
+function briefPage(m, phone) {
+  const sv = S.say || (S.say = { text: '' });
+  const ex = !sv.text && !m.ws.chat.some((c) => c.who === 'you') ? `<p class="say-ex">${SAY_EX.slice(0, 4).map((x, i) => `<button class="chipbtn" data-act="say-ex" data-v="${i}" data-uc="say-ex-${i}">${esc(x)}</button>`).join('')}</p>` : '';
+  return `<div class="brief" data-uc="ws-brief">${briefLines(m, phone)}${sayInput(m)}${ex}${sayThread(m)}${wsSettingsRow(m)}</div>`;
+}
+/* Launcher: one line; everything the workspace offers is an item under it, filtered as you type. */
+function launchItems(m) {
+  const t = ((S.say || {}).text || '').trim(); const s = t.toLowerCase(); const items = [];
+  const SET = [['Projects', 'set-projects', 'projects repos repositories access'], ['Merge proposals', 'set-merges', 'merge merges proposals chip card'], ['Rules', 'set-rules', 'rules never always'], ['Agents and accounts', 'agents', 'agent account backup claude codex'], ['Notifications', 'set-notify', 'notify notifications'], ['Pause the workspace', 'pause', 'pause stop quiet']];
+  if (!t) {
+    const { ch, text } = changesLine(m);
+    needHeads(m).slice(0, 3).forEach((d) => items.push({ ic: 'alert', t: d.q, s: d.goal === '__ws' ? 'Needs you · here' : `Needs you · ${G(m, d.goal).title}`, act: d.goal === '__ws' ? ['ws-chat', ''] : ['goal', d.goal] }));
+    if (ch.length) items.push({ ic: 'refresh', t: text.charAt(0).toUpperCase() + text.slice(1), s: `Since you looked at ${m.seenAt || 'the start'}`, act: ['drawer', 'changes:' + m.id] });
+    if (needCount(m)) items.push({ ic: 'repeat', t: `${word(needCount(m))} routine ${needCount(m) === 1 ? 'thing' : 'things'} to look at`, s: 'Routines', act: ['routines', ''] });
+    items.push({ ic: 'target', t: 'New goal…', s: 'Type it here, or open the full goal page', act: ['new-goal', ''] });
+    items.push({ ic: 'set', t: 'Workspace settings', s: 'Projects, agents, merges, rules', act: ['settings', ''] });
+    return items.slice(0, 7);
+  }
+  const k = sayRoute(m, t);
+  const lab = { goal: ['target', `Start a goal: “${tidyTitle(t)}”`], routine: ['repeat', `Add a routine: “${tidyTitle(t)}”`], task: ['play', `Start a task: “${tidyTitle(t)}”`], chat: ['msg', `Ask ${m.name}: “${cut(t, 60)}”`] };
+  const order = [k, ...['goal', 'routine', 'task', 'chat'].filter((x) => x !== k)];
+  order.forEach((x, i) => items.push({ ic: lab[x][0], t: lab[x][1], s: i ? 'Or make it this' : 'Best fit · shows a preview first', act: ['lch-say', x] }));
+  activeGoals(m).filter((gid) => m.goals[gid].title.toLowerCase().includes(s)).slice(0, 2).forEach((gid) => items.splice(1, 0, { ic: 'chev', t: `Open “${m.goals[gid].title}”`, s: 'Goal', act: ['goal', gid] }));
+  SET.filter(([l, , kw]) => s.split(/\s+/).some((w) => w.length > 2 && (l.toLowerCase().includes(w) || kw.includes(w)))).slice(0, 2).forEach(([l, v]) => items.splice(1, 0, { ic: 'set', t: l, s: 'Workspace settings', act: ['ws-set', v] }));
+  return items.slice(0, 7);
+}
+function launchPage(m, phone) {
+  const items = launchItems(m); const sel = Math.min(S.lsel || 0, items.length - 1);
+  return `<div class="launch" data-uc="ws-launch">${sayInput(m, true)}<div class="lch" role="listbox" aria-label="What you can do">${items.map((it, i) => `<button class="lch-i ${i === sel ? 'on' : ''}" role="option" aria-selected="${i === sel}" data-act="lch-pick" data-v="${i}" data-uc="lch-${i}">${I(it.ic, 's14')}<span class="grow"><span class="lch-t">${esc(it.t)}</span><span class="lch-s">${esc(it.s)}</span></span>${i === sel ? '<kbd>↵</kbd>' : ''}</button>`).join('')}</div>${sayThread(m)}</div>`;
+}
+function wsOverview(m, phone) { return WSV === 'launch' ? launchPage(m, phone) : briefPage(m, phone); }
 function wsPage() {
   const m = M();
-  const ov = `<div class="scroll ovw" data-keep="ov-${m.id}"><div class="ov-in">${wsOverview(m)}${wsvSwitch()}</div></div>`;
-  const conv = (keep) => `<div class="conv" data-keep="${keep}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`;
-  if (WSV === 'dock') {
-    const { recent, earlier } = wsThread(m);
-    const thread = S.pws ? conv(`conv-ws-${m.id}`) : `<div class="conv dockth">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="ws-chat" data-uc="ws-history">Earlier in this chat (${earlier})</button>` : ''}${recent.map((c) => msgHTML(m, c)).join('')}</div>`;
-    return `<div class="gpage norail wspage dock"><div class="gmain">${S.pws ? `<div class="dock-h"><b>Chat with ${esc(m.name)}</b><span class="grow"></span><button class="tbtn" data-act="ws-chat" data-uc="ws-chat-close">Back to the overview</button></div>${thread}` : `${ov}<div class="dockwrap">${thread}</div>`}<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`;
-  }
-  const panel = S.pws && WSV !== 'say' ? (WSV === 'bar'
-    ? `<div class="scrim" data-act="ws-chat-close"><div class="wsbar" role="dialog" aria-label="Chat with ${esc(m.name)}" data-stop="1"><div class="wsbar-h">${I('msg', 's14')}<b>${esc(m.name)}</b><span class="soft small grow">Questions, settings and new work. New work becomes a goal.</span><kbd>Esc</kbd></div>${conv(`conv-ws-${m.id}`)}<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></div></div>`
-    : `<aside class="wschat" role="dialog" aria-label="Chat with ${esc(m.name)}"><div class="dr-h"><span class="crumb"><b>Chat with ${esc(m.name)}</b></span><button class="iconbtn" data-act="ws-chat-close" aria-label="Close" data-uc="ws-chat-close">${I('x', 's14')}</button></div>${conv(`conv-ws-${m.id}`)}<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div></aside>`) : '';
-  return `<div class="gpage norail wspage ov">${ov}${panel}</div>`;
+  return `<div class="gpage norail wspage ov"><div class="scroll ovw" data-keep="ov-${m.id}"><div class="ov-in">${wsOverview(m)}${wsvSwitch()}</div></div></div>`;
 }
 function wsAct(a, el, m) {
-  if (a === 'ws-chat') { S.pws = !S.pws; S.drawer = []; if (S.pws) { m.ws.unread = false; S.toBottom = true; S.flags.wsChatOpened = true; setTimeout(() => { const i = $('#ws-input'); if (i) i.focus(); }, 40); } return true; }
-  if (a === 'ws-chat-open') { S.pws = true; m.ws.unread = false; S.toBottom = true; S.flags.wsChatOpened = true; return true; }
+  const v = el.dataset && el.dataset.v;
+  if (a === 'ws-chat') { S.pws = !S.pws; m.ws.unread = false; S.flags.wsChatOpened = true; return true; }
+  if (a === 'ws-chat-open') { S.pws = true; m.ws.unread = false; return true; }
   if (a === 'ws-chat-close') { S.pws = false; return true; }
-  if (a === 'wsv') { setWsv(el.dataset.v); S.pws = false; S.flags['wsv-' + WSV] = true; return true; }
+  if (a === 'wsv') { setWsv(v); S.pws = false; S.lsel = 0; S.flags['wsv-' + WSV] = true; return true; }
+  if (a === 'ws-seen') { const ats = changesSince(m).map((x) => x.at).sort(); m.seenAt = ats.length ? ats[ats.length - 1] : now(); S.flags.wsSeen = true; toast('Marked as seen. New changes show here as they come.'); return true; }
+  if (a === 'ws-set') { if (v === 'agents') { act({ dataset: { act: 'gsettings', v: 'agents' } }); return true; } if (v === 'pause') { go('settings'); return true; } go('settings'); S.flags.wsSetChip = v; setTimeout(() => { const e = document.getElementById(v); if (e && e.scrollIntoView) e.scrollIntoView({ block: 'start' }); }, 40); return true; }
+  if (a === 'lch-pick' || a === 'lch-go') {
+    const items = launchItems(m); const it = items[a === 'lch-go' ? Math.min(S.lsel || 0, items.length - 1) : +v]; if (!it) return true;
+    S.lsel = 0; S.flags.lchUsed = true;
+    const [k, x] = it.act;
+    if (k === 'lch-say') { const sv = S.say || (S.say = { text: '' }); const t = sv.text.trim(); sv.text = ''; S.flags.saySaid = true; post(m, '__ws', { who: 'you', text: t }); if (x === 'chat') { S.flags.sayAsked = true; wsHandle(m, t); } else later(300, () => post(m, '__ws', { who: 'intent', kind: x, text: t, spec: saySpec(m, t, x), state: 'open' })); return true; }
+    act({ dataset: k === 'goal' ? { act: 'goal', id: x } : { act: k, v: x } }); return true;
+  }
   return false;
 }
 function phoneWsOverview(m) {
   const others = W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id])) || activeGoals(m).some((g) => goalNeeds(m, g));
-  const right = `${wsChatButton(m, true)}<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
-  if (S.pws && WSV !== 'dock' && WSV !== 'say') return { html: `${ptop(m.name, 'Chat', esc(m.name), '', false, 'ws-chat-close')}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, '__ws', 'ws') };
-  if (WSV === 'dock') {
-    const { recent, earlier } = wsThread(m);
-    if (S.pws) return { html: `${ptop(m.name, 'Chat', esc(m.name), '', false, 'ws-chat-close')}<div class="conv" data-keep="conv-ws-${m.id}">${m.ws.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, '__ws', 'ws') };
-    return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}${wsvSwitch()}<div class="dockwrap"><div class="conv dockth">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="ws-chat" data-uc="ws-history">Earlier in this chat (${earlier})</button>` : ''}${recent.map((c) => msgHTML(m, c)).join('')}</div></div></div></div>`, foot: responseArea(m, '__ws', 'ws') };
-  }
+  const right = `<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
   return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}${wsvSwitch()}</div></div>`, foot: '' };
 }

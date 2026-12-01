@@ -73,13 +73,14 @@ function phoneNow() {
 }
 function phoneTasks() {
   const all = W.morder.flatMap((id) => Object.values(W.mgrs[id].tasks).map((t) => ({ m: W.mgrs[id], t })));
-  const liveT = all.filter(({ t }) => t.st === 'running' || t.st === 'queued');
-  const wait = all.filter(({ t }) => t.st === 'waiting' || t.st === 'failed');
-  const recent = all.filter(({ t }) => !LIVE.includes(t.st) && t.st !== 'failed' && !t.day).sort((a, b) => b.t.ord - a.t.ord).slice(0, 12);
-  const row = ({ m, t }) => { const p = t.pr && m.prs[t.pr]; return `<div class="ritem" role="button" tabindex="0" data-act="p-open-task" data-id="${m.id}:${t.id}" data-uc="ptask-${t.id}"${holdAttr(`task:${m.id}:${t.id}`)}><span class="dot ${tdot(t)}"></span><span class="grow"><span class="rt">${esc(t.t)}</span><span class="sub">${p ? prChip(p) : ''}${isReview(t) ? vdPill(t) : ''}<span>${esc(m.name)} · ${tlabel(t)} ${esc(t.at)}</span></span></span></div>`; };
+  const ts = ({ t }) => taskState(t);
+  const liveT = all.filter((x) => ['running', 'queued'].includes(ts(x)));
+  const wait = all.filter((x) => ['you', 'failed'].includes(ts(x)));
+  const recent = all.filter((x) => ['done', 'cancelled', 'closed'].includes(ts(x)) && !x.t.day).sort((a, b) => b.t.ord - a.t.ord).slice(0, 12);
+  const row = ({ m, t }) => { const p = t.pr && m.prs[t.pr]; return `<div class="ritem" role="button" tabindex="0" data-act="p-open-task" data-id="${m.id}:${t.id}" data-uc="ptask-${t.id}"${holdAttr(`task:${m.id}:${t.id}`)}>${tdotH(t)}<span class="grow"><span class="rt">${esc(t.t)}</span><span class="sub">${p ? prChip(p) : ''}${isReview(t) ? vdPill(t) : ''}<span>${esc(m.name)} · ${tlabel(t)} ${esc(t.at)}</span></span></span></div>`; };
   const sec = (h, list) => (list.length ? `<div class="rsec"><h4>${h} <span class="cnt">${list.length}</span></h4>${list.map(row).join('')}</div>` : '');
   const tf = S.tfilter || '';
-  return `${ptop('', 'Tasks', tf ? `${tf === 'running' ? 'Running' : 'Waiting for you'} · <button class="linkbtn" data-act="h-tfilter" data-v="" data-uc="tasks-all">all</button>` : 'Across your workspaces', '')}<div class="scroll pbody rail ptasks-all" data-keep="p-tasks-all">${!tf || tf === 'running' ? sec('Running', liveT) : ''}${!tf || tf === 'waiting' ? sec('Waiting for you', wait) : ''}${!tf ? sec('Finished today', recent) : ''}</div>`;
+  return `${ptop('', 'Tasks', tf ? `${tf === 'running' ? 'In progress' : 'Waiting on you'} · <button class="linkbtn" data-act="h-tfilter" data-v="" data-uc="tasks-all">all</button>` : 'Across your workspaces', legendBtn('phone'))}<div class="scroll pbody rail ptasks-all" data-keep="p-tasks-all">${!tf || tf === 'running' ? sec('In progress', liveT) : ''}${!tf || tf === 'waiting' ? sec('Waiting on you or failed', wait) : ''}${!tf ? sec('Finished today', recent) : ''}</div>`;
 }
 function phoneMore() {
   const m = M() || { name: 'this workspace' };

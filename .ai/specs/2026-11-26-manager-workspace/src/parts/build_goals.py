@@ -30,6 +30,8 @@ assert JS.count('/*@START@*/') == 1
 JS = JS.replace('/*@START@*/', (P / 'start.js').read_text())
 assert JS.count('/*@ROUTINES@*/') == 1
 JS = JS.replace('/*@ROUTINES@*/', (P / 'routines.js').read_text())
+assert JS.count('/*@WORKFLOWS@*/') == 1
+JS = JS.replace('/*@WORKFLOWS@*/', (P / 'workflows.js').read_text())
 SCN = json.loads((P / 'scenarios.json').read_text())
 assert JS.count('/*@SCN@*/') == 1
 JS = JS.replace('/*@SCN@*/', 'const SCN = %s;' % json.dumps({'groups': SCN['groups'], 'chips': [{k: c[k] for k in ('id', 'grp', 'label', 'hint', 'of') if k in c} for c in SCN['chips']]}, ensure_ascii=False))
@@ -187,7 +189,10 @@ CHOICES = [
     '“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.',
     'An existing manager becomes a goal in the smallest workspace whose projects cover its own, else All projects. What it remembered becomes the goal’s own memory.',
     'Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.',
-    'Proposed 2 Dec, “Say it”: the dashboard’s one line is both the chat and the way to create. You say what you want; the workspace reads it as a goal, a routine, a one-off task or a question and shows a short preview to confirm, adjust or switch kind; a question is simply answered in place. The drawer, docked and command-bar layouts stay for comparison until one is picked.',
+    'The workspace page shows only what the workspace adds (2 Dec): what changed since you last looked and what needs you, a line each; one line to say what you want next (it comes back as a goal, routine or task preview to confirm; a question is answered in place); and one row of settings. Goals stay in the sidebar. Two directions are switchable: Brief (recommended) and Launcher, where everything is an item under one line.',
+    'One rule for every task dot: queued, in progress (also while it waits on CI or another task), waiting on you (an open question, review or draft names it), done, failed, cancelled (stopped by you or replaced), closed after inactivity (not a failure). The ⓘ by Tasks explains them.',
+    'A workflow lives in its project as a file next to the code, reviewed like code; built-ins ship with cezar. Workspace settings list every workflow of the workspace’s projects; a routine or task opens the one it runs, shows what it may do (read only, push, open pull requests, post on GitHub), and edits its steps.',
+    'Every routine run says where its result went (a goal’s chat, a pull request, a task, or nowhere if silent) and opens it.',
     'Merges are proposed as a card, as a one-line chip, or not at all: a workspace setting each goal can override. Every proposal can be dismissed and links to that setting.',
     'A workspace opens on its overview, the one place to look; its chat is one step away in a drawer (recommended over a docked box or a command bar, both switchable in the prototype). New goal opens its own definition page: the goal, when it is done, kind, projects and optional jobs.',
     'The first run starts like a chat: one big box with the agent and account as a select inside it, then every project in one list with read or write and a branch (HEAD by default). The first workspace is named after its repository, or after the owner when several of its repositories are picked.',

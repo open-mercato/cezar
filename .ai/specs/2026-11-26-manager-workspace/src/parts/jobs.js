@@ -93,7 +93,7 @@ function runOf(x) {
 const NST = { ok: 'done', fail: 'failed', run: 'running' };
 const nst = (s) => NST[s] || s;
 function runState(m, run) { const t = run.task && m.tasks[run.task]; if (!t) return nst(run.st); return t.st === 'failed' ? 'failed' : LIVE.includes(t.st) ? 'running' : 'done'; }
-const RUNDOT = { done: 'd-done', nothing: 'd-nothing', cancelled: 'd-cancel', failed: 'd-fail', running: 'd-run', queued: 'd-off' };
+const RUNDOT = { done: 'd-done', nothing: 'd-nothing', cancelled: 'd-cancelled', failed: 'd-fail', running: 'd-run', queued: 'd-off' };
 function jobStatus(m, g, r) {
   if (g && g.done) return 'paused with the goal';
   if (r.pending) return 'waiting for your yes';
@@ -147,7 +147,7 @@ function jobEditor(m, r) {
     const u = r.until;
     b = `<div class="jopts">${jopt('jb-until', 'goal', u.k === 'goal', 'Until the goal is done', 'It pauses with the goal, and reopening the goal offers to resume it.')}${jopt('jb-until', 'date', u.k === 'date', 'Until a date', '')}${jopt('jb-until', 'runs', u.k === 'runs', 'For a number of runs', '')}</div>${u.k === 'date' ? `<div class="jrow"><span class="jw">Last run on</span>${jsel('jb-udate', JDATES.map((d) => [d, d]), u.date, 'Date')}</div>` : ''}${u.k === 'runs' ? `<div class="jrow"><span class="jw">Stop after</span>${jsel('jb-uruns', JRUNS.map((n) => [n, `${n} ${n === 1 ? 'run' : 'runs'}`]), u.n, 'Runs')}</div>` : ''}${u.k !== 'goal' ? '<p class="soft small">Whichever comes first, it also pauses when the goal is done.</p>' : ''}`;
   } else if (p === 'wfsel') b = '';
-  if (p === 'what' && x.k === 'task') b += `<div class="jrow"><span class="jw">Workflow</span>${jsel('jb-wf', JWF.map(([k, h]) => [k, `${k} · ${h}`]), x.wf, 'Workflow')}</div>`;
+  if (p === 'what' && x.k === 'task') b += `<div class="jrow"><span class="jw">Workflow</span>${jsel('jb-wf', JWF.map(([k, h]) => [k, `${k} · ${h}`]), x.wf, 'Workflow')}</div>` + wfLine(m, x.wf);
   return `<div class="jedit" data-uc="jb-editor">${b}<div class="acts"><span class="grow"></span><button class="btn btn-quiet btn-sm" data-act="jb-edit-done" data-uc="jb-edit-done">Done</button></div></div>`;
 }
 function jobMore(m, r) {
@@ -158,16 +158,30 @@ function jobMore(m, r) {
     : `<p class="soft small">Answered by this goal’s manager, on ${esc(m.agents.main)}.</p>`;
   return `<div class="jmore"><label class="fl" for="jb-name">Name</label><input class="inp" id="jb-name" value="${esc(r.t)}" data-bind="jb-name" data-uc="jb-name" autocomplete="off">${agent}<p class="soft small jobmap">${x.k === 'task' ? `In cezar: an automation in ${esc(x.proj === '*' ? 'each project it watches' : x.proj)}${r.goal ? ', linked to this goal' : ''}. Its runs are tasks${wfLight(x) ? ' with no agent, so they show only here' : ' in the task panel'}.` : 'In cezar: a saved prompt of the manager (a manager job), run as its own turn.'} Reports land in ${r.goal && r.goal !== '__new' ? 'this goal’s chat' : 'the workspace chat'}.</p>${rtRaw(r)}<button class="linkbtn" data-act="jb-more" data-uc="jb-less">Fewer settings</button></div>`;
 }
+/* Where a run's result went, and a way to open it (2 Dec). */
+function runDest(m, r, x, st) {
+  const t = x.task && m.tasks[x.task];
+  if (t) return { label: `Task · ${t.t}`, html: '' };
+  const g = G(m, rgid(r)); const where = r.goal ? `“${g ? g.title : ''}”` : 'the workspace chat';
+  const prs = ((x.why || x.text || x.result || '').match(/#(\d{3,5})/g) || []).map((s) => s.slice(1));
+  const prHtml = prs.map((n) => (m.prs[n] ? prChip(m.prs[n]) : `<button class="chip-ref t-neutral" data-act="toast" data-v="In cezar this opens #${n} on GitHub." data-uc="run-pr-${n}">#${n} ${I('ext', 's12')}</button>`)).join(' ');
+  if (['cancelled', 'queued', 'running'].includes(st)) return { label: st === 'cancelled' ? 'Nothing posted' : '', html: prHtml };
+  const msg = x.msg && g && g.chat.find((c) => c.id === x.msg) ? x.msg : (g && (g.chat.slice().reverse().find((c) => c.rec === r.id && x.at && x.at.endsWith(c.at)) || {}).id);
+  const posted = r.rep === 'every' || (r.rep === 'fail' && st === 'failed');
+  if (!posted) return { label: prs.length ? `Opened ${prs.map((n) => '#' + n).join(', ')}` : r.rep === 'silent' ? 'Not posted · silent' : 'Not posted · reports only failures', html: `${prHtml}${prHtml ? ' ' : ''}<span class="soft small">${r.rep === 'silent' ? 'This routine stays silent; the result is only here.' : 'It reports only failures; the result is only here.'}</span>` };
+  return { label: `Posted in ${where}${prs.length ? ' · ' + prs.map((n) => '#' + n).join(', ') : ''}`, html: `${prHtml}${prHtml ? ' ' : ''}${msg ? `<button class="btn btn-quiet btn-sm" data-act="run-msg" data-v="${rgid(r)}|${msg}" data-uc="run-msg">Open it in ${esc(where)} ${I('chev', 's12')}</button>` : `<span class="soft small">Posted in ${esc(where)}, earlier than its chat shows.</span>`}` };
+}
 function jobHistory(m, r) {
   const runs = r.runs.slice(0, 8).map(runOf);
   const rows = runs.map((x, i) => {
     const st = runState(m, x); const open = S.jbRun === i;
     const t = x.task && m.tasks[x.task];
-    return `<div class="jrun ${open ? 'open' : ''}"><button class="jrun-h" data-act="jb-runopen" data-v="${i}" data-uc="jb-run-${i}"><span class="dot ${RUNDOT[st]}"></span><span class="soft tm">${esc(x.at || '')}</span><span class="grow">${esc(t && st === 'running' ? t.summary : x.text)}</span>${x.by ? '<span class="soft small">by you</span>' : ''}${I(t ? 'chev' : open ? 'up' : 'down', 's14 soft')}</button>${open && !t ? `<div class="jrun-b">${esc(x.why || x.result || x.text)}</div>` : ''}</div>`;
+    const d = runDest(m, r, x, st);
+    return `<div class="jrun ${open ? 'open' : ''}"><button class="jrun-h" data-act="jb-runopen" data-v="${i}" data-uc="jb-run-${i}"><span class="dot ${RUNDOT[st]}" title="${esc(OST[st] || '')}"></span><span class="soft tm">${esc(x.at || '')}</span><span class="grow"><span class="jr-t">${esc(t && st === 'running' ? t.summary : x.text)}</span><span class="jr-d soft">${esc(d.label)}</span></span>${x.by ? '<span class="soft small">by you</span>' : ''}${I(t ? 'chev' : open ? 'up' : 'down', 's14 soft')}</button>${open && !t ? `<div class="jrun-b">${x.why ? `<p>${esc(x.why)}</p>` : `<p class="jr-res">${esc(x.result || x.text)}</p>`}<p class="jr-dest">${d.html}</p></div>` : ''}</div>`;
   }).join('');
   const strip = r.hist ? `<p class="kick">The last ${Math.min(30, r.hist.length)} runs · ${recCount(m, r).toLocaleString('en')} since ${esc(r.since)}</p>${streak(r.hist)}` : r.week ? `<p class="kick">${esc(rtWeekLine(r))}</p>${rtStrip(r, 30)}` : '';
   const all = r.match && goalTasks(m, r.goal).length > 8 ? `<button class="linkbtn" data-act="rec-all" data-id="${r.id}" data-uc="dr-all">See every run</button>` : '';
-  return `<div class="jhist"><h4>Runs</h4>${strip}${rows || '<p class="soft small">Not run yet.</p>'}${all}</div>`;
+  return `<div class="jhist"><h4>Runs ${legendBtn('runs')}</h4>${strip}${rows || '<p class="soft small">Not run yet.</p>'}${all}</div>`;
 }
 function jobPage(m, r, isNew) {
   ensureJob(m, r);
@@ -210,6 +224,7 @@ function jobRun(m, r, byYou) {
     if (tid && m.tasks[tid]) { const t = m.tasks[tid]; t.st = 'done'; t.at = now(); t.summary = res; t.log.push(res); }
     if (r.hist) r.hist.unshift('p'); if (r.total) r.total++; if (r.week) { r.week.runs++; r.week.done++; }
     if (r.rep === 'every') post(m, rgid(r), tid ? { who: 'task', task: tid, text: res } : { who: 'rec', rec: r.id, text: res });
+    if (r.rep === 'every') { const gg = G(m, rgid(r)); if (gg) run.msg = gg.chat[gg.chat.length - 1].id; }
     else if (byYou) toast(r.rep === 'silent' ? 'The run passed. This job stays silent; the result is in its runs.' : 'The run passed. This job reports only failures; the result is in its runs.');
     if (r.until.k === 'runs' && r.count >= r.until.n && r.on) { r.on = false; r.ended = `Stopped after ${r.until.n} ${r.until.n === 1 ? 'run' : 'runs'}, as set.`; post(m, rgid(r), { who: 'quiet', text: `“${r.t}” ran ${r.until.n === 1 ? 'once' : r.until.n + ' times'}, as set, and stopped.` }); }
     syncJob(r);
