@@ -2813,10 +2813,9 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
 
   // Regression (blank-question bug): valid JSON that fails the ask schema used
   // to be STRIPPED from the v1 text while emitting no ask.requested — the
-  // question vanished from the transcript entirely, leaving the user nothing
-  // to answer. An invalid marker must survive as raw text (degraded but
-  // answerable) and still park the run `waiting`.
-  it('a schema-invalid CEZ:ASK stays visible in v1 text — no card will ever render it', async () => {
+  // question vanished from the transcript entirely. It must leave readable text
+  // behind (never the raw `CEZ:ASK` JSON) and still park the run `waiting`.
+  it('a schema-invalid CEZ:ASK leaves readable text, not its JSON — no card will ever render it', async () => {
     const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-invalid choose', worktree: false });
     currentId = record.id;
     await waitFor(record.id, (r) => r?.status === 'waiting');
@@ -2825,8 +2824,9 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     const rejections = events.filter((e) => e.type === 'note' && String(e.message).includes('failed validation'));
     expect(rejections).toHaveLength(1);
     expect(rejections[0]!.tone).toBe('danger'); // see the malformed case above
-    const assistantText = events.filter((e) => e.type === 'text');
-    expect(assistantText.some((e) => String(e.text).includes('CEZ:ASK {"questions":[]}'))).toBe(true);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text));
+    expect(assistantText.some((text) => text.includes('CEZ:ASK'))).toBe(false);
+    expect(assistantText.some((text) => text.includes('The question card could not be shown.'))).toBe(true);
   }, 30_000);
 
   // #936 — a payload one closing brace short used to die at `JSON.parse` and

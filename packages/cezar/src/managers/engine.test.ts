@@ -1662,14 +1662,28 @@ describe('ManagerEngine', () => {
       expect(store.messages(id).filter((m) => m.kind === 'user').map((m) => m.text)).toEqual(['Shell: Tauri']);
     });
 
-    it('leaves a malformed marker readable rather than losing the question', async () => {
+    it('shows a refused card as readable prose, never its JSON, and tells the agent next turn', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
-      backend.scripts.push(say('CEZ:ASK {"questions":[]}'));
+      const refused = { id: 'pr-2909-replies-all', about: [{ pr: 2909 }], questions: [{ header: 'Replies', question: 'Post the "drafts" on [[pr:shop/2909]]?', options: [{ label: 'Post' }] }] };
+      backend.scripts.push(say(`Drafts ready.\nCEZ:ASK ${JSON.stringify(refused)}`));
       engine.send(id, 'hi');
       await settled(engine);
       expect(assistants(id)[0]?.ask).toBeUndefined();
-      expect(assistants(id)[0]?.text).toContain('CEZ:ASK');
+      expect(assistants(id)[0]?.text).toBe('Drafts ready.\n\n**Replies** — Post the "drafts" on [[pr:shop/2909]]?\n- Post');
+      expect(store.state(id).notes.at(-1)).toMatch(/^Your last CEZ:ASK line was refused.*questions\.0\.options: /);
+    });
+
+    it('renders an 800-character question with id, about and PR markers as a card, with no refusal note', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const question = `Post these replies on [[pr:shop/2909]]? ${'1) "Thanks — fixed in the latest push." '.repeat(20)}`;
+      backend.scripts.push(say(`CEZ:ASK ${JSON.stringify({ id: 'pr-2909-replies-all', about: [{ pr: 2909 }], questions: [{ header: 'Replies', question, options: [{ label: 'Post all' }, { label: 'Edit' }] }] })}`));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]?.ask).toMatchObject({ id: 'pr-2909-replies-all', about: [{ pr: 2909 }], questions: [{ question }] });
+      expect(assistants(id)[0]?.text).toBe('');
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
     });
   });
 
