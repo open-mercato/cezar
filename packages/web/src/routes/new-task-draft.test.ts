@@ -39,7 +39,7 @@ const shot = (name = 'pasted image'): PendingAttachment => ({
   mediaType: 'image/png',
   data: 'iVBORw0KGgo=',
   preview: 'data:image/png;base64,iVBORw0KGgo=',
-  name,
+  label: name,
   isImage: true,
 })
 
@@ -286,8 +286,8 @@ describe('the new-task attachment store', () => {
     writeAttachments([shot('a.png')], null)
     writeAttachments([shot('b.png'), shot('c.png')], 'shop')
 
-    expect(readAttachments(null).map((a) => a.name)).toEqual(['a.png'])
-    expect(readAttachments('shop').map((a) => a.name)).toEqual(['b.png', 'c.png'])
+    expect(readAttachments(null).map((a) => a.label)).toEqual(['a.png'])
+    expect(readAttachments('shop').map((a) => a.label)).toEqual(['b.png', 'c.png'])
     // A project nobody has touched has nothing attached.
     expect(readAttachments('blog')).toEqual([])
 
@@ -312,7 +312,7 @@ describe('handOffComposition', () => {
     expect(handOffComposition(null, 'shop')).toEqual({ moved: true })
 
     expect(readDraft('shop').text).toBe('fix the flake')
-    expect(readAttachments('shop').map((a) => a.name)).toEqual(['screenshot.png'])
+    expect(readAttachments('shop').map((a) => a.label)).toEqual(['screenshot.png'])
     // A MOVE: the composition now exists in exactly one project, which is what keeps the
     // per-project isolation the storage keys are for actually true.
     expect(readDraft(null).text).toBe('')
@@ -345,7 +345,7 @@ describe('handOffComposition', () => {
     expect(readDraft('shop').text).toBe('already writing this')
     expect(readAttachments('shop')).toEqual([])
     expect(readDraft(null).text).toBe('from cezar')
-    expect(readAttachments(null).map((a) => a.name)).toEqual(['cezar.png'])
+    expect(readAttachments(null).map((a) => a.label)).toEqual(['cezar.png'])
   })
 
   it('refuses to clobber attachments waiting in an otherwise empty destination', () => {
@@ -356,9 +356,9 @@ describe('handOffComposition', () => {
     expect(handOffComposition(null, 'shop')).toEqual({ moved: false, reason: 'destination-busy' })
 
     expect(readDraft('shop').text).toBe('')
-    expect(readAttachments('shop').map((a) => a.name)).toEqual(['shop.png'])
+    expect(readAttachments('shop').map((a) => a.label)).toEqual(['shop.png'])
     expect(readDraft(null).text).toBe('from cezar')
-    expect(readAttachments(null).map((a) => a.name)).toEqual(['cezar.png'])
+    expect(readAttachments(null).map((a) => a.label)).toEqual(['cezar.png'])
   })
 
   it('carries an attachment pasted before a word was typed', () => {

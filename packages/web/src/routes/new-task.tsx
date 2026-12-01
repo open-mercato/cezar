@@ -48,6 +48,7 @@ import {
 } from '@open-mercato/cezar-api-client'
 import { TwinkleBackdrop } from '@/components/centered-state'
 import { Composer, type ComposerHandle } from '@/components/composer/composer'
+import { toAttachmentInput } from '@/components/composer/composer-attachments'
 import type { ComposerOptionRow } from '@/components/composer/composer-options'
 import { ComposerTips } from '@/components/composer-tips'
 import { DispatchToggle } from '@/components/dispatch-toggle'
@@ -669,7 +670,7 @@ export function NewTaskRoute() {
       })
   }
   const schedulingDisabledReason = images.length ? 'Remove attachments to schedule this task.' : deepLink.todo ? 'Tasks linked to a todo can only start now.' : health.data?.capabilities?.automations !== true ? 'Scheduling is disabled on this server.' : undefined
-  const previewTask = taskBody(draft.text, images)
+  const previewTask = taskBody(draft.text, images.map(toAttachmentInput))
   const scheduleReady = !schedulingDisabledReason && !!startChoice?.preview && Date.parse(startChoice.preview.notBefore) > Date.now() && startChoice.settingsKey === previewSettingsKey(previewTask)
   // The start-time machine runs HERE, not inside the Options panel it is picked from: a preview
   // debounce or an expiry timer must keep going while that panel is closed.

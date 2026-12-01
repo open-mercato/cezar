@@ -639,7 +639,7 @@ describe('the controlled-images seam (#939)', () => {
   const HELD: PendingAttachment = {
     mediaType: 'image/png',
     data: 'AAA',
-    name: 'restored.png',
+    label: 'restored.png',
     preview: 'data:image/png;base64,AAA',
     isImage: true,
     id: 'img1',

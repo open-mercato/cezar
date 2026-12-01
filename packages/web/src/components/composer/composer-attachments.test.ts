@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
+
+import type { AttachmentInput } from '@open-mercato/cezar-api-client'
 
 import {
   appendAttachment,
   attachmentMediaType,
+  type PendingAttachment,
   fileToPendingAttachment,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS,
@@ -189,7 +192,7 @@ describe('fileToPendingAttachment', () => {
     const file = new File([new Uint8Array([137, 80, 78, 71])], 'tiny.png', { type: 'image/png' })
     const image = await fileToPendingAttachment(file)
     expect(image.mediaType).toBe('image/png')
-    expect(image.name).toBe('tiny.png')
+    expect(image.label).toBe('tiny.png')
     expect(image.isImage).toBe(true)
     expect(image.data).toBe(btoa(String.fromCharCode(137, 80, 78, 71)))
     expect(image.preview).toBe(`data:image/png;base64,${image.data}`)
@@ -202,7 +205,7 @@ describe('fileToPendingAttachment', () => {
     const file = new File(['# hi'], 'brief.md', { type: 'text/markdown' })
     const attachment = await fileToPendingAttachment(file)
     expect(attachment.mediaType).toBe('text/markdown')
-    expect(attachment.name).toBe('brief.md')
+    expect(attachment.label).toBe('brief.md')
     expect(attachment.isImage).toBe(false)
     expect(attachment.preview).toBeUndefined()
     expect(attachment.data).toBe(btoa('# hi'))
@@ -257,7 +260,7 @@ describe('toAttachmentInput', () => {
    *  that would be noise the server has to ignore. */
   it('never sends the placeholder name a pasted image falls back to', async () => {
     const pasted = await fileToPendingAttachment(new File([new Uint8Array([137])], '', { type: 'image/png' }))
-    expect(pasted.name).toBe('pasted image')
+    expect(pasted.label).toBe('pasted image')
     expect(toAttachmentInput(pasted).name).toBeUndefined()
   })
 
@@ -269,7 +272,7 @@ describe('toAttachmentInput', () => {
    */
   it('never sends the placeholder name a nameless file falls back to either', async () => {
     const nameless = await fileToPendingAttachment(new File(['# hi'], '', { type: 'text/markdown' }))
-    expect(nameless.name).toBe('pasted.md')
+    expect(nameless.label).toBe('pasted.md')
     expect(nameless.originalName).toBeUndefined()
     expect(toAttachmentInput(nameless)).toEqual({ mediaType: 'text/markdown', data: btoa('# hi') })
   })
@@ -294,5 +297,16 @@ describe('untyped clipboard images', () => {
     const intake = screenFiles([fakeFile({ type: '', name: 'image.png' })], 0)
     expect(intake.accepted).toHaveLength(1)
     expect(intake.rejected).toEqual([])
+  })
+})
+
+describe('PendingAttachment vs the wire shape (#989)', () => {
+  it('is not assignable to AttachmentInput, so toAttachmentInput is the only way across', () => {
+    expectTypeOf<PendingAttachment>().not.toMatchTypeOf<AttachmentInput>()
+    const chip: PendingAttachment = { mediaType: 'text/plain', data: 'x', label: 'pasted.md', isImage: false }
+    // @ts-expect-error a chip's label must not ride the wire in place of `name`
+    const wire: AttachmentInput = chip
+    expect(toAttachmentInput(chip)).toEqual({ mediaType: 'text/plain', data: 'x' })
+    void wire
   })
 })

@@ -347,7 +347,7 @@ describe('useDraft', () => {
     const pasted: PendingAttachment = {
       mediaType: 'image/png',
       data: 'AAA',
-      name: 'shot.png',
+      label: 'shot.png',
       preview: 'data:image/png;base64,AAA',
       isImage: true,
     }
