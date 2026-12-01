@@ -104,7 +104,7 @@ import {
   worktreeDiff,
   worktreeShortstat,
 } from '../git-worktree.ts';
-import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
+import { commentOnIssue, commentOnPr, fetchGithubRefStatus, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
 import { createDraftPr } from '../server/pr.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
@@ -942,6 +942,17 @@ interface MonitoringPrWatch {
 }
 /** Reads a PR's watch fingerprint (`fetchPrWatchFingerprint`); `null` when it cannot tell. */
 export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | null>;
+/** What the forge says a bare task number is (#2587); `undefined` when it cannot tell. */
+export type RefKindProbe = (repoRoot: string, number: number) => Promise<'pr' | 'issue' | undefined>;
+/** Issues and PRs share one numbering space, so the cached ref-status lookup files the number
+ *  under what it really is, whichever list asked. */
+export const fetchRefKind: RefKindProbe = async (repoRoot, number) => {
+  const answer = await fetchGithubRefStatus(repoRoot, { prs: [number] }).catch(() => null);
+  if (!answer?.available) return undefined;
+  if (number in answer.prs) return 'pr';
+  if (number in answer.issues) return 'issue';
+  return undefined;
+};
 /** Consecutive unchanged checks before a wake-up runs anyway (#2040): a park on a PR run may be
  *  waiting on something the fingerprint cannot see, so it still gets a turn every ~30 min at 5. */
 export const MONITORING_PR_QUIET_CHECKS = 5;
@@ -1838,6 +1849,7 @@ export class RunManager {
 
   /** See the constructor option of the same name. */
   private readonly prWatchProbe: PrWatchProbe;
+  private readonly refKindProbe: RefKindProbe;
   private readonly hosted: () => boolean;
   private readonly parkOnAuth: boolean;
 
@@ -1870,6 +1882,8 @@ export class RunManager {
       branchNameWaitMs?: number;
       /** Reads a monitored PR's fingerprint (#2040); tests inject a fake forge. */
       prWatchProbe?: PrWatchProbe;
+      /** Tells a bare task number's kind (#2587); tests inject a fake forge. */
+      refKindProbe?: RefKindProbe;
       /** A hosted cockpit (`capabilities().localHandoff` false): `bypassPermissions` stays off. */
       hosted?: () => boolean;
       /** Park a rejected login for a reconnect (spec 2026-11-18-inline-account-reconnect). Off for a
@@ -1882,6 +1896,7 @@ export class RunManager {
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
     this.prWatchProbe = options.prWatchProbe ?? fetchPrWatchFingerprint;
+    this.refKindProbe = options.refKindProbe ?? fetchRefKind;
     this.projectId = options.projectId;
     this.secrets = options.secrets ?? new SecretStore();
     this.semaphore = options.semaphore ?? new WorkspaceSemaphore();
@@ -2434,6 +2449,7 @@ export class RunManager {
         ...(refs.issueNumber !== undefined ? { issueNumber: refs.issueNumber } : {}),
       });
     }
+    this.settleRefKind(run.id, input.task, refs.ambiguousNumber);
     const binding = input.scheduledLaunch?.binding ?? input.deferredBinding;
     if (binding) {
       this.store.updateRun(run.id, {
@@ -5829,7 +5845,22 @@ export class RunManager {
       ...(refs.prNumber !== undefined ? { prNumber: refs.prNumber } : {}),
       ...(refs.issueNumber !== undefined ? { issueNumber: refs.issueNumber } : {}),
     });
+    this.settleRefKind(runId, task, refs.ambiguousNumber);
     return true;
+  }
+
+  /**
+   * A bare `#N` gets its kind from the forge, never from the namer's guess (#2587). Fire-and-forget,
+   * and only where the namer runs, since this replaces its guess. Writes nothing when the forge
+   * cannot tell, when the prompt changed meanwhile, or when a marker owns that kind.
+   */
+  private settleRefKind(runId: string, task: string, number: number | undefined): void {
+    if (number === undefined || !autoNamingActive()) return;
+    void this.refKindProbe(this.repoRoot, number).then((kind) => {
+      const run = this.store.getRun(runId);
+      if (!kind || !run || run.task !== task || run.markerRefs?.[kind] !== undefined) return;
+      this.store.updateRun(runId, kind === 'pr' ? { prNumber: number } : { issueNumber: number });
+    }).catch(() => undefined);
   }
 
   /**
