@@ -220,6 +220,22 @@ describe('OutcomeCard — three states', () => {
     expect(document.querySelector('[data-slot="thread-footer"]')?.textContent).toContain('waiting for your answer')
   })
 
+  it('offers Mark as done only on an idle-closed run, and posts to mark-done (#2053)', async () => {
+    const idle = run('failed', { idleClosedAt: '2026-11-11T12:06:23.000Z' })
+    renderUi(<OutcomeCard run={idle} thread={reduceThread(EVENTS)} footer={footerFor(idle)} />)
+    const fetchMock = vi.mocked(globalThis.fetch)
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as done' }))
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/runs/r1/mark-done') && init?.method === 'POST')).toBe(true),
+    )
+    cleanup()
+    for (const other of [run('failed'), run('done'), run('review'), run('cancelled')]) {
+      renderUi(<OutcomeCard run={other} thread={reduceThread(EVENTS)} footer={footerFor(other)} />)
+      expect(screen.queryByRole('button', { name: 'Mark as done' })).toBeNull()
+      cleanup()
+    }
+  })
+
   it('the thread ends in the card for a closed run', async () => {
     renderUi(<ThreadView run={run('review', { diffStat: { adds: 2, dels: 1, files: 1 } })} thread={reduceThread(EVENTS)} />)
     await waitFor(() => expect(document.querySelector('[data-slot="outcome-card"]')).not.toBeNull())

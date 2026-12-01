@@ -6050,6 +6050,15 @@ export function createAppParts(deps: ServerDeps) {
       return c.json({ finished: true });
     })
 
+    // "Mark as done" (#2053): an idle-closed run was in fact finished; settles like Finish.
+    .post('/runs/:id/mark-done', paramZodValidator(runIdParamSchema), async (c) => {
+      const { store, manager } = c.get('project');
+      const { id } = c.req.valid('param');
+      if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
+      if (!(await manager.markDone(id))) return c.json({ error: 'only an idle-closed task can be marked as done' }, 409);
+      return c.json({ done: true as const });
+    })
+
     .post('/runs/:id/switch-agent', paramZodValidator(runIdParamSchema), jsonZodValidator(switchRunAgentInputSchema), async (c) => {
       if (!managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
         return c.json({ error: 'switch-agent is available only to a cezar manager' }, 403);
