@@ -3,7 +3,8 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { openCommandPalette } from '@/components/command-palette'
-import { HostUsageWidget } from '@/components/host-usage-widget'
+import { useHostTransport } from '@/api/host-usage'
+import { PhoneHostUsageWidget } from '@/components/host-usage-widget'
 import { ThemeToggle } from '@/components/theme-toggle'
 
 import { NewViewPage } from './new-view-shell'
@@ -35,6 +36,8 @@ function Row({ icon, children, to, onClick, slot }: { icon: ReactNode; children:
  */
 export function PhoneMore() {
   const switchView = useSwitchView()
+  // The meters sample this computer; a hosted cockpit reads them from Settings instead.
+  const local = useHostTransport() === 'local'
   const { workspaces } = useWorkspaces()
   const remembered = rememberedWorkspace()
   const workspace = workspaces.find((candidate) => candidate.id === remembered) ?? workspaces[0]
@@ -47,10 +50,12 @@ export function PhoneMore() {
           <span className="block text-label text-muted-foreground">You can come back any time</span>
         </span>
       </button>
-      <div className="border-b border-border px-1 py-3" data-slot="more-host">
-        <p className="mb-1.5 text-label text-soft-foreground">This machine</p>
-        <HostUsageWidget />
-      </div>
+      {local ? (
+        <div className="border-b border-border px-1 py-3" data-slot="more-host">
+          <p className="mb-1.5 text-label text-soft-foreground">This machine</p>
+          <PhoneHostUsageWidget />
+        </div>
+      ) : null}
       <Row icon={<BotIcon aria-hidden="true" />} to="/settings/global/agents">Agents and accounts</Row>
       <Row icon={<SearchIcon aria-hidden="true" />} onClick={() => openCommandPalette()}>Search everything</Row>
       {workspace ? (
