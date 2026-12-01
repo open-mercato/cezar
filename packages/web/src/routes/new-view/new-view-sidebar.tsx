@@ -1,5 +1,5 @@
 import { BotIcon, CheckIcon, PlusIcon, RepeatIcon, SearchIcon, SettingsIcon, SmartphoneIcon, TargetIcon } from 'lucide-react'
-import { memo, useMemo } from 'react'
+import { memo, useMemo, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { useManagers } from '@/api/managers'
@@ -142,7 +142,7 @@ function GoalRow({ goal, to, current, onNavigate }: { goal: ShellGoal; to: strin
 }
 
 /** `needs`: something behind the row waits on the user (prototype `.grow-btn.is-need`): the row and its count read stronger. */
-function SubRow({ to, current, icon, label, count, needs, onNavigate }: { to: string; current: boolean; icon: React.ReactNode; label: string; count?: number | string | undefined; needs?: boolean; onNavigate?: (() => void) | undefined }) {
+function SubRow({ to, current, icon, label, count, needs, onNavigate }: { to: string; current: boolean; icon: ReactNode; label: string; count?: number | string | undefined; needs?: boolean; onNavigate?: (() => void) | undefined }) {
   return (
     <Link to={to} onClick={onNavigate} aria-current={current ? 'page' : undefined} className={cn(SUB_ROW, current ? 'bg-muted text-foreground' : needs ? 'font-medium text-foreground' : 'text-muted-foreground')}>
       <span className="text-soft-foreground">{icon}</span>

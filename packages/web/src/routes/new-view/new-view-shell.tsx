@@ -18,6 +18,8 @@ import { NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, rememberedW
 
 /** Phone layout: compact width, or the native shell at any width (as Classic decides). */
 const NewViewPhoneContext = createContext(false)
+/** The shell provides it; tests use it to render a page as the phone would. */
+export const NewViewPhoneProvider = NewViewPhoneContext.Provider
 
 export function useNewViewPhone(): boolean {
   return useContext(NewViewPhoneContext)
@@ -220,9 +222,7 @@ export function currentTab(pathname: string): TabId {
  * were in; inside a workspace, up to the list of workspaces.
  */
 export function managerTabHref(pathname: string, remembered: string | null): string {
-  if (workspaceIdOf(pathname) !== null) return NEW_VIEW_HOME
-  if (currentTab(pathname) !== 'manager') return remembered ? workspacePath(remembered) : NEW_VIEW_HOME
-  return NEW_VIEW_HOME
+  return currentTab(pathname) !== 'manager' && remembered ? workspacePath(remembered) : NEW_VIEW_HOME
 }
 
 /** The phone tab bar (prototype `phoneBar()`): Now · Tasks · Manager · More. */

@@ -1,4 +1,4 @@
-import { CheckIcon, CircleDotIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SettingsIcon, SparklesIcon, TargetIcon } from 'lucide-react'
+import { CircleDotIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SettingsIcon, SparklesIcon, TargetIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useParams } from 'react-router'
 
@@ -11,7 +11,7 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals } from './goals-source'
-import { NewViewPage, useNewViewPhone } from './new-view-shell'
+import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
 import { useWorkspaces } from './new-view-sidebar'
 import { NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
@@ -145,15 +145,22 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
       </NewViewPage>
     )
   }
-  const pages: Record<Exclude<WorkspacePage, 'brief' | 'goal'>, { title: string; icon: ReactNode; text: string }> = {
-    'new-goal': { title: 'New goal', icon: <TargetIcon />, text: 'Say what you want done; it comes back as a goal you confirm.' },
-    routines: { title: 'Routines', icon: <RepeatIcon />, text: 'Manager jobs and project automations as one list, one line per goal.' },
-    done: { title: 'Done goals', icon: <CheckIcon />, text: 'Goals you finished, with what they produced.' },
-    settings: { title: 'Settings', icon: <SettingsIcon />, text: 'Projects, agent, merge proposals, rules, routines and the workflows of each project.' },
-  }
-  const { title, text } = pages[page]
+  return <WorkspaceSubPage workspace={workspace} page={page} />
+}
+
+const SUB_PAGES: Record<Exclude<WorkspacePage, 'brief' | 'goal'>, { title: string; text: string }> = {
+  'new-goal': { title: 'New goal', text: 'Say what you want done; it comes back as a goal you confirm.' },
+  routines: { title: 'Routines', text: 'Manager jobs and project automations as one list, one line per goal.' },
+  done: { title: 'Done goals', text: 'Goals you finished, with what they produced.' },
+  settings: { title: 'Settings', text: 'Projects, agent, merge proposals, rules, routines and the workflows of each project.' },
+}
+
+/** A workspace's sub-page placeholder, under the workspace crumb its real page will have. */
+function WorkspaceSubPage({ workspace, page }: { workspace: ManagerSummary; page: keyof typeof SUB_PAGES }) {
+  const { title, text } = SUB_PAGES[page]
+  const crumb = useWorkspaceCrumb(workspace.id, title)
   return (
-    <NewViewPage title={title} subtitle={workspace.name} back={upToWorkspace} slot={`new-view-${page}-page`}>
+    <NewViewPage {...crumb} back={{ to: workspacePath(workspace.id), label: workspace.name }} slot={`new-view-${page}-page`}>
       <Coming title={title} text={text} />
     </NewViewPage>
   )
