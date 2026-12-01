@@ -182,6 +182,7 @@ import type {
   UiState,
   WorkflowsResponse,
   WorkspaceConfigResponse,
+  WorkspaceQueueResponse,
   WorkspaceUiState,
   SkillsUpdateState,
   SelfUpdateDevelopment,
@@ -3048,6 +3049,15 @@ export async function cancelScheduledSelfUpdate(): Promise<SelfUpdateStatus> {
     await cez.api.v1.workspace['self-update'].scheduled.$delete({}),
     '/workspace/self-update/scheduled',
   )
+}
+
+/** The workspace queue pause and how many tasks wait (#2542). */
+export async function getWorkspaceQueue(opts?: ReadOptions): Promise<WorkspaceQueueResponse> {
+  return unwrap(await cez.api.v1.workspace.queue.$get({}, init(opts)), '/workspace/queue')
+}
+
+export async function putWorkspaceQueue(paused: boolean): Promise<WorkspaceQueueResponse> {
+  return unwrap(await cez.api.v1.workspace.queue.$put({ json: { paused } }), '/workspace/queue')
 }
 
 /** Partial update — absent keys stay untouched; answers the merged config. A `projectsDir`

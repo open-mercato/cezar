@@ -12,6 +12,7 @@ import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } f
 import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
 import { createPrEndMemory, prEndLookup, type PrEndMemory } from '../attention/pr-ends.ts';
 import { createAttentionAnnouncer, createAttentionService } from '../attention/service.ts';
+import { workspaceQueueUpdateSchema } from '@open-mercato/cezar-contract';
 import { deleteExpiredArchivedInputSchema, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
 import { deleteExpiredArchivedTasks } from '../runs/archived-cleanup.ts';
 import {
@@ -4182,6 +4183,22 @@ export function createAppParts(deps: ServerDeps) {
   // ---- chained family: workspace settings + GUI prefs (workspace-level) ----
   const workspaceConfigRoutes = new Hono<ProjectApiEnv>()
     .get('/workspace/config', async (c) => c.json(workspaceConfigBody(await loadWorkspaceConfig())))
+
+    // Queue pause (#2542): running tasks finish, no new queued task starts; persisted in resources.
+    .get('/workspace/queue', async (c) => c.json({
+      paused: deps.semaphore?.queuePaused() ?? false,
+      queued: deps.semaphore?.queuedCount() ?? 0,
+    }))
+    .put('/workspace/queue', jsonZodValidator(workspaceQueueUpdateSchema), async (c) => {
+      const { paused } = c.req.valid('json');
+      try {
+        if (deps.semaphore) await deps.semaphore.setQueuePaused(paused);
+        else await mergeWriteWorkspaceConfig((config) => { config.resources.queuePaused = paused; });
+      } catch (err) {
+        return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      }
+      return c.json({ paused, queued: deps.semaphore?.queuedCount() ?? 0 });
+    })
 
     // Live host totals for a REMOTE cockpit (spec `.ai/specs/2026-09-20-host-resource-telemetry.md`):
     // the local cockpit gets them pushed over the `host` topic, but a remote one opens no

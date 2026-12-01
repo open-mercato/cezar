@@ -196,6 +196,65 @@ describe('workspace semaphore across RunManagers (step 2.5)', () => {
     });
   });
 
+  describe('queue pause (#2542)', () => {
+    it('lets the running task finish, holds a new one in order, and resume starts it', async () => {
+      const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 2 } });
+      const { store, manager } = project('cez-pause-', semaphore);
+      const busy = manager.startRun(SLOW, { task: 'already running' });
+      await waitFor(() => store.getRun(busy.id)?.status === 'running', 'the running task');
+      await semaphore.setQueuePaused(true);
+
+      const late = manager.startRun(INSTANT, { task: 'queued while paused' });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(store.getRun(late.id)?.status).toBe('queued');
+      expect(semaphore.queuedCount()).toBe(1);
+
+      // The running task is never stopped; the held one still waits after a slot frees.
+      await waitFor(() => settled.includes(store.getRun(busy.id)?.status ?? ''), 'the running task to finish');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(store.getRun(late.id)?.status).toBe('queued');
+
+      await semaphore.setQueuePaused(false);
+      await waitFor(() => settled.includes(store.getRun(late.id)?.status ?? ''), 'the held task to run');
+    }, 30_000);
+
+    it('never holds a dispatched child, a continuation or a Start now run', () => {
+      const semaphore = new WorkspaceSemaphore({ initial: { queuePaused: true, maxParallel: 2 } });
+      const { store, manager } = project('cez-pause-child-', semaphore);
+      const internals = manager as unknown as { heldByPause(run: ReturnType<typeof store.createRun>): boolean };
+      const parent = store.createRun({ title: 'parent', workflow: 'quick-task', task: 't', steps: [] });
+      const child = store.createRun({ title: 'child', workflow: 'quick-task', task: 't', steps: [] });
+      store.updateRun(child.id, { status: 'queued', dispatch: { rootRunId: parent.id, parentRunId: parent.id } });
+      const fresh = store.createRun({ title: 'fresh', workflow: 'quick-task', task: 't', steps: [] });
+      store.updateRun(fresh.id, { status: 'queued' });
+      expect(internals.heldByPause(store.getRun(child.id)!)).toBe(false);
+      expect(internals.heldByPause(store.getRun(fresh.id)!)).toBe(true);
+      // A recovered mid-workflow run (a step already past pending) is in-flight work: never held.
+      const recovered = store.createRun({ title: 'recovered', workflow: 'quick-task', task: 't', steps: [{ id: 'a', name: 'a', kind: 'agent' }, { id: 'b', name: 'b', kind: 'agent' }] });
+      store.updateStep(recovered.id, 'a', { status: 'done' });
+      store.updateRun(recovered.id, { status: 'queued' });
+      expect(internals.heldByPause(store.getRun(recovered.id)!)).toBe(false);
+      // A graph run interrupted in its first node: recovery reset every step to pending, the cursor stays.
+      const graph = store.createRun({ title: 'graph', workflow: 'quick-task', task: 't', steps: [{ id: 'n', name: 'n', kind: 'agent' }] });
+      store.updateRun(graph.id, { status: 'queued', graphState: { loops: {}, taken: [], cursor: 'n' } });
+      expect(internals.heldByPause(store.getRun(graph.id)!)).toBe(false);
+      for (const id of [graph.id, recovered.id, parent.id, child.id, fresh.id]) store.updateRun(id, { status: 'cancelled' });
+    });
+
+    it('persists the pause in the workspace config and defaults to not paused', async () => {
+      const { loadWorkspaceConfig } = await import('../workspace/config.ts');
+      expect((await loadWorkspaceConfig()).resources.queuePaused).toBe(false);
+      const semaphore = new WorkspaceSemaphore();
+      await semaphore.setQueuePaused(true);
+      expect((await loadWorkspaceConfig()).resources.queuePaused).toBe(true);
+      const restarted = new WorkspaceSemaphore();
+      await restarted.refresh();
+      expect(restarted.queuePaused()).toBe(true);
+      await semaphore.setQueuePaused(false);
+      expect((await loadWorkspaceConfig()).resources.queuePaused).toBe(false);
+    });
+  });
+
   afterEach(async () => {
     // Settle everything before tearing the fixtures down: cancel whatever is
     // still live and wait for terminal statuses, so no check-step child or

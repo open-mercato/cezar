@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toaster'
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
+import { QueuePauseRow } from './queue-pause-row'
 import { CardNote, FormRow, SettingsCard, useSavedFlash } from './form-row'
 
 /**
@@ -121,6 +122,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   return (
     <div data-slot="resources-section" className="flex flex-col gap-5">
       <SettingsCard id="limits" title="Limits">
+        <QueuePauseRow />
+
         <FormRow
           saved={savedFor('maxParallel')}
           label="Max parallel tasks"

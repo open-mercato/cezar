@@ -1892,6 +1892,7 @@ export class RunManager {
       refreshQueueReasons: () => this.refreshQueueReasons(),
       activeRuns: () => this.store.listRuns().filter((r) => RESTART_SENSITIVE.has(r.status) && !isIdleParked(r)).length,
       restartBlockers: () => this.restartBlockers(),
+      queuedCount: () => this.queue.length,
     });
     this.lifecycle = new WorktreeLifecycleCoordinator(repoRoot, store, {
       semaphore: this.semaphore,
@@ -2536,10 +2537,34 @@ export class RunManager {
    * restart until it reports), and a run the user told to Start now.
    */
   private heldForRestart(run: RunRecord): boolean {
-    return this.semaphore.restartGate.holding
-      && !this.pendingContinuations.has(run.id)
+    return this.semaphore.restartGate.holding && this.heldFromAdmission(run);
+  }
+
+  /**
+   * The ONE admission hold for a pause (#2542) and a pending restart: a NEW queued task waits and
+   * keeps its place. A continuation, a dispatched child of a running root (its parent waits on it)
+   * and a run told to Start now still go through — a pause drains, it never strands work in flight.
+   */
+  private heldFromAdmission(run: RunRecord): boolean {
+    return !this.pendingContinuations.has(run.id)
       && !run.dispatch?.parentRunId
       && !this.startNowRequested.has(run.id);
+  }
+
+  /**
+   * A pause holds only work never admitted. A run with a step already past `pending` was started
+   * before — restart recovery re-queues it through `pendingJobs`, not `pendingContinuations` — and
+   * the pause persists across restarts, so holding it would strand a task that must finish. The
+   * restart gate needs no such exemption: its hold ends with the restart that recovers these runs.
+   * A started graph walk keeps `graphState.cursor` through recovery's reset of steps to pending.
+   * Runs recovered before any agent session ("had not reached its agent session", worktree setup)
+   * stay held on purpose: no agent work exists to finish, so they are still plain queued tasks.
+   */
+  private heldByPause(run: RunRecord): boolean {
+    return this.semaphore.queuePaused()
+      && this.heldFromAdmission(run)
+      && run.graphState?.cursor === undefined
+      && run.steps.every((step) => step.status === 'pending');
   }
 
   /**
@@ -2729,7 +2754,7 @@ export class RunManager {
         const defaultRunner = anyHold ? (await loadConfig(this.repoRoot)).defaultRunner : undefined;
         const startable = (id: string): boolean => {
           const queued = this.store.getRun(id);
-          if (queued && this.heldForRestart(queued)) return false;
+          if (queued && (this.heldForRestart(queued) || this.heldByPause(queued))) return false;
           // Busy is a soft limit: "Start now" overrides it as it overrides `maxParallel`.
           if (routedBusy.has(id) && !this.startNowRequested.has(id)) return false;
           if (queued && anyHold && accountHeldFor(queued, holds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(id)?.workflow)) return false;
@@ -4843,7 +4868,7 @@ export class RunManager {
     }
     if (this.queue.length === 0) return;
     // A pending restart holds the queue on purpose; cancelling it pumps every manager.
-    if (this.semaphore.restartGate.holding) return;
+    if (this.semaphore.restartGate.holding || this.semaphore.queuePaused()) return;
     if (this.busySlots() > 0 || this.starting.size > 0) return;
     if (this.semaphore.busy() > 0) return;
     // A future deadline is a real reason to sit still: that timer will fire and pump.

@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DEFAULT_IDLE_TIMEOUT_MINUTES, DEFAULT_MONITORING_WAKE_MINUTES, loadWorkspaceConfig } from './config.ts';
+import { DEFAULT_IDLE_TIMEOUT_MINUTES, DEFAULT_MONITORING_WAKE_MINUTES, loadWorkspaceConfig, mergeWriteWorkspaceConfig } from './config.ts';
 import { RestartGate } from './restart-gate.ts';
 
 /**
@@ -47,6 +47,8 @@ export interface WorkspaceResourceLimits {
   monitoringWakeIntervalMinutes?: number | null;
   /** Resume a run stopped by a provider usage limit when that limit resets. Default ON. */
   autoResumeOnUsageLimit?: boolean;
+  /** Queue pause (#2542): no NEW queued task is admitted. Absent reads as not paused. */
+  queuePaused?: boolean;
   /** Per-task process-tree memory ceiling in MiB; null = no limit. */
   memoryLimitMb: number | null;
   /**
@@ -129,6 +131,8 @@ export interface SemaphoreParticipant {
    *  queued and not held by a pending restart. Waiting-on-the-user runs are not among them.
    *  Optional for stubs; absent blocks nothing. */
   restartBlockers?(): string[];
+  /** Runs sitting in this manager's queue (the pause indicator's "N waiting"). Optional for stubs. */
+  queuedCount?(): number;
 }
 
 const DEFAULT_LIMITS: WorkspaceResourceLimits = {
@@ -158,6 +162,7 @@ async function loadResourceLimits(): Promise<WorkspaceResourceLimits> {
     idleTimeoutMinutes: resources.idleTimeoutMinutes,
     monitoringWakeIntervalMinutes: resources.monitoringWakeIntervalMinutes,
     autoResumeOnUsageLimit: resources.autoResumeOnUsageLimit,
+    queuePaused: resources.queuePaused,
     memoryLimitMb: resources.memoryLimitMb,
     projectLimits,
   };
@@ -275,6 +280,28 @@ export class WorkspaceSemaphore {
    *  written before the key existed) reads as ON — the shipped default. */
   autoResumeOnUsageLimit(): boolean {
     return this.limits.autoResumeOnUsageLimit ?? true;
+  }
+
+  /** Whether the workspace queue is paused (#2542). The ONE answer every admission path reads. */
+  queuePaused(): boolean {
+    return this.limits.queuePaused ?? false;
+  }
+
+  /** Runs waiting in any project's queue. */
+  queuedCount(): number {
+    let total = 0;
+    for (const participant of this.participants) total += participant.queuedCount?.() ?? 0;
+    return total;
+  }
+
+  /** Persist the pause in `~/.cezar/config.json` and apply it. Resuming pumps every queue. */
+  async setQueuePaused(paused: boolean): Promise<void> {
+    await mergeWriteWorkspaceConfig((config) => {
+      config.resources.queuePaused = paused;
+    });
+    // Apply even if the re-read fails, so the toggle the user just made is never ignored.
+    this.limits = { ...this.limits, queuePaused: paused };
+    await this.refresh();
   }
 
   /** Cached per-task memory ceiling (MiB), or null for no limit. */
