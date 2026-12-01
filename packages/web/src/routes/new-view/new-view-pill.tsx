@@ -2,6 +2,7 @@ import { ArrowLeftIcon, SparklesIcon } from 'lucide-react'
 
 import { useSidebarNavigate } from '@/components/app-shell'
 import { Button } from '@/components/ui/button'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 
@@ -59,5 +60,23 @@ export function TryNewViewEntry() {
         <span className="block truncate text-meta text-muted-foreground">Workspaces and goals · preview</span>
       </span>
     </button>
+  )
+}
+
+/** The folded rail's way in: the same switch as `TryNewViewEntry`, as one icon. */
+export function TryNewViewRailEntry() {
+  const switchView = useSwitchView()
+  return (
+    <IconTooltip label="Try the new view · preview" side="right">
+      <button
+        type="button"
+        data-slot="rail-try-new-view"
+        aria-label="Try the new view"
+        onClick={() => switchView('new')}
+        className="flex size-8 shrink-0 items-center justify-center rounded-md text-violet outline-none transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
+        <SparklesIcon className="size-4" aria-hidden="true" />
+      </button>
+    </IconTooltip>
   )
 }

@@ -164,6 +164,8 @@ export type AppShellProps = {
   /** Classic's "Try the new view" row (spec 2026-11-26-manager-workspace) — a slot: it writes the
    *  ui-state query. Under the mode switch, in the desktop sidebar and the phone drawer alike. */
   newViewEntry?: ReactNode
+  /** The same way in for the folded icon rail: one icon under the mode switch. */
+  newViewRail?: ReactNode
   /** Feeds the header shown while the sidebar is an icon rail. Absent: the header names the repo
    *  and offers no switch. */
   projectSwitcher?: ProjectSwitcher | null
@@ -293,6 +295,7 @@ export const AppShell = React.memo(function AppShell({
   managerRail,
   managerHeads,
   newViewEntry,
+  newViewRail,
   projectSwitcher = null,
 }: AppShellProps) {
   const { pathname, search } = useLocation()
@@ -413,6 +416,7 @@ export const AppShell = React.memo(function AppShell({
     managerSidebar,
     managerRail,
     newViewEntry,
+    newViewRail,
   }
 
   const desktop = useDesktopShell()
@@ -615,6 +619,7 @@ type NavProps = {
   managerSidebar?: ReactNode
   managerRail?: ReactNode
   newViewEntry?: ReactNode
+  newViewRail?: ReactNode
 }
 
 /** The switch's props from the nav's: one place decides what each half carries. */
@@ -747,6 +752,7 @@ function SidebarIconRail({
       )}
       {/* The folded Projects | Manager switch: two stacked icons above the nav, Manager with its dot. */}
       {managersAvailable ? <ModeRailSwitch {...modeSwitchProps(props)} /> : null}
+      {managersAvailable ? props.newViewRail : null}
       {managerMode ? (
         // Manager mode mirrors its expanded sidebar: the way to add one, then the managers.
         <>

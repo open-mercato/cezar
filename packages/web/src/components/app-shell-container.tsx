@@ -37,7 +37,7 @@ import { MANAGER_NOW_PATH, countLive, managerNowEntries } from '@/routes/manager
 import { useManagerModeTelemetry } from '@/lib/manager-telemetry'
 import { pageTitleContext, preloadManagerRoutes } from '@/routes'
 import { NewViewShell } from '@/routes/new-view/new-view-shell'
-import { TryNewViewEntry } from '@/routes/new-view/new-view-pill'
+import { TryNewViewEntry, TryNewViewRailEntry } from '@/routes/new-view/new-view-pill'
 import { isNewViewPathname } from '@/routes/new-view/paths'
 import { useViewPreferenceSync } from '@/routes/new-view/view-preference'
 
@@ -298,6 +298,7 @@ const ClassicShellContainer = memo(function ClassicShellContainer({ children }: 
   const managerRail = useMemo(() => <ManagerRail />, [])
   const managerHeads = useMemo(() => <ManagerHeads />, [])
   const newViewEntry = useMemo(() => <TryNewViewEntry />, [])
+  const newViewRail = useMemo(() => <TryNewViewRailEntry />, [])
   const connectPhone = useMemo(() => <ConnectPhoneLink />, [])
   const phonesLink = useMemo(() => <PhonesLink />, [])
   const phonesRail = useMemo(() => <PhonesLink rail />, [])
@@ -362,6 +363,7 @@ const ClassicShellContainer = memo(function ClassicShellContainer({ children }: 
         managerRail={managerRail}
         managerHeads={managerHeads}
         newViewEntry={newViewEntry}
+        newViewRail={newViewRail}
         projectSwitcher={projectSwitcher}
       >
         {children}
