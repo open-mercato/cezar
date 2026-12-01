@@ -152,3 +152,7 @@
 .nvob .d-wait{background:var(--pending,#fbbf24)}
 .nvob .d-you{background:var(--info,#93c5fd)}
 .nvob .d-off{background:transparent;box-shadow:inset 0 0 0 1.5px var(--soft-foreground)}
+.nvob.is-phone .frp.found{flex-wrap:nowrap}
+.nvob.is-phone .frp.found .frp-pick{flex-basis:auto}
+.nvob.is-phone .frp.found .frp-pick .soft{display:none}
+.nvob.is-phone .frp.found .frp-c{padding:0}
