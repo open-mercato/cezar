@@ -313,4 +313,39 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       engine.dispose();
     }
   });
+  it('settles a goal reply a restart cut off, like the Classic chat', () => {
+    const goal = goalsStore.create('m1', { title: 'Ship checkout' }, '2026-12-01T10:00:00.000Z');
+    goalsStore.appendUserMessage('m1', goal.id, 'What is left?', '2026-12-01T10:01:00.000Z');
+    goalsStore.persistMessage('m1', goal.id, {
+      id: 'cut', seq: 1, at: '2026-12-01T10:01:01.000Z', kind: 'assistant', turn: 'chat', text: 'Half a rep', commands: [], streaming: true,
+    });
+
+    // A fresh store: the process that streamed it is gone, and its live overlay with it.
+    const reloaded = new GoalsStore(() => {});
+    const engine = new ManagerEngine({
+      store: managerStore,
+      goalsStore: reloaded,
+      emit: () => {},
+      projects: async () => [],
+      github: {
+        list: async () => ({ available: false, prs: [], issues: [] }),
+        refStatus: async () => ({ available: false, reason: 'offline', recheckAfterMs: null }),
+      },
+      defaultRunner: async () => 'claude',
+      accountError: async () => null,
+      request: () => new Response('{}', { status: 200 }),
+      costVisible: () => false,
+    });
+    try {
+      expect(engine.recover()).toBe(true);
+      const messages = reloaded.allMessages('m1', goal.id);
+      const cut = messages.find((message) => message.id === 'cut');
+      expect(cut?.kind === 'assistant' && cut.streaming).toBe(false);
+      expect(cut?.kind === 'assistant' && cut.stopped).toBe(true);
+      expect(messages.at(-1)).toMatchObject({ kind: 'notice', text: 'cezar restarted during this reply.' });
+      expect(managerStore.messages('m1')).toEqual([]);
+    } finally {
+      engine.dispose();
+    }
+  });
 });

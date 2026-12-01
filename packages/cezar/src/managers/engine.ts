@@ -786,7 +786,21 @@ export class ManagerEngine {
       }
     }
     if (!answering && messages.at(-1)?.kind === 'user') this.addNotice(id, 'cezar restarted before answering this. Send it again if you still need it.');
+    this.sweepGoals(id);
     this.collapseDuplicateCards(id);
+  }
+
+  /** Goal threads persist their streaming placeholder too: settle what a dead process left. */
+  private sweepGoals(id: string): void {
+    const { goalsStore } = this.deps;
+    if (!goalsStore) return;
+    for (const goal of goalsStore.list(id)) {
+      for (const message of goalsStore.allMessages(id, goal.id)) {
+        if (message.kind !== 'assistant' || !message.streaming) continue;
+        this.publishGoal(id, goal.id, { ...message, streaming: false, stopped: true }, true);
+        this.publishGoal(id, goal.id, { id: randomUUID(), seq: goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'notice', text: 'cezar restarted during this reply.' }, true);
+      }
+    }
   }
 
   dispose(): void {
@@ -1821,7 +1835,8 @@ export class ManagerEngine {
       return 'limited';
     }
     const body = alertBody(judgement);
-    if (body) this.alert(id, base, body, judgement.important ? 'message' : 'question');
+    // `alert` gates on the Classic chat's read state; a goal thread's seq is its own counter.
+    if (body && !goalId) this.alert(id, base, body, judgement.important ? 'message' : 'question');
     const heard = !result.error && !turn.stopped;
     // A turn that got through proves the limit lifted (or the account changed).
     if (!goalId && heard && kind === 'chat') this.clearResume(id, false);
@@ -2597,7 +2612,7 @@ export class ManagerEngine {
     const goal = goalId && goalsStore ? goalsStore.get(id, goalId) : undefined;
     const goalPreamble = goalId && goalsStore
       ? sessionPreamble(
-          goalsStore.allMessages(id, goalId),
+          goalsStore.allMessages(id, goalId).filter((message) => !(message.kind === 'assistant' && message.streaming)),
           (goal?.taskRefs ?? []).map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`),
         )
       : undefined;

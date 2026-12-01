@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -109,5 +109,22 @@ describe('GoalsStore', () => {
     const after = JSON.parse(readFileSync(filePath, 'utf8')) as { goals: Array<Record<string, unknown>> };
     expect(after.goals[0]?.futureKey).toBe('keep-me');
     expect(after.goals[0]?.title).toBe('Updated title');
+  });
+  it('writes nothing for a deleted goal, so a new goal reusing its slug starts clean', () => {
+    const g = store.create('m1', { title: 'Ship checkout' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'hello', '2026-12-01T10:01:00Z');
+    expect(store.remove('m1', g.id)).toBe(true);
+
+    // A turn still in flight for the deleted goal keeps publishing and saves its session.
+    const late = { id: 'late', seq: 1, at: '2026-12-01T10:02:00Z', kind: 'assistant' as const, turn: 'chat' as const, text: 'late', commands: [] };
+    store.setLiveMessage('m1', g.id, { ...late, streaming: true });
+    store.persistMessage('m1', g.id, { ...late, streaming: false });
+    store.saveSession('m1', g.id, 'old-session', 'claude|');
+    expect(existsSync(store.goalDir('m1', g.id))).toBe(false);
+
+    const again = store.create('m1', { title: 'Ship checkout' }, '2026-12-01T10:03:00Z');
+    expect(again.id).toBe(g.id);
+    expect(store.allMessages('m1', again.id)).toEqual([]);
+    expect(store.session('m1', again.id)).toEqual({});
   });
 });

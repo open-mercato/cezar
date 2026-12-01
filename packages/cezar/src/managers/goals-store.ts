@@ -453,6 +453,9 @@ export class GoalsStore {
   }
 
   saveSession(managerId: string, goalId: string, sessionId: string, sessionKey: string): void {
+    // A turn outliving its goal must not recreate the directory: ids are title slugs, so a new
+    // goal with the same title would inherit the session.
+    if (!this.get(managerId, goalId)) return;
     const dir = this.goalDir(managerId, goalId);
     this.ensureDir(dir);
     atomicWriteJsonSync(this.sessionPath(managerId, goalId), { sessionId, sessionKey });
@@ -514,12 +517,14 @@ export class GoalsStore {
 
   setLiveMessage(managerId: string, goalId: string, message: ManagerMessage): ManagerMessage {
     const safe = redactDeep(message, this.secrets) as ManagerMessage;
-    this.live.set(this.liveKey(managerId, goalId, safe.id), safe);
+    if (this.get(managerId, goalId)) this.live.set(this.liveKey(managerId, goalId, safe.id), safe);
     return safe;
   }
 
+  /** A deleted goal's in-flight turn writes nothing (see `saveSession`). */
   persistMessage(managerId: string, goalId: string, message: ManagerMessage): ManagerMessage {
     const safe = redactDeep(message, this.secrets) as ManagerMessage;
+    if (!this.get(managerId, goalId)) return safe;
     const key = this.liveKey(managerId, goalId, safe.id);
     if (safe.kind === 'assistant' && safe.streaming) this.live.set(key, safe);
     else this.live.delete(key);

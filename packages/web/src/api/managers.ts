@@ -483,17 +483,9 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
   if (before?.status === 'working' && manager && manager.status !== 'working') {
     void refreshManagerChat(queryClient, id).catch(() => {})
     void queryClient.invalidateQueries({
-      predicate: (query) => {
-        const key = query.queryKey
-        return (
-          key.length === 6 &&
-          key[0] === 'workspace' &&
-          key[1] === 'managers' &&
-          key[2] === id &&
-          key[3] === 'goals' &&
-          key[5] === 'messages'
-        )
-      },
+      queryKey: goalQueryKeys.list(id),
+      // Every goal's thread (`goalQueryKeys.messages`), not the list, details or memory.
+      predicate: (query) => query.queryKey.at(-1) === 'messages',
     })
   }
 }
