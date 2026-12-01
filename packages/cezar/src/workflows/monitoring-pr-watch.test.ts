@@ -11,6 +11,8 @@ import {
   MONITORING_PR_PROBE_TIMEOUT_MS,
   MONITORING_PR_QUIET_CHECKS,
   RunManager,
+  type BaseCiProbe,
+  type BaseCiVerdict,
   type PrWatchProbe,
 } from './run.ts';
 import type { WorkflowDef } from './types.ts';
@@ -42,15 +44,17 @@ describe('a monitoring wake-up on a watched PR', () => {
   let savedSwitch: string | undefined;
   let fingerprint: string | null;
   let probes: number[];
+  let base: BaseCiVerdict | null;
 
   const boot = (probe: PrWatchProbe = async (_root, pr) => {
     probes.push(pr);
     return fingerprint;
-  }) => {
+  }, baseCiProbe: BaseCiProbe = async () => base) => {
     manager?.dispose();
     manager = new RunManager(store, repoRoot, {
       semaphore: new WorkspaceSemaphore({ initial: { monitoringWakeIntervalMinutes: 5 } }),
       prWatchProbe: probe,
+      baseCiProbe,
     });
   };
 
@@ -68,6 +72,7 @@ describe('a monitoring wake-up on a watched PR', () => {
     currentId = undefined;
     fingerprint = 'pending';
     probes = [];
+    base = null;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
   });
 
@@ -244,4 +249,45 @@ describe('a monitoring wake-up on a watched PR', () => {
     expect(wakes(id)).toEqual([`automatic monitoring wake-up (1/${MAX_AUTO_CONTINUES})`]);
     expect(probes).toEqual([]);
   }, 60_000);
+
+  // spec 2026-12-01-base-branch-ci-status: a PR red because of its base gets a turn when the base is fixed.
+  describe('the base branch turning green', () => {
+    const greenWake = (n: number) => `automatic monitoring wake-up (${n}/${MAX_AUTO_CONTINUES}): base branch main turned green`;
+
+    it('wakes once when the base goes from failing to passing, even with the PR unchanged', async () => {
+      base = { branch: 'main', state: 'failing' };
+      boot();
+      const id = await startMonitor();
+      await tick(id);
+      expect(wakes(id)).toEqual([]);
+      base = { branch: 'main', state: 'passing' };
+      await tick(id);
+      expect(wakes(id)).toEqual([greenWake(2)]);
+      // The woken turn re-parked on a green base; that is the baseline now.
+      await tick(id);
+      expect(wakes(id)).toHaveLength(1);
+    }, 60_000);
+
+    it.each([
+      ['a base that turns red', { branch: 'main', state: 'passing' }, { branch: 'main', state: 'failing' }],
+      ['a different base branch', { branch: 'main', state: 'failing' }, { branch: 'release/v1', state: 'passing' }],
+      ['an unreadable base', { branch: 'main', state: 'failing' }, null],
+    ] as const)('stays quiet on %s', async (_name, before, after) => {
+      base = before;
+      boot();
+      const id = await startMonitor();
+      base = after;
+      await tick(id);
+      expect(wakes(id)).toEqual([]);
+      expect(quietChecks(id)).toHaveLength(1);
+    }, 60_000);
+
+    it('never asks about the base for a run with no PR', async () => {
+      let asked = 0;
+      boot(undefined, async () => { asked += 1; return base; });
+      const id = await startMonitor('mock:monitoring-sticky watch the build');
+      await tick(id);
+      expect(asked).toBe(0);
+    }, 60_000);
+  });
 });
