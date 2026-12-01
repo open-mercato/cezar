@@ -1,4 +1,4 @@
-import { CircleDotIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
+import { CircleDotIcon, ListChecksIcon, PlusIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useParams } from 'react-router'
 
@@ -18,6 +18,7 @@ import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
 import { NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
+import { WorkspaceBrief } from './workspace-brief'
 
 /** Every new-view page. Mounted under `/w/*` and `/ws/*` by `AppRoutes`; later stack PRs replace the placeholders. */
 export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
@@ -130,11 +131,7 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
         back={{ to: NEW_VIEW_HOME, label: 'Workspaces' }}
         slot="new-view-workspace-page"
       >
-        <Coming title="The workspace page" text="What changed since you looked, what needs you, and one line to say what you want next.">
-          <Button asChild variant="outline" size="sm">
-            <Link to={`/manager/${encodeURIComponent(workspace.id)}`}><MessageSquareIcon aria-hidden="true" />Open its chat</Link>
-          </Button>
-        </Coming>
+        <WorkspaceBrief workspace={workspace} />
       </NewViewPage>
     )
   }
