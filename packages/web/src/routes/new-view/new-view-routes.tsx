@@ -14,6 +14,7 @@ import { useWorkspaceGoals } from './goals-source'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
 import { useWorkspaces } from './new-view-sidebar'
+import { NewViewTasksTab } from './new-view-tasks-tab'
 import { NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
 
@@ -23,7 +24,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
     <Routes>
       <Route index element={<NewViewHome />} />
       <Route path="now" element={<PlaceholderTab title="Now" icon={<CircleDotIcon />} text="What needs you, across your workspaces." />} />
-      <Route path="tasks" element={<PlaceholderTab title="Tasks" icon={<ListChecksIcon />} text="Every task across your workspaces, one status rule for all of them." />} />
+      <Route path="tasks" element={<NewViewTasksTab />} />
       <Route path="more" element={<MoreTab />} />
       <Route path="*" element={<Navigate to={NEW_VIEW_HOME} replace />} />
     </Routes>
