@@ -1384,25 +1384,32 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 .rfact{display:inline-flex;align-items:center;gap:6px}
 .rfact .sel{height:26px}
 .rt-acts{margin-top:14px;gap:16px}
-.ovsec.rt-inside .rgl-h{padding:10px 6px}
-.lane-next{margin:-6px 0 12px}
-.lanes{position:relative}
-.lane-axis{position:relative;height:18px;margin-left:34%;font-size:11px;color:var(--soft-foreground)}
-.lane-axis span{position:absolute;top:0;white-space:nowrap}.lane-axis .now{color:var(--violet);transform:translateX(-50%)}
-.lane{border-top:1px solid var(--border)}
-.lane-h{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;padding:10px 4px;cursor:pointer;text-align:left;color:var(--foreground)}
-.lane-h:hover{background:var(--muted)}
-.lane-l{width:34%;flex:none;display:flex;flex-direction:column;gap:2px;min-width:0}
-.lane-l .rgl-t{max-width:100%}.lane-l .rflag{align-self:flex-start}
-.lane-l .rgl-s{font-size:12px}
-.lane-t{position:relative;flex:1;height:26px;border-radius:6px;background:color-mix(in srgb,var(--foreground) 3%,transparent)}
-.lane-t i{position:absolute;top:7px;width:3px;height:12px;border-radius:1px;transform:translateX(-50%)}
-.lane-now{position:absolute;top:-4px;bottom:-4px;width:1.5px;background:var(--violet);opacity:.7}
-.lane-ev{position:absolute;right:4px;top:5px;display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--soft-foreground)}
-.lane-key{display:flex;gap:10px;align-items:center;margin:12px 0 0;flex-wrap:wrap}
-.lane-key i{display:inline-block;width:4px;height:12px;border-radius:1px;margin-right:-6px}
 .pframe .rt-in{padding:12px 14px 30px}
 .pframe .rgl-t{max-width:48%}.pframe .rgl-h .rstrip{display:none}
 .pframe .rr-r{display:none}
-.pframe .lane-h{flex-direction:column;align-items:stretch}.pframe .lane-l{width:auto}.pframe .lane-axis{margin-left:0}
 .pframe .rgl-b{padding-left:8px}
+
+/* workspace dashboard (2 Dec): declare box, goals as list or board */
+.decl{border:1px solid var(--border);border-radius:14px;background:var(--card);margin:4px 0 18px}
+.decl:focus-within{border-color:color-mix(in srgb,var(--violet) 55%,var(--border))}
+.decl textarea{display:block;width:100%;border:0;background:transparent;outline:none;resize:none;padding:13px 16px 4px;font:inherit;font-size:15px;line-height:1.5;color:var(--foreground)}
+.decl-f{display:flex;align-items:center;gap:10px;padding:6px 8px 8px 10px}
+.decl-f .seg button{display:inline-flex;align-items:center;gap:5px;font-size:12px;padding:3px 9px}
+.decl-f .tbtn{font-size:13px}
+.decl-f .btn{gap:6px}
+.decl .ferr{padding:0 16px 10px}
+.ovsec-h{display:flex;align-items:center;gap:10px;margin:0 0 6px}.ovsec-h h4{margin:0;flex:1}
+.ovsw button{font-size:12px;padding:2px 9px}
+.kboard{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.kcol{display:flex;flex-direction:column;gap:8px;min-width:0;background:color-mix(in srgb,var(--foreground) 3%,transparent);border-radius:12px;padding:10px}
+.kcol h5{font-size:12px;font-weight:600;color:var(--soft-foreground);margin:0 0 2px}
+.kcard{display:flex;flex-direction:column;gap:4px;text-align:left;border:1px solid var(--border);background:var(--card);border-radius:10px;padding:9px 10px;cursor:pointer;color:var(--foreground)}
+.kcard:hover{border-color:color-mix(in srgb,var(--violet) 40%,var(--border))}
+.kc-t{font-size:13.5px;font-weight:500}
+.kcard.is-new .kc-t{font-weight:700}
+.kc-s{font-size:12px;color:var(--muted-foreground);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.kc-m{display:inline-flex;align-items:center;gap:5px;font-size:11.5px}
+.kcard.done{opacity:.7}
+.kempty{margin:2px 0}
+.acct-state{display:inline-flex;align-items:center;gap:4px;color:var(--pending-strong);text-decoration:none}
+.pframe .kboard{grid-template-columns:1fr}

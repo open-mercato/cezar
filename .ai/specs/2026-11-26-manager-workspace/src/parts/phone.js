@@ -37,9 +37,9 @@ function phoneList() {
     const row = `<button class="mrow prow-w ${cls}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}" aria-current="${cur}"${holdAttr(`ws:${id}`)}>${avatar(36, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span><span class="ln">${esc(mgrLine(m))}</span></span>${I('msg', 's14 soft')}</button>`;
     if (!cur) return row;
     const dn = doneGoals(m);
-    return row + `<div class="pgoals">${activeGoals(m).map((gid) => goalRow(m, gid)).join('')}${dn.length ? `<button class="pgoal sub" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's14')}</span><span class="grow"><span class="pg-t">Done</span></span><span class="soft tm">${dn.length}</span></button>` : ''}<button class="pgoal add sub" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's14')}</span><span class="grow">New goal</span></button></div>`;
+    return row + `<div class="pgoals">${activeGoals(m).map((gid) => goalRow(m, gid)).join('')}${dn.length ? `<button class="pgoal sub" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's14')}</span><span class="grow"><span class="pg-t">Done</span></span><span class="soft tm">${dn.length}</span></button>` : ''}</div>`;
   }).join('');
-  const right = `<button class="iconbtn" data-act="new-goal" data-uc="list-new-goal" aria-label="New goal" title="New goal">${I('plus')}</button><button class="iconbtn" data-act="palette" data-uc="search" aria-label="Search everything">${I('search')}</button>`;
+  const right = `<button class="iconbtn" data-act="palette" data-uc="search" aria-label="Search everything">${I('search')}</button>`;
   return `<div class="ptop"><span class="ptitle-c">${lockup()}</span><div class="pright">${right}</div></div><div class="scroll pbody"><div class="plist">${rows}</div><button class="mrow prow-w" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button></div>`;
 }
 function phoneGoal(m) {
@@ -102,7 +102,7 @@ function phoneView0() {
   else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
   else if (S.view === 'done') html = `${ptop(m.name, 'Done goals', '', '')}${doneList(m, true)}`;
   else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
-  else if (S.view === 'routines') html = `${ptop(m.name, rtPlace(), '', '')}${routinesPage(true)}`;
+  else if (S.view === 'routines') html = `${ptop(m.name, 'Routines', '', '')}${routinesPage(true)}`;
   else if (S.view === 'newgoal') html = `${ptop(m.name, 'New goal', '', '')}${newGoalPage(true)}`;
   else { const r = phoneWsOverview(m); html = r.html; foot = r.foot; }
   return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>${bar}`;

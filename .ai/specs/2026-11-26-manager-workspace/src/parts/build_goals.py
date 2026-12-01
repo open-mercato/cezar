@@ -7,6 +7,7 @@ Outdirs after --deploy get the prototype control bar (parts/devbar.html): the de
 To drop the bar, delete devbar.html, DEVBAR and with_devbar.
 """
 import html
+import json
 import pathlib
 import re
 import sys
@@ -29,6 +30,9 @@ assert JS.count('/*@START@*/') == 1
 JS = JS.replace('/*@START@*/', (P / 'start.js').read_text())
 assert JS.count('/*@ROUTINES@*/') == 1
 JS = JS.replace('/*@ROUTINES@*/', (P / 'routines.js').read_text())
+SCN = json.loads((P / 'scenarios.json').read_text())
+assert JS.count('/*@SCN@*/') == 1
+JS = JS.replace('/*@SCN@*/', 'const SCN = %s;' % json.dumps({'groups': SCN['groups'], 'chips': [{k: c[k] for k in ('id', 'grp', 'label', 'hint', 'of') if k in c} for c in SCN['chips']]}, ensure_ascii=False))
 ROUND1 = (P / 'round1-index.html').read_text()
 DEVBAR = (P / 'devbar.html').read_text()
 DESIGN = (P / 'design.html').read_text()
@@ -47,7 +51,10 @@ PHONE = 'manager-goals-phone.html'
 # Mirrors UC in goals.js; the smoke test fails when an id here is unknown there, or the reverse.
 USE_CASES = [
     ('Start', [
-        ('newgoal', 'Define a new goal', 'New goal opens its own page: the goal, when it is done, one-off or recurring, projects and optional jobs.'),
+        ('declare-goal', 'Declare a goal from the dashboard', 'The workspace dashboard starts with one box: say what you want done, Start goal.'),
+        ('declare-routine', 'Declare a routine from the dashboard', '“Every night, …” switches the box to Routine and opens it as a sentence to adjust.'),
+        ('goal-board', 'See the goals as a board', 'Goals as a list or a board: needs you, working, kept going, done.'),
+        ('newgoal', 'Define a new goal', 'More options on the dashboard opens the full goal page: the goal, when it is done, kind, projects, optional routines.'),
         ('first-ready', 'Start from nothing, agent signed in', 'Starts like a chat: a big box with the agent and account as a select inside it; one project list with read or write and a branch each; the workspace is named after the repository or its owner.'),
         ('first', 'Start from nothing, sign in first', 'The very first start with no agent signed in: sign in first, with one button, then one outcome and its projects; the goal opens on its own chat.'),
         ('ob-tasks', 'Existing user, first visit: tasks and projects', 'cezar proposes arranging your projects and tasks into one default workspace. Set it up, or set it up yourself.'),
@@ -122,9 +129,6 @@ USE_CASES = [
     ]),
     ('Routines', [
         ('maint-routines', 'A maintenance instance with 20 routines', 'One line per goal: what its routines achieved this week, a strip of recent runs, a flag when something needs a look.'),
-        ('rt-digest', 'Routines as a goal digest (recommended)', 'A Routines page: one line per goal, routines one click away, machinery two.'),
-        ('rt-inside', 'Routines inside each goal', 'No separate place: the overview and each goal’s panel carry its routines.'),
-        ('rt-lanes', 'Routines as day lanes', 'One lane per goal, yesterday to tonight: what ran, how it went, what runs next.'),
         ('rt-depcheck', 'A nightly dependency check', 'A check with no agent: its runs stay on the routine.'),
         ('rt-prby', 'Auto-review pull requests from one author', 'A plain trigger, “when deps-bot opens a pull request”; the raw event one step away.'),
         ('rt-changelog', 'A weekly changelog draft', 'A routine that serves the workspace itself, moved under a goal.'),
@@ -156,6 +160,8 @@ USE_CASES = [
         ('pnav-tabs', 'Phone: tab bar, hold for shortcuts', 'The phone’s navigation: the app’s tabs; tap opens, press and hold a tab or a row for its shortcuts.'),
     ]),
 ]
+# The panel and the index follow scenarios.json: one chip per distinct screen (2 Dec).
+USE_CASES = [(g, [(c['id'], c['label'], c['desc']) for c in SCN['chips'] if c['grp'] == g]) for g in SCN['groups']]
 
 # The model every screen follows (round 3c). Shown above the prototype's controls; not part of the design.
 TERMS = [
@@ -183,7 +189,7 @@ CHOICES = [
     'Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.',
     'A workspace opens on its overview, the one place to look; its chat is one step away in a drawer (recommended over a docked box or a command bar, both switchable in the prototype). New goal opens its own definition page: the goal, when it is done, kind, projects and optional jobs.',
     'The first run starts like a chat: one big box with the agent and account as a select inside it, then every project in one list with read or write and a branch (HEAD by default). The first workspace is named after its repository, or after the owner when several of its repositories are picked.',
-    'Jobs and automations are one concept to the user: a routine. Each serves a goal (or the workspace itself) and says what its runs achieved (pull requests opened and merged, alerts and issues fixed, or nothing to do), with a strip of recent runs. Cancelled and failed runs are explained in plain words; routines that do the same thing are flagged with an offer to merge them. Turning a routine on is an approval. Three ways to see them are switchable; the recommended one is the goal digest: a Routines page with one line per goal.',
+    'Jobs and automations are one concept to the user: a routine. Each serves a goal (or the workspace itself) and says what its runs achieved (pull requests opened and merged, alerts and issues fixed, or nothing to do), with a strip of recent runs. Cancelled and failed runs are explained in plain words; routines that do the same thing are flagged with an offer to merge them. Turning a routine on is an approval. They live on one Routines page with one line per goal (the goal digest, chosen 1 Dec over showing them inside each goal or as day lanes).',
     'Goals are tracked against what they asked for: when the outcome looks reached, the manager proposes closing the goal; a done goal shows why and offers Reopen goal.',
     'A light check is an automation whose workflow has only check steps (no agent). Its runs show on the job, not in the goal’s All tasks; Classic still lists them as runs.',
     'A question in the workspace chat that belongs to no goal is answered by its manager, with no task.',
@@ -294,7 +300,7 @@ def index_page():
 <h2>Routines: jobs and automations as one thing</h2>
 <p>cezar schedules work in three ways today: a <b>manager’s saved job</b> (<code>cez manager job add --name … --every &lt;minutes&gt; "&lt;prompt&gt;"</code>: a prompt the manager itself runs as a model turn on an interval, proposed and approved in the chat, stored with the manager); a <b>project automation</b> (<code>cez automation</code>: a schedule or a GitHub/tracker event that launches a task with a workflow, created paused, enabling is an approval, optionally reporting to a manager); and checks, which are not a scheduler of their own but workflow check steps (shell commands, no agent) inside such a task.</p>
 <p><b>The job model (30 Nov): a job is owned by its goal, not by a project, and reads as one sentence with editable parts: when → what runs → how it reports → until.</b> <i>When</i> is every N minutes or hours, daily, weekdays or weekly at a time, once at a set time, or an event (a review requested works today; a pull request opening and CI failing are shown as coming later). <i>What runs</i> is one target: <b>ask the manager</b> (a prompt answered in the goal’s chat, no task and no worktree, the cheapest; this is today’s manager saved job) or <b>run a task</b> (one project, one workflow, an optional skill; the agent and effort follow the workspace unless the job overrides them; this is today’s project automation). <i>How it reports</i> is after every run, only on failure, or silent, always into the goal’s chat. <i>Until</i> is the goal being done (the default), a date, or a number of runs. When the goal closes its jobs pause and turn gray; reopening the goal asks whether to resume them. Under the hood an ask job maps to a manager saved job and a task job to an automation linked to the goal; what still needs cezar: a goal id on both, and an end condition. A light check (the smoke test) is a task job whose workflow has only check steps, so its runs stay on the job.</p>
-<p><b>Routines (1 Dec).</b> To the user a manager job and a project automation are both “something that runs on its own”, so the manager view calls both a <b>routine</b> and shows, in one sentence, who owns it (the workspace’s manager, or a project), what starts it (a schedule, or a GitHub event written in plain words, such as “when someone asks me for a review”, with the raw event one step away), what it does, where its results land (the chat, failures only, or silent) and its state (on, paused, waiting for your yes, last run failed). Each routine serves a goal, or the workspace itself. The stress case is a maintenance workspace with 15 automations and a few manager jobs: one line per goal says what its routines achieved this week, with a strip of recent runs; a flag names what needs a look, such as runs cancelled because a run takes longer than its interval, a stuck run, a failed run explained, or three routines that keep picking the same alerts (with Merge into one). Three variants are switchable on the page: <b>Goal digest</b> (recommended: one Routines page, one line per goal, routines one click away, machinery two), <b>Inside each goal</b> (no page of its own: the overview and each goal’s panel carry them) and <b>Day lanes</b> (a Schedule page with one lane per goal, yesterday to tonight).</p>
+<p><b>Routines (1 Dec).</b> To the user a manager job and a project automation are both “something that runs on its own”, so the manager view calls both a <b>routine</b> and shows, in one sentence, who owns it (the workspace’s manager, or a project), what starts it (a schedule, or a GitHub event written in plain words, such as “when someone asks me for a review”, with the raw event one step away), what it does, where its results land (the chat, failures only, or silent) and its state (on, paused, waiting for your yes, last run failed). Each routine serves a goal, or the workspace itself. The stress case is a maintenance workspace with 15 automations and a few manager jobs: one line per goal says what its routines achieved this week, with a strip of recent runs; a flag names what needs a look, such as runs cancelled because a run takes longer than its interval, a stuck run, a failed run explained, or three routines that keep picking the same alerts (with Merge into one). They live on one <b>Routines</b> page: one line per goal, routines one click away, machinery two (the goal digest; chosen on 1 Dec over showing them inside each goal or as day lanes, which were removed).</p>
 <h2>Phone navigation</h2>
 <p>Decided 30 Nov: the phone keeps the app’s tab bar (Now, Tasks, Manager, More) as its only navigation. A tap opens; press and hold (450 ms, as the app’s tab shortcuts) a tab, goal, workspace, task or Now item for its shortcuts, and tapping Manager again goes up a level. A one-time tip teaches the hold. The alternative, one home screen without a tab bar, was tried and dropped: it pushed Now, Tasks and More a level deeper and added a model the app does not have.</p>
 <h2>Classic and the manager preview</h2>

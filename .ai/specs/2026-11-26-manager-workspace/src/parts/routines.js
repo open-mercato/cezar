@@ -1,17 +1,8 @@
 /* ============================== routines (1 Dec): one concept for jobs and automations ============================== */
 /* A routine is anything that runs on its own. "Ask the manager" is today's manager job; "run a workflow" is today's
- * project automation. Every routine serves a goal (or the workspace itself), and says what its runs achieved. */
+ * project automation. Every routine serves a goal (or the workspace itself), and says what its runs achieved.
+ * Of three ways to show them (digest, inside each goal, day lanes) the goal digest was kept (1 Dec). */
 JWF.push(['automerge', 'Merges pull requests that are approved and green.'], ['fix-issues', 'Fixes issues labelled for it, one pull request each.'], ['fix-security', 'Fixes open security alerts, one pull request each.'], ['qa-pr', 'Checks a pull request in a browser and reports problems.'], ['dependency-check', 'Lists outdated and vulnerable packages; changes nothing.', true], ['triage-pr', 'Labels a new pull request and picks its reviewer.'], ['dismiss-stale', 'Dismisses change requests the author already addressed.'], ['cleanup', 'Removes unused worktrees and temp files.']);
-
-let RTV = 'digest';
-try { RTV = localStorage.getItem('cezar-proto-rtv') || 'digest'; } catch (e) { RTV = 'digest'; }
-if (!['digest', 'inside', 'lanes'].includes(RTV)) RTV = 'digest';
-function setRtv(v) { RTV = v; try { localStorage.setItem('cezar-proto-rtv', v); } catch (e) { /* sandboxed */ } }
-const RTVS = [['digest', 'Goal digest', true], ['inside', 'Inside each goal', false], ['lanes', 'Day lanes', false]];
-const rtPlace = () => (RTV === 'lanes' ? 'Schedule' : 'Routines');
-function rtvSwitch() {
-  return `<div class="protosw" data-uc="rtv-switch"><span class="pt">Prototype</span><span class="soft">Routines shown as</span><span class="seg">${RTVS.map(([k, l, r]) => `<button aria-pressed="${RTV === k}" data-act="rtv" data-v="${k}" data-uc="rtv-${k}">${l}${r ? ' ★' : ''}</button>`).join('')}</span><span class="soft small">★ recommended</span></div>`;
-}
 
 /* ---------- what runs achieved ---------- */
 const OUTK = { fixed: ['fixed', 'alert', 'alerts'], pr: ['opened', 'pull request', 'pull requests'], merged: ['merged', 'pull request', 'pull requests'], review: ['reviewed', 'pull request', 'pull requests'], qa: ['checked', 'pull request', 'pull requests'], problems: ['found', 'problem', 'problems'], dismissed: ['dismissed', 'stale change request', 'stale change requests'], triaged: ['triaged', 'pull request', 'pull requests'], cleaned: ['removed', 'unused worktree', 'unused worktrees'], stabilized: ['fixed', 'flaky test', 'flaky tests'], issues: ['fixed', 'issue', 'issues'], drafted: ['drafted', 'changelog', 'changelogs'], flagged: ['flagged', 'thing', 'things'], outdated: ['found', 'outdated package', 'outdated packages'] };
@@ -120,7 +111,7 @@ function goalFlag(m, gid, list) {
 function goalBody(m, gid, list) {
   const g = gid && m.goals[gid];
   const ren = S.rtRename === (gid || '__ws');
-  const head = gid ? (ren ? `<div class="rgl-ren"><input class="inp" id="rt-gname" value="${esc(g.title)}" data-bind="rt-gname" data-enter="rt-rename-done" data-uc="rt-gname" autocomplete="off" aria-label="Goal name"><button class="btn btn-quiet btn-sm" data-act="rt-rename-done" data-uc="rt-rename-done">Save</button></div>` : `<div class="rgl-tools"><span class="soft small grow">${esc(g.purpose || '')}</span><button class="tbtn" data-act="rt-rename" data-v="${gid}" data-uc="rt-rename-${gid}">Rename</button>${RTV !== 'inside' ? `<button class="tbtn" data-act="goal" data-id="${gid}" data-uc="rt-gochat-${gid}">Open its chat</button>` : ''}</div>`) : '';
+  const head = gid ? (ren ? `<div class="rgl-ren"><input class="inp" id="rt-gname" value="${esc(g.title)}" data-bind="rt-gname" data-enter="rt-rename-done" data-uc="rt-gname" autocomplete="off" aria-label="Goal name"><button class="btn btn-quiet btn-sm" data-act="rt-rename-done" data-uc="rt-rename-done">Save</button></div>` : `<div class="rgl-tools"><span class="soft small grow">${esc(g.purpose || '')}</span><button class="tbtn" data-act="rt-rename" data-v="${gid}" data-uc="rt-rename-${gid}">Rename</button><button class="tbtn" data-act="goal" data-id="${gid}" data-uc="rt-gochat-${gid}">Open its chat</button></div>`) : '';
   const ovs = (m.overlaps || []).filter((o) => o.state === 'open' && (o.goal || null) === gid).map((o) => overlapCard(m, o)).join('');
   return `<div class="rgl-b">${head}${ovs}${list.map((r) => rtRow(m, r)).join('')}<button class="tbtn addjob" data-act="jb-new" data-v="${gid || ''}" data-uc="rt-add-${gid || 'ws'}">${I('plus', 's12')}Add a routine${gid ? '' : ' to the workspace'}</button></div>`;
 }
@@ -145,41 +136,14 @@ function rtGroups(m) {
   return [...order, ...(gids.includes(null) ? [null] : [])];
 }
 
-/* ---------- variant A: goal digest (one line per goal, routines one step away) ---------- */
+/* ---------- the Routines page: one line per goal, routines one step away (chosen 1 Dec) ---------- */
 function digestPage(m, phone) {
   const lines = rtGroups(m).map((gid) => goalLine(m, gid, goalRoutines(m, gid))).join('');
   return `${rtVerdict(m)}<div class="rgls">${lines}</div><div class="acts rt-acts"><button class="tbtn" data-act="jb-new" data-uc="rt-new">${I('plus', 's12')}New routine</button><button class="tbtn" data-act="rt-goal-add" data-uc="rt-goal-add">${I('plus', 's12')}New goal for routines</button></div>`;
 }
-/* ---------- variant C: day lanes (one lane per goal, yesterday to tonight) ---------- */
-const LANE_PAST = 24 * 60, LANE_NEXT = 12 * 60;
-function nextRuns(r) {
-  if (!r.on || r.pending || r.when.k === 'event') return [];
-  const w = r.when; const out = []; const c = W.clock || T0;
-  if (w.k === 'every') { for (let t = Math.ceil((c + 1) / w.n) * w.n; t - c <= LANE_NEXT; t += w.n) out.push(t - c); return out; }
-  if (w.at) { const [h, mm] = w.at.split(':').map(Number); let t = h * 60 + mm - c; if (t <= 0) t += 1440; if (t <= LANE_NEXT && (w.k !== 'weekly' || w.day === 'Thursday')) out.push(t); }
-  return out;
-}
-function lanesPage(m, phone) {
-  const span = LANE_PAST + LANE_NEXT; const pos = (mins) => (100 * (LANE_PAST + mins) / span).toFixed(2);
-  const upcoming = liveRoutines(m).flatMap((r) => nextRuns(r).slice(0, 1).map((t) => ({ r, t }))).sort((a, b) => a.t - b.t).slice(0, 3);
-  const axis = `<div class="lane-axis"><span style="left:0">Yesterday ${hm(W.clock || T0)}</span><span style="left:${pos(-720)}%">${hm(((W.clock || T0) + 720) % 1440)}</span><span class="now" style="left:${pos(0)}%">Now</span><span style="left:${pos(LANE_NEXT)}%;transform:translateX(-100%)">${hm(((W.clock || T0) + LANE_NEXT) % 1440)}</span></div>`;
-  const lanes = rtGroups(m).map((gid) => {
-    const list = goalRoutines(m, gid); const open = !!(S.rtOpen || {})[gid || '__ws']; const g = gid && m.goals[gid];
-    const past = list.flatMap((r) => r.runs.slice(0, 40).map(runOf).filter((x) => x.ago != null && x.ago <= LANE_PAST).map((x) => `<i class="o-${nst(x.st)}" style="left:${pos(-x.ago)}%" title="${esc(r.t + ' · ' + x.at + ': ' + (x.why || x.text))}"></i>`)).join('');
-    const next = list.flatMap((r) => nextRuns(r).map((t) => `<i class="o-next" style="left:${pos(t)}%" title="${esc(r.t + ' · ' + hm(((W.clock || T0) + t) % 1440))}"></i>`)).join('');
-    const ev = list.filter((r) => r.when.k === 'event' && r.on).length;
-    return `<div class="lane ${open ? 'open' : ''}"><button class="lane-h" data-act="rt-open" data-v="${gid || '__ws'}" data-uc="rt-goal-${gid || 'ws'}" aria-expanded="${open}"><span class="lane-l"><span class="rgl-t">${esc(g ? g.title : 'The workspace itself')}</span><span class="rgl-s">${esc(goalSummary(m, list))}</span>${goalFlag(m, gid, list)}</span><span class="lane-t"><span class="lane-now" style="left:${pos(0)}%"></span>${past}${next}${ev ? `<span class="lane-ev" title="Also runs when something happens on GitHub">${I('github', 's12')}${ev}</span>` : ''}</span></button>${open ? goalBody(m, gid, list) : ''}</div>`;
-  }).join('');
-  return `${rtVerdict(m)}<p class="soft small lane-next">${upcoming.length ? 'Next: ' + upcoming.map(({ r, t }) => `${hm(((W.clock || T0) + t) % 1440)} ${esc(r.t)}`).join(' · ') : 'Nothing scheduled in the next 12 hours.'}</p><div class="lanes">${axis}${lanes}</div><div class="lane-key soft small"><i class="o-done"></i>did something <i class="o-nothing"></i>nothing to do <i class="o-cancelled"></i>cancelled <i class="o-failed"></i>failed <i class="o-next"></i>next</div><div class="acts rt-acts"><button class="tbtn" data-act="jb-new" data-uc="rt-new">${I('plus', 's12')}New routine</button><button class="tbtn" data-act="rt-goal-add" data-uc="rt-goal-add">${I('plus', 's12')}New goal for routines</button></div>`;
-}
 function routinesPage(phone) {
   const m = M();
-  const body = RTV === 'lanes' ? lanesPage(m, phone) : digestPage(m, phone);
-  return `<div class="scroll rtp" data-keep="rt-${m.id}-${RTV}"><div class="rt-in">${phone ? '' : `<h2>${rtPlace()}</h2>`}${body}${rtvSwitch()}</div></div>`;
-}
-/* ---------- variant B: inside each goal (overview lines + the goal's own panel) ---------- */
-function insideOverview(m) {
-  return `<div class="ovsec rt-inside"><h4>Goals, and what keeps them going</h4>${rtVerdict(m, true)}<div class="rgls">${rtGroups(m).map((gid) => goalLine(m, gid, goalRoutines(m, gid))).join('')}</div>${rtvSwitch()}</div>`;
+  return `<div class="scroll rtp" data-keep="rt-${m.id}"><div class="rt-in">${phone ? '' : '<h2>Routines</h2>'}${digestPage(m, phone)}</div></div>`;
 }
 function rtRailSection(m, g) {
   const list = goalRoutines(m, g.id);
@@ -191,14 +155,13 @@ function rtRailSection(m, g) {
 /* ---------- actions ---------- */
 function rtGo(m, gid) {
   S.drawer = [];
-  go(RTV === 'inside' ? 'home' : 'routines'); S.rtOpen = S.rtOpen || {}; S.rtOpen[gid || '__ws'] = true;
+  go('routines'); S.rtOpen = S.rtOpen || {}; S.rtOpen[gid || '__ws'] = true;
 }
 function rtAct(a, el, m) {
   const id = el.dataset.id, v = el.dataset.v;
   const r = id && m.recs[id] ? m.recs[id] : jbCur(m);
   switch (a) {
-    case 'rtv': setRtv(v); S.flags['rtv-' + v] = true; if (RTV === 'inside' && S.view === 'routines') go('home'); else if (RTV !== 'inside' && S.view === 'home' && S.flags.rtFromPlace) go('routines'); break;
-    case 'routines': if (RTV === 'inside') go('home'); else { go('routines'); S.flags.rtFromPlace = true; } S.flags.rtPlace = true; break;
+    case 'routines': go('routines'); S.flags.rtPlace = true; break;
     case 'rt-open': S.rtOpen = S.rtOpen || {}; S.rtOpen[v] = !S.rtOpen[v]; S.flags.rtGoalOpened = true; break;
     case 'rt-rename': S.rtRename = v; S.rtName = m.goals[v].title; setTimeout(() => { const i = $('#rt-gname'); if (i) { i.focus(); i.select(); } }, 30); break;
     case 'rt-rename-done': { const g = m.goals[S.rtRename]; if (g && (S.rtName || '').trim()) { const was = g.title; g.title = S.rtName.trim(); if (was !== g.title) post(m, g.id, { who: 'quiet', text: `You renamed this goal from “${was}”.` }); S.flags.goalRenamed = true; } S.rtRename = null; break; }
