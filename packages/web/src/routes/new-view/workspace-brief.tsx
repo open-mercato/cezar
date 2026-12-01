@@ -174,7 +174,7 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
             <>
               {needGoals.length ? <span aria-hidden="true">·</span> : null}
               <Link to={`/manager/${encodeURIComponent(workspace.id)}`} className={LINK}>
-                {count(ownItems.length, 'question')} in the workspace chat
+                {count(ownItems.length, 'thing')} waiting in the workspace chat
               </Link>
             </>
           ) : null}
@@ -215,7 +215,7 @@ function ChangeList({ workspaceId, changes }: { workspaceId: string; changes: re
 type Card =
   | { state: 'open'; text: string; spec: SaySpec; armed?: boolean; adjusting?: boolean; busy?: boolean }
   | { state: 'done'; text: string; result: string; open?: { to: string; label: string } }
-  | { state: 'asked'; text: string; askedAt: number }
+  | { state: 'asked'; text: string; askedAt: number; floor: number | null }
 
 const KINDS: { kind: SayKind; label: string; icon: ReactNode }[] = [
   { kind: 'goal', label: 'Goal', icon: <TargetIcon className="size-3" aria-hidden="true" /> },
@@ -234,10 +234,11 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
   const updateManager = useUpdateManager(workspace.id)
   const goals = useGoals(workspace.id).data?.goals
   // Loaded before a question is asked, so its reply is told apart from the chat's history.
-  useManagerChat(workspace.id)
+  const chat = useManagerChat(workspace.id)
 
   const ask = async (said: string) => {
-    setCard({ state: 'asked', text: said, askedAt: Date.now() })
+    const floor = chat.isSuccess ? (chat.messages.at(-1)?.seq ?? -1) : null
+    setCard({ state: 'asked', text: said, askedAt: Date.now(), floor })
     try {
       await sendManagerMessage(workspace.id, said, undefined, undefined, workspace.inactive ? { reactivate: true } : undefined)
     } catch (error) {
@@ -289,16 +290,25 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
           `/p/${projectId}/runs`,
         )
         const run = 'runs' in created ? created.runs[0] : created
-        const quick = goals?.find((goal) => goal.title === QUICK_TASKS && goal.status !== 'done')
-          ?? (await createGoal(workspace.id, { title: QUICK_TASKS, kind: 'ongoing', purpose: 'Small one-off tasks you asked for.' })).goal
-        if (run) await linkTaskToGoal(workspace.id, quick.id, { projectId, runId: run.id }).catch(() => undefined)
+        // The run exists now: a failure to file it must not offer a retry that starts a second one.
+        let filed = false
+        try {
+          const quick = goals?.find((goal) => goal.title === QUICK_TASKS && goal.status !== 'done')
+            ?? (await createGoal(workspace.id, { title: QUICK_TASKS, kind: 'ongoing', purpose: 'Small one-off tasks you asked for.' })).goal
+          if (run) await linkTaskToGoal(workspace.id, quick.id, { projectId, runId: run.id })
+          filed = true
+        } catch {
+          // Reported in the result line below.
+        }
         await refreshGoals()
         const project = projects.find((candidate) => candidate.id === projectId)?.name ?? projectId
         setCard({
           state: 'done',
           text: said,
-          result: `Started the task “${spec.task.title}” in ${project}, filed under ${QUICK_TASKS}.`,
-          open: run ? { to: taskPath(projectId, run.id), label: 'Open' } : { to: goalPath(workspace.id, quick.id), label: 'Open' },
+          result: filed
+            ? `Started the task “${spec.task.title}” in ${project}, filed under ${QUICK_TASKS}.`
+            : `Started the task “${spec.task.title}” in ${project}. It could not be filed under ${QUICK_TASKS}.`,
+          ...(run ? { open: { to: taskPath(projectId, run.id), label: 'Open' } } : {}),
         })
       }
     } catch (error) {
@@ -391,7 +401,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
               ) : null}
             </div>
           ) : (
-            <AskReply key={card.askedAt} workspaceId={workspace.id} text={card.text} />
+            <AskReply key={card.askedAt} workspaceId={workspace.id} text={card.text} floor={card.floor} />
           )}
         </div>
       ) : null}
@@ -501,14 +511,9 @@ function PreviewCard({
 }
 
 /** A question goes to the workspace's manager; its answer shows here, in place, and in the chat. */
-function AskReply({ workspaceId, text }: { workspaceId: string; text: string }) {
-  const { messages, isSuccess } = useManagerChat(workspaceId)
-  // The chat as it stood when this was asked: an earlier identical question is not this one.
-  const [floor, setFloor] = useState<number | null>(null)
-  if (floor === null && isSuccess) setFloor(messages.at(-1)?.seq ?? -1)
-  const mine = floor === null ? undefined : messages.find((message) => message.kind === 'user' && message.text === text && message.seq > floor)
-  const reply = mine ? messages.find((message) => message.kind === 'assistant' && message.seq > mine.seq) : undefined
-  const replyText = reply?.kind === 'assistant' ? reply.text : ''
+function AskReply({ workspaceId, text, floor }: { workspaceId: string; text: string; floor: number | null }) {
+  const { messages } = useManagerChat(workspaceId)
+  const replyText = askReplyText(messages, text, floor)
   return (
     <div data-slot="ws-say-reply" className="rounded-xl border border-border bg-card px-3 py-2.5 text-ui">
       {replyText ? (
@@ -522,6 +527,19 @@ function AskReply({ workspaceId, text }: { workspaceId: string; text: string }) 
       </Link>
     </div>
   )
+}
+
+type ChatLine = { kind: string; seq: number; text?: string }
+
+/**
+ * The reply to the question `text`. `floor` is the chat's last seq when it was asked, so an earlier
+ * identical question is not this one; asked before the chat loaded (null), the newest match is.
+ */
+export function askReplyText(messages: readonly ChatLine[], text: string, floor: number | null): string {
+  const asked = messages.filter((message) => message.kind === 'user' && message.text === text)
+  const mine = floor === null ? asked.at(-1) : asked.find((message) => message.seq > floor)
+  const reply = mine ? messages.find((message) => message.kind === 'assistant' && message.seq > mine.seq) : undefined
+  return reply?.text ?? ''
 }
 
 // ---- settings chips ---------------------------------------------------------------------------

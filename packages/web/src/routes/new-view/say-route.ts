@@ -111,7 +111,8 @@ export function saySpec(text: string, kind: SayKind, projects: readonly SayProje
   if (kind === 'task') return { kind, task: { title: tidyTitle(t), projectId: projectIn(projects, t), workflow: 'quick-task' } }
   if (kind === 'routine') {
     const { everyMinutes, when } = scheduleFromText(t)
-    return { kind, routine: { name: routineName(t), prompt: tidyTitle(t), everyMinutes, when } }
+    // The prompt is what the manager runs each time, so it keeps every word; only the name is a title.
+    return { kind, routine: { name: routineName(t), prompt: t.charAt(0).toUpperCase() + t.slice(1), everyMinutes, when } }
   }
   return { kind: 'ask' }
 }

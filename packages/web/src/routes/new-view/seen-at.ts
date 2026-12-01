@@ -6,8 +6,12 @@ import { useCallback, useSyncExternalStore } from 'react'
  */
 const key = (workspaceId: string) => `cez-new-view-seen:${workspaceId}`
 const listeners = new Set<() => void>()
+// Where localStorage refuses a write (private mode, quota), the mark lives in memory until reload.
+const fallback = new Map<string, string>()
 
 function read(workspaceId: string): string | null {
+  const kept = fallback.get(workspaceId)
+  if (kept !== undefined) return kept
   try {
     return localStorage.getItem(key(workspaceId))
   } catch {
@@ -33,8 +37,9 @@ export function useSeenAt(workspaceId: string): [string | null, (at: string) => 
     (at: string) => {
       try {
         localStorage.setItem(key(workspaceId), at)
+        fallback.delete(workspaceId)
       } catch {
-        // Private mode: the line stays until reload.
+        fallback.set(workspaceId, at)
       }
       for (const listener of listeners) listener()
     },

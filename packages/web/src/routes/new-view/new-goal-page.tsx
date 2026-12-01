@@ -69,13 +69,19 @@ export function NewGoalPage({ workspace }: { workspace: ManagerSummary }) {
         ...(purpose ? { purpose } : {}),
         ...(allPicked ? {} : { projects: picked }),
       })
+      // The goal exists now: a routine that fails is reported, never retried by a second Create.
       if (ready.length) {
-        const existing = workspace.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled }))
-        const before = new Set(existing.map((job) => job.id))
-        const added = ready.map((job) => ({ name: jobName(job.prompt), prompt: job.prompt.trim(), everyMinutes: job.everyMinutes, enabled: true }))
-        const manager = await updateManager.mutateAsync({ jobs: [...existing, ...added] })
-        for (const job of manager.jobs.filter((candidate) => !before.has(candidate.id))) {
-          await linkRoutineToGoal(workspace.id, goal.id, { kind: 'manager-job', jobId: job.id }).catch(() => undefined)
+        try {
+          const existing = workspace.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled }))
+          const before = new Set(existing.map((job) => job.id))
+          const added = ready.map((job) => ({ name: jobName(job.prompt), prompt: job.prompt.trim(), everyMinutes: job.everyMinutes, enabled: true }))
+          const manager = await updateManager.mutateAsync({ jobs: [...existing, ...added] })
+          for (const job of manager.jobs.filter((candidate) => !before.has(candidate.id))) {
+            await linkRoutineToGoal(workspace.id, goal.id, { kind: 'manager-job', jobId: job.id }).catch(() => undefined)
+          }
+        } catch (failure) {
+          const why = failure instanceof Error ? ` ${failure.message}` : ''
+          toast(`Created the goal, but its routines could not be added.${why}`, { tone: 'danger' })
         }
       }
       void sendGoalMessage(workspace.id, goal.id, { text: said || goalTitle }).catch(() => undefined)
