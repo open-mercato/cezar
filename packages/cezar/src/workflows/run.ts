@@ -2551,8 +2551,16 @@ export class RunManager {
       && !this.startNowRequested.has(run.id);
   }
 
+  /**
+   * A pause holds only work never admitted. A run with a step already past `pending` was started
+   * before — restart recovery re-queues it through `pendingJobs`, not `pendingContinuations` — and
+   * the pause persists across restarts, so holding it would strand a task that must finish. The
+   * restart gate needs no such exemption: its hold ends with the restart that recovers these runs.
+   */
   private heldByPause(run: RunRecord): boolean {
-    return this.semaphore.queuePaused() && this.heldFromAdmission(run);
+    return this.semaphore.queuePaused()
+      && this.heldFromAdmission(run)
+      && run.steps.every((step) => step.status === 'pending');
   }
 
   /**

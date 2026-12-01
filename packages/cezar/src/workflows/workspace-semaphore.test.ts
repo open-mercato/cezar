@@ -229,7 +229,12 @@ describe('workspace semaphore across RunManagers (step 2.5)', () => {
       store.updateRun(fresh.id, { status: 'queued' });
       expect(internals.heldByPause(store.getRun(child.id)!)).toBe(false);
       expect(internals.heldByPause(store.getRun(fresh.id)!)).toBe(true);
-      for (const id of [parent.id, child.id, fresh.id]) store.updateRun(id, { status: 'cancelled' });
+      // A recovered mid-workflow run (a step already past pending) is in-flight work: never held.
+      const recovered = store.createRun({ title: 'recovered', workflow: 'quick-task', task: 't', steps: [{ id: 'a', name: 'a', kind: 'agent' }, { id: 'b', name: 'b', kind: 'agent' }] });
+      store.updateStep(recovered.id, 'a', { status: 'done' });
+      store.updateRun(recovered.id, { status: 'queued' });
+      expect(internals.heldByPause(store.getRun(recovered.id)!)).toBe(false);
+      for (const id of [recovered.id, parent.id, child.id, fresh.id]) store.updateRun(id, { status: 'cancelled' });
     });
 
     it('persists the pause in the workspace config and defaults to not paused', async () => {
