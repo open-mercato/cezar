@@ -12,14 +12,17 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { signInAccountKey } from '@/lib/attention'
 import { LiveNowProvider, RelativeAge } from '@/lib/live-now'
+import { inlineReferenceText } from '@/lib/managers'
+import { cn } from '@/lib/utils'
 import { ActiveAgentInfo } from '@/routes/manager/manager-agent-chain'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { AttentionRow } from '@/routes/now/now-attention'
-import { ProbablyDoneGroup } from '@/routes/now/now-triage'
+import { itemHref } from '@/routes/now/now-attention-model'
+import { ProbablyDoneGroup, SwipeRow } from '@/routes/now/now-triage'
 import { isHidden, itemTarget, shortLabel } from '@/routes/now/now-triage-model'
 import { useNeedsYouActions } from '@/routes/now/use-needs-you-actions'
 
-import { NewViewPage } from './new-view-shell'
+import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { routinesPath } from './paths'
 import { isFailingRoutine, placeOf, placeTasks, useWorkspaceIndex, type TaskPlace } from './workspace-index'
 
@@ -42,6 +45,7 @@ export function NowPage() {
   const attention = useAttention()
   const runsIndex = useRunsIndex()
   const { attentionActions, triage, pendingQuestions, stopDialog } = useNeedsYouActions()
+  const phone = useNewViewPhone()
   const scopeId = search.get(NOW_SCOPE_PARAM) ?? undefined
   const scope = index.workspaces.find((workspace) => workspace.id === scopeId)
   const setScope = (id: string | undefined) => {
@@ -97,19 +101,33 @@ export function NowPage() {
       actions={index.workspaces.length > 1 ? <ScopeMenu workspaces={index.workspaces} scope={scope} countFor={countFor} onScope={setScope} /> : null}
     >
       <LiveNowProvider intervalMs={30_000}>
-        <div className="flex flex-col gap-2" data-slot="new-view-now-list">
+        <div className={cn('flex flex-col', phone ? '-mx-1' : 'gap-2')} data-slot="new-view-now-list" data-layout={phone ? 'rows' : 'cards'}>
           {signIns.length > 0 ? (
-            <ul data-slot="now-sign-in" className="overflow-hidden rounded-xl border border-border bg-card">
+            <ul data-slot="now-sign-in" className={phone ? 'border-b border-border' : 'overflow-hidden rounded-xl border border-border bg-card'}>
               {signIns.map((group, position) => (
                 <SignInRow key={group.key} provider={group.provider} profileId={group.profileId} first={position === 0} blocks={group.titles.map((title) => `“${title}”`)} />
               ))}
             </ul>
           ) : null}
-          {onBackup.map((workspace) => <BackupRow key={workspace.id} workspace={workspace} />)}
-          {live.map((entry, position) => (
+          {onBackup.map((workspace) => <BackupRow key={workspace.id} workspace={workspace} phone={phone} />)}
+          {live.map((entry, position) => phone ? (
+            <SwipeRow key={entry.item.key} target={itemTarget(entry.item)} actions={triage} hint={position === 0}>
+              <PhoneAttentionRow entry={entry} />
+            </SwipeRow>
+          ) : (
             <AttentionRow key={entry.item.key} item={entry.item} actions={attentionActions} triage={triage} source={sourceOf(entry)} hint={position === 0} />
           ))}
-          {failing.map(({ workspace, routine }) => (
+          {failing.map(({ workspace, routine }) => phone ? (
+            <PhoneRow
+              key={`${workspace.id}:${routine.id}`}
+              slot="now-failing-routine"
+              to={routinesPath(workspace.id)}
+              workspace={workspace}
+              kicker={<><b>{routine.name}</b> · {workspace.name}</>}
+              title={routine.runs[0]?.summary || 'Its last run failed'}
+              status={<>A routine failed{routine.runs[0] ? <> · <RelativeAge at={routine.runs[0].at} /></> : null}</>}
+            />
+          ) : (
             <Link
               key={`${workspace.id}:${routine.id}`}
               to={routinesPath(workspace.id)}
@@ -130,14 +148,16 @@ export function NowPage() {
             </Link>
           ))}
           {nothing ? (
-            <p data-slot="now-empty" className="px-1 py-6 text-center text-ui text-muted-foreground">
-              <b className="font-semibold text-foreground">Nothing needs you.</b>
+            <p data-slot="now-empty" className={cn('text-muted-foreground', phone ? 'mx-1.5 my-7 text-body leading-relaxed' : 'px-1 py-6 text-center text-ui')}>
+              <b className="font-semibold text-success-strong">Nothing needs you.</b>
               <br />
               {scope ? `${scope.name} keeps working; anything that needs you lands here.` : 'Your workspaces keep working; anything that needs you lands here.'}
             </p>
           ) : null}
           <ProbablyDoneGroup count={settled.length} onDismissAll={() => triage.dismissAll(settled.map((entry) => itemTarget(entry.item, shortLabel(entry.item.title))))}>
-            {settled.map((entry) => <AttentionRow key={entry.item.key} item={entry.item} actions={attentionActions} triage={triage} source={sourceOf(entry)} />)}
+            {settled.map((entry) => phone
+              ? <SwipeRow key={entry.item.key} target={itemTarget(entry.item)} actions={triage}><PhoneAttentionRow entry={entry} /></SwipeRow>
+              : <AttentionRow key={entry.item.key} item={entry.item} actions={attentionActions} triage={triage} source={sourceOf(entry)} />)}
           </ProbablyDoneGroup>
         </div>
       </LiveNowProvider>
@@ -153,21 +173,98 @@ function sourceOf({ item, place }: NowEntry): string | undefined {
   return parts.length > 0 ? parts.join(' · ') : undefined
 }
 
+/** The prototype phone's wording for why a row is here (`KLABEL`). */
+const PHONE_LABEL: Record<AttentionItem['kind'], string> = {
+  question: 'Needs your answer',
+  approval: 'Needs your approval',
+  task: 'Needs you',
+  review: 'Ready for you to read',
+  failed: 'A task failed',
+  message: 'Needs you',
+}
+
+/** One phone Now row (prototype `.pnow`): workspace avatar, “Goal asks · Workspace”, the ask, why and when. */
+function PhoneRow({ slot, to, workspace, kicker, title, status, trailing, muted = false }: {
+  slot: string
+  to?: string
+  workspace: ManagerSummary | undefined
+  kicker: React.ReactNode
+  title: React.ReactNode
+  status: React.ReactNode
+  trailing?: React.ReactNode
+  muted?: boolean
+}) {
+  const body = (
+    <>
+      {workspace
+        ? <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-7 shrink-0" sizes="28px" />
+        : <span className="size-7 shrink-0 rounded-full bg-muted" aria-hidden="true" />}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-label text-soft-foreground [&_b]:font-semibold [&_b]:text-foreground">{kicker}</span>
+        <span className={cn('my-0.5 block text-body leading-snug font-semibold wrap-anywhere line-clamp-3', muted ? 'text-muted-foreground' : 'text-foreground')}>{title}</span>
+        <span className="block truncate text-label text-soft-foreground">{status}</span>
+      </span>
+    </>
+  )
+  const row = 'flex w-full items-start gap-3 border-b border-border bg-background px-1 py-3 text-left'
+  if (!to) return <div data-slot={slot} className={row}>{body}{trailing}</div>
+  return (
+    <div data-slot={slot} className={cn(row, 'relative')}>
+      <Link to={to} className="flex min-w-0 flex-1 items-start gap-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+        {body}
+        {trailing ? null : <ChevronRightIcon className="mt-1 size-3.5 shrink-0 text-soft-foreground" aria-hidden="true" />}
+      </Link>
+      {trailing}
+    </div>
+  )
+}
+
+function PhoneAttentionRow({ entry }: { entry: NowEntry }) {
+  const { item, place } = entry
+  const who = item.managerId ? 'Workspace chat' : place.goal?.title ?? 'A task'
+  const workspaceName = place.workspace?.name ?? item.managerName
+  return (
+    <PhoneRow
+      slot="now-attention-row"
+      to={itemHref(item)}
+      workspace={place.workspace}
+      muted={item.settled !== undefined}
+      kicker={<><b>{who}</b> {item.kind === 'failed' ? 'failed' : 'asks'}{workspaceName ? ` · ${workspaceName}` : ''}</>}
+      title={inlineReferenceText(item.title)}
+      status={<>{item.settled ? item.settled.detail : PHONE_LABEL[item.kind]} · <RelativeAge at={item.since} /></>}
+    />
+  )
+}
+
 /** Usage limits as a clickable state (prototype `limit`): the workspace answers on a backup; the ⓘ switches back. */
-function BackupRow({ workspace }: { workspace: ManagerSummary }) {
+function BackupRow({ workspace, phone }: { workspace: ManagerSummary; phone: boolean }) {
   const navigate = useNavigate()
   const active = workspace.activeAgent!
+  const reason = active.reason === 'usage-limit' ? 'Out of tokens on #1' : active.reason === 'auth' ? '#1 needs a sign-in' : '#1 is unavailable'
+  const info = <ActiveAgentInfo manager={workspace} onOpenSettings={() => navigate(`/manager/${encodeURIComponent(workspace.id)}`)} />
+  if (phone) {
+    return (
+      <PhoneRow
+        slot="now-backup"
+        workspace={workspace}
+        kicker={<><b>Agent</b> · {workspace.name}</>}
+        title={`Answering with backup #${active.agent.slot + 1}`}
+        status={<>{reason}{active.primaryBackAt ? <> · back <RelativeAge at={active.primaryBackAt} /></> : null}</>}
+        trailing={info}
+      />
+    )
+  }
   return (
     <div data-slot="now-backup" className="flex items-center gap-3 rounded-[10px] border border-pending/45 bg-card px-3.5 py-3">
       <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-7" sizes="28px" />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-ui font-medium">{workspace.name} answers with backup #{active.agent.slot + 1}</span>
         <span className="block truncate text-label text-muted-foreground">
-          {active.reason === 'usage-limit' ? 'Out of tokens on #1' : active.reason === 'auth' ? '#1 needs a sign-in' : '#1 is unavailable'}
+          {reason}
           {active.primaryBackAt ? <> · back <RelativeAge at={active.primaryBackAt} /></> : null}
         </span>
       </span>
-      <ActiveAgentInfo manager={workspace} onOpenSettings={() => navigate(`/manager/${encodeURIComponent(workspace.id)}`)} />
+      {info}
     </div>
   )
 }
