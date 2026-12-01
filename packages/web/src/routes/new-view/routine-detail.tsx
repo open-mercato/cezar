@@ -3,18 +3,20 @@ import { AlertTriangleIcon, ChevronRightIcon, ExternalLinkIcon, PlayIcon } from 
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
+import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
+import type { TaskState } from '@/lib/task-state'
 import type { AutomationSchedule, CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { weekLine, type Attention } from './routines-model'
-import { RoutineDot, RunStrip, cut } from './routines-page'
+import { RunStrip, cut } from './routines-page'
 import { everyText, projectWorkflows, routineKeys, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type WorkspaceRoutines } from './routines-source'
 
 /** The routine drawer (prototype `jobPage`), or the new-routine editor when `selected` is `new`. */
@@ -249,7 +251,8 @@ function WorkflowFacts({ workflow }: { workflow: WorkflowCatalogEntry }) {
   )
 }
 
-const RUN_DOT: Record<RoutineRun['state'], 'done' | 'wait' | 'fail' | 'off'> = { done: 'done', nothing: 'off', cancelled: 'wait', failed: 'fail', running: 'wait', queued: 'off' }
+/** A run is a task: the shared task-state dot (`TaskStateDot`); "nothing to do" is a finished run. */
+const RUN_STATE: Record<RoutineRun['state'], TaskState> = { done: 'done', nothing: 'done', cancelled: 'cancelled', failed: 'failed', running: 'in_progress', queued: 'queued' }
 
 /** The runs, each saying where its result went and opening it (scenario `run-dest`). */
 function Runs({ routine }: { routine: Routine }) {
@@ -257,7 +260,7 @@ function Runs({ routine }: { routine: Routine }) {
   const runs = routine.runs.slice(0, 8)
   return (
     <div data-slot="routine-runs">
-      <h4 className="mb-1 text-ui font-semibold">Runs</h4>
+      <h4 className="mb-1 flex items-center gap-1 text-ui font-semibold">Runs <TaskStateLegendButton /></h4>
       {routine.runs.length ? (
         <>
           <p className="mb-1 text-meta text-muted-foreground">{weekLine(routine)}</p>
@@ -267,7 +270,7 @@ function Runs({ routine }: { routine: Routine }) {
       {runs.length === 0 ? <p className="text-meta text-muted-foreground">Not run yet.</p> : runs.map((run) => (
         <div key={run.id} className="border-t border-border last:border-b">
           <button type="button" onClick={() => setOpen(open === run.id ? null : run.id)} aria-expanded={open === run.id} className="flex w-full items-center gap-2.5 px-0.5 py-2 text-left text-[13.5px] hover:bg-muted">
-            <RoutineDot tone={RUN_DOT[run.state]} />
+            <TaskStateDot state={RUN_STATE[run.state]} {...(run.state === 'nothing' ? { label: 'Done · nothing to do' } : {})} />
             <span className="min-w-[92px] shrink-0 text-xs text-muted-foreground">{new Date(run.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>
             <span className="min-w-0 flex-1 truncate">
               {run.text}
