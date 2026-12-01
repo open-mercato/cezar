@@ -6,6 +6,7 @@ import {
   stripAskCloseMarkers,
   ASK_MAX_QUESTIONS,
   ASK_QUESTION_MAX,
+  askMarkerAttempted,
   askVisibleText,
   describeAskIssues,
   parseAskMarker,
@@ -417,6 +418,15 @@ describe('a long manager question', () => {
     expect(request.questions[0]!.question.endsWith('…')).toBe(true);
     expect(askVisibleText(request.questions[0]!.question).length).toBeLessThanOrEqual(ASK_QUESTION_MAX);
     expect(stripAskMarker(text)).toBe(`Drafts.\n\n${huge}`);
+  });
+
+  it('leaves a prose mention followed by non-object JSON as written', () => {
+    for (const text of ['It emitted CEZ:ASK "card"', 'Asked CEZ:ASK 2', 'CEZ:ASK null']) {
+      expect(parseAskMarkerResult(text).kind).toBe('invalid-json');
+      expect(stripAskMarker(text)).toBe(text);
+      expect(askMarkerAttempted(text)).toBe(false);
+    }
+    expect(askMarkerAttempted('Pick.\nCEZ:ASK \n{"questions": [')).toBe(true);
   });
 
   it('names the refused field for the agent', () => {

@@ -343,6 +343,12 @@ function issuesOf(error: z.ZodError): AskParseIssue[] {
  * normalization pass (`normalizeAskRequest`). Structural violations remain
  * rejected so the raw fallback stays readable.
  */
+/** Did the last `CEZ:ASK` begin a card (`{`)? A refusal is reported only then; a prose mention is not an ask. */
+export function askMarkerAttempted(turnText: string): boolean {
+  const candidate = lastMarkerCandidate(turnText.trimEnd(), 'CEZ:ASK');
+  return candidate !== null && trimTrailingControlMarkers(candidate).trimStart().startsWith('{');
+}
+
 export function parseAskMarkerResult(turnText: string): AskMarkerParseResult {
   return parseMarker(turnText).result;
 }
@@ -371,6 +377,8 @@ function parseMarker(turnText: string): { result: AskMarkerParseResult; raw?: un
     }
   }
 
+  // `CEZ:ASK "card"` in prose parses as JSON but is no card: keep the text as written (#2586).
+  if (!isRecord(raw)) return { result: { kind: 'invalid-json', message: 'the payload is not a JSON object' }, clipped };
   const strict = askRequestSchema.safeParse(raw);
   if (strict.success) return { result: { kind: 'valid', request: strict.data, normalized: false, repaired }, raw, clipped };
 

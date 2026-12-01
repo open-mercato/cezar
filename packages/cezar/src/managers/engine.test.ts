@@ -1667,9 +1667,13 @@ describe('ManagerEngine', () => {
       const id = await create(engine, 0);
       const text = 'Task 1a2b3c4d ended its turn with CEZ:ASK and is waiting for your answer.';
       backend.scripts.push(say(text));
+      backend.scripts.push(say('It emitted CEZ:ASK "card"'));
       engine.send(id, 'hi');
       await settled(engine);
       expect(assistants(id)[0]?.text).toBe(text);
+      engine.send(id, 'again');
+      await settled(engine);
+      expect(assistants(id)[1]?.text).toBe('It emitted CEZ:ASK "card"');
       expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
     });
 
@@ -1679,7 +1683,7 @@ describe('ManagerEngine', () => {
       backend.scripts.push(say('Pick.\nCEZ:ASK {"questions": [}'));
       engine.send(id, 'hi');
       await settled(engine);
-      expect(store.state(id).notes.at(-1)).toMatch(/^Your last CEZ:ASK line was refused, so the user saw it as raw text.*not valid JSON/);
+      expect(store.state(id).notes.at(-1)).toMatch(/^Your last CEZ:ASK line was refused, so the user saw it as text.*not valid JSON/);
     });
 
     it('shows a refused card as readable prose, never its JSON, and tells the agent next turn', async () => {
