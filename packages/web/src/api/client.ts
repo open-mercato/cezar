@@ -58,6 +58,7 @@ import type {
   AgentConfigListing,
   ApiRun,
   ArchiveFinishedResponse,
+  BulkRunsResponse,
   MarkAllReadResponse,
   CancelAutoResumeResponse,
   CancelResponse,
@@ -1842,6 +1843,18 @@ export async function archiveFinished(projectId: string = queryScope()): Promise
     }),
     '/runs/archive-finished',
   )
+}
+
+export type BulkRunAction = 'cancel' | 'archive' | 'delete'
+
+/** The Tasks list's bulk Stop / Archive / Delete: one result per id (`ok`/`skipped`/`error`). */
+export async function bulkRunAction(action: BulkRunAction, ids: string[]): Promise<BulkRunsResponse> {
+  const runs = cez.api.v1.p[':projectId'].runs
+  const args = { param: { projectId: queryScope() }, json: { ids } }
+  const res = action === 'cancel' ? await runs['bulk-cancel'].$post(args)
+    : action === 'archive' ? await runs['bulk-archive'].$post(args)
+    : await runs['bulk-delete'].$post(args)
+  return unwrap(res, `/runs/bulk-${action}`)
 }
 
 /** Read receipt (#unread-done-items): opening a task's thread marks it read. Bodyless —
