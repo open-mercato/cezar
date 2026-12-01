@@ -171,7 +171,8 @@ export function GoalStep({
         projects: chosen,
         projectAccess: Object.fromEntries(chosen.map((id) => [id, access[id] ?? 'write'])),
         ...(Object.keys(branches).length ? { projectBranches: branches } : {}),
-        ...(agentChoice ? { runner: agentChoice.provider, ...(agentChoice.profileId ? { agentProfile: agentChoice.profileId } : {}) } : {}),
+        // The pick is both the workspace's own agent and the one its tasks run on.
+        ...(agentChoice ? { runner: agentChoice.provider, taskRunner: agentChoice.provider, ...(agentChoice.profileId ? { agentProfile: agentChoice.profileId } : {}) } : {}),
       })
       const { goal } = await createGoal(manager.id, {
         title: goalTitle(outcome),
