@@ -163,7 +163,8 @@ describe('new view first-visit setup (F7)', () => {
 
   it('accepts only branch-shaped projectBranches values', () => {
     expect(managerProjectBranchesSchema.safeParse({ p1: 'feature/checkout' }).success).toBe(true);
-    for (const bad of ['-upload-pack=x', 'a b', 'a..b', 'a:b']) {
+    expect(managerProjectBranchesSchema.safeParse({ p1: 'release/v1.2.x' }).success).toBe(true);
+    for (const bad of ['-upload-pack=x', 'a b', 'a..b', 'a:b', 'x.lock', 'x/', 'x.', 'a@{1}', '.x', 'a/.b', 'a//b', '@']) {
       expect(managerProjectBranchesSchema.safeParse({ p1: bad }).success).toBe(false);
     }
   });

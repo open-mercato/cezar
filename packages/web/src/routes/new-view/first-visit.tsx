@@ -105,7 +105,10 @@ interface Made {
   workspaces: Array<{ managerId: string; name: string; goals: Array<{ key: string; title: string; kind: 'once' | 'ongoing'; tasks: number; routines: number }> }>
 }
 
-function Review({ plan, note, onApplied }: { plan: SetupPlanResponse; note: string | null; onApplied: (made: Made) => void }) {
+function Review({ plan: live, note, onApplied }: { plan: SetupPlanResponse; note: string | null; onApplied: (made: Made) => void }) {
+  // Frozen while the review is open: a refetch that lists a workspace a failed attempt made would
+  // re-key every suggestion and silently drop the user's unticks and renames.
+  const [plan] = useState(live)
   const navigate = useNavigate()
   const apply = useApplySetup()
   const skip = useSkipSetup()
@@ -503,7 +506,7 @@ function SetupDone({ plan, note, onUndone }: { plan: SetupPlanResponse; note: st
           </button>
         ) : null}
       </div>
-      {applied ? <p className="soft small">Undo removes only the goals setup made, and their links. Goals you made yourself stay.</p> : null}
+      {applied ? <p className="soft small">Undo removes only the goals setup made, and their links. Goals you made yourself or worked in since stay, and so does every workspace, including one setup made.</p> : null}
     </OnboardingScreen>
   )
 }

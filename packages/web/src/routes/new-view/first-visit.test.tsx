@@ -132,6 +132,28 @@ describe('NewViewFirstVisit', () => {
     expect(api.apply.mock.calls[1]?.[0]).toMatchObject({ workspaces: [{ managerId: 'm-new' }] })
   })
 
+  it('keeps the user\'s unticks when a refetch after a failed apply lists the new workspace', async () => {
+    const two = [suggestion(), suggestion({ key: 'pr:shop/2', title: 'Checkout PR', tasks: [{ projectId: 'shop', runId: 'r3', title: 'PR', taskState: 'waiting_on_you' }] })]
+    api.plan = { isPending: false, data: plan({ workspaces: [workspace({ suggestions: two })] }), error: null, refetch: () => undefined }
+    api.createManager.mockResolvedValue({ id: 'm-new', name: 'All projects' })
+    api.apply.mockRejectedValueOnce(new Error('Apply refused')).mockResolvedValueOnce({ status: 'applied', removed: 0, kept: 0, skipped: 0 })
+    const view = render(<MemoryRouter initialEntries={['/w/setup']}><NewViewFirstVisit /></MemoryRouter>)
+
+    fireEvent.click(slot('ob-adjust-ws-new'))
+    fireEvent.click(slot('ob-goal-pr:shop/2'))
+    fireEvent.click(slot('ob-accept'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Apply refused'))
+    // The plan refetches and now names the workspace the failed attempt made.
+    api.plan = { isPending: false, data: plan({ workspaces: [workspace({ managerId: 'm-new', suggestions: two })] }), error: null, refetch: () => undefined }
+    view.rerender(<MemoryRouter initialEntries={['/w/setup']}><NewViewFirstVisit /></MemoryRouter>)
+
+    fireEvent.click(slot('ob-accept'))
+    await waitFor(() => expect(api.apply).toHaveBeenCalledTimes(2))
+    const goals = (api.apply.mock.calls[1]?.[0] as { workspaces: Array<{ goals: Array<{ key: string }> }> }).workspaces[0]!.goals
+    expect(goals.map((g) => g.key)).toEqual(['tag:frontend'])
+    expect(api.createManager).toHaveBeenCalledTimes(1)
+  })
+
   it('shows a skip failure instead of dropping it', async () => {
     api.skip.mockRejectedValueOnce(new Error('Skip refused'))
     renderVisit()

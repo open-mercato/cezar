@@ -7,13 +7,23 @@ import { GoalStep, workspaceNameFor } from './goal-step'
 
 const api = vi.hoisted(() => ({
   createManager: vi.fn(),
+  updateManager: vi.fn(),
+  invalidate: vi.fn(),
   createGoal: vi.fn(),
   sendGoalMessage: vi.fn(),
   skipSetup: vi.fn(),
 }))
 
 vi.mock('@/api/goals', () => ({ createGoal: api.createGoal, sendGoalMessage: api.sendGoalMessage }))
-vi.mock('@/api/managers', () => ({ useCreateManager: () => ({ mutateAsync: api.createManager, isPending: false }) }))
+vi.mock('@/api/managers', () => ({
+  managerKeys: { list: ['workspace', 'managers'] },
+  updateManager: api.updateManager,
+  useCreateManager: () => ({ mutateAsync: api.createManager, isPending: false }),
+}))
+vi.mock('@tanstack/react-query', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@tanstack/react-query')>()),
+  useQueryClient: () => ({ invalidateQueries: api.invalidate }),
+}))
 vi.mock('@/api/new-view-setup', () => ({
   useProjectBranches: () => ({ data: undefined, isPending: true }),
   useSkipSetup: () => ({ mutateAsync: api.skipSetup, isPending: false }),
@@ -88,6 +98,7 @@ describe('GoalStep', () => {
 
   it('a retry after the goal failed reuses the workspace it already made', async () => {
     api.createManager.mockResolvedValue({ id: 'm1', name: 'shop' })
+    api.updateManager.mockResolvedValue({ id: 'm1', name: 'shop' })
     api.createGoal.mockRejectedValueOnce(new Error('Goal store is busy'))
     const { onDone } = renderStep()
     fireEvent.click(startButton())
@@ -97,9 +108,26 @@ describe('GoalStep', () => {
     fireEvent.click(startButton())
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
     expect(api.createManager).toHaveBeenCalledTimes(1)
+    expect(api.updateManager).toHaveBeenCalledTimes(1)
     expect(api.createGoal).toHaveBeenCalledTimes(2)
     expect(api.createGoal.mock.calls.map((call) => call[0])).toEqual(['m1', 'm1'])
     expect(onDone.mock.calls[0]?.[0]).toMatchObject({ workspaceId: 'm1', goalId: 'g1' })
+  })
+})
+
+describe('GoalStep retry', () => {
+  it('brings the reused workspace up to what the form says now', async () => {
+    api.createManager.mockResolvedValue({ id: 'm1', name: 'shop' })
+    api.updateManager.mockResolvedValue({ id: 'm1', name: 'Renamed' })
+    api.createGoal.mockRejectedValueOnce(new Error('Goal store is busy'))
+    renderStep()
+    fireEvent.click(startButton())
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
+    fireEvent.click(startButton())
+    await waitFor(() => expect(api.updateManager).toHaveBeenCalledTimes(1))
+    expect(api.updateManager.mock.calls[0]?.[0]).toBe('m1')
+    expect(api.updateManager.mock.calls[0]?.[1]).toMatchObject({ name: 'shop', projects: ['shop'], projectAccess: { shop: 'write' }, projectBranches: {} })
+    expect(api.invalidate).toHaveBeenCalledWith({ queryKey: ['workspace', 'managers'] })
   })
 })
 

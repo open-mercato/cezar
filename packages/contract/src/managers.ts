@@ -59,13 +59,14 @@ export type ManagerAccess = z.infer<typeof managerAccessSchema>;
 
 export const managerProjectAccessSchema = z.record(z.string().min(1).max(200), managerAccessSchema);
 
-/** A local branch name: never option-shaped (`-x`), no whitespace, `..` or git's reserved characters. */
+/** A local branch name by `git check-ref-format --branch` rules: never option-shaped (`-x`) either. */
 const branchNameSchema = z
   .string()
   .trim()
   .min(1)
   .max(200)
-  .regex(/^(?!-)(?!.*\.\.)[^\s~^:?*[\\]+$/, 'not a branch name');
+  .regex(/^(?![-./])(?!.*(?:\.\.|@\{|\/\/|\/\.|\.lock(?:\/|$)))[^\s~^:?*[\\\x00-\x1f\x7f]+(?<![./])$/, 'not a branch name')
+  .refine((name) => name !== '@', 'not a branch name');
 
 /** Per project, the branch the first run picked for a workspace. Recorded only: task launches do not read it yet. */
 export const managerProjectBranchesSchema = z.record(z.string().min(1).max(200), branchNameSchema);

@@ -1,8 +1,9 @@
 import { ArrowUpIcon, BotIcon, CheckIcon, FolderIcon } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useMemo, useRef, useState } from 'react'
 
 import { createGoal, sendGoalMessage } from '@/api/goals'
-import { useCreateManager } from '@/api/managers'
+import { managerKeys, updateManager, useCreateManager } from '@/api/managers'
 import { useProjectBranches, useSkipSetup } from '@/api/new-view-setup'
 import {
   useAgentProfiles,
@@ -116,6 +117,7 @@ export function GoalStep({
   const owners = useGithubOwners()
   const register = useRegisterProject()
   const createManager = useCreateManager()
+  const queryClient = useQueryClient()
   const skipSetup = useSkipSetup()
   const { choices, fallback, capable } = useAgentChoices()
   const usable = useMemo(() => (projects.data?.projects ?? []).filter((p) => p.status === 'ok' && !p.unregistered), [projects.data])
@@ -170,15 +172,23 @@ export function GoalStep({
     setBusy(true)
     try {
       const branches = Object.fromEntries(chosen.flatMap((id) => (branch[id] ? [[id, branch[id]!]] : [])))
-      const manager = madeManager.current ?? await createManager.mutateAsync({
+      const settings = {
         name: workspaceName.slice(0, 80),
-        instructions: '',
         projects: chosen,
         projectAccess: Object.fromEntries(chosen.map((id) => [id, access[id] ?? 'write'])),
-        ...(Object.keys(branches).length ? { projectBranches: branches } : {}),
         // The pick is both the workspace's own agent and the one its tasks run on.
         ...(agentChoice ? { runner: agentChoice.provider, taskRunner: agentChoice.provider, ...(agentChoice.profileId ? { agentProfile: agentChoice.profileId } : {}) } : {}),
-      })
+      }
+      // A retry reuses the workspace the failed attempt made, brought up to what the form says now.
+      const manager = madeManager.current
+        ? await updateManager(madeManager.current.id, { ...settings, projectBranches: branches }).finally(
+            () => void queryClient.invalidateQueries({ queryKey: managerKeys.list }),
+          )
+        : await createManager.mutateAsync({
+            ...settings,
+            instructions: '',
+            ...(Object.keys(branches).length ? { projectBranches: branches } : {}),
+          })
       madeManager.current = { id: manager.id, name: manager.name }
       const { goal } = await createGoal(manager.id, {
         title: goalTitle(outcome),
