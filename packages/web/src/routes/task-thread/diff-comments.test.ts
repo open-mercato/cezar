@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   cleanAssetLabel,
   foreignEntries,
+  parseQuoteReview,
   holdsBareQuote,
   isAssetComment,
   QUOTE_EXCERPT_MAX,
@@ -330,6 +331,12 @@ describe('reply quote comments', () => {
     expect(foreignEntries(text)).toEqual([future])
     expect(parseDiffComments(text)).toEqual([A, Q])
     expect(foreignEntries('not json')).toEqual([])
+  })
+
+  it('reads a quotes-only review for a chat without diffs, and nothing else', () => {
+    expect(parseQuoteReview(`hi\n\n${formatDiffComments([Q])}`)?.items).toMatchObject([{ quote: true, body: Q.body }])
+    expect(parseQuoteReview(formatDiffComments([A, Q]))).toBeUndefined()
+    expect(parseQuoteReview('just text')).toBeUndefined()
   })
 
   it('is neither a line nor an asset comment', () => {

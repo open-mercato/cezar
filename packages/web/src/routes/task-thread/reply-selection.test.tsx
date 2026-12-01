@@ -5,6 +5,8 @@ import { ReplySelection, replySelectionText, selectedExtent, SETTLE_MS } from '.
 
 afterEach(cleanup)
 
+const SCOPE = { within: '[data-route="task-thread"][data-run-id="r1"]', replies: '[data-slot="assistant-message"]' }
+
 beforeAll(() => {
   // jsdom lays nothing out: give ranges a box so the toolbar has somewhere to sit.
   Range.prototype.getBoundingClientRect = () =>
@@ -33,8 +35,8 @@ describe('replySelectionText', () => {
   it("answers only for a selection inside this run's assistant replies", () => {
     thread()
     select('reply')
-    expect(replySelectionText(window.getSelection(), 'r1')).toBe('Pill.tsx works out which state applies.')
-    expect(replySelectionText(window.getSelection(), 'other')).toBeUndefined()
+    expect(replySelectionText(window.getSelection(), SCOPE)).toBe('Pill.tsx works out which state applies.')
+    expect(replySelectionText(window.getSelection(), { ...SCOPE, within: '[data-run-id="other"]' })).toBeUndefined()
   })
   it('answers for a triple-click on the last paragraph, whose range ends at the next block outside the reply', () => {
     render(
@@ -52,7 +54,7 @@ describe('replySelectionText', () => {
     range.setEnd(document.getElementById('after')!, 0)
     window.getSelection()!.removeAllRanges()
     window.getSelection()!.addRange(range)
-    expect(replySelectionText(window.getSelection(), 'r1')).toBe('Last paragraph.')
+    expect(replySelectionText(window.getSelection(), SCOPE)).toBe('Last paragraph.')
     const extent = selectedExtent(range)
     expect(extent.endContainer).toBe(document.getElementById('last')!.firstChild)
     expect(extent.endOffset).toBe('Last paragraph.'.length)
@@ -71,7 +73,7 @@ describe('replySelectionText', () => {
     range.setEnd(document.getElementById('empty')!, 0)
     window.getSelection()!.removeAllRanges()
     window.getSelection()!.addRange(range)
-    expect(replySelectionText(window.getSelection(), 'r1')).toBe('Last paragraph.')
+    expect(replySelectionText(window.getSelection(), SCOPE)).toBe('Last paragraph.')
   })
 
   it('leaves a range that already ends inside its text alone', () => {
@@ -83,13 +85,29 @@ describe('replySelectionText', () => {
     expect(selectedExtent(range)).toBe(range)
   })
 
+  it('takes a host whose reply BODY sits inside the message (the manager: meta line, cards)', () => {
+    render(
+      <section data-route="manager-chat">
+        <article data-slot="manager-assistant">
+          <p id="meta">9:18 AM</p>
+          <div className="thread-markdown"><p id="body">All good.</p></div>
+        </article>
+      </section>,
+    )
+    const manager = { within: '[data-route="manager-chat"]', replies: '[data-slot="manager-assistant"] .thread-markdown' }
+    select('body')
+    expect(replySelectionText(window.getSelection(), manager)).toBe('All good.')
+    select('meta')
+    expect(replySelectionText(window.getSelection(), manager)).toBeUndefined()
+  })
+
   it('ignores a selection outside the replies', () => {
     thread()
     const range = document.createRange()
     range.selectNodeContents(document.querySelector('[data-slot="user-message"] p')!)
     window.getSelection()!.removeAllRanges()
     window.getSelection()!.addRange(range)
-    expect(replySelectionText(window.getSelection(), 'r1')).toBeUndefined()
+    expect(replySelectionText(window.getSelection(), SCOPE)).toBeUndefined()
   })
 })
 
@@ -99,7 +117,7 @@ describe('ReplySelection', () => {
     const onComment = vi.fn(() => true)
     render(
       <div data-route="task-thread" data-run-id="r1">
-        <ReplySelection runId="r1" onAddToChat={onAddToChat} onComment={onComment} canComment {...props} />
+        <ReplySelection scope={SCOPE} onAddToChat={onAddToChat} onComment={onComment} canComment {...props} />
         <div data-slot="assistant-message"><p id="reply">Pill.tsx works out which state applies.</p></div>
       </div>,
     )
@@ -176,7 +194,7 @@ describe('ReplySelection', () => {
   it('follows a touch selection once it settles — the OS handles fire no pointer events', async () => {
     render(
       <div data-route="task-thread" data-run-id="r1">
-        <ReplySelection runId="r1" onAddToChat={vi.fn()} onComment={vi.fn(() => true)} canComment />
+        <ReplySelection scope={SCOPE} onAddToChat={vi.fn()} onComment={vi.fn(() => true)} canComment />
         <div data-slot="assistant-message"><p id="reply">Pill.tsx works out which state applies.</p></div>
       </div>,
     )
@@ -193,7 +211,7 @@ describe('ReplySelection', () => {
   it('does not open the toolbar mid-drag for a mouse selection', async () => {
     render(
       <div data-route="task-thread" data-run-id="r1">
-        <ReplySelection runId="r1" onAddToChat={vi.fn()} onComment={vi.fn(() => true)} canComment />
+        <ReplySelection scope={SCOPE} onAddToChat={vi.fn()} onComment={vi.fn(() => true)} canComment />
         <div data-slot="assistant-message"><p id="reply">Pill.tsx works out which state applies.</p></div>
       </div>,
     )
