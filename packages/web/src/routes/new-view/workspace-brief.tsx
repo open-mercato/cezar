@@ -215,7 +215,7 @@ function ChangeList({ workspaceId, changes }: { workspaceId: string; changes: re
 type Card =
   | { state: 'open'; text: string; spec: SaySpec; armed?: boolean; adjusting?: boolean; busy?: boolean }
   | { state: 'done'; text: string; result: string; open?: { to: string; label: string } }
-  | { state: 'asked'; text: string; sentAt: string }
+  | { state: 'asked'; text: string; askedAt: number }
 
 const KINDS: { kind: SayKind; label: string; icon: ReactNode }[] = [
   { kind: 'goal', label: 'Goal', icon: <TargetIcon className="size-3" aria-hidden="true" /> },
@@ -233,10 +233,11 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
   const navigate = useNavigate()
   const updateManager = useUpdateManager(workspace.id)
   const goals = useGoals(workspace.id).data?.goals
+  // Loaded before a question is asked, so its reply is told apart from the chat's history.
+  useManagerChat(workspace.id)
 
   const ask = async (said: string) => {
-    const sentAt = new Date().toISOString()
-    setCard({ state: 'asked', text: said, sentAt })
+    setCard({ state: 'asked', text: said, askedAt: Date.now() })
     try {
       await sendManagerMessage(workspace.id, said, undefined, undefined, workspace.inactive ? { reactivate: true } : undefined)
     } catch (error) {
@@ -390,7 +391,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
               ) : null}
             </div>
           ) : (
-            <AskReply workspaceId={workspace.id} text={card.text} sentAt={card.sentAt} />
+            <AskReply key={card.askedAt} workspaceId={workspace.id} text={card.text} />
           )}
         </div>
       ) : null}
@@ -500,9 +501,12 @@ function PreviewCard({
 }
 
 /** A question goes to the workspace's manager; its answer shows here, in place, and in the chat. */
-function AskReply({ workspaceId, text, sentAt }: { workspaceId: string; text: string; sentAt: string }) {
-  const { messages } = useManagerChat(workspaceId)
-  const mine = [...messages].reverse().find((message) => message.kind === 'user' && message.text === text && message.at >= sentAt.slice(0, 19))
+function AskReply({ workspaceId, text }: { workspaceId: string; text: string }) {
+  const { messages, isSuccess } = useManagerChat(workspaceId)
+  // The chat as it stood when this was asked: an earlier identical question is not this one.
+  const [floor, setFloor] = useState<number | null>(null)
+  if (floor === null && isSuccess) setFloor(messages.at(-1)?.seq ?? -1)
+  const mine = floor === null ? undefined : messages.find((message) => message.kind === 'user' && message.text === text && message.seq > floor)
   const reply = mine ? messages.find((message) => message.kind === 'assistant' && message.seq > mine.seq) : undefined
   const replyText = reply?.kind === 'assistant' ? reply.text : ''
   return (
