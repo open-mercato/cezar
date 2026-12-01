@@ -377,6 +377,79 @@ describe('marker anchoring (last occurrence, trailing control lines)', () => {
   });
 });
 
+<<<<<<< HEAD
+=======
+// A manager's 830-character question (five reply drafts, quotes, PR markers) was refused as
+// `invalid-structure` and reached the chat as raw `CEZ:ASK` JSON.
+describe('a long manager question', () => {
+  const draft = (n: number) =>
+    `${n}) Reply to [[pr:shopware/2909]] thread ${n}: "Thanks — I moved the check into the service and kept the old path behind the flag, see the latest push."`;
+  const longQuestion = `I drafted replies to every open review thread on [[pr:shopware/2909]]. Post all of them as written? ${[1, 2, 3, 4, 5].map(draft).join(' ')}`;
+  const payload = {
+    id: 'pr-2909-replies-all',
+    about: [{ pr: 2909 }],
+    questions: [
+      { header: 'Replies', question: longQuestion, options: [{ label: 'Post all' }, { label: 'Let me edit' }] },
+      { header: 'Resolve', question: 'Resolve the threads after posting on [[pr:shopware/2909]]?', options: [{ label: 'Yes' }, { label: 'No' }] },
+    ],
+  };
+  const turn = `Here are the drafts.\nCEZ:ASK ${JSON.stringify(payload)}`;
+
+  it('renders as a card with its full text, id and about', () => {
+    expect(askVisibleText(longQuestion).length).toBeGreaterThan(400);
+    const result = parseAskMarkerResult(turn);
+    expect(result).toMatchObject({ kind: 'valid', normalized: false });
+    const request = parseAskMarker(turn)!;
+    expect(request.id).toBe('pr-2909-replies-all');
+    expect(request.about).toEqual([{ pr: 2909 }]);
+    expect(request.questions[0]!.question).toBe(longQuestion);
+    expect(stripAskMarker(turn)).toBe('Here are the drafts.');
+  });
+
+  it('clips a question past the cap with an ellipsis, never refusing it, and keeps the full text in the transcript', () => {
+    const huge = `${'Draft "reply" for [[pr:shopware/2909]]. '.repeat(120)}End?`;
+    const text = `Drafts.\nCEZ:ASK ${JSON.stringify({ ...payload, questions: [{ ...payload.questions[0]!, question: huge }, payload.questions[1]!] })}`;
+    const request = parseAskMarker(text)!;
+    expect(request.questions).toHaveLength(2);
+    expect(request.questions[0]!.question.endsWith('…')).toBe(true);
+    expect(askVisibleText(request.questions[0]!.question).length).toBeLessThanOrEqual(ASK_QUESTION_MAX);
+    expect(stripAskMarker(text)).toBe(`Drafts.\n\n${huge}`);
+  });
+
+  it('leaves a prose mention followed by non-object JSON as written', () => {
+    for (const text of ['It emitted CEZ:ASK "card"', 'Asked CEZ:ASK 2', 'CEZ:ASK null']) {
+      expect(parseAskMarkerResult(text).kind).toBe('invalid-json');
+      expect(stripAskMarker(text)).toBe(text);
+    }
+    expect(askMarkerAttempted('It emitted CEZ:ASK "card"')).toBe(false);
+    expect(askMarkerAttempted('Asked CEZ:ASK 2')).toBe(false);
+    // A broken marker line the turn ends on is still a card attempt (the compaction case, #955).
+    expect(askMarkerAttempted('CEZ:ASK null')).toBe(true);
+    expect(askMarkerAttempted('CEZ:ASK not-json\nand then more prose')).toBe(false);
+    expect(askMarkerAttempted('Pick.\nCEZ:ASK \n{"questions": [')).toBe(true);
+  });
+
+  it('treats only a CEZ:ASK the turn ends on as a card attempt', () => {
+    const prose = [
+      'Use CEZ:ASK {"questions":[]} for questions.',
+      'Pick.\nCEZ:ASK {"questions":[]} is the format I meant.',
+    ];
+    for (const text of prose) {
+      expect(askMarkerAttempted(text)).toBe(false);
+      expect(stripAskMarker(text)).toBe(text);
+    }
+    expect(askMarkerAttempted('Pick.\nCEZ:ASK {"questions":[]}\nCEZ:DONE')).toBe(true);
+    expect(askMarkerAttempted('Pick.\n  CEZ:ASK {"questions":[{"header":"a}"')).toBe(true);
+  });
+
+  it('names the refused field for the agent', () => {
+    const refused = `CEZ:ASK ${JSON.stringify({ ...payload, questions: [{ ...payload.questions[0]!, options: [{ label: 'Only one' }] }] })}`;
+    expect(describeAskIssues(parseAskMarkerResult(refused))).toMatch(/^questions\.0\.options: /);
+    expect(stripAskMarker(refused)).not.toContain('CEZ:ASK');
+  });
+});
+
+>>>>>>> fd1f189 (fix(ask): treat only a trailing CEZ:ASK line as a card attempt (#2589))
 describe('stripAskMarker', () => {
   it('removes a trailing CEZ:ASK marker for display', () => {
     expect(stripAskMarker(`Pick one.\nCEZ:ASK ${askJson}`)).toBe('Pick one.');

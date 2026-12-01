@@ -2821,6 +2821,16 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     expect(assistantText.some((e) => String(e.text).includes('CEZ:ASK {"questions":[]}'))).toBe(true);
   }, 30_000);
 
+  it('a CEZ:ASK mentioned mid-sentence adds no warning and keeps its text (#2586)', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-prose choose', worktree: false });
+    currentId = record.id;
+    await waitFor(record.id, (r) => r?.status === 'waiting');
+    const events = readEvents(record.id);
+    expect(events.some((e) => e.type === 'note' && String(e.message).includes('structured question'))).toBe(false);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text));
+    expect(assistantText.some((text) => text.includes('I wrote CEZ:ASK {"questions":[]} by mistake'))).toBe(true);
+  }, 30_000);
+
   // #936 — a payload one closing brace short used to die at `JSON.parse` and
   // throw away a fully-formed card: no chips, the raw JSON left in the
   // transcript, and a dim note where the question should have been. The closer

@@ -1347,7 +1347,47 @@ describe('ManagerEngine', () => {
     it('leaves a malformed marker readable rather than losing the question', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
+<<<<<<< HEAD
       backend.scripts.push(say('CEZ:ASK {"questions":[]}'));
+=======
+      const text = 'Task 1a2b3c4d ended its turn with CEZ:ASK and is waiting for your answer.';
+      backend.scripts.push(say(text));
+      backend.scripts.push(say('It emitted CEZ:ASK "card"'));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]?.text).toBe(text);
+      engine.send(id, 'again');
+      await settled(engine);
+      expect(assistants(id)[1]?.text).toBe('It emitted CEZ:ASK "card"');
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
+    });
+
+    it('leaves a mid-sentence CEZ:ASK {…} mention as written, with no refusal note', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const text = 'Last time I wrote CEZ:ASK {"questions":[]} by mistake; nothing to ask now.';
+      backend.scripts.push(say(text));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]?.text).toBe(text);
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
+    });
+
+    it('tells the agent when its CEZ:ASK line was not valid JSON', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      backend.scripts.push(say('Pick.\nCEZ:ASK {"questions": [}'));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(store.state(id).notes.at(-1)).toMatch(/^Your last CEZ:ASK line was refused, so the user saw it as text.*not valid JSON/);
+    });
+
+    it('shows a refused card as readable prose, never its JSON, and tells the agent next turn', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const refused = { id: 'pr-2909-replies-all', about: [{ pr: 2909 }], questions: [{ header: 'Replies', question: 'Post the "drafts" on [[pr:shop/2909]]?', options: [{ label: 'Post' }] }] };
+      backend.scripts.push(say(`Drafts ready.\nCEZ:ASK ${JSON.stringify(refused)}`));
+>>>>>>> fd1f189 (fix(ask): treat only a trailing CEZ:ASK line as a card attempt (#2589))
       engine.send(id, 'hi');
       await settled(engine);
       expect(assistants(id)[0]?.ask).toBeUndefined();

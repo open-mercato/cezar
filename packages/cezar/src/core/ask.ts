@@ -277,6 +277,48 @@ function issuesOf(error: z.ZodError): AskParseIssue[] {
  * normalization pass (`normalizeAskRequest`). Structural violations remain
  * rejected so the raw fallback stays readable.
  */
+<<<<<<< HEAD
+=======
+/**
+ * Did the turn END on a card attempt? Only then is a refusal reported or the text replaced (#2586).
+ * The last `CEZ:ASK` must open its own line, and nothing but whitespace may follow its JSON object
+ * once it closes (an unclosed object counts: the stream cut it); a non-object payload must be the
+ * last line. `Use CEZ:ASK {…} for questions` in prose is not an ask.
+ */
+export function askMarkerAttempted(turnText: string): boolean {
+  const text = turnText.trimEnd();
+  const re = /CEZ:ASK[ \t]+/g;
+  let last: RegExpExecArray | null = null;
+  for (const match of text.matchAll(re)) last = match;
+  if (!last) return false;
+  const lineStart = text.lastIndexOf('\n', last.index - 1) + 1;
+  if (text.slice(lineStart, last.index).trim() !== '') return false;
+  const payload = trimTrailingControlMarkers(text.slice(last.index + last[0].length)).trimStart();
+  // `CEZ:ASK not-json` as the turn's last line is a broken card, not prose.
+  if (!payload.startsWith('{')) return !payload.includes('\n');
+  const end = objectEnd(payload);
+  return end === undefined || payload.slice(end).trim() === '';
+}
+
+/** Where the leading JSON object closes (string-aware), or `undefined` when it never does. */
+function objectEnd(text: string): number | undefined {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') depth += 1;
+    else if ((ch === '}' || ch === ']') && --depth === 0) return index + 1;
+  }
+  return undefined;
+}
+
+>>>>>>> fd1f189 (fix(ask): treat only a trailing CEZ:ASK line as a card attempt (#2589))
 export function parseAskMarkerResult(turnText: string): AskMarkerParseResult {
   const candidate = lastMarkerCandidate(turnText.trimEnd(), 'CEZ:ASK');
   if (candidate === null) return { kind: 'none' };
@@ -336,6 +378,41 @@ export function parseAskMarker(turnText: string): AskRequest | null {
  * under a rendered card is protocol noise the card already replaced.
  */
 export function stripAskMarker(text: string): string {
+<<<<<<< HEAD
   if (parseAskMarker(text) === null) return text;
   return stripLastMarker(text, 'CEZ:ASK');
+=======
+  const { result, raw, clipped } = parseMarker(text);
+  if (result.kind === 'none' || result.kind === 'invalid-json') return text;
+  // A refused payload the turn did not end on is a prose mention: left as written.
+  if (result.kind === 'invalid-structure' && !askMarkerAttempted(text)) return text;
+  const before = stripLastMarker(text, 'CEZ:ASK');
+  const after = result.kind === 'valid' ? clipped.join('\n\n') : askFallbackProse(raw);
+  return [before, after].filter(Boolean).join('\n\n');
+}
+
+/** One `CEZ:ASK-CLOSE <id> [reason]` line: the agent withdraws its own card (Questions inbox spec). */
+export interface AskCloseMarker {
+  /** The card's `id`, or a header when the card had none. */
+  id: string;
+  reason?: string;
+}
+
+const ASK_CLOSE_LINE_RE = /^[ \t]*CEZ:ASK-CLOSE[ \t]+(\S{1,64})(?:[ \t]+([^\n]*?))?[ \t]*$/gm;
+export const ASK_CLOSE_REASON_MAX = 140;
+
+/** Every `CEZ:ASK-CLOSE` line in a turn, each on its own line, in order. */
+export function parseAskCloseMarkers(turnText: string): AskCloseMarker[] {
+  const found: AskCloseMarker[] = [];
+  for (const match of turnText.matchAll(ASK_CLOSE_LINE_RE)) {
+    const reason = match[2]?.trim().slice(0, ASK_CLOSE_REASON_MAX);
+    found.push({ id: match[1]!, ...(reason ? { reason } : {}) });
+  }
+  return found;
+}
+
+/** Drop `CEZ:ASK-CLOSE` lines from text the user reads: protocol, not prose. */
+export function stripAskCloseMarkers(text: string): string {
+  return text.replace(ASK_CLOSE_LINE_RE, '').replace(/\n{3,}/g, '\n\n').trimEnd();
+>>>>>>> fd1f189 (fix(ask): treat only a trailing CEZ:ASK line as a card attempt (#2589))
 }
