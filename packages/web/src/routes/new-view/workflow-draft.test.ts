@@ -3,7 +3,18 @@ import { describe, expect, it } from 'vitest'
 import type { WorkflowCatalogEntry, WorkflowStepDef } from '@open-mercato/cezar-api-client'
 
 import type { WorkspaceWorkflowItem } from './use-workspace-workflows'
-import { draftStepId, draftToStep, findWorkflowItem, READ_ONLY_TOOLS, slugify, stepToDraft, workflowEditAction } from './workflow-draft'
+import {
+  defaultStepDraft,
+  draftStepId,
+  draftToStep,
+  findWorkflowItem,
+  READ_ONLY_TOOLS,
+  slugify,
+  stepListIssue,
+  stepToDraft,
+  workflowEditAction,
+  workflowStartsReadOnly,
+} from './workflow-draft'
 
 const roundTrip = (step: WorkflowStepDef, tools: 'keep' | 'readonly' | 'standard' = 'keep', readOnly = false) =>
   draftToStep(stepToDraft(step, 0), 0, tools, readOnly)
@@ -112,5 +123,51 @@ describe('workflowEditAction', () => {
   it('offers a copy of a step built-in and an edit of a project step file', () => {
     expect(workflowEditAction({ source: 'built-in' }, 'p1')).toBe('copy')
     expect(workflowEditAction({ source: 'file' }, 'p1')).toBe('edit')
+  })
+})
+
+describe('defaultStepDraft', () => {
+  it('never reuses an id a step already saves under, after a remove', () => {
+    const first = defaultStepDraft('agent', [stepToDraft({ id: 'do-work', prompt: 'x' }, 0)])
+    expect(first.id).toBe('agent-2')
+    // Add a third, drop the second: the next one must not be `agent-3` twice over.
+    const third = defaultStepDraft('agent', [stepToDraft({ id: 'do-work', prompt: 'x' }, 0), first])
+    expect(third.id).toBe('agent-3')
+    const afterRemove = [stepToDraft({ id: 'do-work', prompt: 'x' }, 0), third]
+    expect(defaultStepDraft('agent', afterRemove).id).toBe('agent-4')
+  })
+})
+
+describe('stepListIssue', () => {
+  const agent = (id: string) => stepToDraft({ id, prompt: 'x' }, 0)
+  const check = (id: string, retry?: string) => stepToDraft({ id, command: 'npm test', ...(retry ? { onFail: { retry, max: 2 } } : {}) }, 0)
+
+  it('accepts a retry of an earlier step', () => {
+    expect(stepListIssue([agent('a'), check('t', 'a')])).toBeNull()
+  })
+
+  it('names a retry left pointing at a later or removed step', () => {
+    expect(stepListIssue([check('t', 'a'), agent('a')])).toMatch(/not an earlier step/)
+    expect(stepListIssue([agent('b'), check('t', 'a')])).toMatch(/not an earlier step/)
+  })
+
+  it('names two steps saved under one id', () => {
+    expect(stepListIssue([agent('a'), agent('a')])).toMatch(/Two steps/)
+  })
+})
+
+describe('workflowStartsReadOnly', () => {
+  const none = { push: false, openPr: false, postToGithub: false }
+
+  it('is read only only when every agent step is held to the read tools', () => {
+    expect(workflowStartsReadOnly({ capabilities: none, steps: [{ id: 'a', prompt: 'x', allowedTools: READ_ONLY_TOOLS }, { id: 't', command: 'git status' }] })).toBe(true)
+  })
+
+  it('is not read only for Edit/Write steps that reach nothing remote', () => {
+    expect(workflowStartsReadOnly({ capabilities: none, steps: [{ id: 'a', prompt: 'x', allowedTools: ['Read', 'Edit', 'Write'] }] })).toBe(false)
+  })
+
+  it('is not read only once the workflow can push', () => {
+    expect(workflowStartsReadOnly({ capabilities: { ...none, push: true }, steps: [{ id: 'a', prompt: 'x', allowedTools: READ_ONLY_TOOLS }] })).toBe(false)
   })
 })

@@ -1,4 +1,4 @@
-import { useQueries, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { useCallback, useMemo } from 'react'
 
 import { getWorkflowsForProject } from '@/api/client'
@@ -7,6 +7,7 @@ import type {
   ProjectListEntry,
   WorkflowCapabilities,
   WorkflowCatalogEntry,
+  WorkflowsResponse,
 } from '@open-mercato/cezar-api-client'
 
 /** One workflow entry in a workspace's combined catalog (either built-in or belonging to a project). */
@@ -93,21 +94,25 @@ export function workflowCapabilityChips(capabilities: WorkflowCapabilities): Wor
   return chips
 }
 
+function combineWorkflowQueries(results: ReadonlyArray<UseQueryResult<WorkflowsResponse>>) {
+  return { responses: results.map((result) => result.data), loading: results.some((result) => result.isPending) }
+}
+
 /**
  * Loads workflows for every project in the workspace, deduplicates built-ins into one
  * "Built into cezar" group, and groups file workflows by project.
  */
 export function useWorkspaceWorkflows(projects: readonly ProjectListEntry[]) {
   const queryClient = useQueryClient()
-  const queries = useQueries({
+  // A stable `combine` keeps `responses` the same array until a response changes, so the memo holds.
+  const { responses, loading } = useQueries({
     queries: projects.map((project) => ({
       queryKey: projectWorkflowsQueryKey(project.id),
       queryFn: ({ signal }: { signal: AbortSignal }) => getWorkflowsForProject(project.id, { signal }),
       staleTime: 30_000,
     })),
+    combine: combineWorkflowQueries,
   })
-
-  const loading = queries.some((query) => query.isPending)
 
   const { groups, allItems } = useMemo(() => {
     const builtIns = new Map<string, WorkspaceWorkflowItem>()
@@ -115,7 +120,7 @@ export function useWorkspaceWorkflows(projects: readonly ProjectListEntry[]) {
     const items: WorkspaceWorkflowItem[] = []
 
     projects.forEach((project, index) => {
-      const data = queries[index]?.data
+      const data = responses[index]
       if (!data) return
       const fileItems: WorkspaceWorkflowItem[] = []
       for (const workflow of data.workflows) {
@@ -159,7 +164,7 @@ export function useWorkspaceWorkflows(projects: readonly ProjectListEntry[]) {
       items.push(...group.items)
     }
     return { groups: resultGroups, allItems: items }
-  }, [projects, queries])
+  }, [projects, responses])
 
   const invalidateProject = useCallback(
     (projectId: string) => {

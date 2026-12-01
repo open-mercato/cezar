@@ -10,7 +10,7 @@ import {
   Trash2Icon,
   WorkflowIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
@@ -69,8 +69,10 @@ import {
   findWorkflowItem,
   slugify,
   MAX_WORKFLOW_STEPS,
+  stepListIssue,
   stepToDraft,
   workflowEditAction,
+  workflowStartsReadOnly,
   type StepDraft,
 } from './workflow-draft'
 
@@ -150,7 +152,7 @@ export function WorkflowDetailPage({
     }
   }
 
-  let body: React.ReactNode
+  let body: ReactNode
   if (loading && !targetItem && (mode === 'view' || copyFromName)) {
     body = (
       <div className="p-6">
@@ -225,6 +227,11 @@ export function WorkflowDetailPage({
           } else {
             setEditing(false)
           }
+        }}
+        onSaved={() => {
+          // A new workflow inside a workspace moves on to its own page (the editor navigates there).
+          if (mode === 'view') setEditing(false)
+          else if (!workspace) closeSheet()
         }}
       />
     )
@@ -540,6 +547,7 @@ function WorkflowEditorView({
   initialName,
   sourceWorkflow,
   onCancel,
+  onSaved,
 }: {
   workspace: ManagerSummary | null
   projects: readonly ProjectListEntry[]
@@ -548,6 +556,7 @@ function WorkflowEditorView({
   initialName: string
   sourceWorkflow?: WorkflowCatalogEntry
   onCancel: () => void
+  onSaved: () => void
 }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -555,11 +564,7 @@ function WorkflowEditorView({
   const [projectId, setProjectId] = useState(initialProjectId)
   const [name, setName] = useState(initialName)
   const [description, setDescription] = useState(sourceWorkflow?.description ?? '')
-  const [initialReadOnly] = useState(() => {
-    if (!sourceWorkflow) return false
-    const c = sourceWorkflow.capabilities
-    return !c.push && !c.openPr && !c.postToGithub
-  })
+  const [initialReadOnly] = useState(() => (sourceWorkflow ? workflowStartsReadOnly(sourceWorkflow) : false))
   const [readOnly, setReadOnly] = useState(initialReadOnly)
   const [steps, setSteps] = useState<StepDraft[]>(() => {
     if (sourceWorkflow?.steps.length) {
@@ -618,7 +623,7 @@ function WorkflowEditorView({
   }
 
   const addStep = (kind: 'agent' | 'check') => {
-    setSteps((current) => (current.length >= MAX_WORKFLOW_STEPS ? current : [...current, defaultStepDraft(kind, current.length)]))
+    setSteps((current) => (current.length >= MAX_WORKFLOW_STEPS ? current : [...current, defaultStepDraft(kind, current)]))
   }
 
   const tooManySteps = `A workflow saved here holds at most ${MAX_WORKFLOW_STEPS} steps; remove ${steps.length - MAX_WORKFLOW_STEPS} to save.`
@@ -651,6 +656,11 @@ function WorkflowEditorView({
         return
       }
     }
+    const listIssue = stepListIssue(steps)
+    if (listIssue) {
+      setError(listIssue)
+      return
+    }
 
     setError(null)
     setSaving(true)
@@ -668,11 +678,9 @@ function WorkflowEditorView({
         queryClient.invalidateQueries({ queryKey: routineKeys.workflows(projectId) }),
       ])
       toast(`Saved to ${saved.path}.`)
-      if (workspace) {
-        void navigate(workflowPath(workspace.id, saved.name, projectId), { replace: true })
-      } else {
-        onCancel()
-      }
+      // Leave the editor even when the URL below is the one already shown (it carried `?project=`).
+      onSaved()
+      if (workspace) void navigate(workflowPath(workspace.id, saved.name, projectId), { replace: true })
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -891,7 +899,7 @@ function WorkflowEditorView({
                       placeholder="What the agent should do… (you can use {{task}})"
                       onChange={(event) => updateStep(index, { prompt: event.target.value })}
                     />
-                    {skills.length > 0 ? (
+                    {skills.length > 0 || step.skill ? (
                       <div className="flex items-center gap-2">
                         <span className="text-meta text-muted-foreground">Skill (optional)</span>
                         <select
@@ -901,6 +909,10 @@ function WorkflowEditorView({
                           className="h-8 rounded-md border border-border bg-card px-2 text-meta text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                         >
                           <option value="">None</option>
+                          {/* A step keeps a skill this list does not hold (not loaded yet, or found elsewhere). */}
+                          {step.skill && !skills.some((skill) => skill.name === step.skill) ? (
+                            <option value={step.skill}>/{step.skill}</option>
+                          ) : null}
                           {skills.map((skill) => (
                             <option key={skill.name} value={skill.name}>
                               /{skill.name}

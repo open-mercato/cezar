@@ -46,6 +46,7 @@ import {
   type WorkspaceNotifyMode,
 } from '@open-mercato/cezar-api-client'
 
+import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
 import { NEW_VIEW_HOME, newWorkflowPath, workflowPath, workspacePath } from './paths'
 import {
@@ -190,12 +191,6 @@ const SECTION_ANCHOR_ALIASES: Record<string, string> = {
   'set-pause': 'pause',
 }
 
-function normalizeSettingsAnchor(hash: string): string | null {
-  const raw = hash.replace(/^#/, '').trim()
-  if (!raw) return null
-  return SECTION_ANCHOR_ALIASES[raw] ?? raw
-}
-
 export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary }) {
   const navigate = useNavigate()
   const { hash } = useLocation()
@@ -217,28 +212,13 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   const [agentDialogOpen, setAgentDialogOpen] = useState(false)
   const [memoryDialogOpen, setMemoryDialogOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
-  const [highlightedSection, setHighlightedSection] = useState<string | null>(null)
+  // The workspace page's chips and the workflow sheet's fallback (#workflows) land on a section.
+  const highlightedSection = useAnchorSeek(anchorTarget(hash, SECTION_ANCHOR_ALIASES))
 
   useEffect(() => {
     setName(workspace.name)
     setInstructions(workspace.instructions)
   }, [workspace.id, workspace.name, workspace.instructions])
-
-  useEffect(() => {
-    const targetId = normalizeSettingsAnchor(hash)
-    if (!targetId) {
-      setHighlightedSection(null)
-      return
-    }
-    const element = document.getElementById(targetId)
-    if (!element) return
-    element.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    setHighlightedSection(targetId)
-    const timer = window.setTimeout(() => {
-      setHighlightedSection((current) => (current === targetId ? null : current))
-    }, 2200)
-    return () => window.clearTimeout(timer)
-  }, [hash])
 
   const patchWorkspace = (patch: UpdateManagerInput, savedMessage?: string) => {
     update.mutate(patch, {

@@ -1,4 +1,4 @@
-import type { WorkflowStepDef } from '@open-mercato/cezar-api-client'
+import type { WorkflowCatalogEntry, WorkflowStepDef } from '@open-mercato/cezar-api-client'
 
 import type { WorkspaceWorkflowItem } from './use-workspace-workflows'
 
@@ -106,9 +106,13 @@ function agentTools(
   return readOnly && !source ? { allowedTools: READ_ONLY_TOOLS } : {}
 }
 
-export function defaultStepDraft(kind: 'agent' | 'check', index: number): StepDraft {
+/** A new step's draft; its id avoids every id `existing` already saves under. */
+export function defaultStepDraft(kind: 'agent' | 'check', existing: readonly StepDraft[] = []): StepDraft {
+  const taken = new Set(existing.map((step, index) => draftStepId(step, index)))
+  let n = existing.length + 1
+  while (taken.has(`${kind}-${n}`)) n += 1
   return {
-    id: kind === 'agent' ? `agent-${index + 1}` : `check-${index + 1}`,
+    id: `${kind}-${n}`,
     kind,
     name: kind === 'agent' ? 'New agent step' : 'Run the tests',
     prompt: '',
@@ -116,6 +120,37 @@ export function defaultStepDraft(kind: 'agent' | 'check', index: number): StepDr
     command: kind === 'check' ? 'npm test' : '',
     retry: '',
   }
+}
+
+/**
+ * Why a step list cannot be saved as it stands, or null. Catches what the editor can leave behind
+ * after a move or remove: two steps under one id, or a retry naming no earlier step (`stepsIssue`).
+ */
+export function stepListIssue(steps: readonly StepDraft[]): string | null {
+  const ids = steps.map((step, index) => draftStepId(step, index))
+  const seen = new Set<string>()
+  for (const [index, step] of steps.entries()) {
+    const id = ids[index]!
+    if (seen.has(id)) return `Two steps are saved as “${id}”; rename one of them.`
+    seen.add(id)
+    const retry = step.kind === 'check' ? step.retry.trim() : ''
+    if (retry && !ids.slice(0, index).includes(retry)) {
+      return `Step ${index + 1} retries “${retry}”, which is not an earlier step; pick another retry target.`
+    }
+  }
+  return null
+}
+
+/**
+ * Whether the editor opens on "Read only": the workflow reaches nothing remote AND every agent
+ * step is already held to the read tools. Edit/Write steps reach nothing remote but are not read only.
+ */
+export function workflowStartsReadOnly(workflow: Pick<WorkflowCatalogEntry, 'capabilities' | 'steps'>): boolean {
+  const c = workflow.capabilities
+  if (c.push || c.openPr || c.postToGithub) return false
+  return workflow.steps.every(
+    (step) => Boolean(step.command) || (step.allowedTools !== undefined && step.allowedTools.every((tool) => READ_ONLY_TOOLS.includes(tool))),
+  )
 }
 
 /**

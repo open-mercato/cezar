@@ -39,7 +39,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
@@ -52,6 +52,7 @@ import type {
   ManagerSummary,
 } from '@open-mercato/cezar-api-client'
 
+import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { useNewViewPhone } from './new-view-shell'
 import { workspacePath, workspaceSettingsPath } from './paths'
 import { resolveWorkspaceProjects } from './use-workspace-workflows'
@@ -131,8 +132,8 @@ export function GoalSettingsPopover({
   if (phone) {
     return (
       <>
-        <span onClick={() => onOpenChange(!open)}>{trigger}</span>
         <Sheet open={open} onOpenChange={onOpenChange}>
+          <SheetTrigger asChild>{trigger}</SheetTrigger>
           <SheetContent
             side="bottom"
             data-slot="goal-settings-sheet"
@@ -209,7 +210,8 @@ function GoalSettingsBody({
   const [title, setTitle] = useState('')
   const [purpose, setPurpose] = useState('')
   const [deleteOpen, setDeleteOpen] = useState(false)
-  const [highlightedSection, setHighlightedSection] = useState<string | null>(null)
+  // A boolean, not the goal: each refetch after a change must not seek and flash again.
+  const highlightedSection = useAnchorSeek(open ? anchorTarget(hash) : null, goal !== undefined)
   const [memoryText, setMemoryText] = useState('')
   const [resumeRoutines, setResumeRoutines] = useState(false)
 
@@ -218,32 +220,6 @@ function GoalSettingsBody({
     setTitle(goal.title)
     setPurpose(goal.purpose ?? '')
   }, [goal?.id, goal?.title, goal?.purpose])
-
-  useEffect(() => {
-    if (!open || !goal) {
-      setHighlightedSection(null)
-      return
-    }
-    const targetId = hash.replace(/^#/, '').trim()
-    if (!targetId) {
-      setHighlightedSection(null)
-      return
-    }
-    let clearTimer: number | undefined
-    const frame = window.requestAnimationFrame(() => {
-      const element = document.getElementById(targetId)
-      if (!element) return
-      element.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      setHighlightedSection(targetId)
-      clearTimer = window.setTimeout(() => {
-        setHighlightedSection((current) => (current === targetId ? null : current))
-      }, 2200)
-    })
-    return () => {
-      window.cancelAnimationFrame(frame)
-      if (clearTimer !== undefined) window.clearTimeout(clearTimer)
-    }
-  }, [hash, open, goal])
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
