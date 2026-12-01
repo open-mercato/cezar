@@ -1,0 +1,134 @@
+
+> test
+> vitest run
+
+
+ RUN  v4.1.10 /home/cezar/cezar/.ai/cezar/worktrees/5ba07181-5e79-4e9f-a2bf-7bc0f33af5b0
+
+ ❯ |server| src/workspace/config.test.ts (38 tests | 2 failed) 264ms
+     × a missing file behaves exactly like the defaults (zero-config, no warning) 33ms
+     × degrades bad values per-key instead of discarding the file 3ms
+Preparing worktree (checking out 'cez/ee1fc7b4')
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'review/pr-42'
+Switched to a new branch 'review/pr-42'
+Switched to a new branch 'cez/task1234'
+Switched to a new branch 'review/pr-42'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: is subject to change. To configure the initial branch name to use in all
+hint: of your new repositories, which will suppress this warning, call:
+hint: 
+hint: 	git config --global init.defaultBranch <name>
+hint: 
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint: 
+hint: 	git branch -m <name>
+Switched to a new branch 'side'
+Switched to a new branch 'existing'
+Switched to branch 'main'
+Switched to a new branch 'other'
+Switched to branch 'main'
+Switched to a new branch 'feature'
+Switched to branch 'main'
+HEAD is now at dee2dd5 base
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+Cloning into '/tmp/cez-repofiles-D6gQaR/vendor'...
+done.
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Switched to a new branch 'task'
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |server| src/workspace/config.test.ts > workspace config > a missing file behaves exactly like the defaults (zero-config, no warning)
+AssertionError: expected { maxParallel: 2, …(10) } to deeply equal { maxParallel: 2, …(9) }
+
+- Expected
++ Received
+
+@@ -9,8 +9,9 @@
+    "idleTimeoutMinutes": 15,
+    "maxMonitoringSessions": 2,
+    "maxParallel": 2,
+    "memoryLimitMb": null,
+    "monitoringWakeIntervalMinutes": 5,
++   "queuePaused": false,
+    "worktreeIdleDaysDefault": 7,
+    "worktreeRetentionDefault": 10,
+  }
+
+ ❯ src/workspace/config.test.ts:115:30
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  |server| src/workspace/config.test.ts > workspace config > degrades bad values per-key instead of discarding the file
+AssertionError: expected { maxParallel: 2, …(10) } to deeply equal { maxParallel: 2, …(9) }
+
+- Expected
++ Received
+
+@@ -9,8 +9,9 @@
+    "idleTimeoutMinutes": 15,
+    "maxMonitoringSessions": 2,
+    "maxParallel": 2,
+    "memoryLimitMb": null,
+    "monitoringWakeIntervalMinutes": 5,
++   "queuePaused": false,
+    "worktreeIdleDaysDefault": 7,
+    "worktreeRetentionDefault": 10,
+  }
+
+ ❯ src/workspace/config.test.ts:327:30
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed | 1166 passed | 3 skipped (1170)
+      Tests  2 failed | 19390 passed | 11 skipped (19403)
+   Start at  04:44:25
+   Duration  1584.80s (transform 41.00s, setup 13.90s, import 597.12s, tests 1985.66s, environment 375.96s)
+
+FIN

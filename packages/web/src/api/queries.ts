@@ -85,6 +85,7 @@ import {
   getWorkflows,
   getWorkflowNodes,
   getWorkspaceConfig,
+  getWorkspaceQueue,
   getWorkspaceUiState,
   getSkillsUpdate,
   getSelfUpdate,
@@ -470,6 +471,7 @@ export const workspaceQueryKeys = {
   providerStatus: ['workspace', 'providers', 'status'] as const,
   agentSetup: ['workspace', 'providers', 'setup'] as const,
   projects: ['workspace', 'projects'] as const,
+  queue: ['workspace', 'queue'] as const,
   /** `GET /api/projects/github-owners` — the new-project dialog's owner picker. */
   githubOwners: ['workspace', 'github-owners'] as const,
   /** `POST/GET/DELETE /api/v1/github/login` — the device flow cezar runs for the user. */
@@ -1960,6 +1962,16 @@ export function useWorkspaceConfig() {
   return useQuery({
     queryKey: workspaceQueryKeys.config,
     queryFn: ({ signal }) => getWorkspaceConfig({ signal }),
+  })
+}
+
+/** The workspace queue pause + waiting count (#2542); polled lightly, a pause is a rare state. */
+export function useWorkspaceQueue() {
+  return useQuery({
+    queryKey: workspaceQueryKeys.queue,
+    queryFn: ({ signal }) => getWorkspaceQueue({ signal }),
+    refetchInterval: 15_000,
+    retry: false,
   })
 }
 

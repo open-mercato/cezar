@@ -12,6 +12,21 @@ import { MAX_SAVED_WORKSPACE_LAYOUTS, savedWorkspaceLayoutSchema } from './works
  * Node-free by construction (see README rule 1) — `zod` and the sibling contract modules only.
  */
 
+// ---- queue pause (`GET/PUT /api/v1/workspace/queue`) ------------------------------------------
+
+/** `GET/PUT /api/v1/workspace/queue` answer (#2542): the workspace-wide pause and how many tasks wait. */
+export const workspaceQueueResponseSchema = z.object({
+  /** While true, running tasks finish but no NEW queued task is admitted. */
+  paused: z.boolean(),
+  /** Tasks waiting in any project's queue. */
+  queued: z.number().int().min(0),
+});
+export type WorkspaceQueueResponse = z.infer<typeof workspaceQueueResponseSchema>;
+
+/** `PUT /api/v1/workspace/queue` body. */
+export const workspaceQueueUpdateSchema = z.object({ paused: z.boolean() });
+export type WorkspaceQueueUpdate = z.infer<typeof workspaceQueueUpdateSchema>;
+
 // ---- workspace settings (`GET/PUT /api/v1/workspace/config`) --------------------------------
 
 /**
