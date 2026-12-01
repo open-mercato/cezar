@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 
 import { createGoal, sendGoalMessage } from '@/api/goals'
 import { useCreateManager } from '@/api/managers'
+import { useSkipSetup } from '@/api/new-view-setup'
 import { useProjects, useProviderStatus, useWorkspaceUiState } from '@/api/queries'
 import { AddProjectMenu } from '@/components/add-project-menu'
 import { AgentStep } from '@/components/first-run'
@@ -95,6 +96,7 @@ function FirstGoal({ note, needAgent }: { note?: string; needAgent: boolean }) {
   const navigate = useNavigate()
   const projects = useProjects()
   const createManager = useCreateManager()
+  const skipSetup = useSkipSetup()
   const usable = useMemo(() => (projects.data?.projects ?? []).filter((p) => p.status === 'ok'), [projects.data])
   const [text, setText] = useState('')
   const [picked, setPicked] = useState<string[] | null>(null)
@@ -127,6 +129,8 @@ function FirstGoal({ note, needAgent }: { note?: string; needAgent: boolean }) {
       const { goal } = await createGoal(manager.id, { title: goalTitle(outcome), kind: kindOf(outcome), purpose: outcome.length > 120 || outcome.includes('\n') ? outcome : undefined })
       // The request opens the goal's own chat, so its manager starts from the user's words.
       await sendGoalMessage(manager.id, goal.id, { text: outcome }).catch(() => undefined)
+      // Started fresh: the first-visit review never offers to regroup this workspace's tasks.
+      await skipSetup.mutateAsync().catch(() => undefined)
       navigate(workspacePath(manager.id))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not start. Try again.')

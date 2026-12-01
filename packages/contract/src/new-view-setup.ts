@@ -67,6 +67,8 @@ export const setupStatusSchema = z.enum([
   'new',
   /** Existing data, never reviewed: the first-visit review. */
   'pending',
+  /** Existing data with nothing to group (every open task and routine already has a goal). */
+  'nothing',
   'applied',
   'skipped',
 ]);

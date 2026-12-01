@@ -217,3 +217,11 @@ Goals the user made later, and links the user changed by hand inside a setup goa
 - from: cez/nv-first-run (F7)
 - status: open
 The build brief asked for the workspace page. Branch per project (prototype's HEAD select) and the agent select are not built: the workspace uses each project's checked-out branch and the default agent.
+
+## nv-routines-shared-project · Which workspace lists an automation of a project several workspaces share?
+- default: The routines read model lists it in every workspace connected to the project; first-visit setup links it only in the smallest one
+- options: Every connected workspace | Only the workspace named by its report (`report.managerId`) | Only the smallest workspace
+- scenario: maint-routines
+- from: cez/nv-first-run (F7 fixtures)
+- status: open
+Seen with the fixtures: `review-prs` shows in both Delivery and Reviews.

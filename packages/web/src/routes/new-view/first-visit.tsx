@@ -36,7 +36,7 @@ export function NewViewFirstVisit() {
       </FirstRunFrame>
     )
   }
-  if (plan.data.status === 'applied' || plan.data.status === 'skipped') return <SetupDone plan={plan.data} />
+  if (plan.data.status !== 'pending') return <SetupDone plan={plan.data} />
   return <Review plan={plan.data} />
 }
 
@@ -213,7 +213,7 @@ function WorkspaceBlock(props: {
           projects,
           ws.managerId ? 'same projects, rules and agent' : 'write access; its goals share them',
           ws.memoryCount ? `its ${count(ws.memoryCount, 'memory', 'memories')} stay the workspace’s own` : '',
-          routinesLeft ? `${count(routinesLeft, 'routine')} stay with the workspace` : '',
+          routinesLeft ? `${count(routinesLeft, 'routine')} ${routinesLeft === 1 ? 'stays' : 'stay'} with the workspace` : '',
         ].filter(Boolean).join(' · ')}
       />
       {ws.suggestions.length === 0 ? (
@@ -316,7 +316,7 @@ function SetupDone({ plan }: { plan: SetupPlanResponse }) {
   return (
     <FirstRunFrame slot="new-view-setup-done">
       <p className="mb-1 text-meta text-soft-foreground">New view · first-visit setup</p>
-      <h2 className="mt-1 mb-2 text-[22px] font-semibold tracking-tight">{applied ? 'Set up from what was here' : 'You set it up yourself'}</h2>
+      <h2 className="mt-1 mb-2 text-[22px] font-semibold tracking-tight">{applied ? 'Set up from what was here' : plan.status === 'skipped' ? 'You set it up yourself' : 'Nothing to set up'}</h2>
       <p className="mb-4 text-body text-muted-foreground">
         {applied
           ? `${when ? `On ${when}, ` : ''}cezar made ${count(plan.created.length, 'goal')} from your open tasks and routines. Your tasks, managers and automations were not changed.`
@@ -325,14 +325,14 @@ function SetupDone({ plan }: { plan: SetupPlanResponse }) {
       {removed !== null ? <p className="mb-3 text-ui text-muted-foreground">Removed {count(removed, 'goal')}. The review shows again.</p> : null}
       <div className="flex flex-col gap-2.5 sm:flex-row">
         <Button onClick={() => navigate(NEW_VIEW_HOME)}>Open my workspaces</Button>
-        <Button
+        {applied || plan.status === 'skipped' ? <Button
           variant="ghost"
           disabled={undo.isPending}
           onClick={() => void undo.mutateAsync().then((r) => setRemoved(r.removed))}
           data-slot="setup-undo"
         >
           {applied ? 'Undo the setup' : 'Show the review again'}
-        </Button>
+        </Button> : null}
       </div>
       {applied ? <p className="mt-2.5 text-meta text-soft-foreground">Undo removes only the goals setup made, and their links. Goals you made yourself stay.</p> : null}
     </FirstRunFrame>

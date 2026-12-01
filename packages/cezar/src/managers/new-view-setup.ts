@@ -155,7 +155,9 @@ function groupTasks(tasks: OpenTask[], messages: readonly ManagerMessage[]): Set
     1,
     (id, members) => {
       const text = (sorted.find((m) => m.id === id) as { text?: string } | undefined)?.text ?? '';
-      const title = clip(text.split('\n')[0] ?? '', 80) || members[0]!.task.title;
+      const line = clip(text.split('\n')[0] ?? '', 80);
+      // A question or a greeting reads badly as a goal; the task it led to names it better.
+      const title = !line || /\?$/.test(line) || /^(hi|hey|hello|morning|good morning)\b/i.test(line) ? members[0]!.task.title : line;
       return { ...base, key: `chat:${id}`, title: capitalize(title), reason: 'chat', why: `Started from your message “${clip(text, 60)}”`, tasks: members.map((m) => m.task) };
     },
   );
@@ -203,8 +205,8 @@ function groupTasks(tasks: OpenTask[], messages: readonly ManagerMessage[]): Set
 
 /** Routine categories become recurring goals (prototype `ob-auto`); anything else stays with the workspace. */
 const ROUTINE_GOALS: Array<{ key: string; title: string; match: RegExp }> = [
-  { key: 'green', title: 'Keep main green', match: /\b(test|tests|smoke|ci|build|green|flaky|lint)\b/i },
-  { key: 'reviews', title: 'Keep pull requests reviewed', match: /\b(review|reviews|pull request|pr|prs)\b/i },
+  { key: 'green', title: 'Keep main green', match: /\b(test|tests|e2e|smoke|ci|build|builds|green|flaky|lint)\b/i },
+  { key: 'reviews', title: 'Keep pull requests reviewed', match: /\b(pull requests?|prs?|code reviews?)\b/i },
   { key: 'deps', title: 'Keep dependencies current', match: /\b(dependenc\w*|deps|renovate|dependabot|upgrade|advisor\w*)\b/i },
   { key: 'release', title: 'Ship each release with notes', match: /\b(release|releases|changelog|notes)\b/i },
   { key: 'triage', title: 'Triage new issues', match: /\b(issue|issues|triage|bug|bugs)\b/i },
@@ -357,7 +359,8 @@ export function planSetup(input: PlanSetupInput): SetupPlanResponse {
 
   const created = record.created.filter((c) => goalsByManager.get(c.managerId)?.some((g) => g.id === c.goalId));
   const anything = managers.length > 0 || taskTotal > 0;
-  const status: SetupStatus = record.status ?? (anything ? 'pending' : 'new');
+  const suggested = workspaces.some((w) => w.suggestions.length > 0);
+  const status: SetupStatus = record.status ?? (!anything ? 'new' : suggested ? 'pending' : 'nothing');
   return {
     status,
     ...(record.at ? { at: record.at } : {}),
