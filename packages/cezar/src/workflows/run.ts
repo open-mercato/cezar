@@ -21,6 +21,7 @@ import {
   parseAskCloseMarkers,
   parseAskMarker,
   parseAskMarkerResult,
+  askMarkerAttempted,
   stripAskCloseMarkers,
   stripAskMarker,
   type AskMarkerParseResult,
@@ -522,9 +523,11 @@ type AskTurnOutcome = {
  * is interactive); when false there is no marker to look for. */
 function resolveAskTurn(turnText: string, enabled: boolean): AskTurnOutcome {
   if (!enabled) return { ask: null, notes: [] };
-  const result = parseAskMarkerResult(turnEndMarkerText(turnText));
+  const markerText = turnEndMarkerText(turnText);
+  const result = parseAskMarkerResult(markerText);
   const notes: AskTurnOutcome['notes'] = [];
-  const rejection = askMarkerRejection(result);
+  // Only a card the turn ended on was refused; `CEZ:ASK` mentioned in prose is not one (#2586).
+  const rejection = askMarkerAttempted(markerText) ? askMarkerRejection(result) : undefined;
   if (rejection) notes.push({ message: rejection, tone: 'danger' });
   const recovery = askMarkerRecovery(result);
   if (recovery) notes.push({ message: recovery, tone: 'danger' });
