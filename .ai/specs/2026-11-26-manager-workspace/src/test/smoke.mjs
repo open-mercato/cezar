@@ -7,6 +7,7 @@ import { launch, sleep, P } from './cdp.mjs';
 const base = process.argv[2];
 const shots = process.argv[3];
 const only = process.argv[4] ? process.argv[4].split(',') : null;
+if (!base || !shots) { console.error('usage: node smoke.mjs <base-url-of-dir> <shots-dir> [ids]'); process.exit(2); }
 mkdirSync(shots, { recursive: true });
 // PHONE=1 runs the same flows on the phone page at a phone's viewport; C() taps back or Tasks first, as a person would.
 const PHONE = process.env.PHONE === '1';

@@ -43,14 +43,17 @@ def main():
         git('fetch', '-q', 'origin')
     branches = [INTEGRATION]
     stack = git('show', f'origin/{INTEGRATION}:{REL}/STACK.md')
-    if stack:
+    if stack is None:
+        print(f'note: no STACK.md on origin/{INTEGRATION} (branch or file missing)')
+    else:
         branches += [b for b in re.findall(r'\bcez/[\w./-]+', stack) if b not in branches]
     here = FILE.read_text()
     known = {i for i, _ in sections(here)}
-    added = []
+    added, missing = [], []
     for br in branches:
         text = git('show', f'origin/{br}:{REL}/OPEN-QUESTIONS.md')
         if not text:
+            missing.append(br)
             continue
         for qid, block in sections(text):
             if qid in known:
@@ -64,7 +67,10 @@ def main():
         FILE.write_text(here)
     for qid, br in added:
         print(f'merged {qid} from {br}')
-    print(f'{len(added)} new; branches checked: {", ".join(branches)}')
+    read = [b for b in branches if b not in missing]
+    print(f'{len(added)} new; branches read: {", ".join(read) or "none"}')
+    if missing:
+        print(f'could not read OPEN-QUESTIONS.md from: {", ".join(missing)}')
 
 
 if __name__ == '__main__':

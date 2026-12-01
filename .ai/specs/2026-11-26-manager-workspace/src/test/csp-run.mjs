@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const [dir, shots, ids] = process.argv.slice(2);
+if (!dir || !shots) { console.error('usage: node csp-run.mjs <dir> <shots-dir> [ids]'); process.exit(2); }
 // Mirrors artifactCsp(cdnEnabled) in packages/cezar/src/server/artifacts.ts, CDN sources left out.
 const CSP = ['sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox', "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'", 'font-src data:', 'img-src data: blob:', 'media-src data: blob:', "connect-src 'none'", "form-action 'none'", "base-uri 'none'"].join('; ');
 const server = createServer(async (req, res) => {

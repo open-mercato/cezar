@@ -114,3 +114,11 @@ The new view is a preview over the same data; nothing moves when you switch.
 - from: prototype (2 Dec)
 - status: open
 A routine run links to its post; very old posts may no longer be in the chat that is loaded.
+
+## manager-as-goal · How does an existing manager become a goal?
+- default: Shown as a goal when read; the manager record stays as it is
+- options: Shown as a goal when read; the manager record stays as it is | Converted once into a stored goal
+- scenario: narrow
+- from: review of PR #2596
+- status: open
+The new view promises nothing is migrated away, so a stored conversion would need a migration and a way back to Classic.

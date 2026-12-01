@@ -39,7 +39,7 @@ Reuse
 - Shell: `web/components/app-shell.tsx` (`AppShell`, `Sidebar`, `SidebarContent`, `SidebarIconRail`, `MobileTopBar`),
   `web/components/app-shell-container.tsx`, `web/components/sidebar-frame.tsx`, `web/components/nav-items.ts`.
 - Mode switch to extend: `web/components/mode-switch.tsx` (`ModeSwitch`; mode comes from the URL via
-  `useShellManagerMode` and `isManagerPathname` in `web/lib/managers.ts`).
+  `useShellManagerMode` in `web/components/app-shell.tsx` and `isManagerPathname` in `web/lib/managers.ts`).
 - Footer menu: `web/components/sidebar-status-line.tsx` (`SidebarStatusLine`); drop Tools from it in the new view
   (`web/components/tools-menu.tsx` stays for Classic).
 - Version dialog: `web/components/self-update-dialog.tsx`, hooks `useSelfUpdate*` in `web/api/queries.ts`.
@@ -71,8 +71,8 @@ New
 - Store in `~/.cezar` (own file, like agent accounts): workspaces `{id, name, projects[{id, access, branch}], rules,
   agent, mergeStyle, seenAt}` and goals `{id, workspaceId, title, purpose, kind, projects, done, memory, mergeStyle}`.
 - A goal runs on a manager: reuse `ManagerEngine` per goal (one manager per goal, or a goal id on the manager) so chat,
-  decisions, memory and task follow-ups come for free. Existing managers become goals in the smallest workspace whose
-  projects cover them (prototype `narrow`).
+  decisions, memory and task follow-ups come for free. Existing managers show as goals in the smallest workspace whose
+  projects cover them (prototype `narrow`) [manager-as-goal].
 - Contract `contract/workspaces.ts`: `workspaceSchema`, `goalSchema`, inputs; routes `/api/v1/workspace/spaces[/:id]`,
   `/api/v1/workspace/spaces/:id/goals[/:goalId]` (names to settle in S2).
 - Tasks need a goal link: optional `goalId` on the run record (`runs.json`, field optional so old files parse;
