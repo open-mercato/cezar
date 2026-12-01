@@ -105,11 +105,13 @@ const CRON_LABELS: Record<number, string> = {
 /** Calm two-column block matching the prototype's `.sblock`. */
 export function SettingsBlock({
   id,
+  highlighted,
   title,
   description,
   children,
 }: {
   id?: string
+  highlighted?: boolean
   title: string
   description: string
   children: ReactNode
@@ -118,7 +120,11 @@ export function SettingsBlock({
     <section
       id={id}
       data-slot="nv-settings-block"
-      className="scroll-mt-20 grid grid-cols-1 gap-4 border-t border-border py-6 first:border-t-0 first:pt-2 md:grid-cols-[220px_minmax(0,1fr)] md:gap-8"
+      data-highlighted={highlighted ? 'true' : undefined}
+      className={cn(
+        'grid scroll-mt-20 grid-cols-1 gap-4 border-t border-border py-6 transition-colors duration-500 first:border-t-0 first:pt-2 md:grid-cols-[220px_minmax(0,1fr)] md:gap-8',
+        highlighted && '-mx-3 rounded-xl bg-violet/8 px-3 ring-1 ring-violet/35',
+      )}
     >
       <div>
         <h2 className="text-ui font-semibold text-foreground">{title}</h2>
@@ -172,32 +178,27 @@ export function SegmentedControl<V extends string>({
   )
 }
 
+const SECTION_ANCHOR_ALIASES: Record<string, string> = {
+  'set-projects': 'projects',
+  'set-rules': 'rules',
+  'set-notify': 'notify',
+  'set-merges': 'merges',
+  'set-workflows': 'workflows',
+  'set-checks': 'checks',
+  'set-agent': 'agent',
+  'set-memory': 'memory',
+  'set-pause': 'pause',
+}
+
+function normalizeSettingsAnchor(hash: string): string | null {
+  const raw = hash.replace(/^#/, '').trim()
+  if (!raw) return null
+  return SECTION_ANCHOR_ALIASES[raw] ?? raw
+}
+
 export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary }) {
   const navigate = useNavigate()
   const { hash } = useLocation()
-  // The workspace page's chips (#projects, #agent, #merges, #notify) and workflow pages (#workflows) land on a section.
-  // Sections above the target fill in as their data answers, so keep it in view while the page settles.
-  useEffect(() => {
-    if (!hash) return
-    const id = decodeURIComponent(hash.slice(1))
-    let frame = 0
-    let stopped = false
-    const started = performance.now()
-    const stop = () => { stopped = true }
-    window.addEventListener('wheel', stop, { once: true, passive: true })
-    window.addEventListener('touchstart', stop, { once: true, passive: true })
-    const seek = () => {
-      if (stopped) return
-      document.getElementById(id)?.scrollIntoView({ block: 'start' })
-      if (performance.now() - started < 1200) frame = requestAnimationFrame(seek)
-    }
-    frame = requestAnimationFrame(seek)
-    return () => {
-      cancelAnimationFrame(frame)
-      window.removeEventListener('wheel', stop)
-      window.removeEventListener('touchstart', stop)
-    }
-  }, [hash])
   const update = useUpdateManager(workspace.id)
   const remove = useDeleteManager(workspace.id)
   const checkNow = useCheckNow(workspace.id)
@@ -216,11 +217,28 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   const [agentDialogOpen, setAgentDialogOpen] = useState(false)
   const [memoryDialogOpen, setMemoryDialogOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [highlightedSection, setHighlightedSection] = useState<string | null>(null)
 
   useEffect(() => {
     setName(workspace.name)
     setInstructions(workspace.instructions)
   }, [workspace.id, workspace.name, workspace.instructions])
+
+  useEffect(() => {
+    const targetId = normalizeSettingsAnchor(hash)
+    if (!targetId) {
+      setHighlightedSection(null)
+      return
+    }
+    const element = document.getElementById(targetId)
+    if (!element) return
+    element.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setHighlightedSection(targetId)
+    const timer = window.setTimeout(() => {
+      setHighlightedSection((current) => (current === targetId ? null : current))
+    }, 2200)
+    return () => window.clearTimeout(timer)
+  }, [hash])
 
   const patchWorkspace = (patch: UpdateManagerInput, savedMessage?: string) => {
     update.mutate(patch, {
@@ -344,6 +362,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         {/* Projects */}
         <SettingsBlock
           id="projects"
+          highlighted={highlightedSection === 'projects'}
           title="Projects"
           description="Shared by every goal here. Write lets a goal start work; read only lets it look and propose."
         >
@@ -413,6 +432,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         {/* How much it does alone + rules */}
         <SettingsBlock
           id="rules"
+          highlighted={highlightedSection === 'rules'}
           title="How much it does alone"
           description="A goal can override this in its own settings."
         >
@@ -491,6 +511,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         {/* Notifications */}
         <SettingsBlock
           id="notify"
+          highlighted={highlightedSection === 'notify'}
           title="Notifications"
           description="On your phone or desktop, outside cezar, each one named by the goal that asks. Each goal can differ."
         >
@@ -506,6 +527,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         {/* Merge proposals */}
         <SettingsBlock
           id="merges"
+          highlighted={highlightedSection === 'merges'}
           title="Merge proposals"
           description="How a goal asks you to merge. A chip is one line in the reply box; off means you merge on GitHub yourself. Each goal can override this."
         >
@@ -526,11 +548,16 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         </SettingsBlock>
 
         {/* Workflows */}
-        <WorkflowsSettingsSection workspace={workspace} projects={connectedProjects} />
+        <WorkflowsSettingsSection
+          workspace={workspace}
+          projects={connectedProjects}
+          highlighted={highlightedSection === 'workflows'}
+        />
 
         {/* Checks */}
         <SettingsBlock
           id="checks"
+          highlighted={highlightedSection === 'checks'}
           title="Checks"
           description="How often its goals look for something new. No change, no model call."
         >
@@ -567,6 +594,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         {/* Manager agent and accounts */}
         <SettingsBlock
           id="agent"
+          highlighted={highlightedSection === 'agent'}
           title="Agent and accounts"
           description="What this workspace and its goals run on, and what happens when it runs out of tokens."
         >
@@ -645,6 +673,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         {/* Shared memory */}
         <SettingsBlock
           id="memory"
+          highlighted={highlightedSection === 'memory'}
           title="Shared memory"
           description="Facts every goal here keeps in mind. Each goal can also keep facts of its own."
         >
@@ -659,6 +688,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         {/* Pause or delete */}
         <SettingsBlock
           id="pause"
+          highlighted={highlightedSection === 'pause'}
           title="Pause or delete"
           description="Running tasks finish; nothing new starts, and updates wait for you."
         >
@@ -734,9 +764,11 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
 function WorkflowsSettingsSection({
   workspace,
   projects,
+  highlighted,
 }: {
   workspace: ManagerSummary
   projects: ReturnType<typeof resolveWorkspaceProjects>
+  highlighted?: boolean
 }) {
   const { groups, allItems, loading } = useWorkspaceWorkflows(projects)
   const routinesQuery = useWorkspaceRoutines(workspace.id)
@@ -755,6 +787,7 @@ function WorkflowsSettingsSection({
   return (
     <SettingsBlock
       id="workflows"
+      highlighted={highlighted}
       title="Workflows"
       description="How a routine or task runs: its steps, and what it may do. Each lives in its project as a file, reviewed like code; built-ins come with cezar."
     >
