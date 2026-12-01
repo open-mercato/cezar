@@ -174,9 +174,18 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   const navigate = useNavigate()
   const { hash } = useLocation()
   // The workspace page's chips (#projects, #agent, #merges, #notify) and workflow pages (#workflows) land on a section.
+  // Sections mount once their data answers, so look for the target for up to a second.
   useEffect(() => {
     if (!hash) return
-    const frame = requestAnimationFrame(() => document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView({ block: 'start' }))
+    const id = decodeURIComponent(hash.slice(1))
+    let frame = 0
+    const started = performance.now()
+    const seek = () => {
+      const target = document.getElementById(id)
+      if (target) target.scrollIntoView({ block: 'start' })
+      else if (performance.now() - started < 1000) frame = requestAnimationFrame(seek)
+    }
+    frame = requestAnimationFrame(seek)
     return () => cancelAnimationFrame(frame)
   }, [hash])
   const update = useUpdateManager(workspace.id)
