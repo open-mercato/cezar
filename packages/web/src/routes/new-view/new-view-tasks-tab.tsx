@@ -1,240 +1,326 @@
-import { ListChecksIcon } from 'lucide-react'
+import { TASK_STATE_META, TASK_STATES, type GoalSummary, type ManagerSummary, type RunIndexEntry } from '@open-mercato/cezar-api-client'
+import { ArrowRightLeftIcon, EllipsisIcon, RepeatIcon, SearchIcon, TargetIcon, XIcon } from 'lucide-react'
 import * as React from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 
 import { useProjects, useRunsIndex } from '@/api/queries'
-import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { TaskStateDescription, TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
-import { shortAge } from '@/lib/format'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { LiveNowProvider, RelativeAge } from '@/lib/live-now'
 import { scopeTo } from '@/lib/project-router'
 import { lastActivityAt, runTitle } from '@/lib/task-groups'
 import { taskState, type TaskState } from '@/lib/task-state'
-import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
-import type { RunIndexEntry } from '@open-mercato/cezar-api-client'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
+import { TasksBulkActions } from '@/routes/tasks-bulk-actions'
 
+import { HandOffDialog, type HandOffTask } from './hand-off-dialog'
 import { NewViewPage } from './new-view-shell'
+import { goalPath, workspacePath } from './paths'
+import { placeOf, placeTasks, useWorkspaceIndex, type TaskPlace } from './workspace-index'
 
-type TaskFilter = 'all' | 'waiting' | 'running' | 'finished'
+/** The filter chips (prototype phone Tasks' hold menu and All tasks' subtabs), one step away. */
+const FILTERS = [
+  { id: 'all', label: 'All', states: TASK_STATES },
+  { id: 'running', label: 'In progress', states: ['queued', 'in_progress'] },
+  { id: 'waiting', label: 'Waiting on you', states: ['waiting_on_you'] },
+  { id: 'failed', label: 'Failed', states: ['failed'] },
+  { id: 'finished', label: 'Finished', states: ['done', 'cancelled', 'closed_after_inactivity'] },
+] as const satisfies readonly { id: string; label: string; states: readonly TaskState[] }[]
+type FilterId = (typeof FILTERS)[number]['id']
 
-const FINISHED_PAGE_SIZE = 30
+const FILTER_PARAM = 'state'
+const WORKSPACE_PARAM = 'ws'
+const QUERY_PARAM = 'q'
+/** Per goal: the rest folds behind "Show N more" (prototype `atLimit`). */
+const GROUP_LIMIT = 8
 
-interface TaskEntry {
+interface Row {
   run: RunIndexEntry
   state: TaskState
-  activityAt: string
-  activityMs: number
+  place: TaskPlace
+  projectName: string
 }
 
-function classifyGroup(state: TaskState): 'waiting' | 'running' | 'finished' {
-  if (state === 'waiting_on_you' || state === 'failed') return 'waiting'
-  if (state === 'in_progress' || state === 'queued') return 'running'
-  return 'finished'
+interface GoalGroup {
+  key: string
+  goal: GoalSummary | undefined
+  rows: Row[]
 }
+
+interface WorkspaceGroup {
+  key: string
+  workspace: ManagerSummary | undefined
+  goals: GoalGroup[]
+  count: number
+}
+
+const rowKey = (run: Pick<RunIndexEntry, 'projectId' | 'id'>) => `${run.projectId}/${run.id}`
+
+/** Live first, then waiting, then the rest; newest first inside each (prototype phone Tasks' sections). */
+const STATE_ORDER: Record<TaskState, number> = { waiting_on_you: 0, failed: 1, in_progress: 2, queued: 3, done: 4, closed_after_inactivity: 5, cancelled: 6 }
+
+export function groupRows(rows: readonly Row[], workspaces: readonly ManagerSummary[], goals: ReadonlyMap<string, readonly GoalSummary[]>): WorkspaceGroup[] {
+  const sorted = [...rows].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || lastActivityAt(b.run).localeCompare(lastActivityAt(a.run)))
+  const order = [...workspaces.map((workspace) => workspace.id), '']
+  const byWorkspace = new Map<string, WorkspaceGroup>()
+  for (const row of sorted) {
+    const id = row.place.workspace?.id ?? ''
+    const group = byWorkspace.get(id) ?? { key: id || 'none', workspace: row.place.workspace, goals: [], count: 0 }
+    const goalKey = row.place.goal?.id ?? ''
+    let goalGroup = group.goals.find((candidate) => candidate.key === goalKey)
+    if (!goalGroup) {
+      goalGroup = { key: goalKey, goal: row.place.goal, rows: [] }
+      group.goals.push(goalGroup)
+    }
+    goalGroup.rows.push(row)
+    group.count += 1
+    byWorkspace.set(id, group)
+  }
+  for (const group of byWorkspace.values()) {
+    const goalOrder = (goals.get(group.workspace?.id ?? '') ?? []).map((goal) => goal.id)
+    group.goals.sort((a, b) => rank(goalOrder, a.key) - rank(goalOrder, b.key))
+  }
+  return [...byWorkspace.entries()].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b)).map(([, group]) => group)
+}
+
+const rank = (order: readonly string[], key: string) => (key === '' ? Number.MAX_SAFE_INTEGER : order.indexOf(key) === -1 ? order.length : order.indexOf(key))
 
 /**
- * The new view's cross-workspace Tasks tab (`/w/tasks`, prototype `phoneTasks()` & `#uc=task-states`).
- * Uses the single `taskState()` rule, `TaskStateDot` with hover name, and the `ⓘ` legend button.
+ * The new view's cross-workspace Tasks tab (`/w/tasks`, prototype `phoneTasks()`, All tasks and
+ * `#uc=task-states`), on F2's one `taskState()` rule, dot and legend: every task across the workspaces with the shared
+ * status dot, grouped by workspace and goal. Filters sit above the list; select rows for Classic's
+ * bulk Stop, Archive and Delete; ⋯ hands a task to another workspace.
  */
 export function NewViewTasksTab() {
-  // No interval: the run stream already invalidates this index (`useRunsIndex`).
-  const runsQuery = useRunsIndex()
-  const projectsQuery = useProjects()
-  const now = useNow(30_000)
-  const [filter, setFilter] = React.useState<TaskFilter>('all')
-  const [finishedLimit, setFinishedLimit] = React.useState(FINISHED_PAGE_SIZE)
+  const [search, setSearch] = useSearchParams()
+  const index = useWorkspaceIndex()
+  // No interval: the run stream already invalidates this index (`useRunsIndex`, F2).
+  const runsIndex = useRunsIndex()
+  const projects = useProjects()
+  const [selected, setSelected] = React.useState<ReadonlySet<string>>(new Set())
+  const [handOff, setHandOff] = React.useState<HandOffTask>()
+  const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set())
 
-  const projectNames = React.useMemo(() => {
-    const map = new Map<string, string>()
-    for (const project of projectsQuery.data?.projects ?? []) {
-      map.set(project.id, project.name)
-    }
-    return map
-  }, [projectsQuery.data?.projects])
+  const filter: FilterId = FILTERS.find((candidate) => candidate.id === search.get(FILTER_PARAM))?.id ?? 'all'
+  const scopeId = search.get(WORKSPACE_PARAM) ?? undefined
+  const scope = index.workspaces.find((workspace) => workspace.id === scopeId)
+  const query = search.get(QUERY_PARAM) ?? ''
+  const setParam = (key: string, value: string | undefined) => {
+    const next = new URLSearchParams(search)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    setSearch(next, { replace: true })
+  }
 
-  const grouped = React.useMemo(() => {
-    const waiting: TaskEntry[] = []
-    const running: TaskEntry[] = []
-    const finished: TaskEntry[] = []
-    for (const run of runsQuery.data?.runs ?? []) {
-      if (run.archived) continue
-      const state = taskState(run)
-      const activityAt = lastActivityAt(run)
-      const entry: TaskEntry = { run, state, activityAt, activityMs: Date.parse(activityAt) || 0 }
-      const group = classifyGroup(state)
-      if (group === 'waiting') waiting.push(entry)
-      else if (group === 'running') running.push(entry)
-      else finished.push(entry)
-    }
-    const byRecent = (a: TaskEntry, b: TaskEntry) => b.activityMs - a.activityMs
-    waiting.sort(byRecent)
-    running.sort(byRecent)
-    finished.sort(byRecent)
-    return { waiting, running, finished, total: waiting.length + running.length + finished.length }
-  }, [runsQuery.data?.runs])
+  const runs = runsIndex.data?.runs
+  const places = React.useMemo(() => placeTasks(runs ?? [], index), [runs, index])
+  const projectNames = React.useMemo(() => new Map((projects.data?.projects ?? []).map((project) => [project.id, project.name])), [projects.data])
+  const all = React.useMemo<Row[]>(
+    () => (runs ?? []).filter((run) => !run.archived).map((run) => ({
+      run,
+      state: taskState(run),
+      place: placeOf(places, run.projectId, run.id),
+      projectName: projectNames.get(run.projectId) ?? run.projectId,
+    })),
+    [runs, places, projectNames],
+  )
+  const scoped = scope ? all.filter((row) => row.place.workspace?.id === scope.id) : all
+  const needle = query.trim().toLowerCase()
+  const matched = needle
+    ? scoped.filter((row) => [runTitle(row.run), row.projectName, row.run.branch, row.place.goal?.title, row.run.prNumber ? `#${row.run.prNumber}` : undefined].some((text) => text?.toLowerCase().includes(needle)))
+    : scoped
+  const countOf = (id: FilterId) => matched.filter((row) => (FILTERS.find((candidate) => candidate.id === id)!.states as readonly TaskState[]).includes(row.state)).length
+  const states = FILTERS.find((candidate) => candidate.id === filter)!.states as readonly TaskState[]
+  const shown = matched.filter((row) => states.includes(row.state))
+  const groups = groupRows(shown, index.workspaces, index.goals)
 
-  const filters: { id: TaskFilter; label: string; count: number }[] = [
-    { id: 'all', label: 'All', count: grouped.total },
-    { id: 'waiting', label: 'Waiting on you', count: grouped.waiting.length },
-    { id: 'running', label: 'In progress', count: grouped.running.length },
-    { id: 'finished', label: 'Finished', count: grouped.finished.length },
-  ]
+  const selectedRuns = all.filter((row) => selected.has(rowKey(row.run))).map((row) => ({ ...row.run, projectId: row.run.projectId }))
+  const toggle = (key: string) => setSelected((current) => {
+    const next = new Set(current)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
+
+  if (runsIndex.isPending || index.loading) return <ScreenLoading label="Loading tasks…" />
+
+  const subtitle = scope ? (
+    <>
+      Only {scope.name} ·{' '}
+      <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setParam(WORKSPACE_PARAM, undefined)}>all</button>
+    </>
+  ) : 'Across your workspaces'
 
   return (
-    <NewViewPage
-      title="Tasks"
-      subtitle="Across your workspaces"
-      actions={<TaskStateLegendButton align="end" />}
-      slot="new-view-tasks-tab"
-    >
-      {runsQuery.isPending ? (
-        <ScreenLoading label="Loading tasks…" />
-      ) : runsQuery.isError ? (
-        <CenteredState
-          icon={<ListChecksIcon />}
-          tone="danger"
-          heading="h2"
-          title="Tasks did not load"
-          subtitle={runsQuery.error.message}
-          action={
-            <Button type="button" variant="outline" data-action="retry-new-view-tasks" onClick={() => void runsQuery.refetch()}>
-              Try again
-            </Button>
-          }
-        />
-      ) : grouped.total === 0 ? (
-        <CenteredState
-          icon={<ListChecksIcon />}
-          heading="h2"
-          title="No tasks yet"
-          subtitle="Tasks started across your workspaces will appear here."
-        />
-      ) : (
-        <div className="flex flex-col gap-5">
-          {/* Toggle buttons, not tabs: they re-slice one list in place (the `Segmented` rule). */}
-          <div role="group" aria-label="Filter tasks" className="flex flex-wrap gap-1.5">
-            {filters
-              .filter((item) => item.id === 'all' || item.count > 0 || filter === item.id)
-              .map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={filter === item.id}
-                  data-filter={item.id}
-                  onClick={() => setFilter(item.id)}
-                  className={cn(
-                    'inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-label transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
-                    filter === item.id
-                      ? 'bg-muted font-semibold text-foreground'
-                      : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-                  )}
-                >
-                  <span>{item.label}</span>
-                  <span className="text-meta text-soft-foreground tabular-nums">{item.count}</span>
-                </button>
-              ))}
-          </div>
-
-          {(filter === 'all' || filter === 'waiting') && grouped.waiting.length > 0 ? (
-            <TaskSection title="Waiting on you or failed" entries={grouped.waiting} projectNames={projectNames} now={now} />
-          ) : null}
-
-          {(filter === 'all' || filter === 'running') && grouped.running.length > 0 ? (
-            <TaskSection title="In progress" entries={grouped.running} projectNames={projectNames} now={now} />
-          ) : null}
-
-          {(filter === 'all' || filter === 'finished') && grouped.finished.length > 0 ? (
-            <div className="flex flex-col gap-2">
-              <TaskSection
-                title="Finished"
-                entries={grouped.finished.slice(0, finishedLimit)}
-                projectNames={projectNames}
-                now={now}
-              />
-              {grouped.finished.length > finishedLimit ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="self-start text-muted-foreground"
-                  onClick={() => setFinishedLimit((limit) => limit + FINISHED_PAGE_SIZE)}
-                >
-                  Show {Math.min(FINISHED_PAGE_SIZE, grouped.finished.length - finishedLimit)} more of{' '}
-                  {grouped.finished.length - finishedLimit}
-                </Button>
-              ) : null}
-            </div>
+    <NewViewPage title="Tasks" subtitle={subtitle} slot="new-view-tasks-tab" actions={<TaskStateLegendButton align="end" />}>
+      <div className="flex flex-col gap-3" data-slot="new-view-tasks-filters">
+        <div className="flex items-center gap-2">
+          <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md bg-muted px-2.5 text-muted-foreground">
+            <SearchIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <input
+              value={query}
+              onChange={(event) => setParam(QUERY_PARAM, event.target.value || undefined)}
+              placeholder="Find a task, goal, branch or pull request"
+              aria-label="Find a task"
+              className="min-w-0 flex-1 bg-transparent text-ui text-foreground outline-none placeholder:text-muted-foreground"
+              data-slot="new-view-tasks-search"
+            />
+          </label>
+          {index.workspaces.length > 1 ? (
+            <select
+              value={scope?.id ?? ''}
+              onChange={(event) => setParam(WORKSPACE_PARAM, event.target.value || undefined)}
+              aria-label="Workspace"
+              data-slot="new-view-tasks-workspace"
+              className="h-9 max-w-44 rounded-md border border-input bg-background px-2 text-ui"
+            >
+              <option value="">Every workspace</option>
+              {index.workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+            </select>
           ) : null}
         </div>
-      )}
+        <div role="tablist" aria-label="Show" className="flex flex-wrap gap-1" data-slot="new-view-tasks-chips">
+          {FILTERS.map((candidate) => {
+            const count = countOf(candidate.id)
+            if (count === 0 && candidate.id !== 'all' && candidate.id !== filter) return null
+            return (
+              <button
+                key={candidate.id}
+                type="button"
+                role="tab"
+                aria-selected={filter === candidate.id}
+                onClick={() => setParam(FILTER_PARAM, candidate.id === 'all' ? undefined : candidate.id)}
+                className={cn('flex h-8 items-center gap-1.5 rounded-full px-3 text-ui outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', filter === candidate.id ? 'bg-foreground text-background' : 'bg-muted text-muted-foreground hover:text-foreground')}
+              >
+                {candidate.label}
+                <span className="font-mono text-meta tabular-nums opacity-70">{count}</span>
+              </button>
+            )
+          })}
+        </div>
+        {selected.size > 0 ? (
+          <div data-slot="new-view-tasks-selection" className="sticky top-16 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
+            <span className="text-ui font-medium">{selected.size} selected</span>
+            <span className="flex-1" />
+            <TasksBulkActions selected={selectedRuns} archived={false} disabled={false} onDone={() => setSelected(new Set())} />
+            <Button type="button" size="icon-sm" variant="ghost" aria-label="Clear the selection" onClick={() => setSelected(new Set())}>
+              <XIcon aria-hidden="true" />
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      <LiveNowProvider intervalMs={30_000}>
+        <div className="mt-4 flex flex-col gap-6" data-slot="new-view-tasks-list">
+          {groups.length === 0 ? (
+            <p className="px-1 py-6 text-center text-ui text-muted-foreground">
+              {all.length === 0 ? 'No tasks yet. Your workspaces start them as they work on your goals.' : 'No task matches.'}
+            </p>
+          ) : groups.map((group) => (
+            <section key={group.key} data-slot="new-view-tasks-workspace-group" className="flex flex-col gap-2">
+              <h2 className="flex items-center gap-2 px-1">
+                {group.workspace ? (
+                  <>
+                    <ManagerAvatar avatar={group.workspace.avatar} mascot={group.workspace.mascot} className="size-5" sizes="20px" />
+                    <Link to={workspacePath(group.workspace.id)} className="text-ui font-semibold hover:underline">{group.workspace.name}</Link>
+                  </>
+                ) : <span className="text-ui font-semibold">Not in a workspace</span>}
+                <span className="font-mono text-meta text-muted-foreground tabular-nums">{group.count}</span>
+              </h2>
+              {group.goals.map((goalGroup) => {
+                const key = `${group.key}:${goalGroup.key}`
+                const open = expanded.has(key) || needle !== ''
+                const rows = open ? goalGroup.rows : goalGroup.rows.slice(0, GROUP_LIMIT)
+                const hidden = goalGroup.rows.length - rows.length
+                return (
+                  <div key={key} className="flex flex-col" data-slot="new-view-tasks-goal-group">
+                    <GoalHeading workspace={group.workspace} goal={goalGroup.goal} count={goalGroup.rows.length} />
+                    <ul className="flex flex-col">
+                      {rows.map((row) => (
+                        <TaskRow
+                          key={rowKey(row.run)}
+                          row={row}
+                          checked={selected.has(rowKey(row.run))}
+                          onToggle={() => toggle(rowKey(row.run))}
+                          onHandOff={index.workspaces.length > 1 ? () => setHandOff({
+                            projectId: row.run.projectId,
+                            projectName: row.projectName,
+                            runId: row.run.id,
+                            title: runTitle(row.run),
+                            from: row.place.workspace,
+                            fromGoal: row.place.goal,
+                          }) : undefined}
+                        />
+                      ))}
+                    </ul>
+                    {hidden > 0 ? (
+                      <button type="button" className="self-start px-2 py-1 text-label text-muted-foreground hover:text-foreground" onClick={() => setExpanded((current) => new Set(current).add(key))}>
+                        Show {hidden} more
+                      </button>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </section>
+          ))}
+        </div>
+      </LiveNowProvider>
+      <HandOffDialog task={handOff} workspaces={index.workspaces} goals={index.goals} onClose={() => setHandOff(undefined)} />
     </NewViewPage>
   )
 }
 
-function TaskSection({
-  title,
-  entries,
-  projectNames,
-  now,
-}: {
-  title: string
-  entries: readonly TaskEntry[]
-  projectNames: ReadonlyMap<string, string>
-  now: number
-}) {
+function GoalHeading({ workspace, goal, count }: { workspace: ManagerSummary | undefined; goal: GoalSummary | undefined; count: number }) {
+  const Icon = goal?.kind === 'ongoing' ? RepeatIcon : TargetIcon
+  const label = goal ? goal.title : workspace ? 'Started in the classic view' : 'Projects no workspace looks after'
   return (
-    <section data-slot="new-view-task-section" className="flex flex-col">
-      <h2 className="mb-1.5 eyebrow text-soft-foreground">
-        {title} <span className="ml-1 tabular-nums">{entries.length}</span>
-      </h2>
-      <ul className="flex flex-col divide-y divide-border/60">
-        {entries.map((entry) => (
-          <NewViewTaskRow
-            key={`${entry.run.projectId}:${entry.run.id}`}
-            entry={entry}
-            projectName={projectNames.get(entry.run.projectId)}
-            now={now}
-          />
-        ))}
-      </ul>
-    </section>
+    <p className="flex items-center gap-1.5 px-1 pb-1 eyebrow text-soft-foreground">
+      {goal ? <Icon className="size-3" aria-hidden="true" /> : null}
+      {goal && workspace ? <Link to={goalPath(workspace.id, goal.id)} className="truncate hover:text-foreground hover:underline">{label}</Link> : <span className="truncate">{label}</span>}
+      <span className="tabular-nums">{count}</span>
+    </p>
   )
 }
 
-function NewViewTaskRow({
-  entry,
-  projectName,
-  now,
-}: {
-  entry: TaskEntry
-  projectName: string | undefined
-  now: number
-}) {
-  const { run, state, activityAt } = entry
-  const statusId = React.useId()
+function TaskRow({ row, checked, onToggle, onHandOff }: { row: Row; checked: boolean; onToggle: () => void; onHandOff: (() => void) | undefined }) {
+  const { run, state, projectName } = row
   const title = runTitle(run)
-  const age = shortAge(activityAt, now)
-  const to = scopeTo(run.projectId, `/tasks/${run.id}`)
-
+  const statusId = React.useId()
   return (
-    <li data-slot="new-view-task-row" data-run-id={run.id} data-task-state={state} className="flex items-center gap-2.5 py-2">
+    <li data-slot="new-view-task-row" data-state={state} className={cn('group/row flex min-h-11 items-center gap-2.5 rounded-md px-2 hover:bg-muted', checked && 'bg-muted')}>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={onToggle}
+        aria-label={`Select “${title}”`}
+        className={cn('size-3.5 shrink-0 accent-primary', !checked && 'opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100')}
+      />
       <TaskStateDot state={state} />
-      <Link
-        to={to}
-        aria-describedby={statusId}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-ui outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
-      >
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">{title}</span>
+      <Link to={scopeTo(run.projectId, `/tasks/${run.id}`)} aria-describedby={statusId} className="min-w-0 flex-1 py-1.5 outline-none focus-visible:underline">
+        <span className={cn('block truncate text-ui', state === 'waiting_on_you' || state === 'failed' ? 'font-semibold text-foreground' : 'text-foreground')}>{title}</span>
+        <span className="block truncate text-label text-muted-foreground">
+          {projectName} · {TASK_STATE_META[state].label}
+          {run.prNumber ? ` · #${run.prNumber}` : ''} · <RelativeAge at={lastActivityAt(run)} />
+        </span>
         <TaskStateDescription id={statusId} state={state} />
-        {projectName ? (
-          <span className="hidden shrink-0 truncate text-meta text-muted-foreground sm:inline max-w-[140px]">
-            {projectName}
-          </span>
-        ) : null}
-        {age ? <span className="shrink-0 text-meta text-soft-foreground tabular-nums">{age}</span> : null}
       </Link>
+      {onHandOff ? (
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" size="icon-sm" variant="ghost" aria-label={`More for “${title}”`} className="opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100">
+              <EllipsisIcon aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={onHandOff} data-slot="task-hand-off">
+              <ArrowRightLeftIcon aria-hidden="true" />
+              Hand to another workspace…
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
     </li>
   )
 }

@@ -1848,9 +1848,9 @@ export async function archiveFinished(projectId: string = queryScope()): Promise
 export type BulkRunAction = 'cancel' | 'archive' | 'delete'
 
 /** The Tasks list's bulk Stop / Archive / Delete: one result per id (`ok`/`skipped`/`error`). */
-export async function bulkRunAction(action: BulkRunAction, ids: string[]): Promise<BulkRunsResponse> {
+export async function bulkRunAction(action: BulkRunAction, ids: string[], projectId: string = queryScope()): Promise<BulkRunsResponse> {
   const runs = cez.api.v1.p[':projectId'].runs
-  const args = { param: { projectId: queryScope() }, json: { ids } }
+  const args = { param: { projectId }, json: { ids } }
   const res = action === 'cancel' ? await runs['bulk-cancel'].$post(args)
     : action === 'archive' ? await runs['bulk-archive'].$post(args)
     : await runs['bulk-delete'].$post(args)

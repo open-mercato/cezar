@@ -1,4 +1,4 @@
-import { CircleDotIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SettingsIcon, SparklesIcon, TargetIcon } from 'lucide-react'
+import { CircleDotIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SettingsIcon, SparklesIcon, TargetIcon, CheckIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useParams } from 'react-router'
 
@@ -13,6 +13,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 import { useWorkspaceGoals } from './goals-source'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
+import { NowPage } from './now-page'
 import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
 import { NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
@@ -23,7 +24,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
   return base === 'w' ? (
     <Routes>
       <Route index element={<NewViewHome />} />
-      <Route path="now" element={<PlaceholderTab title="Now" icon={<CircleDotIcon />} text="What needs you, across your workspaces." />} />
+      <Route path="now" element={<NowPage />} />
       <Route path="tasks" element={<NewViewTasksTab />} />
       <Route path="more" element={<MoreTab />} />
       <Route path="*" element={<Navigate to={NEW_VIEW_HOME} replace />} />
@@ -163,14 +164,6 @@ function WorkspaceSubPage({ workspace, page }: { workspace: ManagerSummary; page
   return (
     <NewViewPage {...crumb} back={{ to: workspacePath(workspace.id), label: workspace.name }} slot={`new-view-${page}-page`}>
       <Coming title={title} text={text} />
-    </NewViewPage>
-  )
-}
-
-function PlaceholderTab({ title, icon, text }: { title: string; icon: ReactNode; text: string }) {
-  return (
-    <NewViewPage title={title} slot={`new-view-${title.toLowerCase()}-tab`}>
-      <CenteredState icon={icon} heading="h2" title={title} subtitle={`${text} Coming in a later preview build.`} />
     </NewViewPage>
   )
 }

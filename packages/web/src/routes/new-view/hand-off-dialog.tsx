@@ -1,0 +1,140 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import type { GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client'
+import * as React from 'react'
+import { useNavigate } from 'react-router'
+
+import { createGoal, goalQueryKeys, linkTaskToGoal, unlinkTaskFromGoal } from '@/api/goals'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { toast } from '@/components/ui/toaster'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
+import { cn } from '@/lib/utils'
+
+import { goalPath } from './paths'
+
+export interface HandOffTask {
+  projectId: string
+  projectName: string
+  runId: string
+  title: string
+  from: ManagerSummary | undefined
+  fromGoal: GoalSummary | undefined
+}
+
+const NEW_GOAL = '__new'
+
+/** A workspace that can take the task: it sees the task's project. */
+export function canTake(workspace: ManagerSummary, projectId: string): boolean {
+  return workspace.projects === 'all' || workspace.projects.includes(projectId)
+}
+
+/**
+ * Hand work to another workspace (prototype `handoff`): the task moves to a goal in a workspace
+ * that sees its project, a new one by default, and you land on that goal, already working.
+ */
+export function HandOffDialog({ task, workspaces, goals, onClose }: {
+  task: HandOffTask | undefined
+  workspaces: readonly ManagerSummary[]
+  goals: ReadonlyMap<string, readonly GoalSummary[]>
+  onClose: () => void
+}) {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const targets = task ? workspaces.filter((workspace) => workspace.id !== task.from?.id && canTake(workspace, task.projectId)) : []
+  const [target, setTarget] = React.useState<string>()
+  const [goalChoice, setGoalChoice] = React.useState(NEW_GOAL)
+  const [title, setTitle] = React.useState('')
+  React.useEffect(() => {
+    setTarget(undefined)
+    setGoalChoice(NEW_GOAL)
+    setTitle(task?.title.slice(0, 160) ?? '')
+  }, [task])
+  const chosen = targets.find((workspace) => workspace.id === target) ?? targets[0]
+  const openGoals = chosen ? (goals.get(chosen.id) ?? []).filter((goal) => goal.status !== 'done') : []
+
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (!task || !chosen) throw new Error('Pick a workspace')
+      const goalId = goalChoice === NEW_GOAL
+        ? (await createGoal(chosen.id, {
+          title: title.trim() || task.title.slice(0, 160),
+          purpose: task.from ? `Handed over from ${task.from.name}.` : 'Handed over from the classic view.',
+          projects: [task.projectId],
+        })).goal.id
+        : goalChoice
+      await linkTaskToGoal(chosen.id, goalId, { projectId: task.projectId, runId: task.runId })
+      // A task sits in one goal: the old link goes once the new one holds.
+      if (task.from && task.fromGoal) await unlinkTaskFromGoal(task.from.id, task.fromGoal.id, task.projectId, task.runId)
+      return { workspace: chosen, goalId }
+    },
+    onSuccess: ({ workspace, goalId }) => {
+      toast(`Handed to ${workspace.name}.`)
+      onClose()
+      navigate(goalPath(workspace.id, goalId))
+    },
+    onError: (error: Error) => toast(`Could not hand it over: ${error.message}`, { tone: 'danger' }),
+    onSettled: () => {
+      if (task?.from) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(task.from.id) })
+      if (chosen) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(chosen.id) })
+    },
+  })
+
+  return (
+    <Dialog open={task !== undefined} onOpenChange={(open) => { if (!open && !mutation.isPending) onClose() }}>
+      <DialogContent data-slot="hand-off-dialog">
+        <DialogHeader>
+          <DialogTitle>Hand to another workspace</DialogTitle>
+          <DialogDescription>
+            “{task?.title}” moves to a goal there and keeps running. Only workspaces that see {task?.projectName ?? 'its project'} can take it.
+          </DialogDescription>
+        </DialogHeader>
+        {targets.length === 0 ? (
+          <p className="text-ui text-muted-foreground">No other workspace sees {task?.projectName}. Add the project to one in its settings first.</p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div role="radiogroup" aria-label="Workspace" className="flex flex-col gap-1">
+              {targets.map((workspace) => (
+                <button
+                  key={workspace.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={chosen?.id === workspace.id}
+                  onClick={() => { setTarget(workspace.id); setGoalChoice(NEW_GOAL) }}
+                  className={cn('flex items-center gap-3 rounded-lg border px-3 py-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', chosen?.id === workspace.id ? 'border-primary bg-muted' : 'border-border hover:bg-muted')}
+                >
+                  <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-6" sizes="24px" />
+                  <span className="flex-1 truncate text-ui font-medium">{workspace.name}</span>
+                </button>
+              ))}
+            </div>
+            <label className="flex flex-col gap-1 text-label text-muted-foreground">
+              Goal
+              <select
+                value={goalChoice}
+                onChange={(event) => setGoalChoice(event.target.value)}
+                className="h-9 rounded-md border border-input bg-background px-2 text-ui text-foreground"
+                data-slot="hand-off-goal"
+              >
+                <option value={NEW_GOAL}>A new goal</option>
+                {openGoals.map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
+              </select>
+            </label>
+            {goalChoice === NEW_GOAL ? (
+              <label className="flex flex-col gap-1 text-label text-muted-foreground">
+                New goal’s title
+                <Input value={title} maxLength={160} onChange={(event) => setTitle(event.target.value)} data-slot="hand-off-title" />
+              </label>
+            ) : null}
+          </div>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={mutation.isPending} onClick={onClose}>Keep it here</Button>
+          <Button type="button" disabled={mutation.isPending || !chosen} onClick={() => mutation.mutate()} data-slot="hand-off-confirm">
+            {mutation.isPending ? 'Handing over…' : chosen ? `Hand it to ${chosen.name}` : 'Hand it over'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

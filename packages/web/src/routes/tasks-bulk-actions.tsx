@@ -10,13 +10,16 @@ import { toast } from '@/components/ui/toaster'
 import { isRunActive } from '@/lib/run-status'
 import { runTitle } from '@/lib/task-groups'
 
+/** What the bulk actions read of a task: a full record, or a cross-project index row with its project. */
+export type BulkRun = Pick<RunRecord, 'id' | 'status' | 'title' | 'titleSummary' | 'titleOrigin'> & { projectId?: string | undefined }
+
 /** Running or queued: the agent is at work or about to be. */
-export function isLiveRun(run: RunRecord): boolean {
+export function isLiveRun(run: Pick<RunRecord, 'status'>): boolean {
   return run.status === 'running' || run.status === 'queued'
 }
 
 /** What Stop acts on, and what bulk Archive or Delete stops first: the single Stop's own rule (`run-actions.ts`). */
-export function isStoppableRun(run: RunRecord): boolean {
+export function isStoppableRun(run: Pick<RunRecord, 'status'>): boolean {
   return isRunActive(run.status)
 }
 
@@ -29,7 +32,7 @@ const verbs: Record<BulkRunAction, { label: string; done: string }> = {
 }
 
 /** The confirmation copy for one action over the selection; exported for tests. */
-export function bulkConfirmation(action: BulkRunAction, runs: readonly RunRecord[]) {
+export function bulkConfirmation(action: BulkRunAction, runs: readonly BulkRun[]) {
   const live = runs.filter(isLiveRun).length
   const stoppable = runs.filter(isStoppableRun)
   const liveLine = stoppable.length > 0
@@ -63,7 +66,7 @@ export function bulkConfirmation(action: BulkRunAction, runs: readonly RunRecord
 }
 
 /** One toast for the batch; failures are listed with their reason and toned as danger. */
-export function bulkResultMessage(action: BulkRunAction, response: BulkRunsResponse, runs: readonly RunRecord[]): { message: string; failed: boolean } {
+export function bulkResultMessage(action: BulkRunAction, response: BulkRunsResponse, runs: readonly BulkRun[]): { message: string; failed: boolean } {
   const titles = new Map(runs.map((run) => [run.id, runTitle(run)]))
   const ok = response.results.filter((r) => r.status === 'ok').length
   const skipped = response.results.filter((r) => r.status === 'skipped').length
@@ -74,18 +77,26 @@ export function bulkResultMessage(action: BulkRunAction, response: BulkRunsRespo
   return { message: `${parts.join(', ')}.`, failed: failures.length > 0 }
 }
 
+/** One bulk call per project; rows without a project go to the active one. */
+async function bulkAcrossProjects(action: BulkRunAction, runs: readonly BulkRun[]): Promise<BulkRunsResponse> {
+  const byProject = new Map<string | undefined, string[]>()
+  for (const run of runs) byProject.set(run.projectId, [...(byProject.get(run.projectId) ?? []), run.id])
+  const responses = await Promise.all([...byProject].map(([projectId, ids]) => bulkRunAction(action, ids, projectId)))
+  return { results: responses.flatMap((response) => response.results) }
+}
+
 /** Stop / Archive / Delete over the selected tasks, each behind a confirmation (Tasks page only). */
 export function TasksBulkActions({ selected, archived, disabled, onDone }: {
-  selected: readonly RunRecord[]
+  /** Rows carrying `projectId` are sent to their own project's bulk route (the new view's Tasks spans them all). */
+  selected: readonly BulkRun[]
   archived: boolean
   disabled: boolean
   onDone: () => void
 }) {
   const queryClient = useQueryClient()
-  const [pending, setPending] = React.useState<{ action: BulkRunAction; runs: readonly RunRecord[] }>()
+  const [pending, setPending] = React.useState<{ action: BulkRunAction; runs: readonly BulkRun[] }>()
   const mutation = useMutation({
-    mutationFn: ({ action, runs }: { action: BulkRunAction; runs: readonly RunRecord[] }) =>
-      bulkRunAction(action, runs.map((run) => run.id)),
+    mutationFn: ({ action, runs }: { action: BulkRunAction; runs: readonly BulkRun[] }) => bulkAcrossProjects(action, runs),
     onSuccess: (response, { action, runs }) => {
       const { message, failed } = bulkResultMessage(action, response, runs)
       toast(message, failed ? { tone: 'danger' } : {})

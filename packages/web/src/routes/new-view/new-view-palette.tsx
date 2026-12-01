@@ -1,0 +1,90 @@
+import { BotIcon, CircleDotIcon, ListChecksIcon, ListIcon, PlusIcon, RepeatIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+
+import { CommandGroup, CommandItem } from '@/components/ui/command'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
+
+import { goalPath, NEW_VIEW_NOW, NEW_VIEW_TASKS, newGoalPath, routinesPath, workspacePath, workspaceSettingsPath } from './paths'
+import { useSwitchView } from './view-preference'
+import { useWorkspaceIndex } from './workspace-index'
+
+/**
+ * ⌘K in the new view (prototype `palItems`): workspaces, then goals and routines of every workspace,
+ * then settings. Tasks stay Classic's own group below, so a task is found the same way in both views.
+ * Goals and routines appear once you type, like the prototype's palette.
+ */
+export function NewViewPaletteGroups({ searching, go, close }: { searching: boolean; go: (to: string) => void; close: () => void }) {
+  const index = useWorkspaceIndex({ routines: searching })
+  const switchView = useSwitchView()
+  return (
+    <>
+      <CommandGroup heading="Workspaces">
+        <CommandItem value="view Now what needs you" data-slot="palette-view" onSelect={() => go(NEW_VIEW_NOW)}>
+          <CircleDotIcon aria-hidden="true" />
+          Now
+        </CommandItem>
+        <CommandItem value="view Tasks every task" data-slot="palette-view" onSelect={() => go(NEW_VIEW_TASKS)}>
+          <ListChecksIcon aria-hidden="true" />
+          Tasks
+        </CommandItem>
+        {index.workspaces.map((workspace) => (
+          <CommandItem key={workspace.id} value={`workspace ${workspace.name} ${workspace.id}`} data-slot="palette-workspace" onSelect={() => go(workspacePath(workspace.id))}>
+            <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-4 rounded-sm" sizes="16px" />
+            {workspace.name}
+          </CommandItem>
+        ))}
+      </CommandGroup>
+      {searching ? (
+        <CommandGroup heading="Goals">
+          {index.workspaces.flatMap((workspace) => (index.goals.get(workspace.id) ?? []).map((goal) => (
+            <CommandItem key={`${workspace.id}:${goal.id}`} value={`goal ${goal.title} ${workspace.name} ${goal.id}`} data-slot="palette-goal" onSelect={() => go(goalPath(workspace.id, goal.id))}>
+              {goal.kind === 'ongoing' ? <RepeatIcon aria-hidden="true" /> : <TargetIcon aria-hidden="true" />}
+              <span className="min-w-0 flex-1 truncate">{goal.title}</span>
+              <span className="shrink-0 text-label text-muted-foreground">{workspace.name}{goal.status === 'done' ? ' · done' : ''}</span>
+            </CommandItem>
+          )))}
+        </CommandGroup>
+      ) : null}
+      {searching ? (
+        <CommandGroup heading="Routines">
+          {index.workspaces.flatMap((workspace) => (index.routines.get(workspace.id) ?? []).map((routine) => (
+            <CommandItem key={`${workspace.id}:${routine.id}`} value={`routine ${routine.name} ${workspace.name} ${routine.id}`} data-slot="palette-routine" onSelect={() => go(routinesPath(workspace.id))}>
+              <RepeatIcon aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{routine.name}</span>
+              <span className="shrink-0 text-label text-muted-foreground">{workspace.name}{routine.enabled ? '' : ' · off'}</span>
+            </CommandItem>
+          )))}
+        </CommandGroup>
+      ) : null}
+      <CommandGroup heading="Settings">
+        {index.workspaces.map((workspace) => (
+          <CommandItem key={workspace.id} value={`settings for ${workspace.name} ${workspace.id}`} data-slot="palette-settings" onSelect={() => go(workspaceSettingsPath(workspace.id))}>
+            <SettingsIcon aria-hidden="true" />
+            Settings for {workspace.name}
+          </CommandItem>
+        ))}
+        {searching ? index.workspaces.map((workspace) => (
+          <CommandItem key={`new-goal-${workspace.id}`} value={`new goal in ${workspace.name}`} data-slot="palette-action" onSelect={() => go(newGoalPath(workspace.id))}>
+            <PlusIcon aria-hidden="true" />
+            New goal in {workspace.name}
+          </CommandItem>
+        )) : null}
+        <CommandItem value="new workspace" data-slot="palette-action" onSelect={() => go('/manager/new')}>
+          <PlusIcon aria-hidden="true" />
+          New workspace
+        </CommandItem>
+        <CommandItem value="settings agents and accounts" data-slot="palette-settings" onSelect={() => go('/settings/global/agents')}>
+          <BotIcon aria-hidden="true" />
+          Agents and accounts
+        </CommandItem>
+        <CommandItem value="view global settings" data-slot="palette-settings" onSelect={() => go('/settings/global')}>
+          <SettingsIcon aria-hidden="true" />
+          Global settings
+        </CommandItem>
+        <CommandItem value="switch to classic view" data-slot="palette-action" onSelect={() => { close(); switchView('classic') }}>
+          <ListIcon aria-hidden="true" />
+          Switch to Classic view
+        </CommandItem>
+      </CommandGroup>
+    </>
+  )
+}
