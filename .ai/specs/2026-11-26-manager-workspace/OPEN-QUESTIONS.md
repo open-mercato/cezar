@@ -1,33 +1,62 @@
-# Open Questions — Manager Workspace Data Layer
+# Open questions: manager workspace
 
-Decisions made during the data-layer build while the user is away. Each entry records the question, the sensible default chosen, and why.
+Each question names the default being built, so work never waits for an answer. The prototype shows them in its
+**Open questions** panel; `src/sync_questions.py` reads every `## <id> · <question>` section below, so keep that format:
 
-## 1. Where are goal links to tasks and routines stored?
-- **Question:** Should goal links be written onto existing `runs.json` / `automations.json` / `managers.json` records, or stored on the goal record itself (`~/.cezar/managers/<id>/goals.json`)?
-- **Default chosen:** Stored on the goal record (`taskRefs` and `routineRefs` in `~/.cezar/managers/<id>/goals.json`), enforcing at most one goal per task/routine within a workspace when linking.
-- **Why:** Reuses existing stores with zero storage rewrite of `runs.json` or `automations.json`, keeps Classic view 100% untouched, and keeps `pausedWithGoal` state right next to the goal link.
+```
+## <id> · <the question>
+- default: <what is being built now>
+- options: <option> | <option> | …
+- scenario: <prototype scenario id it affects>
+- from: <who asked: prototype, or a branch>
+- status: open | decided
+<one or two lines of context>
+```
 
-## 2. How does `deriveTaskState` classify `waiting` with `idleClosedAt`?
-- **Question:** In cezar, an inactivity-closed waiting session stays `status: 'waiting'` with `idleClosedAt` set (while older records have `status: 'failed'` with `idleClosedAt`). Should both map to `closed_after_inactivity`?
-- **Default chosen:** Yes — both `waiting` with `idleClosedAt` (when not `parked`, not `awaitingAnswerSince`, and no open question) and legacy `failed` with `idleClosedAt` (without `awaitingAnswerSince`) map to `closed_after_inactivity`, never `failed`.
-- **Why:** Matches the prototype's 7-state rule ("Closed after inactivity is not a failure: reopen it to carry on") and unifies legacy and current idle-close records under one rule.
+## nv-data-goal-links · Where are a goal's links to its tasks and routines stored?
+- default: On the goal record (`taskRefs`, `routineRefs` in `~/.cezar/managers/<id>/goals.json`), at most one goal per task or routine in a workspace
+- options: On the goal record | On each task, automation and job record
+- scenario: taskview
+- from: cez/9cf88e49 (data layer)
+- status: open
+No rewrite of `runs.json` or `automations.json`; Classic stays untouched, and `pausedWithGoal` sits next to the link.
 
-## 3. Does `POST /goals/:goalId/resume` automatically re-enable paused routines?
-- **Question:** When reopening a paused or completed goal, should linked routines that were paused with the goal turn back on automatically, or wait for explicit confirmation?
-- **Default chosen:** `resumeRoutines` defaults to `false`; the endpoint returns `pausedRoutineIds` (routines paused with the goal) and accepts `{ resumeRoutines: true }` to re-enable them.
-- **Why:** Matches the prototype (`jobsOnReopen` asks "Turn its N routines back on?") and cezar's safety rule that unattended routines should not silently re-arm without user intent.
+## nv-data-idle-closed · Is a session closed for inactivity a failure?
+- default: No: a waiting session with `idleClosedAt` (and legacy failed ones with it) read as closed after inactivity, never failed
+- options: Closed after inactivity | Failed
+- scenario: task-states
+- from: cez/9cf88e49 (data layer)
+- status: open
+Matches the prototype's rule: “Closed after inactivity is not a failure: reopen it to carry on.”
 
-## 4. Should goal chat messages automatically start a manager model turn?
-- **Question:** Should `POST /workspace/managers/:id/goals/:goalId/messages` immediately invoke a model turn on the manager engine, or persist the message cleanly for the view shell / follow-up PR to wire turns?
-- **Default chosen:** Persist the user message to `~/.cezar/managers/<id>/goals/<goalId>/chat.ndjson` (using the same `ManagerMessage` schema and secret redaction) and return `201 { message }` without starting an unprompted model turn yet.
-- **Why:** Keeps the data-layer PR focused on storage, read models, and API contracts without altering the manager engine's turn-scheduling/session-key state machine before the view shell defines goal-scoped turn prompts.
+## nv-data-resume-routines · Does reopening a goal turn its paused routines back on?
+- default: No, it asks: resume returns the routines paused with the goal and turns them on only with `resumeRoutines: true`
+- options: Ask first | Turn them back on | Leave them off
+- scenario: goalreached
+- from: cez/9cf88e49 (data layer)
+- status: open
+As the prototype's reopen question (“Turn its N routines back on?”); unattended routines never re-arm silently.
 
-## 5. Workspace config `schemaVersion` migration vs additive-zod storage
-- **Question:** Should adding workspace settings (`mergeProposals`, `autonomy`, `notifyMode`) and `goals.json` bump `WORKSPACE_MIGRATIONS` (`schemaVersion` in `~/.cezar/config.json`)?
-- **Default chosen:** Use additive-zod optional fields on `managerSchema` (preserving unknown keys via `mergeRow` in `managers.json`) and a versioned `goals.json` (`version: 1`, `.passthrough()`) without adding a no-op `config.json` migration.
-- **Why:** Follows `packages/cezar/src/workspace/migrations.ts`'s documented rule ("config-files-only — state files keep the existing additive-zod convention and never migrate") and zero-config ("missing files read as empty; absent settings use defaults without writing them").
+## nv-data-goal-turns · Does a message in a goal's chat start a manager turn?
+- default: Not yet: the message is stored in the goal's chat and answered once goal turns exist (known gap in F1)
+- options: Store only for now | Start a turn on every message
+- scenario: goalchat
+- from: cez/9cf88e49 (data layer)
+- status: open
+Keeps the manager engine's turn scheduling unchanged until goal-scoped prompts are designed.
 
-## 6. Default values for workspace settings (`mergeProposals`, `autonomy`, `notifyMode`)
-- **Question:** What should existing managers default to when `mergeProposals`, `autonomy`, or `notifyMode` are absent?
-- **Default chosen:** `mergeProposals: 'card'`, `autonomy: 'routine'`, `notifyMode: 'decisions'`. Goals default each setting to `'inherit'` (follows the workspace).
-- **Why:** Matches the prototype's defaults (`m.mergeStyle || 'card'`, `autonomy: 'routine'`, `notify: 'decisions'`, goal settings inheriting from workspace).
+## nv-data-migration · Do workspace settings and goals need a config migration?
+- default: No: optional fields on the manager record and a versioned `goals.json`, no `schemaVersion` bump
+- options: Additive fields, no migration | A config migration
+- scenario: settings
+- from: cez/9cf88e49 (data layer)
+- status: open
+Follows `workspace/migrations.ts`: state files keep the additive-zod convention and never migrate.
+
+## nv-data-setting-defaults · What do existing workspaces default to?
+- default: Merge proposals as a card, autonomy “routine”, notify on decisions; goals inherit the workspace
+- options: Card · routine · decisions | Chip · ask · everything
+- scenario: merge
+- from: cez/9cf88e49 (data layer)
+- status: open
+The prototype's defaults (`mergeStyle || 'card'`, `autonomy: 'routine'`, `notify: 'decisions'`).
