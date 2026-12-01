@@ -5,6 +5,8 @@ export const ANCHOR_SEEK_MS = 1200
 /** How long the target stays highlighted. */
 export const ANCHOR_HIGHLIGHT_MS = 2200
 
+const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
+
 /** `#set-agent` / `#agent%20x` → the element id it names, through `aliases`. */
 export function anchorTarget(hash: string, aliases: Readonly<Record<string, string>> = {}): string | null {
   let raw = hash.replace(/^#/, '').trim()
@@ -26,10 +28,9 @@ export function anchorTarget(hash: string, aliases: Readonly<Record<string, stri
 export function useAnchorSeek(targetId: string | null, ready = true): string | null {
   const [highlighted, setHighlighted] = useState<string | null>(null)
   useEffect(() => {
-    if (!targetId || !ready) {
-      setHighlighted(null)
-      return
-    }
+    // A new target drops the old highlight even when the new one never resolves.
+    setHighlighted(null)
+    if (!targetId || !ready) return
     let frame = 0
     let stopped = false
     let clearTimer: number | undefined
@@ -37,8 +38,8 @@ export function useAnchorSeek(targetId: string | null, ready = true): string | n
     const stop = () => {
       stopped = true
     }
-    window.addEventListener('wheel', stop, { once: true, passive: true })
-    window.addEventListener('touchstart', stop, { once: true, passive: true })
+    // Any scroll the user starts (wheel, touch, keys, scrollbar drag) ends the seek.
+    for (const type of USER_SCROLL_EVENTS) window.addEventListener(type, stop, { once: true, passive: true })
     const seek = () => {
       if (stopped) return
       const element = document.getElementById(targetId)
@@ -55,8 +56,7 @@ export function useAnchorSeek(targetId: string | null, ready = true): string | n
     return () => {
       cancelAnimationFrame(frame)
       if (clearTimer !== undefined) window.clearTimeout(clearTimer)
-      window.removeEventListener('wheel', stop)
-      window.removeEventListener('touchstart', stop)
+      for (const type of USER_SCROLL_EVENTS) window.removeEventListener(type, stop)
     }
   }, [targetId, ready])
   return highlighted

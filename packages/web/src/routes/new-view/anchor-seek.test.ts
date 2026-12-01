@@ -67,6 +67,29 @@ describe('useAnchorSeek', () => {
     expect(scroll.mock.calls.length).toBe(atWheel)
   })
 
+  it('lets go on a key press too', () => {
+    renderHook(() => useAnchorSeek('agent'))
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }))
+    const atKey = scroll.mock.calls.length
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(scroll.mock.calls.length).toBe(atKey)
+  })
+
+  it('drops the old highlight when the hash moves to an id that never resolves', () => {
+    const { result, rerender } = renderHook(({ id }) => useAnchorSeek(id), { initialProps: { id: 'agent' } })
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(result.current).toBe('agent')
+    rerender({ id: 'nowhere' })
+    expect(result.current).toBeNull()
+  })
+
   it('waits until ready, and a re-render while ready never seeks again', () => {
     const { rerender } = renderHook(({ ready }) => useAnchorSeek('agent', ready), { initialProps: { ready: false } })
     act(() => {
