@@ -26,12 +26,12 @@ import { cn } from '@/lib/utils'
  */
 const DOT_CLASS: Record<TaskState, string> = {
   queued: 'bg-transparent shadow-[inset_0_0_0_1.5px_var(--soft-foreground)]',
-  running: 'bg-violet animate-pulse motion-reduce:animate-none data-offscreen:[animation-play-state:paused]',
-  you: 'bg-pending',
+  in_progress: 'bg-violet animate-pulse motion-reduce:animate-none data-offscreen:[animation-play-state:paused]',
+  waiting_on_you: 'bg-pending',
   done: 'bg-success-strong',
   failed: 'bg-danger-strong',
   cancelled: 'bg-soft-foreground opacity-50',
-  closed: 'box-border border-[1.5px] border-dashed border-soft-foreground bg-transparent',
+  closed_after_inactivity: 'box-border border-[1.5px] border-dashed border-soft-foreground bg-transparent',
 }
 
 export interface TaskStateDotProps {
@@ -69,7 +69,7 @@ export function TaskStateDot({
   const dotRef = React.useRef<HTMLSpanElement>(null)
 
   React.useEffect(() => {
-    if (resolved !== 'running' || !dotRef.current) return
+    if (resolved !== 'in_progress' || !dotRef.current) return
     return watchOffscreen(dotRef.current)
   }, [resolved])
 
