@@ -72,6 +72,7 @@ export interface TaskStateInput {
   worktreeLifecycle?: {
     phase?: string;
     operation?: string;
+    needsAttention?: boolean;
   } | undefined;
 }
 
@@ -95,9 +96,12 @@ function isWorktreeRestoring(lifecycle: TaskStateInput['worktreeLifecycle']): bo
  *   or pending auth sign-in) is `closed_after_inactivity`, never `failed`.
  * - An unanswered question (`awaitingAnswerSince` or `options.hasOpenQuestion`) or auth sign-in
  *   (`parked`) surfaces as `waiting_on_you`.
+ * - A worktree setup or cleanup that needs attention is `waiting_on_you` whatever the status, as the
+ *   Classic lists show it (`deriveAttention`): a done task whose cleanup failed is not plain Done.
  */
 export function deriveTaskState(run: TaskStateInput, options?: TaskStateOptions): TaskState {
   const hasOpenQuestion = options?.hasOpenQuestion === true;
+  if (run.worktreeLifecycle?.needsAttention === true) return 'waiting_on_you';
 
   switch (run.status) {
     case 'queued':

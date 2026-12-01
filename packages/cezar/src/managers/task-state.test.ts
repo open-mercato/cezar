@@ -54,4 +54,11 @@ describe('deriveTaskState', () => {
       }),
     ).toBe('in_progress');
   });
+  it('surfaces a worktree setup or cleanup that needs attention as waiting on you, like the Classic lists', () => {
+    const cleanupFailed = { worktreeLifecycle: { phase: 'cleanup', needsAttention: true } };
+    expect(deriveTaskState({ status: 'done', ...cleanupFailed })).toBe('waiting_on_you');
+    expect(deriveTaskState({ status: 'cancelled', ...cleanupFailed })).toBe('waiting_on_you');
+    expect(deriveTaskState({ status: 'waiting', idleClosedAt: '2026-11-25T10:00:00Z', worktreeLifecycle: { phase: 'setup', needsAttention: true } })).toBe('waiting_on_you');
+    expect(deriveTaskState({ status: 'done', worktreeLifecycle: { phase: 'cleanup', needsAttention: false } })).toBe('done');
+  });
 });
