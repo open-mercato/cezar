@@ -32,8 +32,10 @@ const targetName = Object.hasOwn(targets, variant) ? targets[variant] : undefine
 if (!targetName) unavailable(`Unsupported platform ${variant}.`);
 const library = libraries[variant.split('-')[0]];
 const subcommand = explicitVariant && variant.startsWith('linux-') ? 'zigbuild' : 'build';
-const buildArgs = explicitVariant ? ['--target', targetName] : [];
-const targetOutput = explicitVariant ? join(target, targetName.split('.')[0]) : target;
+// Build for the Node process that will load the addon, even when Cargo has a
+// different default target. Only zigbuild accepts the GNU libc version suffix.
+const rustTarget = targetName.split('.')[0];
+const buildTarget = subcommand === 'zigbuild' ? targetName : rustTarget;
 const env = variant.endsWith('-musl')
   ? { ...process.env, RUSTFLAGS: [process.env.RUSTFLAGS, '-C target-feature=-crt-static'].filter(Boolean).join(' ') }
   : process.env;
@@ -41,12 +43,13 @@ const env = variant.endsWith('-musl')
 const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
 const rustupCargo = join(homedir(), '.cargo', 'bin', cargo);
 const result = spawnSync(existsSync(rustupCargo) ? rustupCargo : cargo, [
-  subcommand, '--locked', '--release', '--manifest-path', join(source, 'Cargo.toml'), '--target-dir', target, ...buildArgs,
+  subcommand, '--locked', '--release', '--manifest-path', join(source, 'Cargo.toml'), '--target-dir', target,
+  '--target', buildTarget,
 ], { stdio: 'inherit', env, ...(optional ? { timeout: 120_000 } : {}) });
 if (result.error) unavailable(result.error.message);
 if (result.status !== 0) unavailable('Cargo failed to build the native reader.');
 
-const compiled = join(targetOutput, 'release', library);
+const compiled = join(target, rustTarget, 'release', library);
 const temporary = `${addon}.${process.pid}.tmp`;
 try {
   mkdirSync(destination, { recursive: true });
