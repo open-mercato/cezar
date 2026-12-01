@@ -68,6 +68,7 @@ import { readColdRuns, type ManagerProjectSource } from '../managers/snapshot.ts
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { goalsRoutinesRoutes } from './goals-routes.ts';
+import { newViewSetupRoutes } from './new-view-setup-routes.ts';
 import { watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
@@ -9914,6 +9915,17 @@ export function createAppParts(deps: ServerDeps) {
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
   });
 
+  // New view first visit (spec 2026-11-26-manager-workspace, F7): adds goals only, never moves runs.
+  const newViewSetup = newViewSetupRoutes({
+    requireManagers,
+    managerStore,
+    goalsStore,
+    projects: async () =>
+      (await workspaceProjectSources())
+        .filter((source) => source.available)
+        .map((source) => ({ projectId: source.id, name: source.name, dataDir: join(source.root, '.ai/cezar'), runs: source.runs() })),
+  });
+
   // ---- chained family: phones (workspace-level, spec 2026-11-01-relay-qr-pairing) ----
   // A phone never reaches this family, so it cannot pair another phone, remove one or move the
   // relay. The 403 comes first: `phonePairing` is false in a relay scope, which would read as "the
@@ -10130,6 +10142,7 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', runsIndexRoutes)
     .route('/', managersRoutes)
     .route('/', goalsRoutes)
+    .route('/', newViewSetup)
     .route('/', questionsRoutes)
     .route('/', attentionRoutes)
     .route('/', phonesRoutes)

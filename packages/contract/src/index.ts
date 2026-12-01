@@ -57,5 +57,6 @@ export * from './managers.ts';
 export * from './task-state.ts';
 export * from './goals.ts';
 export * from './routines.ts';
+export * from './new-view-setup.ts';
 export * from './native-shell.ts';
 export * from './phones.ts';
