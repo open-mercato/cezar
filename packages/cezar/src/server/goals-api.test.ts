@@ -2,7 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Manager } from '@open-mercato/cezar-contract';
+import type { Manager, ManagerMessage } from '@open-mercato/cezar-contract';
+import type { AgentRunner, AgentRunSpec } from '../core/agent-runner.ts';
+import { ManagerEngine } from '../managers/engine.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
@@ -179,5 +181,136 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     // Re-linking a task already on the goal is still fine at the cap.
     expect((await jsonReq(`/workspace/managers/m1/goals/${goalId}/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'r-5' } })).status).toBe(200);
     expect(goalsStore.get('m1', goalId)?.taskRefs).toHaveLength(2000);
+  });
+
+  it('wakes the workspace manager with goal context, streams live goal-scoped events, and keeps Classic manager chat clean', async () => {
+    const capturedSpecs: AgentRunSpec[] = [];
+    const emitted: Array<{ event: string; data: unknown }> = [];
+
+    const mockRunner: AgentRunner = {
+      backend: 'claude',
+      async run() {
+        return { exitCode: 0, text: '', toolCalls: [], tokensUsed: 0 };
+      },
+      async interrupt() {},
+      startSession(spec, onEvent, options) {
+        capturedSpecs.push(spec);
+        const result = (async () => {
+          onEvent?.({ type: 'session', sessionId: 'goal-sess-1' });
+          options?.onUiEvent?.({ type: 'item.delta', itemId: 'msg-1', field: 'text', delta: 'On it — ' });
+          await new Promise((r) => setTimeout(r, 130));
+          onEvent?.({ type: 'text', text: 'On it — shipping checkout now.' });
+          onEvent?.({ type: 'done' });
+          return { exitCode: 0, text: 'On it — shipping checkout now.', toolCalls: [], tokensUsed: 0 };
+        })();
+        return {
+          open: true,
+          sendMessage: () => true,
+          end: () => {},
+          interrupt: () => {},
+          result,
+        };
+      },
+    };
+
+    const engine = new ManagerEngine({
+      store: managerStore,
+      goalsStore,
+      emit: (event, data) => emitted.push({ event, data }),
+      projects: async () => [],
+      github: {
+        list: async () => ({ available: false, prs: [], issues: [] }),
+        refStatus: async () => ({ available: false, reason: 'offline', recheckAfterMs: null }),
+      },
+      defaultRunner: async () => 'claude',
+      accountError: async () => null,
+      request: () => new Response('{}', { status: 200 }),
+      costVisible: () => false,
+      runnerFor: () => mockRunner,
+    });
+
+    app = goalsRoutinesRoutes({
+      requireManagers: async (_c, next) => {
+        await next();
+      },
+      managerStore,
+      goalsStore,
+      projectSources: async () => [],
+      setAutomationEnabled: async () => false,
+      sendGoalMessage: (managerId, goalId, text) => engine.sendGoalMessage(managerId, goalId, text),
+      now: () => new Date('2026-12-01T12:00:00.000Z'),
+    });
+
+    try {
+      const created = await jsonReq('/workspace/managers/m1/goals', {
+        method: 'POST',
+        body: { title: 'Ship checkout', purpose: 'One-page checkout flow' },
+      });
+      const goalId = (created.body.goal as { id: string }).id;
+      await jsonReq(`/workspace/managers/m1/goals/${goalId}/memory/squash`, {
+        method: 'PUT',
+        body: { kind: 'preference', text: 'Always squash merge checkout PRs', source: 'user' },
+      });
+
+      const sent = await jsonReq(`/workspace/managers/m1/goals/${goalId}/messages`, {
+        method: 'POST',
+        body: { text: 'What is left for checkout?' },
+      });
+      expect(sent.status).toBe(201);
+      expect((sent.body.message as ManagerMessage).kind).toBe('user');
+
+      // Wait for the turn to settle
+      const deadline = Date.now() + 5_000;
+      let goalMessages: ManagerMessage[] = [];
+      while (Date.now() < deadline) {
+        const res = await jsonReq(`/workspace/managers/m1/goals/${goalId}/messages`);
+        goalMessages = res.body.messages as ManagerMessage[];
+        const reply = goalMessages.find((m) => m.kind === 'assistant');
+        if (reply && reply.kind === 'assistant' && !reply.streaming) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      // 1. Manager woke with goal context + goal memory + CEZ_GOAL_ID
+      expect(capturedSpecs).toHaveLength(1);
+      expect(capturedSpecs[0]!.userPrompt).toContain('Goal: Ship checkout');
+      expect(capturedSpecs[0]!.userPrompt).toContain('Purpose: One-page checkout flow');
+      expect(capturedSpecs[0]!.userPrompt).toContain('What is left for checkout?');
+      expect(capturedSpecs[0]!.systemPrompt).toContain('Always squash merge checkout PRs');
+      expect(capturedSpecs[0]!.env?.CEZ_GOAL_ID).toBe(goalId);
+
+      // 2. Goal thread has both the user message and the settled assistant reply
+      expect(goalMessages.map((m) => m.kind)).toEqual(['user', 'assistant']);
+      const reply = goalMessages[1]!;
+      expect(reply.kind === 'assistant' && reply.text).toBe('On it — shipping checkout now.');
+      expect(reply.kind === 'assistant' && reply.streaming).toBe(false);
+
+      // 3. Live events carried goalId (both manager-message and manager-delta)
+      const messageEvents = emitted.filter((e) => e.event === 'manager-message');
+      expect(messageEvents.length).toBeGreaterThanOrEqual(3); // user, streaming assistant, final assistant
+      for (const e of messageEvents) {
+        expect((e.data as { managerId: string; goalId?: string }).managerId).toBe('m1');
+        expect((e.data as { managerId: string; goalId?: string }).goalId).toBe(goalId);
+      }
+      const deltaEvents = emitted.filter((e) => e.event === 'manager-delta');
+      expect(deltaEvents.length).toBeGreaterThanOrEqual(1);
+      for (const e of deltaEvents) {
+        expect((e.data as { managerId: string; goalId?: string }).goalId).toBe(goalId);
+      }
+
+      // 4. Classic manager chat and Classic session state were NOT touched
+      expect(managerStore.messages('m1')).toEqual([]);
+      expect(managerStore.state('m1').sessionId).toBeUndefined();
+      expect(goalsStore.session('m1', goalId).sessionId).toBe('goal-sess-1');
+
+      // 5. Inactive manager returns 409
+      managerStore.update('m1', (m) => ({ ...m, inactive: { since: '2026-12-01T12:00:00.000Z' } }));
+      const blocked = await jsonReq(`/workspace/managers/m1/goals/${goalId}/messages`, {
+        method: 'POST',
+        body: { text: 'Hello while inactive' },
+      });
+      expect(blocked.status).toBe(409);
+    } finally {
+      engine.dispose();
+    }
   });
 });

@@ -30,6 +30,7 @@ import { uuidv7 } from '@/lib/sid'
 
 import { bounded } from './bounded'
 import { ApiError, cez, unwrap } from './client'
+import { applyGoalMessage, goalQueryKeys } from './goals'
 import { cachedAt } from './query-persist'
 
 /**
@@ -383,7 +384,10 @@ function reconcileLive(managerId: string, message: ManagerMessage, since: number
 }
 
 function cachedStreaming(queryClient: QueryClient, delta: ManagerDeltaEvent): { managerId: string; message: Assistant } | undefined {
-  const message = managerChat(queryClient.getQueryData<MessagePages>(managerKeys.messages(delta.managerId))).find((row) => row.id === delta.messageId)
+  const rows = delta.goalId
+    ? (queryClient.getQueryData<ManagerMessagesResponse>(goalQueryKeys.messages(delta.managerId, delta.goalId))?.messages ?? [])
+    : managerChat(queryClient.getQueryData<MessagePages>(managerKeys.messages(delta.managerId)))
+  const message = rows.find((row) => row.id === delta.messageId)
   return message && isStreaming(message) ? { managerId: delta.managerId, message } : undefined
 }
 
@@ -396,6 +400,13 @@ function applyDelta(queryClient: QueryClient, delta: ManagerDeltaEvent): void {
   ahead.set(delta.messageId, [...(ahead.get(delta.messageId) ?? []), delta])
   const message = settleLive(delta.managerId, known.message)
   if (message === known.message) return
+  if (delta.goalId) {
+    queryClient.setQueryData<ManagerMessagesResponse>(
+      goalQueryKeys.messages(delta.managerId, delta.goalId),
+      (prev) => applyGoalMessage(prev, message),
+    )
+    return
+  }
   queryClient.setQueryData<MessagePages>(managerKeys.messages(delta.managerId), (pages) => applyManagerMessage(pages, message))
 }
 
@@ -430,7 +441,7 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
   if (name === 'manager-message') {
     const parsed = managerMessageEventSchema.safeParse(payload)
     if (!parsed.success) return
-    const { managerId } = parsed.data
+    const { managerId, goalId } = parsed.data
     let message = parsed.data.message
     if (message.kind === 'assistant') {
       if (message.streaming) {
@@ -439,6 +450,13 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
         message = settleLive(managerId, message)
       }
       else remember(message)
+    }
+    if (goalId) {
+      queryClient.setQueryData<ManagerMessagesResponse>(
+        goalQueryKeys.messages(managerId, goalId),
+        (prev) => applyGoalMessage(prev, message),
+      )
+      return
     }
     queryClient.setQueryData<MessagePages>(managerKeys.messages(managerId), (pages) => applyManagerMessage(pages, message))
     if (message.kind === 'action') {
@@ -464,6 +482,19 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
   // A frame that raced the page fetch would otherwise leave a half-written reply until reload.
   if (before?.status === 'working' && manager && manager.status !== 'working') {
     void refreshManagerChat(queryClient, id).catch(() => {})
+    void queryClient.invalidateQueries({
+      predicate: (query) => {
+        const key = query.queryKey
+        return (
+          key.length === 6 &&
+          key[0] === 'workspace' &&
+          key[1] === 'managers' &&
+          key[2] === id &&
+          key[3] === 'goals' &&
+          key[5] === 'messages'
+        )
+      },
+    })
   }
 }
 

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { MANAGER_GLOBAL_INSTRUCTIONS_HEADING } from '../core/global-instructions.ts';
 import { managerBashPromptSection } from './bash-policy.ts';
 import { recentTasks } from './snapshot.ts';
-import type { Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot } from '@open-mercato/cezar-contract';
+import type { Goal, Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot } from '@open-mercato/cezar-contract';
 
 /** A watch reply meaning "nothing deserves the user"; that turn leaves no message. */
 export const MANAGER_QUIET = 'MANAGER:QUIET';
@@ -103,6 +103,26 @@ export function chatPrompt(text: string, notes: string[], attachments: string[] 
   const tasks = followups.length > 0 ? `Tasks you follow changed state; cezar posted a status card for each in this chat. ${fencedTasks(followups)}\n\n` : '';
   // `questions` must come before the user's text: a fresh session swaps the first match for the full list.
   return `${notesBlock(notes)}${questions}${tasks}${ids}${turnMarker('chat')}\n${text}${files}`;
+}
+
+export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = []): string {
+  const details: string[] = [
+    `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
+  ];
+  if (goal.purpose) details.push(`Purpose: ${goal.purpose}`);
+  if (goal.projects?.length) details.push(`Projects: ${goal.projects.join(', ')}`);
+  if (goal.taskRefs.length > 0) {
+    details.push(`Linked tasks: ${goal.taskRefs.map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`).join(', ')}`);
+  }
+  if (goal.routineRefs.length > 0) {
+    details.push(
+      `Linked routines: ${goal.routineRefs
+        .map((ref) => (ref.kind === 'manager-job' ? `job:${ref.jobId}` : `automation:${ref.projectId}:${ref.automationId}`))
+        .join(', ')}`,
+    );
+  }
+  const ids = messageIds.length > 0 ? `(message id${messageIds.length > 1 ? 's, oldest first' : ''}: ${messageIds.join(', ')})\n` : '';
+  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n\n${ids}${turnMarker('chat')}\n${text}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {

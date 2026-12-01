@@ -9463,8 +9463,10 @@ export function createAppParts(deps: ServerDeps) {
   };
   const phonePairing = deps.relay ?? new RelayService();
   deps.onDispose?.(() => phonePairing.dispose());
+  const goalsStore = new GoalsStore();
   const managerEngine = new ManagerEngine({
     store: managerStore,
+    goalsStore,
     emit: (event, data) => workspaceEvents.emit(event, data),
     projects: workspaceProjectSources,
     github: {
@@ -9880,11 +9882,11 @@ export function createAppParts(deps: ServerDeps) {
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });
 
-  const goalsStore = new GoalsStore();
   const goalsRoutes = goalsRoutinesRoutes({
     requireManagers,
     managerStore,
     goalsStore,
+    sendGoalMessage: (managerId, goalId, text) => managerEngine.sendGoalMessage(managerId, goalId, text),
     projectSources: async (manager) => {
       const all = await workspaceProjectSources();
       const connected =

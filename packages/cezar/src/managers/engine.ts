@@ -134,7 +134,8 @@ import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
 import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
-import { chatPrompt, followupPrompt, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, sessionPreamble, watchPrompt } from './prompts.ts';
+import { chatPrompt, followupPrompt, goalChatPrompt, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, sessionPreamble, watchPrompt } from './prompts.ts';
+import type { GoalsStore } from './goals-store.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import {
@@ -178,6 +179,7 @@ type LoopbackRequest = (path: string, init?: RequestInit) => Response | Promise<
 
 export interface ManagerEngineDeps {
   store: ManagerStore;
+  goalsStore?: GoalsStore;
   emit: (event: 'manager-change' | 'manager-message' | 'manager-delta', data: unknown) => void;
   /** Every project this cockpit can see, read without building contexts. */
   projects: () => Promise<ManagerProjectSource[]>;
@@ -355,7 +357,7 @@ const jobDueAt = (manager: Manager, job: ManagerJob): number => floorAt(manager,
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
 type QueueItem =
-  | { kind: 'chat'; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[] }
+  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[] }
   | { kind: 'watch'; forced: boolean }
   | { kind: 'job'; jobId: string }
   /** Acts on followed-task events; reads them from state under the lease, so they coalesce. */
@@ -366,6 +368,8 @@ type QueueItem =
 interface ActiveTurn {
   sourceTasks?: ReturnType<typeof taskSources>;
   kind: ManagerTurnKind;
+  /** When set, this chat turn belongs to a goal thread and never writes to the Classic manager chat. */
+  goalId?: string;
   /** Screenshots the user sent with this message, for the model to see. */
   images?: ContentBlock[];
   /** The user messages this chat turn answers, oldest first: `fromMessage: 'last'` is the newest. */
@@ -974,6 +978,16 @@ export class ManagerEngine {
     return written;
   }
 
+  private publishGoal(id: string, goalId: string, message: ManagerMessage, persist: boolean): ManagerMessage {
+    const goalsStore = this.deps.goalsStore;
+    if (!goalsStore) return message;
+    const written = persist
+      ? goalsStore.persistMessage(id, goalId, message)
+      : goalsStore.setLiveMessage(id, goalId, message);
+    this.deps.emit('manager-message', { managerId: id, goalId, message: written });
+    return written;
+  }
+
   private addNotice(id: string, text: string): void {
     this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text }, true);
     this.emitChange(id);
@@ -1311,6 +1325,37 @@ export class ManagerEngine {
     return true;
   }
 
+  /**
+   * Sends a user message inside a goal's own chat thread and wakes the workspace manager with the
+   * goal as context. Neither the user message nor the manager's reply is written to the Classic
+   * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
+   */
+  sendGoalMessage(id: string, goalId: string, text: string): ManagerMessage | ManagerRefusal {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    const goalsStore = this.deps.goalsStore;
+    const goal = goalsStore?.get(id, goalId);
+    if (!goalsStore || !goal) return { error: 'goal not found', status: 404 };
+    if (manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    const seq = goalsStore.nextSeq(id, goalId);
+    const messageId = randomUUID();
+    const written = this.publishGoal(
+      id,
+      goalId,
+      {
+        id: messageId,
+        seq,
+        at: this.iso(),
+        kind: 'user',
+        sourceTasks: taskSources(text),
+        text,
+      },
+      true,
+    );
+    this.enqueue(id, { kind: 'chat', goalId, text, images: [], paths: [], messageIds: [messageId] });
+    return written;
+  }
+
   /** Interrupts the running turn. A message queued behind it still runs: it was never stopped. */
   stop(id: string): boolean {
     if (!this.deps.store.get(id)) return false;
@@ -1441,13 +1486,20 @@ export class ManagerEngine {
     outsideRelayScope(() => this.pump(id));
   }
 
-  /** Chat outranks timers, and everything the user typed meanwhile folds into one turn. */
+  /** Chat outranks timers, and everything the user typed in the same thread meanwhile folds into one turn. */
   private takeNext(runtime: Runtime): QueueItem | undefined {
-    const chats = runtime.queue.filter((item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat');
-    if (chats.length > 0) {
-      runtime.queue = runtime.queue.filter((item) => item.kind !== 'chat');
+    const firstChat = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat');
+    if (firstChat) {
+      const targetGoalId = firstChat.goalId;
+      const chats = runtime.queue.filter(
+        (item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat' && item.goalId === targetGoalId,
+      );
+      runtime.queue = runtime.queue.filter(
+        (item) => !(item.kind === 'chat' && item.goalId === targetGoalId),
+      );
       return {
         kind: 'chat',
+        ...(targetGoalId !== undefined ? { goalId: targetGoalId } : {}),
         text: chats.map((item) => item.text).filter(Boolean).join('\n\n'),
         images: chats.flatMap((item) => item.images),
         paths: chats.flatMap((item) => item.paths),
@@ -1503,6 +1555,7 @@ export class ManagerEngine {
     const turn: ActiveTurn = {
       // A follow-up acts like a chat turn, in the chat's session: it may start and steer tasks.
       kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
+      ...(item.kind === 'chat' && item.goalId ? { goalId: item.goalId } : {}),
       started: false,
       stopped: false,
       ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
@@ -1568,6 +1621,14 @@ export class ManagerEngine {
       return;
     }
     if (item.kind === 'chat') {
+      if (item.goalId) {
+        const goal = this.deps.goalsStore?.get(id, item.goalId);
+        if (!goal) return;
+        turn.goalId = item.goalId;
+        turn.sourceTasks = taskSources(item.text);
+        await this.visibleTurn(id, manager, goalChatPrompt(goal, item.text, item.messageIds), 'chat', turn, undefined, item);
+        return;
+      }
       // Only the session the user talks to needs them, and only a turn that landed has heard them.
       // Task events still owed a follow-up ride along: the user asking first answers them too.
       const { notes, followups } = store.state(id);
@@ -1637,15 +1698,21 @@ export class ManagerEngine {
     jobName?: string,
     chat?: Extract<QueueItem, { kind: 'chat' }>,
   ): Promise<TurnOutcome> {
-    const { store } = this.deps;
+    const { store, goalsStore } = this.deps;
+    const goalId = turn.goalId;
+    const nextSeq = () => (goalId && goalsStore ? goalsStore.nextSeq(id, goalId) : store.nextSeq(id));
+    const publishTurnMessage = (message: ManagerMessage, persist: boolean) =>
+      goalId ? this.publishGoal(id, goalId, message, persist) : this.publish(id, message, persist);
+    const setLiveTurnMessage = (message: ManagerMessage) =>
+      goalId && goalsStore ? goalsStore.setLiveMessage(id, goalId, message) : store.setLiveMessage(id, message);
     // Before the reply's slot: a switch notice reads above the answer it explains.
     const plan = await this.chainPlan(id, manager);
     let base = {
-      sourceTasks: turn.sourceTasks ?? [], id: randomUUID(), seq: store.nextSeq(id), at: this.iso(), kind: 'assistant' as const, turn: kind,
+      sourceTasks: turn.sourceTasks ?? [], id: randomUUID(), seq: nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
       ...(jobName ? { jobName } : {}),
       ...(plan ? { agent: plan.infos[plan.row.slot]!.ref } : {}),
     };
-    let sent = this.publish(id, { ...base, text: '', streaming: true, commands: [] }, true);
+    let sent = publishTurnMessage({ ...base, text: '', streaming: true, commands: [] }, true);
     let keyframe = 0;
     let throttle: NodeJS.Timeout | undefined;
     let read: Progress = () => ({ text: '', commands: [] });
@@ -1661,19 +1728,20 @@ export class ManagerEngine {
       });
       const text = judged(latest.text).text.replace(STREAMING_ASK, '').trim();
       // Diffed after redaction: a secret completing mid-stream rewrites the prefix, a full frame.
-      const live = store.setLiveMessage(id, { ...base, text, commands, streaming: true });
+      const live = setLiveTurnMessage({ ...base, text, commands, streaming: true });
       if (live.kind !== 'assistant' || sent.kind !== 'assistant') return;
       const before = sent;
       sent = live;
       if (!live.text.startsWith(before.text) || live.text.length >= Math.max(keyframe * 2, KEYFRAME_FLOOR)) {
         keyframe = live.text.length;
-        this.deps.emit('manager-message', { managerId: id, message: live });
+        this.deps.emit('manager-message', { managerId: id, ...(goalId ? { goalId } : {}), message: live });
         return;
       }
       const sameCommands = JSON.stringify(before.commands) === JSON.stringify(live.commands);
       if (sameCommands && live.text.length === before.text.length) return;
       this.deps.emit('manager-delta', {
         managerId: id,
+        ...(goalId ? { goalId } : {}),
         messageId: base.id,
         offset: before.text.length,
         append: live.text.slice(before.text.length),
@@ -1698,14 +1766,14 @@ export class ManagerEngine {
         // The CLI's own limit or login line, echoed as the reply, is what the notice already says.
         const echo = partial.commands.length === 0 && classifyManagerFailure(text) !== 'unknown';
         if ((!text || echo) && partial.commands.length === 0) return;
-        this.publish(id, { ...base, agent: ref, text, streaming: false, commands: partial.commands, cutOff: true }, true);
+        publishTurnMessage({ ...base, agent: ref, text, streaming: false, commands: partial.commands, cutOff: true }, true);
         base = { ...base, id: randomUUID() };
       },
       resumed: () => {
-        base = { ...base, seq: store.nextSeq(id), at: this.iso() };
+        base = { ...base, seq: nextSeq(), at: this.iso() };
         keyframe = 0;
         turn.ledgerMessageId = base.id;
-        sent = this.publish(id, { ...base, text: '', streaming: true, commands: [] }, true);
+        sent = publishTurnMessage({ ...base, text: '', streaming: true, commands: [] }, true);
       },
     }).catch((error: unknown) => ({ result: turnFailure(error), ran: manager } as ChainOutcome));
     const result = chain.result;
@@ -1721,7 +1789,7 @@ export class ManagerEngine {
     const authFailure = failed && !turn.timedOut && classifyManagerFailure(cause!) === 'auth'
       ? { provider: result.runner ?? await this.runnerOf(chain.ran), profileId: chain.ran.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID }
       : undefined;
-    if (kind === 'chat' && chat) {
+    if (!goalId && kind === 'chat' && chat) {
       store.updateState(id, (state) => ({
         ...state,
         authRetry: authFailure ? { messageId: base.id, chat: { text: chat.text, paths: chat.paths, messageIds: chat.messageIds } } : undefined,
@@ -1730,7 +1798,7 @@ export class ManagerEngine {
     // The CLI's own error line, echoed as the reply, is the cause the human line replaces.
     const reply = failed && result.text.trim() === cause?.trim() ? '' : result.text;
     const judgement = judged(reply.replace(QUIET_LINE, '').trim());
-    const final = this.publish(id, {
+    const final = publishTurnMessage({
       ...base,
       text: judgement.text,
       sourceTasks: taskSources(judgement.text).length ? taskSources(judgement.text) : turn.sourceTasks,
@@ -1742,17 +1810,21 @@ export class ManagerEngine {
       ...(authFailure ? { authFailure } : {}),
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
-    this.settleAsks(id, final, judgement.closes);
-    if (judgement.askRefused && !turn.stopped) this.addNote(id, askRefusedNote(judgement.askRefused));
-    if (resetAt) {
-      this.armResume(id, resetAt, base.id, chat);
+    if (!goalId) {
+      this.settleAsks(id, final, judgement.closes);
+      if (judgement.askRefused && !turn.stopped) this.addNote(id, askRefusedNote(judgement.askRefused));
+      if (resetAt) {
+        this.armResume(id, resetAt, base.id, chat);
+        return 'limited';
+      }
+    } else if (resetAt) {
       return 'limited';
     }
     const body = alertBody(judgement);
     if (body) this.alert(id, base, body, judgement.important ? 'message' : 'question');
     const heard = !result.error && !turn.stopped;
     // A turn that got through proves the limit lifted (or the account changed).
-    if (heard && kind === 'chat') this.clearResume(id, false);
+    if (!goalId && heard && kind === 'chat') this.clearResume(id, false);
     return heard ? 'heard' : 'failed';
   }
 
@@ -2473,14 +2545,18 @@ export class ManagerEngine {
     turn: ActiveTurn,
     onProgress: (progress: Progress) => void,
   ): Promise<DriveResult> {
-    const { store } = this.deps;
+    const { store, goalsStore } = this.deps;
+    const goalId = turn.goalId;
     const runner = await this.runnerOf(manager);
     const sessionKey = `${runner}|${manager.agentProfile ?? ''}`;
     // A chain keeps each row's transcript, so going back to #1 resumes it while it is still young.
-    if (hasChain(manager)) this.swapSessions(id, sessionKey);
+    if (!goalId && hasChain(manager)) this.swapSessions(id, sessionKey);
     const state = store.state(id);
     const field = SESSION_FIELD[turn.kind];
-    const resumeId = state.sessionKey === sessionKey && this.resumes(turn.kind, state.sessions[turn.kind]) ? state[field] : undefined;
+    const goalSession = goalId && goalsStore ? goalsStore.session(id, goalId) : undefined;
+    const resumeId = goalId
+      ? (goalSession?.sessionKey === sessionKey ? goalSession.sessionId : undefined)
+      : (state.sessionKey === sessionKey && this.resumes(turn.kind, state.sessions[turn.kind]) ? state[field] : undefined);
     const resumable = resumeId !== undefined;
     const sources = await this.sources(manager);
     const profile = supportsProfiles(runner) ? await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile) : { env: {} };
@@ -2518,12 +2594,26 @@ export class ManagerEngine {
     // A new chat session hears what it would otherwise have remembered; a watch or job is self-contained.
     // A fresh session never saw the cards a resumed one would get by id.
     const unseen = turn.cards?.ids ? prompt.replace(turn.cards.ids, () => turn.cards!.full) : prompt;
-    const freshPrompt = turn.kind === 'chat' ? `${this.preamble(id, sources)}${unseen}` : prompt;
+    const goal = goalId && goalsStore ? goalsStore.get(id, goalId) : undefined;
+    const goalPreamble = goalId && goalsStore
+      ? sessionPreamble(
+          goalsStore.allMessages(id, goalId),
+          (goal?.taskRefs ?? []).map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`),
+        )
+      : undefined;
+    const freshPrompt = turn.kind === 'chat' ? `${goalPreamble ?? this.preamble(id, sources)}${unseen}` : prompt;
     const connectorRules = connectorTurn ? connectorAllowRules(manager.connectors, state.connectors) : [];
     // A manager with nothing granted loads no connector; a watch never calls one (spec 2026-11-21 § 2.4).
     const noMcpServers = runner === 'claude' && (!connectorTurn || !hasConnectorGrant(manager.connectors));
     // Read per turn, so an edit in Settings reaches a resumed session too.
     const globalInstructions = (await loadWorkspaceConfig().catch(() => null))?.systemPrompt;
+    const workspaceMemory = renderMemory(
+      this.memoryFor(id, (profile.env as Record<string, string | undefined>).CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR).entries,
+    );
+    const goalMemoryText = goalId && goalsStore ? renderMemory(goalsStore.memory(id, goalId).entries) : '';
+    const combinedMemory = [workspaceMemory, goalMemoryText ? `Goal memory (${goal?.title ?? goalId}):\n${goalMemoryText}` : '']
+      .filter(Boolean)
+      .join('\n\n');
     const base: AgentRunSpec = {
       systemPrompt: managerSystemPrompt(
         manager,
@@ -2532,7 +2622,7 @@ export class ManagerEngine {
         // Only where the turn can Write the file it would pass.
         {
           textInFiles: runner === 'claude' && writable !== undefined,
-          memory: renderMemory(this.memoryFor(id, (profile.env as Record<string, string | undefined>).CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR).entries),
+          memory: combinedMemory,
           globalInstructions,
         },
       ),
@@ -2554,6 +2644,7 @@ export class ManagerEngine {
         ...profile.env,
         CEZ_MANAGER_ID: id,
         CEZ_MANAGER_TURN: turn.kind,
+        ...(goalId ? { CEZ_GOAL_ID: goalId } : {}),
         // One memory, cezar's: Claude's own would split it per runner and grow unseen.
         ...(runner === 'claude' ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
         ...(manager.bashAllow?.length ? { [MANAGER_BASH_ALLOW_ENV]: JSON.stringify(manager.bashAllow) } : {}),
@@ -2619,6 +2710,10 @@ export class ManagerEngine {
     const saveSession = (value: string) => {
       if (saved || !store.get(id)) return;
       saved = true;
+      if (turn.goalId && this.deps.goalsStore) {
+        this.deps.goalsStore.saveSession(id, turn.goalId, value, sessionKey);
+        return;
+      }
       const field = SESSION_FIELD[turn.kind];
       store.updateState(id, (state) => ({
         ...state,
@@ -2709,7 +2804,7 @@ export class ManagerEngine {
     });
     // A watch that reported nothing new is "quiet": the hint weighs its cadence against that.
     planUsage?.close({ ...(turn.kind === 'watch' ? { quiet: !judged(text().replace(QUIET_LINE, '').trim()).text } : {}), turn: stats });
-    if (saved && store.get(id)) {
+    if (saved && store.get(id) && !turn.goalId) {
       const at = this.iso();
       store.updateState(id, (state) => {
         const cardsDigest = !error && turn.cards ? turn.cards.digest : resumeId ? state.sessions[turn.kind]?.cardsDigest : undefined;
@@ -2873,9 +2968,10 @@ export class ManagerEngine {
   private chainNotice(id: string, manager: Manager, from: RowInfo, to: RowInfo, reason: ManagerAgentSwitchReason, until?: string): void {
     const lost: Array<'connectors' | 'write'> = to.ref.runner !== 'claude' && hasConnectorGrant(manager.connectors) ? ['connectors'] : [];
     const reconnect = reason === 'auth' && isRunnerId(from.ref.runner) ? { provider: from.ref.runner, profileId: from.ref.profileId } : undefined;
-    this.publish(id, {
+    const activeGoalId = this.runtime(id).active?.goalId;
+    const notice: ManagerMessage = {
       id: randomUUID(),
-      seq: this.deps.store.nextSeq(id),
+      seq: activeGoalId && this.deps.goalsStore ? this.deps.goalsStore.nextSeq(id, activeGoalId) : this.deps.store.nextSeq(id),
       at: this.iso(),
       kind: 'notice',
       text: switchNoticeText(from.ref, to.ref, reason, until, lost),
@@ -2887,7 +2983,9 @@ export class ManagerEngine {
         ...(lost.length ? { lost } : {}),
         ...(reconnect ? { reconnect } : {}),
       },
-    }, true);
+    };
+    if (activeGoalId) this.publishGoal(id, activeGoalId, notice, true);
+    else this.publish(id, notice, true);
     this.emitChange(id);
   }
 

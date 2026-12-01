@@ -985,17 +985,23 @@ export const managerChangeEventSchema = z.object({
 });
 export type ManagerChangeEvent = z.infer<typeof managerChangeEventSchema>;
 
-/** `manager-message` on `/workspace/events`: one message created or replaced. */
-export const managerMessageEventSchema = z.object({ managerId: z.string(), message: managerMessageSchema });
+/** `manager-message` on `/workspace/events`: one message created or replaced. When `goalId` is set, the message belongs to that goal's chat thread, not the Classic manager chat. */
+export const managerMessageEventSchema = z.object({
+  managerId: z.string(),
+  goalId: z.string().optional(),
+  message: managerMessageSchema,
+});
 export type ManagerMessageEvent = z.infer<typeof managerMessageEventSchema>;
 
 /**
  * `manager-delta` on `/workspace/events`: a streaming reply grew. Its text is the previous text cut
  * at `offset` plus `append`; `commands`, when present, replaces the list. A reply that changes in
  * any other way, settles, or doubles in length since the last full frame is a `manager-message`.
+ * When `goalId` is set, the delta belongs to that goal's chat thread, not the Classic manager chat.
  */
 export const managerDeltaEventSchema = z.object({
   managerId: z.string(),
+  goalId: z.string().optional(),
   messageId: z.string(),
   offset: z.number().int().min(0),
   append: z.string(),

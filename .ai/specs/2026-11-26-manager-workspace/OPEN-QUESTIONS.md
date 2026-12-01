@@ -27,12 +27,12 @@ In cezar, an inactivity-closed waiting session stays `status: 'waiting'` with `i
 Matches the prototype (`jobsOnReopen` asks "Turn its N routines back on?") and cezar's safety rule that unattended routines should not silently re-arm without explicit confirmation.
 
 ## goal-chat-turn · Should `POST /goals/:goalId/messages` immediately start a manager model turn?
-- default: Persist to `~/.cezar/managers/<id>/goals/<goalId>/chat.ndjson` without starting a model turn yet
-- options: Persist to `~/.cezar/managers/<id>/goals/<goalId>/chat.ndjson` without starting a model turn yet | Immediately trigger a goal-scoped turn on `ManagerEngine`
+- default: Yes — immediately wake the workspace manager with the goal as context, stream live `manager-message`/`manager-delta` events with `goalId`, and persist only to the goal's `chat.ndjson`
+- options: Yes — immediately wake the workspace manager with the goal as context, stream live `manager-message`/`manager-delta` events with `goalId`, and persist only to the goal's `chat.ndjson` | Persist only without starting a model turn
 - scenario: goalchat
 - from: cez/9cf88e49
-- status: open
-Uses the same `ManagerMessage` schema and secret redaction while keeping the data-layer PR free of manager turn-scheduling changes until the goal page defines goal-scoped turn prompts.
+- status: decided
+Updated after F1 walkthrough: goal turns run on an isolated per-goal session (`goals/<goalId>/session.json`) and never write to the Classic manager chat.
 
 ## workspace-settings-migration · How should new workspace settings and `goals.json` evolve storage?
 - default: Additive-zod optional fields on `managerSchema` and versioned `goals.json` (`version: 1`) with no `config.json` `schemaVersion` bump

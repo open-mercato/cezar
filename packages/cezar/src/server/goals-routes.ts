@@ -21,6 +21,7 @@ import {
   type GoalMessageResponse,
   type GoalResponse,
   type Manager,
+  type ManagerMessage,
   type RoutinesResponse,
 } from '@open-mercato/cezar-contract';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -44,6 +45,12 @@ export interface GoalsRoutesDeps {
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
   /** Notify manager scheduler/UI after a manager's jobs were paused or resumed. */
   onManagerJobsChanged?: (managerId: string) => void;
+  /** Wake the workspace manager with the goal as context and stream its reply into the goal's thread. */
+  sendGoalMessage?: (
+    managerId: string,
+    goalId: string,
+    text: string,
+  ) => ManagerMessage | { error: string; status: 400 | 403 | 404 | 409 | 502 };
   now?: () => Date;
 }
 
@@ -376,9 +383,18 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(sendGoalMessageInputSchema),
       (c) => {
         const { id, goalId } = c.req.valid('param');
+        const { text } = c.req.valid('json');
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
-        const message = deps.goalsStore.appendUserMessage(id, goalId, c.req.valid('json').text, iso());
+        if (deps.sendGoalMessage) {
+          const sent = deps.sendGoalMessage(id, goalId, text);
+          if ('error' in sent && 'status' in sent && typeof sent.status === 'number') {
+            return c.json({ error: sent.error }, sent.status);
+          }
+          const body: GoalMessageResponse = { message: sent };
+          return c.json(body, 201);
+        }
+        const message = deps.goalsStore.appendUserMessage(id, goalId, text, iso());
         const body: GoalMessageResponse = { message };
         return c.json(body, 201);
       },

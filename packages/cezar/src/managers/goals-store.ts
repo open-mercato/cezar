@@ -78,11 +78,31 @@ function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
   return `goal-${randomBytes(6).toString('hex')}`;
 }
 
+const goalSessionSchema = z.object({
+  sessionId: z.string().optional(),
+  sessionKey: z.string().optional(),
+});
+export type GoalSessionState = z.infer<typeof goalSessionSchema>;
+
 export class GoalsStore {
   private readonly warned = new Set<string>();
   private readonly secrets = collectSecretValues();
+  /** In-memory live streaming messages keyed by `<managerId>\0<goalId>\0<messageId>`. */
+  private readonly live = new Map<string, ManagerMessage>();
 
   constructor(private readonly warn: (message: string) => void = (message) => console.warn(message)) {}
+
+  private liveKey(managerId: string, goalId: string, messageId: string): string {
+    return `${managerId}\0${goalId}\0${messageId}`;
+  }
+
+  private livePrefix(managerId: string, goalId: string): string {
+    return `${managerId}\0${goalId}\0`;
+  }
+
+  private sessionPath(managerId: string, goalId: string): string {
+    return join(this.goalDir(managerId, goalId), 'session.json');
+  }
 
   private warnOnce(message: string): void {
     if (this.warned.has(message)) return;
@@ -234,6 +254,10 @@ export class GoalsStore {
       return next;
     });
     if (existed) {
+      const prefix = this.livePrefix(managerId, goalId);
+      for (const key of this.live.keys()) {
+        if (key.startsWith(prefix)) this.live.delete(key);
+      }
       const dir = this.goalDir(managerId, goalId);
       if (existsSync(dir)) {
         assertCezarHomeWriteIsSandboxed(dir);
@@ -415,27 +439,64 @@ export class GoalsStore {
     };
   }
 
-  // ---- goal chat (append-only NDJSON of ManagerMessage) -------------------------------------
+  // ---- goal session (isolated from Classic manager session) ---------------------------------
+
+  session(managerId: string, goalId: string): GoalSessionState {
+    const path = this.sessionPath(managerId, goalId);
+    if (!existsSync(path)) return {};
+    try {
+      const parsed = goalSessionSchema.safeParse(JSON.parse(readFileSync(path, 'utf8')));
+      return parsed.success ? parsed.data : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveSession(managerId: string, goalId: string, sessionId: string, sessionKey: string): void {
+    const dir = this.goalDir(managerId, goalId);
+    this.ensureDir(dir);
+    atomicWriteJsonSync(this.sessionPath(managerId, goalId), { sessionId, sessionKey });
+  }
+
+  // ---- goal chat (append-only NDJSON of ManagerMessage + in-memory live overlay) ------------
 
   allMessages(managerId: string, goalId: string): ManagerMessage[] {
-    const path = this.chatPath(managerId, goalId);
-    if (!existsSync(path)) return [];
     const byId = new Map<string, ManagerMessage>();
-    try {
-      const lines = readFileSync(path, 'utf8').split('\n');
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const parsed = managerMessageSchema.safeParse(JSON.parse(line));
-          if (parsed.success) byId.set(parsed.data.id, parsed.data);
-        } catch {
-          // skip unreadable line
+    const path = this.chatPath(managerId, goalId);
+    if (existsSync(path)) {
+      try {
+        const lines = readFileSync(path, 'utf8').split('\n');
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const parsed = managerMessageSchema.safeParse(JSON.parse(line));
+            if (parsed.success) byId.set(parsed.data.id, parsed.data);
+          } catch {
+            // skip unreadable line
+          }
         }
+      } catch {
+        // return live messages if disk read fails
       }
-    } catch {
-      return [];
+    }
+    const prefix = this.livePrefix(managerId, goalId);
+    for (const [key, live] of this.live) {
+      if (key.startsWith(prefix)) byId.set(live.id, live);
     }
     return [...byId.values()].sort((a, b) => a.seq - b.seq);
+  }
+
+  message(managerId: string, goalId: string, messageId: string): ManagerMessage | undefined {
+    const live = this.live.get(this.liveKey(managerId, goalId, messageId));
+    if (live) return live;
+    return this.allMessages(managerId, goalId).find((m) => m.id === messageId);
+  }
+
+  nextSeq(managerId: string, goalId: string): number {
+    const all = this.allMessages(managerId, goalId);
+    let max = -1;
+    for (const m of all) if (m.seq > max) max = m.seq;
+    return max + 1;
   }
 
   messages(
@@ -451,22 +512,31 @@ export class GoalsStore {
     return { messages: slice, hasMore };
   }
 
-  appendUserMessage(managerId: string, goalId: string, text: string, at: string): ManagerMessage {
-    const existing = this.allMessages(managerId, goalId);
-    const seq = existing.length > 0 ? existing[existing.length - 1]!.seq + 1 : 0;
-    const message: ManagerMessage = redactDeep(
-      {
-        id: randomUUID(),
-        seq,
-        at,
-        kind: 'user' as const,
-        text,
-      },
-      this.secrets,
-    ) as ManagerMessage;
+  setLiveMessage(managerId: string, goalId: string, message: ManagerMessage): ManagerMessage {
+    const safe = redactDeep(message, this.secrets) as ManagerMessage;
+    this.live.set(this.liveKey(managerId, goalId, safe.id), safe);
+    return safe;
+  }
+
+  persistMessage(managerId: string, goalId: string, message: ManagerMessage): ManagerMessage {
+    const safe = redactDeep(message, this.secrets) as ManagerMessage;
+    const key = this.liveKey(managerId, goalId, safe.id);
+    if (safe.kind === 'assistant' && safe.streaming) this.live.set(key, safe);
+    else this.live.delete(key);
     const dir = this.goalDir(managerId, goalId);
     this.ensureDir(dir);
-    appendFileSync(this.chatPath(managerId, goalId), `${JSON.stringify(message)}\n`, { encoding: 'utf8', mode: 0o600 });
-    return message;
+    appendFileSync(this.chatPath(managerId, goalId), `${JSON.stringify(safe)}\n`, { encoding: 'utf8', mode: 0o600 });
+    return safe;
+  }
+
+  appendUserMessage(managerId: string, goalId: string, text: string, at: string): ManagerMessage {
+    const seq = this.nextSeq(managerId, goalId);
+    return this.persistMessage(managerId, goalId, {
+      id: randomUUID(),
+      seq,
+      at,
+      kind: 'user' as const,
+      text,
+    });
   }
 }

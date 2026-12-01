@@ -15,6 +15,7 @@ import {
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
   type ManagerMemoryResponse,
+  type ManagerMessage,
   type ManagerMessagesResponse,
   type MergeProposalsMode,
   type PutManagerMemoryInput,
@@ -333,6 +334,21 @@ export function useGoalMemory(managerId: string | undefined, goalId: string | un
     queryFn: ({ signal }) => getGoalMemory(managerId!, goalId!, { signal }),
     enabled: Boolean(managerId && goalId),
   })
+}
+
+/** Fold one live `manager-message` (with `goalId`) into a goal's cached message list. */
+export function applyGoalMessage(
+  data: ManagerMessagesResponse | undefined,
+  message: ManagerMessage,
+): ManagerMessagesResponse | undefined {
+  if (!data) return data
+  const at = data.messages.findIndex((row) => row.id === message.id)
+  if (at !== -1) {
+    const messages = [...data.messages]
+    messages[at] = message
+    return { ...data, messages }
+  }
+  return { ...data, messages: [...data.messages, message].sort((a, b) => a.seq - b.seq) }
 }
 
 export function useGoalMessages(managerId: string | undefined, goalId: string | undefined) {
