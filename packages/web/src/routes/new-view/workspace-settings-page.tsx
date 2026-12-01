@@ -10,7 +10,7 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 
 import { useWorkspaceRoutines } from '@/api/goals'
 import { useDeleteManager, useUpdateManager } from '@/api/managers'
@@ -172,6 +172,13 @@ export function SegmentedControl<V extends string>({
 
 export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary }) {
   const navigate = useNavigate()
+  const { hash } = useLocation()
+  // The workspace page's chips (#projects, #agent, #merges, #notify) and workflow pages (#workflows) land on a section.
+  useEffect(() => {
+    if (!hash) return
+    const frame = requestAnimationFrame(() => document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView({ block: 'start' }))
+    return () => cancelAnimationFrame(frame)
+  }, [hash])
   const update = useUpdateManager(workspace.id)
   const remove = useDeleteManager(workspace.id)
   const checkNow = useCheckNow(workspace.id)
@@ -317,7 +324,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
 
         {/* Projects */}
         <SettingsBlock
-          id="set-projects"
+          id="projects"
           title="Projects"
           description="Shared by every goal here. Write lets a goal start work; read only lets it look and propose."
         >
@@ -386,7 +393,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
 
         {/* How much it does alone + rules */}
         <SettingsBlock
-          id="set-rules"
+          id="rules"
           title="How much it does alone"
           description="A goal can override this in its own settings."
         >
@@ -464,7 +471,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
 
         {/* Notifications */}
         <SettingsBlock
-          id="set-notify"
+          id="notify"
           title="Notifications"
           description="On your phone or desktop, outside cezar, each one named by the goal that asks. Each goal can differ."
         >
@@ -479,7 +486,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
 
         {/* Merge proposals */}
         <SettingsBlock
-          id="set-merges"
+          id="merges"
           title="Merge proposals"
           description="How a goal asks you to merge. A chip is one line in the reply box; off means you merge on GitHub yourself. Each goal can override this."
         >
@@ -504,7 +511,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
 
         {/* Checks */}
         <SettingsBlock
-          id="set-checks"
+          id="checks"
           title="Checks"
           description="How often its goals look for something new. No change, no model call."
         >
@@ -540,7 +547,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
 
         {/* Manager agent and accounts */}
         <SettingsBlock
-          id="set-agent"
+          id="agent"
           title="Agent and accounts"
           description="What this workspace and its goals run on, and what happens when it runs out of tokens."
         >
@@ -618,7 +625,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
 
         {/* Shared memory */}
         <SettingsBlock
-          id="set-memory"
+          id="memory"
           title="Shared memory"
           description="Facts every goal here keeps in mind. Each goal can also keep facts of its own."
         >
@@ -632,7 +639,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
 
         {/* Pause or delete */}
         <SettingsBlock
-          id="set-pause"
+          id="pause"
           title="Pause or delete"
           description="Running tasks finish; nothing new starts, and updates wait for you."
         >
@@ -727,7 +734,7 @@ function WorkflowsSettingsSection({
 
   return (
     <SettingsBlock
-      id="set-workflows"
+      id="workflows"
       title="Workflows"
       description="How a routine or task runs: its steps, and what it may do. Each lives in its project as a file, reviewed like code; built-ins come with cezar."
     >

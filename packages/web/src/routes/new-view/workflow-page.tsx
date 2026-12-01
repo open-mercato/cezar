@@ -189,7 +189,7 @@ export function WorkflowDetailPage({
   }, [mode, workflowName, queryProjectId, copyFromName])
 
   const backLink = workspace
-    ? { to: `${workspaceSettingsPath(workspace.id)}#set-workflows`, label: 'Settings' }
+    ? { to: `${workspaceSettingsPath(workspace.id)}#workflows`, label: 'Settings' }
     : { to: NEW_VIEW_HOME, label: 'Workspaces' }
 
   if (loading && !targetItem && (mode === 'view' || copyFromName)) {
@@ -308,7 +308,7 @@ function WorkflowReadView({
       await queryClient.invalidateQueries({ queryKey: projectWorkflowsQueryKey(projectId) })
       toast(`Deleted ${workflow.name}.`)
       setDeleteOpen(false)
-      void navigate(workspace ? `${workspaceSettingsPath(workspace.id)}#set-workflows` : NEW_VIEW_HOME, {
+      void navigate(workspace ? `${workspaceSettingsPath(workspace.id)}#workflows` : NEW_VIEW_HOME, {
         replace: true,
       })
     } catch (error) {
