@@ -15,6 +15,7 @@ import {
   routinesQuerySchema,
   sendGoalMessageInputSchema,
   updateGoalInputSchema,
+  type Goal,
   type GoalDetailResponse,
   type GoalLifecycleResponse,
   type GoalListResponse,
@@ -65,6 +66,38 @@ function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<st
   return map;
 }
 
+export type RoutineToggleDeps = Pick<GoalsRoutesDeps, 'managerStore' | 'setAutomationEnabled' | 'onManagerJobsChanged'>;
+
+/** Re-enables the routines a goal paused (`pausedWithGoal`); returns their routine ids. */
+export async function resumePausedRoutines(deps: RoutineToggleDeps, manager: Manager, goal: Goal, at: string): Promise<string[]> {
+  const resumedIds: string[] = [];
+  const jobIdsToResume = new Set<string>();
+
+  for (const ref of goal.routineRefs) {
+    if (!ref.pausedWithGoal) continue;
+    if (ref.kind === 'manager-job') {
+      const job = manager.jobs.find((j) => j.id === ref.jobId);
+      if (job && !job.enabled) {
+        jobIdsToResume.add(job.id);
+        resumedIds.push(routineIdOf(ref));
+      }
+    } else {
+      const changed = await deps.setAutomationEnabled(ref.projectId, ref.automationId, true);
+      if (changed) resumedIds.push(routineIdOf(ref));
+    }
+  }
+
+  if (jobIdsToResume.size > 0) {
+    deps.managerStore.update(manager.id, (current) => ({
+      ...current,
+      jobs: current.jobs.map((job) => (jobIdsToResume.has(job.id) ? { ...job, enabled: true } : job)),
+      updatedAt: at,
+    }));
+    deps.onManagerJobsChanged?.(manager.id);
+  }
+  return resumedIds;
+}
+
 /**
  * Chained Hono family for workspace goals, goal memory, goal chat, task/routine links, and the
  * unified routine read model. Mounted on `workspaceV1` alongside `managersRoutes`.
@@ -104,33 +137,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
 
   async function resumeLinkedRoutines(manager: Manager, goalId: string): Promise<string[]> {
     const goal = deps.goalsStore.get(manager.id, goalId);
-    if (!goal) return [];
-    const resumedIds: string[] = [];
-    const jobIdsToResume = new Set<string>();
-
-    for (const ref of goal.routineRefs) {
-      if (!ref.pausedWithGoal) continue;
-      if (ref.kind === 'manager-job') {
-        const job = manager.jobs.find((j) => j.id === ref.jobId);
-        if (job && !job.enabled) {
-          jobIdsToResume.add(job.id);
-          resumedIds.push(routineIdOf(ref));
-        }
-      } else {
-        const changed = await deps.setAutomationEnabled(ref.projectId, ref.automationId, true);
-        if (changed) resumedIds.push(routineIdOf(ref));
-      }
-    }
-
-    if (jobIdsToResume.size > 0) {
-      deps.managerStore.update(manager.id, (current) => ({
-        ...current,
-        jobs: current.jobs.map((job) => (jobIdsToResume.has(job.id) ? { ...job, enabled: true } : job)),
-        updatedAt: iso(),
-      }));
-      deps.onManagerJobsChanged?.(manager.id);
-    }
-    return resumedIds;
+    return goal ? resumePausedRoutines(deps, manager, goal, iso()) : [];
   }
 
   return new Hono()

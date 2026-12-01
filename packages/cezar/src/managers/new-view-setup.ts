@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -6,6 +6,8 @@ import {
   routineIdOf,
   type ApplySetupInput,
   type Goal,
+  type GoalRoutineRef,
+  type GoalTaskRef,
   type Manager,
   type ManagerMessage,
   type Routine,
@@ -21,14 +23,15 @@ import {
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from '../paths.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
-import type { GoalsStore } from './goals-store.ts';
+import { GOAL_ROUTINE_REFS_MAX, GOAL_TASK_REFS_MAX, type GoalsStore } from './goals-store.ts';
 import { buildWorkspaceRoutines, type ProjectRoutineSource } from './routines.ts';
 
 /**
  * The new view's first-visit step (spec 2026-11-26-manager-workspace, F7). `planSetup` reads what
  * is already here and suggests goals; `applySetup` creates them and records which goals it made in
  * `~/.cezar/new-view-setup.json`, so a second apply reuses them and `undoSetup` removes exactly
- * those. Runs, managers, jobs and automations are never written: Classic reads none of this.
+ * those it may (a goal worked in since is kept). Runs, managers, jobs and automations are never
+ * written, except that undo re-enables a routine its goal had paused: Classic reads none of this.
  */
 
 export interface SetupProject extends ProjectRoutineSource {
@@ -59,6 +62,13 @@ export function readSetupRecord(): SetupRecord {
   try {
     return recordSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
   } catch {
+    // Set aside rather than overwritten by the next write: it holds the list undo needs.
+    try {
+      assertCezarHomeWriteIsSandboxed(path);
+      renameSync(path, `${path}.corrupt-${Date.now()}`);
+    } catch {
+      // a read-only home keeps the file; the next write fails loudly instead
+    }
     return { created: [] };
   }
 }
@@ -301,13 +311,14 @@ export function planSetup(input: PlanSetupInput): SetupPlanResponse {
     for (const run of top) {
       const state = deriveTaskState(run);
       if (!isOpen(run, state, nowMs)) continue;
-      openTotal += 1;
-      const key = `${project.projectId}/${run.id}`;
-      if (linkedTasks.has(key)) continue;
       const starter = run.startedByManager ? managers.find((m) => m.id === run.startedByManager!.id) : undefined;
       const home = starter ?? homeOf(managers, project.projectId, total);
       const homeId = home?.id ?? (managers.length === 0 ? VIRTUAL_ID : undefined);
+      // No workspace sees its project: it can join no goal, so it is not counted as found either.
       if (!homeId) continue;
+      openTotal += 1;
+      const key = `${project.projectId}/${run.id}`;
+      if (linkedTasks.has(key)) continue;
       const pr = prOf(run);
       const task: SetupTask = {
         projectId: project.projectId,
@@ -327,10 +338,11 @@ export function planSetup(input: PlanSetupInput): SetupPlanResponse {
   const automationSeen = new Set<string>();
   const workspaces: SetupWorkspace[] = homes.map((manager) => {
     const projects = manager.projects === 'all' ? input.projects : input.projects.filter((p) => (manager.projects as string[]).includes(p.projectId));
+    const messages = manager.id === VIRTUAL_ID ? [] : input.messages(manager.id);
     const routines = buildWorkspaceRoutines({
       manager,
       goals: goalsByManager.get(manager.id) ?? [],
-      messages: manager.id === VIRTUAL_ID ? [] : input.messages(manager.id),
+      messages,
       projects,
       now,
     }).filter((routine) => {
@@ -344,7 +356,6 @@ export function planSetup(input: PlanSetupInput): SetupPlanResponse {
     });
     const fresh = routines.filter((r) => !linkedRoutines.has(r.id) && r.goalId === null);
     const { goals: routineGoals, rest } = groupRoutines(fresh);
-    const messages = manager.id === VIRTUAL_ID ? [] : input.messages(manager.id);
     const taskGoals = groupTasks(openByHome.get(manager.id) ?? [], messages);
     return {
       managerId: manager.id === VIRTUAL_ID ? null : manager.id,
@@ -382,6 +393,52 @@ export function planSetup(input: PlanSetupInput): SetupPlanResponse {
 
 // ---- apply / skip / undo ----------------------------------------------------------------------
 
+type Link<T> = { key: string; target: string; ref: T };
+
+/**
+ * Moves each wanted link onto its target goal in one write. A link another goal owns stays put
+ * unless that goal is one setup made (the plan may be minutes stale), and a full goal takes no more.
+ */
+function linkAll(
+  goals: Goal[],
+  tasks: Link<GoalTaskRef>[],
+  routines: Link<GoalRoutineRef>[],
+  setupGoals: ReadonlySet<string>,
+  at: string,
+): { goals: Goal[]; skipped: number } {
+  let skipped = 0;
+  const byId = new Map(goals.map((goal) => [goal.id, { ...goal, taskRefs: [...goal.taskRefs], routineRefs: [...goal.routineRefs] }]));
+  const changed = new Set<string>();
+  const move = <T>(links: Link<T>[], refsOf: (g: Goal) => T[], keyOf: (ref: T) => string, max: number) => {
+    const owner = new Map<string, string>();
+    for (const goal of byId.values()) for (const ref of refsOf(goal)) owner.set(keyOf(ref), goal.id);
+    for (const link of links) {
+      const target = byId.get(link.target);
+      const from = owner.get(link.key);
+      if (!target || from === link.target) continue;
+      if ((from !== undefined && !setupGoals.has(from)) || refsOf(target).length >= max) {
+        skipped += 1;
+        continue;
+      }
+      if (from !== undefined) {
+        const source = byId.get(from)!;
+        const refs = refsOf(source);
+        refs.splice(refs.findIndex((ref) => keyOf(ref) === link.key), 1);
+        changed.add(from);
+      }
+      refsOf(target).push(link.ref);
+      owner.set(link.key, link.target);
+      changed.add(link.target);
+    }
+  };
+  move(tasks, (g) => g.taskRefs, (ref) => `${ref.projectId}/${ref.runId}`, GOAL_TASK_REFS_MAX);
+  move(routines, (g) => g.routineRefs, routineIdOf, GOAL_ROUTINE_REFS_MAX);
+  return {
+    goals: goals.map((goal) => (changed.has(goal.id) ? { ...byId.get(goal.id)!, updatedAt: at } : goal)),
+    skipped,
+  };
+}
+
 export function applySetup(
   input: ApplySetupInput,
   deps: { goalsStore: GoalsStore; managerExists: (id: string) => boolean; now?: Date },
@@ -391,32 +448,47 @@ export function applySetup(
   const created = [...record.created];
   const made: SetupResultResponse['created'] = [];
   let reused = 0;
+  let skipped = 0;
   for (const workspace of input.workspaces) {
-    if (!deps.managerExists(workspace.managerId)) continue;
+    const managerId = workspace.managerId;
+    if (!deps.managerExists(managerId)) continue;
+    const tasks: Link<GoalTaskRef>[] = [];
+    const routines: Link<GoalRoutineRef>[] = [];
     for (const goal of workspace.goals) {
-      const previous = created.find((c) => c.managerId === workspace.managerId && c.key === goal.key);
-      let target = previous ? deps.goalsStore.get(workspace.managerId, previous.goalId) : undefined;
+      const previous = created.find((c) => c.managerId === managerId && c.key === goal.key);
+      let target = previous ? deps.goalsStore.get(managerId, previous.goalId) : undefined;
       if (target) {
         reused += 1;
       } else {
-        target = deps.goalsStore.create(
-          workspace.managerId,
-          { title: goal.title, kind: goal.kind, ...(goal.purpose ? { purpose: goal.purpose } : {}) },
-          at,
-        );
-        const row = { managerId: workspace.managerId, goalId: target.id, key: goal.key };
-        const index = created.findIndex((c) => c.managerId === row.managerId && c.key === row.key);
+        target = deps.goalsStore.create(managerId, { title: goal.title, kind: goal.kind, ...(goal.purpose ? { purpose: goal.purpose } : {}) }, at);
+        const row = { managerId, goalId: target.id, key: goal.key };
+        const index = created.findIndex((c) => c.managerId === managerId && c.key === goal.key);
         if (index >= 0) created[index] = row;
         else created.push(row);
         made.push(row);
+        // Recorded as it is made, so a failure later in the loop leaves nothing undo cannot find.
+        writeSetupRecord({ ...record, created });
       }
-      // Linking is idempotent in the store, and a task or routine moves rather than duplicates.
-      for (const task of goal.tasks) deps.goalsStore.linkTask(workspace.managerId, target.id, task, at);
-      for (const routine of goal.routines) deps.goalsStore.linkRoutine(workspace.managerId, target.id, routine, at);
+      for (const task of goal.tasks) {
+        tasks.push({ key: `${task.projectId}/${task.runId}`, target: target.id, ref: { projectId: task.projectId, runId: task.runId, linkedAt: at } });
+      }
+      for (const routine of goal.routines) {
+        const ref: GoalRoutineRef =
+          routine.kind === 'manager-job'
+            ? { kind: 'manager-job', jobId: routine.jobId, linkedAt: at }
+            : { kind: 'automation', projectId: routine.projectId, automationId: routine.automationId, linkedAt: at };
+        routines.push({ key: routineIdOf(routine), target: target.id, ref });
+      }
     }
+    const setupGoals = new Set(created.filter((c) => c.managerId === managerId).map((c) => c.goalId));
+    deps.goalsStore.mutate(managerId, (goals) => {
+      const result = linkAll(goals, tasks, routines, setupGoals, at);
+      skipped += result.skipped;
+      return result.goals;
+    });
   }
   writeSetupRecord({ ...record, status: 'applied', at, created });
-  return { status: 'applied', created: made, reused, removed: 0, kept: 0, skipped: 0 };
+  return { status: 'applied', created: made, reused, removed: 0, kept: 0, skipped };
 }
 
 export function skipSetup(now?: Date): SetupResultResponse {
@@ -425,14 +497,33 @@ export function skipSetup(now?: Date): SetupResultResponse {
   return { status: 'skipped', created: [], reused: 0, removed: 0, kept: 0, skipped: 0 };
 }
 
-/** Removes the goals setup made (their links go with them) and forgets the answer, so the review shows again. */
-export function undoSetup(deps: { goalsStore: GoalsStore }): SetupResultResponse {
+export interface UndoSetupDeps {
+  goalsStore: GoalsStore;
+  manager: (id: string) => Manager | undefined;
+  /** Re-enables the routines a goal paused, before the goal (their only resume control) goes. */
+  resumeRoutines: (manager: Manager, goal: Goal) => Promise<unknown>;
+}
+
+/**
+ * Removes the goals setup made and forgets the answer, so the review shows again. A goal the user
+ * has worked in since (chat or memory) is kept: it is theirs now, and removing it would delete that work.
+ */
+export async function undoSetup(deps: UndoSetupDeps): Promise<Omit<SetupResultResponse, 'status'>> {
   const record = readSetupRecord();
   let removed = 0;
+  let kept = 0;
   for (const row of record.created) {
+    const goal = deps.goalsStore.get(row.managerId, row.goalId);
+    if (!goal) continue;
+    if (deps.goalsStore.allMessages(row.managerId, row.goalId).length > 0 || deps.goalsStore.memoryCount(row.managerId, row.goalId) > 0) {
+      kept += 1;
+      continue;
+    }
+    const manager = deps.manager(row.managerId);
+    if (manager) await deps.resumeRoutines(manager, goal);
     if (deps.goalsStore.remove(row.managerId, row.goalId)) removed += 1;
   }
   const { status: _status, at: _at, ...rest } = record;
   writeSetupRecord({ ...rest, created: [] });
-  return { status: 'pending', created: [], reused: 0, removed, kept: 0, skipped: 0 };
+  return { created: [], reused: 0, removed, kept, skipped: 0 };
 }

@@ -9890,6 +9890,17 @@ export function createAppParts(deps: ServerDeps) {
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });
 
+  const setGoalAutomationEnabled = async (projectId: string, automationId: string, enabled: boolean): Promise<boolean> => {
+    const bootId = await resolveBootProject();
+    const ctx = projectId === bootId ? bootContext : await contexts.context(projectId).catch(() => undefined);
+    if (!ctx) return false;
+    const current = ctx.automationStore.get(automationId);
+    if (!current || current.deferredStart || current.enabled === enabled) return false;
+    // The automation routes' own paths: enabling arms a poll's baseline, so a resume never launches a backlog.
+    const result = enabled ? await enableAutomation(ctx, automationId) : pauseAutomation(ctx, automationId);
+    return !('error' in result);
+  };
+
   const goalsRoutes = goalsRoutinesRoutes({
     requireManagers,
     managerStore,
@@ -9909,16 +9920,7 @@ export function createAppParts(deps: ServerDeps) {
           runs: source.runs(),
         }));
     },
-    setAutomationEnabled: async (projectId, automationId, enabled) => {
-      const bootId = await resolveBootProject();
-      const ctx = projectId === bootId ? bootContext : await contexts.context(projectId).catch(() => undefined);
-      if (!ctx) return false;
-      const current = ctx.automationStore.get(automationId);
-      if (!current || current.deferredStart || current.enabled === enabled) return false;
-      // The automation routes' own paths: enabling arms a poll's baseline, so a resume never launches a backlog.
-      const result = enabled ? await enableAutomation(ctx, automationId) : pauseAutomation(ctx, automationId);
-      return !('error' in result);
-    },
+    setAutomationEnabled: setGoalAutomationEnabled,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
   });
 
@@ -9931,6 +9933,10 @@ export function createAppParts(deps: ServerDeps) {
       (await workspaceProjectSources())
         .filter((source) => source.available)
         .map((source) => ({ projectId: source.id, name: source.name, dataDir: join(source.root, '.ai/cezar'), runs: source.runs() })),
+    projectRoot: async (projectId) =>
+      (await workspaceProjectSources()).find((source) => source.id === projectId && source.available)?.root,
+    setAutomationEnabled: setGoalAutomationEnabled,
+    onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
   });
 
   // ---- chained family: phones (workspace-level, spec 2026-11-01-relay-qr-pairing) ----
