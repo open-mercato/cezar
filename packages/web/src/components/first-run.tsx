@@ -207,7 +207,7 @@ export function githubSignInLine(signIn: GithubSignIn): string {
   return 'Signing in through your browser.'
 }
 
-function signInErrorMissing(error: Error): boolean {
+export function signInErrorMissing(error: Error): boolean {
   return error instanceof ApiError && error.status === 503
 }
 
@@ -876,33 +876,11 @@ function SetUpAgentHere({ setup }: { setup: AgentSetupState }) {
 }
 
 function SignInToAgent() {
-  const refresh = useRefreshProviderStatus()
-  const write = useOnboardingWrite()
-  return (
-    <Page title="Sign in to an agent" slot="sign-in" step="agent" why="cezar runs the coding agent you already use. No API key needed.">
-      <AgentSignInRows className="mt-7" />
-      <div className="mt-7 flex flex-wrap justify-center gap-5">
-        <button type="button" onClick={() => refresh.mutate()} disabled={refresh.isPending} className={quiet}>
-          {refresh.isPending ? 'Checking…' : 'Check again'}
-        </button>
-        <Link to="/settings/agents" className={quiet}>
-          Other agents
-        </Link>
-        <button type="button" onClick={() => write({ agentCheckSkipped: true })} className={quiet}>
-          Continue anyway
-        </button>
-      </div>
-    </Page>
-  )
-}
-
-/** One row per agent with its sign-in (Terminal login, re-probed until it lands). Shared with the
- *  new view's first run, which frames it in its own page. `only` limits the rows shown. */
-export function AgentSignInRows({ className, only }: { className?: string; only?: readonly ProviderId[] }) {
   const providers = useProviderStatus()
   const refresh = useRefreshProviderStatus()
   const connect = useConnectAgentAccount()
-  const rows = agentSetupRows(providers.data).filter((row) => !only || only.includes(row.provider))
+  const write = useOnboardingWrite()
+  const rows = agentSetupRows(providers.data)
   // Which agent's login is open in a terminal: while set, the status is re-probed every few
   // seconds so the page moves on by itself the moment the login lands — no "Check again" to find.
   const [waitingFor, setWaitingFor] = React.useState<ProviderId | null>(null)
@@ -942,8 +920,8 @@ export function AgentSignInRows({ className, only }: { className?: string; only?
     )
   }
   return (
-    <>
-      <div className={cn('flex w-full flex-col gap-3 text-left', className)}>
+    <Page title="Sign in to an agent" slot="sign-in" step="agent" why="cezar runs the coding agent you already use. No API key needed.">
+      <div className="mt-7 flex w-full flex-col gap-3 text-left">
         {/* Every agent switched off leaves no row to sign in to: say so, and where to turn one on. */}
         {rows.length === 0 ? (
           <div data-slot="agents-off" className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1022,7 +1000,18 @@ export function AgentSignInRows({ className, only }: { className?: string; only?
           )
         })}
       </div>
-    </>
+      <div className="mt-7 flex flex-wrap justify-center gap-5">
+        <button type="button" onClick={() => refreshMutate()} disabled={refresh.isPending} className={quiet}>
+          {refresh.isPending ? 'Checking…' : 'Check again'}
+        </button>
+        <Link to="/settings/agents" className={quiet}>
+          Other agents
+        </Link>
+        <button type="button" onClick={() => write({ agentCheckSkipped: true })} className={quiet}>
+          Continue anyway
+        </button>
+      </div>
+    </Page>
   )
 }
 

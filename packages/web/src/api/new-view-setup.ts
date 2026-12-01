@@ -1,5 +1,6 @@
 import type {
   ApplySetupInput,
+  SetupBranchesResponse,
   SetupPlanResponse,
   SetupResultResponse,
   SetupStatus,
@@ -55,4 +56,18 @@ export function useSkipSetup() {
 
 export function useUndoSetup() {
   return useSetupMutation(async (_: void) => unwrap(await setup().undo.$post(), `${PATH}/undo`))
+}
+
+/** HEAD and local branches of one project, for the first run's branch select. */
+export function useProjectBranches(projectId: string | undefined) {
+  return useQuery({
+    queryKey: ['workspace', 'new-view', 'branches', projectId ?? 'none'],
+    queryFn: async ({ signal }): Promise<SetupBranchesResponse> =>
+      unwrap(
+        await setup().branches[':projectId'].$get({ param: { projectId: encodeURIComponent(projectId!) } }, { init: { signal } }),
+        `${PATH}/branches/${projectId}`,
+      ),
+    enabled: Boolean(projectId),
+    staleTime: 60_000,
+  })
 }
