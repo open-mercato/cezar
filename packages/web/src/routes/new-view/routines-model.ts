@@ -187,11 +187,25 @@ export function readKeptApart(): Set<string> {
   }
 }
 
+const KEPT_EVENT = 'cez-new-view-routines-kept-apart'
+
 export function writeKeptApart(ids: ReadonlySet<string>): void {
   try {
     localStorage.setItem(KEPT_KEY, JSON.stringify([...ids]))
   } catch {
     // Private mode: the suggestion comes back next visit.
+  }
+  window.dispatchEvent(new Event(KEPT_EVENT))
+}
+
+/** Calls `listener` when the kept-apart pairs change, here or in another tab; returns the unsubscribe. */
+export function subscribeKeptApart(listener: () => void): () => void {
+  const onStorage = (event: StorageEvent) => { if (event.key === KEPT_KEY) listener() }
+  window.addEventListener(KEPT_EVENT, listener)
+  window.addEventListener('storage', onStorage)
+  return () => {
+    window.removeEventListener(KEPT_EVENT, listener)
+    window.removeEventListener('storage', onStorage)
   }
 }
 

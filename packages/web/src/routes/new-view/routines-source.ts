@@ -140,10 +140,24 @@ function destOf(destination: RoutineRunDestination, workspaceId: string): RunDes
   }
 }
 
-function fromReadModel(routine: ReadModelRoutine, workspace: ManagerSummary, projectNames: ReadonlyMap<string, string>): Routine {
-  const source: RoutineSource = routine.source.kind === 'manager-job'
-    ? { kind: 'job', managerId: routine.source.managerId, job: workspace.jobs.find((job) => job.id === (routine.source as { jobId: string }).jobId) ?? { id: routine.source.jobId, name: routine.name, prompt: routine.target.kind === 'ask-manager' ? routine.target.prompt : '', everyMinutes: routine.trigger.kind === 'interval' ? routine.trigger.everyMinutes : 60, enabled: routine.enabled } }
-    : { kind: 'automation', projectId: routine.source.projectId, projectName: projectNames.get(routine.source.projectId) ?? routine.source.projectId, automationId: routine.source.automationId, automationKind: routine.source.automationKind }
+function sourceOf(routine: ReadModelRoutine, workspace: ManagerSummary, projectNames: ReadonlyMap<string, string>): RoutineSource {
+  const from = routine.source
+  if (from.kind === 'automation') {
+    return { kind: 'automation', projectId: from.projectId, projectName: projectNames.get(from.projectId) ?? from.projectId, automationId: from.automationId, automationKind: from.automationKind }
+  }
+  const job = workspace.jobs.find((candidate) => candidate.id === from.jobId) ?? {
+    id: from.jobId,
+    name: routine.name,
+    prompt: routine.target.kind === 'ask-manager' ? routine.target.prompt : '',
+    everyMinutes: routine.trigger.kind === 'interval' ? routine.trigger.everyMinutes : 60,
+    enabled: routine.enabled,
+  }
+  return { kind: 'job', managerId: from.managerId, job }
+}
+
+/** Exported for tests: the read model's routine as the page reads it. */
+export function routineFromReadModel(routine: ReadModelRoutine, workspace: ManagerSummary, projectNames: ReadonlyMap<string, string>): Routine {
+  const source = sourceOf(routine, workspace, projectNames)
   const target = routine.target
   const label = routine.trigger.label
   const raw = routine.trigger.kind === 'github-event' || routine.trigger.kind === 'tracker-event' ? routine.trigger.events.join(', ') : label
@@ -208,7 +222,7 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
     if (workspaceId && typeof project === 'string' && projectIds.includes(project)) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspaceId) })
   }), [projectIds, queryClient, workspaceId])
   const routines = useMemo(
-    () => (workspace ? (query.data?.routines ?? []).map((routine) => fromReadModel(routine, workspace, names)) : []),
+    () => (workspace ? (query.data?.routines ?? []).map((routine) => routineFromReadModel(routine, workspace, names)) : []),
     [query.data, workspace, names],
   )
   return {
@@ -221,6 +235,9 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
 
 // ---- writes ------------------------------------------------------------------------------------
 
+/** What moving a routine between goals reads: a just-created routine has no other fields yet. */
+export type GoalLinkable = Pick<Routine, 'id' | 'goalId'> & { source: { kind: 'job'; job: { id: string } } | { kind: 'automation'; projectId: string; automationId: string } }
+
 export interface RoutineActions {
   setOn: (routine: Routine, on: boolean) => Promise<void>
   runNow: (routine: Routine) => Promise<void>
@@ -228,13 +245,13 @@ export interface RoutineActions {
   createJob: (input: { name: string; prompt: string; everyMinutes: number }) => Promise<string>
   createAutomation: (projectId: string, input: CreateAutomationInput) => Promise<string>
   /** Move a routine to the goal it serves, or back to the workspace itself (`null`). */
-  setGoal: (routine: Routine, goalId: string | null) => Promise<void>
+  setGoal: (routine: GoalLinkable, goalId: string | null) => Promise<void>
   busy: boolean
 }
 
 export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
   const queryClient = useQueryClient()
-  const refresh = async (_routine?: Routine | { projectId: string }) => {
+  const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspace.id) })
     await queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
     await queryClient.invalidateQueries({ queryKey: managerKeys.all })
@@ -258,13 +275,13 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
         const p = { projectId, id: encodeURIComponent(automationId) }
         await unwrap(on ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param: p }) : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param: p }), '/automations/:id')
       }
-      await refresh(routine)
+      await refresh()
     }),
     runNow: (routine) => run(async () => {
       if (routine.source.kind !== 'automation') return
       const { projectId, automationId } = routine.source
       await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].run.$post({ param: { projectId, id: encodeURIComponent(automationId) }, query: {} }), '/automations/:id/run')
-      await refresh(routine)
+      await refresh()
     }),
     remove: (routine) => run(async () => {
       // A goal must not keep naming a routine that no longer exists.
@@ -277,7 +294,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
         const res = await cez.api.v1.p[':projectId'].automations[':id'].$delete({ param: { projectId, id: encodeURIComponent(automationId) }, query: {} })
         if (!res.ok) await unwrap(res, '/automations/:id')
       }
-      await refresh(routine)
+      await refresh()
     }),
     createJob: (input) => run(async () => {
       const id = `job-${Date.now().toString(36)}`
@@ -287,7 +304,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
     }),
     createAutomation: (projectId, input) => run(async () => {
       const created = await unwrap(await cez.api.v1.p[':projectId'].automations.$post({ param: { projectId }, json: input }), '/automations')
-      await refresh({ projectId })
+      await refresh()
       return `automation:${projectId}:${created.automation.id}`
     }),
     setGoal: (routine, goalId) => run(async () => {

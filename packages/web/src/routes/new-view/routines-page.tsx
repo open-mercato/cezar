@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronUpIcon, CopyIcon, FolderIcon, HomeIcon, PlusIcon, TargetIcon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
 import { ScreenLoading } from '@/components/loading-state'
@@ -291,6 +291,11 @@ function RoutineRow({ routine, attention, onOpen }: { routine: Routine; attentio
 function OverlapCard({ overlap, routines, onMerge, onKeepApart }: { overlap: Overlap; routines: readonly Routine[]; onMerge: (overlap: Overlap) => Promise<void>; onKeepApart: (overlap: Overlap) => void }) {
   const [armed, setArmed] = useState(false)
   const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!armed) return
+    const timer = window.setTimeout(() => setArmed(false), 4000)
+    return () => window.clearTimeout(timer)
+  }, [armed])
   const members = overlap.ids.map((id) => routines.find((routine) => routine.id === id)).filter((routine): routine is Routine => !!routine)
   const into = members.find((routine) => routine.id === overlap.into)
   return (
@@ -307,11 +312,7 @@ function OverlapCard({ overlap, routines, onMerge, onKeepApart }: { overlap: Ove
           variant={armed ? 'contrast' : 'primary'}
           disabled={busy}
           onClick={async () => {
-            if (!armed) {
-              setArmed(true)
-              window.setTimeout(() => setArmed(false), 4000)
-              return
-            }
+            if (!armed) return setArmed(true)
             setBusy(true)
             try {
               await onMerge(overlap)

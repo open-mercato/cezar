@@ -17,7 +17,7 @@ import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { ASK_EVERY, TASK_EVERY, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
 import { RunStrip, cut } from './routines-page'
-import { everyText, projectWorkflows, routineKeys, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type WorkspaceRoutines } from './routines-source'
+import { everyText, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type WorkspaceRoutines } from './routines-source'
 
 /** The routine drawer (prototype `jobPage`), or the new-routine editor when `selected` is `new`. */
 export function RoutineSheet({
@@ -370,8 +370,10 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
           report: { managerId: workspace.id, mode: report === 'every' ? 'post-result' : report === 'fail' ? 'notify-on-failure' : 'none' },
         } satisfies CreateAutomationInput)
       if (goalId) {
-        const created = { id, goalId: null, source: kind === 'ask' ? { kind: 'job', managerId: workspace.id, job: { id: id.slice(4), name: title, prompt, everyMinutes: 60, enabled: false } } : { kind: 'automation', projectId, projectName, automationId: id.split(':').slice(2).join(':'), automationKind: 'schedule' } } as Routine
-        await actions.setGoal(created, goalId)
+        const source: GoalLinkable['source'] = kind === 'ask'
+          ? { kind: 'job', job: { id: id.slice('job:'.length) } }
+          : { kind: 'automation', projectId, automationId: id.split(':').slice(2).join(':') }
+        await actions.setGoal({ id, goalId: null, source }, goalId)
       }
       toast(`Added “${title}”. It waits for your yes.`)
       onCreated(id)
