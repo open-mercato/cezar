@@ -10,7 +10,7 @@ import { useGoalList, type GoalSummary } from './goal-data'
 
 const BUCKETS = ['This week', 'Last week', 'Two to four weeks ago', 'Older'] as const
 
-function bucketOf(iso: string | undefined, now = Date.now()): (typeof BUCKETS)[number] {
+export function bucketOf(iso: string | undefined, now = Date.now()): (typeof BUCKETS)[number] {
   const days = iso ? (now - new Date(iso).getTime()) / 86_400_000 : Infinity
   return days < 7 ? 'This week' : days < 14 ? 'Last week' : days < 28 ? 'Two to four weeks ago' : 'Older'
 }
@@ -19,11 +19,12 @@ const doneDay = (iso: string | undefined) => (iso ? new Date(iso).toLocaleDateSt
 
 /** Done goals (prototype `doneList()`): one searchable list, grouped by when they were finished. */
 export function DoneGoals({ workspaceId }: { workspaceId: string }) {
-  const { goals, available, loading } = useGoalList(workspaceId)
+  const { goals, available, loading, error } = useGoalList(workspaceId)
   const [query, setQuery] = useState('')
   if (loading) return <ScreenLoading label="Loading done goals…" />
+  if (error) return <CenteredState icon={<CheckIcon />} heading="h2" tone="danger" title="Done goals could not load" subtitle={error.message} />
   if (!available) return <CenteredState icon={<CheckIcon />} heading="h2" title="Done goals" subtitle="This cezar does not keep goals yet." />
-  const done = goals.filter((goal) => goal.status === 'done').sort((a, b) => ((a.doneAt ?? '') < (b.doneAt ?? '') ? 1 : -1))
+  const done = goals.filter((goal) => goal.status === 'done').sort((a, b) => (b.doneAt ?? '').localeCompare(a.doneAt ?? ''))
   const q = query.trim().toLowerCase()
   const shown = done.filter((goal) => !q || goal.title.toLowerCase().includes(q))
   const groups = BUCKETS.map((bucket) => [bucket, shown.filter((goal) => bucketOf(goal.doneAt) === bucket)] as const).filter(([, list]) => list.length > 0)

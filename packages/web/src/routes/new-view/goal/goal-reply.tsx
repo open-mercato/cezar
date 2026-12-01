@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2Icon, GitMergeIcon, SettingsIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
-import { decideManagerAction, getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
+import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { Composer } from '@/components/composer/composer'
 import { ReferenceChip } from '@/components/reference-chip'
@@ -29,6 +29,26 @@ const pendingAction = (message: ManagerMessage): message is Action => message.ki
  * questions and approvals, plus the workspace's that name one of its tasks or pull requests.
  * Until the engine files decisions under goals, that naming is the link [nv-goal-decisions].
  */
+export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], workspaceMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode): Decision[] {
+  const prs = new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
+  const prNumbers = new Set(tasks.flatMap((task) => (task.prNumber ? [task.prNumber] : [])))
+  const runs = new Set(tasks.map((task) => `${task.projectId}/${task.runId}`))
+  const workspace = new Map<string, ManagerMessage>()
+  for (const message of workspaceMessages) workspace.set(message.id, message)
+  const all = [...workspace.values()]
+  const superseded = supersededAskIds(all)
+  const mine = (message: ManagerMessage): message is Decision => {
+    if (pendingAction(message)) return message.action.type === 'merge-pr' && prs.has(`${message.action.projectId}#${message.action.number}`)
+    if (!openAsk(message) || superseded.has(message.id)) return false
+    return (message.ask?.about ?? []).some((ref) => ('pr' in ref && prNumbers.has(ref.pr)) || ('task' in ref && runs.has(ref.task)))
+  }
+  const ownSuperseded = supersededAskIds(goalMessages)
+  const own = goalMessages.filter((message): message is Decision => pendingAction(message) || (openAsk(message) && !ownSuperseded.has(message.id)))
+  return [...own, ...all.filter(mine)]
+    .filter((message) => !(isMerge(message) && mergeStyle === 'off'))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+}
+
 export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode): Decision[] {
   const chat = useManagerChat(manager.id)
   const pending = useQuery({
@@ -36,24 +56,10 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
     queryFn: ({ signal }) => getPendingManagerActions(manager.id, signal),
     enabled: manager.pendingActions > 0,
   })
-  return useMemo(() => {
-    const prs = new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
-    const prNumbers = new Set(tasks.flatMap((task) => (task.prNumber ? [task.prNumber] : [])))
-    const runs = new Set(tasks.map((task) => `${task.projectId}/${task.runId}`))
-    const workspace = new Map<string, ManagerMessage>()
-    for (const message of [...(manager.pendingActions > 0 ? pending.data ?? [] : []), ...chat.messages]) workspace.set(message.id, message)
-    const all = [...workspace.values()]
-    const superseded = supersededAskIds(all)
-    const mine = (message: ManagerMessage): message is Decision => {
-      if (pendingAction(message)) return message.action.type === 'merge-pr' && prs.has(`${message.action.projectId}#${message.action.number}`)
-      if (!openAsk(message) || superseded.has(message.id)) return false
-      return (message.ask?.about ?? []).some((ref) => ('pr' in ref && prNumbers.has(ref.pr)) || ('task' in ref && runs.has(ref.task)))
-    }
-    const own = goalMessages.filter((message): message is Decision => pendingAction(message) || (openAsk(message) && !supersededAskIds(goalMessages).has(message.id)))
-    return [...own, ...all.filter(mine)]
-      .filter((message) => !(isMerge(message) && mergeStyle === 'off'))
-      .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
-  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle])
+  return useMemo(
+    () => selectGoalDecisions(tasks, goalMessages, [...(manager.pendingActions > 0 ? pending.data ?? [] : []), ...chat.messages], mergeStyle),
+    [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle],
+  )
 }
 
 /** What the reply box's free text says, per kind of decision (prototype `PH`). */
@@ -105,21 +111,22 @@ function MergeExtras({ onDismiss, onSettings, busy }: { onDismiss: () => void; o
  * at a time with "1 of N"; the composer under it answers in your own words or writes to the goal.
  * A done goal shows its done line with Reopen instead.
  */
-export function GoalReplyBox({ manager, goal, decisions, answered, onSend, onMergeSettings, onReopen }: {
+export function GoalReplyBox({ manager, goal, decisions, answered, onSend, onDecide, onMergeSettings, onReopen }: {
   manager: ManagerSummary
   goal: GoalSummary
   decisions: readonly Decision[]
   /** Decisions settled since the page opened: the count keeps "2 of 2" honest as they go. */
   answered: number
   onSend: (text: string) => Promise<unknown>
+  onDecide: DecideAction
   onMergeSettings: () => void
   onReopen: () => void
 }) {
   const [draft, setDraft] = useState('')
+  const [dismissing, setDismissing] = useState(false)
   const registry = useProjects().data?.projects
   const connected = useMemo(() => (registry ?? []).filter((project) => manager.connectedProjectIds.includes(project.id)), [registry, manager.connectedProjectIds])
   const origin = useMemo(() => ({ id: manager.id, name: manager.name }), [manager.id, manager.name])
-  const onDecide = useMemo<DecideAction>(() => (actionId, decision, opts) => decideManagerAction(manager.id, actionId, decision, opts), [manager.id])
   if (goal.status === 'done') {
     return (
       <div data-slot="goal-done-bar" className="flex items-center gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3 text-ui">
@@ -153,8 +160,13 @@ export function GoalReplyBox({ manager, goal, decisions, answered, onSend, onMer
               {isMerge(decision) ? (
                 <div className="flex justify-end gap-1">
                   <MergeExtras
-                    busy={false}
-                    onDismiss={() => void onDecide(decision.id, 'dismiss').catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))}
+                    busy={dismissing}
+                    onDismiss={() => {
+                      setDismissing(true)
+                      void onDecide(decision.id, 'dismiss')
+                        .catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))
+                        .finally(() => setDismissing(false))
+                    }}
                     onSettings={onMergeSettings}
                   />
                 </div>

@@ -10,7 +10,6 @@ import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
-import { decideManagerAction } from '@/api/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 import { MemoryDialog } from '@/routes/manager/manager-memory'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
@@ -18,6 +17,7 @@ import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-cli
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import {
+  useGoalDecide,
   useGoalDetail,
   useGoalMemory,
   useGoalMemoryWrite,
@@ -134,7 +134,7 @@ function AskedLine({ decision }: { decision: Decision }) {
 }
 
 /** How many decisions were settled while the page was open, so "2 of 2" survives the first answer. */
-function useAnswered(decisions: readonly Decision[], goalId: string): number {
+export function useAnswered(decisions: readonly Decision[], goalId: string): number {
   const seen = useRef(new Set<string>())
   const [answered, setAnswered] = useState(0)
   useEffect(() => { seen.current = new Set(); setAnswered(0) }, [goalId])
@@ -149,11 +149,10 @@ function useAnswered(decisions: readonly Decision[], goalId: string): number {
   return answered
 }
 
-function GoalChat({ manager, goal, messages, decisions }: { manager: ManagerSummary; goal: GoalSummary; messages: readonly ManagerMessage[]; decisions: readonly Decision[] }) {
+function GoalChat({ manager, goal, messages, decisions, decide }: { manager: ManagerSummary; goal: GoalSummary; messages: readonly ManagerMessage[]; decisions: readonly Decision[]; decide: DecideAction }) {
   const box = useRef<HTMLDivElement>(null)
   const inReplyBox = useMemo(() => new Set(decisions.map((decision) => decision.id)), [decisions])
   const origin = useMemo(() => ({ id: manager.id, name: manager.name }), [manager.id, manager.name])
-  const decide = useMemo<DecideAction>(() => (actionId, decision, opts) => decideManagerAction(manager.id, actionId, decision, opts), [manager.id])
   useLayoutEffect(() => {
     const node = box.current
     if (node) node.scrollTop = node.scrollHeight
@@ -186,6 +185,7 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
   const decisions = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card')
   const answered = useAnswered(decisions, goalId)
   const send = useSendGoalMessage(manager.id, goalId)
+  const decide = useGoalDecide(manager.id, goalId)
   const markDone = useMarkGoalDone(manager.id, goalId)
   const reopen = useReopenGoal(manager.id, goalId)
   const [panel, setPanel] = useState(!phone)
@@ -274,7 +274,7 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
             {allTasks ? (
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain"><AllTasksView tasks={tasks} onClose={() => setAllTasks(false)} /></div>
             ) : (
-              <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} />
+              <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} decide={decide} />
             )}
             <div className="mx-auto w-full max-w-[860px] px-3 pb-3 md:px-6">
               <GoalReplyBox
@@ -283,6 +283,7 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
                 decisions={decisions}
                 answered={answered}
                 onSend={(text) => send.mutateAsync(text)}
+                onDecide={decide}
                 onMergeSettings={() => setSettings({ open: true, merges: true })}
                 onReopen={startReopen}
               />
