@@ -265,3 +265,84 @@ Applying shows a "Set up from what was here" summary, then opens the first works
 - from: cez/nv-first-run (F7 fixtures)
 - status: open
 Seen with the fixtures: `review-prs` shows in both Delivery and Reviews.
+
+## <id> · <the question>
+- default: <what is being built now>
+- options: <option> | <option> | …
+- scenario: <prototype scenario id it affects>
+- from: <who asked: prototype, or a branch>
+- status: open | decided
+<one or two lines of context>
+```
+
+## routines-unlinked-groups · How does the Routines page group routines that serve no goal?
+- default: One line per project for automations, one “The workspace itself” line for manager jobs
+- options: One line per project for automations, one “The workspace itself” line for manager jobs | All of them under “The workspace itself”
+- scenario: maint-routines
+- from: cez/nv-routines
+- status: open
+Existing routines have no goal yet, so one workspace line would hold all of them; a line per project keeps the page readable until they are linked from each routine’s “Serves”.
+
+## routine-run-now-job · Can a manager job be run by hand?
+- default: No Run now for manager jobs; only scheduled automations have it
+- options: No Run now for manager jobs; only scheduled automations have it | Add a run-job-now route
+- scenario: maint-routines
+- from: cez/nv-routines
+- status: open
+There is no route that runs one job now. Asking the manager in its chat does the same thing today.
+
+## routine-ask-schedule · Can “ask the manager” run at a time of day?
+- default: No, manager jobs repeat every N minutes; a time of day needs “run a workflow”
+- options: No, manager jobs repeat every N minutes; a time of day needs “run a workflow” | Add daily and weekday times to manager jobs
+- scenario: declare-routine
+- from: cez/nv-routines
+- status: open
+Manager jobs store only `everyMinutes`. The prototype’s “Every weekday at 08:30 → ask the manager” needs a schedule on jobs.
+
+## routine-event-editor · Where is a routine on a GitHub event set up?
+- default: In the automation editor of its project, linked from the routine sentence
+- options: In the automation editor of its project, linked from the routine sentence | In the routine sentence, with event chips
+- scenario: declare-routine
+- from: cez/nv-routines
+- status: open
+The new sentence editor covers schedules. Events need filters (author, labels) that the automation editor already handles.
+
+## routine-merge · What does “Merge into one” do?
+- default: Keeps the busiest routine as it is and pauses the others, which keep their history
+- options: Keeps the busiest routine as it is and pauses the others, which keep their history | Creates one new routine and deletes the others
+- scenario: rt-overlap
+- from: cez/nv-routines
+- status: open
+Pausing can be undone and loses nothing. Overlaps are found by the same workflow on a timer, or the same GitHub events; “Keep them apart” is remembered in this browser only.
+
+## routine-new-report · Where do reports of a new automation routine go?
+- default: The workspace chat, linked to this workspace’s manager; “only on failure” by default
+- options: The workspace chat, linked to this workspace’s manager; “only on failure” by default | After every run by default
+- scenario: declare-routine
+- from: cez/nv-routines
+- status: open
+A routine added for a goal is linked to that goal at once, so its reports belong to the goal once goal chats receive them.
+
+## settings-timed-pause · Does workspace pause support timed durations ("for an hour", "until tomorrow")?
+- default: Pause until resumed (`active: false`), reusing the existing manager deactivation toggle
+- options: Pause until resumed | Add a `pausedUntil` wake timer on managers
+- scenario: pause
+- from: cez/nv-settings-workflows
+- status: open
+The manager store currently persists `active: boolean`. Reusing it avoids adding a new wake-timer field now; timed pause can layer on top later.
+
+## wf-capabilities-edit · Are workflow capabilities edited as flags or derived from step tools?
+- default: Displayed as server-derived badges (Read only, Pushes a branch, Opens pull requests, Posts on GitHub); the editor offers Standard vs Read only (`allowedTools: ['Read', 'Grep', 'Glob', 'LS']`)
+- options: Standard vs Read only mapped to step tools | Independent capability flags stored in workflow YAML
+- scenario: workflows
+- from: cez/nv-settings-workflows
+- status: open
+Keeps what the UI promises honest with what the runner and `workflows/capabilities.ts` actually enforce.
+
+## wf-v2-graph-edit · How should the new view edit `version: 2` graph workflows?
+- default: Show derived steps and capabilities, with "Open in graph editor" as the only edit action
+- options: Open in graph editor only | Also offer "Edit as steps" (saves a linear file over the graph)
+- scenario: workflows
+- from: cez/nv-settings-workflows
+- status: open
+Saving a step list over a `version: 2` file would drop its graph, so the new view never offers it; every workflow can still be inspected from one place.
