@@ -1,6 +1,7 @@
 import { BrainIcon, CheckIcon, ListIcon, RepeatIcon, RotateCcwIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { ApiError } from '@/api/client'
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -32,6 +33,7 @@ import { AllTasksView, GoalPanel } from './goal-panel'
 import { GoalReplyBox, useGoalDecisions, type Decision } from './goal-reply'
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+type Settings = NonNullable<GoalSummary['settings']>
 const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
 
 const MERGE_LABEL: Record<MergeProposalsMode, string> = { card: 'As a card', chip: 'As a chip', off: 'Don’t propose' }
@@ -72,7 +74,7 @@ function GoalSettings({ manager, goal, open, onOpenChange, focusMerges, onMemory
   const update = useUpdateGoal(manager.id, goal.id)
   const patch = (next: Parameters<typeof update.mutate>[0]) => update.mutate(next, { onError: (error) => toast(errorText(error), { tone: 'danger' }) })
   const settings = goal.settings ?? {}
-  const workspaceMerges = (manager as ManagerSummary & { mergeProposals?: MergeProposalsMode }).mergeProposals ?? 'card'
+  const workspaceMerges = manager.mergeProposals ?? 'card'
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverAnchor asChild>
@@ -86,7 +88,7 @@ function GoalSettings({ manager, goal, open, onOpenChange, focusMerges, onMemory
           <Pick label="Kind" value={goal.kind} onChange={(kind) => patch({ kind: kind as GoalSummary['kind'] })} options={[['once', 'One-off'], ['ongoing', 'Recurring']]} />
         </Row>
         <Row label="Does alone">
-          <Pick label="Does alone" value={settings.autonomy ?? 'inherit'} onChange={(autonomy) => patch({ settings: { ...settings, autonomy } })} options={Object.entries(AUTONOMY_LABEL)} />
+          <Pick label="Does alone" value={settings.autonomy ?? 'inherit'} onChange={(autonomy) => patch({ settings: { ...settings, autonomy: autonomy as Settings['autonomy'] } })} options={Object.entries(AUTONOMY_LABEL)} />
         </Row>
         <div className={cn('-mx-2 rounded-lg px-2 py-1', focusMerges && 'bg-info/10 ring-1 ring-info/40')}>
           <Row label="Merges">
@@ -94,14 +96,14 @@ function GoalSettings({ manager, goal, open, onOpenChange, focusMerges, onMemory
               label="How merges are proposed"
               slot="goal-merges"
               value={settings.mergeProposals ?? 'inherit'}
-              onChange={(mergeProposals) => patch({ settings: { ...settings, mergeProposals: mergeProposals as GoalSummary['effectiveMergeProposals'] | 'inherit' } })}
+              onChange={(mergeProposals) => patch({ settings: { ...settings, mergeProposals: mergeProposals as Settings['mergeProposals'] } })}
               options={[['inherit', `Like the workspace (${lower(MERGE_LABEL[workspaceMerges])})`], ...Object.entries(MERGE_LABEL)]}
             />
           </Row>
           {focusMerges ? <p className="mt-1 text-meta text-muted-foreground">A chip is one line in the reply box; “Don’t propose” leaves merging to you on GitHub. Workspace settings set it for every goal.</p> : null}
         </div>
         <Row label="Notify me">
-          <Pick label="Notify me" value={settings.notifyMode ?? 'inherit'} onChange={(notifyMode) => patch({ settings: { ...settings, notifyMode } })} options={Object.entries(NOTIFY_LABEL)} />
+          <Pick label="Notify me" value={settings.notifyMode ?? 'inherit'} onChange={(notifyMode) => patch({ settings: { ...settings, notifyMode: notifyMode as Settings['notifyMode'] } })} options={Object.entries(NOTIFY_LABEL)} />
         </Row>
         <div className="my-0.5 h-px bg-border" />
         <Button variant="ghost" size="sm" className="justify-start" data-slot="goal-memory-open" onClick={() => { onOpenChange(false); onMemory() }}>
@@ -196,11 +198,13 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
   useEffect(() => { setAllTasks(false) }, [goalId])
 
   if (detail.isPending) return <ScreenLoading label="Loading goal…" />
-  if (detail.isError) return <CenteredState icon={<TargetIcon />} tone="danger" title="This goal could not load" subtitle={errorText(detail.error)} />
+  if (detail.isError && !(detail.error instanceof ApiError && detail.error.status === 404)) {
+    return <CenteredState icon={<TargetIcon />} tone="danger" title="This goal could not load" subtitle={errorText(detail.error)} />
+  }
   if (!goal) {
     return (
       <NewViewPage title="Goal" subtitle={manager.name} back={back} slot="new-view-goal-page">
-        <CenteredState icon={<TargetIcon />} heading="h2" title="This goal is gone" subtitle="It was deleted, or the link is from another computer. If this cezar is older than the goals preview, update it." />
+        <CenteredState icon={<TargetIcon />} heading="h2" title="This goal is gone" subtitle="It was deleted, or the link is from another computer." />
       </NewViewPage>
     )
   }

@@ -49,3 +49,60 @@ Follows `packages/cezar/src/workspace/migrations.ts`'s rule that state files use
 - from: cez/9cf88e49
 - status: open
 Matches the prototype's defaults (`mergeStyle: 'card'`, `autonomy: 'routine'`, `notify: 'decisions'`) and lets each goal override or inherit from its workspace.
+
+## <id> · <the question>
+- default: <what is being built now>
+- options: <option> | <option> | …
+- scenario: <prototype scenario id it affects>
+- from: <who asked: prototype, or a branch>
+- status: open | decided
+<one or two lines of context>
+```
+
+## nv-goal-decisions · Which decisions show in a goal’s reply box?
+- default: The goal’s own open questions and approvals, plus the workspace’s that name one of its tasks or pull requests
+- options: The goal’s own, plus the workspace’s that name its tasks or pull requests | Only the goal’s own | Every open decision of the workspace
+- scenario: merge
+- from: cez/nv-goal
+- status: open
+The engine does not file decisions under goals yet, so a merge proposal or question reaches a goal when it names one of the goal’s pull requests or tasks. The rest stay in the workspace chat.
+
+## nv-goal-chat-reply · Who answers what you write in a goal’s chat?
+- default: Nobody yet: the message is kept in the goal’s chat, and the manager answers there once goal turns exist
+- options: Kept in the goal’s chat until goal turns exist | Also sent to the workspace manager, prefixed with the goal | Hide the box until goal turns exist
+- scenario: goalchat
+- from: cez/nv-goal
+- status: open
+The data layer stores goal messages without a model turn (its question 4). Forwarding to the workspace chat would split one conversation across two places.
+
+## nv-goal-task-open · Where does a task open from the goal’s panel?
+- default: Its Classic task page (its changes when it has a pull request)
+- options: Its Classic task page | Inside the goal page, in place of the chat | A side sheet over the goal page
+- scenario: taskview
+- from: cez/nv-goal
+- status: open
+The prototype opens a task in place of the chat. That task view is its own piece of work; until then the panel links to the existing task page.
+
+## nv-goal-settings · One ⚙ for the goal, or ⚙ and ⋯?
+- default: One ⚙ popover: kind, does alone, merges, notify me, goal memory, reopen
+- options: One ⚙ popover | ⚙ for settings and ⋯ for memory and reopen
+- scenario: merge
+- from: cez/nv-goal
+- status: open
+The prototype header has both; one menu keeps the title row calmer, and the merge proposal’s ⚙ opens it with Merges highlighted.
+
+## nv-goal-close-proposal · Who proposes closing a goal that looks reached?
+- default: Nobody yet: you mark it done from the title row
+- options: Nobody yet | The manager proposes it as a decision in the reply box
+- scenario: goalreached
+- from: cez/nv-goal
+- status: open
+The prototype’s “looks reached, mark it as done?” needs the engine to judge a goal reached; the data layer has no such decision kind yet.
+
+## nv-goal-stack · Is a pull request stack shown in the task panel?
+- default: No: code changes are listed newest first, live ones on top, without “stacked on #N”
+- options: No stack yet | Show “↳ on #N” from the pull request’s base branch
+- scenario: taskview
+- from: cez/nv-goal
+- status: open
+Goal tasks carry a pull request number but not its base, so a stack needs one more read per pull request.
