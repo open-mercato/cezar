@@ -1137,6 +1137,17 @@ function isQuietStatus(run: RunRecord): boolean {
   return run.archived || run.status === 'done' || run.status === 'cancelled' || isIdleClosed(run)
 }
 
+/** A live run's state as a pill; the dot is decorative because the word beside it says the state. */
+function StatePill({ run, scheduled, className }: { run: RunRecord; scheduled: ReturnType<typeof scheduledResume>; className?: string }) {
+  const state = taskState(run)
+  return (
+    <Pill leading={<TaskStateDot state={state} decorative />} className={className} title={scheduled?.title}>
+      {taskStateMeta(state).label}
+      {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
+    </Pill>
+  )
+}
+
 /** One canonical dot rule across both views; the Archived view, where outcomes mix, also prints the word. */
 function QuietStatus({ run, archived, className }: { run: RunRecord; archived: boolean; className?: string }) {
   return (
@@ -1402,10 +1413,7 @@ function TaskTableCell({
           ) : (
             /* A scheduled run wears its appointment in the pill, the way a queued one wears its
                queue position — the row's whole answer to "what is this waiting for?". */
-            <Pill leading={<TaskStateDot run={run} decorative />} title={scheduled?.title}>
-              {taskStateMeta(taskState(run)).label}
-              {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
-            </Pill>
+            <StatePill run={run} scheduled={scheduled} />
           )}
         </td>
       )
@@ -1776,10 +1784,7 @@ const TaskCard = React.memo(function TaskCard({
         {quiet ? (
           <QuietStatus run={run} archived={Boolean(run.archived)} className="mt-1.5 px-1" />
         ) : (
-          <Pill leading={<TaskStateDot run={run} decorative />} className="mt-px shrink-0" title={scheduled?.title}>
-            {taskStateMeta(taskState(run)).label}
-            {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
-          </Pill>
+          <StatePill run={run} scheduled={scheduled} className="mt-px shrink-0" />
         )}
         {quiet ? title : null}
         {/* Same kind chip as the table's Task cell — what this dispatched card is for. */}
