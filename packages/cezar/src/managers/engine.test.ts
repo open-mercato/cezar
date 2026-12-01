@@ -1344,14 +1344,52 @@ describe('ManagerEngine', () => {
       expect(store.messages(id).filter((m) => m.kind === 'user').map((m) => m.text)).toEqual(['Shell: Tauri']);
     });
 
-    it('leaves a malformed marker readable rather than losing the question', async () => {
+    it('never tells the agent a CEZ:ASK it only mentioned in prose was refused', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
-      backend.scripts.push(say('CEZ:ASK {"questions":[]}'));
+      const text = 'Task 1a2b3c4d ended its turn with CEZ:ASK and is waiting for your answer.';
+      backend.scripts.push(say(text));
+      backend.scripts.push(say('It emitted CEZ:ASK "card"'));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]?.text).toBe(text);
+      engine.send(id, 'again');
+      await settled(engine);
+      expect(assistants(id)[1]?.text).toBe('It emitted CEZ:ASK "card"');
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
+    });
+
+    it('tells the agent when its CEZ:ASK line was not valid JSON', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      backend.scripts.push(say('Pick.\nCEZ:ASK {"questions": [}'));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(store.state(id).notes.at(-1)).toMatch(/^Your last CEZ:ASK line was refused, so the user saw it as text.*not valid JSON/);
+    });
+
+    it('shows a refused card as readable prose, never its JSON, and tells the agent next turn', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const refused = { questions: [{ header: 'Replies', question: 'Post the "drafts" on [[pr:shop/2909]]?', options: [{ label: 'Post' }] }] };
+      backend.scripts.push(say(`Drafts ready.\nCEZ:ASK ${JSON.stringify(refused)}`));
       engine.send(id, 'hi');
       await settled(engine);
       expect(assistants(id)[0]?.ask).toBeUndefined();
-      expect(assistants(id)[0]?.text).toContain('CEZ:ASK');
+      expect(assistants(id)[0]?.text).toBe('Drafts ready.\n\n**Replies** — Post the "drafts" on [[pr:shop/2909]]?\n- Post');
+      expect(store.state(id).notes.at(-1)).toMatch(/^Your last CEZ:ASK line was refused.*questions\.0\.options: /);
+    });
+
+    it('renders an 800-character question with PR markers as a card, with no refusal note', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const question = `Post these replies on [[pr:shop/2909]]? ${'1) "Thanks — fixed in the latest push." '.repeat(20)}`;
+      backend.scripts.push(say(`CEZ:ASK ${JSON.stringify({ questions: [{ header: 'Replies', question, options: [{ label: 'Post all' }, { label: 'Edit' }] }] })}`));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]?.ask).toMatchObject({ questions: [{ question }] });
+      expect(assistants(id)[0]?.text).toBe('');
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
     });
   });
 

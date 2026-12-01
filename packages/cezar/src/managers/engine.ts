@@ -37,7 +37,7 @@ import {
 import type { AutomationDefinition, AutomationReportMode } from '@open-mercato/cezar-contract';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { agentModelsLocked } from '../core/agent-model-policy.ts';
-import { parseAskMarker, stripAskMarker } from '../core/ask.ts';
+import { askMarkerAttempted, describeAskIssues, parseAskMarkerResult, stripAskMarker } from '../core/ask.ts';
 import { isRunnerId, type AgentEvent, type AgentRunner, type AgentRunSpec, type AgentSession, type ContentBlock, type RunnerId } from '../core/agent-runner.ts';
 import { supportsProfiles } from '../core/agent-profiles.ts';
 import { readOnlyEnv } from '../core/read-only-env.ts';
@@ -338,11 +338,17 @@ interface Judged {
   important: boolean;
   headline?: string;
   ask?: ManagerAsk;
+  /** Why a `CEZ:ASK` line became no card: the agent hears it on its next turn. */
+  askRefused?: string;
 }
 
 function judged(raw: string): Judged {
-  const ask = parseAskMarker(raw) ?? undefined;
-  const body = ask ? stripAskMarker(raw) : raw;
+  const parsed = parseAskMarkerResult(raw);
+  const ask = parsed.kind === 'valid' ? parsed.request : undefined;
+  // Unparseable is only a refused card when the agent began one: "CEZ:ASK" in prose is not an ask.
+  const askRefused = askMarkerAttempted(raw) ? describeAskIssues(parsed) : undefined;
+  // A refused card reads as prose, never as its JSON.
+  const body = stripAskMarker(raw);
   const match = IMPORTANT_LINE.exec(body);
   const headline = (match?.[1] ?? '').trim().slice(0, HEADLINE_LIMIT);
   return {
@@ -350,8 +356,13 @@ function judged(raw: string): Judged {
     important: match !== null,
     ...(headline ? { headline } : {}),
     ...(ask ? { ask } : {}),
+    ...(askRefused ? { askRefused } : {}),
   };
 }
+
+/** What the agent hears next turn about a card that rendered as text instead. */
+const askRefusedNote = (issues: string): string =>
+  `Your last CEZ:ASK line was refused, so the user saw it as text with no card: ${issues}. Ask again with a corrected CEZ:ASK line (same id) if you still need the answer.`.slice(0, 2_000);
 
 const judgedFields = ({ important, headline, ask }: Judged) => ({
   ...(important ? { important } : {}),
@@ -1151,6 +1162,7 @@ export class ManagerEngine {
       ...(resetAt ? { resumeAt: resetAt.toISOString() } : result.error && !turn.stopped ? { error: result.error } : {}),
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
+    if (judgement.askRefused && !turn.stopped) this.addNote(id, askRefusedNote(judgement.askRefused));
     if (resetAt) {
       this.armResume(id, resetAt, base.id, chat);
       return 'limited';
@@ -1456,6 +1468,7 @@ export class ManagerEngine {
       commands: result.commands,
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
+    if (judgement.askRefused) this.addNote(id, askRefusedNote(judgement.askRefused));
     const body = alertBody(judgement);
     if (body) this.alert(id, written, body);
   }

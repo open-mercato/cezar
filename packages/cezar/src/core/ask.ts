@@ -39,13 +39,21 @@ export const askOptionSchema = z
   })
   .strict();
 
+/**
+ * A question's visible length. The prompts ask for 400; the schema tolerates up to the 2000 the
+ * persisted `attentionRequest` keeps, because a refused card used to reach the user as raw JSON
+ * (a manager's 830-character question with five reply drafts). Longer still is clipped by
+ * `normalizeAskRequest`, never refused, and the full text stays in the transcript.
+ */
+export const ASK_QUESTION_MAX = 2000;
+
 export const askQuestionSchema = z
   .object({
     /** Stable key for the answer; defaults to the array index when omitted. */
     id: z.string().min(1).max(64).optional(),
     /** ≤12-char chip label (matches AskUserQuestion's `header`). */
     header: z.string().min(1).max(12),
-    question: z.string().min(1).max(400),
+    question: z.string().min(1).max(ASK_QUESTION_MAX),
     options: z
       .array(askOptionSchema)
       .min(2)
@@ -179,7 +187,7 @@ function hasOwn(record: Record<string, unknown>, key: string): boolean {
  * types, and uniqueness remain schema-enforced; questions/options are never
  * dropped to manufacture validity.
  */
-function normalizeAskRequest(value: unknown): unknown {
+function normalizeAskRequest(value: unknown, clipped: string[] = []): unknown {
   if (!isRecord(value)) return value;
   const request: Record<string, unknown> = {};
   if (!hasOwn(value, 'questions')) return request;
@@ -189,6 +197,10 @@ function normalizeAskRequest(value: unknown): unknown {
         const normalized: Record<string, unknown> = {};
         for (const key of ['id', 'question', 'multiSelect'] as const) {
           if (hasOwn(question, key)) normalized[key] = question[key];
+        }
+        if (typeof question.question === 'string' && question.question.length > ASK_QUESTION_MAX) {
+          normalized.question = `${question.question.slice(0, ASK_QUESTION_MAX - 1).trimEnd()}…`;
+          clipped.push(question.question);
         }
         if (hasOwn(question, 'header')) {
           normalized.header =
@@ -277,9 +289,21 @@ function issuesOf(error: z.ZodError): AskParseIssue[] {
  * normalization pass (`normalizeAskRequest`). Structural violations remain
  * rejected so the raw fallback stays readable.
  */
-export function parseAskMarkerResult(turnText: string): AskMarkerParseResult {
+/** Did the last `CEZ:ASK` begin a card (`{`)? A refusal is reported only then; a prose mention is not an ask. */
+export function askMarkerAttempted(turnText: string): boolean {
   const candidate = lastMarkerCandidate(turnText.trimEnd(), 'CEZ:ASK');
-  if (candidate === null) return { kind: 'none' };
+  return candidate !== null && trimTrailingControlMarkers(candidate).trimStart().startsWith('{');
+}
+
+export function parseAskMarkerResult(turnText: string): AskMarkerParseResult {
+  return parseMarker(turnText).result;
+}
+
+/** The parse result plus what `stripAskMarker` needs: the parsed payload and any clipped question texts. */
+function parseMarker(turnText: string): { result: AskMarkerParseResult; raw?: unknown; clipped: string[] } {
+  const clipped: string[] = [];
+  const candidate = lastMarkerCandidate(turnText.trimEnd(), 'CEZ:ASK');
+  if (candidate === null) return { result: { kind: 'none' }, clipped };
   const payload = trimTrailingControlMarkers(candidate);
   let raw: unknown;
   let repaired = false;
@@ -293,19 +317,54 @@ export function parseAskMarkerResult(turnText: string): AskMarkerParseResult {
       repaired = true;
     } catch {
       return {
-        kind: 'invalid-json',
-        message: error instanceof Error ? error.message : 'invalid JSON',
+        result: { kind: 'invalid-json', message: error instanceof Error ? error.message : 'invalid JSON' },
+        clipped,
       };
     }
   }
 
+  // `CEZ:ASK "card"` in prose parses as JSON but is no card: keep the text as written (#2586).
+  if (!isRecord(raw)) return { result: { kind: 'invalid-json', message: 'the payload is not a JSON object' }, clipped };
   const strict = askRequestSchema.safeParse(raw);
-  if (strict.success) return { kind: 'valid', request: strict.data, normalized: false, repaired };
+  if (strict.success) return { result: { kind: 'valid', request: strict.data, normalized: false, repaired }, raw, clipped };
 
-  const normalized = askRequestSchema.safeParse(normalizeAskRequest(raw));
+  const normalized = askRequestSchema.safeParse(normalizeAskRequest(raw, clipped));
   if (normalized.success)
-    return { kind: 'valid', request: normalized.data, normalized: true, repaired };
-  return { kind: 'invalid-structure', issues: issuesOf(normalized.error) };
+    return { result: { kind: 'valid', request: normalized.data, normalized: true, repaired }, raw, clipped };
+  return { result: { kind: 'invalid-structure', issues: issuesOf(normalized.error) }, raw, clipped: [] };
+}
+
+/** One line per issue, for the agent that has to fix its card: `questions.0.question: …`. */
+export function describeAskIssues(result: AskMarkerParseResult, limit = 5): string | undefined {
+  if (result.kind === 'invalid-json') return `the payload is not valid JSON (${result.message})`;
+  if (result.kind !== 'invalid-structure') return undefined;
+  const lines = result.issues.slice(0, limit).map((issue) => `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}`);
+  const more = result.issues.length > limit ? `; and ${result.issues.length - limit} more` : '';
+  return `${lines.join('; ')}${more}`;
+}
+
+const stringOf = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() ? value.trim() : undefined;
+
+/**
+ * A card the schema refused, as readable prose instead of its JSON: every question and option
+ * the payload carried, so the user can still answer in the composer.
+ */
+function askFallbackProse(raw: unknown): string {
+  const questions = isRecord(raw) && Array.isArray(raw.questions) ? raw.questions.filter(isRecord) : [];
+  const blocks = questions.flatMap((question) => {
+    const header = stringOf(question.header);
+    const text = stringOf(question.question);
+    if (!header && !text) return [];
+    const options = (Array.isArray(question.options) ? question.options : []).filter(isRecord).flatMap((option) => {
+      const label = stringOf(option.label);
+      const description = stringOf(option.description);
+      return label ? [`- ${label}${description ? ` — ${description}` : ''}`] : [];
+    });
+    return [[header && text ? `**${header}** — ${text}` : `**${header ?? text}**`, ...options].join('\n')];
+  });
+  if (blocks.length === 0) return '_(The question card could not be shown.)_';
+  return blocks.join('\n\n');
 }
 
 /**
@@ -320,22 +379,23 @@ export function parseAskMarker(turnText: string): AskRequest | null {
 }
 
 /**
- * Strip a trailing `CEZ:ASK <json>` marker from one text event so transcripts
- * stay free of protocol noise — but ONLY when the payload actually validates.
- * An invalid payload never becomes an ask card (`parseAskMarker` → `null`), so
- * stripping it would delete the agent's question from the transcript with
- * nothing to replace it; it stays visible as raw text instead — degraded but
- * answerable (the prose fallback is never made worse). Delta backends may split
- * the marker across events — then it stays visible; detection on the assembled
- * turn text is unaffected (same best-effort caveat as the `CEZ:DONE` /
- * `CEZ:MONITORING` strippers).
+ * Replace a trailing `CEZ:ASK <json>` marker in one text event so transcripts stay free of
+ * protocol noise. A valid card is stripped (it renders as the ask card), with the full text of any
+ * question `normalizeAskRequest` clipped kept below. A card the schema refused becomes readable
+ * prose — its questions and options, never the JSON — so the user can still answer in the
+ * composer. A payload that is not JSON at all stays as written: nothing in it can be read safely.
+ * Delta backends may split the marker across events — then it stays visible; detection on the
+ * assembled turn text is unaffected (same best-effort caveat as the `CEZ:DONE` / `CEZ:MONITORING`
+ * strippers).
  *
- * The strip runs from the `CEZ:ASK` keyword to end-of-text rather than to a
- * trailing `}`: a repaired payload (#936) may end on `]`, or on the last
- * character before the closers this module appended, and half a marker left
- * under a rendered card is protocol noise the card already replaced.
+ * The strip runs from the `CEZ:ASK` keyword to end-of-text rather than to a trailing `}`: a
+ * repaired payload (#936) may end on `]`, or on the last character before the closers this module
+ * appended, and half a marker left under a rendered card is protocol noise the card replaced.
  */
 export function stripAskMarker(text: string): string {
-  if (parseAskMarker(text) === null) return text;
-  return stripLastMarker(text, 'CEZ:ASK');
+  const { result, raw, clipped } = parseMarker(text);
+  if (result.kind === 'none' || result.kind === 'invalid-json') return text;
+  const before = stripLastMarker(text, 'CEZ:ASK');
+  const after = result.kind === 'valid' ? clipped.join('\n\n') : askFallbackProse(raw);
+  return [before, after].filter(Boolean).join('\n\n');
 }
