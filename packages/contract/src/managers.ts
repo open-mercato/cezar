@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
 import { questionAboutSchema, questionCardReplaces, questionClosedSchema, questionStaleSchema } from './questions.ts';
+import { taskStateSchema } from './task-state.ts';
 
 /**
  * Managers (spec `.ai/specs/2026-10-31-managers.md`): global, long-lived agents the user talks to
@@ -237,6 +238,18 @@ export const managerBashDenialSchema = z.object({
 });
 export type ManagerBashDenial = z.infer<typeof managerBashDenialSchema>;
 
+/** How a workspace proposes pull request merges in the manager view. Absent defaults to `card`. */
+export const mergeProposalsModeSchema = z.enum(['card', 'chip', 'off']);
+export type MergeProposalsMode = z.infer<typeof mergeProposalsModeSchema>;
+
+/** How much a workspace handles autonomously before asking. Absent defaults to `routine`. */
+export const workspaceAutonomySchema = z.enum(['ask', 'routine', 'all']);
+export type WorkspaceAutonomy = z.infer<typeof workspaceAutonomySchema>;
+
+/** What a workspace notifies the user about. Absent defaults to `decisions`. */
+export const workspaceNotifyModeSchema = z.enum(['decisions', 'everything', 'off']);
+export type WorkspaceNotifyMode = z.infer<typeof workspaceNotifyModeSchema>;
+
 /** The user-owned definition, persisted in `~/.cezar/managers.json`. */
 export const managerSchema = z.object({
   id: managerIdSchema,
@@ -269,6 +282,12 @@ export const managerSchema = z.object({
   notify: z.boolean().optional(),
   /** false: a followed task's status card still posts, but no turn follows it up. Absent = on. */
   followUp: z.boolean().optional(),
+  /** How this workspace proposes merges (`card`, `chip`, `off`). Absent = `card`. */
+  mergeProposals: mergeProposalsModeSchema.optional(),
+  /** How much this workspace does alone (`ask`, `routine`, `all`). Absent = `routine`. */
+  autonomy: workspaceAutonomySchema.optional(),
+  /** Granular notification mode (`decisions`, `everything`, `off`). Absent = `decisions`. */
+  notifyMode: workspaceNotifyModeSchema.optional(),
   /** claude.ai connectors and other MCP servers this manager may use. Absent = all off. */
   connectors: managerConnectorsSchema.optional(),
   /** Which approvals open a summary first; a type it does not name falls back to the global `managerConfirm`. */
@@ -355,6 +374,9 @@ export const createManagerInputSchema = z.object({
   avatar: z.number().int().min(0).max(63).optional(),
   mascot: managerMascotSchema.optional(),
   connectors: managerConnectorsSchema.optional(),
+  mergeProposals: mergeProposalsModeSchema.optional(),
+  autonomy: workspaceAutonomySchema.optional(),
+  notifyMode: workspaceNotifyModeSchema.optional(),
 });
 export type CreateManagerInput = z.infer<typeof createManagerInputSchema>;
 
@@ -385,6 +407,9 @@ export const updateManagerInputSchema = z.object({
   mascot: managerMascotSchema.optional(),
   notify: z.boolean().optional(),
   followUp: z.boolean().optional(),
+  mergeProposals: mergeProposalsModeSchema.optional(),
+  autonomy: workspaceAutonomySchema.optional(),
+  notifyMode: workspaceNotifyModeSchema.optional(),
   /** Replaces the whole map; applies from the next turn. */
   connectors: managerConnectorsSchema.optional(),
   /** Replaces the whole map. */
@@ -712,6 +737,8 @@ export const managerSnapshotTaskSchema = z.object({
   runId: z.string(),
   title: z.string(),
   status: z.string(),
+  /** Derived 7-state user-facing task status (`deriveTaskState`). */
+  taskState: taskStateSchema.optional(),
   workflow: z.string(),
   branch: z.string().optional(),
   parentRunId: z.string().optional(),

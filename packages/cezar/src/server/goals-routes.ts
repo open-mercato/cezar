@@ -1,0 +1,406 @@
+import { Hono, type Context, type Next } from 'hono';
+import {
+  createGoalInputSchema,
+  goalMemoryParamSchema,
+  goalParamSchema,
+  goalRoutineLinkParamSchema,
+  goalTaskLinkParamSchema,
+  linkGoalRoutineInputSchema,
+  linkGoalTaskInputSchema,
+  managerIdParamSchema,
+  managerMessagesQuerySchema,
+  putManagerMemoryInputSchema,
+  resumeGoalInputSchema,
+  routineIdOf,
+  routinesQuerySchema,
+  sendGoalMessageInputSchema,
+  updateGoalInputSchema,
+  type GoalDetailResponse,
+  type GoalLifecycleResponse,
+  type GoalListResponse,
+  type GoalMessageResponse,
+  type GoalResponse,
+  type Manager,
+  type RoutinesResponse,
+} from '@open-mercato/cezar-contract';
+import { GoalsStore } from '../managers/goals-store.ts';
+import {
+  buildWorkspaceRoutines,
+  resolveGoalTasks,
+  summarizeGoal,
+  type ProjectRoutineSource,
+} from '../managers/routines.ts';
+import type { ManagerStore } from '../managers/store.ts';
+import type { RunRecord } from '../runs/store.ts';
+import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
+
+export interface GoalsRoutesDeps {
+  requireManagers: (c: Context, next: Next) => Promise<Response | void>;
+  managerStore: ManagerStore;
+  goalsStore: GoalsStore;
+  /** Resolve the manager's connected projects with their read-only dataDirs and runs. */
+  projectSources: (manager: Manager) => Promise<ProjectRoutineSource[]>;
+  /** Pause or enable a linked project automation; returns true if its state actually changed. */
+  setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
+  /** Notify manager scheduler/UI after a manager's jobs were paused or resumed. */
+  onManagerJobsChanged?: (managerId: string) => void;
+  now?: () => Date;
+}
+
+const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
+const GOAL_NOT_FOUND = { error: 'goal not found' } as const;
+
+function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<string, RunRecord>> {
+  const map = new Map<string, Map<string, RunRecord>>();
+  for (const source of sources) {
+    map.set(source.projectId, new Map(source.runs.map((run) => [run.id, run])));
+  }
+  return map;
+}
+
+/**
+ * Chained Hono family for workspace goals, goal memory, goal chat, task/routine links, and the
+ * unified routine read model. Mounted on `workspaceV1` alongside `managersRoutes`.
+ */
+export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
+  const iso = () => (deps.now ? deps.now() : new Date()).toISOString();
+
+  async function pauseLinkedRoutines(manager: Manager, goalId: string): Promise<string[]> {
+    const goal = deps.goalsStore.get(manager.id, goalId);
+    if (!goal) return [];
+    const pausedIds: string[] = [];
+    const jobIdsToPause = new Set<string>();
+
+    for (const ref of goal.routineRefs) {
+      if (ref.kind === 'manager-job') {
+        const job = manager.jobs.find((j) => j.id === ref.jobId);
+        if (job?.enabled) {
+          jobIdsToPause.add(job.id);
+          pausedIds.push(routineIdOf(ref));
+        }
+      } else {
+        const changed = await deps.setAutomationEnabled(ref.projectId, ref.automationId, false);
+        if (changed) pausedIds.push(routineIdOf(ref));
+      }
+    }
+
+    if (jobIdsToPause.size > 0) {
+      deps.managerStore.update(manager.id, (current) => ({
+        ...current,
+        jobs: current.jobs.map((job) => (jobIdsToPause.has(job.id) ? { ...job, enabled: false } : job)),
+        updatedAt: iso(),
+      }));
+      deps.onManagerJobsChanged?.(manager.id);
+    }
+    return pausedIds;
+  }
+
+  async function resumeLinkedRoutines(manager: Manager, goalId: string): Promise<string[]> {
+    const goal = deps.goalsStore.get(manager.id, goalId);
+    if (!goal) return [];
+    const resumedIds: string[] = [];
+    const jobIdsToResume = new Set<string>();
+
+    for (const ref of goal.routineRefs) {
+      if (!ref.pausedWithGoal) continue;
+      if (ref.kind === 'manager-job') {
+        const job = manager.jobs.find((j) => j.id === ref.jobId);
+        if (job && !job.enabled) {
+          jobIdsToResume.add(job.id);
+          resumedIds.push(routineIdOf(ref));
+        }
+      } else {
+        const changed = await deps.setAutomationEnabled(ref.projectId, ref.automationId, true);
+        if (changed) resumedIds.push(routineIdOf(ref));
+      }
+    }
+
+    if (jobIdsToResume.size > 0) {
+      deps.managerStore.update(manager.id, (current) => ({
+        ...current,
+        jobs: current.jobs.map((job) => (jobIdsToResume.has(job.id) ? { ...job, enabled: true } : job)),
+        updatedAt: iso(),
+      }));
+      deps.onManagerJobsChanged?.(manager.id);
+    }
+    return resumedIds;
+  }
+
+  return new Hono()
+    .use('/workspace/managers/:id/goals', deps.requireManagers)
+    .use('/workspace/managers/:id/goals/*', deps.requireManagers)
+    .use('/workspace/managers/:id/routines', deps.requireManagers)
+    .get('/workspace/managers/:id/goals', paramZodValidator(managerIdParamSchema), async (c) => {
+      const manager = deps.managerStore.get(c.req.valid('param').id);
+      if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+      const sources = await deps.projectSources(manager);
+      const runsByProject = runsMapOf(sources);
+      const goals = deps.goalsStore
+        .list(manager.id)
+        .map((goal) => summarizeGoal(manager, goal, deps.goalsStore, runsByProject));
+      const body: GoalListResponse = { goals };
+      return c.json(body);
+    })
+    .post(
+      '/workspace/managers/:id/goals',
+      paramZodValidator(managerIdParamSchema),
+      jsonZodValidator(createGoalInputSchema),
+      async (c) => {
+        const manager = deps.managerStore.get(c.req.valid('param').id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const created = deps.goalsStore.create(manager.id, c.req.valid('json'), iso());
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = {
+          goal: summarizeGoal(manager, created, deps.goalsStore, runsMapOf(sources)),
+        };
+        return c.json(body, 201);
+      },
+    )
+    .get('/workspace/managers/:id/goals/:goalId', paramZodValidator(goalParamSchema), async (c) => {
+      const { id, goalId } = c.req.valid('param');
+      const manager = deps.managerStore.get(id);
+      if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+      const goal = deps.goalsStore.get(id, goalId);
+      if (!goal) return c.json(GOAL_NOT_FOUND, 404);
+      const sources = await deps.projectSources(manager);
+      const runsByProject = runsMapOf(sources);
+      const routines = buildWorkspaceRoutines({
+        manager,
+        goals: deps.goalsStore.list(id),
+        messages: deps.managerStore.messages(id),
+        projects: sources,
+        now: deps.now ? deps.now() : new Date(),
+        filterGoalId: goalId,
+      });
+      const body: GoalDetailResponse = {
+        goal: summarizeGoal(manager, goal, deps.goalsStore, runsByProject),
+        tasks: resolveGoalTasks(goal, runsByProject),
+        routines,
+      };
+      return c.json(body);
+    })
+    .patch(
+      '/workspace/managers/:id/goals/:goalId',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(updateGoalInputSchema),
+      async (c) => {
+        const { id, goalId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const updated = deps.goalsStore.update(id, goalId, c.req.valid('json'), iso());
+        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = {
+          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+        };
+        return c.json(body);
+      },
+    )
+    .delete('/workspace/managers/:id/goals/:goalId', paramZodValidator(goalParamSchema), (c) => {
+      const { id, goalId } = c.req.valid('param');
+      if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+      return deps.goalsStore.remove(id, goalId) ? c.json({ ok: true as const }) : c.json(GOAL_NOT_FOUND, 404);
+    })
+    .post('/workspace/managers/:id/goals/:goalId/done', paramZodValidator(goalParamSchema), async (c) => {
+      const { id, goalId } = c.req.valid('param');
+      const manager = deps.managerStore.get(id);
+      if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+      if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+      const pausedRoutineIds = await pauseLinkedRoutines(manager, goalId);
+      const updated = deps.goalsStore.setLifecycle(id, goalId, 'done', iso(), {
+        markPausedRoutineIds: new Set(pausedRoutineIds),
+      });
+      if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+      const sources = await deps.projectSources(manager);
+      const body: GoalLifecycleResponse = {
+        goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+        pausedRoutineIds,
+      };
+      return c.json(body);
+    })
+    .post('/workspace/managers/:id/goals/:goalId/pause', paramZodValidator(goalParamSchema), async (c) => {
+      const { id, goalId } = c.req.valid('param');
+      const manager = deps.managerStore.get(id);
+      if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+      if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+      const pausedRoutineIds = await pauseLinkedRoutines(manager, goalId);
+      const updated = deps.goalsStore.setLifecycle(id, goalId, 'paused', iso(), {
+        markPausedRoutineIds: new Set(pausedRoutineIds),
+      });
+      if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+      const sources = await deps.projectSources(manager);
+      const body: GoalLifecycleResponse = {
+        goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+        pausedRoutineIds,
+      };
+      return c.json(body);
+    })
+    .post(
+      '/workspace/managers/:id/goals/:goalId/resume',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(resumeGoalInputSchema),
+      async (c) => {
+        const { id, goalId } = c.req.valid('param');
+        const { resumeRoutines } = c.req.valid('json');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const currentGoal = deps.goalsStore.get(id, goalId);
+        if (!currentGoal) return c.json(GOAL_NOT_FOUND, 404);
+        const previouslyPausedIds = currentGoal.routineRefs
+          .filter((ref) => ref.pausedWithGoal === true)
+          .map((ref) => routineIdOf(ref));
+        const resumedRoutineIds = resumeRoutines === true ? await resumeLinkedRoutines(manager, goalId) : [];
+        const updated = deps.goalsStore.setLifecycle(id, goalId, 'active', iso(), {
+          ...(resumeRoutines === true ? { clearPausedRoutineIds: new Set(previouslyPausedIds) } : {}),
+        });
+        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+        const sources = await deps.projectSources(manager);
+        const remainingPaused = updated.routineRefs
+          .filter((ref) => ref.pausedWithGoal === true)
+          .map((ref) => routineIdOf(ref));
+        const body: GoalLifecycleResponse = {
+          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+          pausedRoutineIds: remainingPaused,
+          resumedRoutineIds,
+        };
+        return c.json(body);
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/tasks',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(linkGoalTaskInputSchema),
+      async (c) => {
+        const { id, goalId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const updated = deps.goalsStore.linkTask(id, goalId, c.req.valid('json'), iso());
+        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = {
+          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+        };
+        return c.json(body);
+      },
+    )
+    .delete(
+      '/workspace/managers/:id/goals/:goalId/tasks/:projectId/:runId',
+      paramZodValidator(goalTaskLinkParamSchema),
+      async (c) => {
+        const { id, goalId, projectId, runId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const updated = deps.goalsStore.unlinkTask(id, goalId, projectId, runId, iso());
+        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = {
+          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+        };
+        return c.json(body);
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/routines',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(linkGoalRoutineInputSchema),
+      async (c) => {
+        const { id, goalId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const updated = deps.goalsStore.linkRoutine(id, goalId, c.req.valid('json'), iso());
+        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = {
+          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+        };
+        return c.json(body);
+      },
+    )
+    .delete(
+      '/workspace/managers/:id/goals/:goalId/routines/:routineId',
+      paramZodValidator(goalRoutineLinkParamSchema),
+      async (c) => {
+        const { id, goalId, routineId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const updated = deps.goalsStore.unlinkRoutine(id, goalId, routineId, iso());
+        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = {
+          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+        };
+        return c.json(body);
+      },
+    )
+    .get('/workspace/managers/:id/goals/:goalId/memory', paramZodValidator(goalParamSchema), (c) => {
+      const { id, goalId } = c.req.valid('param');
+      if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+      if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+      return c.json(deps.goalsStore.memory(id, goalId));
+    })
+    .put(
+      '/workspace/managers/:id/goals/:goalId/memory/:key',
+      paramZodValidator(goalMemoryParamSchema),
+      jsonZodValidator(putManagerMemoryInputSchema),
+      (c) => {
+        const { id, goalId, key } = c.req.valid('param');
+        if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+        if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+        const result = deps.goalsStore.setMemory(id, goalId, key, c.req.valid('json'), iso());
+        return 'error' in result ? c.json({ error: result.error }, result.status) : c.json(result);
+      },
+    )
+    .delete('/workspace/managers/:id/goals/:goalId/memory/:key', paramZodValidator(goalMemoryParamSchema), (c) => {
+      const { id, goalId, key } = c.req.valid('param');
+      if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+      if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+      const result = deps.goalsStore.removeMemory(id, goalId, key);
+      return 'error' in result ? c.json({ error: result.error }, result.status) : c.json(result);
+    })
+    .get(
+      '/workspace/managers/:id/goals/:goalId/messages',
+      paramZodValidator(goalParamSchema),
+      queryZodValidator(managerMessagesQuerySchema),
+      (c) => {
+        const { id, goalId } = c.req.valid('param');
+        if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+        if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+        return c.json(deps.goalsStore.messages(id, goalId, c.req.valid('query')));
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/messages',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(sendGoalMessageInputSchema),
+      (c) => {
+        const { id, goalId } = c.req.valid('param');
+        if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+        if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+        const message = deps.goalsStore.appendUserMessage(id, goalId, c.req.valid('json').text, iso());
+        const body: GoalMessageResponse = { message };
+        return c.json(body, 201);
+      },
+    )
+    .get(
+      '/workspace/managers/:id/routines',
+      paramZodValidator(managerIdParamSchema),
+      queryZodValidator(routinesQuerySchema),
+      async (c) => {
+        const { id } = c.req.valid('param');
+        const { goalId } = c.req.valid('query');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const sources = await deps.projectSources(manager);
+        const routines = buildWorkspaceRoutines({
+          manager,
+          goals: deps.goalsStore.list(id),
+          messages: deps.managerStore.messages(id),
+          projects: sources,
+          now: deps.now ? deps.now() : new Date(),
+          ...(goalId !== undefined ? { filterGoalId: goalId } : {}),
+        });
+        const body: RoutinesResponse = { routines };
+        return c.json(body);
+      },
+    );
+}

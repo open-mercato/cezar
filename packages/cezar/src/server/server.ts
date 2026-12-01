@@ -12,7 +12,7 @@ import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } f
 import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
 import { createPrEndMemory, prEndLookup, type PrEndMemory } from '../attention/pr-ends.ts';
 import { createAttentionAnnouncer, createAttentionService } from '../attention/service.ts';
-import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
+import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, deriveTaskState, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
 import { bulkArchive, bulkCancel, bulkDelete, waitUntilIdle, type BulkRunDeps } from './bulk-runs.ts';
 import { deleteExpiredArchivedTasks } from '../runs/archived-cleanup.ts';
 import {
@@ -66,6 +66,8 @@ import {
 import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps } from '../managers/engine.ts';
 import { readColdRuns, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
+import { goalsRoutinesRoutes } from './goals-routes.ts';
 import { watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
@@ -9163,6 +9165,7 @@ export function createAppParts(deps: ServerDeps) {
     ...(run.titleSummary !== undefined ? { titleSummary: run.titleSummary } : {}),
     ...(run.titleOrigin !== undefined ? { titleOrigin: run.titleOrigin } : {}),
     status: run.status,
+    taskState: deriveTaskState(run),
     ...(run.activity !== undefined ? { activity: run.activity } : {}),
     createdAt: run.createdAt,
     ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
@@ -9862,6 +9865,44 @@ export function createAppParts(deps: ServerDeps) {
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });
 
+  const goalsStore = new GoalsStore();
+  const goalsRoutes = goalsRoutinesRoutes({
+    requireManagers,
+    managerStore,
+    goalsStore,
+    projectSources: async (manager) => {
+      const all = await workspaceProjectSources();
+      const connected =
+        manager.projects === 'all'
+          ? all
+          : all.filter((source) => manager.projects.includes(source.id));
+      return connected
+        .filter((source) => source.available)
+        .map((source) => ({
+          projectId: source.id,
+          dataDir: join(source.root, '.ai/cezar'),
+          runs: source.runs(),
+        }));
+    },
+    setAutomationEnabled: async (projectId, automationId, enabled) => {
+      const bootId = await resolveBootProject();
+      const ctx = projectId === bootId ? bootContext : await contexts.context(projectId).catch(() => undefined);
+      if (!ctx) return false;
+      const current = ctx.automationStore.get(automationId);
+      if (!current || current.deferredStart || current.enabled === enabled) return false;
+      try {
+        const updated = ctx.automationStore.update(current.id, current.revision, {
+          ...editableAutomation(current),
+          enabled,
+        });
+        emitAutomationChange(ctx, updated.id, updated.revision);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+
   // ---- chained family: phones (workspace-level, spec 2026-11-01-relay-qr-pairing) ----
   // A phone never reaches this family, so it cannot pair another phone, remove one or move the
   // relay. The 403 comes first: `phonePairing` is false in a relay scope, which would read as "the
@@ -10077,6 +10118,7 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', automationChecksRoutes)
     .route('/', runsIndexRoutes)
     .route('/', managersRoutes)
+    .route('/', goalsRoutes)
     .route('/', questionsRoutes)
     .route('/', attentionRoutes)
     .route('/', phonesRoutes)

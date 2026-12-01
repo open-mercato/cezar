@@ -8,7 +8,7 @@ import type {
   ManagerSnapshotTask,
   ManagerTaskReportState,
 } from '@open-mercato/cezar-contract';
-import { taskAskRecordSchema } from '@open-mercato/cezar-contract';
+import { deriveTaskState, taskAskRecordSchema } from '@open-mercato/cezar-contract';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -63,6 +63,7 @@ function taskRow(run: RunRecord, childCount: number): ManagerSnapshotTask {
     runId: run.id,
     title: run.titleSummary ?? run.title,
     status: run.status,
+    taskState: deriveTaskState(run),
     workflow: run.workflow,
     ...(run.branch !== undefined ? { branch: run.branch } : {}),
     ...(run.dispatch?.parentRunId !== undefined ? { parentRunId: run.dispatch.parentRunId } : {}),

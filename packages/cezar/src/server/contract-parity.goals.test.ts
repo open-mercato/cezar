@@ -1,0 +1,72 @@
+import type { InferRequestType, InferResponseType } from 'hono/client';
+import { hc } from 'hono/client';
+import { describe, expect, it } from 'vitest';
+import type { z } from 'zod';
+import type {
+  createGoalInputSchema,
+  goalDetailResponseSchema,
+  goalLifecycleResponseSchema,
+  goalListResponseSchema,
+  goalMessageResponseSchema,
+  goalResponseSchema,
+  linkGoalRoutineInputSchema,
+  linkGoalTaskInputSchema,
+  managerMemoryResponseSchema,
+  managerMessagesResponseSchema,
+  managerOkResponseSchema,
+  putManagerMemoryInputSchema,
+  resumeGoalInputSchema,
+  routinesResponseSchema,
+  sendGoalMessageInputSchema,
+  updateGoalInputSchema,
+} from '@open-mercato/cezar-contract';
+import type { AppType } from './app-type.ts';
+
+/** `packages/contract/src/goals.ts` and `routines.ts` must match the routes in both directions. */
+describe('src/contract/goals.ts and routines.ts match the goals & routines routes exactly', () => {
+  const client = hc<AppType>('http://127.0.0.1');
+
+  type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : 'route-is-wider') : 'schema-is-wider';
+  type Assert<T extends true> = T;
+
+  type OneManager = (typeof client.api.v1.workspace.managers)[':id'];
+  type Goals = OneManager['goals'];
+  type OneGoal = Goals[':goalId'];
+  type Ok = z.infer<typeof managerOkResponseSchema>;
+  type Body<R extends { json: unknown }> = R['json'];
+
+  type _Checks = [
+    Assert<Mutual<z.infer<typeof goalListResponseSchema>, InferResponseType<Goals['$get'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<Goals['$post'], 201>>>,
+    Assert<Mutual<z.infer<typeof goalDetailResponseSchema>, InferResponseType<OneGoal['$get'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['$patch'], 200>>>,
+    Assert<Mutual<Ok, InferResponseType<OneGoal['$delete'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalLifecycleResponseSchema>, InferResponseType<OneGoal['done']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalLifecycleResponseSchema>, InferResponseType<OneGoal['pause']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalLifecycleResponseSchema>, InferResponseType<OneGoal['resume']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['tasks']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['tasks'][':projectId'][':runId']['$delete'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['routines']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['routines'][':routineId']['$delete'], 200>>>,
+    Assert<Mutual<z.infer<typeof managerMemoryResponseSchema>, InferResponseType<OneGoal['memory']['$get'], 200>>>,
+    Assert<Mutual<z.infer<typeof managerMemoryResponseSchema>, InferResponseType<OneGoal['memory'][':key']['$put'], 200>>>,
+    Assert<Mutual<z.infer<typeof managerMemoryResponseSchema>, InferResponseType<OneGoal['memory'][':key']['$delete'], 200>>>,
+    Assert<Mutual<z.infer<typeof managerMessagesResponseSchema>, InferResponseType<OneGoal['messages']['$get'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalMessageResponseSchema>, InferResponseType<OneGoal['messages']['$post'], 201>>>,
+    Assert<Mutual<z.infer<typeof routinesResponseSchema>, InferResponseType<OneManager['routines']['$get'], 200>>>,
+
+    Assert<Mutual<z.input<typeof createGoalInputSchema>, Body<InferRequestType<Goals['$post']>>>>,
+    Assert<Mutual<z.input<typeof updateGoalInputSchema>, Body<InferRequestType<OneGoal['$patch']>>>>,
+    Assert<Mutual<z.input<typeof resumeGoalInputSchema>, Body<InferRequestType<OneGoal['resume']['$post']>>>>,
+    Assert<Mutual<z.input<typeof linkGoalTaskInputSchema>, Body<InferRequestType<OneGoal['tasks']['$post']>>>>,
+    Assert<Mutual<z.input<typeof linkGoalRoutineInputSchema>, Body<InferRequestType<OneGoal['routines']['$post']>>>>,
+    Assert<Mutual<z.input<typeof putManagerMemoryInputSchema>, Body<InferRequestType<OneGoal['memory'][':key']['$put']>>>>,
+    Assert<Mutual<z.input<typeof sendGoalMessageInputSchema>, Body<InferRequestType<OneGoal['messages']['$post']>>>>,
+  ];
+
+  it('is enforced by tsc, not at runtime', () => {
+    type Wrong = Mutual<{ id: string }, { id: number }>;
+    const wrong: Wrong = 'schema-is-wider';
+    expect(wrong).toBe('schema-is-wider');
+  });
+});

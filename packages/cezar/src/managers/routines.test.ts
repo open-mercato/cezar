@@ -1,0 +1,231 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Goal, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
+import type { RunRecord } from '../runs/store.ts';
+import { buildWorkspaceRoutines, effectiveMergeProposals, resolveGoalTasks } from './routines.ts';
+
+function makeManager(over: Partial<Manager> = {}): Manager {
+  return {
+    id: 'm1',
+    name: 'Delivery',
+    instructions: 'Land work',
+    avatar: 0,
+    projects: ['p1'],
+    cronMinutes: 15,
+    jobs: [
+      {
+        id: 'j1',
+        name: 'Check #2318',
+        prompt: 'Check PR #2318 status',
+        everyMinutes: 60,
+        enabled: true,
+        lastRunAt: '2026-12-01T11:00:00.000Z',
+      },
+    ],
+    createdAt: '2026-11-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...over,
+  };
+}
+
+function makeGoal(over: Partial<Goal> = {}): Goal {
+  return {
+    id: 'checkout',
+    managerId: 'm1',
+    title: 'Ship checkout',
+    kind: 'once',
+    status: 'active',
+    taskRefs: [],
+    routineRefs: [
+      { kind: 'manager-job', jobId: 'j1', linkedAt: '2026-12-01T09:00:00.000Z' },
+      { kind: 'automation', projectId: 'p1', automationId: 'a1', linkedAt: '2026-12-01T09:00:00.000Z' },
+    ],
+    createdAt: '2026-12-01T09:00:00.000Z',
+    updatedAt: '2026-12-01T09:00:00.000Z',
+    ...over,
+  };
+}
+
+function makeRun(over: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id: 'run-1',
+    title: 'Review #2318',
+    workflow: 'review-pr',
+    status: 'done',
+    archived: false,
+    steps: [],
+    createdAt: '2026-12-01T09:00:00.000Z',
+    finishedAt: '2026-12-01T09:40:00.000Z',
+    ...over,
+  } as RunRecord;
+}
+
+describe('routine read model & goal projections', () => {
+  let dataDir: string;
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'cez-routines-test-'));
+    writeFileSync(
+      join(dataDir, 'automations.json'),
+      JSON.stringify({
+        version: 1,
+        automations: [
+          {
+            id: 'a1',
+            revision: 1,
+            name: 'Review pull requests',
+            enabled: true,
+            kind: 'github',
+            events: ['pull_request.review_requested'],
+            intervalSeconds: 300,
+            filters: { lookbackDays: 7, maxRecords: 20 },
+            task: { workflow: 'review-pr', prompt: 'Review PR {{github.number}}' },
+            report: { managerId: 'm1', mode: 'notify-on-failure' },
+            createdAt: '2026-11-01T00:00:00.000Z',
+            updatedAt: '2026-11-01T00:00:00.000Z',
+          },
+          {
+            id: 'a2',
+            revision: 1,
+            name: 'Nightly cleanup',
+            enabled: false,
+            kind: 'schedule',
+            schedule: { type: 'daily', hour: 2, minute: 0 },
+            task: { workflow: 'quick-task', prompt: 'Clean up' },
+            createdAt: '2026-11-01T00:00:00.000Z',
+            updatedAt: '2026-11-01T00:00:00.000Z',
+          },
+        ],
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      join(dataDir, 'automation-state.json'),
+      JSON.stringify({
+        version: 1,
+        states: {
+          a1: { nextCheckAt: '2026-12-01T12:05:00.000Z', lastSuccessAt: '2026-12-01T12:00:00.000Z' },
+        },
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      join(dataDir, 'automation-log.ndjson'),
+      [
+        JSON.stringify({
+          seq: 1,
+          ts: '2026-12-01T11:30:00.000Z',
+          automationId: 'a1',
+          revision: 1,
+          result: 'no-match',
+          reason: 'No new review requests',
+        }),
+        JSON.stringify({
+          seq: 2,
+          ts: '2026-12-01T11:45:00.000Z',
+          automationId: 'a1',
+          revision: 1,
+          event: 'pull_request.review_requested',
+          result: 'launched',
+          runId: 'run-1',
+          githubNumber: 2318,
+          githubTitle: 'Checkout: one-page flow',
+          githubUrl: 'https://github.com/org/repo/pull/2318',
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+  });
+
+  afterEach(() => {
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('unifies manager jobs and project automations with outcomes, destinations, and goal filtering', () => {
+    const manager = makeManager();
+    const goal = makeGoal();
+    const messages: ManagerMessage[] = [
+      {
+        id: 'msg-1',
+        seq: 0,
+        at: '2026-12-01T11:00:00.000Z',
+        kind: 'assistant',
+        turn: 'job',
+        jobName: 'Check #2318',
+        text: 'All 14 checks pass on [[pr:p1/2318]].',
+        streaming: false,
+        commands: [],
+      },
+    ];
+    const run = makeRun();
+
+    const all = buildWorkspaceRoutines({
+      manager,
+      goals: [goal],
+      messages,
+      projects: [{ projectId: 'p1', dataDir, runs: [run] }],
+      now: new Date('2026-12-01T12:00:00.000Z'),
+    });
+
+    expect(all).toHaveLength(3);
+
+    const jobRoutine = all.find((r) => r.id === 'job:j1');
+    expect(jobRoutine).toBeDefined();
+    expect(jobRoutine?.goalId).toBe('checkout');
+    expect(jobRoutine?.trigger).toEqual({ kind: 'interval', everyMinutes: 60, label: 'Every hour' });
+    expect(jobRoutine?.target.kind).toBe('ask-manager');
+    expect(jobRoutine?.runs[0]?.outcome).toBe('done');
+    expect(jobRoutine?.runs[0]?.destination.kind).toBe('message');
+    expect(jobRoutine?.runs[0]?.destination.messageId).toBe('msg-1');
+    expect(jobRoutine?.runs[0]?.destination.refs).toEqual([
+      { kind: 'pr', label: '#2318', projectId: 'p1', number: 2318 },
+    ]);
+
+    const autoRoutine = all.find((r) => r.id === 'automation:p1:a1');
+    expect(autoRoutine).toBeDefined();
+    expect(autoRoutine?.goalId).toBe('checkout');
+    expect(autoRoutine?.reportMode).toBe('failure');
+    expect(autoRoutine?.runs).toHaveLength(2);
+    expect(autoRoutine?.runs[0]?.outcome).toBe('done');
+    expect(autoRoutine?.runs[0]?.destination.kind).toBe('task');
+    expect(autoRoutine?.runs[0]?.destination.runId).toBe('run-1');
+    expect(autoRoutine?.runs[0]?.destination.refs?.[0]).toMatchObject({ kind: 'pr', number: 2318 });
+    expect(autoRoutine?.runs[1]?.outcome).toBe('nothing');
+    expect(autoRoutine?.week).toMatchObject({ runs: 2, done: 1, nothing: 1, failed: 0 });
+
+    const unlinked = buildWorkspaceRoutines({
+      manager,
+      goals: [goal],
+      messages,
+      projects: [{ projectId: 'p1', dataDir, runs: [run] }],
+      now: new Date('2026-12-01T12:00:00.000Z'),
+      filterGoalId: '__workspace',
+    });
+    expect(unlinked.map((r) => r.id)).toEqual(['automation:p1:a2']);
+    expect(unlinked[0]?.trigger.label).toBe('Every day at 02:00');
+  });
+
+  it('resolves effective merge proposals mode and task states for a goal', () => {
+    const manager = makeManager({ mergeProposals: 'chip' });
+    const inheritGoal = makeGoal({ settings: { mergeProposals: 'inherit' } });
+    const offGoal = makeGoal({ settings: { mergeProposals: 'off' } });
+
+    expect(effectiveMergeProposals(manager, inheritGoal)).toBe('chip');
+    expect(effectiveMergeProposals(manager, offGoal)).toBe('off');
+    expect(effectiveMergeProposals(makeManager(), makeGoal())).toBe('card');
+
+    const idleRun = makeRun({
+      id: 'run-idle',
+      status: 'waiting',
+      idleClosedAt: '2026-11-28T09:00:00.000Z',
+    });
+    const goalWithTasks = makeGoal({
+      taskRefs: [{ projectId: 'p1', runId: 'run-idle', linkedAt: '2026-12-01T09:00:00.000Z' }],
+    });
+    const resolved = resolveGoalTasks(goalWithTasks, new Map([['p1', new Map([['run-idle', idleRun]])]]));
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.taskState).toBe('closed_after_inactivity');
+  });
+});

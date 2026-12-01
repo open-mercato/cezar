@@ -65,6 +65,7 @@ const FIELD_OF: Record<Exclude<keyof UpdateManagerInput, 'quickPrompts' | 'clear
   model: 'model',
   effort: 'model',
   notify: 'notify',
+  notifyMode: 'notify',
   // How the manager hears about its tasks: the same decision as its cadence, no new label.
   followUp: 'watch',
   projects: 'projects',
@@ -80,6 +81,8 @@ const FIELD_OF: Record<Exclude<keyof UpdateManagerInput, 'quickPrompts' | 'clear
   instructions: 'persona',
   connectors: 'connectors',
   confirm: 'confirm',
+  mergeProposals: 'confirm',
+  autonomy: 'confirm',
 };
 
 /** The groups whose stored value really changed — a save that repeats a value counts nothing. */
