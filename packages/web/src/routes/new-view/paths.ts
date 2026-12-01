@@ -64,3 +64,7 @@ export function rememberedWorkspace(): string | null {
     return null
   }
 }
+
+/** A goal's task, opened inside the goal page (prototype `taskView`); `changes` opens its changes. */
+export const goalTaskPath = (workspaceId: string, goalId: string, projectId: string, runId: string, view?: 'changes') =>
+  `${goalPath(workspaceId, goalId)}/tasks/${seg(projectId)}/${seg(runId)}${view ? `/${view}` : ''}`

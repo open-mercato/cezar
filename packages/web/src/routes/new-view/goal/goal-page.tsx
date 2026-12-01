@@ -1,13 +1,13 @@
-import { BrainIcon, CheckIcon, ListIcon, RepeatIcon, RotateCcwIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BrainIcon, CheckIcon, EllipsisIcon, ListIcon, RepeatIcon, RotateCcwIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router'
 
 import { ApiError } from '@/api/client'
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import type { DecideAction } from '@/routes/manager/manager-approval'
@@ -16,6 +16,9 @@ import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
+import { goalPath } from '../paths'
+import { sendToGoal, useGoalThread } from './goal-chat'
+import { GoalTaskView } from './goal-task-view'
 import {
   useGoalDecide,
   useGoalDetail,
@@ -24,100 +27,38 @@ import {
   useGoalMessages,
   useMarkGoalDone,
   useReopenGoal,
-  useSendGoalMessage,
-  useUpdateGoal,
   type GoalSummary,
-  type MergeProposalsMode,
 } from './goal-data'
-import { AllTasksView, GoalPanel } from './goal-panel'
+import { AllTasksView, GoalPanel, GoalScopeContext } from './goal-panel'
 import { GoalReplyBox, useGoalDecisions, type Decision } from './goal-reply'
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-type Settings = NonNullable<GoalSummary['settings']>
-const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
 
-const MERGE_LABEL: Record<MergeProposalsMode, string> = { card: 'As a card', chip: 'As a chip', off: 'Don’t propose' }
-const AUTONOMY_LABEL: Record<string, string> = { inherit: 'Like the workspace', ask: 'Asks first', routine: 'Handles the routine', all: 'Handles all it may' }
-const NOTIFY_LABEL: Record<string, string> = { inherit: 'Like the workspace', decisions: 'Decisions only', everything: 'Everything', off: 'Off' }
+/** F5's goal settings page (`/ws/:id/goals/:goal/settings`, PR 2608): the one place goal settings live. */
+export const goalSettingsHref = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/settings`
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+/** What the goal settings page does not hold (prototype `goalMenu`'s tail): its memory, and Reopen. */
+function GoalMore({ goal, onMemory, onReopen }: { goal: GoalSummary; onMemory: () => void; onReopen: () => void }) {
   return (
-    <label className="flex items-center justify-between gap-3 text-ui">
-      <span className="text-muted-foreground">{label}</span>
-      {children}
-    </label>
-  )
-}
-
-function Pick({ value, options, onChange, slot, label }: { value: string; options: readonly (readonly [string, string])[]; onChange: (value: string) => void; slot?: string; label: string }) {
-  return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger size="sm" className="w-48" aria-label={label} data-slot={slot}><SelectValue /></SelectTrigger>
-      <SelectContent>
-        {options.map(([key, text]) => <SelectItem key={key} value={key}>{text}</SelectItem>)}
-      </SelectContent>
-    </Select>
-  )
-}
-
-/** The goal's ⚙ (prototype `goalMenu`): kind, what it does alone, merges, notifications, memory. */
-function GoalSettings({ manager, goal, open, onOpenChange, focusMerges, onMemory, onReopen }: {
-  manager: ManagerSummary
-  goal: GoalSummary
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  /** Opened from a merge proposal's ⚙: the Merges row is the one that matters. */
-  focusMerges: boolean
-  onMemory: () => void
-  onReopen: () => void
-}) {
-  const update = useUpdateGoal(manager.id, goal.id)
-  const patch = (next: Parameters<typeof update.mutate>[0]) => update.mutate(next, { onError: (error) => toast(errorText(error), { tone: 'danger' }) })
-  const settings = goal.settings ?? {}
-  const workspaceMerges = manager.mergeProposals ?? 'card'
-  return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverAnchor asChild>
-        <Button variant="ghost" size="icon-sm" aria-label="Goal settings" title="Goal settings" aria-expanded={open} data-slot="goal-settings" onClick={() => onOpenChange(!open)}>
-          <SettingsIcon aria-hidden="true" />
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label="More for this goal" title="More for this goal" data-slot="goal-more">
+          <EllipsisIcon aria-hidden="true" />
         </Button>
-      </PopoverAnchor>
-      <PopoverContent align="end" className="flex w-96 flex-col gap-2.5">
-        <p className="eyebrow text-soft-foreground">This goal</p>
-        <Row label="Kind">
-          <Pick label="Kind" value={goal.kind} onChange={(kind) => patch({ kind: kind as GoalSummary['kind'] })} options={[['once', 'One-off'], ['ongoing', 'Recurring']]} />
-        </Row>
-        <Row label="Does alone">
-          <Pick label="Does alone" value={settings.autonomy ?? 'inherit'} onChange={(autonomy) => patch({ settings: { ...settings, autonomy: autonomy as Settings['autonomy'] } })} options={Object.entries(AUTONOMY_LABEL)} />
-        </Row>
-        <div className={cn('-mx-2 rounded-lg px-2 py-1', focusMerges && 'bg-info/10 ring-1 ring-info/40')}>
-          <Row label="Merges">
-            <Pick
-              label="How merges are proposed"
-              slot="goal-merges"
-              value={settings.mergeProposals ?? 'inherit'}
-              onChange={(mergeProposals) => patch({ settings: { ...settings, mergeProposals: mergeProposals as Settings['mergeProposals'] } })}
-              options={[['inherit', `Like the workspace (${lower(MERGE_LABEL[workspaceMerges])})`], ...Object.entries(MERGE_LABEL)]}
-            />
-          </Row>
-          {focusMerges ? <p className="mt-1 text-meta text-muted-foreground">A chip is one line in the reply box; “Don’t propose” leaves merging to you on GitHub. Workspace settings set it for every goal.</p> : null}
-        </div>
-        <Row label="Notify me">
-          <Pick label="Notify me" value={settings.notifyMode ?? 'inherit'} onChange={(notifyMode) => patch({ settings: { ...settings, notifyMode: notifyMode as Settings['notifyMode'] } })} options={Object.entries(NOTIFY_LABEL)} />
-        </Row>
-        <div className="my-0.5 h-px bg-border" />
-        <Button variant="ghost" size="sm" className="justify-start" data-slot="goal-memory-open" onClick={() => { onOpenChange(false); onMemory() }}>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem data-slot="goal-memory-open" onSelect={onMemory}>
           <BrainIcon aria-hidden="true" />
           Goal memory{goal.memoryCount ? ` · ${goal.memoryCount}` : ''}
-        </Button>
+        </DropdownMenuItem>
         {goal.status === 'done' ? (
-          <Button variant="ghost" size="sm" className="justify-start" onClick={() => { onOpenChange(false); onReopen() }}>
+          <DropdownMenuItem onSelect={onReopen}>
             <RotateCcwIcon aria-hidden="true" />
             Reopen this goal
-          </Button>
+          </DropdownMenuItem>
         ) : null}
-      </PopoverContent>
-    </Popover>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
@@ -181,21 +122,25 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
   const goal = detail.data?.goal
   const tasks = useMemo(() => detail.data?.tasks ?? [], [detail.data])
   const messages = useGoalMessages(manager.id, goalId, Boolean(goal))
-  const goalMessages = useMemo(() => messages.data ?? [], [messages.data])
-  const decisions = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card')
+  const stored = useMemo(() => messages.data ?? [], [messages.data])
+  const goalMessages = useGoalThread(manager, goalId, stored)
+  const navigate = useNavigate()
+  const { projectId: taskProject, id: taskRun, view: taskViewParam } = useParams()
+  const openTask = taskProject && taskRun ? { projectId: taskProject, view: taskViewParam === 'changes' ? 'changes' as const : undefined } : null
+  const scope = useMemo(() => ({ workspaceId: manager.id, goalId }), [manager.id, goalId])
+  const decisions = useGoalDecisions(manager, tasks, stored, goal?.effectiveMergeProposals ?? 'card')
   const answered = useAnswered(decisions, goalId)
-  const send = useSendGoalMessage(manager.id, goalId)
   const decide = useGoalDecide(manager.id, goalId)
   const markDone = useMarkGoalDone(manager.id, goalId)
   const reopen = useReopenGoal(manager.id, goalId)
   const [panel, setPanel] = useState(!phone)
   const [allTasks, setAllTasks] = useState(false)
-  const [settings, setSettings] = useState<{ open: boolean; merges: boolean }>({ open: false, merges: false })
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [askResume, setAskResume] = useState(false)
   const memory = useGoalMemory(manager.id, goalId, memoryOpen)
   const memoryWrite = useGoalMemoryWrite(manager.id, goalId)
   useEffect(() => { setAllTasks(false) }, [goalId])
+  useEffect(() => { if (taskRun) setAllTasks(false) }, [taskRun])
 
   if (detail.isPending) return <ScreenLoading label="Loading goal…" />
   if (detail.isError && !(detail.error instanceof ApiError && detail.error.status === 404)) {
@@ -246,15 +191,10 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
         <ListIcon aria-hidden="true" />
         Tasks{tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
       </Button>
-      <GoalSettings
-        manager={manager}
-        goal={goal}
-        open={settings.open}
-        focusMerges={settings.merges}
-        onOpenChange={(open) => setSettings({ open, merges: open && settings.merges })}
-        onMemory={() => setMemoryOpen(true)}
-        onReopen={startReopen}
-      />
+      <GoalMore goal={goal} onMemory={() => setMemoryOpen(true)} onReopen={startReopen} />
+      <Button asChild variant="ghost" size="icon-sm" aria-label="Goal settings" title="Goal settings">
+        <Link to={goalSettingsHref(manager.id, goalId)} data-slot="goal-settings"><SettingsIcon aria-hidden="true" /></Link>
+      </Button>
     </>
   )
 
@@ -268,23 +208,27 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
       slot="new-view-goal-page"
       fill
     >
+      <GoalScopeContext.Provider value={scope}>
       <div data-slot="goal-page" className="flex min-h-0 flex-1">
         {phone && showPanel ? null : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {allTasks ? (
+            {openTask ? (
+              <GoalTaskView key={`${openTask.projectId}/${taskRun}`} projectId={openTask.projectId} view={openTask.view} backTo={goalPath(manager.id, goalId)} />
+            ) : allTasks ? (
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain"><AllTasksView tasks={tasks} onClose={() => setAllTasks(false)} /></div>
             ) : (
               <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} decide={decide} />
             )}
-            <div className="mx-auto w-full max-w-[860px] px-3 pb-3 md:px-6">
+            {/* An open task has its own composer: writing there reaches the task (scenario `goalchat`). */}
+            <div className={cn('mx-auto w-full max-w-[860px] px-3 pb-3 md:px-6', openTask && 'hidden')}>
               <GoalReplyBox
                 manager={manager}
                 goal={goal}
                 decisions={decisions}
                 answered={answered}
-                onSend={(text) => send.mutateAsync(text)}
+                onSend={(text) => sendToGoal(manager, goal, text)}
                 onDecide={decide}
-                onMergeSettings={() => setSettings({ open: true, merges: true })}
+                onMergeSettings={() => navigate(goalSettingsHref(manager.id, goalId))}
                 onReopen={startReopen}
               />
             </div>
@@ -300,6 +244,7 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
           />
         ) : null}
       </div>
+      </GoalScopeContext.Provider>
       <MemoryDialog
         manager={manager}
         open={memoryOpen}

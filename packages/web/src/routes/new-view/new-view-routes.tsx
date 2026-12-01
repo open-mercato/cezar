@@ -10,7 +10,7 @@ import { managerRowPreview } from '@/lib/managers'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
-import { DoneGoals } from './goal/done-goals'
+import { DoneGoalsPage } from './goal/done-goals'
 import { GoalPage } from './goal/goal-page'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
@@ -34,6 +34,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route path=":workspaceId" element={<WorkspaceScope page="brief" />} />
       <Route path=":workspaceId/goals/new" element={<WorkspaceScope page="new-goal" />} />
       <Route path=":workspaceId/goals/:goalId" element={<WorkspaceScope page="goal" />} />
+      <Route path=":workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={<WorkspaceScope page="goal" />} />
       <Route path=":workspaceId/routines" element={<WorkspaceScope page="routines" />} />
       <Route path=":workspaceId/done" element={<WorkspaceScope page="done" />} />
       <Route path=":workspaceId/settings" element={<WorkspaceScope page="settings" />} />
@@ -138,13 +139,7 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
     )
   }
   if (page === 'goal') return <GoalPage key={goalId} manager={workspace} goalId={goalId} back={upToWorkspace} />
-  if (page === 'done') {
-    return (
-      <NewViewPage title="Done goals" subtitle={workspace.name} back={upToWorkspace} slot="new-view-done-page">
-        <DoneGoals workspaceId={workspace.id} />
-      </NewViewPage>
-    )
-  }
+  if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
   return <WorkspaceSubPage workspace={workspace} page={page} />
 }
 

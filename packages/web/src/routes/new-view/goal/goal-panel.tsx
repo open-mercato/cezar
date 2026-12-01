@@ -1,5 +1,5 @@
 import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, SearchIcon, XIcon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { createContext, useContext, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
 import { ReferenceChip } from '@/components/reference-chip'
@@ -8,6 +8,7 @@ import { shortAge } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 
+import { goalTaskPath } from '../paths'
 import { TASK_STATE_META, type GoalTask } from './goal-data'
 
 const LIVE = new Set(['queued', 'in_progress', 'waiting_on_you'])
@@ -17,7 +18,18 @@ const newest = (a: GoalTask, b: GoalTask) => (a.lastActivityAt < b.lastActivityA
 const hay = (task: GoalTask) => `${task.title} ${task.prNumber ? `#${task.prNumber}` : ''} ${task.branch ?? ''}`.toLowerCase()
 
 /** Where a task opens: its changes when it has some, else its thread (the task view stays Classic's for now). */
-export const taskHref = (task: GoalTask) => `/p/${encodeURIComponent(task.projectId)}/tasks/${encodeURIComponent(task.runId)}${isCode(task) ? '/changes' : ''}`
+export function taskHref(task: GoalTask, scope?: GoalScope | null): string {
+  if (scope) return goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId, isCode(task) ? 'changes' : undefined)
+  return `/p/${encodeURIComponent(task.projectId)}/tasks/${encodeURIComponent(task.runId)}${isCode(task) ? '/changes' : ''}`
+}
+
+/** The goal a panel belongs to: its tasks open inside that goal's page (prototype `taskView`). */
+export interface GoalScope { workspaceId: string; goalId: string }
+export const GoalScopeContext = createContext<GoalScope | null>(null)
+const useTaskHref = () => {
+  const scope = useContext(GoalScopeContext)
+  return (task: GoalTask) => taskHref(task, scope)
+}
 
 function PrChip({ task }: { task: GoalTask }) {
   if (task.prNumber === undefined) return null
@@ -25,11 +37,12 @@ function PrChip({ task }: { task: GoalTask }) {
 }
 
 function TaskRow({ task }: { task: GoalTask }) {
+  const href = useTaskHref()
   return (
     <div data-slot="goal-panel-task" className="group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted">
       <TaskStateDot state={task.taskState} tooltip={false} className="mt-0.5" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <Link to={taskHref(task)} className="truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50" title={task.title}>
+        <Link to={href(task)} className="truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50" title={task.title}>
           {task.title}
         </Link>
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-muted-foreground">
@@ -134,6 +147,7 @@ function dayOf(iso: string, now = new Date()): string {
 
 /** Every task the goal ran, for the record (prototype `allTasksView()`): filters, search, by day. */
 export function AllTasksView({ tasks, onClose }: { tasks: readonly GoalTask[]; onClose: () => void }) {
+  const href = useTaskHref()
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(PAGE)
@@ -194,7 +208,7 @@ export function AllTasksView({ tasks, onClose }: { tasks: readonly GoalTask[]; o
               {head}
               <div className="relative flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-muted">
                 <TaskStateDot state={task.taskState} />
-                <Link to={taskHref(task)} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{task.title}</Link>
+                <Link to={href(task)} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{task.title}</Link>
                 <span className="relative z-10 empty:hidden"><PrChip task={task} /></span>
                 <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
               </div>

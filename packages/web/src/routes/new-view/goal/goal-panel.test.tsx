@@ -63,6 +63,12 @@ describe('GoalPanel', () => {
     expect(taskHref(task({ projectId: 'a b', runId: 'r1', prNumber: 1 }))).toBe('/p/a%20b/tasks/r1/changes')
     expect(taskHref(task({ projectId: 'alpha', runId: 'r2' }))).toBe('/p/alpha/tasks/r2')
   })
+
+  it('opens a task inside its goal page when the panel knows its goal', () => {
+    const scope = { workspaceId: 'ws', goalId: 'g1' }
+    expect(taskHref(task({ projectId: 'alpha', runId: 'r1', prNumber: 1 }), scope)).toBe('/ws/ws/goals/g1/tasks/alpha/r1/changes')
+    expect(taskHref(task({ projectId: 'alpha', runId: 'r2' }), scope)).toBe('/ws/ws/goals/g1/tasks/alpha/r2')
+  })
 })
 
 describe('AllTasksView', () => {

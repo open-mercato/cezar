@@ -5,6 +5,7 @@ import { Link } from 'react-router'
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 
+import { NewViewPage, useWorkspaceCrumb } from '../new-view-shell'
 import { goalPath } from '../paths'
 import { useGoalList, type GoalSummary } from './goal-data'
 
@@ -59,5 +60,15 @@ export function DoneGoals({ workspaceId }: { workspaceId: string }) {
         </section>
       ))}
     </div>
+  )
+}
+
+/** `/ws/:id/done`: the shell's sub-page header ("‹ Overview · Done goals") over the list. */
+export function DoneGoalsPage({ workspaceId, back }: { workspaceId: string; back: { to: string; label: string } }) {
+  const crumb = useWorkspaceCrumb(workspaceId, 'Done goals')
+  return (
+    <NewViewPage {...crumb} back={back} slot="new-view-done-page">
+      <DoneGoals workspaceId={workspaceId} />
+    </NewViewPage>
   )
 }
