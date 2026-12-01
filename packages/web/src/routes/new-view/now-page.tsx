@@ -111,7 +111,7 @@ export function NowPage() {
           ) : null}
           {onBackup.map((workspace) => <BackupRow key={workspace.id} workspace={workspace} phone={phone} />)}
           {live.map((entry, position) => phone ? (
-            <SwipeRow key={entry.item.key} target={itemTarget(entry.item)} actions={triage} hint={position === 0}>
+            <SwipeRow grip={false} key={entry.item.key} target={itemTarget(entry.item)} actions={triage} hint={position === 0}>
               <PhoneAttentionRow entry={entry} />
             </SwipeRow>
           ) : (
@@ -156,7 +156,7 @@ export function NowPage() {
           ) : null}
           <ProbablyDoneGroup count={settled.length} onDismissAll={() => triage.dismissAll(settled.map((entry) => itemTarget(entry.item, shortLabel(entry.item.title))))}>
             {settled.map((entry) => phone
-              ? <SwipeRow key={entry.item.key} target={itemTarget(entry.item)} actions={triage}><PhoneAttentionRow entry={entry} /></SwipeRow>
+              ? <SwipeRow grip={false} key={entry.item.key} target={itemTarget(entry.item)} actions={triage}><PhoneAttentionRow entry={entry} /></SwipeRow>
               : <AttentionRow key={entry.item.key} item={entry.item} actions={attentionActions} triage={triage} source={sourceOf(entry)} />)}
           </ProbablyDoneGroup>
         </div>
