@@ -231,7 +231,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   }
 
   const removeProject = (projectId: string) => {
-    if (isAllProjects) return
+    if (workspace.projects === 'all') return
     const next = workspace.projects.filter((id) => id !== projectId)
     if (next.length === 0) return
     patchWorkspace({ projects: next })
@@ -570,7 +570,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
                       {backup.model ? ` · ${backup.model}` : ''}
                       {backup.agentProfile ? ` (${backup.agentProfile})` : ''}
                     </span>
-                    {workspace.activeSlot === index + 1 ? (
+                    {workspace.activeAgent?.agent.slot === index + 1 ? (
                       <span className="font-medium text-foreground">in use now</span>
                     ) : null}
                   </div>
@@ -595,7 +595,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
             </div>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              {workspace.activeSlot && workspace.activeSlot > 0 ? (
+              {(workspace.activeAgent?.agent.slot ?? 0) > 0 ? (
                 <Button
                   type="button"
                   variant="outline"
@@ -718,8 +718,8 @@ function WorkflowsSettingsSection({
   const routineCounts = useMemo(() => {
     const counts = new Map<string, number>()
     for (const routine of routinesQuery.data?.routines ?? []) {
-      if (routine.workflow) {
-        counts.set(routine.workflow, (counts.get(routine.workflow) ?? 0) + 1)
+      if (routine.target.kind === 'run-task') {
+        counts.set(routine.target.workflow, (counts.get(routine.target.workflow) ?? 0) + 1)
       }
     }
     return counts

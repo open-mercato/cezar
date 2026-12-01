@@ -281,7 +281,7 @@ function WorkflowReadView({
   // Routines in this workspace using this workflow
   const routinesQuery = useWorkspaceRoutines(workspace?.id)
   const usedByRoutines = useMemo(
-    () => (routinesQuery.data?.routines ?? []).filter((routine) => routine.workflow === workflow.name),
+    () => (routinesQuery.data?.routines ?? []).filter((routine) => routine.target.kind === 'run-task' && routine.target.workflow === workflow.name),
     [routinesQuery.data?.routines, workflow.name],
   )
 
@@ -426,10 +426,10 @@ function WorkflowReadView({
                         to={routinesPath(workspace.id)}
                         className="underline decoration-border underline-offset-4 hover:decoration-foreground"
                       >
-                        {routine.title}
+                        {routine.name}
                       </Link>
                     ) : (
-                      routine.title
+                      routine.name
                     )}
                     {idx < usedByRoutines.length - 1 ? ',' : ''}
                   </span>
