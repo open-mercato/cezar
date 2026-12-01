@@ -16,11 +16,7 @@ import { basename, dirname, join, resolve as resolvePath } from 'node:path';
 import {
   parseAskMarker,
   parseAskMarkerResult,
-<<<<<<< HEAD
-=======
   askMarkerAttempted,
-  stripAskCloseMarkers,
->>>>>>> fd1f189 (fix(ask): treat only a trailing CEZ:ASK line as a card attempt (#2589))
   stripAskMarker,
   type AskMarkerParseResult,
   type AskRequest,
