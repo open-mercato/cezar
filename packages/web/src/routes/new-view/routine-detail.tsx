@@ -15,7 +15,7 @@ import type { CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
-import { ASK_EVERY, TASK_EVERY, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
+import { ASK_EVERY, TASK_EVERY, askEvery, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
 import { RunStrip, cut } from './routines-page'
 import { everyText, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type WorkspaceRoutines } from './routines-source'
 
@@ -141,19 +141,21 @@ function RoutineDetail({ workspace, routine, actions, attention, onClose, onShow
           </div>
         ) : null}
         <Sentence routine={routine} />
-        {routine.pending ? null : (
-          <div className="flex items-center gap-2">
-            <Switch checked={routine.on} disabled={actions.busy || !!workspace.inactive && routine.source.kind === 'job'} onCheckedChange={(on) => void act(() => actions.setOn(routine, on))} aria-label="On or paused" />
-            <span className="text-meta text-muted-foreground">{routine.on ? 'On' : 'Paused'}</span>
-            <span className="flex-1" />
-            {routine.canRunNow ? <Button size="sm" variant="ghost" disabled={actions.busy} onClick={() => void act(() => actions.runNow(routine), 'Started a run.')}><PlayIcon aria-hidden="true" />Run now</Button> : null}
-            <Button size="sm" variant={armed === 'delete' ? 'destructive' : 'ghost'} disabled={actions.busy} onClick={() => {
-              if (armed !== 'delete') return setArmed('delete')
-              setArmed(null)
-              void act(async () => { await actions.remove(routine); onClose() }, `Deleted “${routine.title}”. Its past runs stay in All tasks.`)
-            }}>{armed === 'delete' ? 'Press again to delete' : 'Delete'}</Button>
-          </div>
-        )}
+        <div className="flex items-center gap-2">
+          {routine.pending ? null : (
+            <>
+              <Switch checked={routine.on} disabled={actions.busy || !!workspace.inactive && routine.source.kind === 'job'} onCheckedChange={(on) => void act(() => actions.setOn(routine, on))} aria-label="On or paused" />
+              <span className="text-meta text-muted-foreground">{routine.on ? 'On' : 'Paused'}</span>
+            </>
+          )}
+          <span className="flex-1" />
+          {routine.canRunNow && !routine.pending ? <Button size="sm" variant="ghost" disabled={actions.busy} onClick={() => void act(() => actions.runNow(routine), 'Started a run.')}><PlayIcon aria-hidden="true" />Run now</Button> : null}
+          <Button size="sm" variant={armed === 'delete' ? 'destructive' : 'ghost'} disabled={actions.busy} onClick={() => {
+            if (armed !== 'delete') return setArmed('delete')
+            setArmed(null)
+            void act(async () => { await actions.remove(routine); onClose() }, `Deleted “${routine.title}”. Its past runs stay in All tasks.`)
+          }}>{armed === 'delete' ? 'Press again to delete' : 'Delete'}</Button>
+        </div>
         {routine.what.kind === 'task' && routine.source.kind === 'automation' ? <WorkflowBlock projectId={routine.source.projectId} name={routine.what.workflow} /> : (
           <p className="text-meta text-muted-foreground">Answered by {workspace.name}’s manager as its own turn: no task and no worktree.</p>
         )}
@@ -349,7 +351,7 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
   const pickKind = (next: 'ask' | 'task') => {
     setKind(next)
     // Manager jobs only repeat every N minutes.
-    if (next === 'ask' && when.k !== 'every') setWhen({ k: 'every', minutes: 240 })
+    if (next === 'ask') setWhen(when.k === 'every' ? { k: 'every', minutes: askEvery(when.minutes) } : { k: 'every', minutes: 240 })
     if (next === 'task' && when.k === 'every') setWhen({ k: 'every', minutes: taskEvery(when.minutes) })
     if (next === 'ask') setReport('every')
   }

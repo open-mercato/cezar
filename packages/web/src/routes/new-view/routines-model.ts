@@ -17,9 +17,17 @@ export type When =
 export const ASK_EVERY = [15, 30, 60, 120, 240, 360, 720, 1440]
 export const TASK_EVERY = SCHEDULE_HOURS_OPTIONS.map((hours) => hours * 60)
 
+const closest = (options: readonly number[], minutes: number) =>
+  options.reduce((best, option) => (Math.abs(option - minutes) < Math.abs(best - minutes) ? option : best))
+
 /** The allowed automation interval closest to `minutes` (an "every day" job has no `hours` twin). */
 export function taskEvery(minutes: number): number {
-  return TASK_EVERY.reduce((best, option) => (Math.abs(option - minutes) < Math.abs(best - minutes) ? option : best))
+  return closest(TASK_EVERY, minutes)
+}
+
+/** The manager-job interval closest to `minutes` (a 3-hour automation has no job twin). */
+export function askEvery(minutes: number): number {
+  return closest(ASK_EVERY, minutes)
 }
 
 export function scheduleOf(when: When): AutomationSchedule {
@@ -40,6 +48,7 @@ export interface Week {
 }
 
 export function weekOf(routine: Routine, now = Date.now()): Week {
+  if (routine.week) return { runs: routine.runs7d, ...routine.week }
   const week: Week = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0 }
   for (const run of routine.runs) {
     if (now - Date.parse(run.at) > WEEK_MS) continue

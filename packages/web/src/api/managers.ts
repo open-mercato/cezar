@@ -443,6 +443,10 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     if (!parsed.success) return
     const { managerId, goalId } = parsed.data
     let message = parsed.data.message
+    // A job's run is its assistant message (routines read model): its start and its end repaint Routines.
+    if (message.kind === 'assistant' && message.turn === 'job') {
+      void queryClient.invalidateQueries({ queryKey: ['workspace', 'managers', managerId, 'routines'] })
+    }
     if (message.kind === 'assistant') {
       if (message.streaming) {
         // The stream is ordered: a full frame already holds every delta sent before it.

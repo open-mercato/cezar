@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   ASK_EVERY,
   achievedLine,
+  askEvery,
   attentionOf,
   findOverlaps,
   groupRoutines,
@@ -171,5 +172,22 @@ describe('groups', () => {
   it('treats a link to an unknown goal as unlinked', () => {
     const groups = groupRoutines([automation('a', { goalId: 'gone' })], [])
     expect(groups.map((group) => group.key)).toEqual(['project:p1'])
+  })
+})
+
+describe('the read model week tallies', () => {
+  it('counts the whole week, not just the newest runs loaded', () => {
+    const busy = automation('a', { runs7d: 40, week: { done: 20, nothing: 5, cancelled: 15, failed: 0 }, runs: [run('done', 1)] })
+    expect(weekOf(busy, NOW)).toEqual({ runs: 40, done: 20, nothing: 5, cancelled: 15, failed: 0 })
+    expect(attentionOf(busy, [], NOW)?.short).toBe('38% cancelled')
+  })
+})
+
+describe('askEvery', () => {
+  it('snaps an automation interval to a manager-job interval', () => {
+    expect(askEvery(180)).toBe(120)
+    expect(askEvery(480)).toBe(360)
+    expect(askEvery(240)).toBe(240)
+    expect(ASK_EVERY).toContain(askEvery(700))
   })
 })

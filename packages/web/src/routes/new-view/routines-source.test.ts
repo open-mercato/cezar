@@ -1,10 +1,19 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { createElement, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
+import { unlinkRoutineFromGoal } from '@/api/goals'
+import { updateManager } from '@/api/managers'
+import { createQueryClient } from '@/api/query-client'
+import type { ManagerJob, ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
 
 import { subscribeKeptApart, writeKeptApart } from './routines-model'
 import { routinesNavLabel } from './routines-nav'
-import { routineFromReadModel } from './routines-source'
+import { routineFromReadModel, useRoutineActions } from './routines-source'
+
+vi.mock('@/api/managers', async (importOriginal) => ({ ...(await importOriginal<object>()), updateManager: vi.fn(async () => ({})) }))
+vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), unlinkRoutineFromGoal: vi.fn(async () => ({})), linkRoutineToGoal: vi.fn(async () => ({})) }))
 
 const workspace = { id: 'm1', name: 'Shop', jobs: [], connectedProjectIds: ['p1'] } as unknown as ManagerSummary
 const names = new Map([['p1', 'Shop']])
@@ -80,5 +89,42 @@ describe('subscribeKeptApart', () => {
     unsubscribe()
     writeKeptApart(new Set(['a+b', 'c+d']))
     expect(listener).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('useRoutineActions', () => {
+  afterEach(() => {
+    cleanup()
+    vi.mocked(updateManager).mockClear()
+    vi.mocked(unlinkRoutineFromGoal).mockClear()
+  })
+
+  const jobs: ManagerJob[] = ['a', 'b', 'c'].map((id) => ({ id, name: id, prompt: 'same', everyMinutes: 60, enabled: true, lastRunAt: '2026-12-01T09:00:00Z' }))
+  const withJobs = { ...workspace, jobs } as ManagerSummary
+  const routineOf = (id: string, goalId: string | null = null) => routineFromReadModel(jobRoutine({ id: `job:${id}`, source: { kind: 'manager-job', managerId: 'm1', jobId: id }, enabled: true, goalId }), withJobs, names)
+
+  function actions() {
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children)
+    return renderHook(() => useRoutineActions(withJobs), { wrapper }).result.current
+  }
+
+  it('keeps every pause when a merge pauses several jobs from one render', async () => {
+    const { setOn } = actions()
+    await act(async () => {
+      await setOn(routineOf('b'), false)
+      await setOn(routineOf('c'), false)
+    })
+    const last = vi.mocked(updateManager).mock.calls.at(-1)?.[1] as { jobs: ManagerJob[] }
+    expect(last.jobs.map((job) => [job.id, job.enabled])).toEqual([['a', true], ['b', false], ['c', false]])
+    expect(last.jobs.every((job) => job.lastRunAt === undefined)).toBe(true)
+  })
+
+  it('unlinks a goal-linked routine before deleting it', async () => {
+    const { remove } = actions()
+    await act(async () => { await remove(routineOf('b', 'g1')) })
+    expect(unlinkRoutineFromGoal).toHaveBeenCalledWith('m1', 'g1', 'job:b')
+    const last = vi.mocked(updateManager).mock.calls.at(-1)?.[1] as { jobs: ManagerJob[] }
+    expect(last.jobs.map((job) => job.id)).toEqual(['a', 'c'])
   })
 })

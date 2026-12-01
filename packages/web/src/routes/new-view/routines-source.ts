@@ -7,7 +7,7 @@
  * automations routes the read model is built over.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 
 import { cez, unwrap } from '@/api/client'
 import { goalQueryKeys, linkRoutineToGoal, unlinkRoutineFromGoal, useWorkspaceRoutines as useRoutineReadModel } from '@/api/goals'
@@ -82,6 +82,8 @@ export interface Routine {
   nextRunAt?: string
   /** Runs in the last 7 days. */
   runs7d: number
+  /** The read model's tallies over every run of the week; `runs` holds only the newest few. */
+  week?: { done: number; nothing: number; cancelled: number; failed: number }
   /** Newest first. */
   runs: RoutineRun[]
   canRunNow: boolean
@@ -179,6 +181,7 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     triggerKind: routine.trigger.kind,
     ...(routine.nextRunAt ? { nextRunAt: routine.nextRunAt } : {}),
     runs7d: routine.week.runs,
+    week: { done: routine.week.done, nothing: routine.week.nothing, cancelled: routine.week.cancelled, failed: routine.week.failed },
     runs: routine.runs.map((run) => ({
       id: run.id,
       at: run.at,
@@ -256,8 +259,15 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
     await queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
     await queryClient.invalidateQueries({ queryKey: managerKeys.all })
   }
-  const saveJobs = (jobs: ManagerJob[]) =>
-    updateManager(workspace.id, { jobs: jobs.map(({ lastRunAt: _last, ...job }) => job) })
+  // Writes replace the whole list: each builds on the last one sent, so a merge pausing several jobs
+  // in a row does not undo its own earlier pauses from a render-time `workspace.jobs`.
+  const jobsRef = useRef(workspace.jobs)
+  useEffect(() => { jobsRef.current = workspace.jobs }, [workspace.jobs])
+  const saveJobs = async (update: (jobs: readonly ManagerJob[]) => ManagerJob[]) => {
+    const jobs = update(jobsRef.current)
+    jobsRef.current = jobs
+    await updateManager(workspace.id, { jobs: jobs.map(({ lastRunAt: _last, ...job }) => job) })
+  }
 
   const mutation = useMutation({
     mutationFn: async (work: () => Promise<unknown>) => work(),
@@ -269,7 +279,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
     setOn: (routine, on) => run(async () => {
       if (routine.source.kind === 'job') {
         const id = routine.source.job.id
-        await saveJobs(workspace.jobs.map((job) => (job.id === id ? { ...job, enabled: on } : job)))
+        await saveJobs((jobs) => jobs.map((job) => (job.id === id ? { ...job, enabled: on } : job)))
       } else {
         const { projectId, automationId } = routine.source
         const p = { projectId, id: encodeURIComponent(automationId) }
@@ -288,7 +298,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       if (routine.goalId) await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
       if (routine.source.kind === 'job') {
         const id = routine.source.job.id
-        await saveJobs(workspace.jobs.filter((job) => job.id !== id))
+        await saveJobs((jobs) => jobs.filter((job) => job.id !== id))
       } else {
         const { projectId, automationId } = routine.source
         const res = await cez.api.v1.p[':projectId'].automations[':id'].$delete({ param: { projectId, id: encodeURIComponent(automationId) }, query: {} })
@@ -298,7 +308,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
     }),
     createJob: (input) => run(async () => {
       const id = `job-${Date.now().toString(36)}`
-      await saveJobs([...workspace.jobs, { id, name: input.name, prompt: input.prompt, everyMinutes: input.everyMinutes, enabled: false }])
+      await saveJobs((jobs) => [...jobs, { id, name: input.name, prompt: input.prompt, everyMinutes: input.everyMinutes, enabled: false }])
       await refresh()
       return `job:${id}`
     }),
