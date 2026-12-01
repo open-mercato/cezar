@@ -14,7 +14,7 @@ import type { GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client
 
 import { NewViewPage } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
-import { doneGoalsPath, goalPath, rememberedWorkspace, rememberWorkspace, workspacePath } from './paths'
+import { doneGoalsPath, goalPath, NEW_VIEW_WELCOME, rememberedWorkspace, rememberWorkspace, workspacePath } from './paths'
 
 /** "Next: your answer" while a goal's tasks wait on you (the prototype names the step; the read model counts them). */
 export function goalNextLine(goal: Pick<GoalSummary, 'waitingTaskCount'>): string | null {
@@ -75,7 +75,7 @@ export function PhoneWorkspaces({ workspaces }: { workspaces: readonly ManagerSu
           </li>
         ))}
       </ul>
-      <Link to="/manager/new" className="mt-3 flex min-h-11 items-center gap-2 self-start rounded-md px-2 text-ui text-soft-foreground hover:text-foreground">
+      <Link to={NEW_VIEW_WELCOME} className="mt-3 flex min-h-11 items-center gap-2 self-start rounded-md px-2 text-ui text-soft-foreground hover:text-foreground">
         <PlusIcon className="size-4" aria-hidden="true" />
         New workspace
       </Link>

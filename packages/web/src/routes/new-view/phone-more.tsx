@@ -2,6 +2,7 @@ import { BotIcon, ChevronRightIcon, ListChecksIcon, PlusIcon, RepeatIcon, Search
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 
+import { useSetupAvailability } from '@/api/new-view-setup'
 import { openCommandPalette } from '@/components/command-palette'
 import { useHostTransport } from '@/api/host-usage'
 import { useHealth } from '@/api/queries'
@@ -10,7 +11,7 @@ import { ThemeToggle } from '@/components/theme-toggle'
 
 import { NewViewPage } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
-import { NEW_VIEW_SETUP, rememberedWorkspace, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
 
 // Prototype `.pmore`: one row per destination, a hairline under each, a chevron on the right
@@ -38,6 +39,8 @@ function Row({ icon, children, to, onClick, slot, chevron = true }: { icon: Reac
  */
 export function PhoneMore() {
   const switchView = useSwitchView()
+  // F7's review: offer the setup only while it can run.
+  const setupOn = useSetupAvailability() === 'on'
   // The meters sample this computer; a hosted cockpit reads them from Settings instead.
   const local = useHostTransport() === 'local'
   // Settings hides its phones section without pairing (`CEZ_RELAY=0`), so the row would land elsewhere.
@@ -63,11 +66,11 @@ export function PhoneMore() {
         <Row icon={<SlidersHorizontalIcon aria-hidden="true" />} to={workspaceSettingsPath(workspace.id)}>Settings for {workspace.name}</Row>
       ) : null}
       <Row icon={<SettingsIcon aria-hidden="true" />} to="/settings/global">Global settings</Row>
-      <Row icon={<PlusIcon aria-hidden="true" />} to="/manager/new">New workspace</Row>
+      <Row icon={<PlusIcon aria-hidden="true" />} to={NEW_VIEW_WELCOME}>New workspace</Row>
       {phonePairing ? (
         <Row icon={<SmartphoneIcon aria-hidden="true" />} to="/settings/global/phones" slot="more-phone">Your phone</Row>
       ) : null}
-      <Row icon={<RepeatIcon aria-hidden="true" />} to={NEW_VIEW_SETUP} slot="more-setup">First-visit setup</Row>
+      {setupOn ? <Row icon={<RepeatIcon aria-hidden="true" />} to={NEW_VIEW_SETUP} slot="more-setup">First-visit setup</Row> : null}
       <div className="mt-4 px-1">
         <p className="mb-2 text-label text-soft-foreground">Theme</p>
         <ThemeToggle full />
