@@ -1,7 +1,7 @@
 # Implementation map: manager workspace (the new view)
 
 For each prototype screen: what to reuse in the cockpit, what is new, and which stack PR owns it. Paths are from
-`origin/main` on 3 Dec 2026; `web/` means `packages/web/src/`, `server/` means `packages/cezar/src/server/`,
+`origin/main` on 1 Dec 2026; `web/` means `packages/web/src/`, `server/` means `packages/cezar/src/server/`,
 `contract/` means `packages/contract/src/`. Scenario ids open in the prototype as `manager-goals-desktop.html#uc=<id>`.
 
 The stack below is a proposal. `STACK.md` on `cez/new-view-preview` is authoritative once it exists; when it differs,
@@ -63,7 +63,7 @@ Scenarios: `ob-tasks`, `narrow`, `newws`, `settings`, `goalmemory`.
 Reuse
 - Managers: `packages/cezar/src/managers/` (`engine.ts` `ManagerEngine`, `store.ts` `ManagerStore` incl. jobs,
   `snapshot.ts`, `questions.ts`, `memory.ts`, `task-reports.ts`, `automation-reports.ts`), routes under
-  `/api/v1/workspace/managers` (`server/server.ts` ~l. 9715), contract `contract/managers.ts`.
+  `/api/v1/workspace/managers` (`server/server.ts` ~l. 9716), contract `contract/managers.ts`.
 - Projects registry: `GET/POST/PATCH/DELETE /api/v1/projects`, contract `contract/projects.ts`;
   `web/components/project-switcher.tsx`, `web/routes/settings/projects-section.tsx`.
 
@@ -73,10 +73,16 @@ New
 - A goal runs on a manager: reuse `ManagerEngine` per goal (one manager per goal, or a goal id on the manager) so chat,
   decisions, memory and task follow-ups come for free. Existing managers show as goals in the smallest workspace whose
   projects cover them (prototype `narrow`) [manager-as-goal].
+- Cost: managers default to a 15-minute watch cadence and follow-up turns (AGENTS.md, managers, pending ratification),
+  so one manager per goal multiplies unattended spend by the number of goals. Prefer a goal id on the workspace's one
+  manager; if goals get their own managers, they start with `cronMinutes: 0` and `followUp: false` [goal-manager-cost].
 - Contract `contract/workspaces.ts`: `workspaceSchema`, `goalSchema`, inputs; routes `/api/v1/workspace/spaces[/:id]`,
   `/api/v1/workspace/spaces/:id/goals[/:goalId]` (names to settle in S2).
 - Tasks need a goal link: optional `goalId` on the run record (`runs.json`, field optional so old files parse;
   `contract/runs.ts`).
+- Compatibility: every new route is inventoried in `BACKWARD_COMPATIBILITY.md` §2 and covered by `contract-parity*.test.ts`;
+  new run fields (`goalId`, `closedReason`) stay optional. “Workspace” already names `~/.cezar` config and the
+  `/api/v1/workspace/*` routes, so the entity's name is open [ws-name].
 
 ## 3. Goal page · S3
 

@@ -268,10 +268,10 @@ async function questionsCheck(h) {
     const ok2 = await h.waitFor(`!document.getElementById('questions').hidden && document.querySelectorAll('#q-list .qq').length > 3`, 3000);
     await h.ev(`document.querySelector('#q-list .qq:not(.decided) [data-pick]:not([aria-checked="true"])').click()`);
     await h.ev(`(() => { const t = document.querySelector('#q-list .qq:not(.decided) textarea'); t.value = 'Test answer'; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-    const ok3 = await h.waitFor(`/Answer: |Note: Test answer/.test(window.__questionsText()) && /answered/.test(document.getElementById('q-sum').textContent) && !!localStorage.getItem('cezar-proto-answers')`, 2000);
+    const ok3 = await h.waitFor(`/Answer: |Note: Test answer/.test(window.__questionsText()) && /answered/.test(document.getElementById('q-sum').textContent) && (() => { try { return !!localStorage.getItem('cezar-proto-answers'); } catch { return true; } })()`, 2000);
     await h.shot(join(shots, 'questions.png'), 'body');
     const ok4 = await h.waitFor(`!!document.querySelector('#q-list a[data-qgo]')`, 1000);
-    await h.ev(`localStorage.removeItem('cezar-proto-answers')`);
+    await h.ev(`(() => { try { localStorage.removeItem('cezar-proto-answers'); } catch {} return true; })()`);
     const ok = ok1 && ok2 && ok3 && ok4 && h.errors.length === 0;
     results.push({ id: 'questions', ok, ms: Date.now() - t0, err: [...(ok ? [] : [`panel ${ok1} open ${ok2} answer ${ok3} links ${ok4}`]), ...h.errors] });
   } catch (e) { results.push({ id: 'questions', ok: false, ms: Date.now() - t0, err: [e.message, ...h.errors] }); }

@@ -89,7 +89,8 @@ Workspace setting with a per-goal override; every proposal can be dismissed.
 - scenario: task-states
 - from: prototype (2 Dec)
 - status: open
-Closed after inactivity is not a failure and can be reopened.
+Closed after inactivity is not a failure and can be reopened. It is a task status and is separate from `worktreeIdleDays`
+(also 7 days), which only reclaims the worktree directory and leaves the status alone.
 
 ## waiting-on-you · Which tasks count as waiting on you?
 - default: Only when an open question, review or draft names the task
@@ -122,3 +123,19 @@ A routine run links to its post; very old posts may no longer be in the chat tha
 - from: review of PR #2596
 - status: open
 The new view promises nothing is migrated away, so a stored conversion would need a migration and a way back to Classic.
+
+## goal-manager-cost · Does each goal get its own manager?
+- default: No: a goal id on the workspace's one manager
+- options: No: a goal id on the workspace's one manager | Yes, with watch cadence and follow-ups off by default | Yes, with the managers' defaults
+- scenario: narrow
+- from: review of PR #2596
+- status: open
+Managers run a 15-minute watch cadence and follow-up turns by default; one per goal multiplies that unattended spend.
+
+## ws-name · What is the new workspace entity called in code and routes?
+- default: Workspace in the UI; `spaces` in the API and store
+- options: Workspace in the UI; `spaces` in the API and store | Rename it everywhere (for example Area) | Reuse “workspace” and rename the existing config
+- scenario: newws
+- from: review of PR #2596
+- status: open
+“Workspace” already names `~/.cezar` config and `/api/v1/workspace/*`; a second meaning invites mistakes.
