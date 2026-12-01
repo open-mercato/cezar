@@ -1,5 +1,5 @@
 import { ArrowUpIcon, BotIcon, CheckIcon, FolderIcon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { createGoal, sendGoalMessage } from '@/api/goals'
 import { useCreateManager } from '@/api/managers'
@@ -131,6 +131,9 @@ export function GoalStep({
   const [busy, setBusy] = useState(false)
   const [allFound, setAllFound] = useState(false)
   const [registering, setRegistering] = useState<string | null>(null)
+  // A double Enter must not make two workspaces, and a retry after a failed goal reuses the one made.
+  const inFlight = useRef(false)
+  const madeManager = useRef<{ id: string; name: string } | null>(null)
 
   // Default: the project cezar was started in (prototype: storefront ticked).
   const chosen = picked ?? (projects.data ? usable.filter((p) => p.id === projects.data!.bootProject).map((p) => p.id) : [])
@@ -158,14 +161,16 @@ export function GoalStep({
   }
 
   async function start() {
+    if (inFlight.current) return
     const outcome = text.trim()
     if (!outcome) return setError('Describe the goal in a few words first.')
     if (chosen.length === 0) return setError('Pick at least one project.')
     setError('')
+    inFlight.current = true
     setBusy(true)
     try {
       const branches = Object.fromEntries(chosen.flatMap((id) => (branch[id] ? [[id, branch[id]!]] : [])))
-      const manager = await createManager.mutateAsync({
+      const manager = madeManager.current ?? await createManager.mutateAsync({
         name: workspaceName.slice(0, 80),
         instructions: '',
         projects: chosen,
@@ -174,6 +179,7 @@ export function GoalStep({
         // The pick is both the workspace's own agent and the one its tasks run on.
         ...(agentChoice ? { runner: agentChoice.provider, taskRunner: agentChoice.provider, ...(agentChoice.profileId ? { agentProfile: agentChoice.profileId } : {}) } : {}),
       })
+      madeManager.current = { id: manager.id, name: manager.name }
       const { goal } = await createGoal(manager.id, {
         title: goalTitle(outcome),
         kind: kindOf(outcome),
@@ -184,6 +190,8 @@ export function GoalStep({
       await sendGoalMessage(manager.id, goal.id, { text: outcome }).catch(() => undefined)
       // Started fresh: the first-visit review never offers to regroup this workspace's tasks.
       await skipSetup.mutateAsync().catch(() => undefined)
+      // Stays in flight: the step leaves on `onDone`, and a late Enter must not start a second one.
+      madeManager.current = null
       onDone({
         workspaceId: manager.id,
         workspaceName: manager.name,
@@ -195,6 +203,7 @@ export function GoalStep({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not start. Try again.')
       setBusy(false)
+      inFlight.current = false
     }
   }
 

@@ -10,7 +10,7 @@ import { managerRowPreview } from '@/lib/managers'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
-import { useSetupPlan } from '@/api/new-view-setup'
+import { useSetupAvailability, useSetupPlan } from '@/api/new-view-setup'
 
 import { DoneGoalsPage } from './goal/done-goals'
 import { NewViewFirstRun } from './first-run'
@@ -102,7 +102,7 @@ function NewViewHome() {
         ))}
       </ul>
       <Button asChild variant="outline" className="mt-4 self-start">
-        <Link to="/manager/new"><PlusIcon aria-hidden="true" />New workspace</Link>
+        <Link to={NEW_VIEW_WELCOME}><PlusIcon aria-hidden="true" />New workspace</Link>
       </Button>
     </NewViewPage>
   )
@@ -204,6 +204,7 @@ function Coming({ title, text, children }: { title: string; text: string; childr
 /** The phone's More tab (prototype `phoneMore()`): the view switch first, then settings and theme. */
 function MoreTab() {
   const switchView = useSwitchView()
+  const setupOn = useSetupAvailability() === 'on'
   const row = 'flex min-h-12 w-full items-center gap-3 rounded-xl px-2 text-left text-ui hover:bg-muted'
   return (
     <NewViewPage title="More" slot="new-view-more-tab">
@@ -214,7 +215,7 @@ function MoreTab() {
           <span className="block text-meta text-muted-foreground">You can come back any time</span>
         </span>
       </button>
-      <Link to={NEW_VIEW_SETUP} className={row} data-slot="more-setup"><RepeatIcon className="size-[18px]" aria-hidden="true" />First-visit setup</Link>
+      {setupOn ? <Link to={NEW_VIEW_SETUP} className={row} data-slot="more-setup"><RepeatIcon className="size-[18px]" aria-hidden="true" />First-visit setup</Link> : null}
       <Link to="/settings/global/agents" className={row}><SparklesIcon className="size-[18px]" aria-hidden="true" />Agents and accounts</Link>
       <Link to="/settings/global" className={row}><SettingsIcon className="size-[18px]" aria-hidden="true" />Settings</Link>
       <div className="mt-4 px-2">

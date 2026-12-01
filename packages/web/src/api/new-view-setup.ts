@@ -24,8 +24,15 @@ export async function getSetupPlan(opts?: { signal?: AbortSignal }): Promise<Set
   return unwrap(await setup().$get({}, { init: { signal: opts?.signal } }), PATH)
 }
 
+/** Whether the plan can be read at all: it lives with managers (`unknown` while health loads). */
+export function useSetupAvailability(): 'on' | 'off' | 'unknown' {
+  const health = useHealth().data
+  if (!health) return 'unknown'
+  return health.capabilities.managers === true ? 'on' : 'off'
+}
+
 export function useSetupPlan(enabled = true) {
-  const managers = useHealth().data?.capabilities.managers === true
+  const managers = useSetupAvailability() === 'on'
   return useQuery({
     queryKey: setupQueryKey,
     queryFn: ({ signal }) => getSetupPlan({ signal }),
@@ -38,10 +45,11 @@ function useSetupMutation<T>(run: (input: T) => Promise<SetupResultResponse>) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: run,
-    onSuccess: async () => {
-      // Goals and their routines moved under new goals: every workspace's lists re-read.
-      await queryClient.invalidateQueries({ queryKey: ['workspace', 'managers'] })
-      await queryClient.invalidateQueries({ queryKey: setupQueryKey })
+    onSuccess: () => {
+      // Goals and their routines moved under new goals: every workspace's lists re-read. Not awaited,
+      // so the caller's own next step (finished screen, navigate) lands before the plan flips.
+      void queryClient.invalidateQueries({ queryKey: ['workspace', 'managers'] })
+      void queryClient.invalidateQueries({ queryKey: setupQueryKey })
     },
   })
 }

@@ -1,11 +1,8 @@
 /* F7 onboarding, taken from the prototype's CSS (manager-goals-desktop.html: .firstrun, .fr-*, .frc,
-   .frp, .ob-*, .agx*, .ag-*, .bare-*, .btn, .seg, .sel, .inp). Scoped under .nvob so none of it
+   .frp, .ob-*, .agx*, .ag-*, .btn, .seg, .sel, .inp). Scoped under .nvob so none of it
    reaches Classic or the rest of the new view. Variables are the cockpit's own tokens. */
 .nvob{position:relative;display:flex;flex-direction:column;min-height:100%;font-size:14px;line-height:1.5;color:var(--foreground)}
 .nvob *{box-sizing:border-box}
-.nvob .bare-top{padding:16px 22px 0;flex:none}
-.nvob .bare-foot{position:fixed;left:0;bottom:0;width:268px;padding:0 8px 10px;z-index:5}
-.nvob .foot-status{display:flex;align-items:center;gap:2px;padding:4px 6px 2px;font-size:12.5px;color:var(--muted-foreground)}
 .nvob .ptop{display:flex;align-items:center;justify-content:center;gap:8px;padding:12px 12px 10px;border-bottom:1px solid var(--border);flex:none;min-height:58px}
 .nvob .firstrun{flex:1;display:flex}
 .nvob .fr-in{width:100%;max-width:620px;margin:auto;padding:40px 30px}
@@ -24,8 +21,6 @@
 .nvob .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:34px;padding:0 14px;border-radius:9px;border:1px solid transparent;font-size:13.5px;font-weight:500;cursor:pointer;white-space:nowrap;background:transparent;color:var(--foreground)}
 .nvob .btn-primary{background:var(--primary);color:var(--primary-foreground)}
 .nvob .btn-primary:hover{filter:brightness(1.08)}
-.nvob .btn-quiet{border-color:var(--border)}
-.nvob .btn-quiet:hover{background:var(--muted)}
 .nvob .btn-ghost{color:var(--muted-foreground)}
 .nvob .btn-ghost:hover{background:var(--muted);color:var(--foreground)}
 .nvob .btn-sm{height:30px;padding:0 11px;font-size:12.5px}
@@ -42,6 +37,7 @@
 .nvob .sel{height:28px;border:1px solid var(--border);border-radius:8px;background:var(--background);padding:0 8px;font-size:12.5px;color:var(--foreground)}
 .nvob .inp{width:100%;height:38px;border:1px solid var(--border);border-radius:10px;background:var(--background);padding:0 12px;outline:none;font-size:14.5px;color:var(--foreground)}
 .nvob .inp:focus{border-color:var(--ring)}
+.nvob .inp:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--ring) 35%,transparent)}
 .nvob .spin{display:inline-block;flex:none;width:14px;height:14px;border-radius:99px;border:2px solid var(--muted);border-top-color:var(--violet);animation:nvob-spin 1s linear infinite}
 @keyframes nvob-spin{to{transform:rotate(360deg)}}
 .nvob .dot{width:8px;height:8px;border-radius:99px;flex:none;display:inline-block}
@@ -74,7 +70,6 @@
 .nvob .agx-def{font-size:11px;font-weight:600;color:var(--violet);border:1px solid color-mix(in srgb,var(--violet) 45%,transparent);border-radius:999px;padding:0 7px}
 .nvob .agx-add{margin-top:6px;font-size:13px}
 .nvob .agx-moreb{margin:0 0 12px;font-size:13px}
-.nvob .agx-embed{margin-top:12px}
 .nvob .ag-acts{display:flex;justify-content:center;margin:0 0 12px}
 .nvob.is-phone .ag-acts .btn{width:100%}
 .nvob .ag-links{display:flex;justify-content:center;gap:18px;flex-wrap:wrap;font-size:13px;margin:0}
@@ -96,6 +91,7 @@
 .nvob.is-phone .frc-k{display:none}
 .nvob .fr-using{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;color:var(--muted-foreground);border:1px solid var(--border);border-radius:999px;padding:0 4px 0 10px;height:30px;background:var(--background);min-width:0}
 .nvob .fr-agent{border:0;background:transparent;font:inherit;font-size:13px;color:var(--foreground);height:28px;padding:0 4px;cursor:pointer;outline:none;max-width:240px;min-width:0}
+.nvob .fr-using:focus-within{border-color:var(--ring);box-shadow:0 0 0 2px color-mix(in srgb,var(--ring) 35%,transparent)}
 .nvob .fr-l{font-size:12.5px;color:var(--soft-foreground);margin:14px 0 8px}
 .nvob .fr-l .cnt{margin-left:6px}
 .nvob .frps{border:1px solid var(--border);border-radius:12px}
@@ -107,7 +103,7 @@
 .nvob .frp.on .frp-pick{color:var(--foreground)}
 .nvob .frp-pick .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nvob .cbx{width:16px;height:16px;border-radius:5px;border:1.5px solid var(--border);display:inline-flex;align-items:center;justify-content:center;flex:none}
-.nvob .frp.on .cbx{background:var(--violet);border-color:var(--violet);color:#fff}
+.nvob .frp.on .cbx{background:var(--violet);border-color:var(--violet);color:var(--primary-foreground)}
 .nvob .frp-c{display:flex;align-items:center;gap:8px;flex:none}
 .nvob.is-phone .frp-c{padding:0 0 6px 26px;flex-wrap:wrap}
 .nvob .fr-br{font:12px var(--font-mono,ui-monospace,monospace);max-width:160px}
@@ -135,7 +131,6 @@
 .nvob .ob-t b{font-weight:650}
 .nvob .ob-s{display:block;font-size:12.5px;color:var(--soft-foreground);line-height:1.45}
 .nvob .ob-row .tbtn{font-size:13px;padding:0;flex:none}
-.nvob .ob-row.off .ob-t{color:var(--muted-foreground);text-decoration:line-through}
 .nvob .ob-chk{display:flex;align-items:flex-start;gap:10px;padding:5px 0;cursor:pointer;color:var(--foreground);font-size:13.5px}
 .nvob .ob-chk.off{color:var(--muted-foreground)}
 .nvob .ob-chk input,.nvob .ob-row input{margin-top:3px;accent-color:var(--violet)}
@@ -150,7 +145,6 @@
 .nvob .d-done{background:var(--success-strong)}
 .nvob .d-fail{background:var(--danger-strong)}
 .nvob .d-wait{background:var(--pending,#fbbf24)}
-.nvob .d-you{background:var(--info,#93c5fd)}
 .nvob .d-off{background:transparent;box-shadow:inset 0 0 0 1.5px var(--soft-foreground)}
 .nvob.is-phone .frp.found{flex-wrap:nowrap}
 .nvob.is-phone .frp.found .frp-pick{flex-basis:auto}

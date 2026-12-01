@@ -1,11 +1,11 @@
 import { CheckCircle2Icon } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import { useGithubOwners, useProviderStatus, useWorkspaceUiState } from '@/api/queries'
 import { hasSignedInAgent } from '@/lib/onboarding'
 
-import { goalPath, workspacePath } from './paths'
+import { goalPath, NEW_VIEW_HOME, workspacePath } from './paths'
 import { AgentStep } from './onboarding/agent-step'
 import { BackButton, OnboardingScreen, Spinner, StepRail, type RailStep } from './onboarding/frame'
 import { GithubStep } from './onboarding/github-step'
@@ -135,11 +135,14 @@ const AUTO_OPEN_MS = 4_000
 /** What Start made, said once; then the new goal opens on its own chat (prototype `first`; decided 1 Dec). */
 function Finished({ result, onOpen, onWorkspace }: { result: FirstRunResult; onOpen: () => void; onWorkspace: () => void }) {
   const [paused, setPaused] = useState(false)
+  // `onOpen` is a fresh closure every parent render; the ref keeps the countdown from restarting.
+  const openRef = useRef(onOpen)
+  openRef.current = onOpen
   useEffect(() => {
     if (paused) return
-    const timer = window.setTimeout(onOpen, AUTO_OPEN_MS)
+    const timer = window.setTimeout(() => openRef.current(), AUTO_OPEN_MS)
     return () => window.clearTimeout(timer)
-  }, [paused, onOpen])
+  }, [paused])
   const tick = <CheckCircle2Icon className="ic size-4" aria-hidden="true" />
   return (
     <div data-slot="first-done" onPointerDown={() => setPaused(true)}>
@@ -173,7 +176,7 @@ function Lost({ onRestart }: { onRestart: () => void }) {
       <h2>Nothing to show here</h2>
       <p className="lead">This page lost what it was about (it was reloaded). Your workspace, if you started one, is in the sidebar.</p>
       <div className="ob-acts">
-        <a className="btn btn-primary" href="/w">Open my workspaces</a>
+        <Link className="btn btn-primary" to={NEW_VIEW_HOME}>Open my workspaces</Link>
         <button type="button" className="btn btn-ghost" onClick={onRestart}>Start another goal</button>
       </div>
     </>
