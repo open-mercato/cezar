@@ -1,17 +1,14 @@
-import { BrainIcon, CheckIcon, EllipsisIcon, ListIcon, RepeatIcon, RotateCcwIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { CheckIcon, ListIcon, RepeatIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
 import { ApiError } from '@/api/client'
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import type { DecideAction } from '@/routes/manager/manager-approval'
-import { MemoryDialog } from '@/routes/manager/manager-memory'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
@@ -22,11 +19,8 @@ import { GoalTaskView } from './goal-task-view'
 import {
   useGoalDecide,
   useGoalDetail,
-  useGoalMemory,
-  useGoalMemoryWrite,
   useGoalMessages,
   useMarkGoalDone,
-  useReopenGoal,
   type GoalSummary,
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext } from './goal-panel'
@@ -35,32 +29,8 @@ import { GoalReplyBox, useGoalDecisions, type Decision } from './goal-reply'
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** F5's goal settings page (`/ws/:id/goals/:goal/settings`, PR 2608): the one place goal settings live. */
-export const goalSettingsHref = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/settings`
-
-/** What the goal settings page does not hold (prototype `goalMenu`'s tail): its memory, and Reopen. */
-function GoalMore({ goal, onMemory, onReopen }: { goal: GoalSummary; onMemory: () => void; onReopen: () => void }) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label="More for this goal" title="More for this goal" data-slot="goal-more">
-          <EllipsisIcon aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem data-slot="goal-memory-open" onSelect={onMemory}>
-          <BrainIcon aria-hidden="true" />
-          Goal memory{goal.memoryCount ? ` · ${goal.memoryCount}` : ''}
-        </DropdownMenuItem>
-        {goal.status === 'done' ? (
-          <DropdownMenuItem onSelect={onReopen}>
-            <RotateCcwIcon aria-hidden="true" />
-            Reopen this goal
-          </DropdownMenuItem>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
+export const goalSettingsHref = (workspaceId: string, goalId: string, section?: 'memory' | 'merges' | 'status') =>
+  `${goalPath(workspaceId, goalId)}/settings${section ? `#${section}` : ''}`
 
 /** A quiet line where a question sits in the reply box instead (prototype `msgHTML` `dec`). */
 function AskedLine({ decision }: { decision: Decision }) {
@@ -132,13 +102,8 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
   const answered = useAnswered(decisions, goalId)
   const decide = useGoalDecide(manager.id, goalId)
   const markDone = useMarkGoalDone(manager.id, goalId)
-  const reopen = useReopenGoal(manager.id, goalId)
   const [panel, setPanel] = useState(!phone)
   const [allTasks, setAllTasks] = useState(false)
-  const [memoryOpen, setMemoryOpen] = useState(false)
-  const [askResume, setAskResume] = useState(false)
-  const memory = useGoalMemory(manager.id, goalId, memoryOpen)
-  const memoryWrite = useGoalMemoryWrite(manager.id, goalId)
   useEffect(() => { setAllTasks(false) }, [goalId])
   useEffect(() => { if (taskRun) setAllTasks(false) }, [taskRun])
 
@@ -155,12 +120,8 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
   }
 
   const done = goal.status === 'done'
-  const pausedRoutines = goal.routineRefs.filter((ref) => ref.pausedWithGoal).length
-  const doReopen = (resumeRoutines: boolean) => reopen.mutate({ resumeRoutines }, {
-    onSuccess: () => toast(resumeRoutines && pausedRoutines ? 'Reopened, with its routines back on.' : 'Reopened.'),
-    onError: (error) => toast(errorText(error), { tone: 'danger' }),
-  })
-  const startReopen = () => (pausedRoutines ? setAskResume(true) : doReopen(false))
+  // Reopen (and turning paused routines back on) lives in F5's goal settings, Status section.
+  const startReopen = () => navigate(goalSettingsHref(manager.id, goalId, 'status'))
   const doMarkDone = () => markDone.mutate(undefined, {
     onSuccess: () => toast(goal.routineCount ? `Marked done. Its ${goal.routineCount === 1 ? 'routine is' : `${goal.routineCount} routines are`} paused.` : 'Marked done.'),
     onError: (error) => toast(errorText(error), { tone: 'danger' }),
@@ -191,7 +152,6 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
         <ListIcon aria-hidden="true" />
         Tasks{tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
       </Button>
-      <GoalMore goal={goal} onMemory={() => setMemoryOpen(true)} onReopen={startReopen} />
       <Button asChild variant="ghost" size="icon-sm" aria-label="Goal settings" title="Goal settings">
         <Link to={goalSettingsHref(manager.id, goalId)} data-slot="goal-settings"><SettingsIcon aria-hidden="true" /></Link>
       </Button>
@@ -228,7 +188,7 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
                 answered={answered}
                 onSend={(text) => sendToGoal(manager, goal, text)}
                 onDecide={decide}
-                onMergeSettings={() => navigate(goalSettingsHref(manager.id, goalId))}
+                onMergeSettings={() => navigate(goalSettingsHref(manager.id, goalId, 'merges'))}
                 onReopen={startReopen}
               />
             </div>
@@ -245,31 +205,6 @@ export function GoalPage({ manager, goalId, back }: { manager: ManagerSummary; g
         ) : null}
       </div>
       </GoalScopeContext.Provider>
-      <MemoryDialog
-        manager={manager}
-        open={memoryOpen}
-        onOpenChange={setMemoryOpen}
-        source={{
-          query: memory,
-          write: memoryWrite,
-          title: 'Goal memory',
-          description: `What this goal keeps for itself, apart from what ${manager.name} shares with every goal.`,
-        }}
-      />
-      <AlertDialog open={askResume} onOpenChange={setAskResume}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Reopen “{goal.title}”?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Marking it done paused {pausedRoutines === 1 ? 'its routine' : `its ${pausedRoutines} routines`}. Turn {pausedRoutines === 1 ? 'it' : 'them'} back on too?
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => doReopen(false)}>Reopen only</AlertDialogCancel>
-            <AlertDialogAction onClick={() => doReopen(true)}>Reopen and resume</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </NewViewPage>
   )
 }

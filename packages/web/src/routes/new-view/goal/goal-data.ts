@@ -4,24 +4,18 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
-import type { ManagerMemoryResponse, ManagerMessagesResponse, PutManagerMemoryInput } from '@open-mercato/cezar-api-client'
+import type { ManagerMessagesResponse } from '@open-mercato/cezar-api-client'
 
 import { decideManagerAction, managerKeys } from '@/api/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 
 import {
-  deleteGoalMemory,
   getGoalDetail,
-  getGoalMemory,
   getGoalMessages,
   goalQueryKeys,
   markGoalDone,
-  resumeGoal,
   sendGoalMessage,
-  setGoalMemory,
-  updateGoal,
   useGoals,
-  type UpdateGoalInput,
 } from '@/api/goals'
 
 export { TASK_STATE_META, TASK_STATES, type GoalSummary, type GoalTaskEntry as GoalTask, type MergeProposalsMode, type TaskState } from '@/api/goals'
@@ -97,31 +91,4 @@ function useGoalWrite<I>(managerId: string, goalId: string, fn: (input: I) => Pr
 
 export function useMarkGoalDone(managerId: string, goalId: string) {
   return useGoalWrite<void>(managerId, goalId, () => markGoalDone(managerId, goalId))
-}
-
-/** Reopen a done goal; `resumeRoutines` turns back on what marking it done paused. */
-export function useReopenGoal(managerId: string, goalId: string) {
-  return useGoalWrite<{ resumeRoutines: boolean }>(managerId, goalId, (input) => resumeGoal(managerId, goalId, input))
-}
-
-export function useUpdateGoal(managerId: string, goalId: string) {
-  return useGoalWrite<UpdateGoalInput>(managerId, goalId, (patch) => updateGoal(managerId, goalId, patch))
-}
-
-/** The goal's own memory, apart from the workspace's (scenario `goalmemory`). */
-export function useGoalMemory(managerId: string, goalId: string, enabled: boolean) {
-  return useQuery({
-    queryKey: goalQueryKeys.memory(managerId, goalId),
-    queryFn: ({ signal }) => getGoalMemory(managerId, goalId, { signal }),
-    enabled,
-  })
-}
-
-export function useGoalMemoryWrite(managerId: string, goalId: string) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (change: { key: string; input?: PutManagerMemoryInput }): Promise<ManagerMemoryResponse> =>
-      change.input ? setGoalMemory(managerId, goalId, change.key, change.input) : deleteGoalMemory(managerId, goalId, change.key),
-    onSuccess: (response) => client.setQueryData(goalQueryKeys.memory(managerId, goalId), response),
-  })
 }

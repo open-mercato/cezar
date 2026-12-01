@@ -94,18 +94,14 @@ function EntryForm({ draft, onChange, onCancel, onSave, saving, taken = [] }: {
 }
 
 /** Spec 2026-11-21-manager-short-sessions-and-memory § 2.1: what every new session starts from. */
-export function MemoryDialog({ manager, open, onOpenChange, onCloseAutoFocus, source }: {
+export function MemoryDialog({ manager, open, onOpenChange, onCloseAutoFocus }: {
   manager: ManagerSummary
   open: boolean
   onOpenChange: (open: boolean) => void
   onCloseAutoFocus?: (event: Event) => void
-  /** Another memory with the same shape (a goal's, in the new view); absent = the manager's own. */
-  source?: { query: ReturnType<typeof useManagerMemory>; write: ReturnType<typeof useManagerMemoryWrite>; title: string; description: string }
 }) {
-  const own = useManagerMemory(manager.id, open && !source)
-  const ownWrite = useManagerMemoryWrite(manager.id)
-  const query = source?.query ?? own
-  const write = source?.write ?? ownWrite
+  const query = useManagerMemory(manager.id, open)
+  const write = useManagerMemoryWrite(manager.id)
   const [draft, setDraft] = useState<Draft | null>(null)
   const data = query.data
   const save = () => {
@@ -126,9 +122,9 @@ export function MemoryDialog({ manager, open, onOpenChange, onCloseAutoFocus, so
         {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
       >
         <DialogHeader>
-          <DialogTitle>{source?.title ?? 'Memory'}</DialogTitle>
+          <DialogTitle>Memory</DialogTitle>
           <DialogDescription>
-            {source?.description ?? `What ${manager.name} carries into every new session: your preferences, feedback, standing decisions and ongoing work. It saves these when you tell it to remember something; you can edit them here.`}
+            What {manager.name} carries into every new session: your preferences, feedback, standing decisions and ongoing work. It saves these when you tell it to remember something; you can edit them here.
           </DialogDescription>
         </DialogHeader>
         <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-1 py-1">
