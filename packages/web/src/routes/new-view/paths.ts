@@ -7,6 +7,9 @@ export const NEW_VIEW_HOME = '/w'
 export const NEW_VIEW_NOW = '/w/now'
 export const NEW_VIEW_TASKS = '/w/tasks'
 export const NEW_VIEW_MORE = '/w/more'
+/** F7: the first run and the first-visit review (and its undo). */
+export const NEW_VIEW_WELCOME = '/w/welcome'
+export const NEW_VIEW_SETUP = '/w/setup'
 
 const NEW_VIEW_PATH = /^\/(?:w|ws)(?:\/|$)/
 

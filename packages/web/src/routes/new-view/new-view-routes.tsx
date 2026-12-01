@@ -10,14 +10,18 @@ import { managerRowPreview } from '@/lib/managers'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
+import { useSetupPlan } from '@/api/new-view-setup'
+
 import { DoneGoalsPage } from './goal/done-goals'
+import { NewViewFirstRun } from './first-run'
+import { NewViewFirstVisit } from './first-visit'
 import { GoalPage } from './goal/goal-page'
 import { NewGoalPage } from './new-goal-page'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
 import { useWorkspaces } from './new-view-sidebar'
 import { NewViewTasksTab } from './new-view-tasks-tab'
-import { NEW_VIEW_HOME, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_HOME, NEW_VIEW_SETUP, rememberedWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { useSwitchView } from './view-preference'
 import { WorkspaceBrief } from './workspace-brief'
 
@@ -29,6 +33,8 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route path="now" element={<PlaceholderTab title="Now" icon={<CircleDotIcon />} text="What needs you, across your workspaces." />} />
       <Route path="tasks" element={<NewViewTasksTab />} />
       <Route path="more" element={<MoreTab />} />
+      <Route path="welcome" element={<NewViewFirstRun />} />
+      <Route path="setup" element={<NewViewFirstVisit />} />
       <Route path="*" element={<Navigate to={NEW_VIEW_HOME} replace />} />
     </Routes>
   ) : (
@@ -49,7 +55,14 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
 function NewViewHome() {
   const phone = useNewViewPhone()
   const { workspaces, loading } = useWorkspaces()
-  if (loading) return <ScreenLoading label="Loading workspaces…" />
+  // F7: a first visit reviews what is here; a first run starts the first workspace.
+  const setup = useSetupPlan()
+  if (loading || (setup.isPending && setup.fetchStatus !== 'idle')) return <ScreenLoading label="Loading workspaces…" />
+  if (setup.data?.status === 'pending') return <NewViewFirstVisit />
+  if (workspaces.length === 0 && setup.data) {
+    const skipped = setup.data.status === 'skipped' && setup.data.found.tasks > 0
+    return <NewViewFirstRun note={skipped ? `Your ${setup.data.found.tasks} tasks stay as they are; they are all in Tasks and in Classic.` : undefined} />
+  }
   if (workspaces.length === 0) {
     return (
       <CenteredState
@@ -199,6 +212,7 @@ function MoreTab() {
           <span className="block text-meta text-muted-foreground">You can come back any time</span>
         </span>
       </button>
+      <Link to={NEW_VIEW_SETUP} className={row} data-slot="more-setup"><RepeatIcon className="size-[18px]" aria-hidden="true" />First-visit setup</Link>
       <Link to="/settings/global/agents" className={row}><SparklesIcon className="size-[18px]" aria-hidden="true" />Agents and accounts</Link>
       <Link to="/settings/global" className={row}><SettingsIcon className="size-[18px]" aria-hidden="true" />Settings</Link>
       <div className="mt-4 px-2">
