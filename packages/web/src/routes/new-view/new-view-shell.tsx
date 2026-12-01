@@ -10,6 +10,7 @@ import { useKeyboardOpen } from '@/lib/keyboard-inset'
 import { isCezarShell } from '@/lib/phone-app'
 import { useCompactNavigation } from '@/lib/use-compact-navigation'
 import { cn } from '@/lib/utils'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { NewViewPill } from './new-view-pill'
 import { NewViewSidebar, NewViewSidebarFooter, useWorkspaces } from './new-view-sidebar'
@@ -114,6 +115,38 @@ function BareTop() {
       <NewViewPill className="ml-2" />
     </div>
   )
+}
+
+/**
+ * The header of a workspace's sub-page (prototype `.mhead .whobtn`): the workspace's avatar and name,
+ * then "‹ Overview · Routines". Spread it into `NewViewPage`.
+ */
+export function useWorkspaceCrumb(workspaceId: string, label: string): { title: ReactNode; subtitle: ReactNode; leading: ReactNode } {
+  const workspace = useWorkspaces().workspaces.find((candidate) => candidate.id === workspaceId)
+  const home = workspacePath(workspaceId)
+  const link = 'rounded-md outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
+  return {
+    leading: workspace ? (
+      <Link to={home} aria-hidden="true" tabIndex={-1} data-slot="new-view-crumb-avatar">
+        <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-[30px]" sizes="30px" />
+      </Link>
+    ) : null,
+    title: (
+      <Link to={home} data-slot="new-view-crumb-workspace" className={link}>
+        {workspace?.name ?? 'Workspace'}
+      </Link>
+    ),
+    subtitle: (
+      <span data-slot="new-view-crumb">
+        <Link to={home} className={cn(link, 'inline-flex items-center')}>
+          <ChevronLeftIcon className="size-3" aria-hidden="true" />
+          Overview
+        </Link>
+        {' · '}
+        {label}
+      </span>
+    ),
+  }
 }
 
 /**
