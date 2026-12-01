@@ -1,4 +1,4 @@
-import { CircleDotIcon, ListChecksIcon, PlusIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
+import { CircleDotIcon, ListChecksIcon, PlusIcon, RepeatIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useParams } from 'react-router'
 
