@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GoalSummary, ManagerSummary, Routine, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
-import { canTake } from './hand-off-dialog'
+import { canHold, canTake } from './hand-off-dialog'
 import { groupRows, isGroupOpen } from './new-view-tasks-tab'
 import { byWorkspace, isFailingRoutine, placeOf, placeTasks } from './workspace-index'
 
@@ -62,6 +62,15 @@ describe('workspace index helpers', () => {
     expect(canTake(ws('a', 'all'), 'web')).toBe(true)
     expect(canTake(ws('b', ['web']), 'web')).toBe(true)
     expect(canTake(ws('c', ['api']), 'web')).toBe(false)
+  })
+
+  it('offers only open goals that are unscoped or scoped to the task\'s project', () => {
+    const scoped = (projects: string[] | undefined, status = 'active') => ({ ...goal('g'), projects, status }) as unknown as GoalSummary
+    expect(canHold(scoped(undefined), 'web')).toBe(true)
+    expect(canHold(scoped([]), 'web')).toBe(true)
+    expect(canHold(scoped(['web']), 'web')).toBe(true)
+    expect(canHold(scoped(['api']), 'web')).toBe(false)
+    expect(canHold(scoped(undefined, 'done'), 'web')).toBe(false)
   })
 })
 

@@ -201,7 +201,7 @@ export function NewViewTasksTab() {
             </select>
           ) : null}
         </div>
-        <div role="tablist" aria-label="Show" className="flex flex-wrap gap-1" data-slot="new-view-tasks-chips">
+        <div role="group" aria-label="Show" className="flex flex-wrap gap-1" data-slot="new-view-tasks-chips">
           {FILTERS.map((candidate) => {
             const count = countOf(candidate.id)
             if (count === 0 && candidate.id !== 'all' && candidate.id !== filter) return null
@@ -209,8 +209,7 @@ export function NewViewTasksTab() {
               <button
                 key={candidate.id}
                 type="button"
-                role="tab"
-                aria-selected={filter === candidate.id}
+                aria-pressed={filter === candidate.id}
                 onClick={() => setParam(FILTER_PARAM, candidate.id === 'all' ? undefined : candidate.id)}
                 className={cn('flex h-8 items-center gap-1.5 rounded-full px-3 text-ui outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', filter === candidate.id ? 'bg-foreground text-background' : 'bg-muted text-muted-foreground hover:text-foreground')}
               >

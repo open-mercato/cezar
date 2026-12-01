@@ -29,6 +29,11 @@ export function canTake(workspace: ManagerSummary, projectId: string): boolean {
   return workspace.projects === 'all' || workspace.projects.includes(projectId)
 }
 
+/** An existing goal that can hold the task: still open, and unscoped or scoped to the task's project. */
+export function canHold(goal: GoalSummary, projectId: string): boolean {
+  return goal.status !== 'done' && (!goal.projects?.length || goal.projects.includes(projectId))
+}
+
 /**
  * Hand work to another workspace (prototype `handoff`): the task moves to a goal in a workspace
  * that sees its project, a new one by default, and you land on that goal, already working.
@@ -51,7 +56,7 @@ export function HandOffDialog({ task, workspaces, goals, onClose }: {
     setTitle(task?.title.slice(0, 160) ?? '')
   }, [task])
   const chosen = targets.find((workspace) => workspace.id === target) ?? targets[0]
-  const openGoals = chosen ? (goals.get(chosen.id) ?? []).filter((goal) => goal.status !== 'done') : []
+  const openGoals = chosen && task ? (goals.get(chosen.id) ?? []).filter((goal) => canHold(goal, task.projectId)) : []
 
   const mutation = useMutation({
     mutationFn: async () => {
