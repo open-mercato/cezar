@@ -122,3 +122,13 @@ export const setupResultResponseSchema = z.object({
   removed: z.number().int().min(0),
 });
 export type SetupResultResponse = z.infer<typeof setupResultResponseSchema>;
+
+/** `GET /workspace/new-view/setup/branches/:projectId` — the first run's branch select. */
+export const setupBranchesParamSchema = z.object({ projectId: boundedId });
+export const setupBranchesResponseSchema = z.object({
+  /** The branch checked out now; the select's default. Absent on a detached HEAD or an unreadable repo. */
+  head: z.string().optional(),
+  /** Local branches, HEAD first. Empty when git could not answer. */
+  branches: z.array(z.string()),
+});
+export type SetupBranchesResponse = z.infer<typeof setupBranchesResponseSchema>;

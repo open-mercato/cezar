@@ -59,6 +59,9 @@ export type ManagerAccess = z.infer<typeof managerAccessSchema>;
 
 export const managerProjectAccessSchema = z.record(z.string().min(1).max(200), managerAccessSchema);
 
+/** Per project, the branch a workspace's work starts from. */
+export const managerProjectBranchesSchema = z.record(z.string().min(1).max(200), z.string().trim().min(1).max(200));
+
 /** One project's access: its own, else the manager's, else write. */
 export function managerAccessOf(
   manager: { access?: ManagerAccess | undefined; projectAccess?: Record<string, ManagerAccess> | undefined },
@@ -282,6 +285,8 @@ export const managerSchema = z.object({
   notify: z.boolean().optional(),
   /** false: a followed task's status card still posts, but no turn follows it up. Absent = on. */
   followUp: z.boolean().optional(),
+  /** Branch each project's work starts from in this workspace (new view first run). Absent = the project's HEAD. */
+  projectBranches: managerProjectBranchesSchema.optional(),
   /** How this workspace proposes merges (`card`, `chip`, `off`). Absent = `card`. */
   mergeProposals: mergeProposalsModeSchema.optional(),
   /** How much this workspace does alone (`ask`, `routine`, `all`). Absent = `routine`. */
@@ -377,6 +382,7 @@ export const createManagerInputSchema = z.object({
   mergeProposals: mergeProposalsModeSchema.optional(),
   autonomy: workspaceAutonomySchema.optional(),
   notifyMode: workspaceNotifyModeSchema.optional(),
+  projectBranches: managerProjectBranchesSchema.optional(),
 });
 export type CreateManagerInput = z.infer<typeof createManagerInputSchema>;
 
@@ -410,6 +416,8 @@ export const updateManagerInputSchema = z.object({
   mergeProposals: mergeProposalsModeSchema.optional(),
   autonomy: workspaceAutonomySchema.optional(),
   notifyMode: workspaceNotifyModeSchema.optional(),
+  /** Replaces the whole map. */
+  projectBranches: managerProjectBranchesSchema.optional(),
   /** Replaces the whole map; applies from the next turn. */
   connectors: managerConnectorsSchema.optional(),
   /** Replaces the whole map. */
