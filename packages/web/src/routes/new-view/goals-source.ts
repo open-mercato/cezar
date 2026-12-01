@@ -1,7 +1,10 @@
+import { useMemo } from 'react'
+
+import { useGoals } from '@/api/goals'
+
 /**
  * What the shell needs to know about a workspace's goals: the sidebar's list and the goal header.
- * A seam on purpose: the data-layer PR (branch `cez/9cf88e49`, STACK.md) owns goals; until it
- * lands this answers "no goals yet", and swapping in its query is a change to this file only.
+ * Read from the data layer's goal list (`GET /workspace/managers/:id/goals`).
  */
 export interface ShellGoal {
   id: string
@@ -15,12 +18,24 @@ export interface ShellGoal {
 
 export interface WorkspaceGoals {
   goals: readonly ShellGoal[]
-  /** False until the server knows about goals at all: pages say so instead of "no goals". */
+  /** False until the goal list answered: pages say "loading" or nothing rather than "no goals". */
   available: boolean
 }
 
-const NONE: WorkspaceGoals = { goals: [], available: false }
-
-export function useWorkspaceGoals(_workspaceId: string | null): WorkspaceGoals {
-  return NONE
+export function useWorkspaceGoals(workspaceId: string | null): WorkspaceGoals {
+  const query = useGoals(workspaceId ?? undefined)
+  const data = query.data
+  return useMemo(
+    () => ({
+      available: data !== undefined,
+      goals: (data?.goals ?? []).map((goal) => ({
+        id: goal.id,
+        title: goal.title,
+        kind: goal.kind === 'ongoing' ? 'recurring' : 'one-off',
+        done: goal.status === 'done',
+        needsYou: goal.waitingTaskCount > 0,
+      })),
+    }),
+    [data],
+  )
 }
