@@ -3,6 +3,7 @@ import { hc } from 'hono/client';
 import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import type {
+  githubBaseCiResponseSchema,
   githubChecksDataSchema,
   githubSearchDataSchema,
   githubCommentsDataSchema,
@@ -62,6 +63,7 @@ describe('src/contract github + repo schemas match the routes exactly', () => {
     (typeof client.api.v1.github.prs)[':number']['merge-state']['$get'],
     200
   >;
+  type GithubBaseCi200 = InferResponseType<(typeof client.api.v1.github)['base-ci']['$get'], 200>;
   type GithubMerge200 = InferResponseType<
     (typeof client.api.v1.github.prs)[':number']['merge']['$post'],
     200
@@ -122,6 +124,7 @@ describe('src/contract github + repo schemas match the routes exactly', () => {
     Assert<Exact<z.infer<typeof githubRefStatusDataSchema>, GithubRefStatus200>>,
     Assert<Exact<z.infer<typeof githubPrMergeStateResponseSchema>, GithubMergeState200>>,
     Assert<Exact<z.infer<typeof githubMergeResponseSchema>, GithubMerge200>>,
+    Assert<Exact<z.infer<typeof githubBaseCiResponseSchema>, GithubBaseCi200>>,
     Assert<Exact<z.infer<typeof githubPrChangesDataSchema>, GithubPrChanges200>>,
     Assert<Exact<z.infer<typeof repoResponseSchema>, Repo200>>,
     Assert<Exact<z.infer<typeof repoBranchResponseSchema>, RepoBranch200>>,

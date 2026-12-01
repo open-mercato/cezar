@@ -45,7 +45,7 @@ describe('summarizeBaseCi', () => {
     const { baseCi, failingRunIds } = summarizeBaseCi('main', runs);
     expect(baseCi.state).toBe('failing');
     expect(baseCi.workflows[0]).toMatchObject({ state: 'failing', failingSince: '2026-11-30T18:29:15Z', running: false });
-    expect(failingRunIds.get('CI')).toBe(runs[0].databaseId);
+    expect(failingRunIds.get('CI')).toBe(runs[0]?.databaseId);
   });
 
   it('fails the branch when any workflow fails, and ignores workflows that never decided', () => {
@@ -89,7 +89,7 @@ describe('fetchBaseCiStatus', () => {
     const result = await fetchBaseCiStatus('/r', undefined, { run: github });
     expect(result).toMatchObject({ available: true, baseCi: { branch: 'main', state: 'failing' } });
     if (!result.available) throw new Error('unavailable');
-    expect(result.baseCi.workflows[0].failedJobs).toEqual(['ephemeral-integration (6/15)']);
+    expect(result.baseCi.workflows[0]?.failedJobs).toEqual(['ephemeral-integration (6/15)']);
     const list = calls.find((args) => args[1] === 'list');
     expect(list).toEqual(expect.arrayContaining(['--branch=main', '--event=push']));
   });

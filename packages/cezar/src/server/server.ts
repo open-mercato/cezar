@@ -458,6 +458,7 @@ import {
 } from './open-in-app.ts';
 import { createDraftPr, type DraftPrOutcome } from './pr.ts';
 import { findBranchPr, peekPrHeadSha, resolvePrTarget } from './forge/github.ts';
+import { BASE_BRANCH_PATTERN, fetchBaseCiStatus } from './forge/github-base-ci.ts';
 import {
   DEFAULT_TELEMETRY_URL,
   TELEMETRY_POLICY_VERSION,
@@ -8067,6 +8068,21 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'missing prs or issues query' }, 400);
         }
         return c.json(await fetchGithubRefStatus(repoRoot, { prs: parsedPrs, issues: parsedIssues }));
+      },
+    )
+
+    // The base branch's CI verdict (spec 2026-12-01-base-branch-ci-status). `branch` defaults to
+    // the repo's default branch; an unreadable forge degrades in the payload.
+    .get(
+      '/github/base-ci',
+      queryZodValidator(
+        z.object({ branch: z.string().regex(BASE_BRANCH_PATTERN).optional(), refresh: queryValue }),
+        { message: 'invalid base-ci query' },
+      ),
+      async (c) => {
+        const { root: repoRoot } = c.get('project');
+        const { branch, refresh } = c.req.valid('query');
+        return c.json(await fetchBaseCiStatus(repoRoot, branch, { refresh: refresh === '1' }));
       },
     )
 

@@ -62,9 +62,9 @@ export function summarizeBaseCi(
   for (const [name, list] of byWorkflow) {
     list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const decisiveAt = list.findIndex((run) => verdictOf(run) !== null);
-    if (decisiveAt < 0) continue;
     const decisive = list[decisiveAt];
-    const state = verdictOf(decisive)!;
+    const state = decisive ? verdictOf(decisive) : null;
+    if (!decisive || !state) continue;
     const running = list.slice(0, decisiveAt).some((run) => (run.status ?? '').toLowerCase() !== 'completed');
     let failingSince: string | undefined;
     if (state === 'failing') {
