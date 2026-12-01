@@ -141,12 +141,13 @@ function GoalRow({ goal, to, current, onNavigate }: { goal: ShellGoal; to: strin
   )
 }
 
-function SubRow({ to, current, icon, label, count, onNavigate }: { to: string; current: boolean; icon: React.ReactNode; label: string; count?: number; onNavigate?: (() => void) | undefined }) {
+/** `needs`: something behind the row waits on the user (prototype `.grow-btn.is-need`): the row and its count read stronger. */
+function SubRow({ to, current, icon, label, count, needs, onNavigate }: { to: string; current: boolean; icon: React.ReactNode; label: string; count?: number | string | undefined; needs?: boolean; onNavigate?: (() => void) | undefined }) {
   return (
-    <Link to={to} onClick={onNavigate} aria-current={current ? 'page' : undefined} className={cn(SUB_ROW, current ? 'bg-muted text-foreground' : 'text-muted-foreground')}>
+    <Link to={to} onClick={onNavigate} aria-current={current ? 'page' : undefined} className={cn(SUB_ROW, current ? 'bg-muted text-foreground' : needs ? 'font-medium text-foreground' : 'text-muted-foreground')}>
       <span className="text-soft-foreground">{icon}</span>
       <span className="flex-1">{label}</span>
-      {count !== undefined ? <span className="font-mono text-label text-soft-foreground tabular-nums">{count}</span> : null}
+      {count !== undefined ? <span className={cn('text-label tabular-nums', typeof count === 'number' && 'font-mono', needs ? 'text-pending-strong' : 'text-soft-foreground')}>{count}</span> : null}
     </Link>
   )
 }
