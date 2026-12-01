@@ -29,8 +29,8 @@ interface TaskEntry {
 }
 
 function classifyGroup(state: TaskState): 'waiting' | 'running' | 'finished' {
-  if (state === 'you' || state === 'failed') return 'waiting'
-  if (state === 'running' || state === 'queued') return 'running'
+  if (state === 'waiting_on_you' || state === 'failed') return 'waiting'
+  if (state === 'in_progress' || state === 'queued') return 'running'
   return 'finished'
 }
 
