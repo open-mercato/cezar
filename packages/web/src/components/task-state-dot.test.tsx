@@ -10,14 +10,24 @@ afterEach(cleanup)
 const dot = () => document.querySelector('[data-slot="task-state-dot"]') as HTMLElement
 
 describe('TaskStateDot', () => {
-  it('paints one named dot per state, pulsing only while in progress', () => {
+  it('paints one named dot per state, with the word in its tooltip, pulsing only while in progress', () => {
     for (const state of TASK_STATES) {
-      render(<TaskStateDot state={state} tooltip={false} />)
+      const word = TASK_STATE_META[state].label
+      render(<TaskStateDot state={state} />)
       expect(dot().getAttribute('data-task-state')).toBe(state)
-      expect(screen.getByRole('img', { name: TASK_STATE_META[state].label })).toBe(dot())
+      expect(screen.getByRole('img', { name: word })).toBe(dot())
       expect(dot().className.includes('animate-pulse')).toBe(state === 'in_progress')
+      // Never colour alone (WCAG 1.4.1): a bare dot always says its state word on hover or focus.
+      fireEvent.focus(dot().parentElement!)
+      expect(screen.getByRole('tooltip').textContent).toBe(word)
       cleanup()
     }
+  })
+
+  it('tells done and cancelled apart by name, not only by colour', () => {
+    render(<><TaskStateDot state="done" /><TaskStateDot state="cancelled" /></>)
+    expect(screen.getByRole('img', { name: 'Done' })).toBeTruthy()
+    expect(screen.getByRole('img', { name: 'Cancelled' })).toBeTruthy()
   })
 
   it('derives the state from a run when none is given', () => {
@@ -36,7 +46,7 @@ describe('TaskStateDot', () => {
   })
 
   it('keeps the canonical shape under an overridden label', () => {
-    render(<TaskStateDot state="queued" label="Queued #2" tooltip={false} />)
+    render(<TaskStateDot state="queued" label="Queued #2" />)
     expect(dot().getAttribute('data-task-state')).toBe('queued')
     expect(dot().getAttribute('aria-label')).toBe('Queued #2')
   })
@@ -48,6 +58,8 @@ describe('TaskStateDot decorative', () => {
     expect(dot().getAttribute('aria-hidden')).toBe('true')
     expect(dot().getAttribute('role')).toBeNull()
     expect(screen.queryByRole('img')).toBeNull()
+    fireEvent.focus(dot().parentElement!)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 })
 

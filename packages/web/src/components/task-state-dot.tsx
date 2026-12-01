@@ -23,7 +23,9 @@ import { cn } from '@/lib/utils'
  *  - failed: red
  *  - cancelled: muted solid
  *  - closed (closed after inactivity): dashed ring, never a failure
- * Sized like `StatusDot`: the design system's one 7px status dot.
+ * Sized like `StatusDot`: the design system's one 7px status dot. Done and cancelled differ by
+ * colour only (this prototype supersedes the 2026-11-12 StatusMark shapes), so a bare dot always
+ * carries the state word as its accessible name and tooltip (WCAG 1.4.1).
  */
 const DOT_CLASS: Record<TaskState, string> = {
   queued: 'bg-transparent shadow-[inset_0_0_0_1.5px_var(--soft-foreground)]',
@@ -40,11 +42,9 @@ export interface TaskStateDotProps {
   state?: TaskState
   run?: TaskStateInput | null
   options?: TaskStateOptions
-  /** Show the state name in a tooltip on hover (default true). Pass false inside pills or the legend. */
-  tooltip?: boolean
   /** Print the state name beside the dot (e.g. Archived views where outcomes mix). */
   showLabel?: boolean
-  /** Hide the dot from assistive tech when the word sits beside it (a pill), so it is said once. */
+  /** Hide the dot from assistive tech, and drop its tooltip, when the word sits beside it (a pill, the legend). */
   decorative?: boolean
   /** Override the accessible/hover label while keeping the canonical dot shape. */
   label?: string
@@ -60,7 +60,6 @@ export function TaskStateDot({
   state: explicitState,
   run,
   options,
-  tooltip = true,
   showLabel = false,
   decorative = false,
   label: explicitLabel,
@@ -99,7 +98,8 @@ export function TaskStateDot({
     )
   }
 
-  if (!tooltip || decorative) return dot
+  // A bare dot is never colour alone: the word is its name and its tooltip.
+  if (decorative) return dot
 
   return (
     <IconTooltip label={label} side="top">
@@ -132,7 +132,7 @@ export function TaskStateLegend({ className }: { className?: string }) {
           const meta = TASK_STATE_META[state]
           return (
             <li key={state} data-slot="task-state-legend-row" data-task-state={state} className="flex items-start gap-2.5 text-label">
-              <TaskStateDot state={state} tooltip={false} className="mt-[5px]" />
+              <TaskStateDot state={state} decorative className="mt-[5px]" />
               <span className="min-w-0 flex-1 leading-snug">
                 <strong className="font-semibold text-foreground">{meta.label}</strong>{' '}
                 <span className="text-muted-foreground">{meta.description}</span>
