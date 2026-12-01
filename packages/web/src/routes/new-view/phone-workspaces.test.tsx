@@ -53,4 +53,9 @@ describe('PhoneWorkspaces', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.hasAttribute('aria-controls')).toBe(false)
   })
+
+  it('opens the first run for a new workspace (F7)', () => {
+    render(<PhoneWorkspaces workspaces={[workspace('m1', 'Alpha')]} />, { wrapper: MemoryRouter })
+    expect(screen.getByRole('link', { name: 'New workspace' }).getAttribute('href')).toBe('/w/welcome')
+  })
 })

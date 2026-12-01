@@ -2,10 +2,10 @@ import { BotIcon, ChevronRightIcon, ListChecksIcon, PlusIcon, RepeatIcon, Search
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useSetupAvailability } from '@/api/new-view-setup'
-import { openCommandPalette } from '@/components/command-palette'
 import { useHostTransport } from '@/api/host-usage'
+import { useSetupAvailability } from '@/api/new-view-setup'
 import { useHealth } from '@/api/queries'
+import { openCommandPalette } from '@/components/command-palette'
 import { PhoneHostUsageWidget } from '@/components/host-usage-widget'
 import { ThemeToggle } from '@/components/theme-toggle'
 

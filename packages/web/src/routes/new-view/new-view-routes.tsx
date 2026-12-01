@@ -9,7 +9,7 @@ import { managerRowPreview } from '@/lib/managers'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
-import { useSetupAvailability, useSetupPlan } from '@/api/new-view-setup'
+import { useSetupPlan } from '@/api/new-view-setup'
 
 import { DoneGoalsPage } from './goal/done-goals'
 import { NewViewFirstRun } from './first-run'

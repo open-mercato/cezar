@@ -3,10 +3,10 @@ import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ phonePairing: true as boolean | undefined }))
+const state = vi.hoisted(() => ({ phonePairing: true as boolean | undefined, managers: true }))
 
 vi.mock('@/api/queries', () => ({
-  useHealth: () => ({ data: state.phonePairing === undefined ? undefined : { capabilities: { phonePairing: state.phonePairing } } }),
+  useHealth: () => ({ data: state.phonePairing === undefined ? undefined : { capabilities: { phonePairing: state.phonePairing, managers: state.managers } } }),
 }))
 vi.mock('@/api/host-usage', () => ({ useHostTransport: () => 'remote' }))
 vi.mock('@/components/host-usage-widget', () => ({ PhoneHostUsageWidget: () => null }))
@@ -20,7 +20,13 @@ import { PhoneMore } from './phone-more'
 
 afterEach(cleanup)
 
-const phoneRow = () => [...document.querySelectorAll('a')].find((link) => link.textContent === 'Your phone') ?? null
+const link = (text: string) => [...document.querySelectorAll('a')].find((anchor) => anchor.textContent === text) ?? null
+const phoneRow = () => link('Your phone')
+
+afterEach(() => {
+  state.phonePairing = true
+  state.managers = true
+})
 
 describe('PhoneMore', () => {
   it('links to the phones settings while phone pairing is on', () => {
@@ -44,5 +50,23 @@ describe('PhoneMore', () => {
     expect(classic?.textContent).toContain('Switch to Classic view')
     // Its icon only: no trailing chevron.
     expect(classic?.querySelectorAll('svg')).toHaveLength(1)
+  })
+
+  it('opens the first run for a new workspace (F7)', () => {
+    render(<PhoneMore />, { wrapper: MemoryRouter })
+    expect(link('New workspace')?.getAttribute('href')).toBe('/w/welcome')
+  })
+
+  it('offers the first-visit setup only while it can run (F7)', () => {
+    render(<PhoneMore />, { wrapper: MemoryRouter })
+    expect(link('First-visit setup')?.getAttribute('href')).toBe('/w/setup')
+    cleanup()
+    for (const [phonePairing, managers] of [[true, false], [undefined, true]] as const) {
+      state.phonePairing = phonePairing
+      state.managers = managers
+      render(<PhoneMore />, { wrapper: MemoryRouter })
+      expect(link('First-visit setup')).toBeNull()
+      cleanup()
+    }
   })
 })
