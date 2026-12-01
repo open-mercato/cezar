@@ -34,6 +34,8 @@ const RECEIPTS = 'automation-receipts.ndjson';
 const LOG = 'automation-log.ndjson';
 const POLL_LOCK = 'automation-poll.lock';
 const MUTATION_LOCK = 'automation-mutation.lock';
+/** Bounded retries when a guard is churned out from under a contender (#1117). */
+const LEASE_ENOENT_RETRIES = 8;
 const GUARD_SUFFIX = '.guard';
 /**
  * Keep a contending process from reclaiming a live guard while its owner's event loop is stalled.
@@ -420,12 +422,19 @@ export class AutomationStore {
   }
 
   private tryAcquireLease(path: string, staleAfterMs: number): AutomationLease | undefined {
-    try {
-      return this.createLease(path, staleAfterMs);
-    } catch {
-      // A held, live, malformed, or unrecoverable guard reports busy. The lock primitive owns
-      // stale recovery and performs it under its cross-platform atomic mkdir protocol (#998).
-      return undefined;
+    // Two contenders reclaiming one abandoned guard can each rmdir the other's fresh guard
+    // (proper-lockfile's stale recovery is not atomic), so both see ENOENT and nobody holds the
+    // lease (#1117). Exclusivity rests on the 'wx' metadata write plus the live-pid check, so a
+    // bounded jittered retry on ENOENT restores liveness without weakening it.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return this.createLease(path, staleAfterMs);
+      } catch (error) {
+        // A held, live, malformed, or unrecoverable guard reports busy. The lock primitive owns
+        // stale recovery and performs it under its cross-platform atomic mkdir protocol (#998).
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || attempt >= LEASE_ENOENT_RETRIES) return undefined;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 20);
+      }
     }
   }
 

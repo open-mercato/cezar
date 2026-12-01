@@ -4,7 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import lockfile from 'proper-lockfile';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationStore } from './store.ts';
 
 const dirs: string[] = [];
@@ -287,6 +288,32 @@ describe('AutomationStore.acquireLease — a lock nobody is holding any more (#9
     for (const childProcess of children) childProcess.stdin.write('go\n');
     const results = await Promise.all(states.map((state) => state.resultPromise));
     expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  it('retries when a racing contender churns the guard out from under it (#1117)', async () => {
+    const dir = await lockedDirectory(JSON.stringify({ pid: UNREACHABLE_PID, startedAt: new Date().toISOString() }));
+    const real = lockfile.lockSync;
+    let calls = 0;
+    const spy = vi.spyOn(lockfile, 'lockSync').mockImplementation((...args) => {
+      if (calls++ === 0) throw Object.assign(new Error('ENOENT: guard removed'), { code: 'ENOENT' });
+      return real(...args);
+    });
+    try {
+      const lease = AutomationStore.open(dir, { processAlive: () => false }).acquireLease();
+      expect(lease).toBeDefined();
+      expect(calls).toBe(2);
+      lease?.release();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('still reports busy when the guard is genuinely held (ELOCKED is not retried)', async () => {
+    const dir = await directory();
+    const owner = AutomationStore.open(dir).acquireLease();
+    expect(owner).toBeDefined();
+    expect(AutomationStore.open(dir).acquireLease()).toBeUndefined();
+    owner?.release();
   });
 
   it('recovers a guard abandoned by a dead process', async () => {
