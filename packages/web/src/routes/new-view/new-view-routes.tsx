@@ -140,9 +140,7 @@ function WorkspacePageBody({ workspace, page, goalId }: { workspace: ManagerSumm
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
   if (page === 'new-goal') {
     return (
-      <NewViewPage title="New goal" subtitle={workspace.name} back={upToWorkspace} slot="new-view-new-goal-page">
-        <NewGoalPage workspace={workspace} />
-      </NewViewPage>
+      <NewGoalRoute workspace={workspace} back={upToWorkspace} />
     )
   }
   return <WorkspaceSubPage workspace={workspace} page={page} />
@@ -160,6 +158,15 @@ function WorkspaceSubPage({ workspace, page }: { workspace: ManagerSummary; page
   return (
     <NewViewPage {...crumb} back={{ to: workspacePath(workspace.id), label: workspace.name }} slot={`new-view-${page}-page`}>
       <Coming title={title} text={text} />
+    </NewViewPage>
+  )
+}
+
+function NewGoalRoute({ workspace, back }: { workspace: ManagerSummary; back: { to: string; label: string } }) {
+  const crumb = useWorkspaceCrumb(workspace.id, 'New goal')
+  return (
+    <NewViewPage {...crumb} back={back} slot="new-view-new-goal-page">
+      <NewGoalPage workspace={workspace} />
     </NewViewPage>
   )
 }

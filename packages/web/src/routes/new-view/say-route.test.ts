@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { projectIn, routineName, sayKind, saySpec, scheduleFromText, tidyTitle } from './say-route'
+import { projectIn, routineName, sayKind, saySpec, saySuggestions, scheduleFromText, tidyTitle, type SuggestionGoal } from './say-route'
 
 describe('sayKind', () => {
   it.each([
@@ -82,5 +82,38 @@ describe('saySpec', () => {
 
   it('sends a question to the manager', () => {
     expect(saySpec('why?', 'ask', [])).toEqual({ kind: 'ask' })
+  })
+})
+
+const goal = (over: Partial<SuggestionGoal>): SuggestionGoal => ({
+  title: 'Ship the share relay',
+  kind: 'once',
+  status: 'active',
+  activeTaskCount: 0,
+  waitingTaskCount: 0,
+  routineCount: 0,
+  ...over,
+})
+const projects = [{ id: 'p1', name: 'storefront' }, { id: 'p2', name: 'orders-api' }]
+
+describe('saySuggestions', () => {
+  it('suggests nothing for a workspace with no goals yet', () => {
+    expect(saySuggestions([], projects)).toEqual([])
+    expect(saySuggestions([goal({ title: 'Quick tasks', kind: 'ongoing' })], projects, ['Quick tasks'])).toEqual([])
+    expect(saySuggestions([goal({ status: 'done' })], projects)).toEqual([])
+  })
+
+  it('reads the chips from the goals and their repositories', () => {
+    const goals = [
+      goal({ title: 'Checkout errors', activeTaskCount: 2, projects: ['p2'] }),
+      goal({ title: 'Keep the docs current', kind: 'ongoing' }),
+      goal({ title: 'Ship the share relay' }),
+    ]
+    expect(saySuggestions(goals, projects)).toEqual([
+      'What is blocking checkout errors?',
+      'Check on keep the docs current every morning',
+      'How is ship the share relay going?',
+      'Keep dependencies up to date in orders-api every night',
+    ])
   })
 })

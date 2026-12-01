@@ -18,7 +18,7 @@ import { Markdown } from '@/routes/task-thread/markdown'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { goalPath, newGoalPath, routinesPath, workspaceSettingsPath } from './paths'
-import { INTERVALS, SAY_EXAMPLES, sayKind, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
+import { INTERVALS, sayKind, saySuggestions, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
 import { useSeenAt } from './seen-at'
 
 /**
@@ -333,7 +333,8 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
     setOpen({ adjusting: !card.adjusting, armed: false })
   }
 
-  const showExamples = !text && !card
+  const suggestions = useMemo(() => saySuggestions(goals ?? [], projects, [QUICK_TASKS]), [goals, projects])
+  const showExamples = !text && !card && suggestions.length > 0
 
   return (
     <div data-slot="ws-say" className="mt-3">
@@ -369,7 +370,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
       </div>
       {showExamples ? (
         <p className="mt-2 flex flex-wrap gap-1.5" data-slot="ws-say-examples">
-          {SAY_EXAMPLES.map((example) => (
+          {suggestions.map((example) => (
             <button
               key={example}
               type="button"

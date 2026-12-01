@@ -32,12 +32,39 @@ export type SaySpec =
   | { kind: 'task'; task: TaskSpec }
   | { kind: 'ask' }
 
-export const SAY_EXAMPLES = [
-  'Keep dependencies up to date every night',
-  'Make checkout errors rarer',
-  'Bump the date library',
-  'What is blocking the release?',
-] as const
+/** What the suggestions read from a goal: its summary's counts. */
+export interface SuggestionGoal {
+  title: string
+  kind: 'once' | 'ongoing'
+  status: 'active' | 'paused' | 'done'
+  activeTaskCount: number
+  waitingTaskCount: number
+  routineCount: number
+  projects?: readonly string[]
+}
+
+const lcFirst = (text: string) => (/^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text)
+
+/**
+ * The say line's chips, from the workspace's own state (prototype `SAY_EX`: a question about a goal,
+ * a routine, upkeep in a repository). A workspace with no goals yet gets none: nothing to point at.
+ * `skip` names goals that are not the user's own (the Quick tasks catch-all).
+ */
+export function saySuggestions(goals: readonly SuggestionGoal[], projects: readonly SayProject[], skip: readonly string[] = []): string[] {
+  const live = goals.filter((goal) => goal.status !== 'done' && !skip.includes(goal.title))
+  if (live.length === 0) return []
+  const out: string[] = []
+  const busiest = [...live].sort((a, b) => b.waitingTaskCount + b.activeTaskCount - (a.waitingTaskCount + a.activeTaskCount))[0]
+  if (busiest && busiest.waitingTaskCount + busiest.activeTaskCount > 0) out.push(`What is blocking ${lcFirst(busiest.title)}?`)
+  const unwatched = live.find((goal) => goal.kind === 'ongoing' && goal.routineCount === 0)
+  if (unwatched) out.push(`Check on ${lcFirst(unwatched.title)} every morning`)
+  const idle = live.find((goal) => goal.kind === 'once' && goal.activeTaskCount + goal.waitingTaskCount === 0 && goal !== busiest)
+  if (idle) out.push(`How is ${lcFirst(idle.title)} going?`)
+  const repoId = live.flatMap((goal) => goal.projects ?? [])[0]
+  const repo = projects.find((project) => project.id === repoId) ?? projects[0]
+  if (repo) out.push(`Keep dependencies up to date in ${repo.name} every night`)
+  return out.slice(0, 4)
+}
 
 /** The intervals a routine's Adjust offers; a manager job runs on an interval, not a clock time. */
 export const INTERVALS: readonly { minutes: number; label: string }[] = [
