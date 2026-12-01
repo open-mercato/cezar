@@ -40,7 +40,7 @@ function TaskRow({ task }: { task: GoalTask }) {
   const href = useTaskHref()
   return (
     <div data-slot="goal-panel-task" className="group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted">
-      <TaskStateDot state={task.taskState} tooltip={false} className="mt-0.5" />
+      <TaskStateDot state={task.taskState} className="mt-0.5" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <Link to={href(task)} className="truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50" title={task.title}>
           {task.title}
