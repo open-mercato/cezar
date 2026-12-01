@@ -120,6 +120,10 @@ export const setupResultResponseSchema = z.object({
   reused: z.number().int().min(0),
   /** Goals undo removed. */
   removed: z.number().int().min(0),
+  /** Goals undo kept because they were worked in after apply (chat or memory); they are the user's now. */
+  kept: z.number().int().min(0),
+  /** Tasks and routines apply left alone: already in a goal setup did not make, or the goal was full. */
+  skipped: z.number().int().min(0),
 });
 export type SetupResultResponse = z.infer<typeof setupResultResponseSchema>;
 

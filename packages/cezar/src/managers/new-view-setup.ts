@@ -416,13 +416,13 @@ export function applySetup(
     }
   }
   writeSetupRecord({ ...record, status: 'applied', at, created });
-  return { status: 'applied', created: made, reused, removed: 0 };
+  return { status: 'applied', created: made, reused, removed: 0, kept: 0, skipped: 0 };
 }
 
 export function skipSetup(now?: Date): SetupResultResponse {
   const record = readSetupRecord();
   writeSetupRecord({ ...record, status: 'skipped', at: (now ?? new Date()).toISOString() });
-  return { status: 'skipped', created: [], reused: 0, removed: 0 };
+  return { status: 'skipped', created: [], reused: 0, removed: 0, kept: 0, skipped: 0 };
 }
 
 /** Removes the goals setup made (their links go with them) and forgets the answer, so the review shows again. */
@@ -434,5 +434,5 @@ export function undoSetup(deps: { goalsStore: GoalsStore }): SetupResultResponse
   }
   const { status: _status, at: _at, ...rest } = record;
   writeSetupRecord({ ...rest, created: [] });
-  return { status: 'pending', created: [], reused: 0, removed };
+  return { status: 'pending', created: [], reused: 0, removed, kept: 0, skipped: 0 };
 }
