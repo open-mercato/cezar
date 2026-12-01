@@ -16,7 +16,6 @@ import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-cli
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { goalPath, NEW_VIEW_HOME } from '../paths'
 import { GoalTaskView } from './goal-task-view'
-import { NEW_VIEW_HOME } from '../paths'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import {
   useGoalDecide,
