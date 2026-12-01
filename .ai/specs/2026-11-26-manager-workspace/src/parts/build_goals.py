@@ -27,6 +27,8 @@ assert JS.count('/*@JOBS@*/') == 1
 JS = JS.replace('/*@JOBS@*/', (P / 'jobs.js').read_text())
 assert JS.count('/*@START@*/') == 1
 JS = JS.replace('/*@START@*/', (P / 'start.js').read_text())
+assert JS.count('/*@ROUTINES@*/') == 1
+JS = JS.replace('/*@ROUTINES@*/', (P / 'routines.js').read_text())
 ROUND1 = (P / 'round1-index.html').read_text()
 DEVBAR = (P / 'devbar.html').read_text()
 DESIGN = (P / 'design.html').read_text()
@@ -118,6 +120,22 @@ USE_CASES = [
         ('nt-prep', 'Get a one-page meeting prep', 'Two weeks of notes become one page on main, summed up in the chat.'),
         ('nt-pick', 'Choose from a comparison', 'A research doc on main; your pick is written into it.'),
     ]),
+    ('Routines', [
+        ('maint-routines', 'A maintenance instance with 20 routines', 'One line per goal: what its routines achieved this week, a strip of recent runs, a flag when something needs a look.'),
+        ('rt-digest', 'Routines as a goal digest (recommended)', 'A Routines page: one line per goal, routines one click away, machinery two.'),
+        ('rt-inside', 'Routines inside each goal', 'No separate place: the overview and each goal’s panel carry its routines.'),
+        ('rt-lanes', 'Routines as day lanes', 'One lane per goal, yesterday to tonight: what ran, how it went, what runs next.'),
+        ('rt-depcheck', 'A nightly dependency check', 'A check with no agent: its runs stay on the routine.'),
+        ('rt-prby', 'Auto-review pull requests from one author', 'A plain trigger, “when deps-bot opens a pull request”; the raw event one step away.'),
+        ('rt-changelog', 'A weekly changelog draft', 'A routine that serves the workspace itself, moved under a goal.'),
+        ('rt-check4h', 'The manager checks in every 4 hours', 'A manager job, owned by the workspace’s manager.'),
+        ('rt-failing', 'A failing routine', 'Failed runs explained in plain words, with the next step.'),
+        ('rt-approval', 'A routine waiting for your yes', 'Turning on a routine is an approval: two clicks.'),
+        ('rt-overlap', 'Merge routines that do the same thing', 'Overlapping routines flagged, with one merge.'),
+        ('rt-cancelled', 'Mostly cancelled runs, explained', 'Why runs were cancelled, and the fix.'),
+        ('rt-goals', 'Name and edit the goals routines serve', 'Goals for routines can be named and edited in place.'),
+        ('rt-new', 'Create a routine and turn it on', 'A new routine waits for your yes.'),
+    ]),
     ('Workspaces', [
         ('tour', 'Visit all six workspaces', 'Delivery, Reviews, Notes, Mobile app, Triage and Docs site, each with its own goals and chats.'),
         ('newws', 'Create a new workspace', 'Pick what it is for, a first goal and projects; its manager starts and asks its first question.'),
@@ -146,9 +164,9 @@ TERMS = [
     ('Goal', 'An outcome you want. It owns the work and acts like a manager for it.', 'Its chat, its questions, its tasks and jobs, and its own memory; talking to you; starting tasks and jobs', 'Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.', 'Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.'),
     ('Manager', 'The agent behind a chat: the one that plans, decides and talks to you.', 'Nothing of its own: it acts for its goal, or for the workspace chat', 'Every goal has one; so does the workspace chat. All run on the workspace’s agent setting.', 'It acts within the workspace’s rules and the goal’s settings.'),
     ('Project', 'A repository a workspace can see, with read or write access.', 'Nothing; it is code', 'Can be in several workspaces. You point cezar at a project (Add project); nothing is added on its own.', 'You add or remove it (Manage, or the question when it appears).'),
-    ('Job', 'Recurring work a goal owns, written as one sentence: when → what runs → how it reports → until. “Every day at 02:00 → run workflow nightly-tests in storefront → tell me only on failure → until the goal is done.”', 'Its schedule or event, its one target (ask the manager, or run one task), its report setting and its end; a short run history', 'Owned by one goal, never by a project. Pauses when the goal is done; reopening the goal asks whether to resume it.', 'The goal’s manager answers it, or it starts a task; you create, edit, pause, run or delete it.'),
+    ('Routine', 'Anything that runs on its own, written as one sentence: when → what runs → how it reports. Two kinds: the manager checks in (today’s manager job) or a workflow runs in a project (today’s automation). Older screens call it a job.', 'What starts it (a schedule or a GitHub event, in plain words, raw event one step away), what it does, where its results land, its state, and what its runs achieved', 'Serves one goal, or the workspace itself. Owned by the workspace’s manager (manager job) or by a project (automation).', 'It runs by itself; you create, edit, pause, merge, and turn it on (an approval).'),
     ('Task', 'One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.', 'Its changes, its pull request or change on main, its log', 'Inside exactly one goal; listed in All tasks', 'Its agent does the work; started by the goal or one of its jobs.'),
-    ('Light check', 'A job run that needs no agent, like the hourly smoke test.', 'A pass or fail', 'Shows only in its job’s runs, not in All tasks', 'The job runs it.'),
+    ('Light check', 'A routine run that needs no agent, like the hourly smoke test or the nightly dependency check.', 'A pass or fail', 'Shows only in its routine’s runs, not in All tasks', 'The routine runs it.'),
     ('Question', 'Something a goal or the workspace chat waits on you for, in its reply box, one at a time. Everywhere it shows (the sidebar, Now, a notification) it is named by the goal that asks.', 'Nothing moves on that point until you answer', 'Inside a goal or the workspace chat', 'You answer, write your own answer, or let the manager decide.'),
     ('Approval', 'A question whose yes changes something outside cezar: merge, send a review, turn on a job, write through a connector.', 'The last step before anything leaves cezar', 'A kind of question', 'Only you; it always takes a second click.'),
     ('Review task', 'A task that reads a pull request and reports findings. In Reviews it drafts the review you send.', 'Findings, draft comments, a suggested verdict', 'A task, inside a goal', 'Its agent drafts; you accept, edit or dismiss each comment.'),
@@ -165,7 +183,7 @@ CHOICES = [
     'Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.',
     'A workspace opens on its overview, the one place to look; its chat is one step away in a drawer (recommended over a docked box or a command bar, both switchable in the prototype). New goal opens its own definition page: the goal, when it is done, kind, projects and optional jobs.',
     'The first run starts like a chat: one big box with the agent and account as a select inside it, then every project in one list with read or write and a branch (HEAD by default). The first workspace is named after its repository, or after the owner when several of its repositories are picked.',
-    'A job is owned by its goal and has the same three parts as an automation, plus an end: when (an interval, daily, weekdays, weekly, once, or an event), what runs (ask the manager: a prompt, no task, the cheapest; or run a task: one project, one workflow, an optional skill, the workspace’s agent unless overridden), how it reports (every run, only on failure, silent; always into the goal’s chat), and until (the goal is done, a date, or a number of runs). One job, one target: a goal across projects adds one job per project.',
+    'Jobs and automations are one concept to the user: a routine. Each serves a goal (or the workspace itself) and says what its runs achieved (pull requests opened and merged, alerts and issues fixed, or nothing to do), with a strip of recent runs. Cancelled and failed runs are explained in plain words; routines that do the same thing are flagged with an offer to merge them. Turning a routine on is an approval. Three ways to see them are switchable; the recommended one is the goal digest: a Routines page with one line per goal.',
     'Goals are tracked against what they asked for: when the outcome looks reached, the manager proposes closing the goal; a done goal shows why and offers Reopen goal.',
     'A light check is an automation whose workflow has only check steps (no agent). Its runs show on the job, not in the goal’s All tasks; Classic still lists them as runs.',
     'A question in the workspace chat that belongs to no goal is answered by its manager, with no task.',
@@ -271,11 +289,12 @@ def index_page():
 <pre class="cx-tree">Workspace   shared settings: projects · rules · agent · memory
 │           workspace chat: setup and quick answers, no tasks
 └─ Goal     owns the work · its manager and chat · one-off or recurring
-   ├─ Job   when → what runs → how it reports → until · owned by the goal
+   ├─ Routine  when → what runs → how it reports · serves the goal
    └─ Task  one agent session · a pull request or a change on main</pre>
-<h2>What a goal’s job is, in cezar’s terms</h2>
+<h2>Routines: jobs and automations as one thing</h2>
 <p>cezar schedules work in three ways today: a <b>manager’s saved job</b> (<code>cez manager job add --name … --every &lt;minutes&gt; "&lt;prompt&gt;"</code>: a prompt the manager itself runs as a model turn on an interval, proposed and approved in the chat, stored with the manager); a <b>project automation</b> (<code>cez automation</code>: a schedule or a GitHub/tracker event that launches a task with a workflow, created paused, enabling is an approval, optionally reporting to a manager); and checks, which are not a scheduler of their own but workflow check steps (shell commands, no agent) inside such a task.</p>
 <p><b>The job model (30 Nov): a job is owned by its goal, not by a project, and reads as one sentence with editable parts: when → what runs → how it reports → until.</b> <i>When</i> is every N minutes or hours, daily, weekdays or weekly at a time, once at a set time, or an event (a review requested works today; a pull request opening and CI failing are shown as coming later). <i>What runs</i> is one target: <b>ask the manager</b> (a prompt answered in the goal’s chat, no task and no worktree, the cheapest; this is today’s manager saved job) or <b>run a task</b> (one project, one workflow, an optional skill; the agent and effort follow the workspace unless the job overrides them; this is today’s project automation). <i>How it reports</i> is after every run, only on failure, or silent, always into the goal’s chat. <i>Until</i> is the goal being done (the default), a date, or a number of runs. When the goal closes its jobs pause and turn gray; reopening the goal asks whether to resume them. Under the hood an ask job maps to a manager saved job and a task job to an automation linked to the goal; what still needs cezar: a goal id on both, and an end condition. A light check (the smoke test) is a task job whose workflow has only check steps, so its runs stay on the job.</p>
+<p><b>Routines (1 Dec).</b> To the user a manager job and a project automation are both “something that runs on its own”, so the manager view calls both a <b>routine</b> and shows, in one sentence, who owns it (the workspace’s manager, or a project), what starts it (a schedule, or a GitHub event written in plain words, such as “when someone asks me for a review”, with the raw event one step away), what it does, where its results land (the chat, failures only, or silent) and its state (on, paused, waiting for your yes, last run failed). Each routine serves a goal, or the workspace itself. The stress case is a maintenance workspace with 15 automations and a few manager jobs: one line per goal says what its routines achieved this week, with a strip of recent runs; a flag names what needs a look, such as runs cancelled because a run takes longer than its interval, a stuck run, a failed run explained, or three routines that keep picking the same alerts (with Merge into one). Three variants are switchable on the page: <b>Goal digest</b> (recommended: one Routines page, one line per goal, routines one click away, machinery two), <b>Inside each goal</b> (no page of its own: the overview and each goal’s panel carry them) and <b>Day lanes</b> (a Schedule page with one lane per goal, yesterday to tonight).</p>
 <h2>Phone navigation</h2>
 <p>Decided 30 Nov: the phone keeps the app’s tab bar (Now, Tasks, Manager, More) as its only navigation. A tap opens; press and hold (450 ms, as the app’s tab shortcuts) a tab, goal, workspace, task or Now item for its shortcuts, and tapping Manager again goes up a level. A one-time tip teaches the hold. The alternative, one home screen without a tab bar, was tried and dropped: it pushed Now, Tasks and More a level deeper and added a model the app does not have.</p>
 <h2>Classic and the manager preview</h2>

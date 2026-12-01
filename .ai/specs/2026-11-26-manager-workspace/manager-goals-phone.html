@@ -1281,6 +1281,80 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 .pframe .frp-pick{flex-basis:100%}
 .pframe .frp-c{flex-wrap:wrap}
 
+.d-nothing{background:var(--soft-foreground);opacity:.55}
+.d-cancel{background:transparent;box-shadow:inset 0 0 0 1.5px var(--pending)}
+.rstrip{display:inline-flex;gap:2px;align-items:flex-end;flex:none;height:14px}
+.rstrip i{width:4px;height:12px;border-radius:1.5px;background:var(--border)}
+.rstrip.empty{width:20px;height:2px;background:var(--border);border-radius:2px;align-self:center}
+.o-done{background:var(--success-strong)!important}
+.o-nothing{background:color-mix(in srgb,var(--soft-foreground) 45%,transparent)!important;height:6px!important}
+.o-cancelled{background:transparent!important;box-shadow:inset 0 0 0 1.5px var(--pending);height:8px!important}
+.o-failed{background:var(--danger-strong)!important}
+.o-running{background:var(--violet)!important;animation:pulse 1.6s ease-in-out infinite}
+.o-queued{background:transparent!important;box-shadow:inset 0 0 0 1px var(--soft-foreground);height:6px!important}
+.o-next{background:transparent!important;box-shadow:inset 0 0 0 1.5px var(--soft-foreground)}
+.rtp{flex:1}
+.rt-in{max-width:860px;margin:0 auto;padding:24px 30px 50px}
+.rt-in h2{font-size:22px;letter-spacing:-.02em;margin:0 0 6px}
+.rverdict{font-size:14px;color:var(--muted-foreground);margin:0 0 16px;line-height:1.5}
+.rverdict b{color:var(--foreground)}.rverdict b.calm{color:var(--success-strong)}
+.rgls{border-top:1px solid var(--border)}
+.rgl{border-bottom:1px solid var(--border)}
+.rgl-h{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;padding:12px 6px;cursor:pointer;text-align:left;color:var(--foreground)}
+.rgl-h:hover{background:var(--muted)}
+.rgl-t{font-size:14.5px;font-weight:600;flex:none;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rgl-s{flex:1;min-width:0;font-size:13px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rgl-n{font-size:12px;min-width:16px;text-align:right}
+.rflag{flex:none;font-size:11.5px;border-radius:99px;padding:2px 8px;border:1px solid var(--border)}
+.rflag.warn{color:var(--pending-strong);border-color:color-mix(in srgb,var(--pending) 45%,var(--border))}
+.rflag.bad{color:var(--danger-strong);border-color:color-mix(in srgb,var(--danger-strong) 45%,var(--border))}
+.rgl-b{padding:2px 0 14px 32px}
+.rgl-tools{display:flex;align-items:center;gap:12px;margin:0 0 6px}
+.rgl-tools .tbtn{font-size:12.5px;padding:2px 0}
+.rgl-ren{display:flex;gap:8px;margin:0 0 8px}.rgl-ren .inp{height:32px;font-size:13.5px;max-width:320px}
+.rrow{display:flex;align-items:flex-start;gap:10px;width:100%;border:0;border-top:1px solid var(--border);background:transparent;padding:9px 4px;cursor:pointer;text-align:left;color:var(--foreground)}
+.rrow:hover{background:var(--muted)}
+.rrow .dot{margin-top:6px}
+.rr-t{display:block;font-size:13.5px;font-weight:500}
+.rr-s{display:block;font-size:12.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rr-a{display:inline-block;font-size:12px;margin-top:3px}
+.rr-a.warn,.rr-a.ask{color:var(--pending-strong)}.rr-a.bad{color:var(--danger-strong)}
+.rr-r{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none;max-width:42%}
+.rr-o{font-size:12px;color:var(--muted-foreground);text-align:right}
+.rgl-b .addjob{margin-top:6px}
+.rover{border:1px solid color-mix(in srgb,var(--pending) 40%,var(--border));border-radius:12px;padding:10px 12px;margin:4px 0 10px;font-size:13px}
+.rover-t{display:flex;align-items:center;gap:8px;margin:0 0 4px}
+.rover p{margin:0 0 6px}.rover-n{display:flex;gap:6px;flex-wrap:wrap}.rover-n .pj{font-size:12px;border:1px solid var(--border);border-radius:99px;padding:1px 8px}
+.rattn{display:flex;align-items:center;gap:10px;border-radius:10px;padding:9px 12px;margin:10px 0 4px;font-size:13px}
+.rattn.warn{background:color-mix(in srgb,var(--pending) 12%,transparent);color:var(--foreground)}
+.rattn.bad{background:color-mix(in srgb,var(--danger-strong) 12%,transparent)}
+.rfacts{display:flex;flex-wrap:wrap;gap:6px 16px;margin:4px 0 8px;font-size:13px}
+.rfact{display:inline-flex;align-items:center;gap:6px}
+.rfact .sel{height:26px}
+.rt-acts{margin-top:14px;gap:16px}
+.ovsec.rt-inside .rgl-h{padding:10px 6px}
+.lane-next{margin:-6px 0 12px}
+.lanes{position:relative}
+.lane-axis{position:relative;height:18px;margin-left:34%;font-size:11px;color:var(--soft-foreground)}
+.lane-axis span{position:absolute;top:0;white-space:nowrap}.lane-axis .now{color:var(--violet);transform:translateX(-50%)}
+.lane{border-top:1px solid var(--border)}
+.lane-h{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;padding:10px 4px;cursor:pointer;text-align:left;color:var(--foreground)}
+.lane-h:hover{background:var(--muted)}
+.lane-l{width:34%;flex:none;display:flex;flex-direction:column;gap:2px;min-width:0}
+.lane-l .rgl-t{max-width:100%}.lane-l .rflag{align-self:flex-start}
+.lane-l .rgl-s{font-size:12px}
+.lane-t{position:relative;flex:1;height:26px;border-radius:6px;background:color-mix(in srgb,var(--foreground) 3%,transparent)}
+.lane-t i{position:absolute;top:7px;width:3px;height:12px;border-radius:1px;transform:translateX(-50%)}
+.lane-now{position:absolute;top:-4px;bottom:-4px;width:1.5px;background:var(--violet);opacity:.7}
+.lane-ev{position:absolute;right:4px;top:5px;display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--soft-foreground)}
+.lane-key{display:flex;gap:10px;align-items:center;margin:12px 0 0;flex-wrap:wrap}
+.lane-key i{display:inline-block;width:4px;height:12px;border-radius:1px;margin-right:-6px}
+.pframe .rt-in{padding:12px 14px 30px}
+.pframe .rgl-t{max-width:48%}.pframe .rgl-h .rstrip{display:none}
+.pframe .rr-r{display:none}
+.pframe .lane-h{flex-direction:column;align-items:stretch}.pframe .lane-l{width:auto}.pframe .lane-axis{margin-left:0}
+.pframe .rgl-b{padding-left:8px}
+
 /* Chakra Petch SemiBold, for the wordmark only. Copyright 2018 The Chakra Petch Project Authors (https://github.com/m4rc1e/Chakra-Petch.git). SIL Open Font License 1.1: https://openfontlicense.org */
 @font-face{font-family:'Chakra Petch';font-style:normal;font-weight:600;font-display:swap;src:url(data:font/woff2;base64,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) format('woff2')}
 </style>
@@ -1344,7 +1418,7 @@ textarea.inp.nm-goal{height:auto;min-height:76px;padding:9px 12px;line-height:1.
 └─ <b>Goal</b>     owns the work · its manager and chat · one-off ◎ or recurring ⟳
    ├─ <b>Job</b>   schedule or trigger · on a one-off goal, ends with it
    │   └─ starts tasks (light checks are only runs)
-   └─ <b>Task</b>  one agent session · a pull request or a change on main</pre><p class="cx-who"><b>Who acts:</b> you state goals, answer questions and set the workspace · a goal’s manager plans, starts tasks and jobs · jobs start runs · tasks do the work.</p><div class="cx-grid"><div class="cx-t"><h4>Workspace</h4><p>A group of goals that share settings. It does not own work itself.</p><dl><dt>Owns</dt><dd>Shared settings: project access, rules, notifications, the agent and accounts, memory</dd><dt>Where</dt><dd>Top level. Contains goals and the workspace chat.</dd><dt>Who acts</dt><dd>You create it, pick its projects and change its settings.</dd></dl></div><div class="cx-t"><h4>Workspace chat</h4><p>The workspace’s own chat, for setup and quick questions. Not a sidebar item: the workspace opens on an overview (what needs you, its goals, projects) and the chat is one click away, in a drawer beside it (recommended; a docked box and a command bar are the alternatives).</p><dl><dt>Owns</dt><dd>Adding projects, rules and jobs; turning new work into a goal</dd><dt>Where</dt><dd>Inside a workspace, behind its overview</dd><dt>Who acts</dt><dd>Its manager answers a question itself and starts no task; new work becomes a goal after you confirm.</dd></dl></div><div class="cx-t"><h4>Goal</h4><p>An outcome you want. It owns the work and acts like a manager for it.</p><dl><dt>Owns</dt><dd>Its chat, its questions, its tasks and jobs, and its own memory; talking to you; starting tasks and jobs</dd><dt>Where</dt><dd>Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.</dd><dt>Who acts</dt><dd>Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.</dd></dl></div><div class="cx-t"><h4>Manager</h4><p>The agent behind a chat: the one that plans, decides and talks to you.</p><dl><dt>Owns</dt><dd>Nothing of its own: it acts for its goal, or for the workspace chat</dd><dt>Where</dt><dd>Every goal has one; so does the workspace chat. All run on the workspace’s agent setting.</dd><dt>Who acts</dt><dd>It acts within the workspace’s rules and the goal’s settings.</dd></dl></div><div class="cx-t"><h4>Project</h4><p>A repository a workspace can see, with read or write access.</p><dl><dt>Owns</dt><dd>Nothing; it is code</dd><dt>Where</dt><dd>Can be in several workspaces. You point cezar at a project (Add project); nothing is added on its own.</dd><dt>Who acts</dt><dd>You add or remove it (Manage, or the question when it appears).</dd></dl></div><div class="cx-t"><h4>Job</h4><p>Recurring work a goal owns, written as one sentence: when → what runs → how it reports → until. “Every day at 02:00 → run workflow nightly-tests in storefront → tell me only on failure → until the goal is done.”</p><dl><dt>Owns</dt><dd>Its schedule or event, its one target (ask the manager, or run one task), its report setting and its end; a short run history</dd><dt>Where</dt><dd>Owned by one goal, never by a project. Pauses when the goal is done; reopening the goal asks whether to resume it.</dd><dt>Who acts</dt><dd>The goal’s manager answers it, or it starts a task; you create, edit, pause, run or delete it.</dd></dl></div><div class="cx-t"><h4>Task</h4><p>One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.</p><dl><dt>Owns</dt><dd>Its changes, its pull request or change on main, its log</dd><dt>Where</dt><dd>Inside exactly one goal; listed in All tasks</dd><dt>Who acts</dt><dd>Its agent does the work; started by the goal or one of its jobs.</dd></dl></div><div class="cx-t"><h4>Light check</h4><p>A job run that needs no agent, like the hourly smoke test.</p><dl><dt>Owns</dt><dd>A pass or fail</dd><dt>Where</dt><dd>Shows only in its job’s runs, not in All tasks</dd><dt>Who acts</dt><dd>The job runs it.</dd></dl></div><div class="cx-t"><h4>Question</h4><p>Something a goal or the workspace chat waits on you for, in its reply box, one at a time. Everywhere it shows (the sidebar, Now, a notification) it is named by the goal that asks.</p><dl><dt>Owns</dt><dd>Nothing moves on that point until you answer</dd><dt>Where</dt><dd>Inside a goal or the workspace chat</dd><dt>Who acts</dt><dd>You answer, write your own answer, or let the manager decide.</dd></dl></div><div class="cx-t"><h4>Approval</h4><p>A question whose yes changes something outside cezar: merge, send a review, turn on a job, write through a connector.</p><dl><dt>Owns</dt><dd>The last step before anything leaves cezar</dd><dt>Where</dt><dd>A kind of question</dd><dt>Who acts</dt><dd>Only you; it always takes a second click.</dd></dl></div><div class="cx-t"><h4>Review task</h4><p>A task that reads a pull request and reports findings. In Reviews it drafts the review you send.</p><dl><dt>Owns</dt><dd>Findings, draft comments, a suggested verdict</dd><dt>Where</dt><dd>A task, inside a goal</dd><dt>Who acts</dt><dd>Its agent drafts; you accept, edit or dismiss each comment.</dd></dl></div><div class="cx-t"><h4>Sending reviews</h4><p>A per-project workspace setting: “Ask before sending” or “Send automatically”.</p><dl><dt>Owns</dt><dd>Whether a drafted review needs your approval</dd><dt>Where</dt><dd>A workspace setting, per project</dd><dt>Who acts</dt><dd>You choose; with “Send automatically” the goal sends.</dd></dl></div><div class="cx-t"><h4>Rule</h4><p>A standing instruction for every goal in a workspace. A locked rule cannot be switched off.</p><dl><dt>Owns</dt><dd>What the goals may do alone</dd><dt>Where</dt><dd>Inside a workspace</dd><dt>Who acts</dt><dd>You add it; every goal follows it.</dd></dl></div><div class="cx-t"><h4>Memory</h4><p>Facts kept between sessions, at two levels: shared memory every goal of a workspace keeps, and a goal’s own facts, used only there.</p><dl><dt>Owns</dt><dd>Context for the next decisions</dd><dt>Where</dt><dd>Shared: in the workspace’s settings. Own: in each goal (⋯ › Memory).</dd><dt>Who acts</dt><dd>Goals write it; you add or make it forget at either level.</dd></dl></div><div class="cx-t"><h4>Earlier work</h4><p>A done goal that holds what cezar did before the manager view.</p><dl><dt>Owns</dt><dd>The pre-manager history, for the record</dd><dt>Where</dt><dd>Inside the default workspace</dd><dt>Who acts</dt><dd>Nobody: nothing in it re-runs.</dd></dl></div><div class="cx-t"><h4>Automation, manager (today)</h4><p>What cezar has today: automations launch tasks; managers watch projects.</p><dl><dt>Owns</dt><dd>—</dd><dt>Where</dt><dd>On a first visit an automation becomes a job of a recurring goal, and a manager becomes a goal, in the workspace that can see its projects.</dd><dt>Who acts</dt><dd>Onboarding moves them; how they run does not change.</dd></dl></div></div><h3>Choices made</h3><ol class="cx-ch"><li>The goal is the unit that owns work: it talks to you, starts tasks and jobs. A workspace only groups goals and shares settings.</li><li>“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.</li><li>An existing manager becomes a goal in the smallest workspace whose projects cover its own, else All projects. What it remembered becomes the goal’s own memory.</li><li>Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.</li><li>A workspace opens on its overview, the one place to look; its chat is one step away in a drawer (recommended over a docked box or a command bar, both switchable in the prototype). New goal opens its own definition page: the goal, when it is done, kind, projects and optional jobs.</li><li>The first run starts like a chat: one big box with the agent and account as a select inside it, then every project in one list with read or write and a branch (HEAD by default). The first workspace is named after its repository, or after the owner when several of its repositories are picked.</li><li>A job is owned by its goal and has the same three parts as an automation, plus an end: when (an interval, daily, weekdays, weekly, once, or an event), what runs (ask the manager: a prompt, no task, the cheapest; or run a task: one project, one workflow, an optional skill, the workspace’s agent unless overridden), how it reports (every run, only on failure, silent; always into the goal’s chat), and until (the goal is done, a date, or a number of runs). One job, one target: a goal across projects adds one job per project.</li><li>Goals are tracked against what they asked for: when the outcome looks reached, the manager proposes closing the goal; a done goal shows why and offers Reopen goal.</li><li>A light check is an automation whose workflow has only check steps (no agent). Its runs show on the job, not in the goal’s All tasks; Classic still lists them as runs.</li><li>A question in the workspace chat that belongs to no goal is answered by its manager, with no task.</li><li>The manager view is a preview: only a presentation and connection layer over the existing tasks, workflows and automations. Nothing is migrated away or deleted, it only adds its own settings (workspaces, goals, managers), and Classic stays one switch away.</li><li>What needs you is named by the goal that asks: in the sidebar (“Ship the checkout redesign” asks you), in Now and in notifications.</li><li>Memory has two levels: shared by a workspace’s goals, and a goal’s own. The goal’s own facts are shown apart from the shared ones.</li><li>“Approval” is a yes that changes something outside cezar, always with a second click. A document is “accepted”. “Review” is only a review task and the review you send.</li></ol></aside>
+   └─ <b>Task</b>  one agent session · a pull request or a change on main</pre><p class="cx-who"><b>Who acts:</b> you state goals, answer questions and set the workspace · a goal’s manager plans, starts tasks and jobs · jobs start runs · tasks do the work.</p><div class="cx-grid"><div class="cx-t"><h4>Workspace</h4><p>A group of goals that share settings. It does not own work itself.</p><dl><dt>Owns</dt><dd>Shared settings: project access, rules, notifications, the agent and accounts, memory</dd><dt>Where</dt><dd>Top level. Contains goals and the workspace chat.</dd><dt>Who acts</dt><dd>You create it, pick its projects and change its settings.</dd></dl></div><div class="cx-t"><h4>Workspace chat</h4><p>The workspace’s own chat, for setup and quick questions. Not a sidebar item: the workspace opens on an overview (what needs you, its goals, projects) and the chat is one click away, in a drawer beside it (recommended; a docked box and a command bar are the alternatives).</p><dl><dt>Owns</dt><dd>Adding projects, rules and jobs; turning new work into a goal</dd><dt>Where</dt><dd>Inside a workspace, behind its overview</dd><dt>Who acts</dt><dd>Its manager answers a question itself and starts no task; new work becomes a goal after you confirm.</dd></dl></div><div class="cx-t"><h4>Goal</h4><p>An outcome you want. It owns the work and acts like a manager for it.</p><dl><dt>Owns</dt><dd>Its chat, its questions, its tasks and jobs, and its own memory; talking to you; starting tasks and jobs</dd><dt>Where</dt><dd>Inside one workspace, using its projects and settings. One-off ◎ or recurring ⟳.</dd><dt>Who acts</dt><dd>Its manager plans, starts tasks and jobs, and asks you; you state it and steer it.</dd></dl></div><div class="cx-t"><h4>Manager</h4><p>The agent behind a chat: the one that plans, decides and talks to you.</p><dl><dt>Owns</dt><dd>Nothing of its own: it acts for its goal, or for the workspace chat</dd><dt>Where</dt><dd>Every goal has one; so does the workspace chat. All run on the workspace’s agent setting.</dd><dt>Who acts</dt><dd>It acts within the workspace’s rules and the goal’s settings.</dd></dl></div><div class="cx-t"><h4>Project</h4><p>A repository a workspace can see, with read or write access.</p><dl><dt>Owns</dt><dd>Nothing; it is code</dd><dt>Where</dt><dd>Can be in several workspaces. You point cezar at a project (Add project); nothing is added on its own.</dd><dt>Who acts</dt><dd>You add or remove it (Manage, or the question when it appears).</dd></dl></div><div class="cx-t"><h4>Routine</h4><p>Anything that runs on its own, written as one sentence: when → what runs → how it reports. Two kinds: the manager checks in (today’s manager job) or a workflow runs in a project (today’s automation). Older screens call it a job.</p><dl><dt>Owns</dt><dd>What starts it (a schedule or a GitHub event, in plain words, raw event one step away), what it does, where its results land, its state, and what its runs achieved</dd><dt>Where</dt><dd>Serves one goal, or the workspace itself. Owned by the workspace’s manager (manager job) or by a project (automation).</dd><dt>Who acts</dt><dd>It runs by itself; you create, edit, pause, merge, and turn it on (an approval).</dd></dl></div><div class="cx-t"><h4>Task</h4><p>One agent session (Claude Code, Codex, …) doing one piece of work in its own worktree.</p><dl><dt>Owns</dt><dd>Its changes, its pull request or change on main, its log</dd><dt>Where</dt><dd>Inside exactly one goal; listed in All tasks</dd><dt>Who acts</dt><dd>Its agent does the work; started by the goal or one of its jobs.</dd></dl></div><div class="cx-t"><h4>Light check</h4><p>A routine run that needs no agent, like the hourly smoke test or the nightly dependency check.</p><dl><dt>Owns</dt><dd>A pass or fail</dd><dt>Where</dt><dd>Shows only in its routine’s runs, not in All tasks</dd><dt>Who acts</dt><dd>The routine runs it.</dd></dl></div><div class="cx-t"><h4>Question</h4><p>Something a goal or the workspace chat waits on you for, in its reply box, one at a time. Everywhere it shows (the sidebar, Now, a notification) it is named by the goal that asks.</p><dl><dt>Owns</dt><dd>Nothing moves on that point until you answer</dd><dt>Where</dt><dd>Inside a goal or the workspace chat</dd><dt>Who acts</dt><dd>You answer, write your own answer, or let the manager decide.</dd></dl></div><div class="cx-t"><h4>Approval</h4><p>A question whose yes changes something outside cezar: merge, send a review, turn on a job, write through a connector.</p><dl><dt>Owns</dt><dd>The last step before anything leaves cezar</dd><dt>Where</dt><dd>A kind of question</dd><dt>Who acts</dt><dd>Only you; it always takes a second click.</dd></dl></div><div class="cx-t"><h4>Review task</h4><p>A task that reads a pull request and reports findings. In Reviews it drafts the review you send.</p><dl><dt>Owns</dt><dd>Findings, draft comments, a suggested verdict</dd><dt>Where</dt><dd>A task, inside a goal</dd><dt>Who acts</dt><dd>Its agent drafts; you accept, edit or dismiss each comment.</dd></dl></div><div class="cx-t"><h4>Sending reviews</h4><p>A per-project workspace setting: “Ask before sending” or “Send automatically”.</p><dl><dt>Owns</dt><dd>Whether a drafted review needs your approval</dd><dt>Where</dt><dd>A workspace setting, per project</dd><dt>Who acts</dt><dd>You choose; with “Send automatically” the goal sends.</dd></dl></div><div class="cx-t"><h4>Rule</h4><p>A standing instruction for every goal in a workspace. A locked rule cannot be switched off.</p><dl><dt>Owns</dt><dd>What the goals may do alone</dd><dt>Where</dt><dd>Inside a workspace</dd><dt>Who acts</dt><dd>You add it; every goal follows it.</dd></dl></div><div class="cx-t"><h4>Memory</h4><p>Facts kept between sessions, at two levels: shared memory every goal of a workspace keeps, and a goal’s own facts, used only there.</p><dl><dt>Owns</dt><dd>Context for the next decisions</dd><dt>Where</dt><dd>Shared: in the workspace’s settings. Own: in each goal (⋯ › Memory).</dd><dt>Who acts</dt><dd>Goals write it; you add or make it forget at either level.</dd></dl></div><div class="cx-t"><h4>Earlier work</h4><p>A done goal that holds what cezar did before the manager view.</p><dl><dt>Owns</dt><dd>The pre-manager history, for the record</dd><dt>Where</dt><dd>Inside the default workspace</dd><dt>Who acts</dt><dd>Nobody: nothing in it re-runs.</dd></dl></div><div class="cx-t"><h4>Automation, manager (today)</h4><p>What cezar has today: automations launch tasks; managers watch projects.</p><dl><dt>Owns</dt><dd>—</dd><dt>Where</dt><dd>On a first visit an automation becomes a job of a recurring goal, and a manager becomes a goal, in the workspace that can see its projects.</dd><dt>Who acts</dt><dd>Onboarding moves them; how they run does not change.</dd></dl></div></div><h3>Choices made</h3><ol class="cx-ch"><li>The goal is the unit that owns work: it talks to you, starts tasks and jobs. A workspace only groups goals and shares settings.</li><li>“Manager” names the agent behind a chat, not an object of its own. Every goal has one, and so does the workspace chat.</li><li>An existing manager becomes a goal in the smallest workspace whose projects cover its own, else All projects. What it remembered becomes the goal’s own memory.</li><li>Projects never appear by themselves: you point cezar at one, with Add project or in a workspace’s settings.</li><li>A workspace opens on its overview, the one place to look; its chat is one step away in a drawer (recommended over a docked box or a command bar, both switchable in the prototype). New goal opens its own definition page: the goal, when it is done, kind, projects and optional jobs.</li><li>The first run starts like a chat: one big box with the agent and account as a select inside it, then every project in one list with read or write and a branch (HEAD by default). The first workspace is named after its repository, or after the owner when several of its repositories are picked.</li><li>Jobs and automations are one concept to the user: a routine. Each serves a goal (or the workspace itself) and says what its runs achieved (pull requests opened and merged, alerts and issues fixed, or nothing to do), with a strip of recent runs. Cancelled and failed runs are explained in plain words; routines that do the same thing are flagged with an offer to merge them. Turning a routine on is an approval. Three ways to see them are switchable; the recommended one is the goal digest: a Routines page with one line per goal.</li><li>Goals are tracked against what they asked for: when the outcome looks reached, the manager proposes closing the goal; a done goal shows why and offers Reopen goal.</li><li>A light check is an automation whose workflow has only check steps (no agent). Its runs show on the job, not in the goal’s All tasks; Classic still lists them as runs.</li><li>A question in the workspace chat that belongs to no goal is answered by its manager, with no task.</li><li>The manager view is a preview: only a presentation and connection layer over the existing tasks, workflows and automations. Nothing is migrated away or deleted, it only adds its own settings (workspaces, goals, managers), and Classic stays one switch away.</li><li>What needs you is named by the goal that asks: in the sidebar (“Ship the checkout redesign” asks you), in Now and in notifications.</li><li>Memory has two levels: shared by a workspace’s goals, and a goal’s own. The goal’s own facts are shown apart from the shared ones.</li><li>“Approval” is a yes that changes something outside cezar, always with a second click. A document is “accepted”. “Review” is only a review task and the review you send.</li></ol></aside>
 <div class="ctl"><span>Time</span><span class="clock" id="clock">12:10</span><button class="btn btn-quiet" id="next" type="button">Next event</button><button class="btn btn-ghost" id="auto" type="button" aria-pressed="true">Stop the clock</button><button class="btn btn-ghost" id="reset" type="button">Start the afternoon over</button><span id="left"></span></div>
 <button class="btn btn-quiet uc-toggle" id="uc-toggle" type="button" aria-expanded="false">Scenarios</button>
 <div class="uc" id="uc" aria-label="Scenarios"></div>
@@ -1733,7 +1807,7 @@ const unreadMgr = (m) => m.ws.unread || m.gorder.some((g) => m.goals[g].unread);
 const LIVE = ['running', 'waiting', 'queued'];
 const running = (m, gid) => Object.values(m.tasks).filter((t) => t.goal === gid && LIVE.includes(t.st));
 const goalTasks = (m, gid) => Object.values(m.tasks).filter((t) => t.goal === gid);
-const goalRecs = (m, gid) => Object.values(m.recs).filter((r) => r.goal === gid);
+const goalRecs = (m, gid) => Object.values(m.recs).filter((r) => r.goal === gid && !r.merged);
 const activeGoals = (m) => m.gorder.filter((g) => !m.goals[g].done);
 const doneGoals = (m) => m.gorder.filter((g) => m.goals[g].done);
 const taskFiles = (m, t) => t.files || (t.diffOf && m.prs[t.diffOf] ? m.prs[t.diffOf].files : []);
@@ -1747,6 +1821,8 @@ function mgrLine(m) {
   if (m.paused) return `Paused ${m.paused}`;
   const asking = askingGoals(m);
   if (asking.length) return asking.length === 1 ? `“${cut(asking[0].title, 30)}” asks you` : `“${cut(asking[0].title, 24)}” and ${word(asking.length - 1, true)} more ask you`;
+  const rn = m.overlaps || Object.values(m.recs).some((r) => r.week) ? needCount(m) : 0;
+  if (rn) return `${word(rn)} ${rn === 1 ? 'routine thing' : 'routine things'} to look at`;
   return Object.values(m.tasks).some((t) => t.st === 'running') ? 'Working' : 'All quiet';
 }
 const CHIP = { ready: ['success', 'check-c', 'Ready to merge'], 'checks-pending': ['pending', '', 'Checks running'], 'checks-failing': ['danger', 'x-c', 'Checks failing'], 'review-required': ['info', 'pr', 'Waiting for review'], merged: ['merged', 'merge', 'Merged'] };
@@ -2630,6 +2706,7 @@ function phoneView0() {
   else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
   else if (S.view === 'done') html = `${ptop(m.name, 'Done goals', '', '')}${doneList(m, true)}`;
   else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
+  else if (S.view === 'routines') html = `${ptop(m.name, rtPlace(), '', '')}${routinesPage(true)}`;
   else if (S.view === 'newgoal') html = `${ptop(m.name, 'New goal', '', '')}${newGoalPage(true)}`;
   else { const r = phoneWsOverview(m); html = r.html; foot = r.foot; }
   return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>${bar}`;
@@ -2649,6 +2726,7 @@ function phoneBack() {
   }
   if (S.view === 'settings') { go('home'); return; }
   if (S.view === 'newgoal') { S.ng = null; go('home'); return; }
+  if (S.view === 'routines') { go('home'); return; }
   if (S.view === 'home' && S.pws) { S.pws = false; return; }
   if (S.view === 'done') { go('home'); S.pList = true; return; }
   S.pList = true; S.drawer = []; S.menu = null;
@@ -2927,11 +3005,14 @@ const JWF = [
   ['release-notes', 'Drafts release notes from merged work.'],
 ];
 const JSKILL = [['', 'No extra skill'], ['om-code-review', 'Correctness and security review'], ['om-auto-qa-pr', 'Browser checks with screenshots'], ['om-auto-fix-pr', 'Drives a pull request to merge-ready']];
-const JEVERY = [[15, '15 minutes'], [30, '30 minutes'], [60, 'hour'], [120, '2 hours'], [240, '4 hours'], [360, '6 hours'], [720, '12 hours']];
+const JEVERY = [[15, '15 minutes'], [30, '30 minutes'], [60, 'hour'], [120, '2 hours'], [180, '3 hours'], [240, '4 hours'], [360, '6 hours'], [480, '8 hours'], [720, '12 hours']];
 const JDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const JDATES = ['Fri 28 Nov', 'Mon 1 Dec', 'Fri 5 Dec', 'Fri 12 Dec', 'Wed 31 Dec', 'Fri 30 Jan'];
 const JRUNS = [1, 3, 5, 10, 20, 50];
-const JEVENTS = [['review', 'a review is requested from you', ''], ['pr', 'a pull request opens', 'Coming later'], ['ci', 'CI fails on main', 'Coming later']];
+const JEVENTS = [['review', 'someone asks me for a review', ''], ['pr', 'a pull request opens', ''], ['pr-by', 'a pull request is opened by someone', ''], ['ci', 'CI fails on main', 'Coming later']];
+const JUSERS = ['deps-bot', 'kai-r', 'ana-m', 'li-w'];
+const RAWEV = { review: 'pull_request.review_requested, pull_request.rereview_requested', pr: 'pull_request.opened', 'pr-by': 'pull_request.opened', ci: 'check_suite.completed' };
+const rgid = (r) => r.goal || '__ws';
 const JREP = { every: ['after every run', 'After every run'], fail: ['only on failure', 'Only on failure'], silent: ['stay silent', 'Silent'] };
 const JAGENTS = ['Claude Code · Opus 5.5', 'Claude Code · Sonnet 5.5', 'Codex · gpt-5.5'];
 const JEFFORT = ['low', 'medium', 'high'];
@@ -2954,6 +3035,7 @@ function whenText(w) {
   if (w.k === 'weekdays') return `Every weekday at ${w.at}`;
   if (w.k === 'weekly') return `Every ${w.day} at ${w.at}`;
   if (w.k === 'once') return `Once, ${w.date} at ${w.at}`;
+  if (w.ev === 'pr-by') return `When ${w.user || 'someone'} opens a pull request`;
   const e = JEVENTS.find((x) => x[0] === w.ev);
   return `When ${e ? e[1] : w.text}`;
 }
@@ -2976,7 +3058,7 @@ function nextText(r) {
   if (w.k === 'weekdays') return `Tomorrow at ${w.at}`;
   if (w.k === 'weekly') return `${w.day} at ${w.at}`;
   if (w.k === 'once') return `${w.date} at ${w.at}`;
-  return w.ev === 'review' ? 'On the next request' : 'When it happens';
+  return w.ev === 'review' ? 'On the next request' : w.ev === 'pr' || w.ev === 'pr-by' ? 'On the next pull request' : 'When it happens';
 }
 function jobName(r) {
   const w = r.what;
@@ -3000,18 +3082,20 @@ function ensureJob(m, r) {
 function runOf(x) {
   if (typeof x !== 'string') return x;
   const i = x.indexOf(' · '); const at = i < 0 ? '' : x.slice(0, i); const text = i < 0 ? x : x.slice(i + 3);
-  const st = /running|drafting/i.test(text) ? 'run' : /fail|problem|finding/i.test(text) && !/\b0 failed/i.test(text) ? 'fail' : 'ok';
+  const st = /running|drafting/i.test(text) ? 'running' : /fail|problem|finding/i.test(text) && !/\b0 failed/i.test(text) ? 'failed' : 'done';
   return { at, text: text.charAt(0).toUpperCase() + text.slice(1), st };
 }
-function runState(m, run) { const t = run.task && m.tasks[run.task]; if (!t) return run.st; return t.st === 'failed' ? 'fail' : LIVE.includes(t.st) ? 'run' : 'ok'; }
-const RUNDOT = { ok: 'd-done', fail: 'd-fail', run: 'd-run' };
+const NST = { ok: 'done', fail: 'failed', run: 'running' };
+const nst = (s) => NST[s] || s;
+function runState(m, run) { const t = run.task && m.tasks[run.task]; if (!t) return nst(run.st); return t.st === 'failed' ? 'failed' : LIVE.includes(t.st) ? 'running' : 'done'; }
+const RUNDOT = { done: 'd-done', nothing: 'd-nothing', cancelled: 'd-cancel', failed: 'd-fail', running: 'd-run', queued: 'd-off' };
 function jobStatus(m, g, r) {
   if (g && g.done) return 'paused with the goal';
   if (r.pending) return 'waiting for your yes';
   if (r.ended) return esc(lc(r.ended));
   if (!r.on) return 'paused';
   const last = r.runs[0] ? runOf(r.runs[0]) : null;
-  if (last && runState(m, last) === 'fail') return `<span class="jfail">last run failed${last.at ? ' · ' + esc(lc(last.at)) : ''}</span>`;
+  if (last && runState(m, last) === 'failed') return `<span class="jfail">last run failed${last.at ? ' · ' + esc(lc(last.at)) : ''}</span>`;
   return last ? `last ${esc(lc(last.at || ''))}${last.at ? ' · ' : ''}${esc(lc(last.text))}` : 'not run yet';
 }
 
@@ -3023,7 +3107,7 @@ function jobSentence(m, r) {
     ? `${jchip('what', 'ask the manager')} ${jchip('prompt', w.prompt ? `“${cut(w.prompt, 70)}”` : 'what should it do?', w.prompt ? 'q' : 'empty')}`
     : `${jchip('what', `run workflow ${w.wf}`)} <span class="jw">in</span> ${jchip('proj', projLabel(w.proj))} ${w.skill ? `<span class="jw">with skill</span> ${jchip('skill', w.skill)}` : jchip('skill', '+ skill', 'empty')}`;
   const rep = r.rep === 'silent' ? jchip('report', JREP.silent[0]) : `<span class="jw">tell me</span> ${jchip('report', JREP[r.rep][0])}`;
-  const u = r.until; const until = u.k === 'goal' ? 'the goal is done' : u.k === 'date' ? u.date : `${u.n} ${u.n === 1 ? 'run' : 'runs'}`;
+  const u = r.until; const until = u.k === 'goal' ? (r.goal ? 'the goal is done' : 'you stop it') : u.k === 'date' ? u.date : `${u.n} ${u.n === 1 ? 'run' : 'runs'}`;
   return `<p class="jsent" data-uc="jb-sentence"><span class="jw">${lead}</span> ${jchip('when', when)} ${arrow} ${what} ${arrow} ${rep} ${arrow} <span class="jw">until</span> ${jchip('until', until)}</p>`;
 }
 const jopt = (act, v, on, title, hint, dis) => `<button class="jopt ${on ? 'on' : ''}" data-act="${act}" data-v="${v}" data-uc="${act}-${v}" aria-pressed="${on}" ${dis ? 'disabled' : ''}><span class="jo-t">${esc(title)}${dis ? ` <span class="jsoon">${esc(dis)}</span>` : ''}</span>${hint ? `<span class="jo-h">${esc(hint)}</span>` : ''}</button>`;
@@ -3040,7 +3124,7 @@ function jobEditor(m, r) {
     if (w.k === 'daily' || w.k === 'weekdays') row = `<span class="jw">${w.k === 'daily' ? 'Every day' : 'Monday to Friday'} at</span>${jtime(w.at)}`;
     if (w.k === 'weekly') row = `<span class="jw">Every</span>${jsel('jb-day', JDAYS.map((d) => [d, d]), w.day, 'Day')}<span class="jw">at</span>${jtime(w.at)}`;
     if (w.k === 'once') row = `<span class="jw">On</span>${jsel('jb-date', JDATES.map((d) => [d, d]), w.date, 'Date')}<span class="jw">at</span>${jtime(w.at)}`;
-    if (w.k === 'event') row = `<div class="jopts">${JEVENTS.map(([k, l, soon]) => jopt('jb-ev', k, w.ev === k, 'When ' + l, k === 'review' ? 'Runs once per pull request.' : '', soon)).join('')}</div>`;
+    if (w.k === 'event') row = `<div class="jopts">${JEVENTS.map(([k, l, soon]) => jopt('jb-ev', k, w.ev === k, 'When ' + l, k === 'review' ? 'Once per pull request that asks for you.' : k === 'pr-by' ? 'Pick whose pull requests, e.g. a bot or a new teammate.' : '', soon)).join('')}</div>${w.ev === 'pr-by' ? `<div class="jrow"><span class="jw">Opened by</span>${jsel('jb-user', JUSERS.map((x) => [x, x]), w.user, 'Author')}</div>` : ''}<p class="soft small">cezar checks GitHub for it every ${w.poll || 5} minutes.</p>`;
     b = `${seg}<div class="jrow">${row}</div>`;
   } else if (p === 'what') {
     b = `<div class="jopts two">${jopt('jb-what', 'ask', x.k === 'ask', 'Ask the manager', 'A prompt, answered in this goal’s chat. No task and no worktree: the cheapest.')}${jopt('jb-what', 'task', x.k === 'task', 'Run a task', 'A workflow in one project, in its own worktree. It shows in the task panel.')}</div>`;
@@ -3066,33 +3150,34 @@ function jobMore(m, r) {
   const agent = x.k === 'task'
     ? `<label class="prow2"><span>Agent</span>${jsel('jb-agent', [['', `Like the workspace · ${m.agents.main}`], ...JAGENTS.map((a) => [a, a])], x.agent || '', 'Agent')}</label><label class="prow2"><span>Effort</span>${jsel('jb-effort', [['', 'Like the workspace · medium'], ...JEFFORT.map((e) => [e, e])], x.effort || '', 'Effort')}</label>`
     : `<p class="soft small">Answered by this goal’s manager, on ${esc(m.agents.main)}.</p>`;
-  return `<div class="jmore"><label class="fl" for="jb-name">Name</label><input class="inp" id="jb-name" value="${esc(r.t)}" data-bind="jb-name" data-uc="jb-name" autocomplete="off">${agent}<p class="soft small jobmap">${x.k === 'task' ? `In cezar: an automation in ${esc(x.proj === '*' ? 'each project it watches' : x.proj)}, linked to this goal. Its runs are tasks${wfLight(x) ? ' with no agent, so they show only here' : ' in the task panel'}.` : 'In cezar: a saved prompt of this goal’s manager, run as its own turn.'} Reports land in this goal’s chat.</p><button class="linkbtn" data-act="jb-more" data-uc="jb-less">Fewer settings</button></div>`;
+  return `<div class="jmore"><label class="fl" for="jb-name">Name</label><input class="inp" id="jb-name" value="${esc(r.t)}" data-bind="jb-name" data-uc="jb-name" autocomplete="off">${agent}<p class="soft small jobmap">${x.k === 'task' ? `In cezar: an automation in ${esc(x.proj === '*' ? 'each project it watches' : x.proj)}${r.goal ? ', linked to this goal' : ''}. Its runs are tasks${wfLight(x) ? ' with no agent, so they show only here' : ' in the task panel'}.` : 'In cezar: a saved prompt of the manager (a manager job), run as its own turn.'} Reports land in ${r.goal && r.goal !== '__new' ? 'this goal’s chat' : 'the workspace chat'}.</p>${rtRaw(r)}<button class="linkbtn" data-act="jb-more" data-uc="jb-less">Fewer settings</button></div>`;
 }
 function jobHistory(m, r) {
-  const runs = r.runs.slice(0, 6).map(runOf);
+  const runs = r.runs.slice(0, 8).map(runOf);
   const rows = runs.map((x, i) => {
     const st = runState(m, x); const open = S.jbRun === i;
     const t = x.task && m.tasks[x.task];
-    return `<div class="jrun ${open ? 'open' : ''}"><button class="jrun-h" data-act="jb-runopen" data-v="${i}" data-uc="jb-run-${i}"><span class="dot ${RUNDOT[st]}"></span><span class="soft tm">${esc(x.at || '')}</span><span class="grow">${esc(t && x.st === 'run' ? t.summary : x.text)}</span>${x.by ? '<span class="soft small">by you</span>' : ''}${I(t ? 'chev' : open ? 'up' : 'down', 's14 soft')}</button>${open && !t ? `<div class="jrun-b">${esc(x.result || x.text)}</div>` : ''}</div>`;
+    return `<div class="jrun ${open ? 'open' : ''}"><button class="jrun-h" data-act="jb-runopen" data-v="${i}" data-uc="jb-run-${i}"><span class="dot ${RUNDOT[st]}"></span><span class="soft tm">${esc(x.at || '')}</span><span class="grow">${esc(t && st === 'running' ? t.summary : x.text)}</span>${x.by ? '<span class="soft small">by you</span>' : ''}${I(t ? 'chev' : open ? 'up' : 'down', 's14 soft')}</button>${open && !t ? `<div class="jrun-b">${esc(x.why || x.result || x.text)}</div>` : ''}</div>`;
   }).join('');
-  const strip = r.hist ? `<p class="kick">The last ${Math.min(30, r.hist.length)} runs · ${recCount(m, r).toLocaleString('en')} since ${esc(r.since)}</p>${streak(r.hist)}` : '';
+  const strip = r.hist ? `<p class="kick">The last ${Math.min(30, r.hist.length)} runs · ${recCount(m, r).toLocaleString('en')} since ${esc(r.since)}</p>${streak(r.hist)}` : r.week ? `<p class="kick">${esc(rtWeekLine(r))}</p>${rtStrip(r, 30)}` : '';
   const all = r.match && goalTasks(m, r.goal).length > 8 ? `<button class="linkbtn" data-act="rec-all" data-id="${r.id}" data-uc="dr-all">See every run</button>` : '';
   return `<div class="jhist"><h4>Runs</h4>${strip}${rows || '<p class="soft small">Not run yet.</p>'}${all}</div>`;
 }
 function jobPage(m, r, isNew) {
   ensureJob(m, r);
   const g = m.goals[r.goal];
-  const head = `<p class="kick">${isNew ? 'New job' : 'Job'} · in ${esc(g ? g.title : '')}</p><h3>${esc(r.t)}</h3>`;
+  const head = `<p class="kick">${isNew ? 'New routine' : 'Routine'}</p><h3>${esc(r.t)}</h3>${rtFacts(m, r, isNew)}`;
   const sentence = jobSentence(m, r) + jobEditor(m, r);
-  if (isNew) return `${head}${sentence}${jobMore(m, r)}<div class="acts gap"><button class="btn btn-primary btn-sm" data-act="jb-create" data-uc="jb-create">Add the job</button><button class="tbtn" data-act="jb-cancel" data-uc="jb-cancel">Cancel</button></div>`;
+  if (isNew) return `${head}${sentence}${jobMore(m, r)}<div class="acts gap"><button class="btn btn-primary btn-sm" data-act="jb-create" data-uc="jb-create">Add the routine</button><button class="tbtn" data-act="jb-cancel" data-uc="jb-cancel">Cancel</button></div>`;
   const off = g && g.done;
-  const status = `<p class="sub jstat">${off ? 'Paused with the goal. Reopening the goal offers to resume it.' : r.pending ? 'Off until you say yes: the question is in this goal’s reply box.' : r.ended ? esc(r.ended) : r.on ? `Next run: ${esc(lc(nextText(r)))}` : 'Paused'}</p>`;
+  const en = S.armed === 'jben:' + r.id;
+  const status = `<p class="sub jstat">${off ? 'Paused with the goal. Reopening the goal offers to resume it.' : r.pending ? `Off until you say yes. <button class="btn btn-primary btn-sm ${en ? 'armed' : ''}" data-act="jb-enable" data-uc="jb-enable">${en ? 'Press again to turn it on' : 'Turn on'}</button>` : r.ended ? esc(r.ended) : r.on ? `Next run: ${esc(lc(nextText(r)))}` : 'Paused'}</p>`;
   const del = S.armed === 'jbdel:' + r.id;
   const ctl = off || r.pending ? '' : `<div class="acts gap jctl"><button class="switch" role="switch" aria-checked="${r.on}" aria-label="On or paused" data-act="rec-toggle" data-id="${r.id}" data-uc="jb-toggle"><span class="track"></span></button><span class="muted">${r.on ? 'On' : 'Paused'}</span><span class="grow"></span><button class="btn btn-quiet btn-sm" data-act="jb-run" data-uc="jb-run">${I('play', 's14')}Run now</button><button class="btn btn-quiet btn-sm ${del ? 'armed danger' : ''}" data-act="jb-delete" data-uc="jb-delete">${del ? 'Press again to delete' : 'Delete'}</button></div>`;
-  return `<div class="${off ? 'joff' : ''}">${head}${status}${sentence}${ctl}${r.posts ? `<p class="lead">${esc(r.posts)}</p>` : ''}${r.kept ? keptBlock(r.kept) : ''}${jobHistory(m, r)}${jobMore(m, r)}</div>`;
+  return `<div class="${off ? 'joff' : ''}">${head}${status}${rtAttnBox(m, r)}${sentence}${ctl}${r.posts ? `<p class="lead">${esc(r.posts)}</p>` : ''}${r.kept ? keptBlock(r.kept) : ''}${jobHistory(m, r)}${jobMore(m, r)}</div>`;
 }
 function newJobDraft(m, g) {
-  return { id: 'draft', goal: g.id, t: 'New job', runs: [], on: true, count: 0, when: { k: 'weekdays', at: '09:00' }, what: { k: 'ask', prompt: '' }, rep: 'fail', until: { k: 'goal' } };
+  return { id: 'draft', goal: g ? g.id : null, t: 'New routine', runs: [], on: true, count: 0, when: { k: 'weekdays', at: '09:00' }, what: { k: 'ask', prompt: '' }, rep: 'fail', until: { k: 'goal' } };
 }
 function jbCur(m) {
   const ref = S.drawer[S.drawer.length - 1] || ''; const [k, id] = ref.split(':');
@@ -3105,21 +3190,21 @@ const ASK_RESULT = { watch2318: 'Checked #2318: 14 of 14 checks pass and the app
 const WF_RESULT = { 'review-pr': 'Reviewed the newest request: clean.', 'nightly-tests': 'All 212 tests passed.', 'smoke-check': '38 checks passed.', 'fix-ci': 'CI is green; nothing to fix.', 'dependency-updates': 'Opened 3 small updates.', 'release-notes': 'Drafted the notes from 6 merged pull requests.', 'quick-task': 'Done. Nothing needed changing.' };
 function jobRun(m, r, byYou) {
   ensureJob(m, r);
-  const x = r.what; const run = { at: `Today ${now()}`, st: 'run', text: 'Running', by: !!byYou };
+  const x = r.what; const run = { at: `Today ${now()}`, st: 'running', text: 'Running', by: !!byYou, ago: 0 };
   r.runs.unshift(run); r.count++; r.last = `${now()} · running`;
   let tid = null;
-  if (x.k === 'task' && !wfLight(x)) {
+  if (x.k === 'task' && !wfLight(x) && r.goal) {
     tid = 'jt' + (++W.seq); run.task = tid;
     task(m, tid, { goal: r.goal, t: `${r.t} · ${now()}`, st: 'running', at: now(), proj: x.proj === '*' ? (m.goals[r.goal].projects[0] || m.projects[0][0]) : x.proj, summary: `Started by the job “${r.t}”.`, wf: x.wf, log: [`$ ${x.wf}${x.skill ? ' --skill ' + x.skill : ''}`, `agent: ${x.agent || m.agents.main} · ${x.effort || 'medium'}`] });
   }
   later(x.k === 'ask' ? 2200 : 4200, () => {
     const res = x.k === 'ask' ? ASK_RESULT[r.id] || `Done: ${cut(x.prompt, 80)}` : WF_RESULT[x.wf] || 'Done.';
-    run.st = 'ok'; run.text = res; run.result = res; r.last = `${now()} · ${lc(res)}`;
+    run.st = 'done'; run.text = res; run.result = res; r.last = `${now()} · ${lc(res)}`;
     if (tid && m.tasks[tid]) { const t = m.tasks[tid]; t.st = 'done'; t.at = now(); t.summary = res; t.log.push(res); }
-    if (r.hist) r.hist.unshift('p'); if (r.total) r.total++;
-    if (r.rep === 'every') post(m, r.goal, tid ? { who: 'task', task: tid, text: res } : { who: 'rec', rec: r.id, text: res });
+    if (r.hist) r.hist.unshift('p'); if (r.total) r.total++; if (r.week) { r.week.runs++; r.week.done++; }
+    if (r.rep === 'every') post(m, rgid(r), tid ? { who: 'task', task: tid, text: res } : { who: 'rec', rec: r.id, text: res });
     else if (byYou) toast(r.rep === 'silent' ? 'The run passed. This job stays silent; the result is in its runs.' : 'The run passed. This job reports only failures; the result is in its runs.');
-    if (r.until.k === 'runs' && r.count >= r.until.n && r.on) { r.on = false; r.ended = `Stopped after ${r.until.n} ${r.until.n === 1 ? 'run' : 'runs'}, as set.`; post(m, r.goal, { who: 'quiet', text: `“${r.t}” ran ${r.until.n === 1 ? 'once' : r.until.n + ' times'}, as set, and stopped.` }); }
+    if (r.until.k === 'runs' && r.count >= r.until.n && r.on) { r.on = false; r.ended = `Stopped after ${r.until.n} ${r.until.n === 1 ? 'run' : 'runs'}, as set.`; post(m, rgid(r), { who: 'quiet', text: `“${r.t}” ran ${r.until.n === 1 ? 'once' : r.until.n + ' times'}, as set, and stopped.` }); }
     syncJob(r);
   });
 }
@@ -3134,38 +3219,42 @@ H.resumeJobsAlt = (m, d) => { d.jobs.forEach((id) => { const r = m.recs[id]; if 
 
 function jbAct(a, el, m) {
   const r = jbCur(m); const v = el.dataset && el.dataset.v;
-  if (a === 'jb-new') { const g = m.goals[S.goal]; if (!g) return true; S.jbDraft = newJobDraft(m, g); openDrawer('jobnew:' + g.id); S.jbEdit = 'prompt'; setTimeout(() => { const i = $('#jb-prompt'); if (i) i.focus(); }, 30); return true; }
+  if (a === 'jb-new') { const g = S.view === 'goal' ? m.goals[S.goal] : (el.dataset && el.dataset.v && m.goals[el.dataset.v]) || null; S.jbDraft = newJobDraft(m, g); openDrawer('jobnew:' + (g ? g.id : '__ws')); S.jbEdit = 'prompt'; setTimeout(() => { const i = $('#jb-prompt'); if (i) i.focus(); }, 30); return true; }
   if (!r) return false;
   const isNew = r === S.jbDraft || !!r.ngDraft;
   const touch = () => { if (isNew) { if (!r.named) r.t = jobName(r); } else { S.flags.jobEdited = true; } syncJob(r); };
   switch (a) {
     case 'jb-edit': S.jbEdit = S.jbEdit === v ? null : v; S.jbErr = ''; if (v === 'prompt') setTimeout(() => { const i = $('#jb-prompt'); if (i) i.focus(); }, 30); break;
-    case 'jb-edit-done': S.jbEdit = null; S.jbErr = ''; touch(); if (!isNew) post(m, r.goal, { who: 'quiet', text: `You changed “${r.t}”: ${lc(r.how)}, ${r.rep === 'silent' ? 'silent' : 'reports ' + JREP[r.rep][0]}.` }); break;
+    case 'jb-edit-done': S.jbEdit = null; S.jbErr = ''; touch(); if (!isNew) post(m, rgid(r), { who: 'quiet', text: `You changed “${r.t}”: ${lc(r.how)}, ${r.rep === 'silent' ? 'silent' : 'reports ' + JREP[r.rep][0]}.` }); break;
     case 'jb-when': {
       const at = r.when.at || '09:00';
       r.when = { every: { k: 'every', n: 60 }, daily: { k: 'daily', at }, weekdays: { k: 'weekdays', at }, weekly: { k: 'weekly', day: 'Monday', at }, once: { k: 'once', date: JDATES[0], at }, event: { k: 'event', ev: 'review' } }[v];
       touch(); break;
     }
-    case 'jb-ev': r.when = { k: 'event', ev: v }; touch(); break;
+    case 'jb-ev': r.when = { k: 'event', ev: v, poll: 5, user: v === 'pr-by' ? JUSERS[0] : undefined }; touch(); break;
     case 'jb-what': if (v === r.what.k) break; r.what = v === 'ask' ? { k: 'ask', prompt: '' } : { k: 'task', proj: (jobProjects(m, r)[0] || m.projects[0][0]), wf: 'quick-task', skill: '' }; if (v === 'ask') S.jbEdit = 'prompt'; touch(); break;
     case 'jb-skill': r.what.skill = v === 'none' ? '' : v; touch(); break;
     case 'jb-rep': r.rep = v; touch(); break;
     case 'jb-until': r.until = v === 'goal' ? { k: 'goal' } : v === 'date' ? { k: 'date', date: JDATES[4] } : { k: 'runs', n: 10 }; if (!isNew && r.ended) { r.ended = ''; } touch(); break;
     case 'jb-more': S.jbMore = !S.jbMore; break;
-    case 'jb-runopen': { const run = runOf(r.runs[+v]); const t = run.task && m.tasks[run.task]; if (t) { S.drawer = []; go('goal', m.id, r.goal); S.tab = t.id; S.flags.jobRunOpened = true; } else S.jbRun = S.jbRun === +v ? null : +v; break; }
+    case 'jb-runopen': { const run = runOf(r.runs[+v]); const t = run.task && m.tasks[run.task]; if (t && r.goal) { S.drawer = []; go('goal', m.id, r.goal); S.tab = t.id; S.flags.jobRunOpened = true; } else S.jbRun = S.jbRun === +v ? null : +v; break; }
     case 'jb-run': if (!r.on && !r.ended) toast('Paused jobs can still run by hand.'); jobRun(m, r, true); S.flags.jobRanNow = true; break;
+    case 'jb-enable':
+      if (S.armed !== 'jben:' + r.id) { armFor('jben:' + r.id); break; }
+      S.armed = null; if (m.decs[r.id] && m.decs[r.id].state === 'open') decide(m, m.decs[r.id]);
+      r.pending = false; r.on = true; syncJob(r); post(m, rgid(r), { who: 'quiet', text: `You turned on “${r.t}”. ${r.how}.` }); S.flags.routineEnabled = true; break;
     case 'jb-delete':
       if (S.armed !== 'jbdel:' + r.id) { armFor('jbdel:' + r.id); break; }
       S.armed = null; delete m.recs[r.id]; S.drawer = [];
       if (m.decs[r.id] && m.decs[r.id].state === 'open') { m.decs[r.id].state = 'done'; m.decs[r.id].answer = 'Job deleted'; }
-      post(m, r.goal, { who: 'quiet', text: `You deleted the job “${r.t}”. Its past runs stay in All tasks.` }); S.flags.jobDeleted = true; break;
+      post(m, rgid(r), { who: 'quiet', text: `You deleted the routine “${r.t}”. Its past runs stay in All tasks.` }); S.flags.jobDeleted = true; break;
     case 'jb-cancel': S.drawer = []; S.jbDraft = null; S.jbEdit = null; break;
     case 'jb-create': {
       if (r.what.k === 'ask' && !(r.what.prompt || '').trim()) { S.jbEdit = 'prompt'; S.jbErr = 'Write what the manager should do each time.'; break; }
       const g = m.goals[r.goal]; const id = 'j' + (++W.seq);
-      const nr = rec(m, id, Object.assign({}, r, { id, last: 'Not run yet', runs: [] })); delete nr.named; ensureJob(m, nr); syncJob(nr);
-      S.jbDraft = null; S.jbEdit = null; S.jbMore = false; S.drawer = [];
-      post(m, g.id, { who: 'quiet', text: `Added a job: ${nr.t}. ${nr.how}, ${nr.what.k === 'ask' ? 'the manager answers it' : `it runs ${nr.what.wf} in ${projLabel(nr.what.proj)}`}, and ${nr.rep === 'silent' ? 'it stays silent' : 'tells you ' + JREP[nr.rep][0]}.` });
+      const nr = rec(m, id, Object.assign({}, r, { id, last: 'Not run yet', runs: [], pending: true, on: false })); delete nr.named; ensureJob(m, nr); syncJob(nr);
+      S.jbDraft = null; S.jbEdit = null; S.jbMore = false; openDrawer('rec:' + id);
+      post(m, rgid(nr), { who: 'quiet', text: `Added a routine: ${nr.t}. ${nr.how}, ${nr.what.k === 'ask' ? 'the manager answers it' : `it runs ${nr.what.wf} in ${projLabel(nr.what.proj)}`}, and ${nr.rep === 'silent' ? 'it stays silent' : 'tells you ' + JREP[nr.rep][0]}. It waits for your yes on its page.` });
       S.flags.jobAdded2 = true; break;
     }
     default: return false;
@@ -3176,6 +3265,8 @@ function jbChange(a, el, m) {
   const r = jbCur(m); if (!r) return;
   const isNew = r === S.jbDraft || !!r.ngDraft; const val = el.value;
   if (a === 'jb-every') r.when.n = +val;
+  if (a === 'jb-user') r.when.user = val;
+  if (a === 'jb-goal') { const was = r.goal; r.goal = val || null; if (!isNew && was !== r.goal) { post(m, rgid(r), { who: 'quiet', text: `“${r.t}” now serves ${r.goal ? '“' + m.goals[r.goal].title + '”' : 'the workspace itself'}.` }); S.flags.routineMoved = true; } }
   if (a === 'jb-at') r.when.at = val || r.when.at;
   if (a === 'jb-day') r.when.day = val;
   if (a === 'jb-date') r.when.date = val;
@@ -3342,12 +3433,15 @@ function wsChatButton(m, phone) {
 function wsOverview(m, phone) {
   const act = activeGoals(m); const held = (W.held[m.id] || []).length; const n = m.handled.length;
   const heads = needHeads(m);
-  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="hstatus">${m.paused ? `Paused ${esc(m.paused)}: running tasks finish, nothing new starts. ` : ''}${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${heads.length ? '' : '<b class="calm">Nothing needs you.</b> '}${act.length ? `Working on ${word(act.length, true)} ${act.length === 1 ? 'goal' : 'goals'}.` : 'No goals yet.'}${m.trunk ? ' Changes go straight to main.' : ''} Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} until you resume.` : ''}${n ? ` <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">Took care of ${word(n, true)} ${n === 1 ? 'thing' : 'things'} without asking</button>` : ''}</p>`;
+  const status = m.starting ? `<p class="starting"><span class="spin"></span>Getting to know ${esc(m.projects.map((p) => p[0]).join(', '))}…</p>` : `<p class="hstatus">${m.paused ? `Paused ${esc(m.paused)}: running tasks finish, nothing new starts. ` : ''}${m.sleeping ? `<b>Out of tokens:</b> sleeps ${esc(m.sleeping)}. ` : ''}${heads.length ? '' : needCount(m) ? `<b>${word(needCount(m))} routine ${needCount(m) === 1 ? 'thing needs' : 'things need'} a look.</b> ` : '<b class="calm">Nothing needs you.</b> '}${act.length ? `Working on ${word(act.length, true)} ${act.length === 1 ? 'goal' : 'goals'}.` : 'No goals yet.'}${m.trunk ? ' Changes go straight to main.' : ''} Last check ${esc(m.checked)}.${held ? ` ${word(held)} ${held === 1 ? 'update waits' : 'updates wait'} until you resume.` : ''}${n ? ` <button class="linkbtn" data-act="drawer" data-v="handled" data-uc="handled">Took care of ${word(n, true)} ${n === 1 ? 'thing' : 'things'} without asking</button>` : ''}</p>`;
   const need = heads.length ? `<div class="ovsec"><h4>Needs you</h4>${heads.map((d) => { const ws = d.goal === '__ws'; const g = G(m, d.goal); return `<button class="ovrow need" data-act="${ws ? 'ws-chat-open' : 'goal'}" data-id="${ws ? '' : d.goal}" data-uc="ov-need-${d.id}"><span class="dot d-wait"></span><span class="grow"><span class="ov-t">${esc(d.q)}</span><span class="ov-s">${ws ? 'In the workspace chat' : esc(g.title)}</span></span>${I('chev', 's14 soft')}</button>`; }).join('')}</div>` : '';
   const goals = `<div class="ovsec"><h4>Goals <span class="cnt">${act.length}</span></h4>${act.map((gid) => { const g = m.goals[gid]; const nd = goalNeeds(m, gid); return `<button class="ovrow ${g.unread ? 'is-new' : ''}" data-act="goal" data-id="${gid}" data-uc="ov-goal-${gid}"><span class="soft">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span><span class="grow"><span class="ov-t">${esc(g.title)}</span><span class="ov-s">${esc(g.state || '')}</span></span>${nd ? '<span class="ov-you">Needs you</span>' : `<span class="soft tm">${esc(g.lastAt || '')}</span>`}</button>`; }).join('')}<button class="ovrow add" data-act="new-goal" data-uc="ov-new-goal"><span class="soft">${I('plus', 's14')}</span><span class="grow">${act.length ? 'New goal' : 'Start with one goal'}</span></button>${doneGoals(m).length ? `<button class="linkbtn ov-done" data-act="done-list" data-uc="ov-done">${doneGoals(m).length} done</button>` : ''}</div>`;
   const jobs = Object.values(m.recs).filter((r) => r.on && !(m.goals[r.goal] || {}).done).length;
-  const facts = `<div class="ovsec ovfacts">${projLine(m)}<p class="soft small">${jobs ? `${word(jobs)} ${jobs === 1 ? 'job runs' : 'jobs run'} on a schedule. ` : ''}${m.rules.length} ${m.rules.length === 1 ? 'rule' : 'rules'} · agent ${esc(m.agents.main)} · ${esc(m.agents.mainAcct)}. <button class="linkbtn" data-act="settings" data-uc="ov-settings">Settings</button></p></div>`;
-  return `${status}${need}${goals}${facts}`;
+  const facts = `<div class="ovsec ovfacts">${projLine(m)}<p class="soft small">${jobs ? `${word(jobs)} ${jobs === 1 ? 'routine runs' : 'routines run'} on their own. ` : ''}${m.rules.length} ${m.rules.length === 1 ? 'rule' : 'rules'} · agent ${esc(m.agents.main)} · ${esc(m.agents.mainAcct)}. <button class="linkbtn" data-act="settings" data-uc="ov-settings">Settings</button></p></div>`;
+  const rts = liveRoutines(m); const rn = needCount(m);
+  const rtl = rts.length ? (RTV === 'inside' ? insideOverview(m) : `<div class="ovsec"><button class="ovrow" data-act="routines" data-uc="ov-routines"><span class="soft">${I('repeat', 's14')}</span><span class="grow"><span class="ov-t">${rtPlace()}</span><span class="ov-s">${rts.length} routines run on their own${rn ? ` · ${rn} to look at` : ''}</span></span>${I('chev', 's14 soft')}</button></div>`) : '';
+  if (RTV === 'inside' && rts.length) return `${status}${need}${insideOverview(m)}<div class="ovsec"><button class="ovrow add" data-act="new-goal" data-uc="ov-new-goal"><span class="soft">${I('plus', 's14')}</span><span class="grow">New goal</span></button></div>${facts}`;
+  return `${status}${need}${goals}${rtl}${facts}`;
 }
 function wsThread(m) {
   const chat = m.ws.chat.filter((c) => c.who !== 'day');
@@ -3390,6 +3484,309 @@ function phoneWsOverview(m) {
   return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}${wsvSwitch()}</div></div>`, foot: '' };
 }
 
+/* A routine is anything that runs on its own. "Ask the manager" is today's manager job; "run a workflow" is today's
+ * project automation. Every routine serves a goal (or the workspace itself), and says what its runs achieved. */
+JWF.push(['automerge', 'Merges pull requests that are approved and green.'], ['fix-issues', 'Fixes issues labelled for it, one pull request each.'], ['fix-security', 'Fixes open security alerts, one pull request each.'], ['qa-pr', 'Checks a pull request in a browser and reports problems.'], ['dependency-check', 'Lists outdated and vulnerable packages; changes nothing.', true], ['triage-pr', 'Labels a new pull request and picks its reviewer.'], ['dismiss-stale', 'Dismisses change requests the author already addressed.'], ['cleanup', 'Removes unused worktrees and temp files.']);
+
+let RTV = 'digest';
+try { RTV = localStorage.getItem('cezar-proto-rtv') || 'digest'; } catch (e) { RTV = 'digest'; }
+if (!['digest', 'inside', 'lanes'].includes(RTV)) RTV = 'digest';
+function setRtv(v) { RTV = v; try { localStorage.setItem('cezar-proto-rtv', v); } catch (e) { /* sandboxed */ } }
+const RTVS = [['digest', 'Goal digest', true], ['inside', 'Inside each goal', false], ['lanes', 'Day lanes', false]];
+const rtPlace = () => (RTV === 'lanes' ? 'Schedule' : 'Routines');
+function rtvSwitch() {
+  return `<div class="protosw" data-uc="rtv-switch"><span class="pt">Prototype</span><span class="soft">Routines shown as</span><span class="seg">${RTVS.map(([k, l, r]) => `<button aria-pressed="${RTV === k}" data-act="rtv" data-v="${k}" data-uc="rtv-${k}">${l}${r ? ' ★' : ''}</button>`).join('')}</span><span class="soft small">★ recommended</span></div>`;
+}
+
+const OUTK = { fixed: ['fixed', 'alert', 'alerts'], pr: ['opened', 'pull request', 'pull requests'], merged: ['merged', 'pull request', 'pull requests'], review: ['reviewed', 'pull request', 'pull requests'], qa: ['checked', 'pull request', 'pull requests'], problems: ['found', 'problem', 'problems'], dismissed: ['dismissed', 'stale change request', 'stale change requests'], triaged: ['triaged', 'pull request', 'pull requests'], cleaned: ['removed', 'unused worktree', 'unused worktrees'], stabilized: ['fixed', 'flaky test', 'flaky tests'], issues: ['fixed', 'issue', 'issues'], drafted: ['drafted', 'changelog', 'changelogs'], flagged: ['flagged', 'thing', 'things'], outdated: ['found', 'outdated package', 'outdated packages'] };
+const outPhrase = (k, n) => `${OUTK[k][0]} ${n} ${n === 1 ? OUTK[k][1] : OUTK[k][2]}`;
+function rtWeek(r) {
+  if (r.week) return r.week;
+  const w = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, restart: 0, got: {} };
+  r.runs.map(runOf).forEach((x) => { w.runs++; const s = nst(x.st); if (w[s] != null) w[s]++; });
+  return w;
+}
+const OUTRANK = ['merged', 'fixed', 'issues', 'pr', 'stabilized', 'review', 'problems', 'qa', 'triaged', 'dismissed', 'cleaned', 'outdated', 'drafted', 'flagged'];
+function gotLine(got, max = 2, byRank) { const ks = Object.keys(got).filter((k) => got[k]).sort((a, b) => (byRank ? OUTRANK.indexOf(a) - OUTRANK.indexOf(b) : got[b] - got[a])).slice(0, max); return ks.map((k) => outPhrase(k, got[k])).join(', '); }
+function rtWeekLine(r) {
+  const w = rtWeek(r); const parts = [];
+  const g = gotLine(w.got, 3); if (g) parts.push(g.charAt(0).toUpperCase() + g.slice(1));
+  if (w.nothing) parts.push(`${w.nothing} with nothing to do`);
+  if (w.cancelled) parts.push(`${w.cancelled} cancelled${w.restart ? ` (${w.restart} by the restart)` : ''}`);
+  if (w.failed) parts.push(`${w.failed} failed`);
+  return `This week, ${w.runs} ${w.runs === 1 ? 'run' : 'runs'}${parts.length ? ': ' + parts.join(' · ') : ''}`;
+}
+const OST = { done: 'Did something', nothing: 'Nothing to do', cancelled: 'Cancelled', failed: 'Failed', running: 'Running', queued: 'Queued' };
+function rtStrip(r, n = 14) {
+  const runs = r.runs.slice(0, n).map(runOf).reverse();
+  if (!runs.length) return '<span class="rstrip empty" aria-label="No runs yet"></span>';
+  return `<span class="rstrip" aria-label="The last ${runs.length} runs, oldest first">${runs.map((x) => `<i class="o-${nst(x.st)}" title="${esc((x.at ? x.at + ' · ' : '') + (OST[nst(x.st)] || '') + ': ' + (x.why || x.text))}"></i>`).join('')}</span>`;
+}
+function goalStrip(list, n = 18) {
+  const runs = list.flatMap((r) => r.runs.slice(0, 12).map(runOf).map((x) => ({ x, ago: x.ago == null ? 9999 : x.ago }))).sort((a, b) => a.ago - b.ago).slice(0, n).reverse();
+  return `<span class="rstrip" aria-hidden="true">${runs.map(({ x }) => `<i class="o-${nst(x.st)}"></i>`).join('')}</span>`;
+}
+
+const lastDone = (r) => r.runs.map(runOf).find((x) => !['queued', 'running'].includes(nst(x.st)));
+const liveRoutines = (m) => Object.values(m.recs).filter((r) => !r.merged);
+function overlapOf(m, r) { return (m.overlaps || []).find((o) => o.state === 'open' && o.ids.includes(r.id)); }
+function rtAttn(m, r) {
+  if (r.merged) return null;
+  if (r.pending) return { tone: 'ask', short: 'Waiting for your yes', text: 'Off until you turn it on.', fix: null };
+  if (!r.on) return null;
+  if (r.stuck) return { tone: 'bad', short: 'Running for 6 hours', text: `This run started 6 hours ago; its runs usually take ${r.usual || 'under an hour'}. It may be stuck.`, fix: ['Stop this run', 'rt-stop'] };
+  const ld = lastDone(r);
+  if (ld && nst(ld.st) === 'failed') return { tone: 'bad', short: 'Last run failed', text: ld.why || 'The last run failed.', fix: ['Run it again', 'jb-run'] };
+  const w = rtWeek(r); const ov = overlapOf(m, r);
+  if (!r.fixed && w.runs >= 6 && (w.cancelled - (w.restart || 0)) / w.runs > 0.35) return { tone: 'warn', short: `${Math.round(100 * (w.cancelled - (w.restart || 0)) / w.runs)}% cancelled`, text: `${w.cancelled - (w.restart || 0)} of ${w.runs} runs this week were cancelled. ${r.cancelWhy || ''}`, fix: r.cancelFix ? [r.cancelFix.label, 'rt-fix'] : ov ? ['See the overlap', 'rt-overlap'] : null, ov: !r.cancelFix && !!ov };
+  if (w.runs === 0 && r.when.k === 'event' && r.neverWhy) return { tone: 'warn', short: 'Never ran this week', text: r.neverWhy, fix: ov ? ['See the overlap', 'rt-overlap'] : null, ov: !!ov };
+  if (ov) return { tone: 'warn', short: 'Overlaps', text: `Does the same as ${ov.ids.filter((x) => x !== r.id).map((x) => '“' + m.recs[x].t + '”').join(' and ')}.`, fix: ['See the overlap', 'rt-overlap'], ov: true };
+  return null;
+}
+function rtAttnBox(m, r) {
+  const a = rtAttn(m, r); if (!a || a.tone === 'ask') return '';
+  return `<div class="rattn ${a.tone}" data-uc="rt-attn">${I('alert', 's14')}<span class="grow">${esc(a.text)}</span>${a.fix ? `<button class="btn btn-quiet btn-sm" data-act="${a.fix[1]}" data-id="${r.id}" data-uc="rt-fix-btn">${esc(a.fix[0])}</button>` : ''}</div>`;
+}
+function rtOwner(m, r) { return r.what.k === 'ask' ? `${m.name}’s manager` : `the ${projLabel(r.what.proj) === 'the pull request’s project' ? 'watched projects' : r.what.proj + ' project'}`; }
+function rtFacts(m, r, isNew) {
+  const goals = activeGoals(m).map((gid) => [gid, m.goals[gid].title]);
+  const serve = `<label class="rfact"><span class="soft">Serves</span>${jsel('jb-goal', [['', 'the workspace itself'], ...goals], r.goal || '', 'The goal it serves')}</label>`;
+  return `<div class="rfacts">${r.goal === '__new' ? '' : serve}<span class="rfact"><span class="soft">Owned by</span><span>${esc(rtOwner(m, r))}</span><span class="soft small">· ${r.what.k === 'ask' ? 'a manager job' : 'an automation'}</span></span></div>`;
+}
+function cronOf(w) {
+  if (w.k === 'every') return w.n < 60 ? `*/${w.n} * * * *` : `0 */${w.n / 60} * * *`;
+  const [h, mm] = (w.at || '09:00').split(':').map(Number);
+  if (w.k === 'daily') return `${mm} ${h} * * *`;
+  if (w.k === 'weekdays') return `${mm} ${h} * * 1-5`;
+  if (w.k === 'weekly') return `${mm} ${h} * * ${(JDAYS.indexOf(w.day) + 1) % 7}`;
+  return `once ${w.date || ''} ${w.at || ''}`;
+}
+function rtRaw(r) {
+  const w = r.when;
+  if (w.k === 'event') return `<p class="soft small">What cezar listens to: <span class="mono" data-uc="jb-raw">${esc(RAWEV[w.ev] || w.text || '')}${w.user ? ' · author:' + esc(w.user) : ''} · polled every ${w.poll || 5} min</span></p>`;
+  return `<p class="soft small">Schedule: <span class="mono" data-uc="jb-raw">${esc(cronOf(w))}</span></p>`;
+}
+const plainWhat = (r) => (r.what.k === 'ask' ? `the manager checks in${r.what.prompt ? ': “' + cut(r.what.prompt, 48) + '”' : ''}` : `${r.what.wf} in ${projLabel(r.what.proj)}`);
+const plainRep = (r) => (r.rep === 'every' ? 'tells you every run' : r.rep === 'fail' ? 'tells you on failure' : 'silent');
+const plainLine = (r) => `${whenText(r.when)} → ${plainWhat(r)} → ${plainRep(r)}`;
+function rtStateDot(m, r) { const a = rtAttn(m, r); if (r.pending) return 'd-wait'; if (!r.on) return 'd-off'; if (a && a.tone === 'bad') return 'd-fail'; if (a) return 'd-wait'; return 'd-done'; }
+
+function rtRow(m, r) {
+  const a = rtAttn(m, r); const w = rtWeek(r); const got = gotLine(w.got, 1);
+  return `<button class="rrow" data-act="drawer" data-v="rec:${r.id}" data-uc="rt-row-${r.id}"><span class="dot ${rtStateDot(m, r)}"></span><span class="grow"><span class="rr-t">${esc(r.t)}${!r.on && !r.pending ? ' <span class="soft">· paused</span>' : ''}</span><span class="rr-s">${esc(plainLine(r))}</span>${a ? `<span class="rr-a ${a.tone}">${esc(a.short)}</span>` : ''}</span><span class="rr-r">${rtStrip(r)}<span class="rr-o">${esc(got || (w.runs ? `${w.nothing} with nothing to do` : 'No runs yet'))}</span></span></button>`;
+}
+function overlapCard(m, ov) {
+  const armed = S.armed === 'rtmerge:' + ov.id;
+  return `<div class="rover" data-uc="rt-overlap-${ov.id}"><p class="rover-t">${I('copy', 's14')}<b>${ov.ids.length} routines do the same thing</b></p><p class="soft">${esc(ov.why)}</p><p class="rover-n">${ov.ids.map((x) => `<span class="pj">${esc(m.recs[x].t)}</span>`).join('')}</p><p class="small">Merge into one: <b>${esc(ov.into.t)}</b> <span class="soft">· ${esc(whenText(ov.into.when))} → ${esc(ov.into.what.wf || 'ask the manager')}</span></p><div class="acts"><button class="btn btn-primary btn-sm ${armed ? 'armed' : ''}" data-act="rt-merge" data-id="${ov.id}" data-uc="rt-merge-${ov.id}">${armed ? 'Press again to merge' : 'Merge into one'}</button><button class="btn btn-ghost btn-sm" data-act="rt-keep" data-id="${ov.id}" data-uc="rt-keep-${ov.id}">Keep them apart</button></div></div>`;
+}
+function goalRoutines(m, gid) { return liveRoutines(m).filter((r) => (r.goal || null) === gid); }
+function goalSummary(m, list) {
+  const got = {}; let runs = 0, nothing = 0;
+  list.forEach((r) => { const w = rtWeek(r); runs += w.runs; nothing += w.nothing; Object.keys(w.got).forEach((k) => { got[k] = (got[k] || 0) + w.got[k]; }); });
+  const g = gotLine(got, 2, true);
+  return g ? g.charAt(0).toUpperCase() + g.slice(1) + ' this week' : runs ? `${runs} runs, nothing to do yet` : 'No runs yet';
+}
+function needItems(m, list, gid) {
+  const own = list.map((r) => [r, rtAttn(m, r)]).filter(([, a]) => a && !a.ov);
+  const ovs = (m.overlaps || []).filter((o) => o.state === 'open' && (gid === undefined || (o.goal || null) === gid));
+  return [...own.map(([r, a]) => a.short), ...ovs.map(() => 'Overlap')];
+}
+const needCount = (m) => needItems(m, liveRoutines(m)).length;
+function goalNeedsCount(m, gid, list) { return needItems(m, list, gid).length; }
+function goalFlag(m, gid, list) {
+  const items = needItems(m, list, gid); if (!items.length) return '';
+  const bad = list.some((r) => { const a = rtAttn(m, r); return a && a.tone === 'bad'; });
+  return `<span class="rflag ${bad ? 'bad' : 'warn'}">${esc(items[0])}${items.length > 1 ? ` · +${items.length - 1}` : ''}</span>`;
+}
+function goalBody(m, gid, list) {
+  const g = gid && m.goals[gid];
+  const ren = S.rtRename === (gid || '__ws');
+  const head = gid ? (ren ? `<div class="rgl-ren"><input class="inp" id="rt-gname" value="${esc(g.title)}" data-bind="rt-gname" data-enter="rt-rename-done" data-uc="rt-gname" autocomplete="off" aria-label="Goal name"><button class="btn btn-quiet btn-sm" data-act="rt-rename-done" data-uc="rt-rename-done">Save</button></div>` : `<div class="rgl-tools"><span class="soft small grow">${esc(g.purpose || '')}</span><button class="tbtn" data-act="rt-rename" data-v="${gid}" data-uc="rt-rename-${gid}">Rename</button>${RTV !== 'inside' ? `<button class="tbtn" data-act="goal" data-id="${gid}" data-uc="rt-gochat-${gid}">Open its chat</button>` : ''}</div>`) : '';
+  const ovs = (m.overlaps || []).filter((o) => o.state === 'open' && (o.goal || null) === gid).map((o) => overlapCard(m, o)).join('');
+  return `<div class="rgl-b">${head}${ovs}${list.map((r) => rtRow(m, r)).join('')}<button class="tbtn addjob" data-act="jb-new" data-v="${gid || ''}" data-uc="rt-add-${gid || 'ws'}">${I('plus', 's12')}Add a routine${gid ? '' : ' to the workspace'}</button></div>`;
+}
+function goalLine(m, gid, list, opts) {
+  const o = opts || {}; const open = !!(S.rtOpen || {})[gid || '__ws'];
+  const g = gid && m.goals[gid];
+  const title = g ? g.title : 'The workspace itself';
+  const act = o.go ? `data-act="goal" data-id="${gid}"` : `data-act="rt-open" data-v="${gid || '__ws'}"`;
+  return `<div class="rgl ${open && !o.go ? 'open' : ''}"><button class="rgl-h" ${act} data-uc="rt-goal-${gid || 'ws'}" aria-expanded="${open}"><span class="soft">${I(g ? (g.kind === 'ongoing' ? 'repeat' : 'target') : 'home', 's14')}</span><span class="rgl-t">${esc(title)}</span><span class="rgl-s">${esc(goalSummary(m, list))}</span>${goalStrip(list)}${goalFlag(m, gid, list)}<span class="soft rgl-n">${list.length}</span>${I(o.go ? 'chev' : open ? 'up' : 'down', 's14 soft')}</button>${open && !o.go ? goalBody(m, gid, list) : ''}</div>`;
+}
+function rtVerdict(m, noNeed) {
+  const all = liveRoutines(m); const got = {}; let runs = 0;
+  all.forEach((r) => { const w = rtWeek(r); runs += w.runs; Object.keys(w.got).forEach((k) => { got[k] = (got[k] || 0) + w.got[k]; }); });
+  const need = needCount(m);
+  const goals = new Set(all.map((r) => r.goal || '__ws')).size;
+  const g = gotLine(got, 3, true);
+  return `<p class="rverdict" data-uc="rt-verdict">${noNeed ? '' : need ? `<b>${word(need)} ${need === 1 ? 'thing needs' : 'things need'} a look</b>, flagged below. ` : '<b class="calm">All routines are fine.</b> '}This week ${runs} runs kept ${word(goals, true)} ${goals === 1 ? 'goal' : 'goals'} going${g ? ': they ' + g : ''}.</p>`;
+}
+function rtGroups(m) {
+  const gids = [...new Set(liveRoutines(m).map((r) => r.goal || null))];
+  const order = m.gorder.filter((x) => gids.includes(x) && !m.goals[x].done);
+  return [...order, ...(gids.includes(null) ? [null] : [])];
+}
+
+function digestPage(m, phone) {
+  const lines = rtGroups(m).map((gid) => goalLine(m, gid, goalRoutines(m, gid))).join('');
+  return `${rtVerdict(m)}<div class="rgls">${lines}</div><div class="acts rt-acts"><button class="tbtn" data-act="jb-new" data-uc="rt-new">${I('plus', 's12')}New routine</button><button class="tbtn" data-act="rt-goal-add" data-uc="rt-goal-add">${I('plus', 's12')}New goal for routines</button></div>`;
+}
+const LANE_PAST = 24 * 60, LANE_NEXT = 12 * 60;
+function nextRuns(r) {
+  if (!r.on || r.pending || r.when.k === 'event') return [];
+  const w = r.when; const out = []; const c = W.clock || T0;
+  if (w.k === 'every') { for (let t = Math.ceil((c + 1) / w.n) * w.n; t - c <= LANE_NEXT; t += w.n) out.push(t - c); return out; }
+  if (w.at) { const [h, mm] = w.at.split(':').map(Number); let t = h * 60 + mm - c; if (t <= 0) t += 1440; if (t <= LANE_NEXT && (w.k !== 'weekly' || w.day === 'Thursday')) out.push(t); }
+  return out;
+}
+function lanesPage(m, phone) {
+  const span = LANE_PAST + LANE_NEXT; const pos = (mins) => (100 * (LANE_PAST + mins) / span).toFixed(2);
+  const upcoming = liveRoutines(m).flatMap((r) => nextRuns(r).slice(0, 1).map((t) => ({ r, t }))).sort((a, b) => a.t - b.t).slice(0, 3);
+  const axis = `<div class="lane-axis"><span style="left:0">Yesterday ${hm(W.clock || T0)}</span><span style="left:${pos(-720)}%">${hm(((W.clock || T0) + 720) % 1440)}</span><span class="now" style="left:${pos(0)}%">Now</span><span style="left:${pos(LANE_NEXT)}%;transform:translateX(-100%)">${hm(((W.clock || T0) + LANE_NEXT) % 1440)}</span></div>`;
+  const lanes = rtGroups(m).map((gid) => {
+    const list = goalRoutines(m, gid); const open = !!(S.rtOpen || {})[gid || '__ws']; const g = gid && m.goals[gid];
+    const past = list.flatMap((r) => r.runs.slice(0, 40).map(runOf).filter((x) => x.ago != null && x.ago <= LANE_PAST).map((x) => `<i class="o-${nst(x.st)}" style="left:${pos(-x.ago)}%" title="${esc(r.t + ' · ' + x.at + ': ' + (x.why || x.text))}"></i>`)).join('');
+    const next = list.flatMap((r) => nextRuns(r).map((t) => `<i class="o-next" style="left:${pos(t)}%" title="${esc(r.t + ' · ' + hm(((W.clock || T0) + t) % 1440))}"></i>`)).join('');
+    const ev = list.filter((r) => r.when.k === 'event' && r.on).length;
+    return `<div class="lane ${open ? 'open' : ''}"><button class="lane-h" data-act="rt-open" data-v="${gid || '__ws'}" data-uc="rt-goal-${gid || 'ws'}" aria-expanded="${open}"><span class="lane-l"><span class="rgl-t">${esc(g ? g.title : 'The workspace itself')}</span><span class="rgl-s">${esc(goalSummary(m, list))}</span>${goalFlag(m, gid, list)}</span><span class="lane-t"><span class="lane-now" style="left:${pos(0)}%"></span>${past}${next}${ev ? `<span class="lane-ev" title="Also runs when something happens on GitHub">${I('github', 's12')}${ev}</span>` : ''}</span></button>${open ? goalBody(m, gid, list) : ''}</div>`;
+  }).join('');
+  return `${rtVerdict(m)}<p class="soft small lane-next">${upcoming.length ? 'Next: ' + upcoming.map(({ r, t }) => `${hm(((W.clock || T0) + t) % 1440)} ${esc(r.t)}`).join(' · ') : 'Nothing scheduled in the next 12 hours.'}</p><div class="lanes">${axis}${lanes}</div><div class="lane-key soft small"><i class="o-done"></i>did something <i class="o-nothing"></i>nothing to do <i class="o-cancelled"></i>cancelled <i class="o-failed"></i>failed <i class="o-next"></i>next</div><div class="acts rt-acts"><button class="tbtn" data-act="jb-new" data-uc="rt-new">${I('plus', 's12')}New routine</button><button class="tbtn" data-act="rt-goal-add" data-uc="rt-goal-add">${I('plus', 's12')}New goal for routines</button></div>`;
+}
+function routinesPage(phone) {
+  const m = M();
+  const body = RTV === 'lanes' ? lanesPage(m, phone) : digestPage(m, phone);
+  return `<div class="scroll rtp" data-keep="rt-${m.id}-${RTV}"><div class="rt-in">${phone ? '' : `<h2>${rtPlace()}</h2>`}${body}${rtvSwitch()}</div></div>`;
+}
+function insideOverview(m) {
+  return `<div class="ovsec rt-inside"><h4>Goals, and what keeps them going</h4>${rtVerdict(m, true)}<div class="rgls">${rtGroups(m).map((gid) => goalLine(m, gid, goalRoutines(m, gid))).join('')}</div>${rtvSwitch()}</div>`;
+}
+function rtRailSection(m, g) {
+  const list = goalRoutines(m, g.id);
+  const ovs = (m.overlaps || []).filter((o) => o.state === 'open' && o.goal === g.id).map((o) => overlapCard(m, o)).join('');
+  const rows = list.map((r) => `<div class="ritem static ${g.done ? 'off' : ''}"><span class="dot ${rtStateDot(m, r)}"></span><span class="grow"><button class="linkbtn rlink" data-act="drawer" data-v="rec:${r.id}" data-uc="rail-rec-${r.id}">${esc(r.t)}</button><span class="sub">${esc(r.how)} · ${jobStatus(m, g, r)}</span>${r.hist ? streak(r.hist) : r.week || r.runs.length ? rtStrip(r, 12) : ''}${(() => { const a = rtAttn(m, r); return a && !g.done ? `<span class="rr-a ${a.tone}">${esc(a.short)}</span>` : ''; })()}</span>${r.pending || g.done || r.ended ? '' : `<button class="switch" role="switch" aria-checked="${r.on}" aria-label="${esc(r.t)} on or paused" data-act="rec-toggle" data-id="${r.id}" data-uc="toggle-${r.id}"><span class="track"></span></button>`}</div>`).join('');
+  return { ovs, rows, n: list.length };
+}
+
+function rtGo(m, gid) {
+  S.drawer = [];
+  go(RTV === 'inside' ? 'home' : 'routines'); S.rtOpen = S.rtOpen || {}; S.rtOpen[gid || '__ws'] = true;
+}
+function rtAct(a, el, m) {
+  const id = el.dataset.id, v = el.dataset.v;
+  const r = id && m.recs[id] ? m.recs[id] : jbCur(m);
+  switch (a) {
+    case 'rtv': setRtv(v); S.flags['rtv-' + v] = true; if (RTV === 'inside' && S.view === 'routines') go('home'); else if (RTV !== 'inside' && S.view === 'home' && S.flags.rtFromPlace) go('routines'); break;
+    case 'routines': if (RTV === 'inside') go('home'); else { go('routines'); S.flags.rtFromPlace = true; } S.flags.rtPlace = true; break;
+    case 'rt-open': S.rtOpen = S.rtOpen || {}; S.rtOpen[v] = !S.rtOpen[v]; S.flags.rtGoalOpened = true; break;
+    case 'rt-rename': S.rtRename = v; S.rtName = m.goals[v].title; setTimeout(() => { const i = $('#rt-gname'); if (i) { i.focus(); i.select(); } }, 30); break;
+    case 'rt-rename-done': { const g = m.goals[S.rtRename]; if (g && (S.rtName || '').trim()) { const was = g.title; g.title = S.rtName.trim(); if (was !== g.title) post(m, g.id, { who: 'quiet', text: `You renamed this goal from “${was}”.` }); S.flags.goalRenamed = true; } S.rtRename = null; break; }
+    case 'rt-goal-add': { const g = newGoal(m, 'New goal', { kind: 'ongoing', steps: null, purpose: 'Kept going by its routines.', state: 'Kept going by its routines.', next: '', projects: [m.projects[0][0]] }); S.rtOpen = S.rtOpen || {}; S.rtOpen[g.id] = true; S.rtRename = g.id; S.rtName = g.title; setTimeout(() => { const i = $('#rt-gname'); if (i) { i.focus(); i.select(); } }, 30); break; }
+    case 'rt-stop': { if (!r) break; const x = r.runs[0]; if (x && typeof x === 'object') { x.st = 'cancelled'; x.why = 'Stopped by you after 6 hours.'; x.text = 'Stopped by you'; } r.stuck = false; post(m, rgid(r), { who: 'quiet', text: `You stopped the 6-hour run of “${r.t}”. Its next run is at its usual time.` }); S.flags.rtStopped = true; break; }
+    case 'rt-fix': { if (!r || !r.cancelFix) break; r.when = Object.assign({}, r.cancelFix.when); r.fixed = true; syncJob(r); post(m, rgid(r), { who: 'quiet', text: `“${r.t}” now runs ${lc(r.how)}. ${r.cancelFix.after}` }); S.flags.rtFixed = true; break; }
+    case 'rt-overlap': { if (!r) break; const ov = overlapOf(m, r); rtGo(m, ov ? ov.goal : r.goal); S.flags.rtOverlapSeen = true; break; }
+    case 'rt-merge': {
+      const ov = (m.overlaps || []).find((o) => o.id === id); if (!ov || ov.state !== 'open') break;
+      if (S.armed !== 'rtmerge:' + ov.id) { armFor('rtmerge:' + ov.id); break; }
+      S.armed = null; const nid = 'm' + (++W.seq);
+      const week = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, restart: 0, got: {} };
+      ov.ids.forEach((x) => { const w = rtWeek(m.recs[x]); ['runs', 'done', 'nothing', 'failed'].forEach((k) => { week[k] += w[k] || 0; }); Object.keys(w.got).forEach((k) => { week.got[k] = (week.got[k] || 0) + w.got[k]; }); });
+      const nr = rec(m, nid, Object.assign({ goal: ov.goal, runs: ov.ids.flatMap((x) => m.recs[x].runs.map(runOf).filter((y) => nst(y.st) !== 'cancelled')).sort((p, q) => (p.ago || 0) - (q.ago || 0)).slice(0, 24), week, on: true, last: 'Merged today' }, JSON.parse(JSON.stringify(ov.into))));
+      ensureJob(m, nr);
+      ov.ids.forEach((x) => { const o = m.recs[x]; o.merged = nid; o.on = false; });
+      ov.state = 'merged';
+      post(m, rgid(nr), { who: 'quiet', text: `You merged ${ov.ids.length} routines into “${nr.t}”. The old ones are off and kept for their history.` });
+      S.flags.rtMerged = true; break;
+    }
+    case 'rt-keep': { const ov = (m.overlaps || []).find((o) => o.id === id); if (ov) { ov.state = 'kept'; post(m, ov.goal || '__ws', { who: 'quiet', text: 'You kept those routines apart. I will not suggest merging them again.' }); } break; }
+    default: return false;
+  }
+  return true;
+}
+
+function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function agoLabel(ago) { const t = (W.clock || T0) - ago; const d = Math.floor(t / 1440); const mins = ((t % 1440) + 1440) % 1440; return `${d >= 0 ? 'Today' : d === -1 ? 'Yesterday' : DAYN[((4 + d) % 7 + 7) % 7]} ${hm(mins)}`; }
+const RESTART_WHY = 'Cancelled with 8 other runs at 10:10, when cezar restarted for the update to 0.15.0. Nothing was lost; it runs again at its next time.';
+const DONE_TXT = {
+  fixed: (k, p) => `Fixed ${k % 2 + 1} ${k % 2 ? 'alerts' : 'alert'} and opened #${p}`,
+  merged: (k, p) => `Merged #${p} (approved, all checks green)`,
+  review: (k, p) => (k % 3 ? `Reviewed #${p}: clean` : `Reviewed #${p}: 2 comments`),
+  qa: (k, p) => (k % 3 ? `Checked #${p} in the browser: no problems` : `Checked #${p}: the cart total is wrong on a phone`),
+  dismissed: (k, p) => `Dismissed a stale change request on #${p}`,
+  triaged: (k, p) => `Labelled #${p} and asked ${JUSERS[k % 4]} to review`,
+  cleaned: (k) => `Removed ${3 + (k % 5)} unused worktrees, freed ${1 + (k % 4)}.${k % 9} GB`,
+  stabilized: (k, p) => `Fixed a flaky checkout test in #${p}`,
+  issues: (k, p) => `Fixed issue #${p - 400} in #${p}`,
+  drafted: () => 'Drafted the changelog: 14 changes, 3 breaking',
+  flagged: (k) => (k % 2 ? 'Flagged 2 things: #2431 waits for a review for 2 days; Auto QA keeps being cancelled' : 'Flagged 1 thing: main has been red for 40 minutes'),
+  outdated: (k) => `Found ${4 + (k % 3)} outdated packages, none vulnerable`,
+};
+const NOTHING_TXT = { fixed: 'Nothing to do: no open alerts it could take', merged: 'Nothing to merge: no approved, green pull requests', review: 'No new review requests', qa: 'No new pull requests to check', dismissed: 'No stale change requests', triaged: 'No new pull requests', cleaned: 'Nothing to clean up', stabilized: 'Main is green; nothing to fix', issues: 'No issues labelled autofix', drafted: 'Nothing merged since the last draft', flagged: 'Nothing new since the last check', outdated: 'Everything is current' };
+function genRuns(r, sp) {
+  const rand = rng(id8(r.id).split('').reduce((a, c) => a * 31 + c.charCodeAt(0), 7));
+  const n7 = sp.n7; const gap = n7 ? (7 * 1440) / n7 : 1440;
+  const [pd, pn, pc] = sp.mix; const out = []; let pr = 2400 + Math.floor(rand() * 60);
+  const head = (sp.head || []).map((x) => Object.assign({}, x, { at: agoLabel(x.ago) }));
+  let ago = (head.length ? head[head.length - 1].ago : 0) + gap * (0.6 + rand() * 0.4);
+  for (let k = 0; k < Math.min(36, n7) - head.length && ago < 7 * 1440; k++) {
+    const x = rand(); let st, text, why;
+    if (x < pd) { st = 'done'; text = DONE_TXT[sp.kind](k, pr++); }
+    else if (x < pd + pn) { st = 'nothing'; text = NOTHING_TXT[sp.kind]; }
+    else if (x < pd + pn + pc) { st = 'cancelled'; why = sp.cancelWhy; text = why; }
+    else { st = 'failed'; why = sp.failWhy; text = why; }
+    out.push({ ago: Math.round(ago), at: agoLabel(Math.round(ago)), st, text, why });
+    ago += gap * (0.8 + rand() * 0.4);
+  }
+  r.runs = [...head, ...out];
+  const restart = head.filter((x) => x.why === RESTART_WHY).length;
+  const done = Math.round(n7 * pd), nothing = Math.round(n7 * pn), cancelled = Math.round(n7 * pc) + restart;
+  const got = {}; Object.keys(sp.got || {}).forEach((k) => { got[k] = sp.got[k]; });
+  r.week = { runs: n7, done, nothing, cancelled, failed: Math.max(0, n7 - done - nothing - cancelled + restart), restart, got };
+}
+function maintWorld() {
+  emptyWorld(); W.kind = 'maint';
+  W.agents = { claude: { st: 'signed-in', ver: '2.1.4', accts: [{ n: 'Work', use: 30, def: true }] }, codex: { st: 'signed-in', ver: '0.63.0', accts: [{ n: 'Work', use: 55, def: true }] }, opencode: { st: 'missing', accts: [] } };
+  const m = mgr('mt', { name: 'Maintenance', role: 'Keeps northwind healthy around the clock', color: '#26303f', projects: [['storefront', 'write'], ['orders-api', 'write'], ['docs-site', 'write']], agents: { main: 'Codex · gpt-5.5', mainAcct: 'Work', backup: 'Claude Code · Opus 5.5', backupAcct: 'Work' }, checked: '12:05', rules: [['Never merge without green checks and one approval.', 'lock'], ['Security fixes go in their own pull request.', 'on']] });
+  const G = (id, title, purpose) => { const g = goal(m, id, { title, purpose, kind: 'ongoing', cadence: 'Its routines', short: 'Routines', projects: ['storefront', 'orders-api'], state: purpose, next: '' }); say(g, { who: 'day', text: 'Today' }); return g; };
+  G('green', 'Keep main green', 'Main always builds and its tests pass.');
+  G('sec', 'Security', 'No security alert stays open more than a day.');
+  G('rev', 'Reviews', 'Every pull request gets a first review within an hour.');
+  G('qa', 'QA', 'Every pull request is checked in a browser before it merges.');
+  G('house', 'Housekeeping', 'The machine stays clean and dependencies stay current.');
+  say(m.ws, { who: 'day', text: 'Today' });
+  say(m.ws, { who: 'mgr', at: '08:30', text: 'Morning. Overnight the routines merged 4 pull requests and fixed 3 alerts. Two things want a look; they are flagged on the Routines page.' });
+  const A = (id, o, sp) => { const r = rec(m, id, Object.assign({ last: '', next: '', report: 'Only problems' }, o)); ensureJob(m, r); genRuns(r, sp); syncJob(r); return r; };
+  const T = (proj, wf, skill) => ({ k: 'task', proj, wf, skill: skill || '', agent: 'Codex · gpt-5.5' });
+  const restart = [{ ago: 120, st: 'cancelled', text: 'Cancelled by the restart', why: RESTART_WHY }];
+  const queued = (ago) => [{ ago, st: 'queued', text: `Queued ${ago < 60 ? ago + ' minutes' : Math.round(ago / 60) + ' hours'} ago`, why: 'Waiting for a free slot: all 4 task slots are in use. It starts as soon as one frees up.' }];
+  const SEC_OVER = 'Cancelled: another security routine had already taken the same alert.';
+  A('stab', { goal: 'green', t: 'Stabilize main', when: { k: 'every', n: 480 }, what: T('storefront', 'fix-ci'), rep: 'fail', stuck: true, usual: 'about 50 minutes' }, { n7: 23, mix: [0.4, 0.35, 0.05], kind: 'stabilized', got: { stabilized: 4, merged: 3 }, head: [{ ago: 360, st: 'running', text: 'Running for 6 hours', why: 'Started at 06:10. Still reproducing the checkout flake.' }], cancelWhy: 'Cancelled: main went green on its own before it finished.', failWhy: 'Failed: could not reproduce the failure in 20 runs.' });
+  A('automerge', { goal: 'green', t: 'Run automerge continuously', when: { k: 'every', n: 120 }, what: T('storefront', 'automerge'), rep: 'fail' }, { n7: 84, mix: [0.12, 0.85, 0.02], kind: 'merged', got: { merged: 11 }, head: queued(25), cancelWhy: 'Cancelled: the pull request got a new commit while it was merging.' });
+  A('autofix', { goal: 'green', t: 'Fix autofix-marked issues', when: { k: 'every', n: 360 }, what: T('orders-api', 'fix-issues'), rep: 'fail' }, { n7: 28, mix: [0.3, 0.4, 0.1], kind: 'issues', got: { issues: 6, pr: 6 }, head: [{ ago: 30, st: 'failed', text: 'Failed: main is already red', why: 'Failed: the tests already fail on main, so it could not tell whether its fix worked. It stopped instead of guessing. “Stabilize main” is on it.' }, { ago: 390, st: 'failed', text: 'Failed: main is already red', why: 'Failed: the tests already fail on main. It stopped instead of guessing.' }], cancelWhy: SEC_OVER, failWhy: 'Failed: the tests already fail on main.' });
+  A('sec2', { goal: 'sec', t: 'Fix two security issues', when: { k: 'every', n: 180 }, what: T('storefront', 'fix-security'), rep: 'fail', cancelWhy: 'Three security routines keep taking the same alerts, so most runs stop when they find one already taken.' }, { n7: 56, mix: [0.18, 0.15, 0.66], kind: 'fixed', got: { fixed: 6, pr: 4 }, head: restart, cancelWhy: SEC_OVER });
+  A('secadv', { goal: 'sec', t: 'Fix repository security advisories', when: { k: 'every', n: 360 }, what: T('orders-api', 'fix-security'), rep: 'fail', cancelWhy: 'Three security routines keep taking the same alerts.' }, { n7: 28, mix: [0.2, 0.3, 0.5], kind: 'fixed', got: { fixed: 3, pr: 3 }, head: restart, cancelWhy: SEC_OVER });
+  A('secalerts', { goal: 'sec', t: 'Fix Dependabot and CodeQL alerts', when: { k: 'every', n: 360 }, what: T('storefront', 'fix-security'), rep: 'fail' }, { n7: 28, mix: [0.35, 0.4, 0.2], kind: 'fixed', got: { fixed: 5, pr: 5 }, head: restart, cancelWhy: SEC_OVER });
+  A('depcheck', { goal: 'sec', t: 'Nightly dependency check', when: { k: 'daily', at: '02:30' }, what: T('storefront', 'dependency-check'), rep: 'fail' }, { n7: 7, mix: [0.7, 0.3, 0], kind: 'outdated', got: { outdated: 23 } });
+  A('mkrev', { goal: 'rev', t: 'Make requested reviews', when: { k: 'event', ev: 'review', poll: 5 }, what: T('*', 'review-pr', 'om-code-review'), rep: 'fail', neverWhy: 'It has not run this week. “Review PR requesting my review” listens for the same request and always takes it first.' }, { n7: 0, mix: [0, 0, 0], kind: 'review' });
+  A('myrev', { goal: 'rev', t: 'Review PR requesting my review', when: { k: 'event', ev: 'review', poll: 5 }, what: T('*', 'review-pr', 'om-code-review'), rep: 'fail' }, { n7: 25, mix: [0.84, 0.04, 0.08], kind: 'review', got: { review: 21 }, head: queued(2), cancelWhy: 'Cancelled: the pull request merged before the review finished.' });
+  A('partner', { goal: 'rev', t: 'Partner + Core Team requests reviews', when: { k: 'every', n: 120 }, what: T('*', 'review-pr', 'om-code-review'), rep: 'fail' }, { n7: 84, mix: [0.17, 0.78, 0.04], kind: 'review', got: { review: 14 }, head: queued(25), cancelWhy: 'Cancelled: “Review PR requesting my review” already had it.' });
+  A('dismiss', { goal: 'rev', t: 'Dismiss stale PR change requests', when: { k: 'every', n: 60 }, what: T('storefront', 'dismiss-stale'), rep: 'silent' }, { n7: 99, mix: [0.07, 0.92, 0.01], kind: 'dismissed', got: { dismissed: 7 }, head: queued(25), cancelWhy: RESTART_WHY });
+  A('triage', { goal: 'rev', t: 'Triage new PRs', when: { k: 'event', ev: 'pr', poll: 30 }, what: T('*', 'triage-pr'), rep: 'silent' }, { n7: 51, mix: [0.96, 0.02, 0.02], kind: 'triaged', got: { triaged: 49 }, head: queued(19), cancelWhy: 'Cancelled: the pull request was closed first.' });
+  A('botrev', { goal: 'rev', t: 'Review pull requests from deps-bot', when: { k: 'event', ev: 'pr-by', user: 'deps-bot', poll: 5 }, what: T('*', 'review-pr', 'om-code-review'), rep: 'fail' }, { n7: 9, mix: [0.9, 0.1, 0], kind: 'review', got: { review: 8, merged: 6 } });
+  A('autoqa', { goal: 'qa', t: 'Auto QA on new PRs', when: { k: 'every', n: 240 }, what: T('storefront', 'qa-pr', 'om-auto-qa-pr'), rep: 'fail', cancelWhy: 'It runs every 4 hours, but a run takes about 5, so each new run cancels the one still working.', cancelFix: { label: 'Run every 6 hours instead', when: { k: 'every', n: 360 }, after: 'A run takes about 5 hours, so runs stop cancelling each other.' } }, { n7: 42, mix: [0.29, 0.1, 0.59], kind: 'qa', got: { qa: 12, problems: 4 }, head: restart, cancelWhy: 'Cancelled: the next run started before this one finished. It runs every 4 hours; a run takes about 5.' });
+  A('qafix', { goal: 'qa', t: 'Fix two QA-reported issues', when: { k: 'every', n: 180 }, what: T('storefront', 'fix-issues'), rep: 'fail' }, { n7: 56, mix: [0.16, 0.7, 0.1], kind: 'issues', got: { issues: 8, pr: 8 }, head: restart, cancelWhy: 'Cancelled: the issue was closed while it worked.' });
+  A('cleanup', { goal: 'house', t: 'Four-hour worktree and tmp cleanup', when: { k: 'every', n: 240 }, what: T('storefront', 'cleanup'), rep: 'silent' }, { n7: 42, mix: [0.55, 0.43, 0], kind: 'cleaned', got: { cleaned: 31 }, head: restart });
+  A('depup', { goal: 'house', t: 'Weekly dependency updates', when: { k: 'weekly', day: 'Monday', at: '07:00' }, what: T('storefront', 'dependency-updates'), rep: 'every', pending: true, on: false }, { n7: 0, mix: [0, 0, 0], kind: 'pr' });
+  A('changelog', { goal: null, t: 'Weekly changelog draft', when: { k: 'weekly', day: 'Friday', at: '16:00' }, what: T('docs-site', 'release-notes'), rep: 'every' }, { n7: 1, mix: [1, 0, 0], kind: 'drafted', got: { drafted: 1 } });
+  A('check4h', { goal: null, t: 'Check in every 4 hours', when: { k: 'every', n: 240 }, what: { k: 'ask', prompt: 'Look across open pull requests, failing checks and these routines. Tell me only what changed since the last check.' }, rep: 'every' }, { n7: 42, mix: [0.3, 0.7, 0], kind: 'flagged', got: { flagged: 17 } });
+  A('morning', { goal: null, t: 'Morning summary', when: { k: 'weekdays', at: '08:30' }, what: { k: 'ask', prompt: 'Summarize what the routines achieved overnight and what needs me today.' }, rep: 'every' }, { n7: 5, mix: [1, 0, 0], kind: 'flagged', got: { flagged: 9 } });
+  m.overlaps = [
+    { id: 'ovsec', goal: 'sec', state: 'open', ids: ['sec2', 'secadv', 'secalerts'], why: 'All three look for open security alerts in storefront and orders-api and fix them. They keep picking the same alerts: most of their cancelled runs stopped because another one was already on it.', into: { t: 'Fix security alerts', when: { k: 'every', n: 360 }, what: { k: 'task', proj: 'storefront', wf: 'fix-security', skill: '' }, rep: 'fail' } },
+    { id: 'ovrev', goal: 'rev', state: 'open', ids: ['mkrev', 'myrev', 'partner'], why: 'Two listen for the same review request, and the third looks for the same requests every 2 hours. “Make requested reviews” has not run once: the other always takes the request first.', into: { t: 'Review pull requests that ask for me', when: { k: 'event', ev: 'review', poll: 5 }, what: { k: 'task', proj: '*', wf: 'review-pr', skill: 'om-code-review' }, rep: 'fail' } },
+  ];
+  S.mgr = 'mt'; S.view = 'home'; S.pws = false;
+}
+
+function rtShow(gid, rid) { const m = W.mgrs.mt || M(); S.mgr = m.id; rtGo(m, gid); if (!gid && !rid) S.rtOpen = {}; if (rid) openDrawer('rec:' + rid); }
+
 
 const wsCls = (m) => (loudDecs(m, '__ws').length ? 'is-need' : m.ws.unread ? 'is-new' : '');
 function sidebar() {
@@ -3399,7 +3796,7 @@ function sidebar() {
     const row = `<button class="mrow ${cur ? (S.view === 'home' ? 'is-here' : wsCls(m)) : cls}" aria-current="${cur}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}">${avatar(28, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span><span class="ln">${esc(mgrLine(m))}</span></span></button>`;
     if (!cur) return row;
     const dn = doneGoals(m);
-    return row + `<div class="gnav">${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done ${S.view === 'done' ? '' : ''}" aria-current="${S.view === 'done'}" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's12')}</span><span class="t">Done</span><span class="cnt">${dn.length}</span></button>` : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
+    return row + `<div class="gnav">${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done ${S.view === 'done' ? '' : ''}" aria-current="${S.view === 'done'}" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's12')}</span><span class="t">Done</span><span class="cnt">${dn.length}</span></button>` : ''}${RTV !== 'inside' && liveRoutines(m).length ? (() => { const n = needCount(m); return `<button class="grow-btn ${S.view === 'routines' ? '' : n ? 'is-need' : ''}" aria-current="${S.view === 'routines'}" data-act="routines" data-uc="nav-routines"><span class="soft">${I('repeat', 's12')}</span><span class="t">${rtPlace()}</span><span class="cnt">${n ? `${n} to look at` : liveRoutines(m).length}</span></button>`; })() : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
   }).join('');
   return `<aside class="side"><div class="side-top">${lockup()}</div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab"><span class="grow">Workspaces</span><button class="iconbtn lab-add" data-act="new-ws" data-uc="new-ws" aria-label="New workspace" title="New workspace">${I('plus', 's12')}</button></div>${rows || '<p class="side-empty">No workspaces yet.</p>'}</div><div class="side-foot">${footStatus()}</div></aside>`;
 }
@@ -3513,7 +3910,7 @@ function header() {
   if (m.paused) chips.push(`<button class="chip" data-act="resume" data-uc="resume">Paused ${esc(m.paused)} · Resume</button>`);
   const info = m.onBackup ? `<span class="anchor"><button class="ibtn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account" title="Answering with the backup account">${I('info')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
   const back = `<span class="bk">${I('back', 's12')}Overview</span>`;
-  const sub = S.view === 'done' ? `${back} · Done goals` : S.view === 'settings' ? `${back} · Settings` : S.view === 'newgoal' ? `${back} · New goal` : S.view === 'goal' || S.view === 'ws' ? back : esc(m.role);
+  const sub = S.view === 'done' ? `${back} · Done goals` : S.view === 'settings' ? `${back} · Settings` : S.view === 'newgoal' ? `${back} · New goal` : S.view === 'routines' ? `${back} · ${rtPlace()}` : S.view === 'goal' || S.view === 'ws' ? back : esc(m.role);
   const tools = S.view === 'home' ? wsChatButton(m) : '';
   if (S.view === 'goal' && m.goals[S.goal]) return goalHeader(m, m.goals[S.goal], info, chips);
   return `<div class="mhead"><button class="whobtn" data-act="home" data-uc="who">${avatar(30, m.color)}<span class="who"><b>${esc(m.name)}</b><span>${sub}</span></span></button>${info}<div class="hright">${chips.join('')}${tools}<button class="iconbtn" data-act="settings" aria-label="Settings for ${esc(m.name)}" title="Workspace settings" data-uc="settings">${I('set')}</button></div></div>`;
@@ -3712,8 +4109,8 @@ function rail(m, g, ts, recs) {
   const otherShown = q ? other.filter(match).sort((a, b) => b.ord - a.ord) : [...live, ...(many ? fin.slice(0, 3) : fin)];
   const row = (t) => { const p = t.pr && m.prs[t.pr]; const cmt = t.commit && m.commits[t.commit]; const rv = isReview(t); const st = rv ? '' : taskStat(m, t); const stack = p && p.base ? `<span class="stk" title="Stacked on #${p.base}">↳ on #${p.base}</span>` : ''; return `<div class="ritem ${S.tab === t.id ? 'on' : ''} ${p && p.base ? 'stacked' : ''}" role="button" tabindex="0" data-act="tab" data-v="${t.id}" data-uc="rail-task-${t.id}" aria-pressed="${S.tab === t.id}"><span class="dot ${tdot(t)}"></span><span class="grow"><span class="rt">${esc(t.t)}${t.origin === 'classic' ? ' <span class="ctag c">Classic</span>' : ''}</span><span class="sub">${p ? prChip(p) : ''}${stack}${mine(p) ? '<span class="yours">Yours</span>' : ''}${cmt ? commitChip(cmt) : ''}${rv ? vdPill(t) : ''}${t.asset && m.assets[t.asset] ? assetChip(m.assets[t.asset]) : ''}${st ? `<span class="mono">${esc(st)}</span>` : ''}<span>${tlabel(t)} ${t.day ? esc(t.day) + ' ' : ''}${esc(t.at)}</span></span></span></div>`; };
   const sec = (cls, title, body) => `<div class="rsec ${cls}"><h4>${title}</h4>${body}</div>`;
-  const recRows = recs.map((r) => `<div class="ritem static ${g.done ? 'off' : ''}"><span class="ic">${I('repeat', 's14')}</span><span class="grow"><button class="linkbtn rlink" data-act="drawer" data-v="rec:${r.id}" data-uc="rail-rec-${r.id}">${esc(r.t)}</button><span class="sub">${esc(r.how)} · ${jobStatus(m, g, r)}</span>${r.hist ? streak(r.hist) : ''}</span>${r.pending || g.done || r.ended ? '' : `<button class="switch" role="switch" aria-checked="${r.on}" aria-label="${esc(r.t)} on or paused" data-act="rec-toggle" data-id="${r.id}" data-uc="toggle-${r.id}"><span class="track"></span></button>`}</div>`).join('');
-  const jobs = sec(g.done ? 'jobs-off' : '', `Jobs${recs.length ? ` <span class="cnt">${recs.length}</span>` : ''}`, recRows + (g.done ? '' : `<button class="tbtn addjob" data-act="add-job" data-uc="add-job">${I('plus', 's12')}Add a job</button>`));
+  const rs = rtRailSection(m, g);
+  const jobs = sec(g.done ? 'jobs-off' : '', `Routines${rs.n ? ` <span class="cnt">${rs.n}</span>` : ''}`, rs.ovs + rs.rows + (g.done ? '' : `<button class="tbtn addjob" data-act="add-job" data-uc="add-job">${I('plus', 's12')}Add a routine</button>`));
   const search = ts.length > 3 ? `<div class="compose pnl-q"><span class="soft">${I('search', 's14')}</span><input id="pnl-q" placeholder="Find a task or pull request" value="${esc(S.pnlQ || '')}" data-bind="pnlq" data-uc="pnl-q" autocomplete="off"></div>` : '';
   const head = `<div class="pnl-h"><b>Tasks</b><span class="cnt">${ts.length}</span><span class="grow"></span><button class="iconbtn pnl-x" data-act="panel-toggle" data-uc="panel-hide" aria-label="Hide the task panel" title="Hide tasks">${I('x', 's14')}</button></div>`;
   const all = ts.length ? `<button class="rall" data-act="tab" data-v="all" data-uc="rail-all"><span>See all tasks</span><span class="grow"></span>${I('chev', 's12')}</button>` : '';
@@ -3825,7 +4222,7 @@ function outOfTokens(m) {
 }
 
 function openDrawer(ref, push) { if (push) S.drawer.push(ref); else S.drawer = [ref]; S.jbEdit = null; S.jbRun = null; S.jbMore = false; S.jbErr = ''; S.flags['saw-' + ref.split(':')[0]] = true; }
-function refOk(m, ref) { const [k, id] = ref.split(':'); return !!({ rec: () => m.recs[id], jobnew: () => !!S.jbDraft && S.jbDraft.goal === id && !!m.goals[id], commit: () => m.commits[id], note: () => W.notes[id], account: () => true, handled: () => true, gmem: () => m.goals[id] }[k] || (() => false))(); }
+function refOk(m, ref) { const [k, id] = ref.split(':'); return !!({ rec: () => m.recs[id], jobnew: () => !!S.jbDraft, commit: () => m.commits[id], note: () => W.notes[id], account: () => true, handled: () => true, gmem: () => m.goals[id] }[k] || (() => false))(); }
 function drawer() {
   const m = M();
   S.drawer = S.drawer.filter((r) => refOk(m, r));
@@ -3954,7 +4351,7 @@ function render() {
   const ae = document.activeElement;
   const fid = ae && root.contains(ae) && ae.id ? ae.id : null;
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
-  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : S.view === 'done' ? doneList(M()) : S.view === 'newgoal' ? newGoalPage() : wsPage();
+  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : S.view === 'done' ? doneList(M()) : S.view === 'newgoal' ? newGoalPage() : S.view === 'routines' ? routinesPage() : wsPage();
   if (!phone && S.view === 'gsettings') root.innerHTML = `<div class="frame"><div class="app nosidebar"><div class="main">${gsettingsPage()}${toasts()}</div></div>${modals()}</div>`;
   else if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${healthBanner()}${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
   else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${healthBanner()}${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
@@ -4002,11 +4399,12 @@ function openRef(m, ref) {
 function act(el) {
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
   const m = M();
-  if (a !== 'decide' && a !== 'rv-send' && a !== 'rv-send-all' && a !== 'jb-delete') S.armed = null;
+  if (!['decide', 'rv-send', 'rv-send-all', 'jb-delete', 'jb-enable', 'rt-merge'].includes(a)) S.armed = null;
   if (a !== 'hold-open') S.hold = null;
   if (a.startsWith('rv-') && rvAct(a, el, m)) { render(); return; }
   if (a.startsWith('jb-') && jbAct(a, el, m)) { render(); return; }
   if (a.startsWith('ng-') && ngAct(a, el, m)) { render(); return; }
+  if ((a.startsWith('rt-') || a === 'rtv' || a === 'routines') && rtAct(a, el, m)) { render(); return; }
   if ((a.startsWith('ws-chat') || a === 'wsv') && wsAct(a, el, m)) { render(); return; }
   if (a.startsWith('first-') && firstAct(a, el)) { render(); return; }
   switch (a) {
@@ -4284,6 +4682,20 @@ UC.push(
   { id: 'goalreached', grp: 'Follow the work', label: 'A goal looks reached', hint: 'Goals are tracked against what they asked for. “Make search faster” wanted p95 under 300 ms, and it has held at 205 ms for 24 hours, so the manager proposes closing it. Mark it as done, or say what is still missing; once done, Reopen goal sits where the reply box was.', need: () => !W.mgrs.dl.goals.search.done, setup: () => { go('goal', 'dl', 'search'); proposeClose(W.mgrs.dl); }, done: () => !!(S.flags.closedOnProposal || S.flags.keptOpen) },
   { id: 'donegoals', grp: 'Follow the work', label: 'Many done goals', hint: 'Delivery has finished tens of goals. The sidebar keeps one “Done” line; it opens a list you can search, grouped by when each goal was done. Open one: Reopen goal sits where the reply box was.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.doneOpened },
   { id: 'tempjob', grp: 'Follow the work', label: 'A done goal’s jobs pause with it', hint: '“Ship the checkout redesign” checks #2318 every hour, until the goal is done. Merge #2318 (two clicks): the goal is done and its job turns gray. Reopen the goal: it asks whether to turn the job back on.', need: () => isOpen('dl', 'merge2318'), setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.jobsResumed },
+  { id: 'maint-routines', grp: 'Routines', label: 'A maintenance instance with 20 routines', hint: 'The stress case: 15 automations and a few manager jobs. One line per goal says what its routines achieved this week, with a strip of recent runs and a flag when something needs a look. Open a goal for its routines; open one for its runs, in plain words.', need: () => false, setup: () => { maintWorld(); rtShow(null); }, done: () => !!S.flags.rtGoalOpened },
+  { id: 'rt-digest', grp: 'Routines', label: 'Routines as a goal digest (recommended)', hint: 'Variant A: a Routines page in the sidebar. One line per goal; open it for its routines, open a routine for its machinery.', need: () => false, setup: () => { maintWorld(); setRtv('digest'); rtShow(null); }, done: () => !!S.flags.rtGoalOpened },
+  { id: 'rt-inside', grp: 'Routines', label: 'Routines inside each goal', hint: 'Variant B: no separate page. The workspace overview says what keeps each goal going, and each goal’s panel lists its routines.', need: () => false, setup: () => { maintWorld(); setRtv('inside'); rtShow(null); }, done: () => !!S.flags.rtGoalOpened },
+  { id: 'rt-lanes', grp: 'Routines', label: 'Routines as day lanes', hint: 'Variant C: a Schedule page with one lane per goal, from yesterday to tonight: what ran, how it went, and what runs next.', need: () => false, setup: () => { maintWorld(); setRtv('lanes'); rtShow(null); }, done: () => !!S.flags.rtGoalOpened },
+  { id: 'rt-depcheck', grp: 'Routines', label: 'A nightly dependency check', hint: 'It runs every night at 02:30 and changes nothing: it lists outdated and vulnerable packages. Click “day at 02:30” to move it.', need: () => false, setup: () => { maintWorld(); rtShow('sec', 'depcheck'); }, done: () => !!S.flags.jobEdited },
+  { id: 'rt-prby', grp: 'Routines', label: 'Auto-review pull requests from one author', hint: 'It reviews every pull request that deps-bot opens. Change whose pull requests it reviews: click its trigger, then pick kai-r. The raw GitHub event is under More settings.', need: () => false, setup: () => { maintWorld(); rtShow('rev', 'botrev'); }, done: () => W.mgrs.mt.recs.botrev.when.user !== 'deps-bot' },
+  { id: 'rt-changelog', grp: 'Routines', label: 'A weekly changelog draft', hint: 'Every Friday at 16:00 it drafts the changelog. It serves no goal yet: pick Housekeeping under Serves.', need: () => false, setup: () => { maintWorld(); rtShow(null, 'changelog'); }, done: () => !!S.flags.routineMoved },
+  { id: 'rt-check4h', grp: 'Routines', label: 'The manager checks in every 4 hours', hint: 'A manager job: no task, just the manager looking across pull requests, checks and routines. Run it now.', need: () => false, setup: () => { maintWorld(); rtShow(null, 'check4h'); }, done: () => !!S.flags.jobRanNow },
+  { id: 'rt-failing', grp: 'Routines', label: 'A failing routine', hint: 'Fix autofix-marked issues failed twice: main was already red, so it stopped instead of guessing. Read why, then run it again.', need: () => false, setup: () => { maintWorld(); rtShow('green', 'autofix'); }, done: () => !!S.flags.jobRanNow },
+  { id: 'rt-approval', grp: 'Routines', label: 'A routine waiting for your yes', hint: 'Weekly dependency updates is set up but off. Turn it on: press Turn on, then press again.', need: () => false, setup: () => { maintWorld(); rtShow('house', 'depup'); }, done: () => !!S.flags.routineEnabled },
+  { id: 'rt-overlap', grp: 'Routines', label: 'Merge routines that do the same thing', hint: 'Security has three routines that keep picking the same alerts. Merge them into one (two clicks).', need: () => false, setup: () => { maintWorld(); rtShow('sec'); }, done: () => !!S.flags.rtMerged },
+  { id: 'rt-cancelled', grp: 'Routines', label: 'Mostly cancelled runs, explained', hint: 'Auto QA runs every 4 hours but needs about 5, so each run cancels the last. Fix it with one click.', need: () => false, setup: () => { maintWorld(); rtShow('qa', 'autoqa'); }, done: () => !!S.flags.rtFixed },
+  { id: 'rt-goals', grp: 'Routines', label: 'Name and edit the goals routines serve', hint: 'Open a goal line and rename it, or start a new goal for routines.', need: () => false, setup: () => { maintWorld(); rtShow('house'); }, done: () => !!S.flags.goalRenamed },
+  { id: 'rt-new', grp: 'Routines', label: 'Create a routine and turn it on', hint: 'New routine: write what it does, pick the goal it serves, add it, then turn it on with two clicks.', need: () => false, setup: () => { maintWorld(); rtShow(null); }, done: () => !!S.flags.routineEnabled && !!S.flags.jobAdded2 },
   { id: 'wsprojects', grp: 'Start', label: 'Manage a workspace’s projects', hint: 'A regular workspace sees only its own projects, managed in its settings (the icon at the top right): switch one to read only, add one or remove one.', need: () => true, setup: () => go('settings', 'dl'), done: () => !!(S.flags.projAccess || S.flags.projectAdded || S.flags.projRemoved) },
   { id: 'pinned', grp: 'Follow the work', label: 'Find your pull request stack', hint: 'Code changes are pinned at the top of the task panel, your own pull requests first, with #2341 stacked on #2318. Open one; close the preview with the back arrow or by clicking the task again.', need: () => true, setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.tab_legacy && S.tab === 'chat' },
   { id: 'jobs', grp: 'Follow the work', label: 'Add a job to a goal', hint: 'In “Keep main green”, click Add a job in the task panel. A job is one sentence: when, what runs, how it reports, until when. Write what the manager should do, click “weekday at 09:00” to pick every 2 hours, then Add the job.', need: () => true, setup: () => go('goal', 'dl', 'green'), done: () => !!S.flags.jobAdded2 },
@@ -4292,7 +4704,7 @@ UC.push(
   { id: 'tokens', grp: 'Follow the work', label: 'Run out of tokens', hint: 'Mobile app has no backup agent, so when it runs out of tokens it sleeps. The message links to its agent settings, where you choose what happens next time.', need: () => !W.mgrs.ma.sleeping, setup: () => { go('goal', 'ma', 'beta'); later(1200, () => outOfTokens(W.mgrs.ma)); }, done: () => !!S.flags.agentCfg },
   { id: 'ar-mode', grp: 'Assisted review', label: 'Send one project’s reviews automatically', hint: 'In Reviews’ settings, switch admin-web to “Send automatically”. billing-api still waits for you. The next admin-web request is reviewed and sent without asking.', need: () => !W.mgrs.rv.tasks.d819, setup: () => go('settings', 'rv'), done: () => !!(W.mgrs.rv.tasks.d819 && W.mgrs.rv.tasks.d819.draft.sent) },
 );
-const GROUPS = ['Start', 'Decide', 'Follow the work', 'Talk', 'Assisted review', 'Notes', 'Workspaces', 'Phone'];
+const GROUPS = ['Start', 'Decide', 'Follow the work', 'Routines', 'Talk', 'Assisted review', 'Notes', 'Workspaces', 'Phone'];
 function hintBar() {
   document.querySelectorAll('[data-uc-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ucBtn === S.scn)));
   const h = $('#hint'); if (!h) return;
@@ -4375,6 +4787,7 @@ function boot() {
     if (b === 'pnlq') { S.pnlQ = ev.target.value; render(); }
     if (b.startsWith('jb-')) jbInput(b, ev.target, M());
     if (b === 'first-name') S.first.name = ev.target.value.trim();
+    if (b === 'rt-gname') S.rtName = ev.target.value;
     if ((b === 'ng-title' || b === 'ng-outcome') && S.ng) { S.ng[b.slice(3)] = ev.target.value; if (b === 'ng-title' && S.ng.err && S.ng.err.title) { delete S.ng.err.title; ev.target.classList.remove('bad'); const er = document.getElementById('ng-err-title'); if (er) er.remove(); } }
     if (b === 'first-text') { S.first.text = ev.target.value; S.firstErr = ''; }
     if (b === 'atq') { S.atQ = ev.target.value; S.atLimit = 40; render(); }

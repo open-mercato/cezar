@@ -45,3 +45,7 @@ A job is owned by its goal and reads as one sentence (job model, 30 Nov): when â
 ## Round 5 (30 Nov): first run, new goal, workspace overview
 
 `parts/start.js` holds the first run (chat-like box, agent select, one project list with access and branch, workspace named after the repo or its owner), the New goal page, and the workspace overview with its chat as a drawer (recommended), a docked box or a command bar (`WSV`, switch on the overview, stored in localStorage). The sidebar has no Workspace chat item; `+` by Workspaces creates one; the sidebar blends into the background.
+
+## Routines (1 Dec): jobs and automations as one thing
+
+`parts/routines.js`: a routine is a manager job (ask the manager) or an automation (a workflow in a project), grouped under the goal it serves, with week outcomes (`r.week`), run outcomes (`done`, `nothing`, `cancelled`, `failed`, `running`, `queued`) and plain-language reasons, attention flags (`rtAttn`), overlaps with a merge (`m.overlaps`) and approval to turn on. `maintWorld()` builds the maintenance stress case (15 automations from a real instanceâ€™s shape, made-up data). Variants (`RTV`, stored in localStorage): `digest` (recommended), `inside`, `lanes`.

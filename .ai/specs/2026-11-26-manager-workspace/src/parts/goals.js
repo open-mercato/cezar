@@ -388,7 +388,7 @@ const unreadMgr = (m) => m.ws.unread || m.gorder.some((g) => m.goals[g].unread);
 const LIVE = ['running', 'waiting', 'queued'];
 const running = (m, gid) => Object.values(m.tasks).filter((t) => t.goal === gid && LIVE.includes(t.st));
 const goalTasks = (m, gid) => Object.values(m.tasks).filter((t) => t.goal === gid);
-const goalRecs = (m, gid) => Object.values(m.recs).filter((r) => r.goal === gid);
+const goalRecs = (m, gid) => Object.values(m.recs).filter((r) => r.goal === gid && !r.merged);
 const activeGoals = (m) => m.gorder.filter((g) => !m.goals[g].done);
 const doneGoals = (m) => m.gorder.filter((g) => m.goals[g].done);
 const taskFiles = (m, t) => t.files || (t.diffOf && m.prs[t.diffOf] ? m.prs[t.diffOf].files : []);
@@ -403,6 +403,8 @@ function mgrLine(m) {
   if (m.paused) return `Paused ${m.paused}`;
   const asking = askingGoals(m);
   if (asking.length) return asking.length === 1 ? `“${cut(asking[0].title, 30)}” asks you` : `“${cut(asking[0].title, 24)}” and ${word(asking.length - 1, true)} more ask you`;
+  const rn = m.overlaps || Object.values(m.recs).some((r) => r.week) ? needCount(m) : 0;
+  if (rn) return `${word(rn)} ${rn === 1 ? 'routine thing' : 'routine things'} to look at`;
   return Object.values(m.tasks).some((t) => t.st === 'running') ? 'Working' : 'All quiet';
 }
 const CHIP = { ready: ['success', 'check-c', 'Ready to merge'], 'checks-pending': ['pending', '', 'Checks running'], 'checks-failing': ['danger', 'x-c', 'Checks failing'], 'review-required': ['info', 'pr', 'Waiting for review'], merged: ['merged', 'merge', 'Merged'] };
@@ -836,6 +838,7 @@ function createWorkspace() {
 /*@CLASSIC@*/
 /*@JOBS@*/
 /*@START@*/
+/*@ROUTINES@*/
 
 /* ============================== rendering: sidebar & header ============================== */
 const wsCls = (m) => (loudDecs(m, '__ws').length ? 'is-need' : m.ws.unread ? 'is-new' : '');
@@ -846,7 +849,7 @@ function sidebar() {
     const row = `<button class="mrow ${cur ? (S.view === 'home' ? 'is-here' : wsCls(m)) : cls}" aria-current="${cur}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}">${avatar(28, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span><span class="ln">${esc(mgrLine(m))}</span></span></button>`;
     if (!cur) return row;
     const dn = doneGoals(m);
-    return row + `<div class="gnav">${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done ${S.view === 'done' ? '' : ''}" aria-current="${S.view === 'done'}" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's12')}</span><span class="t">Done</span><span class="cnt">${dn.length}</span></button>` : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
+    return row + `<div class="gnav">${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done ${S.view === 'done' ? '' : ''}" aria-current="${S.view === 'done'}" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's12')}</span><span class="t">Done</span><span class="cnt">${dn.length}</span></button>` : ''}${RTV !== 'inside' && liveRoutines(m).length ? (() => { const n = needCount(m); return `<button class="grow-btn ${S.view === 'routines' ? '' : n ? 'is-need' : ''}" aria-current="${S.view === 'routines'}" data-act="routines" data-uc="nav-routines"><span class="soft">${I('repeat', 's12')}</span><span class="t">${rtPlace()}</span><span class="cnt">${n ? `${n} to look at` : liveRoutines(m).length}</span></button>`; })() : ''}<button class="grow-btn" data-act="new-goal" data-uc="nav-new-goal"><span class="soft">${I('plus', 's12')}</span><span class="t">New goal</span></button></div>`;
   }).join('');
   return `<aside class="side"><div class="side-top">${lockup()}</div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab"><span class="grow">Workspaces</span><button class="iconbtn lab-add" data-act="new-ws" data-uc="new-ws" aria-label="New workspace" title="New workspace">${I('plus', 's12')}</button></div>${rows || '<p class="side-empty">No workspaces yet.</p>'}</div><div class="side-foot">${footStatus()}</div></aside>`;
 }
@@ -966,7 +969,7 @@ function header() {
   if (m.paused) chips.push(`<button class="chip" data-act="resume" data-uc="resume">Paused ${esc(m.paused)} · Resume</button>`);
   const info = m.onBackup ? `<span class="anchor"><button class="ibtn" data-act="acct-menu" data-uc="acct-info" aria-label="Answering with the backup account" title="Answering with the backup account">${I('info')}</button>${S.menu === 'acct' ? acctPop(m) : ''}</span>` : '';
   const back = `<span class="bk">${I('back', 's12')}Overview</span>`;
-  const sub = S.view === 'done' ? `${back} · Done goals` : S.view === 'settings' ? `${back} · Settings` : S.view === 'newgoal' ? `${back} · New goal` : S.view === 'goal' || S.view === 'ws' ? back : esc(m.role);
+  const sub = S.view === 'done' ? `${back} · Done goals` : S.view === 'settings' ? `${back} · Settings` : S.view === 'newgoal' ? `${back} · New goal` : S.view === 'routines' ? `${back} · ${rtPlace()}` : S.view === 'goal' || S.view === 'ws' ? back : esc(m.role);
   const tools = S.view === 'home' ? wsChatButton(m) : '';
   if (S.view === 'goal' && m.goals[S.goal]) return goalHeader(m, m.goals[S.goal], info, chips);
   return `<div class="mhead"><button class="whobtn" data-act="home" data-uc="who">${avatar(30, m.color)}<span class="who"><b>${esc(m.name)}</b><span>${sub}</span></span></button>${info}<div class="hright">${chips.join('')}${tools}<button class="iconbtn" data-act="settings" aria-label="Settings for ${esc(m.name)}" title="Workspace settings" data-uc="settings">${I('set')}</button></div></div>`;
@@ -1167,8 +1170,8 @@ function rail(m, g, ts, recs) {
   const otherShown = q ? other.filter(match).sort((a, b) => b.ord - a.ord) : [...live, ...(many ? fin.slice(0, 3) : fin)];
   const row = (t) => { const p = t.pr && m.prs[t.pr]; const cmt = t.commit && m.commits[t.commit]; const rv = isReview(t); const st = rv ? '' : taskStat(m, t); const stack = p && p.base ? `<span class="stk" title="Stacked on #${p.base}">↳ on #${p.base}</span>` : ''; return `<div class="ritem ${S.tab === t.id ? 'on' : ''} ${p && p.base ? 'stacked' : ''}" role="button" tabindex="0" data-act="tab" data-v="${t.id}" data-uc="rail-task-${t.id}" aria-pressed="${S.tab === t.id}"><span class="dot ${tdot(t)}"></span><span class="grow"><span class="rt">${esc(t.t)}${t.origin === 'classic' ? ' <span class="ctag c">Classic</span>' : ''}</span><span class="sub">${p ? prChip(p) : ''}${stack}${mine(p) ? '<span class="yours">Yours</span>' : ''}${cmt ? commitChip(cmt) : ''}${rv ? vdPill(t) : ''}${t.asset && m.assets[t.asset] ? assetChip(m.assets[t.asset]) : ''}${st ? `<span class="mono">${esc(st)}</span>` : ''}<span>${tlabel(t)} ${t.day ? esc(t.day) + ' ' : ''}${esc(t.at)}</span></span></span></div>`; };
   const sec = (cls, title, body) => `<div class="rsec ${cls}"><h4>${title}</h4>${body}</div>`;
-  const recRows = recs.map((r) => `<div class="ritem static ${g.done ? 'off' : ''}"><span class="ic">${I('repeat', 's14')}</span><span class="grow"><button class="linkbtn rlink" data-act="drawer" data-v="rec:${r.id}" data-uc="rail-rec-${r.id}">${esc(r.t)}</button><span class="sub">${esc(r.how)} · ${jobStatus(m, g, r)}</span>${r.hist ? streak(r.hist) : ''}</span>${r.pending || g.done || r.ended ? '' : `<button class="switch" role="switch" aria-checked="${r.on}" aria-label="${esc(r.t)} on or paused" data-act="rec-toggle" data-id="${r.id}" data-uc="toggle-${r.id}"><span class="track"></span></button>`}</div>`).join('');
-  const jobs = sec(g.done ? 'jobs-off' : '', `Jobs${recs.length ? ` <span class="cnt">${recs.length}</span>` : ''}`, recRows + (g.done ? '' : `<button class="tbtn addjob" data-act="add-job" data-uc="add-job">${I('plus', 's12')}Add a job</button>`));
+  const rs = rtRailSection(m, g);
+  const jobs = sec(g.done ? 'jobs-off' : '', `Routines${rs.n ? ` <span class="cnt">${rs.n}</span>` : ''}`, rs.ovs + rs.rows + (g.done ? '' : `<button class="tbtn addjob" data-act="add-job" data-uc="add-job">${I('plus', 's12')}Add a routine</button>`));
   const search = ts.length > 3 ? `<div class="compose pnl-q"><span class="soft">${I('search', 's14')}</span><input id="pnl-q" placeholder="Find a task or pull request" value="${esc(S.pnlQ || '')}" data-bind="pnlq" data-uc="pnl-q" autocomplete="off"></div>` : '';
   const head = `<div class="pnl-h"><b>Tasks</b><span class="cnt">${ts.length}</span><span class="grow"></span><button class="iconbtn pnl-x" data-act="panel-toggle" data-uc="panel-hide" aria-label="Hide the task panel" title="Hide tasks">${I('x', 's14')}</button></div>`;
   const all = ts.length ? `<button class="rall" data-act="tab" data-v="all" data-uc="rail-all"><span>See all tasks</span><span class="grow"></span>${I('chev', 's12')}</button>` : '';
@@ -1281,7 +1284,7 @@ function outOfTokens(m) {
 }
 
 function openDrawer(ref, push) { if (push) S.drawer.push(ref); else S.drawer = [ref]; S.jbEdit = null; S.jbRun = null; S.jbMore = false; S.jbErr = ''; S.flags['saw-' + ref.split(':')[0]] = true; }
-function refOk(m, ref) { const [k, id] = ref.split(':'); return !!({ rec: () => m.recs[id], jobnew: () => !!S.jbDraft && S.jbDraft.goal === id && !!m.goals[id], commit: () => m.commits[id], note: () => W.notes[id], account: () => true, handled: () => true, gmem: () => m.goals[id] }[k] || (() => false))(); }
+function refOk(m, ref) { const [k, id] = ref.split(':'); return !!({ rec: () => m.recs[id], jobnew: () => !!S.jbDraft, commit: () => m.commits[id], note: () => W.notes[id], account: () => true, handled: () => true, gmem: () => m.goals[id] }[k] || (() => false))(); }
 function drawer() {
   const m = M();
   S.drawer = S.drawer.filter((r) => refOk(m, r));
@@ -1412,7 +1415,7 @@ function render() {
   const ae = document.activeElement;
   const fid = ae && root.contains(ae) && ae.id ? ae.id : null;
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
-  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : S.view === 'done' ? doneList(M()) : S.view === 'newgoal' ? newGoalPage() : wsPage();
+  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : S.view === 'done' ? doneList(M()) : S.view === 'newgoal' ? newGoalPage() : S.view === 'routines' ? routinesPage() : wsPage();
   if (!phone && S.view === 'gsettings') root.innerHTML = `<div class="frame"><div class="app nosidebar"><div class="main">${gsettingsPage()}${toasts()}</div></div>${modals()}</div>`;
   else if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${healthBanner()}${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
   else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${healthBanner()}${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
@@ -1461,11 +1464,12 @@ function openRef(m, ref) {
 function act(el) {
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
   const m = M();
-  if (a !== 'decide' && a !== 'rv-send' && a !== 'rv-send-all' && a !== 'jb-delete') S.armed = null;
+  if (!['decide', 'rv-send', 'rv-send-all', 'jb-delete', 'jb-enable', 'rt-merge'].includes(a)) S.armed = null;
   if (a !== 'hold-open') S.hold = null;
   if (a.startsWith('rv-') && rvAct(a, el, m)) { render(); return; }
   if (a.startsWith('jb-') && jbAct(a, el, m)) { render(); return; }
   if (a.startsWith('ng-') && ngAct(a, el, m)) { render(); return; }
+  if ((a.startsWith('rt-') || a === 'rtv' || a === 'routines') && rtAct(a, el, m)) { render(); return; }
   if ((a.startsWith('ws-chat') || a === 'wsv') && wsAct(a, el, m)) { render(); return; }
   if (a.startsWith('first-') && firstAct(a, el)) { render(); return; }
   switch (a) {
@@ -1745,6 +1749,20 @@ UC.push(
   { id: 'goalreached', grp: 'Follow the work', label: 'A goal looks reached', hint: 'Goals are tracked against what they asked for. “Make search faster” wanted p95 under 300 ms, and it has held at 205 ms for 24 hours, so the manager proposes closing it. Mark it as done, or say what is still missing; once done, Reopen goal sits where the reply box was.', need: () => !W.mgrs.dl.goals.search.done, setup: () => { go('goal', 'dl', 'search'); proposeClose(W.mgrs.dl); }, done: () => !!(S.flags.closedOnProposal || S.flags.keptOpen) },
   { id: 'donegoals', grp: 'Follow the work', label: 'Many done goals', hint: 'Delivery has finished tens of goals. The sidebar keeps one “Done” line; it opens a list you can search, grouped by when each goal was done. Open one: Reopen goal sits where the reply box was.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.doneOpened },
   { id: 'tempjob', grp: 'Follow the work', label: 'A done goal’s jobs pause with it', hint: '“Ship the checkout redesign” checks #2318 every hour, until the goal is done. Merge #2318 (two clicks): the goal is done and its job turns gray. Reopen the goal: it asks whether to turn the job back on.', need: () => isOpen('dl', 'merge2318'), setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.jobsResumed },
+  { id: 'maint-routines', grp: 'Routines', label: 'A maintenance instance with 20 routines', hint: 'The stress case: 15 automations and a few manager jobs. One line per goal says what its routines achieved this week, with a strip of recent runs and a flag when something needs a look. Open a goal for its routines; open one for its runs, in plain words.', need: () => false, setup: () => { maintWorld(); rtShow(null); }, done: () => !!S.flags.rtGoalOpened },
+  { id: 'rt-digest', grp: 'Routines', label: 'Routines as a goal digest (recommended)', hint: 'Variant A: a Routines page in the sidebar. One line per goal; open it for its routines, open a routine for its machinery.', need: () => false, setup: () => { maintWorld(); setRtv('digest'); rtShow(null); }, done: () => !!S.flags.rtGoalOpened },
+  { id: 'rt-inside', grp: 'Routines', label: 'Routines inside each goal', hint: 'Variant B: no separate page. The workspace overview says what keeps each goal going, and each goal’s panel lists its routines.', need: () => false, setup: () => { maintWorld(); setRtv('inside'); rtShow(null); }, done: () => !!S.flags.rtGoalOpened },
+  { id: 'rt-lanes', grp: 'Routines', label: 'Routines as day lanes', hint: 'Variant C: a Schedule page with one lane per goal, from yesterday to tonight: what ran, how it went, and what runs next.', need: () => false, setup: () => { maintWorld(); setRtv('lanes'); rtShow(null); }, done: () => !!S.flags.rtGoalOpened },
+  { id: 'rt-depcheck', grp: 'Routines', label: 'A nightly dependency check', hint: 'It runs every night at 02:30 and changes nothing: it lists outdated and vulnerable packages. Click “day at 02:30” to move it.', need: () => false, setup: () => { maintWorld(); rtShow('sec', 'depcheck'); }, done: () => !!S.flags.jobEdited },
+  { id: 'rt-prby', grp: 'Routines', label: 'Auto-review pull requests from one author', hint: 'It reviews every pull request that deps-bot opens. Change whose pull requests it reviews: click its trigger, then pick kai-r. The raw GitHub event is under More settings.', need: () => false, setup: () => { maintWorld(); rtShow('rev', 'botrev'); }, done: () => W.mgrs.mt.recs.botrev.when.user !== 'deps-bot' },
+  { id: 'rt-changelog', grp: 'Routines', label: 'A weekly changelog draft', hint: 'Every Friday at 16:00 it drafts the changelog. It serves no goal yet: pick Housekeeping under Serves.', need: () => false, setup: () => { maintWorld(); rtShow(null, 'changelog'); }, done: () => !!S.flags.routineMoved },
+  { id: 'rt-check4h', grp: 'Routines', label: 'The manager checks in every 4 hours', hint: 'A manager job: no task, just the manager looking across pull requests, checks and routines. Run it now.', need: () => false, setup: () => { maintWorld(); rtShow(null, 'check4h'); }, done: () => !!S.flags.jobRanNow },
+  { id: 'rt-failing', grp: 'Routines', label: 'A failing routine', hint: 'Fix autofix-marked issues failed twice: main was already red, so it stopped instead of guessing. Read why, then run it again.', need: () => false, setup: () => { maintWorld(); rtShow('green', 'autofix'); }, done: () => !!S.flags.jobRanNow },
+  { id: 'rt-approval', grp: 'Routines', label: 'A routine waiting for your yes', hint: 'Weekly dependency updates is set up but off. Turn it on: press Turn on, then press again.', need: () => false, setup: () => { maintWorld(); rtShow('house', 'depup'); }, done: () => !!S.flags.routineEnabled },
+  { id: 'rt-overlap', grp: 'Routines', label: 'Merge routines that do the same thing', hint: 'Security has three routines that keep picking the same alerts. Merge them into one (two clicks).', need: () => false, setup: () => { maintWorld(); rtShow('sec'); }, done: () => !!S.flags.rtMerged },
+  { id: 'rt-cancelled', grp: 'Routines', label: 'Mostly cancelled runs, explained', hint: 'Auto QA runs every 4 hours but needs about 5, so each run cancels the last. Fix it with one click.', need: () => false, setup: () => { maintWorld(); rtShow('qa', 'autoqa'); }, done: () => !!S.flags.rtFixed },
+  { id: 'rt-goals', grp: 'Routines', label: 'Name and edit the goals routines serve', hint: 'Open a goal line and rename it, or start a new goal for routines.', need: () => false, setup: () => { maintWorld(); rtShow('house'); }, done: () => !!S.flags.goalRenamed },
+  { id: 'rt-new', grp: 'Routines', label: 'Create a routine and turn it on', hint: 'New routine: write what it does, pick the goal it serves, add it, then turn it on with two clicks.', need: () => false, setup: () => { maintWorld(); rtShow(null); }, done: () => !!S.flags.routineEnabled && !!S.flags.jobAdded2 },
   { id: 'wsprojects', grp: 'Start', label: 'Manage a workspace’s projects', hint: 'A regular workspace sees only its own projects, managed in its settings (the icon at the top right): switch one to read only, add one or remove one.', need: () => true, setup: () => go('settings', 'dl'), done: () => !!(S.flags.projAccess || S.flags.projectAdded || S.flags.projRemoved) },
   { id: 'pinned', grp: 'Follow the work', label: 'Find your pull request stack', hint: 'Code changes are pinned at the top of the task panel, your own pull requests first, with #2341 stacked on #2318. Open one; close the preview with the back arrow or by clicking the task again.', need: () => true, setup: () => go('goal', 'dl', 'checkout'), done: () => !!S.flags.tab_legacy && S.tab === 'chat' },
   { id: 'jobs', grp: 'Follow the work', label: 'Add a job to a goal', hint: 'In “Keep main green”, click Add a job in the task panel. A job is one sentence: when, what runs, how it reports, until when. Write what the manager should do, click “weekday at 09:00” to pick every 2 hours, then Add the job.', need: () => true, setup: () => go('goal', 'dl', 'green'), done: () => !!S.flags.jobAdded2 },
@@ -1753,7 +1771,7 @@ UC.push(
   { id: 'tokens', grp: 'Follow the work', label: 'Run out of tokens', hint: 'Mobile app has no backup agent, so when it runs out of tokens it sleeps. The message links to its agent settings, where you choose what happens next time.', need: () => !W.mgrs.ma.sleeping, setup: () => { go('goal', 'ma', 'beta'); later(1200, () => outOfTokens(W.mgrs.ma)); }, done: () => !!S.flags.agentCfg },
   { id: 'ar-mode', grp: 'Assisted review', label: 'Send one project’s reviews automatically', hint: 'In Reviews’ settings, switch admin-web to “Send automatically”. billing-api still waits for you. The next admin-web request is reviewed and sent without asking.', need: () => !W.mgrs.rv.tasks.d819, setup: () => go('settings', 'rv'), done: () => !!(W.mgrs.rv.tasks.d819 && W.mgrs.rv.tasks.d819.draft.sent) },
 );
-const GROUPS = ['Start', 'Decide', 'Follow the work', 'Talk', 'Assisted review', 'Notes', 'Workspaces', 'Phone'];
+const GROUPS = ['Start', 'Decide', 'Follow the work', 'Routines', 'Talk', 'Assisted review', 'Notes', 'Workspaces', 'Phone'];
 function hintBar() {
   document.querySelectorAll('[data-uc-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ucBtn === S.scn)));
   const h = $('#hint'); if (!h) return;
@@ -1837,6 +1855,7 @@ function boot() {
     if (b === 'pnlq') { S.pnlQ = ev.target.value; render(); }
     if (b.startsWith('jb-')) jbInput(b, ev.target, M());
     if (b === 'first-name') S.first.name = ev.target.value.trim();
+    if (b === 'rt-gname') S.rtName = ev.target.value;
     if ((b === 'ng-title' || b === 'ng-outcome') && S.ng) { S.ng[b.slice(3)] = ev.target.value; if (b === 'ng-title' && S.ng.err && S.ng.err.title) { delete S.ng.err.title; ev.target.classList.remove('bad'); const er = document.getElementById('ng-err-title'); if (er) er.remove(); } }
     if (b === 'first-text') { S.first.text = ev.target.value; S.firstErr = ''; }
     if (b === 'atq') { S.atQ = ev.target.value; S.atLimit = 40; render(); }

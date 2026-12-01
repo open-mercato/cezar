@@ -102,6 +102,7 @@ function phoneView0() {
   else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
   else if (S.view === 'done') html = `${ptop(m.name, 'Done goals', '', '')}${doneList(m, true)}`;
   else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
+  else if (S.view === 'routines') html = `${ptop(m.name, rtPlace(), '', '')}${routinesPage(true)}`;
   else if (S.view === 'newgoal') html = `${ptop(m.name, 'New goal', '', '')}${newGoalPage(true)}`;
   else { const r = phoneWsOverview(m); html = r.html; foot = r.foot; }
   return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>${bar}`;
@@ -121,6 +122,7 @@ function phoneBack() {
   }
   if (S.view === 'settings') { go('home'); return; }
   if (S.view === 'newgoal') { S.ng = null; go('home'); return; }
+  if (S.view === 'routines') { go('home'); return; }
   if (S.view === 'home' && S.pws) { S.pws = false; return; }
   if (S.view === 'done') { go('home'); S.pList = true; return; }
   S.pList = true; S.drawer = []; S.menu = null;
