@@ -36,6 +36,10 @@ import { isManagerPathname, managersAttention } from '@/lib/managers'
 import { MANAGER_NOW_PATH, countLive, managerNowEntries } from '@/routes/manager/manager-now-model'
 import { useManagerModeTelemetry } from '@/lib/manager-telemetry'
 import { pageTitleContext, preloadManagerRoutes } from '@/routes'
+import { NewViewShell } from '@/routes/new-view/new-view-shell'
+import { TryNewViewEntry } from '@/routes/new-view/new-view-pill'
+import { isNewViewPathname } from '@/routes/new-view/paths'
+import { useViewPreferenceSync } from '@/routes/new-view/view-preference'
 
 /**
  * Derive the sidebar's repo chip from `/api/health`.
@@ -105,6 +109,26 @@ export function sidebarCounts(runs: readonly RunRecord[]): SidebarCounts {
  * reconcile — not a change here.
  */
 export const AppShellContainer = memo(function AppShellContainer({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation()
+  useViewPreferenceSync()
+  return isNewViewPathname(pathname) ? <NewViewShellContainer>{children}</NewViewShellContainer> : <ClassicShellContainer>{children}</ClassicShellContainer>
+})
+
+/** The new view's chrome (spec 2026-11-26-manager-workspace) around the same banners and palettes Classic has. */
+function NewViewShellContainer({ children }: { children: ReactNode }) {
+  const banner = useMemo(() => <><ConnectionBanner /><BuildSkewBanner /><ProviderBannerContainer /><RelayAccountNotice /></>, [])
+  const footerBanner = useMemo(() => <TelemetryConsentBanner />, [])
+  return (
+    <ListViewProvider>
+      <NewViewShell banner={banner} footerBanner={footerBanner}>{children}</NewViewShell>
+      <CommandPalette />
+      <TaskPalette />
+      <TaskSwitchShortcut />
+    </ListViewProvider>
+  )
+}
+
+const ClassicShellContainer = memo(function ClassicShellContainer({ children }: { children: ReactNode }) {
   const { pathname, search } = useLocation()
   const projectId = useActiveProjectId()
   const health = useHealth()
@@ -273,6 +297,7 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
   const managerSidebar = useMemo(() => <ManagerSidebar nowTo={MANAGER_NOW_PATH} nowCount={managerNowCount} />, [managerNowCount])
   const managerRail = useMemo(() => <ManagerRail />, [])
   const managerHeads = useMemo(() => <ManagerHeads />, [])
+  const newViewEntry = useMemo(() => <TryNewViewEntry />, [])
   const connectPhone = useMemo(() => <ConnectPhoneLink />, [])
   const phonesLink = useMemo(() => <PhonesLink />, [])
   const phonesRail = useMemo(() => <PhonesLink rail />, [])
@@ -336,6 +361,7 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
         managerSidebar={managerSidebar}
         managerRail={managerRail}
         managerHeads={managerHeads}
+        newViewEntry={newViewEntry}
         projectSwitcher={projectSwitcher}
       >
         {children}
