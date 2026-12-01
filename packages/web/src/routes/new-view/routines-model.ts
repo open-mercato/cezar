@@ -2,7 +2,31 @@
  * What the Routines page says about routines, in plain words (prototype `routines.js`, chosen 1 Dec):
  * when one needs you, what a week of runs achieved, and which routines do the same thing.
  */
+import { SCHEDULE_HOURS_OPTIONS, type AutomationSchedule } from '@open-mercato/cezar-api-client'
+
 import type { Routine, RoutineRun, RoutineRunState } from './routines-source'
+
+// ---- the editor's "when" ------------------------------------------------------------------------
+
+export type When =
+  | { k: 'every'; minutes: number }
+  | { k: 'daily' | 'weekdays'; at: string }
+  | { k: 'weekly'; day: number; at: string }
+
+/** Manager jobs run every N minutes; automations every 1–12 hours (`automationScheduleSchema.every`). */
+export const ASK_EVERY = [15, 30, 60, 120, 240, 360, 720, 1440]
+export const TASK_EVERY = SCHEDULE_HOURS_OPTIONS.map((hours) => hours * 60)
+
+/** The allowed automation interval closest to `minutes` (an "every day" job has no `hours` twin). */
+export function taskEvery(minutes: number): number {
+  return TASK_EVERY.reduce((best, option) => (Math.abs(option - minutes) < Math.abs(best - minutes) ? option : best))
+}
+
+export function scheduleOf(when: When): AutomationSchedule {
+  if (when.k === 'every') return { type: 'hours', every: (taskEvery(when.minutes) / 60) as AutomationSchedule['every'] }
+  const [hour = 9, minute = 0] = when.at.split(':').map(Number)
+  return when.k === 'weekly' ? { type: 'weekly', day: when.day, hour, minute } : { type: when.k, hour, minute }
+}
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 const STUCK_MS = 6 * 60 * 60 * 1000

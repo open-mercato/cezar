@@ -11,11 +11,11 @@ import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import type { TaskState } from '@/lib/task-state'
-import type { AutomationSchedule, CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
+import type { CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
-import { weekLine, type Attention } from './routines-model'
+import { ASK_EVERY, TASK_EVERY, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
 import { RunStrip, cut } from './routines-page'
 import { everyText, projectWorkflows, routineKeys, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type WorkspaceRoutines } from './routines-source'
 
@@ -300,26 +300,12 @@ function Runs({ routine }: { routine: Routine }) {
 
 // ---- a new routine, from its sentence -----------------------------------------------------------
 
-type When =
-  | { k: 'every'; minutes: number }
-  | { k: 'daily' | 'weekdays'; at: string }
-  | { k: 'weekly'; day: number; at: string }
-
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-/** Manager jobs run every N minutes; automations every 1–12 hours (`automationScheduleSchema.every`). */
-const ASK_EVERY = [15, 30, 60, 120, 240, 360, 720, 1440]
-const TASK_EVERY = [60, 120, 180, 240, 360, 480, 720]
 
 function whenText(when: When): string {
   if (when.k === 'every') return everyText(when.minutes)
   if (when.k === 'weekly') return `Every ${DAYS[when.day - 1]} at ${when.at}`
   return when.k === 'daily' ? `Every day at ${when.at}` : `Every weekday at ${when.at}`
-}
-
-function scheduleOf(when: When): AutomationSchedule {
-  if (when.k === 'every') return { type: 'hours', every: Math.max(1, Math.round(when.minutes / 60)) as AutomationSchedule['every'] }
-  const [hour = 9, minute = 0] = when.at.split(':').map(Number)
-  return when.k === 'weekly' ? { type: 'weekly', day: when.day, hour, minute } : { type: when.k, hour, minute }
 }
 
 /** A short name from the prompt, like the prototype's `jobName`. */
@@ -346,7 +332,8 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
   const [prompt, setPrompt] = useState('')
   const [projectId, setProjectId] = useState(data.projects[0]?.id ?? '')
   const [workflow, setWorkflow] = useState('quick-task')
-  const [report, setReport] = useState<RoutineReport>('fail')
+  // The editor opens on "ask the manager", whose answers always post.
+  const [report, setReport] = useState<RoutineReport>('every')
   const [name, setName] = useState<string | null>(null)
   const [part, setPart] = useState<Part>('prompt')
   const [error, setError] = useState('')
@@ -363,7 +350,7 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
     setKind(next)
     // Manager jobs only repeat every N minutes.
     if (next === 'ask' && when.k !== 'every') setWhen({ k: 'every', minutes: 240 })
-    if (next === 'task' && when.k === 'every' && when.minutes < 60) setWhen({ k: 'every', minutes: 60 })
+    if (next === 'task' && when.k === 'every') setWhen({ k: 'every', minutes: taskEvery(when.minutes) })
     if (next === 'ask') setReport('every')
   }
   const create = async () => {

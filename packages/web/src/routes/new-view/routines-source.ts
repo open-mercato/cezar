@@ -267,6 +267,8 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       await refresh(routine)
     }),
     remove: (routine) => run(async () => {
+      // A goal must not keep naming a routine that no longer exists.
+      if (routine.goalId) await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
       if (routine.source.kind === 'job') {
         const id = routine.source.job.id
         await saveJobs(workspace.jobs.filter((job) => job.id !== id))
