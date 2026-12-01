@@ -179,9 +179,12 @@ function Coming({ title, text, children }: { title: string; text: string; childr
   )
 }
 
-/** The phone's More tab (prototype `phoneMore()`): the view switch first, then settings and theme. */
+/** The phone's More tab (prototype `phoneMore()`): the view switch first, then settings and theme.
+ *  Desktop has no More tab (its sidebar holds the same), so `/w/more` goes to the workspace overview. */
 function MoreTab() {
+  const phone = useNewViewPhone()
   const switchView = useSwitchView()
+  if (!phone) return <Navigate to={NEW_VIEW_HOME} replace />
   const row = 'flex min-h-12 w-full items-center gap-3 rounded-xl px-2 text-left text-ui hover:bg-muted'
   return (
     <NewViewPage title="More" slot="new-view-more-tab">
