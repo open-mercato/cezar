@@ -3,7 +3,7 @@ import type { GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client
 import * as React from 'react'
 import { useNavigate } from 'react-router'
 
-import { createGoal, goalQueryKeys, linkTaskToGoal, unlinkTaskFromGoal } from '@/api/goals'
+import { createGoal, deleteGoal, goalQueryKeys, linkTaskToGoal, unlinkTaskFromGoal } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -56,20 +56,29 @@ export function HandOffDialog({ task, workspaces, goals, onClose }: {
   const mutation = useMutation({
     mutationFn: async () => {
       if (!task || !chosen) throw new Error('Pick a workspace')
-      const goalId = goalChoice === NEW_GOAL
+      const created = goalChoice === NEW_GOAL
         ? (await createGoal(chosen.id, {
           title: title.trim() || task.title.slice(0, 160),
           purpose: task.from ? `Handed over from ${task.from.name}.` : 'Handed over from the classic view.',
           projects: [task.projectId],
         })).goal.id
-        : goalChoice
-      await linkTaskToGoal(chosen.id, goalId, { projectId: task.projectId, runId: task.runId })
-      // A task sits in one goal: the old link goes once the new one holds.
-      if (task.from && task.fromGoal) await unlinkTaskFromGoal(task.from.id, task.fromGoal.id, task.projectId, task.runId)
-      return { workspace: chosen, goalId }
+        : undefined
+      const goalId = created ?? goalChoice
+      try {
+        await linkTaskToGoal(chosen.id, goalId, { projectId: task.projectId, runId: task.runId })
+      } catch (error) {
+        // Leave no empty goal behind when the task never reached it.
+        if (created) await deleteGoal(chosen.id, created).catch(() => undefined)
+        throw error
+      }
+      // A task sits in one goal: the old link goes once the new one holds. The hand-off already happened if this fails.
+      const unlinked = task.from && task.fromGoal
+        ? await unlinkTaskFromGoal(task.from.id, task.fromGoal.id, task.projectId, task.runId).then(() => true, () => false)
+        : true
+      return { workspace: chosen, goalId, unlinked }
     },
-    onSuccess: ({ workspace, goalId }) => {
-      toast(`Handed to ${workspace.name}.`)
+    onSuccess: ({ workspace, goalId, unlinked }) => {
+      toast(unlinked ? `Handed to ${workspace.name}.` : `Handed to ${workspace.name}, but it is still listed in “${task?.fromGoal?.title}” too.`, unlinked ? {} : { tone: 'danger' })
       onClose()
       navigate(goalPath(workspace.id, goalId))
     },

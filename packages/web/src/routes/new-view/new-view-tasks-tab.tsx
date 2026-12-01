@@ -59,7 +59,7 @@ interface WorkspaceGroup {
 
 const rowKey = (run: Pick<RunIndexEntry, 'projectId' | 'id'>) => `${run.projectId}/${run.id}`
 
-/** Live first, then waiting, then the rest; newest first inside each (prototype phone Tasks' sections). */
+/** Waiting on you first, then failed, then live, then the rest; newest first inside each (prototype phone Tasks' sections). */
 const STATE_ORDER: Record<TaskState, number> = { waiting_on_you: 0, failed: 1, in_progress: 2, queued: 3, done: 4, closed_after_inactivity: 5, cancelled: 6 }
 
 export function groupRows(rows: readonly Row[], workspaces: readonly ManagerSummary[], goals: ReadonlyMap<string, readonly GoalSummary[]>): WorkspaceGroup[] {
@@ -84,6 +84,16 @@ export function groupRows(rows: readonly Row[], workspaces: readonly ManagerSumm
     group.goals.sort((a, b) => rank(goalOrder, a.key) - rank(goalOrder, b.key))
   }
   return [...byWorkspace.entries()].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b)).map(([, group]) => group)
+}
+
+/** A goal group shows every row when expanded, searched, or holding a selected row — bulk actions never reach a folded row. */
+export function isGroupOpen({ expanded, searching, rows, selected }: {
+  expanded: boolean
+  searching: boolean
+  rows: readonly Pick<Row, 'run'>[]
+  selected: ReadonlySet<string>
+}): boolean {
+  return expanded || searching || rows.some((row) => selected.has(rowKey(row.run)))
 }
 
 const rank = (order: readonly string[], key: string) => (key === '' ? Number.MAX_SAFE_INTEGER : order.indexOf(key) === -1 ? order.length : order.indexOf(key))
@@ -240,7 +250,7 @@ export function NewViewTasksTab() {
               </h2>
               {group.goals.map((goalGroup) => {
                 const key = `${group.key}:${goalGroup.key}`
-                const open = expanded.has(key) || needle !== ''
+                const open = isGroupOpen({ expanded: expanded.has(key), searching: needle !== '', rows: goalGroup.rows, selected })
                 const rows = open ? goalGroup.rows : goalGroup.rows.slice(0, GROUP_LIMIT)
                 const hidden = goalGroup.rows.length - rows.length
                 return (

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { GoalSummary, ManagerSummary, Routine, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 import { canTake } from './hand-off-dialog'
-import { groupRows } from './new-view-tasks-tab'
+import { groupRows, isGroupOpen } from './new-view-tasks-tab'
 import { byWorkspace, isFailingRoutine, placeOf, placeTasks } from './workspace-index'
 
 const ws = (id: string, projects: ManagerSummary['projects'], followedTasks: string[] = []) =>
@@ -86,5 +86,16 @@ describe('groupRows', () => {
     expect(groups[0]!.goals.map((g) => g.key)).toEqual(['first', 'second', ''])
     expect(groups[0]!.goals[0]!.rows.map((r) => r.run.id)).toEqual(['a-first-waiting', 'a-first-done'])
     expect(groups[0]!.count).toBe(4)
+  })
+})
+
+describe('isGroupOpen', () => {
+  const rows = [{ run: run('p', 'a') }, { run: run('p', 'b') }]
+  it('keeps a folded group open while it holds a selected row', () => {
+    expect(isGroupOpen({ expanded: false, searching: false, rows, selected: new Set() })).toBe(false)
+    expect(isGroupOpen({ expanded: false, searching: false, rows, selected: new Set(['p/b']) })).toBe(true)
+    expect(isGroupOpen({ expanded: false, searching: false, rows, selected: new Set(['q/b']) })).toBe(false)
+    expect(isGroupOpen({ expanded: true, searching: false, rows, selected: new Set() })).toBe(true)
+    expect(isGroupOpen({ expanded: false, searching: true, rows, selected: new Set() })).toBe(true)
   })
 })
