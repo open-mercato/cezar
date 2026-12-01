@@ -105,7 +105,7 @@ flow (`#uc=first-ready`, "Start from nothing").
 
 ## First run: signed-out agents and GitHub
 
-`first` sets two dry-run-only knobs (documented in `.env.example`): `CEZ_MOCK_PROVIDERS_SIGNED_OUT=claude,codex`
-starts those agents signed out, and a Sign in "succeeds" a few seconds later without opening a terminal;
+`first` sets two dry-run-only knobs (documented in `.env.example`): `CEZ_MOCK_PROVIDERS_SIGNED_OUT=*`
+starts every agent signed out, and a Sign in "succeeds" a few seconds later without opening a terminal;
 `CEZ_MOCK_GITHUB_SIGNED_OUT=1` reads GitHub as not connected until the fake GitHub login (code `DRY1-RUN2`)
 approves. Restart to replay. `first-ready` leaves both signed in.

@@ -57,7 +57,7 @@ const env = {
   CEZ_SKILLS_AUTO_UPDATE: '0',
   CEZ_TELEMETRY: '0',
   CEZ_NO_BANNER: '1',
-  ...(asked === 'first' ? { CEZ_MOCK_PROVIDERS_SIGNED_OUT: 'claude,codex', CEZ_MOCK_GITHUB_SIGNED_OUT: '1' } : {}),
+  ...(asked === 'first' ? { CEZ_MOCK_PROVIDERS_SIGNED_OUT: '*', CEZ_MOCK_GITHUB_SIGNED_OUT: '1' } : {}),
 };
 const run = (script, extraArgs) => {
   const args = ['run', script, '--', ...extraArgs];
