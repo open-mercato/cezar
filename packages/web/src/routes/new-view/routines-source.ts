@@ -154,7 +154,8 @@ function fromReadModel(routine: ReadModelRoutine, workspace: ManagerSummary, pro
     goalId: routine.goalId,
     on: routine.enabled && !(source.kind === 'job' && workspace.inactive),
     pausedWithGoal: routine.pausedWithGoal,
-    pending: !routine.enabled && !routine.lastRunAt && routine.runs.length === 0 && !routine.pausedWithGoal,
+    // A job's `lastRunAt` is also the engine's due-time baseline, stamped when the job is saved: only runs count.
+    pending: !routine.enabled && routine.runs.length === 0 && !routine.pausedWithGoal && (source.kind === 'job' || !routine.lastRunAt),
     when: label.charAt(0).toUpperCase() + label.slice(1),
     what: target.kind === 'ask-manager'
       ? { kind: 'ask', prompt: target.prompt }
