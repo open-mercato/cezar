@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BASE_BRANCH_PATTERN,
   __clearBaseCiCacheForTests,
   fetchBaseCiStatus,
+  fetchPrBaseCiVerdict,
   fetchPrBaseRef,
   summarizeBaseCi,
   type GhBaseCiRun,
@@ -58,6 +60,17 @@ describe('summarizeBaseCi', () => {
     const { baseCi } = summarizeBaseCi('main', runs);
     expect(baseCi.state).toBe('failing');
     expect(baseCi.workflows.map((w) => w.name)).toEqual(['CI', 'Lint']);
+  });
+
+  it('drops a workflow that has not run for a week before the newest run, so a retired one cannot pin the verdict', () => {
+    const runs = [
+      runOf('CI', '2026-12-01T09:00:00Z', 'success'),
+      runOf('Old deploy', '2026-11-20T09:00:00Z', 'failure'),
+      runOf('Weekly', '2026-11-25T09:00:00Z', 'failure'),
+    ];
+    const { baseCi } = summarizeBaseCi('main', runs);
+    expect(baseCi.workflows.map((w) => w.name)).toEqual(['CI', 'Weekly']);
+    expect(baseCi.state).toBe('failing');
   });
 
   it('is unknown with no decisive run at all', () => {
@@ -138,5 +151,36 @@ describe('fetchPrBaseRef', () => {
     expect(n).toBe(1);
     expect(await fetchPrBaseRef('/r', 12, async () => { throw new Error('x'); })).toBeNull();
     expect(await fetchPrBaseRef('/r', 13, async () => '-x\n')).toBeNull();
+  });
+});
+
+describe('fetchPrBaseCiVerdict', () => {
+  beforeEach(() => {
+    vi.stubEnv('CEZ_DRY_RUN', '');
+    __clearBaseCiCacheForTests();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  const answer = (runs: GhBaseCiRun[]) => async (args: string[]) =>
+    args[0] === 'pr' ? 'main\n' : args[1] === 'list' ? JSON.stringify(runs) : JSON.stringify({ jobs: [] });
+
+  it('reads the PR’s base and its verdict', async () => {
+    expect(await fetchPrBaseCiVerdict('/r', 5, answer([runOf('CI', '2026-12-01T09:00:00Z', 'failure')]))).toEqual({ branch: 'main', state: 'failing' });
+  });
+
+  it('cannot tell when the base has no verdict, gh fails, or the run is dry', async () => {
+    expect(await fetchPrBaseCiVerdict('/r', 5, answer([runOf('CI', '2026-12-01T09:00:00Z', 'cancelled')]))).toBeNull();
+    __clearBaseCiCacheForTests();
+    expect(await fetchPrBaseCiVerdict('/r', 5, async () => { throw new Error('offline'); })).toBeNull();
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+    let calls = 0;
+    expect(await fetchPrBaseCiVerdict('/r', 5, async () => { calls += 1; return 'main'; })).toBeNull();
+    expect(calls).toBe(0);
+  });
+});
+
+describe('BASE_BRANCH_PATTERN', () => {
+  it('takes the branch names git allows and refuses flags and forbidden characters', () => {
+    for (const ok of ['main', 'release/v1.2.x', 'feat/a+b', 'fix#12', 'zażółć']) expect(BASE_BRANCH_PATTERN.test(ok)).toBe(true);
+    for (const bad of ['-x', '--repo=a/b', 'a b', 'a~1', 'a^', 'a:b', 'a?', 'a*', 'a[', 'a\\b', '']) expect(BASE_BRANCH_PATTERN.test(bad)).toBe(false);
   });
 });

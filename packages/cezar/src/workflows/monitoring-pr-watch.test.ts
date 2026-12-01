@@ -12,9 +12,9 @@ import {
   MONITORING_PR_QUIET_CHECKS,
   RunManager,
   type BaseCiProbe,
-  type BaseCiVerdict,
   type PrWatchProbe,
 } from './run.ts';
+import type { BaseCiVerdict } from '../server/forge/github-base-ci.ts';
 import type { WorkflowDef } from './types.ts';
 
 // #2040: a monitoring wake-up on a run with a declared PR spends a model turn only when the PR
@@ -253,6 +253,12 @@ describe('a monitoring wake-up on a watched PR', () => {
   // spec 2026-12-01-base-branch-ci-status: a PR red because of its base gets a turn when the base is fixed.
   describe('the base branch turning green', () => {
     const greenWake = (n: number) => `automatic monitoring wake-up (${n}/${MAX_AUTO_CONTINUES}): base branch main turned green`;
+    /** A real fingerprint shape (`fetchPrWatchFingerprint`) with one check in the given conclusion. */
+    const prWith = (conclusion: string) => JSON.stringify({ checks: [['CI', 'e2e', 'COMPLETED', conclusion].join('\u0000')] });
+
+    beforeEach(() => {
+      fingerprint = prWith('FAILURE');
+    });
 
     it('wakes once when the base goes from failing to passing, even with the PR unchanged', async () => {
       base = { branch: 'main', state: 'failing' };
@@ -269,10 +275,12 @@ describe('a monitoring wake-up on a watched PR', () => {
     }, 60_000);
 
     it.each([
-      ['a base that turns red', { branch: 'main', state: 'passing' }, { branch: 'main', state: 'failing' }],
-      ['a different base branch', { branch: 'main', state: 'failing' }, { branch: 'release/v1', state: 'passing' }],
-      ['an unreadable base', { branch: 'main', state: 'failing' }, null],
-    ] as const)('stays quiet on %s', async (_name, before, after) => {
+      ['a base that turns red', { branch: 'main', state: 'passing' }, { branch: 'main', state: 'failing' }, 'FAILURE'],
+      ['a different base branch', { branch: 'main', state: 'failing' }, { branch: 'release/v1', state: 'passing' }, 'FAILURE'],
+      ['an unreadable base', { branch: 'main', state: 'failing' }, null, 'FAILURE'],
+      ['a PR with nothing failing', { branch: 'main', state: 'failing' }, { branch: 'main', state: 'passing' }, 'SUCCESS'],
+    ] as const)('stays quiet on %s', async (_name, before, after, conclusion) => {
+      fingerprint = prWith(conclusion);
       base = before;
       boot();
       const id = await startMonitor();
@@ -282,10 +290,28 @@ describe('a monitoring wake-up on a watched PR', () => {
       expect(quietChecks(id)).toHaveLength(1);
     }, 60_000);
 
-    it('never asks about the base for a run with no PR', async () => {
+    it('hands off at the cap instead of waking on a green flip', async () => {
+      base = { branch: 'main', state: 'failing' };
+      boot();
+      const id = await startMonitor();
+      const state = stateOf(id);
+      if (!state) throw new Error('no active state');
+      state.monitoringWakeups = MAX_AUTO_CONTINUES;
+      base = { branch: 'main', state: 'passing' };
+      vi.advanceTimersByTime(TICK);
+      await waitFor(() => store.getRun(id)?.status === 'waiting');
+      expect(wakes(id)).toEqual([]);
+      expect(store.getRun(id)?.monitoringWakeCapReached).toBe(true);
+    }, 60_000);
+
+    it.each([
+      ['a run with no PR', 'mock:monitoring-sticky watch the build', undefined],
+      ['CEZ_MONITORING_PR_WATCH=0', undefined, '0'],
+    ])('never asks about the base for %s', async (_name, task, envSwitch) => {
+      if (envSwitch) process.env.CEZ_MONITORING_PR_WATCH = envSwitch;
       let asked = 0;
       boot(undefined, async () => { asked += 1; return base; });
-      const id = await startMonitor('mock:monitoring-sticky watch the build');
+      const id = await startMonitor(task);
       await tick(id);
       expect(asked).toBe(0);
     }, 60_000);

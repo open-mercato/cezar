@@ -103,8 +103,8 @@ import {
   worktreeDiff,
   worktreeShortstat,
 } from '../git-worktree.ts';
-import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
-import { fetchBaseCiStatus, fetchPrBaseRef } from '../server/forge/github-base-ci.ts';
+import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, fingerprintHasFailingCheck, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
+import { fetchPrBaseCiVerdict, type BaseCiVerdict } from '../server/forge/github-base-ci.ts';
 import { createDraftPr } from '../server/pr.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
@@ -942,17 +942,8 @@ interface MonitoringPrWatch {
 }
 /** Reads a PR's watch fingerprint (`fetchPrWatchFingerprint`); `null` when it cannot tell. */
 export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | null>;
-export interface BaseCiVerdict { branch: string; state: 'passing' | 'failing' }
 /** Reads the CI verdict of a PR's base branch; `null` when it cannot tell. */
 export type BaseCiProbe = (repoRoot: string, pr: number) => Promise<BaseCiVerdict | null>;
-async function fetchPrBaseCiVerdict(repoRoot: string, pr: number): Promise<BaseCiVerdict | null> {
-  if (process.env.CEZ_DRY_RUN === '1') return null;
-  const branch = await fetchPrBaseRef(repoRoot, pr);
-  if (!branch) return null;
-  const result = await fetchBaseCiStatus(repoRoot, branch);
-  if (!result.available || result.baseCi.state === 'unknown') return null;
-  return { branch, state: result.baseCi.state };
-}
 /** The wake a red→green base earns: the fix only reaches the PR through a new commit. */
 function baseGreenNudge(branch: string): string {
   return `The base branch \`${branch}\` CI turned green since you parked (it was failing). If this pull request's failing checks were inherited from \`${branch}\`, merge the latest \`${branch}\` into this branch and push, so CI runs against the fix; re-running the old checks will not pick it up. ${MONITORING_WAKE_NUDGE}`;
@@ -11465,8 +11456,12 @@ export class RunManager {
     if (watch.check !== check || state.monitoringPrWatch !== watch) return;
     watch.check = undefined;
     if (!this.monitoring.has(runId) || !state.session?.open || state.cancelled) return;
-    // A red base turning green is news the PR's own fingerprint cannot carry.
-    if (baseBefore?.state === 'failing' && baseNow?.state === 'passing' && baseBefore.branch === baseNow.branch) {
+    // A red base turning green is news the PR's own fingerprint cannot carry — worth a turn only
+    // to a PR that still has a failing check to inherit the fix for.
+    if (
+      baseBefore?.state === 'failing' && baseNow?.state === 'passing' && baseBefore.branch === baseNow.branch &&
+      fingerprintHasFailingCheck(now)
+    ) {
       this.monitoringWake(runId, state, baseNow.branch);
       return;
     }

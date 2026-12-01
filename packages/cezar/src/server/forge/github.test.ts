@@ -31,6 +31,7 @@ import {
   fetchCommitChecks,
   fetchPrHeadChecks,
   fetchPrWatchFingerprint,
+  fingerprintHasFailingCheck,
   fetchPrChecks,
   fetchPrMergeState,
   fetchRefStatuses,
@@ -3965,6 +3966,16 @@ describe('fetchPrWatchFingerprint (#2040)', () => {
   ])('changes on %s', async (_name, over) => {
     const before = await print();
     expect(await print(over)).not.toBe(before);
+  });
+
+  it('tells whether a fingerprint holds a failing check (spec 2026-12-01-base-branch-ci-status)', async () => {
+    expect(fingerprintHasFailingCheck(await print())).toBe(false);
+    expect(fingerprintHasFailingCheck(await print({
+      statusCheckRollup: [{ name: 'unit', workflowName: 'CI', status: 'COMPLETED', conclusion: 'FAILURE' }],
+    }))).toBe(true);
+    expect(fingerprintHasFailingCheck(await print({ statusCheckRollup: [{ context: 'deploy', state: 'ERROR' }] }))).toBe(true);
+    expect(fingerprintHasFailingCheck(null)).toBe(false);
+    expect(fingerprintHasFailingCheck('not json')).toBe(false);
   });
 
   it('is null when gh fails, answers garbage or runs dry', async () => {

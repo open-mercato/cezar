@@ -16,8 +16,12 @@ export const BASE_CI_JOBS_MAX = 20;
 export const BASE_CI_CACHE_MS = 2 * 60_000;
 const CACHE_MAX = 50;
 
-/** A branch name safe to hand to `gh` — git's ref charset, never a leading dash. */
-export const BASE_BRANCH_PATTERN = /^(?!-)[A-Za-z0-9._/-]{1,255}$/;
+/** A branch name safe to hand to `gh`: what `git check-ref-format` forbids is refused, and so is
+ *  a leading dash. */
+export const BASE_BRANCH_PATTERN = /^(?!-)[^\x00-\x20\x7f~^:?*[\\]{1,255}$/;
+/** A workflow with no run of any kind this long before the newest run is retired or renamed;
+ *  its last verdict no longer speaks for the branch. */
+export const BASE_CI_STALE_MS = 7 * 24 * 60 * 60_000;
 
 export const ghBaseCiRunSchema = z.object({
   databaseId: z.number(),
@@ -59,8 +63,11 @@ export function summarizeBaseCi(
   }
   const workflows: GithubBaseCiWorkflow[] = [];
   const failingRunIds = new Map<string, number>();
+  const newest = runs.reduce((max, run) => (run.createdAt > max ? run.createdAt : max), '');
+  const staleBefore = newest ? new Date(Date.parse(newest) - BASE_CI_STALE_MS).toISOString() : '';
   for (const [name, list] of byWorkflow) {
     list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    if ((list[0]?.createdAt ?? '') < staleBefore) continue;
     const decisiveAt = list.findIndex((run) => verdictOf(run) !== null);
     const decisive = list[decisiveAt];
     const state = decisive ? verdictOf(decisive) : null;
@@ -99,6 +106,7 @@ const defaultBranchCache = new Map<string, { at: number; branch: string }>();
 export function __clearBaseCiCacheForTests(): void {
   cache.clear();
   defaultBranchCache.clear();
+  prBaseCache.clear();
 }
 
 async function defaultBranch(repoRoot: string, run: GhRunner): Promise<string | null> {
@@ -149,11 +157,12 @@ export async function fetchBaseCiStatus(
     const key = `${repoRoot}\0${target}`;
     const hit = cache.get(key);
     if (!options.refresh && hit && Date.now() - hit.at < BASE_CI_CACHE_MS) return await hit.value;
-    const value = readBaseCi(target, run).catch((): GithubBaseCiResponse => {
-      cache.delete(key); // a failure is never cached
+    const value: Promise<GithubBaseCiResponse> = readBaseCi(target, run).catch(() => {
+      // A failure is never cached — but a newer read may already own the key.
+      if (cache.get(key)?.value === value) cache.delete(key);
       return { available: false, reason: 'GitHub Actions runs are unavailable' };
     });
-    if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
+    if (!cache.has(key) && cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
     cache.set(key, { at: Date.now(), value });
     return await value;
   } catch {
@@ -161,22 +170,36 @@ export async function fetchBaseCiStatus(
   }
 }
 
-/** The base branch a PR targets, for the monitoring watch; `null` when it cannot tell. */
-const prBaseCache = new Map<string, string>();
+/** The base branch a PR targets, for the monitoring watch; `null` when it cannot tell. Expires so
+ *  a retargeted PR is noticed. */
+const prBaseCache = new Map<string, { at: number; base: string }>();
+const PR_BASE_TTL_MS = 10 * 60_000;
 export async function fetchPrBaseRef(repoRoot: string, pr: number, run?: GhRunner): Promise<string | null> {
   const key = `${repoRoot}\0${pr}`;
   const hit = prBaseCache.get(key);
-  if (hit) return hit;
+  if (hit && Date.now() - hit.at < PR_BASE_TTL_MS) return hit.base;
   try {
     const exec = run ?? ((args: string[]) => runGh(repoRoot, args));
     const base = (await exec(['pr', 'view', String(pr), '--json', 'baseRefName', '--jq', '.baseRefName'])).trim();
     if (!BASE_BRANCH_PATTERN.test(base)) return null;
     if (prBaseCache.size >= 500) prBaseCache.clear();
-    prBaseCache.set(key, base);
+    prBaseCache.set(key, { at: Date.now(), base });
     return base;
   } catch {
     return null;
   }
+}
+
+export interface BaseCiVerdict { branch: string; state: 'passing' | 'failing' }
+
+/** The CI verdict of the branch a PR targets, for the monitoring watch; `null` when it cannot tell. */
+export async function fetchPrBaseCiVerdict(repoRoot: string, pr: number, run?: GhRunner): Promise<BaseCiVerdict | null> {
+  if (process.env.CEZ_DRY_RUN === '1') return null;
+  const branch = await fetchPrBaseRef(repoRoot, pr, run);
+  if (!branch) return null;
+  const result = await fetchBaseCiStatus(repoRoot, branch, run ? { run } : {});
+  if (!result.available || result.baseCi.state === 'unknown') return null;
+  return { branch, state: result.baseCi.state };
 }
 
 /** CEZ_DRY_RUN=1 — a green base so the offline cockpit shows the chip. */

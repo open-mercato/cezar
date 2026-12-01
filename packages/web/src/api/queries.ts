@@ -2493,6 +2493,7 @@ export function useGithubBaseCi(branch?: string, enabled = true) {
     queryKey: queryKeys.githubBaseCi(branch),
     queryFn: ({ signal }) => getGithubBaseCi({ branch }, { signal }),
     enabled,
+    retry: false,
     staleTime: 60_000,
     refetchInterval: enabled ? BASE_CI_REFETCH_MS : false,
     refetchIntervalInBackground: false,
