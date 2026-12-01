@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { getRunDrafts, putRunDraft } from '@/api/client'
 import { queryKeys, useRunDrafts } from '@/api/queries'
@@ -491,6 +491,63 @@ function newId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+/** A quote comment as every holder keeps it: the passage capped, the note bounded. */
+function newQuote(comment: NewQuoteComment): QuoteComment {
+  return { kind: 'quote', id: newId(), excerpt: quoteExcerpt(comment.excerpt), body: comment.body.slice(0, COMMENT_MAX) }
+}
+
+/** A sent message's review when it holds only reply quotes — what a chat without diffs or assets
+ *  (the manager) renders as quote cards; anything else stays the text it was. */
+export function parseQuoteReview(text: string): { lead: string; items: ReviewItem[] } | undefined {
+  const review = parseReviewMessage(text)
+  return review && review.items.every((item) => item.quote) ? review : undefined
+}
+
+/** What a chat holds as quotes until its next send — the reply-quote half of `DiffComments`. */
+export interface HeldQuotes {
+  all: QuoteComment[]
+  addQuote: (comment: NewQuoteComment) => boolean
+  remove: (id: string) => void
+  /** Same contract as `DiffComments.submit`: dropped once the send lands, all kept if it fails. */
+  submit: <T>(action: (quotes: QuoteComment[]) => Promise<T>) => Promise<T>
+}
+
+const heldQuotes = new Map<string, QuoteComment[]>()
+
+/**
+ * Quotes for a chat with no server draft store (the manager, whose typed draft is session memory
+ * too): kept per `key` for the session, so switching chats and back keeps them.
+ */
+export function useHeldQuotes(key: string): HeldQuotes {
+  const [all, setAll] = useState<QuoteComment[]>(() => heldQuotes.get(key) ?? [])
+  const latest = useRef(all)
+  const set = useCallback(
+    (next: QuoteComment[]) => {
+      latest.current = next
+      if (next.length === 0) heldQuotes.delete(key)
+      else heldQuotes.set(key, next)
+      setAll(next)
+    },
+    [key],
+  )
+  const addQuote = useCallback((comment: NewQuoteComment) => {
+    set([...latest.current, newQuote(comment)])
+    return true
+  }, [set])
+  const remove = useCallback((id: string) => set(latest.current.filter((c) => c.id !== id)), [set])
+  const submit = useCallback(
+    async <T,>(action: (quotes: QuoteComment[]) => Promise<T>): Promise<T> => {
+      const held = latest.current
+      const result = await action(held)
+      const sent = new Set(held.map((c) => c.id))
+      set(latest.current.filter((c) => !sent.has(c.id)))
+      return result
+    },
+    [set],
+  )
+  return { all, addQuote, remove, submit }
+}
+
 export interface DiffComments {
   /** The stored comments ARRIVED. Until then there is no list to add to: the first write would
    *  replace whatever the server holds with just the new comment. A FAILED read is not ready
@@ -747,15 +804,7 @@ export function useDiffComments(runId: string): DiffComments {
   )
   const addQuote = useCallback(
     (comment: NewQuoteComment) =>
-      write([
-        ...current(),
-        {
-          kind: 'quote',
-          id: newId(),
-          excerpt: quoteExcerpt(comment.excerpt),
-          body: comment.body.slice(0, COMMENT_MAX),
-        },
-      ]),
+      write([...current(), newQuote(comment)]),
     [current, write],
   )
   const update = useCallback(
