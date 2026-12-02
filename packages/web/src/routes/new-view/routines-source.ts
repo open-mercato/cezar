@@ -132,6 +132,7 @@ const RUN_TEXT: Record<RoutineRunState, string> = {
 }
 
 const REPORT: Record<ReadModelRoutine['reportMode'], RoutineReport> = { every: 'every', failure: 'fail', silent: 'silent' }
+export const REPORT_MODE = { every: 'post-result', fail: 'notify-on-failure', silent: 'none' } as const satisfies Record<RoutineReport, string>
 
 
 /** A read-model link → somewhere the cockpit can open. */
@@ -270,6 +271,8 @@ export interface RoutineActions {
   createAutomation: (projectId: string, input: CreateAutomationInput) => Promise<string>
   /** Move a routine to the goal it serves, or back to the workspace itself (`null`). */
   setGoal: (routine: GoalLinkable, goalId: string | null) => Promise<void>
+  /** How an automation's runs report: a summary in the chat, failures only, or silent (#uc=goal-routines). */
+  setReport: (routine: Routine, report: RoutineReport) => Promise<void>
   busy: boolean
 }
 
@@ -337,6 +340,16 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       const created = await unwrap(await cez.api.v1.p[':projectId'].automations.$post({ param: { projectId }, json: input }), '/automations')
       await refresh()
       return `automation:${projectId}:${created.automation.id}`
+    }),
+    setReport: (routine, report) => run(async () => {
+      if (routine.source.kind !== 'automation' || routine.report === report) return
+      const { projectId, automationId } = routine.source
+      // `none` is a saved silent: a goal routine with no saved report reads as summary.
+      await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].report.$put({
+        param: { projectId, id: encodeURIComponent(automationId) },
+        json: { report: { managerId: workspace.id, mode: REPORT_MODE[report] } },
+      }), '/automations/:id/report')
+      await refresh()
     }),
     setGoal: (routine, goalId) => run(async () => {
       if (routine.goalId === goalId) return
