@@ -340,6 +340,23 @@ function withCreated(created: ManagerState['created'], key: string, at: string):
   return Object.fromEntries([...kept, [key, created[key] ?? at]]);
 }
 
+/**
+ * The accounts a workspace's tasks may use: its own task list, else its agent chain (#1, then the
+ * backups), so a goal's task runs on the workspace's account, not the runner's default. An explicit
+ * `taskRunner` without a list keeps its meaning: that runner, on its default account.
+ */
+export function taskAgentsOf(manager: Pick<Manager, 'taskAgents' | 'taskRunner' | 'runner' | 'agentProfile' | 'backups'>): ManagerTaskAgent[] | undefined {
+  if (manager.taskAgents) return manager.taskAgents;
+  if (manager.taskRunner !== undefined || manager.runner === undefined || !isRunnerId(manager.runner)) return undefined;
+  const chain: ManagerTaskAgent[] = [{ runner: manager.runner, ...(manager.agentProfile ? { agentProfile: manager.agentProfile } : {}) }];
+  for (const backup of manager.backups ?? []) {
+    if (!chain.some((agent) => agent.runner === backup.runner && agent.agentProfile === backup.agentProfile)) {
+      chain.push({ runner: backup.runner, ...(backup.agentProfile ? { agentProfile: backup.agentProfile } : {}) });
+    }
+  }
+  return chain;
+}
+
 /** Every task it created (followed or not) or follows, newest first. */
 function followedTasks(state: ManagerState): string[] {
   const at = new Map(Object.entries(state.created));
@@ -3614,7 +3631,11 @@ export class ManagerEngine {
     const workflowDef = workflowCatalog.find((w) => w.name === workflowName);
     const workflowCompatible = (candidateRunner: RunnerId) =>
       readOnly || workflowSupportsBackend(workflowDef, candidateRunner, workflowCatalog);
-    const agents = scope.manager.taskAgents?.filter((agent): agent is ManagerTaskAgent & { runner: RunnerId } => isRunnerId(agent.runner));
+    // A task nobody pointed at an account runs on the workspace's (`taskAgentsOf`); under Automatic
+    // (no task list) a runner or account the manager names on purpose still goes through.
+    const pointed = input.runner !== undefined || input.agentProfile !== undefined;
+    const agents = (scope.manager.taskAgents || !pointed ? taskAgentsOf(scope.manager) : undefined)
+      ?.filter((agent): agent is ManagerTaskAgent & { runner: RunnerId } => isRunnerId(agent.runner));
     const preferred = await this.runnerOf(scope.manager);
     const matching = agents?.filter((agent) => (!input.runner || agent.runner === input.runner)
       && (input.agentProfile === undefined || agent.agentProfile === input.agentProfile));
@@ -3864,7 +3885,7 @@ export class ManagerEngine {
   /** The accounts new tasks may use and their limit state, for `cez-manager status`. */
   private async accountStates(manager: Manager, sources: ManagerProjectSource[]): Promise<ManagerAccountState[]> {
     const root = sources.find((source) => source.available)?.root;
-    const agents = manager.taskAgents?.filter((agent): agent is ManagerTaskAgent & { runner: RunnerId } => isRunnerId(agent.runner))
+    const agents = taskAgentsOf(manager)?.filter((agent): agent is ManagerTaskAgent & { runner: RunnerId } => isRunnerId(agent.runner))
       ?? [{ runner: manager.taskRunner && isRunnerId(manager.taskRunner) ? manager.taskRunner : await this.runnerOf(manager) }];
     const now = this.now();
     return Promise.all(agents.map(async (agent) => {
