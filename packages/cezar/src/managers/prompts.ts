@@ -41,6 +41,7 @@ The cez-manager commands:
   cez-manager task switch --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
   cez-manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>   hear when a task you did not start finishes or needs the user
       In a goal chat, a task you create or follow joins that goal; --goal <id> files it under another goal, --no-goal under none.
+  cez-manager goal list | goal link|unlink --goal <id> [--project <id>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
   cez-manager task cancel --project <id> <run> [--reason "…"]   stop a task you started and everything it dispatched
