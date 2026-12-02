@@ -18,7 +18,7 @@ import { Markdown } from '@/routes/task-thread/markdown'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { openClosedWorkspacesSection } from './new-view-sidebar'
-import { doneGoalsPath, goalPath, NEW_VIEW_NOW, newGoalPath, newViewTaskPath, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
+import { doneGoalsPath, goalPath, newGoalPath, newViewTaskPath, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from './pr-task-reuse'
 import { INTERVALS, sayKind, saySuggestions, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
 import { useSeenAt } from './seen-at'
@@ -212,7 +212,7 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
             <>
               {needGoals.length ? <span aria-hidden="true">·</span> : null}
               {/* Its questions and approvals are answered on Now, filtered to this workspace. */}
-              <Link to={`${NEW_VIEW_NOW}?ws=${encodeURIComponent(workspace.id)}`} className={LINK}>
+              <Link to={workspaceChatPath(workspace.id)} className={LINK}>
                 {count(ownItems.length, 'thing')} waiting in the workspace chat
               </Link>
             </>
