@@ -8,6 +8,8 @@ import { readMemory, writeMemory } from './memory.ts';
 import { isManagerReadOnly, WorkspaceReorg } from './reorg.ts';
 import { ManagerStore } from './store.ts';
 
+const textOf = (message: object): string => ('text' in message && typeof message.text === 'string' ? message.text : '');
+
 const NOW = '2026-12-02T16:00:00.000Z';
 
 function mkManager(id: string, name: string, over: Partial<Manager> = {}): Manager {
@@ -108,7 +110,7 @@ describe('WorkspaceReorg', () => {
     expect(revGoals[0]!.checklist?.mine).toHaveLength(1);
     // Chat + memory moved, plus quiet "Moved here from Delivery." notice
     const revMsgs = goalsStore.allMessages('rev', moved.goal.id);
-    expect(revMsgs.map((m) => m.text)).toEqual(['Can we ship offline sync?', 'Moved here from Delivery.']);
+    expect(revMsgs.map((m) => textOf(m))).toEqual(['Can we ship offline sync?', 'Moved here from Delivery.']);
     expect(goalsStore.memory('rev', moved.goal.id).entries).toHaveLength(1);
     // Target is read-only, so added project gets read-only access; routine moved to target
     const revMgr = managerStore.get('rev')!;
@@ -116,14 +118,14 @@ describe('WorkspaceReorg', () => {
     expect(revMgr.projectAccess).toEqual({ api: 'read', mobile: 'read' });
     expect(revMgr.jobs.map((j) => j.id)).toEqual(['j-sync']);
     expect(managerStore.get('dl')!.jobs).toEqual([]);
-    expect(managerStore.messages('dl').some((m) => m.text.includes('Moved “Offline mode” to Reviews.'))).toBe(true);
+    expect(managerStore.messages('dl').some((m) => textOf(m).includes('Moved “Offline mode” to Reviews.'))).toBe(true);
 
     // Undo restores everything cleanly
     const undone = reorg.undoMoveGoal(moved.undoToken, '2026-12-02T16:05:05.000Z');
     expect('error' in undone).toBe(false);
     expect(goalsStore.list('rev')).toHaveLength(1);
     expect(goalsStore.list('dl')).toHaveLength(1);
-    expect(goalsStore.allMessages('dl', g.id).map((m) => m.text)).toEqual(['Can we ship offline sync?']);
+    expect(goalsStore.allMessages('dl', g.id).map((m) => textOf(m))).toEqual(['Can we ship offline sync?']);
     expect(goalsStore.memory('dl', g.id).entries).toHaveLength(1);
     expect(managerStore.get('rev')!.projects).toEqual(['api']);
     expect(managerStore.get('rev')!.projectAccess).toEqual({ api: 'read' });
@@ -194,7 +196,7 @@ describe('WorkspaceReorg', () => {
     expect(dl.jobs.map((j) => j.id)).toEqual(['j-docs']);
     expect(goalsStore.list('dl').map((g) => g.title)).toEqual(['Update quickstart', 'Launch v1 docs']);
     expect(readMemory(managerStore.dir('dl'))?.entries.map((e) => e.key)).toEqual(['tone']);
-    const dlTexts = managerStore.messages('dl').map((m) => m.text);
+    const dlTexts = managerStore.messages('dl').map((m) => textOf(m));
     expect(dlTexts[0]).toBe('From Docs site');
     expect(dlTexts[1]).toBe('Check the sidebar links');
     expect(dlTexts[2]).toContain('Merged Docs site in:');
@@ -209,7 +211,7 @@ describe('WorkspaceReorg', () => {
     expect(dkBack.closed?.reason).toBe('No activity');
     expect(dkBack.jobs.map((j) => j.id)).toEqual(['j-docs']);
     expect(goalsStore.list('dk').map((g) => g.title)).toEqual(['Update quickstart', 'Launch v1 docs']);
-    expect(managerStore.messages('dk').map((m) => m.text)).toEqual(['Check the sidebar links']);
+    expect(managerStore.messages('dk').map((m) => textOf(m))).toEqual(['Check the sidebar links']);
     expect(readMemory(managerStore.dir('dk'))?.entries.map((e) => e.key)).toEqual(['tone']);
 
     const dlBack = managerStore.get('dl')!;
