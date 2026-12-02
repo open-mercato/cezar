@@ -12,12 +12,14 @@ import { CommandBox } from '@/components/first-run'
 import { useOnboardingWrite } from '@/components/onboarding-kit'
 import { agentSetupRows, hasSignedInAgent } from '@/lib/onboarding'
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
+import { RUNNER_ORDER } from '@/lib/provider-status'
 import type { ProviderId } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { Spinner } from './frame'
 
-const ORDER: ProviderId[] = ['claude', 'codex', 'opencode']
+// Every runner, in the cockpit's display order: `ready` counts any signed-in runner, so the cards must too.
+const ORDER: readonly ProviderId[] = RUNNER_ORDER
 const POLL_MS = 3_000
 const IDLE_POLL_MS = 10_000
 

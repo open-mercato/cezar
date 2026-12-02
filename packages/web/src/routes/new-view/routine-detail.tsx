@@ -211,7 +211,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, onClose, 
 
 function Chip({ children, quiet, empty, on, onClick, slot }: { children: ReactNode; quiet?: boolean; empty?: boolean; on?: boolean; onClick?: () => void; slot?: string }) {
   const className = cn(
-    'inline rounded-lg border border-border bg-card px-2 py-0.5 text-[14.5px] leading-normal [box-decoration-break:clone]',
+    'inline rounded-lg border border-border bg-card px-2 py-0.5 text-body leading-normal [box-decoration-break:clone]',
     quiet && 'italic',
     empty && 'border-dashed text-muted-foreground',
     on && 'border-violet bg-violet/12',
@@ -284,7 +284,7 @@ function Sentence({ routine, workspace, data, actions, onMoved }: {
   const promptChip = <Chip quiet={!!what.prompt} empty={!what.prompt} on={part === 'prompt'} onClick={() => toggle('prompt')} slot="routine-chip-prompt">{what.prompt ? `“${cut(what.prompt, what.kind === 'ask' ? 70 : 50)}”` : 'what should it do?'}</Chip>
   return (
     <>
-      <p data-slot="routine-sentence" className="my-1 text-[15.5px] leading-[2.05]">
+      <p data-slot="routine-sentence" className="my-1 text-lead leading-[2.05]">
         <Chip on={part === 'when'} onClick={whenEditable ? () => toggle('when') : undefined} slot="routine-chip-when">{when && whenEditable ? whenText(when) : routine.when}</Chip> <Arrow />{' '}
         {what.kind === 'ask' ? (
           <><Chip>ask the manager</Chip> {promptChip}</>
@@ -401,7 +401,7 @@ function Runs({ routine, workspace }: { routine: Routine; workspace: ManagerSumm
           {/* The toggle covers the row from behind, so the summary's chips stay links of their own. */}
           <div className="relative flex items-center gap-2 pr-0.5 hover:bg-muted">
             <button type="button" onClick={() => setOpen(open === run.id ? null : run.id)} aria-expanded={open === run.id} aria-label={`${when(run.at)} · ${run.text}`} className="absolute inset-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" />
-            <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-2.5 px-0.5 py-2 text-left text-[13.5px] [&_a]:pointer-events-auto">
+            <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-2.5 px-0.5 py-2 text-left text-ui [&_a]:pointer-events-auto">
               <TaskStateDot state={RUN_STATE[run.state]} {...(run.state === 'nothing' ? { label: 'Done · nothing to do' } : {})} />
               <span className="min-w-[92px] shrink-0 text-xs text-muted-foreground">{when(run.at)}</span>
               <span className="min-w-0 flex-1 truncate">
@@ -572,7 +572,7 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
         </SheetDescription>
       </SheetHeader>
       <div className="flex flex-col gap-3 px-5 pt-2 pb-6">
-        <p data-slot="routine-sentence" className="my-1 text-[15.5px] leading-[2.05]">
+        <p data-slot="routine-sentence" className="my-1 text-lead leading-[2.05]">
           <Chip on={part === 'when'} onClick={() => toggle('when')}>{whenText(when)}</Chip> <Arrow />{' '}
           {kind === 'ask' ? (
             <><Chip on={part === 'what'} onClick={() => toggle('what')}>ask the manager</Chip> <Chip quiet={!!prompt} empty={!prompt} on={part === 'prompt'} onClick={() => toggle('prompt')}>{prompt ? `“${cut(prompt, 70)}”` : 'what should it do?'}</Chip></>
@@ -599,7 +599,7 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
             ) : part === 'prompt' ? (
               <>
                 <label htmlFor="routine-prompt" className="text-meta font-medium">{kind === 'ask' ? 'What should the manager do each time?' : 'What should the task do each time?'}</label>
-                <Textarea id="routine-prompt" rows={3} autoFocus value={prompt} onChange={(event) => { setPrompt(event.target.value); setError('') }} placeholder="e.g. Check #2318 and tell me if its checks or reviews changed" />
+                <Textarea id="routine-prompt" rows={3} autoFocus value={prompt} onChange={(event) => { setPrompt(event.target.value); setError('') }} placeholder="e.g. Check PR 2318 and tell me if its checks or reviews changed" />
               </>
             ) : part === 'proj' ? (
               <>

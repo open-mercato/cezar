@@ -163,7 +163,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   const needs = needItems(data.routines, attention, overlaps)
   return (
     <div data-slot="new-view-routines" className="mx-auto w-full max-w-[860px]">
-      {phone ? null : <h2 className="mb-1.5 text-[22px] font-semibold tracking-[-0.02em]">Routines</h2>}
+      {phone ? null : <h2 className="mb-1.5 text-xl font-semibold tracking-[-0.02em]">Routines</h2>}
       <Verdict data={data} needs={needs.length} groups={groups.length} />
       {data.routines.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border px-5 py-6 text-meta text-muted-foreground">
@@ -295,7 +295,7 @@ function GoalLine({
         <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{groupSummary(group)}</span>
         <span className="max-sm:hidden"><RunStrip states={groupStrip(group)} label="Recent runs of these routines" /></span>
         {flags.length ? (
-          <span className={cn('shrink-0 rounded-full border px-2 py-0.5 text-[11.5px]', bad ? 'border-danger-strong/45 text-danger-strong' : 'border-pending/45 text-pending-strong')}>
+          <span className={cn('shrink-0 rounded-full border px-2 py-0.5 text-meta', bad ? 'border-danger-strong/45 text-danger-strong' : 'border-pending/45 text-pending-strong')}>
             {flags[0]!.short}{flags.length > 1 ? ` · +${flags.length - 1}` : ''}
           </span>
         ) : null}

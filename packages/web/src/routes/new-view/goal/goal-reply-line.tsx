@@ -210,7 +210,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       const merge = decision as Action & { action: typeof action }
       const task = tasks.find((candidate) => candidate.projectId === action.projectId && candidate.prNumber === action.number)
       sub = (
-        <p data-slot="goal-reply-sub" className="mt-0.5 mb-1.5 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
+        <p data-slot="goal-reply-sub" className="mt-0.5 mb-1.5 flex flex-wrap items-center gap-2 text-ui text-muted-foreground">
           <DismissWhenPrCloses message={merge} onDecide={onDecide} />
           <ReferenceChip reference={{ kind: 'PR', number: action.number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={action.title ?? `#${action.number}`} projectId={action.projectId} />
           {action.title ? <span className="text-foreground">{action.title}</span> : null}
@@ -249,8 +249,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         ) : null}
       </div>
       {sub}
-      {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-[15px]">{question}</p> : null}
-      {decision.kind === 'action' && decision.reason ? <p className="mb-[7px] text-[13.5px] leading-normal text-muted-foreground max-md:text-ui">{decision.reason}</p> : null}
+      {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{question}</p> : null}
+      {decision.kind === 'action' && decision.reason ? <p className="mb-[7px] text-ui leading-normal text-muted-foreground max-md:text-ui">{decision.reason}</p> : null}
       {evidence ? <p className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</p> : null}
       <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
       <ReplyInput placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
