@@ -444,6 +444,7 @@ export function goalProposalQuestion(action: GoalProposal): string {
     case 'close-goal': return `Close “${goal}”?`
     case 'pass-to-goal': return `Pass this to “${goal}”?`
     case 'move-tasks': return `${action.title}?`
+    case 'pass-to-workspace': return `Pass this to “${goal}” in ${action.workspaceName ?? 'another workspace'}?`
   }
 }
 
@@ -474,6 +475,7 @@ export function goalProposalOptions(action: GoalProposal): { pick: GoalProposalP
     case 'close-goal': return [{ pick: 'close-goal', label: 'Close it' }, { pick: 'pause-goal', label: 'Pause it instead' }, { pick: 'keep', label: 'Keep it going' }]
     case 'pass-to-goal': return [{ pick: 'pass-to-goal', label: 'Pass it on' }, { pick: 'add-to-goal', label: 'Make it a separate task' }, { pick: 'new-goal', label: 'Start a new goal' }]
     case 'move-tasks': return [{ pick: 'move-tasks', label: 'Move them' }, { pick: 'keep', label: 'Not now' }]
+    case 'pass-to-workspace': return [{ pick: 'pass-to-workspace', label: `Pass it to ${action.workspaceName ?? 'that workspace'}` }, { pick: 'new-goal', label: 'Start a goal here' }, { pick: 'keep', label: 'Not now' }]
   }
 }
 

@@ -140,7 +140,7 @@ import { chatPrompt, followupPrompt, goalChatPrompt, jobPrompt, MANAGER_IMPORTAN
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
-import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
+import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { effectiveMergeProposals } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
@@ -1329,7 +1329,7 @@ export class ManagerEngine {
     // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
     // One plan per request: two requests in one message get a proposal each (#uc=wcj-multi).
     const plans = opts.propose && askId === undefined && attachments.length === 0 && this.deps.goalsStore
-      ? planWorkspaceChat(opts.goals ?? this.deps.goalsStore.list(id), text)
+      ? planWorkspaceChat(opts.goals ?? this.deps.goalsStore.list(id), text, this.otherWorkspaces(id))
       : [];
     const proposals = plans.flatMap((entry) => (entry.plan.kind === 'propose' ? [{ text: entry.text, plan: entry.plan }] : []));
     const asked = plans.flatMap((entry) => (entry.plan.kind === 'answer' ? [{ text: entry.text, plan: entry.plan }] : []));
@@ -1429,6 +1429,16 @@ export class ManagerEngine {
     );
     this.enqueue(id, { kind: 'chat', goalId, text, images: [], paths: [], messageIds: [messageId] });
     return written;
+  }
+
+  /** The other active workspaces and their goals: work one of them tracks is passed there (#uc=route). */
+  private otherWorkspaces(id: string): WorkspaceChatOther[] {
+    const goals = this.deps.goalsStore;
+    if (!goals) return [];
+    return this.deps.store.list()
+      .filter((manager) => manager.id !== id && !manager.inactive)
+      .map((manager) => ({ workspaceId: manager.id, workspaceName: manager.name, goals: goals.list(manager.id) }))
+      .filter((other) => other.goals.length > 0);
   }
 
   /** The workspace's goals with their tasks' titles and whether they still run, for the chat's proposals. */
@@ -4204,6 +4214,7 @@ export class ManagerEngine {
       ...(plan.liveTasks !== undefined ? { liveTasks: plan.liveTasks } : {}),
       ...(plan.failure ? { failure: plan.failure.slice(0, 200) } : {}),
       ...(plan.segment !== undefined ? { segment: plan.segment } : {}),
+      ...(plan.workspaceId ? { workspaceId: plan.workspaceId, ...(plan.workspaceName ? { workspaceName: plan.workspaceName.slice(0, 200) } : {}) } : {}),
       ...(plan.tasks ? { tasks: plan.tasks.map((task) => ({ ...task, title: task.title.slice(0, 200), fromGoalTitle: task.fromGoalTitle.slice(0, 160) })) } : {}),
     };
     this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'action', action, reason: plan.reason, status: 'pending' }, true);
@@ -4261,6 +4272,16 @@ export class ManagerEngine {
       // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
       if (!manager.inactive) this.sendGoalMessage(id, made.id, said);
       return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
+    }
+    if (pick === 'pass-to-workspace') {
+      // Into the other workspace's goal chat, where its manager picks it up (prototype `wcDo` `other`).
+      const other = action.workspaceId === undefined ? undefined : this.deps.store.get(action.workspaceId);
+      const target = other && action.goalId !== undefined ? goals.get(other.id, action.goalId) : undefined;
+      if (!other || !target || target.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
+      const sent = this.sendGoalMessage(other.id, target.id, said);
+      if (!('kind' in sent)) return { ok: false, result: sent.error };
+      this.publishGoal(other.id, target.id, { id: randomUUID(), seq: goals.nextSeq(other.id, target.id), at, kind: 'notice', text: `Passed on from ${manager.name}’s workspace chat.` }, true);
+      return { ok: true, result: `Passed to “${target.title}” in ${other.name}`, action: { ...action, resultGoalId: target.id, resultWorkspaceId: other.id } };
     }
     if (!goal) return { ok: false, result: 'That goal is gone.' };
     if (pick === 'move-tasks') {

@@ -137,6 +137,19 @@ describe('the workspace chat page', () => {
     await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'move-tasks' }))
   })
 
+  it('work another workspace tracks is offered there, and its outcome links into that workspace (#uc=route, handoff)', async () => {
+    const action = { type: 'goal-proposal', proposalKind: 'pass-to-workspace', sourceMessageId: 'u1', goalId: 'notes', goalTitle: 'Release notes for 2.15', workspaceId: 'docs', workspaceName: 'Docs', title: 'The release notes need the SDK' }
+    renderChat([user('u1', 1, 'The release notes for 2.15 need the new payment SDK.'), proposal(2, 'u1', { reason: 'Docs already tracks that work.', action })])
+    expect(screen.getByText('Pass this to “Release notes for 2.15” in Docs?')).toBeTruthy()
+    const picks = screen.getAllByRole('button').filter((button) => button.dataset.slot === 'wc-proposal-pick').map((button) => button.textContent)
+    expect(picks).toEqual(['Pass it to Docs', 'Start a goal here', 'Not now'])
+    fireEvent.click(screen.getByRole('button', { name: 'Pass it to Docs' }))
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'pass-to-workspace' }))
+    const said = user('u1', 1, 'x')
+    expect(outcomeOf(said, [said, proposal(2, 'u1', { status: 'done', result: 'Passed', action: { ...action, resultGoalId: 'notes', resultWorkspaceId: 'docs' } })])).toEqual({ state: 'done', text: 'Passed', goalId: 'notes', workspaceId: 'docs' })
+    expect(outcomeOf(said, [said, proposal(2, 'u1', { status: 'rejected', result: 'Left it', action })])).toEqual({ state: 'done', text: 'Left it' })
+  })
+
   it('with nothing open, the composer carries the hint and sends with propose', async () => {
     renderChat([user('u1', 1, 'Status?'), reply(2, 'All fine.')])
     expect(screen.getByText(WORKSPACE_CHAT_HINT)).toBeTruthy()
