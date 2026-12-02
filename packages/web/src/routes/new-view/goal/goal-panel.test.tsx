@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TASK_STATE_META, type GoalTask } from './goal-data'
+import { GoalPrStatusesContext } from './goal-tasks'
 import { AllTasksView, GoalPanel, GoalScopeContext, goalRailSections, groupCodeChanges, taskHref } from './goal-panel'
 
 afterEach(cleanup)
@@ -140,6 +141,23 @@ describe('GoalPanel', () => {
     expect(showAll.textContent).toBe('Show all 6')
     fireEvent.click(showAll)
     expect(onShowAllCode).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the rail\'s PR chip', () => {
+  it('says merged when the page\'s task source knows the PR merged', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <GoalPrStatusesContext.Provider value={new Map([['alpha#17', 'merged' as const]])}>
+            <GoalPanel tasks={[task({ title: 'Telemetry', prNumber: 17 })]} allOpen={false} onToggleAll={vi.fn()} onHide={vi.fn()} />
+          </GoalPrStatusesContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const chip = document.querySelector('[data-slot="goal-panel-done"] [data-slot="pr-chip"]')
+    expect(chip?.getAttribute('data-status')).toBe('merged')
   })
 })
 

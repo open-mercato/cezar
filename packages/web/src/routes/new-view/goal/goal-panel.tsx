@@ -11,6 +11,7 @@ import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot
 import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
 import { taskStateText } from '@/lib/task-state'
 import type { GoalTask, TaskState } from './goal-data'
+import { GoalPrStatusesContext, goalPrKey } from './goal-tasks'
 
 const LIVE = new Set<TaskState>(['queued', 'in_progress', 'waiting_on_you'])
 const isLive = (task: GoalTask) => LIVE.has(task.taskState)
@@ -133,8 +134,9 @@ export interface OpenTaskRef { projectId: string; runId: string }
 const isOpen = (task: GoalTask, open: OpenTaskRef | null | undefined) => open?.projectId === task.projectId && open.runId === task.runId
 
 function PrChip({ task }: { task: GoalTask }) {
+  const status = useContext(GoalPrStatusesContext).get(goalPrKey(task))
   if (task.prNumber === undefined) return null
-  return <ReferenceChip reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }} taskTitle={task.title} projectId={task.projectId} />
+  return <ReferenceChip reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }} taskTitle={task.title} projectId={task.projectId} {...(status ? { status } : {})} />
 }
 
 function TaskRow({ task, selected = false, mergeLink, nested = false }: { task: GoalTask; selected?: boolean; mergeLink?: string | undefined; nested?: boolean }) {

@@ -48,7 +48,7 @@ import { GoalRoutines } from './goal-routines'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
 import { AskedLine, GoalReplyLine } from './goal-reply-line'
-import { useGoalTasks } from './goal-tasks'
+import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { GoalWhatsLeftControl } from './goal-whats-left'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 
@@ -562,6 +562,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       fill
     >
       <GoalScopeContext.Provider value={scope}>
+      <GoalPrStatusesContext.Provider value={taskView.prStatuses}>
       <div data-slot="goal-page" className="flex min-h-0 flex-1">
         {phone && showPanel ? null : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -624,6 +625,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           />
         ) : null}
       </div>
+      </GoalPrStatusesContext.Provider>
       </GoalScopeContext.Provider>
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
         <DialogContent data-slot="goal-rename-dialog" className="max-w-md">
