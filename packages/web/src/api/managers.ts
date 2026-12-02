@@ -168,12 +168,13 @@ export function resetManagerSendKeys(): void {
   unansweredSends.clear()
 }
 
-export async function sendManagerMessage(id: string, text: string, images?: AttachmentEntry[], askId?: string, opts?: { reactivate?: boolean }) {
+export async function sendManagerMessage(id: string, text: string, images?: AttachmentEntry[], askId?: string, opts?: { reactivate?: boolean; propose?: boolean }) {
   // Staging may re-upload a file under a new id, so a file counts by its name, not its upload.
   const files = (images ?? []).map((image) => ('data' in image ? `${image.mediaType}:${image.data.length}` : image.name ?? '?'))
   const fingerprint = JSON.stringify([id, askId ?? '', text, files])
   // `reactivate`: the user confirmed waking an inactive manager for this message (spec 2026-11-19-manager-deactivate).
-  const base = { text, ...(images?.length ? { images } : {}), ...(opts?.reactivate ? { reactivate: true as const } : {}) }
+  // `propose`: the new view's workspace chat, where work-like words get a goal proposal (WORKSPACE-CHAT.md).
+  const base = { text, ...(images?.length ? { images } : {}), ...(opts?.reactivate ? { reactivate: true as const } : {}), ...(opts?.propose ? { propose: true as const } : {}) }
   const timeout = images?.length ? MANAGER_SEND_WITH_FILES_TIMEOUT_MS : MANAGER_SEND_TIMEOUT_MS
   const post = (json: typeof base & { askId?: string; idempotencyKey?: string }) => bounded(async (signal) =>
     unwrap(await managers()[':id'].messages.$post({ param: managerParam(id), json }, { init: { signal } }), managerPath(id, '/messages')), timeout, MANAGER_SEND_INTERRUPTED)
@@ -225,11 +226,11 @@ export async function markManagerRead(id: string) {
   return unwrap(await managers()[':id'].read.$post({ param: managerParam(id) }), managerPath(id, '/read'))
 }
 
-export async function decideManagerAction(id: string, actionId: string, decision: ManagerActionDecisionInput['decision'], opts?: { onlyIfStale?: boolean; choice?: ManagerActionDecisionInput['choice'] }) {
+export async function decideManagerAction(id: string, actionId: string, decision: ManagerActionDecisionInput['decision'], opts?: { onlyIfStale?: boolean; choice?: ManagerActionDecisionInput['choice']; proposalChoice?: ManagerActionDecisionInput['proposalChoice'] }) {
   return unwrap(
     await managers()[':id'].actions[':actionId'].decision.$post({
       param: { ...managerParam(id), actionId: encodeURIComponent(actionId) },
-      json: { decision, ...(opts?.onlyIfStale ? { onlyIfStale: true } : {}), ...(opts?.choice ? { choice: opts.choice } : {}) },
+      json: { decision, ...(opts?.onlyIfStale ? { onlyIfStale: true } : {}), ...(opts?.choice ? { choice: opts.choice } : {}), ...(opts?.proposalChoice ? { proposalChoice: opts.proposalChoice } : {}) },
     }),
     managerPath(id, `/actions/${encodeURIComponent(actionId)}/decision`),
   )

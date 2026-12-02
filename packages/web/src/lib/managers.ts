@@ -3,6 +3,7 @@ import type {
   ManagerAccess,
   ManagerMessage,
   ManagerActionRequest,
+  ManagerActionDecisionInput,
   ManagerCommand as ContractManagerCommand,
   ManagerConfirm,
   ManagerProjects,
@@ -421,6 +422,46 @@ export function actionTitle(action: ManagerActionRequest): string {
     case 'add-job': return `Add job ${action.name}`
     case 'connector-call': return `${action.connectorName ?? action.connector}: ${action.tool}`
     case 'split': return `Move “${action.title}” out of ${action.goalTitle ?? 'its goal'}`
+    case 'goal-proposal': return goalProposalQuestion(action)
+  }
+}
+
+type GoalProposal = Extract<ManagerActionRequest, { type: 'goal-proposal' }>
+/** A goal proposal's pick; `keep` is its reject ("Keep it", "Not now"). */
+export type GoalProposalPick = NonNullable<ManagerActionDecisionInput['proposalChoice']> | 'keep'
+
+const short = (title: string) => (title.length > 34 ? `${title.slice(0, 33).trimEnd()}…` : title)
+
+/** The reply line's question (prototype `wcProposal`). */
+export function goalProposalQuestion(action: GoalProposal): string {
+  const goal = action.goalTitle ?? 'that goal'
+  switch (action.proposalKind) {
+    case 'add-to-goal': return `Add this to “${goal}”?`
+    case 'new-goal': return `Start a goal: “${action.title}”?`
+    case 'quick-task': return `Start “${action.title}” as a quick task?`
+    case 'complete-goal': return `Mark “${goal}” as done?`
+    case 'close-goal': return `Close “${goal}”?`
+  }
+}
+
+/** Its label in the reply line (prototype `rk`). */
+export function goalProposalLabel(action: GoalProposal): string {
+  if (action.proposalKind === 'new-goal') return 'New goal'
+  if (action.proposalKind === 'complete-goal') return 'Finish a goal'
+  if (action.proposalKind === 'close-goal') return 'Close a goal'
+  return 'Where this goes'
+}
+
+/** Its answers, recommended first (prototype `wcProposal` `opts`). */
+export function goalProposalOptions(action: GoalProposal): { pick: GoalProposalPick; label: string }[] {
+  const goal = action.goalTitle ? short(action.goalTitle) : undefined
+  const addTo = goal ? [{ pick: 'add-to-goal' as const, label: `Add to “${goal}”` }] : []
+  switch (action.proposalKind) {
+    case 'add-to-goal': return [...addTo, { pick: 'quick-task', label: 'Make it a quick task' }, { pick: 'new-goal', label: 'Start a new goal' }]
+    case 'new-goal': return [{ pick: 'new-goal', label: 'Start the goal and track it' }, ...addTo, { pick: 'quick-task', label: 'Just a quick task' }]
+    case 'quick-task': return [{ pick: 'quick-task', label: 'Start the quick task' }, ...addTo, { pick: 'new-goal', label: 'Make it a goal' }]
+    case 'complete-goal': return [{ pick: 'complete-goal', label: 'Mark it done' }, { pick: 'keep', label: 'Keep it open' }]
+    case 'close-goal': return [{ pick: 'close-goal', label: 'Close it' }, { pick: 'pause-goal', label: 'Pause it instead' }, { pick: 'keep', label: 'Keep it going' }]
   }
 }
 

@@ -27,6 +27,7 @@ export const goalPath = (workspaceId: string, goalId: string) => `${workspacePat
 export const goalSettingsPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/settings`
 export const newGoalPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals/new`
 export const routinesPath = (workspaceId: string) => `${workspacePath(workspaceId)}/routines`
+export const workspaceChatPath = (workspaceId: string) => `${workspacePath(workspaceId)}/chat`
 export const doneGoalsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/done`
 export const workspaceSettingsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/settings`
 
