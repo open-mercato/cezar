@@ -183,6 +183,15 @@ Not paired: a quiet icon that opens the pairing code. Paired: a small dot for it
 - status: decided
 So the whole page reads as an overview without clicking each goal.
 
+## wc-entry · How you reach the workspace chat
+- decision: Chat in the workspace page header (desktop and phone), with a dot when something is new; a quiet “Latest in chat” line under the say line when it asks or says something new; Continue in chat after you say something on the page
+- default: Header Chat button
+- options: Header Chat button
+- scenario: wc-entry
+- from: you (3 Dec, “so where will I access this chat?”)
+- status: decided
+Nothing shows when the chat is quiet. The sidebar stays names only.
+
 ## ws-page · Should the workspace page be the Brief?
 - answered: by you, 3 Dec (Brief, for now (to be improved later))
 - default: Brief
