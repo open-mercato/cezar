@@ -2893,6 +2893,103 @@ describe('ManagerEngine', () => {
       expect(await engine.propose(id, { action: { type: 'split', goalId: reviews.id, title: 'Logger', text: 'Also rename the logger' } })).toMatchObject({ status: 'pending' });
     });
 
+    describe('handoff cards (#uc=handoff)', () => {
+      const at = '2026-12-01T10:00:00.000Z';
+      const startedRuns = () => requests.filter((request) => request.method === 'POST' && request.path.endsWith('/runs'));
+      /** Triage reads alpha only; Delivery writes there. */
+      const setup = async () => {
+        const goals = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore: goals });
+        const triage = await create(engine, 0);
+        await engine.update(triage, { name: 'Triage', access: 'read' });
+        const delivery = await create(engine, 0);
+        await engine.update(delivery, { name: 'Delivery' });
+        const login = goals.create(triage, { title: 'Fix the login email bug' }, at);
+        const handoff = { type: 'handoff', goalId: login.id, projectId: 'alpha', title: 'Retry 451 answers in the mailer', text: 'A 451 from the mail provider drops the reset email instead of retrying it.' } as const;
+        return { goals, engine, triage, delivery, login, handoff };
+      };
+
+      it('raises a card for the workspace that can write there, and starts nothing before the user approves', async () => {
+        const { goals, engine, triage, delivery, login, handoff } = await setup();
+        const proposed = await engine.propose(triage, { action: { ...handoff, evidence: { projectId: 'alpha', runId: 'repro' } }, reason: 'Triage can only read alpha.' });
+        if ('error' in proposed) throw new Error(proposed.error);
+        expect(store.message(triage, proposed.actionId)).toMatchObject({ kind: 'action', status: 'pending', action: { type: 'handoff', workspaceId: delivery, workspaceName: 'Delivery', goalTitle: login.title } });
+        expect(startedRuns()).toHaveLength(0);
+        expect(goals.list(delivery)).toHaveLength(0);
+      });
+
+      it('approval starts the task in the target workspace, in a new goal linked back to the asking goal', async () => {
+        const { goals, engine, triage, delivery, login, handoff } = await setup();
+        const proposed = await engine.propose(triage, { action: handoff });
+        if ('error' in proposed) throw new Error(proposed.error);
+        await engine.decide(triage, proposed.actionId, 'approve');
+        const made = goals.list(delivery)[0]!;
+        expect(made).toMatchObject({ title: handoff.title, projects: ['alpha'], taskRefs: [{ projectId: 'alpha', runId: 'new-run' }], handedFrom: { workspaceId: triage, workspaceName: 'Triage', goalId: login.id } });
+        expect(startedRuns()).toHaveLength(1);
+        expect(goals.get(triage, login.id)?.handoffs).toEqual([expect.objectContaining({ workspaceId: delivery, goalId: made.id, projectId: 'alpha', runId: 'new-run' })]);
+        expect(store.message(triage, proposed.actionId)).toMatchObject({ status: 'done', action: { runId: 'new-run', resultGoalId: made.id } });
+        expect(goals.allMessages(triage, login.id).at(-1)).toMatchObject({ kind: 'notice', text: expect.stringContaining('Handed the fix to Delivery') });
+        expect(goals.allMessages(delivery, made.id).at(-1)).toMatchObject({ kind: 'notice', text: expect.stringContaining('Handed over by Triage') });
+      });
+
+      it('“Not now” dismisses it: nothing starts there and the goal carries on', async () => {
+        const { goals, engine, triage, delivery, login, handoff } = await setup();
+        const proposed = await engine.propose(triage, { action: handoff });
+        if ('error' in proposed) throw new Error(proposed.error);
+        await engine.decide(triage, proposed.actionId, 'reject');
+        expect(store.message(triage, proposed.actionId)).toMatchObject({ status: 'rejected' });
+        expect(startedRuns()).toHaveLength(0);
+        expect(goals.list(delivery)).toHaveLength(0);
+        expect(goals.get(triage, login.id)).toMatchObject({ status: 'active' });
+        expect(goals.get(triage, login.id)?.handoffs).toBeUndefined();
+        expect(goals.allMessages(triage, login.id).at(-1)).toMatchObject({ kind: 'notice', text: expect.stringContaining('carries on without the fix') });
+      });
+
+      it('no workspace can write there: refused with a reason to relay, and no card', async () => {
+        const { engine, triage, delivery, handoff } = await setup();
+        await engine.update(delivery, { access: 'read' });
+        const refused = await engine.propose(triage, { action: handoff });
+        expect(refused).toMatchObject({ status: 409, error: expect.stringContaining('no other workspace can write to alpha') });
+        expect(store.messages(triage).filter((message) => message.kind === 'action')).toHaveLength(0);
+      });
+
+      it('only a workspace that can write there may be named', async () => {
+        const { engine, triage, handoff } = await setup();
+        const reader = await create(engine, 0);
+        await engine.update(reader, { name: 'Docs', access: 'read' });
+        expect(await engine.propose(triage, { action: { ...handoff, workspaceId: reader } })).toMatchObject({ status: 409, error: expect.stringContaining('Docs cannot take it') });
+      });
+
+      it('a workspace that can write there is told to do the fix itself', async () => {
+        const { goals, engine, delivery, handoff } = await setup();
+        const own = goals.create(delivery, { title: 'Keep mail working' }, at);
+        const refused = await engine.propose(delivery, { action: { ...handoff, goalId: own.id } });
+        expect(refused).toMatchObject({ status: 409, error: expect.stringContaining('do the fix yourself') });
+        expect(store.messages(delivery).filter((message) => message.kind === 'action')).toHaveLength(0);
+      });
+
+      it('one open card per goal and workspace: a repeat updates it', async () => {
+        const { engine, triage, handoff } = await setup();
+        const first = await engine.propose(triage, { action: handoff });
+        if ('error' in first) throw new Error(first.error);
+        const again = await engine.propose(triage, { action: { ...handoff, text: 'It is a 451: retry it with a backoff.' }, reason: 'Found the code path.' });
+        expect(again).toEqual({ actionId: first.actionId, status: 'pending', updated: true });
+        const cards = store.messages(triage).filter((message) => message.kind === 'action' && message.status === 'pending');
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ reason: 'Found the code path.', action: { text: 'It is a 451: retry it with a backoff.' } });
+      });
+
+      it('the manager cannot stamp an approval itself: result fields are dropped at proposal', async () => {
+        const { goals, engine, triage, delivery, handoff } = await setup();
+        const proposed = await engine.propose(triage, { action: { ...handoff, runId: 'forged', resultGoalId: 'forged' } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        const card = store.message(triage, proposed.actionId);
+        expect(card?.kind === 'action' ? card.action : undefined).not.toHaveProperty('runId');
+        expect(card?.kind === 'action' ? card.action : undefined).not.toHaveProperty('resultGoalId');
+        expect(goals.list(delivery)).toHaveLength(0);
+      });
+    });
+
     describe('workspace chat goal proposals (WORKSPACE-CHAT.md)', () => {
       const setup = async () => {
         const goals = new GoalsStore(() => {});

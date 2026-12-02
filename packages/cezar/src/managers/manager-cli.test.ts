@@ -124,6 +124,26 @@ describe('cez manager', () => {
     expect(outside.errors.at(-1)).toContain('name the goal with --goal');
   });
 
+  it('propose-handoff proposes a handoff card from the goal chat and relays the server\'s refusal (#uc=handoff)', async () => {
+    const { run, calls, logs, errors } = harness({ CEZ_GOAL_ID: 'login' });
+    expect(await run('propose-handoff', '--project', 'storefront', '--text', 'A 451 drops the reset email.\nRetry it.', '--task', 'repro', '--reason', 'read-only here')).toBe(0);
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { action: { type: 'handoff', goalId: 'login', projectId: 'storefront', title: 'A 451 drops the reset email.', text: 'A 451 drops the reset email.\nRetry it.', evidence: { projectId: 'storefront', runId: 'repro' } }, reason: 'read-only here' } });
+    expect(logs.at(-1)).toContain('you cannot approve it yourself');
+    expect(await run('propose-handoff', '--project', 'storefront', '--to', 'delivery', '--title', 'Mailer retry', '--text', 'x')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ action: { type: 'handoff', goalId: 'login', projectId: 'storefront', title: 'Mailer retry', text: 'x', workspaceId: 'delivery' } });
+    expect(await run('propose-handoff', '--text', 'x')).toBe(1);
+    expect(errors.at(-1)).toContain('--project');
+    const outside = harness();
+    expect(await outside.run('propose-handoff', '--project', 'storefront', '--text', 'x')).toBe(1);
+    expect(outside.errors.at(-1)).toContain('name the goal with --goal');
+  });
+
+  it('has no command that decides a card: approving stays with the user', async () => {
+    const { run, calls } = harness({ CEZ_GOAL_ID: 'login' });
+    for (const word of ['approve', 'decide', 'decision']) expect(await run(word, 'a1')).toBe(2);
+    expect(calls.some((call) => call.url.includes('/decision'))).toBe(false);
+  });
+
   it('merge only ever proposes', async () => {
     const { run, calls, logs } = harness();
     expect(await run('merge', '--project', 'alpha', '4', '--reason', 'green')).toBe(0);

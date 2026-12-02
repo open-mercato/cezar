@@ -108,6 +108,7 @@ const ACTION_LABEL: Record<ManagerActionRequest['type'], 'merge' | 'automation' 
   'connector-call': 'connector',
   split: undefined,
   'goal-proposal': undefined,
+  handoff: undefined,
 };
 
 export function managerActionLabel(action: Pick<ManagerActionRequest, 'type'>): 'merge' | 'automation' | 'job' | 'connector' | undefined {

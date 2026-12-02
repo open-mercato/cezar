@@ -551,6 +551,32 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     targetTitle: z.string().max(160).optional(),
   }),
   /**
+   * A goal manager's handoff (#uc=handoff, OPEN-QUESTIONS nv-handoff-card): a fix in a project its own
+   * workspace cannot write to, offered to `workspaceId`, which can. It only proposes; approval starts it
+   * there as a new goal with one task, linked back to `goalId`. One open card per goal and workspace.
+   */
+  z.object({
+    type: z.literal('handoff'),
+    /** The asking goal, in the proposing workspace. */
+    goalId: splitGoalId,
+    /** The project the fix is in. Its asking workspace cannot write there. */
+    projectId: boundedId,
+    /** The workspace that takes it; absent on the tool call when only one can write there. */
+    workspaceId: managerIdSchema.optional(),
+    /** The new goal's title in that workspace. */
+    title: z.string().trim().min(1).max(160),
+    /** What was found and what the fix is: the new task's objective. */
+    text: z.string().trim().min(1).max(20_000),
+    /** The task that found it: the card's "See what I found". */
+    evidence: z.object({ projectId: boundedId, runId: boundedId }).optional(),
+    /** Stamped by the server at proposal: what the card shows. */
+    workspaceName: z.string().max(200).optional(),
+    goalTitle: z.string().max(160).optional(),
+    /** Stamped on approval: the task and the goal it started in `workspaceId`. */
+    runId: boundedId.optional(),
+    resultGoalId: splitGoalId.optional(),
+  }),
+  /**
    * The workspace chat's proposal (WORKSPACE-CHAT.md, #uc=wc-chat, wcj-bug, wcj-idea, wcj-drop, wcj-shipped, wcj-follow, wcj-log, wcj-multi, wcj-move, route, handoff):
    * where a message that starts or describes work goes, asked in the reply line. Written by cezar on the
    * user's message, never by the agent; nothing happens until the user picks (`proposalChoice`).
@@ -1087,6 +1113,8 @@ export const managerProposeActionResponseSchema = z.object({
   replaced: z.array(z.string()).optional(),
   /** Other managers whose chats already wait on a card for the same PR or automation. */
   alsoWaitingIn: z.array(z.string()).optional(),
+  /** A repeat handoff for the same goal and workspace: the waiting card took the new words, no new card. */
+  updated: z.literal(true).optional(),
 });
 
 export const managerTaskDetailQuerySchema = z.object({

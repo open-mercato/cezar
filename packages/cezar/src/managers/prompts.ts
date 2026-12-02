@@ -125,6 +125,9 @@ export function splitGuidance(goal: Goal, nudge: SplitNudge): string {
 If it fits this goal after all, propose nothing and do not mention the check. One open split per goal at most.`;
 }
 
+/** #uc=handoff: a fix this workspace cannot write goes to one that can, only through the user's card. */
+const HANDOFF_GUIDANCE = `When this goal needs a fix in a project this workspace cannot write to (read-only, or not connected), offer it to a workspace that can, as part of your reply: cez-manager propose-handoff --project <id> --file files/<name>.md (what you found and what the fix is) --title "<a short goal title>" [--task <run that found it>] [--to <workspace id>] --reason "<one line>". The user approves it on the card; you cannot. When cezar refuses because no workspace can write there, say so in this chat instead; when it refuses because this workspace can, do the fix yourself.`;
+
 export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge): string {
   const details: string[] = [
     `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
@@ -144,7 +147,7 @@ export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = 
   const ids = messageIds.length > 0 ? `(message id${messageIds.length > 1 ? 's, oldest first' : ''}: ${messageIds.join(', ')})\n` : '';
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
-  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n\n${check}${ids}${turnMarker('chat')}\n${text}`;
+  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n\n${check}${ids}${turnMarker('chat')}\n${text}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {
