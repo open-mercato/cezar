@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
-import { ReferenceChip, useCloseReferenceCard } from './reference-chip'
+import { middleEllipsis, ReferenceChip, useCloseReferenceCard } from './reference-chip'
 import { REFERENCE_CONFLICT, REFERENCE_STATUS } from '@/lib/reference-status'
 
 beforeAll(() => {
@@ -347,5 +347,39 @@ describe('the conflict chip’s offered action', () => {
     await waitFor(() => expect(panelText()).toContain(REFERENCE_STATUS.ready.hint))
     expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
     expect(onMount).not.toHaveBeenCalled()
+  })
+})
+
+describe('the chip card stays inside its box and the screen', () => {
+  const LONG = { kind: 'PR' as const, number: 466, url: 'https://github.com/shopware/SwagPlatformSecurity/pull/466' }
+
+  it('cuts a long URL in the middle, keeps the host and the number, and carries the whole URL in its title', async () => {
+    render(<ReferenceChip reference={LONG} taskTitle="t" status="ready" />)
+    fireEvent.focus(screen.getByRole('link'))
+    const line = await waitFor(() => {
+      const found = document.querySelector('[data-slot="reference-card-url"]')
+      expect(found).toBeTruthy()
+      return found!
+    })
+    expect(line.getAttribute('title')).toBe(LONG.url)
+    expect(line.textContent!.length).toBeLessThanOrEqual(42)
+    expect(line.textContent).toMatch(/^github\.com\/shopware.*….*pull\/466$/)
+    expect(line.className).toContain('overflow-hidden')
+  })
+
+  it('caps the card at the viewport width and wraps its words', async () => {
+    render(<ReferenceChip reference={LONG} taskTitle="t" status="ready" />)
+    fireEvent.focus(screen.getByRole('link'))
+    await waitFor(() => expect(document.querySelector('[data-slot="reference-status-card"]')).toBeTruthy())
+    const card = document.querySelector('[data-slot="reference-status-card"]')!
+    expect(card.className).toContain('max-w-[calc(100vw-1rem)]')
+    expect(card.className).toContain('wrap-anywhere')
+  })
+
+  it('middleEllipsis leaves a short text alone and never exceeds the limit', () => {
+    expect(middleEllipsis('github.com/o/r/pull/1', 42)).toBe('github.com/o/r/pull/1')
+    const cut = middleEllipsis('github.com/shopware/SwagPlatformSecurity/pull/466', 30)
+    expect(cut).toHaveLength(30)
+    expect(cut.endsWith('pull/466')).toBe(true)
   })
 })
