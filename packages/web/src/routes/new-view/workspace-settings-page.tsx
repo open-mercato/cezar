@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
@@ -378,20 +379,19 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
               )
             })}
             {!isAllProjects && availableToAdd.length > 0 ? (
-              <select
-                aria-label="Add a project"
-                value=""
-                disabled={update.isPending}
-                onChange={(event) => addProject(event.target.value)}
-                className="h-9 rounded-md border border-border bg-card px-2.5 text-ui text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-              >
-                <option value="">Add a project…</option>
-                {availableToAdd.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </select>
+              // An action picker: it never holds a value, so its placeholder shows again after each pick.
+              <Select value="" onValueChange={addProject} disabled={update.isPending}>
+                <SelectTrigger aria-label="Add a project" className="w-full">
+                  <SelectValue placeholder="Add a project…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {availableToAdd.map((project) => (
+                    <SelectItem key={project.id} value={project.id}>
+                      {project.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             ) : null}
           </div>
         </SettingsBlock>
