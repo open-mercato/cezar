@@ -850,3 +850,11 @@ User report: goal "Shepherd telemetry PRs into the merge queue" listed four merg
 - scenario: rail-select
 - from: cez/new-view (task 36e5ee88)
 - status: open
+
+## nv-chat-card-menu · Should chat cards (task, PR, question cards) get a row menu?
+- default: No. Phone long-press opens a menu only on rows that have a desktop menu: sidebar workspaces and goals, phone workspace and goal rows, Tasks tab rows, routine rows, goal rail task and PR rows. Chat cards have no desktop menu, so a hold on them does nothing.
+- options: No menu on chat cards | Give task and PR cards the rail task's menu (open, merge question, pull request)
+- scenario: full
+- from: cez/new-view (task 7f7fe77c)
+- status: open
+User report: "In phone version context menu is not working". Cards were named in the request, but there was no existing menu to reuse, and the brief said not to build a second one.
