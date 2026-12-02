@@ -1493,6 +1493,32 @@ describe('ManagerEngine', () => {
       expect(backend.specs[0]?.userPrompt).toContain(`(message id: ${user?.id})`);
     });
 
+    it('a goal chat takes pictures and files: the goal turn sees them, and delegating copies them byte for byte', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Fix the checkout' }, '2026-12-01T10:00:00.000Z');
+      const png = { mediaType: 'image/png', data: Buffer.from('fake-png').toString('base64'), name: 'shot.png' };
+      backend.scripts.push({ hold: true });
+      const sent = engine.sendGoalMessage(id, goal.id, 'This is what I see', undefined, [png, pdf]);
+      if ('error' in sent) throw new Error(sent.error);
+      expect(sent).toMatchObject({ kind: 'user', attachments: [{ mediaType: 'image/png', name: 'shot.png' }, { mediaType: 'application/pdf', name: 'notes.pdf' }] });
+      // Stored with the workspace chat's files: the one attachments route serves both.
+      for (const file of (sent.kind === 'user' ? sent.attachments : undefined) ?? []) expect(existsSync(join(store.attachmentsDir(id), file.file))).toBe(true);
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(backend.specs[0]?.images).toHaveLength(1);
+      expect(backend.specs[0]?.userPrompt).toContain('Attached files, which you can open with Read:');
+      expect(backend.specs[0]?.userPrompt).toContain(store.attachmentsDir(id));
+      const created = await engine.createTask(id, { projectId: 'alpha', task: 'Fix what the screenshot shows', fromMessage: 'last' });
+      backend.open[0]?.finish();
+      if ('error' in created) throw new Error(created.error);
+      expect(created.forwarded).toEqual({ messageId: sent.id, chars: 'This is what I see'.length, attachments: 2 });
+      expect(runsBody()?.images).toEqual([
+        { mediaType: 'image/png', data: png.data, name: 'shot.png' },
+        { mediaType: 'application/pdf', data: pdf.data, name: 'notes.pdf' },
+      ]);
+    });
+
     it('task say forwards an earlier message by id, and a finished task is continued with it', async () => {
       const engine = makeEngine({
         request: async (path, init) => {

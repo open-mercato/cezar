@@ -1403,7 +1403,7 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = []): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
@@ -1414,9 +1414,11 @@ export class ManagerEngine {
     const card = askId === undefined ? undefined : goalsStore.message(id, goalId, askId);
     if (card && card.kind === 'assistant' && card.ask) {
       if (!openAsk(card)) return { error: 'question already closed', status: 409 };
-      this.publishGoal(id, goalId, { ...card, askAnswer: text }, true);
+      this.publishGoal(id, goalId, { ...card, askAnswer: text || 'Sent attachments' }, true);
     }
     const seq = goalsStore.nextSeq(id, goalId);
+    // Stored beside the workspace chat's files: one attachments route serves both, and a delegation copies them.
+    const files = attachments.map((attachment) => this.deps.store.saveAttachment(id, attachment, seq));
     const messageId = randomUUID();
     const written = this.publishGoal(
       id,
@@ -1428,10 +1430,14 @@ export class ManagerEngine {
         kind: 'user',
         sourceTasks: taskSources(text),
         text,
+        ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
       },
       true,
     );
-    this.enqueue(id, { kind: 'chat', goalId, text, images: [], paths: [], messageIds: [messageId] });
+    const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
+      ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
+      : []));
+    this.enqueue(id, { kind: 'chat', goalId, text, images, paths: files.map((file) => file.path), messageIds: [messageId] });
     return written;
   }
 
@@ -1731,7 +1737,7 @@ export class ManagerEngine {
         turn.goalId = item.goalId;
         turn.sourceTasks = taskSources(item.text);
         const split = await this.splitNudge(id, manager, goal, item.text);
-        await this.visibleTurn(id, manager, goalChatPrompt(goal, item.text, item.messageIds, split), 'chat', turn, undefined, item);
+        await this.visibleTurn(id, manager, goalChatPrompt(goal, item.text, item.messageIds, split, item.paths), 'chat', turn, undefined, item);
         return;
       }
       // Only the session the user talks to needs them, and only a turn that landed has heard them.
@@ -3541,7 +3547,10 @@ export class ManagerEngine {
   /** The user's own chat message, read off the log: `fromMessage` copies it verbatim, attachments too. */
   private forwardOf(id: string, ref: string): Forward | ManagerRefusal {
     const { store } = this.deps;
-    const newestFirst = [...store.messages(id)].reverse();
+    // A goal turn answers the goal's own chat: its messages come first, then the workspace's.
+    const goalId = this.runtimes.get(id)?.active?.goalId;
+    const goalMessages = goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : [];
+    const newestFirst = [...goalMessages.slice().reverse(), ...[...store.messages(id)].reverse()];
     const wanted = ref === 'last' ? this.runtimes.get(id)?.active?.messageIds?.at(-1) : ref;
     const message = wanted ? newestFirst.find((candidate) => candidate.id === wanted) : newestFirst.find((candidate) => candidate.kind === 'user');
     if (message?.kind !== 'user') return { error: ref === 'last' ? 'there is no user message to forward' : `no user message ${ref} in this chat`, status: 404 };

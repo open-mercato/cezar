@@ -96,6 +96,28 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it('a goal message carries pictures and files to the engine, read like the workspace chat’s', async () => {
+    const goal = goalsStore.create('m1', { title: 'Fix checkout' }, '2026-12-01T09:00:00.000Z');
+    const handed: unknown[] = [];
+    const png = { mediaType: 'image/png', data: Buffer.from('png').toString('base64'), name: 'shot.png' };
+    app = goalsRoutinesRoutes({
+      requireManagers: async (_c, next) => { await next(); },
+      managerStore,
+      goalsStore,
+      projectSources: async () => [],
+      setAutomationEnabled: async () => false,
+      readAttachments: (entries) => entries.map((entry) => ('data' in entry ? entry : { mediaType: 'image/png', data: 'staged' })),
+      sendGoalMessage: (_managerId, _goalId, text, _askId, attachments) => {
+        handed.push(attachments);
+        return { id: 'u1', seq: 0, at: '2026-12-01T09:00:00.000Z', kind: 'user', text };
+      },
+    });
+    const post = (body: unknown) => jsonReq(`/workspace/managers/m1/goals/${goal.id}/messages`, { method: 'POST', body });
+    expect((await post({ text: '', images: [png] })).status).toBe(201);
+    expect(handed).toEqual([[png]]);
+    expect((await post({ text: '' })).status).toBe(400);
+  });
+
   it('supports goal CRUD, linking tasks & routines, pausing/resuming routines, memory, chat, and unified routines', async () => {
     const created = await jsonReq('/workspace/managers/m1/goals', {
       method: 'POST',
