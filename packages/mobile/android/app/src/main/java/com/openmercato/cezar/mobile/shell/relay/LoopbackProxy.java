@@ -369,7 +369,7 @@ public final class LoopbackProxy implements Closeable {
     private boolean exchange(Socket socket, InputStream in, OutputStream out, ProxyRequest request) throws IOException {
         BundleCache.Kind kind = cache == null ? BundleCache.Kind.NONE
                 : BundleCache.kindOf(request.method, request.target, request.header("sec-fetch-dest"), request.header("accept"));
-        if (kind != BundleCache.Kind.NONE) {
+        if (kind != BundleCache.Kind.NONE && BundleCache.mayReuse(request.headers)) {
             BundleCache.Entry hit = cache.get(kind, request.target);
             if (hit != null) {
                 // The shell paints at once; a newer one is fetched behind it, once the session is up.

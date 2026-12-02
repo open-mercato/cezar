@@ -95,6 +95,7 @@ import {
   setSelfUpdateChannel,
   applySelfUpdate,
   scheduleSelfUpdate,
+  restartCezar,
   cancelScheduledSelfUpdate,
   checkSkillsUpdate,
   applySkillsUpdate,
@@ -2142,6 +2143,14 @@ export function useScheduleSelfUpdate() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (version: string) => scheduleSelfUpdate(version),
+    onSuccess: (state) => queryClient.setQueryData(workspaceQueryKeys.selfUpdate, state),
+  })
+}
+
+export function useRestartCezar() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (opts?: { whenIdle?: boolean }) => restartCezar(opts),
     onSuccess: (state) => queryClient.setQueryData(workspaceQueryKeys.selfUpdate, state),
   })
 }
