@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { managerProjectBranchesSchema, type ApplySetupInput, type Goal, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { GoalsStore } from './goals-store.ts';
-import { applySetup, markSetupFresh, planSetup, readSetupRecord, undoSetup, type SetupProject } from './new-view-setup.ts';
+import { applySetup, markSetupFresh, planSetup, readSetupRecord, recordSortApplied, undoSetup, type SetupProject } from './new-view-setup.ts';
 
 const NOW = new Date('2026-12-01T12:00:00.000Z');
 const AT = NOW.toISOString();
@@ -180,6 +180,17 @@ describe('new view first-visit setup (F7)', () => {
     expect(goals.get('m1', own.id)).toBeDefined();
     expect(readSetupRecord()).toMatchObject({ created: [] });
     expect(readSetupRecord().status).toBeUndefined();
+  });
+
+  it('undo removes a goal holding only cezar notes and reopens the workspaces the sort closed (#2616 review)', async () => {
+    const goal = goals.create('m1', { title: 'Nightly' }, AT);
+    goals.appendQuietNote('m1', goal.id, 'Nightly belongs to this goal now.', AT);
+    recordSortApplied([{ managerId: 'm1', goalId: goal.id }], new Date(AT), { filedGoals: 0, closedWorkspaces: 1 }, ['m2']);
+    const reopenWorkspace = vi.fn();
+    const undone = await undoSetup({ goalsStore: goals, manager: () => makeManager(), resumeRoutines: async () => [], reopenWorkspace });
+    expect(undone).toMatchObject({ removed: 1, kept: 0 });
+    expect(reopenWorkspace).toHaveBeenCalledWith('m2');
+    expect(readSetupRecord().closedManagerIds).toBeUndefined();
   });
 
   it('accepts only branch-shaped projectBranches values', () => {
