@@ -131,18 +131,25 @@ export function useLongPress({
   const onContextMenu = useCallback(
     (event: MouseEvent<HTMLElement>) => {
       event.preventDefault()
+      // A touch press still holding may leave a click behind; a right-click or the Menu key never does.
+      const holding = timer.current !== null
       cancel()
       // The hold timer may already have opened it (Android sends contextmenu AFTER the hold);
       // once per press is enough.
       if (fired.current) return
-      fired.current = true
+      if (holding) fired.current = true
       latest.current.onLongPress()
     },
     [cancel],
   )
 
+  /** Only the click a hold leaves on the row itself, never one from the portaled menu, which React
+   *  bubbles through this row. */
+  const swallows = (event: MouseEvent<HTMLElement>) =>
+    fired.current && event.currentTarget.contains(event.target as Node)
+
   const onClickHandler = useCallback((event: MouseEvent<HTMLElement>) => {
-    if (fired.current) {
+    if (swallows(event)) {
       fired.current = false
       event.preventDefault()
       return
@@ -151,7 +158,7 @@ export function useLongPress({
   }, [])
 
   const onClickCapture = useCallback((event: MouseEvent<HTMLElement>) => {
-    if (!fired.current) return
+    if (!swallows(event)) return
     fired.current = false
     // Both: the router's handler never runs, and the anchor's native navigation is cancelled.
     event.preventDefault()
