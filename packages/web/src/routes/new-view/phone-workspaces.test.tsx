@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
+const SHIP_IT = { id: 'g1', title: 'Ship it', kind: 'once', status: 'active', waitingTaskCount: 0, updatedAt: '2026-12-01T09:05:00Z' }
+const goalsMock = vi.hoisted(() => ({ extra: [] as unknown[] }))
 vi.mock('@/api/goals', () => ({
-  useGoals: () => ({ data: { goals: [{ id: 'g1', title: 'Ship it', kind: 'once', status: 'active', waitingTaskCount: 0, updatedAt: '2026-12-01T09:05:00Z' }] } }),
+  useGoals: () => ({ data: { goals: [SHIP_IT, ...goalsMock.extra] } }),
   useWorkspaceRoutines: () => ({ data: undefined }),
   goalQueryKeys: { list: (id: string) => ['goals', id] },
 }))
@@ -22,7 +24,10 @@ vi.mock('./new-view-pill', () => ({ NewViewPill: () => null }))
 
 import { goalNextLine, goalRowTime, PhoneWorkspaces } from './phone-workspaces'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  goalsMock.extra = []
+})
 
 function Where() {
   return <output data-testid="where">{useLocation().pathname}</output>
@@ -120,6 +125,48 @@ describe('PhoneWorkspaces', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  // Finger-sized rows: ≥ 44px (Tailwind min-h-11) in every density, the trailing ⋯ a 44px tap of its own.
+  const MIN_TAP = /\bmin-h-(1[1-9]|\[(4[4-9]|[5-9]\d)px\])\b/
+  it('keeps workspace, goal and Done rows at least 44px tall even when dense, with 44px ⋯ taps', () => {
+    goalsMock.extra = [
+      ...Array.from({ length: 12 }, (_, i) => ({ ...SHIP_IT, id: `x${i}`, title: `Goal ${i}` })),
+      { ...SHIP_IT, id: 'd1', title: 'Old', status: 'done' },
+    ]
+    const many = Array.from({ length: 10 }, (_, i) => workspace(`m${i}`, `Space ${i}`))
+    render(<PhoneWorkspaces workspaces={many} />, { wrapper: Wrapper })
+    const goals = document.querySelector('[data-slot="phone-goals"]')
+    expect(goals?.hasAttribute('data-dense')).toBe(true)
+    for (const row of document.querySelectorAll('[data-slot="phone-workspace"]')) {
+      expect(row.hasAttribute('data-dense')).toBe(true)
+      expect(row.querySelector('button[aria-expanded]')?.className).toMatch(MIN_TAP)
+      expect(row.querySelector('[data-slot="row-menu-trigger"]')?.className).toMatch(/\bsize-11\b/)
+      expect(row.querySelector('[data-slot="phone-workspace-open"]')?.className).toMatch(/\bsize-11\b/)
+    }
+    for (const row of document.querySelectorAll('[data-slot="phone-goal"]')) expect(row.className).toMatch(MIN_TAP)
+    expect(screen.getByRole('link', { name: /Done/ }).className).toMatch(MIN_TAP)
+    expect(screen.getByRole('button', { name: 'More for Goal 3' }).className).toMatch(/\bsize-11\b/)
+  })
+
+  it('a tap on a goal row\'s ⋯ opens its sheet and never navigates', () => {
+    render(<PhoneWorkspaces workspaces={[workspace('m1', 'Alpha')]} />, { wrapper: Wrapper })
+    const more = screen.getByRole('button', { name: 'More for Ship it' })
+    expect(more.closest('a')).toBeNull()
+    fireEvent.pointerDown(more, { button: 0, pointerType: 'touch' })
+    fireEvent.pointerUp(more, { pointerType: 'touch' })
+    fireEvent.click(more)
+    expect(screen.getByTestId('where').textContent).toBe('/')
+    expect(screen.getByRole('menuitem', { name: 'Goal settings' })).toBeTruthy()
+  })
+
+  it('a tap on a workspace row\'s ⋯ opens its menu without toggling the row', () => {
+    render(<PhoneWorkspaces workspaces={[workspace('m1', 'Alpha'), workspace('m2', 'Beta')]} />, { wrapper: Wrapper })
+    const toggle = screen.getByRole('button', { name: /^Beta/ })
+    fireEvent.click(screen.getByRole('button', { name: 'More for Beta' }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByTestId('where').textContent).toBe('/')
+    expect(screen.getByRole('menuitem', { name: 'Workspace settings' })).toBeTruthy()
   })
 
   it('a long-press on a workspace row opens the workspace menu and does not toggle the row', () => {
