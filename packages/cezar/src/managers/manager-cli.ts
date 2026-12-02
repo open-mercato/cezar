@@ -288,6 +288,8 @@ function parse<O extends Options>(key: string, args: string[], options: O, allow
   }
 }
 
+const goalLine = (goal: { id: string; title: string }) => `filed under goal “${goal.title}” (${goal.id}): it shows in that goal's Tasks`;
+
 /** A compact listing's size: past it, the rest is counted, not printed. */
 const OUTPUT_CHARS = 8_000;
 
@@ -609,6 +611,7 @@ export async function runManagerCommand(
           io.log(`[[task:${created.projectId}/${created.runId}]]`);
           if (created.forwarded) io.log(forwardedLine(created.forwarded));
           if (created.notice) io.log(created.notice);
+          if (created.goal) io.log(goalLine(created.goal));
           if (created.agent) {
             const { agent } = created;
             io.log(`agent: --runner ${agent.runner}${agent.agentProfile ? ` --account ${agent.agentProfile}` : ' (automatic account)'} — ${agent.label}; ${agent.reason}`);
@@ -674,10 +677,12 @@ export async function runManagerCommand(
           const [runId, ...extra] = positionals;
           if (!runId || extra.length > 0) fail(`usage: cez manager task ${sub} [--project <id>] <run>`);
           const projectId = await projectForRun(values.project, runId);
-          await call<ManagerFollowTaskResponse>('/follows', { method: 'POST', body: { projectId, runId, follow: sub === 'follow' } });
+          const followed = await call<ManagerFollowTaskResponse>('/follows', { method: 'POST', body: { projectId, runId, follow: sub === 'follow' } });
           io.log(sub === 'follow'
             ? `following ${runId}: cezar posts its card here when it finishes, fails or needs the user, then wakes you`
             : `no longer following ${runId}`);
+          if (followed.notice) io.log(followed.notice);
+          if (followed.goal) io.log(goalLine(followed.goal));
           return 0;
         }
         // `task cancel` on an older cockpit, or a typo, must not be read as a run id.

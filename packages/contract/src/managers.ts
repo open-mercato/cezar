@@ -1029,6 +1029,8 @@ export const managerCreateTaskResponseSchema = z.object({
   }).optional(),
   /** An explicit account that is out of limits, naming an allowed one with capacity. */
   warning: z.string().optional(),
+  /** The goal the task was filed under: the goal chat the turn replies in, or `goalId`. */
+  goal: z.object({ id: z.string(), title: z.string() }).optional(),
 });
 export type ManagerCreateTaskResponse = z.infer<typeof managerCreateTaskResponseSchema>;
 
@@ -1057,7 +1059,15 @@ export const managerFollowTaskInputSchema = z.object({
 });
 export type ManagerFollowTaskInput = z.infer<typeof managerFollowTaskInputSchema>;
 
-export const managerFollowTaskResponseSchema = z.object({ projectId: z.string(), runId: z.string(), following: z.boolean() });
+export const managerFollowTaskResponseSchema = z.object({
+  projectId: z.string(),
+  runId: z.string(),
+  following: z.boolean(),
+  /** The goal a followed task was filed under, as for `task create`. */
+  goal: z.object({ id: z.string(), title: z.string() }).optional(),
+  /** Why it was not filed under the goal (e.g. the goal's link limit). */
+  notice: z.string().optional(),
+});
 export type ManagerFollowTaskResponse = z.infer<typeof managerFollowTaskResponseSchema>;
 
 export const managerTaskMessageResponseSchema = z.object({

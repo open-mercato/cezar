@@ -2418,14 +2418,33 @@ export class ManagerEngine {
 
   // ---- followed tasks (spec § Followed tasks) --------------------------------------------
 
+  /** The goal a task the manager starts or follows joins: the goal chat this turn replies in. */
+  private taskGoal(id: string): Goal | undefined {
+    const goalId = this.runtimes.get(id)?.active?.goalId;
+    return goalId ? this.deps.goalsStore?.get(id, goalId) : undefined;
+  }
+
+  /** Files the task under `goal`; a line for the agent when it could not. */
+  private fileUnderGoal(id: string, goal: Goal | undefined, projectId: string, runId: string): string | undefined {
+    if (!goal || !this.deps.goalsStore) return undefined;
+    const linked = this.deps.goalsStore.linkTask(id, goal.id, { projectId, runId }, this.iso());
+    if (!linked) return `not filed under goal ${goal.id}: it is gone`;
+    if ('error' in linked) return `not filed under goal “${goal.title}”: ${linked.error}`;
+    return undefined;
+  }
+
   /** `cez-manager task follow|unfollow`; `task create` follows on its own. */
-  async followTask(id: string, input: { projectId: string; runId: string; follow?: boolean }): Promise<{ projectId: string; runId: string; following: boolean } | ManagerRefusal> {
+  async followTask(id: string, input: { projectId: string; runId: string; follow?: boolean }): Promise<{ projectId: string; runId: string; following: boolean; goal?: { id: string; title: string }; notice?: string } | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
     const following = input.follow !== false;
     if (following && !scope.source?.runs().some((run) => run.id === input.runId)) return { error: 'task not found', status: 404 };
-    if (following) this.recordFollow(id, input.projectId, input.runId, this.iso(), false);
-    else {
+    if (following) {
+      this.recordFollow(id, input.projectId, input.runId, this.iso(), false);
+      const goal = this.taskGoal(id);
+      const notice = this.fileUnderGoal(id, goal, input.projectId, input.runId);
+      return { projectId: input.projectId, runId: input.runId, following, ...(goal && !notice ? { goal: { id: goal.id, title: goal.title } } : {}), ...(notice ? { notice } : {}) };
+    } else {
       this.deps.store.updateState(id, (state) => {
         const key = followKey(input.projectId, input.runId);
         const { [key]: gone, ...follows } = state.follows;
@@ -3733,10 +3752,18 @@ export class ManagerEngine {
     return { text, ...(forward ? { forward } : {}) };
   }
 
-  /** `retry`: the task being retried — its pair ranks first while still allowed, and its model and effort stay only on its runner. */
-  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+  /** `retry`: the task being retried — its pair ranks first while still allowed, and its model and effort stay only on its runner.
+   *  `fileInGoal: false`: a caller that files the task itself (handoffs, workspace-chat proposals). */
+  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }, fileInGoal = true): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
+    const goal = fileInGoal ? this.taskGoal(id) : undefined;
+    /** Files the task under the turn's goal; the response names the goal, or why it was not filed. */
+    const filed = (runId: string, notice?: string): Pick<ManagerCreateTaskResponse, 'goal' | 'notice'> => {
+      const missed = this.fileUnderGoal(id, goal, input.projectId, runId);
+      const said = [notice, missed].filter(Boolean).join('; ');
+      return { ...(goal && !missed ? { goal: { id: goal.id, title: goal.title } } : {}), ...(said ? { notice: said } : {}) };
+    };
     const readOnly = managerAccessOf(scope.manager, input.projectId) === 'read';
     if (readOnly) {
       if (input.dispatch || (input.workflow && input.workflow !== 'quick-task')) {
@@ -3931,7 +3958,7 @@ export class ManagerEngine {
             projectId: input.projectId,
             runId: existing.id,
             ...(forward ? { forwarded: forward.forwarded } : {}),
-            notice: `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`,
+            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`),
           };
         }
       }
@@ -3978,7 +4005,7 @@ export class ManagerEngine {
       projectId: input.projectId,
       runId: run.id,
       ...(forward ? { forwarded: forward.forwarded } : {}),
-      ...(dispatchIgnored || effortNote ? { notice: [dispatchIgnored && `dispatch ignored: ${input.projectId} runs tasks in place`, effortNote].filter(Boolean).join('; ') } : {}),
+      ...filed(run.id, [dispatchIgnored && `dispatch ignored: ${input.projectId} runs tasks in place`, effortNote].filter(Boolean).join('; ') || undefined),
       agent: {
         runner: choice.chosen.runner,
         ...(choice.chosen.agentProfile !== undefined ? { agentProfile: choice.chosen.agentProfile } : {}),
@@ -4436,7 +4463,7 @@ export class ManagerEngine {
       title: action.title,
       // The words were the asking manager's and the user approved them on the card.
       allowPlaceholder: true,
-    });
+    }, undefined, false);
     if ('error' in created) return { ok: false, result: created.error };
     const made = goals.create(target.id, { title: action.title, kind: 'once', purpose: action.text.slice(0, 2000), projects: [action.projectId] }, at);
     goals.linkHandoff(target.id, made.id, { handedFrom: { workspaceId: id, workspaceName: manager.name.slice(0, 200), goalId: asking.id, goalTitle: asking.title } }, at);
@@ -4516,7 +4543,7 @@ export class ManagerEngine {
       if (!projectId) return { ok: false, result: 'This workspace has no project to run a task in.' };
       // A pasted failure is the task's evidence, not its instruction.
       const task = action.failure ? `Investigate this failure and fix it:\n\n${said}` : said;
-      const created = await this.createTask(id, { projectId, task, title: action.title });
+      const created = await this.createTask(id, { projectId, task, title: action.title }, undefined, false);
       if ('error' in created) return { ok: false, result: created.error };
       const started = { ...action, projectId, runId: created.runId };
       const linked = goals.linkTask(id, target.id, { projectId, runId: created.runId }, at);
