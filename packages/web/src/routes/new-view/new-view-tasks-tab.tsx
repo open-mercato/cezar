@@ -10,6 +10,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { ScreenLoading } from '@/components/loading-state'
 import { TaskStateDescription, TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { LiveNowProvider, RelativeAge } from '@/lib/live-now'
 import { taskReference, taskReferences } from '@/lib/tasks-table'
@@ -37,6 +38,8 @@ type FilterId = (typeof FILTERS)[number]['id']
 const FILTER_PARAM = 'state'
 const WORKSPACE_PARAM = 'ws'
 const QUERY_PARAM = 'q'
+/** Radix Select forbids an empty item value: the unscoped choice gets a sentinel. */
+const EVERY_WORKSPACE = '__every__'
 /** Per goal: the rest folds behind "Show N more" (prototype `atLimit`). */
 const GROUP_LIMIT = 8
 
@@ -214,16 +217,15 @@ export function NewViewTasksTab() {
             />
           </label>
           {index.workspaces.length > 1 ? (
-            <select
-              value={scope?.id ?? ''}
-              onChange={(event) => setParam(WORKSPACE_PARAM, event.target.value || undefined)}
-              aria-label="Workspace"
-              data-slot="new-view-tasks-workspace"
-              className="h-9 max-w-44 rounded-md border border-input bg-background px-2 text-ui"
-            >
-              <option value="">Every workspace</option>
-              {index.workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
-            </select>
+            <Select value={scope?.id ?? EVERY_WORKSPACE} onValueChange={(value) => setParam(WORKSPACE_PARAM, value === EVERY_WORKSPACE ? undefined : value)}>
+              <SelectTrigger aria-label="Workspace" data-slot="new-view-tasks-workspace" className="max-w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={EVERY_WORKSPACE}>Every workspace</SelectItem>
+                {index.workspaces.map((workspace) => <SelectItem key={workspace.id} value={workspace.id}>{workspace.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
           ) : null}
         </div>
         <div role="group" aria-label="Show" className="flex flex-wrap gap-1" data-slot="new-view-tasks-chips">
