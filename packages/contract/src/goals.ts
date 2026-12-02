@@ -6,7 +6,7 @@ import {
   workspaceAutonomySchema,
   workspaceNotifyModeSchema,
 } from './managers.ts';
-import { runStatusSchema } from './runs.ts';
+import { attachmentListSchema, runStatusSchema } from './runs.ts';
 import { taskStateSchema } from './task-state.ts';
 
 /**
@@ -287,11 +287,16 @@ export const linkGoalRoutineInputSchema = z.discriminatedUnion('kind', [
 export type LinkGoalRoutineInput = z.infer<typeof linkGoalRoutineInputSchema>;
 
 export const sendGoalMessageInputSchema = z.object({
-  text: z.string().trim().min(1).max(100_000),
+  text: z.string().trim().max(100_000),
+  // Pictures and files, as the workspace chat and a task's composer take them (staged uploads or inline).
+  images: attachmentListSchema.optional(),
   // Sent from one of the goal's question cards: closes that card alone (#2179, as the workspace route).
   askId: z.string().min(1).max(200).optional(),
   // A resend of a send that already landed answers the first result (relay incident 2026-11-15).
   idempotencyKey: z.string().uuid().optional(),
+}).refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
+  message: 'write a message or attach a file',
+  path: ['text'],
 });
 export type SendGoalMessageInput = z.infer<typeof sendGoalMessageInputSchema>;
 
