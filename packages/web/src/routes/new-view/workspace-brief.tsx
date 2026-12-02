@@ -4,9 +4,8 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { useAttention } from '@/api/attention'
-import { cez, unwrap } from '@/api/client'
 import { createGoal, getGoalDetail, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, sendGoalMessage, useGoals, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
-import { sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
+import { createWorkspaceTask, sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
 import { useSetupPlan } from '@/api/new-view-setup'
 import { useProjects, useRunsIndex } from '@/api/queries'
 import { StatusDot } from '@/components/status-dot'
@@ -397,11 +396,9 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
           })
           return
         }
-        const created = await unwrap(
-          await cez.api.v1.p[':projectId'].runs.$post({ param: { projectId: encodeURIComponent(projectId) }, json: { workflow: spec.task.workflow, task: said } }),
-          `/p/${projectId}/runs`,
-        )
-        const run = 'runs' in created ? created.runs[0] : created
+        // The workspace's own task route: the task runs on the workspace's accounts, not the project default.
+        const created = await createWorkspaceTask(workspace.id, { projectId, workflow: spec.task.workflow, task: said })
+        const run = { id: created.runId }
         // The run exists now: a failure to file it must not offer a retry that starts a second one.
         let filed = false
         try {
