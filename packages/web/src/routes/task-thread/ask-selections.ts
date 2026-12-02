@@ -30,6 +30,8 @@ export interface AskQuestionAnswer {
 export type AskSelections = Record<number, AskQuestionAnswer>
 
 const store = new Map<string, AskSelections>()
+/** A publishing card's skipped preview items, held beside its picks for the same reason. */
+const skippedStore = new Map<string, readonly string[]>()
 
 const keyOf = (runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>) =>
   JSON.stringify([
@@ -46,11 +48,21 @@ export function writeAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'q
   store.set(keyOf(runId, ask), selections)
 }
 
+export function readAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): readonly string[] {
+  return skippedStore.get(keyOf(runId, ask)) ?? []
+}
+
+export function writeAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, skipped: readonly string[]): void {
+  skippedStore.set(keyOf(runId, ask), skipped)
+}
+
 export function forgetAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): void {
   store.delete(keyOf(runId, ask))
+  skippedStore.delete(keyOf(runId, ask))
 }
 
 /** Test isolation. */
 export function resetAskSelections(): void {
   store.clear()
+  skippedStore.clear()
 }

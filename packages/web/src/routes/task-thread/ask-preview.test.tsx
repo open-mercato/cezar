@@ -79,6 +79,16 @@ describe('a publishing question shows what it would post', () => {
     expect(send).toHaveBeenCalledWith('466 POST: Comment only, inline (recommended)\nPost items: 1, 3 · skip: 2')
   })
 
+  it('a skip survives the row unmounting (a virtualized thread, #1247)', () => {
+    mount(PREVIEW)
+    fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
+    cleanup()
+    mount(PREVIEW)
+    expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Comment only, inline (recommended)' }))
+    expect(send).toHaveBeenLastCalledWith('466 POST: Comment only, inline (recommended)\nPost items: 1, 3 · skip: 2')
+  })
+
   it('keeps every item by default, and asking for more info decides nothing', () => {
     mount(PREVIEW)
     fireEvent.click(screen.getByRole('button', { name: 'Need more info' }))

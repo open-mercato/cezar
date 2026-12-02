@@ -27,7 +27,9 @@ import {
   type AskSelections,
   forgetAskSelections,
   readAskSelections,
+  readAskSkipped,
   writeAskSelections,
+  writeAskSkipped,
 } from './ask-selections'
 import type { ThreadAsk } from './thread-state'
 import type { UiAskQuestion } from '@open-mercato/cezar-api-client'
@@ -222,12 +224,13 @@ export function AskForm({
       return next
     })
 
-  // A publishing card's drafts: every one is posted unless the user skips it.
-  const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set(ask.preview ? previewItemIds(ask.preview) : []))
-  const toggleKept = (id: string) => setKept((prev) => {
-    const next = new Set(prev)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
+  // A publishing card's drafts: every one is posted unless the user skips it. The skips are held
+  // outside the card like the picks (#1247), so a remount never brings a skipped item back.
+  const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask))
+  const kept: ReadonlySet<string> = new Set(ask.preview ? previewItemIds(ask.preview).filter((id) => !skipped.includes(id)) : [])
+  const toggleKept = (id: string) => setSkipped((prev) => {
+    const next = prev.includes(id) ? prev.filter((other) => other !== id) : [...prev, id]
+    writeAskSkipped(ownerId, ask, next)
     return next
   })
   /** The answer, plus the kept subset when the card has drafts: only those are posted. */
