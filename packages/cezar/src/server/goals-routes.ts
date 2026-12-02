@@ -124,6 +124,13 @@ export async function resumePausedRoutines(deps: RoutineToggleDeps, manager: Man
  */
 export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
   const iso = () => (deps.now ? deps.now() : new Date()).toISOString();
+  // A goal routine reports in its goal's chat (#uc=goal-routines): its runs link that message too.
+  const routineMessages = (id: string) => [
+    ...deps.managerStore.messages(id),
+    ...deps.goalsStore.list(id)
+      .filter((goal) => goal.routineRefs.some((ref) => ref.kind === 'automation'))
+      .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.automationReport)),
+  ];
   const sendReceipts = new MessageReceipts<GoalMessageResponse>();
   const reorg =
     deps.reorg ??
@@ -213,7 +220,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const routines = buildWorkspaceRoutines({
         manager,
         goals: deps.goalsStore.list(id),
-        messages: deps.managerStore.messages(id),
+        messages: routineMessages(id),
         projects: sources,
         now: deps.now ? deps.now() : new Date(),
         filterGoalId: goalId,
@@ -543,7 +550,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const routines = buildWorkspaceRoutines({
           manager,
           goals: deps.goalsStore.list(id),
-          messages: deps.managerStore.messages(id),
+          messages: routineMessages(id),
           projects: sources,
           now: deps.now ? deps.now() : new Date(),
           ...(goalId !== undefined ? { filterGoalId: goalId } : {}),

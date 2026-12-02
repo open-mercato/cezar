@@ -9743,6 +9743,8 @@ export function createAppParts(deps: ServerDeps) {
     store: project.store,
     automation: (id) => project.automationStore.get(id),
     report: (input) => managerEngine.reportAutomationRun(input),
+    goalOf: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
+    reportGoal: (input) => managerEngine.reportGoalRoutineRun(input),
     unlink: (automationId) => {
       try {
         const automation = project.automationStore.setReport(automationId, undefined);
