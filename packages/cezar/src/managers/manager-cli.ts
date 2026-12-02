@@ -7,12 +7,12 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import type { GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
 import { managerAccessOf, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { parseConnectorTool } from './connectors.ts';
-import { MANAGER_COMMANDS, MANAGER_JOB_SUBCOMMANDS, MANAGER_MEMORY_SUBCOMMANDS, MANAGER_TASK_SUBCOMMANDS } from './cli-vocabulary.ts';
+import { MANAGER_COMMANDS, MANAGER_GOAL_SUBCOMMANDS, MANAGER_JOB_SUBCOMMANDS, MANAGER_MEMORY_SUBCOMMANDS, MANAGER_TASK_SUBCOMMANDS } from './cli-vocabulary.ts';
 import { recentTasks } from './snapshot.ts';
 import { sameModel } from '../runs/reported-model.ts';
 
@@ -80,6 +80,9 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  in a goal chat: offers a fix in a project this workspace
                                                  cannot write to, to a workspace that can; nothing starts
                                                  there until the user approves the card
+  cez manager goal list | goal link|unlink --goal <id> [--project <id>] <run>
+                                                 the workspace's goals; file an existing task under a
+                                                 goal (moving it from another) or take it out of one
   cez manager rename "<role>"                    a short role the user recognizes it by
 
   Every command and subcommand takes --help.`;
@@ -97,6 +100,7 @@ const COMMANDS = MANAGER_COMMANDS;
 const TASK_SUBCOMMANDS = MANAGER_TASK_SUBCOMMANDS;
 const JOB_SUBCOMMANDS = MANAGER_JOB_SUBCOMMANDS;
 const MEMORY_SUBCOMMANDS = MANAGER_MEMORY_SUBCOMMANDS;
+const GOAL_SUBCOMMANDS = MANAGER_GOAL_SUBCOMMANDS;
 /** `history` prints at most this much: older chat is a lookup, not a reload. */
 const HISTORY_CHARS = 8_000;
 const HISTORY_MESSAGE_CHARS = 800;
@@ -245,6 +249,21 @@ in the goal chat). A repeat for the same goal and workspace updates the waiting 
   --task <run>       the task that found it, shown as "See what I found" (--task-project when it is
                      not in --project)
   --reason "…"       why, in one line: shown on the card`,
+  goal: `cez manager goal list | link | unlink   (each takes --help)
+
+The workspace's goals and the tasks filed under them.`,
+  'goal list': 'cez manager goal list [--json]\n\nEvery goal of this workspace: id, status, title and how many tasks it has.',
+  'goal link': `cez manager goal link --goal <id> [--project <id>] <run>
+
+Files an existing task under a goal, so it shows in that goal's Tasks. A task belongs to one goal:
+linking it here moves it out of any other goal of this workspace.
+  --goal <id>        the goal (cez manager goal list)
+  --project <id>     the task's project; found from the snapshot when omitted`,
+  'goal unlink': `cez manager goal unlink --goal <id> [--project <id>] <run>
+
+Takes a task out of a goal; the task itself is untouched.
+  --goal <id>        the goal it is filed under
+  --project <id>     the task's project; found from the snapshot when omitted`,
   rename: 'cez manager rename "<role>"\n\nA short role the user recognizes this manager by, e.g. "Coding Manager".',
   memory: `cez manager memory list | set | remove   (each takes --help)
 
@@ -266,7 +285,7 @@ Earlier messages of this chat, oldest first, ${HISTORY_CHARS} characters at most
 /** The help key for `args`: `task create` when the subcommand is known, else the command. */
 function helpKey(command: string, rest: string[]): string {
   const sub = rest[0];
-  const subs: readonly string[] = command === 'task' ? TASK_SUBCOMMANDS : command === 'job' ? JOB_SUBCOMMANDS : command === 'memory' ? MEMORY_SUBCOMMANDS : [];
+  const subs: readonly string[] = command === 'task' ? TASK_SUBCOMMANDS : command === 'job' ? JOB_SUBCOMMANDS : command === 'memory' ? MEMORY_SUBCOMMANDS : command === 'goal' ? GOAL_SUBCOMMANDS : [];
   return sub && subs.includes(sub) ? `${command} ${sub}` : command;
 }
 
@@ -712,6 +731,44 @@ export async function runManagerCommand(
         const projectId = await projectForRun(values.project, runId);
         printJson(await call(`/task?${new URLSearchParams({ projectId, runId })}`));
         return 0;
+      }
+
+      case 'goal': {
+        const [sub, ...goalArgs] = rest;
+        const goals = async () => (await call<GoalListResponse>('/goals')).goals;
+        if (sub === 'list') {
+          const { values } = parse('goal list', goalArgs, { json: { type: 'boolean' } });
+          const list = await goals();
+          if (values.json) printJson(list.map(({ id, title, status, kind, taskCount }) => ({ id, title, status, kind, taskCount })));
+          else if (list.length === 0) io.log('This workspace has no goals.');
+          else for (const goal of list) io.log(`${goal.id}  ${goal.status}  ${goal.title}  (${goal.taskCount} task${goal.taskCount === 1 ? '' : 's'})`);
+          return 0;
+        }
+        if (sub === 'link' || sub === 'unlink') {
+          const { values, positionals } = parse(`goal ${sub}`, goalArgs, { goal: { type: 'string' }, project: { type: 'string' } }, true);
+          const [run, ...extra] = positionals;
+          const usage = `usage: cez manager goal ${sub} --goal <id> [--project <id>] <run>`;
+          if (!values.goal || !run || extra.length > 0) fail(usage);
+          if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
+          const list = await goals();
+          const goal = list.find((candidate) => candidate.id === values.goal);
+          if (!goal) fail(`no goal ${values.goal} in this workspace. Its goals: ${list.map((other) => `${other.id} (${other.title})`).join(', ') || 'none'}`);
+          const projectId = await projectForRun(values.project, run);
+          // A short id is completed from the snapshot: a link holds the full run id.
+          const tasks = (await snapshot()).projects.find((project) => project.projectId === projectId)?.tasks ?? [];
+          const matches = tasks.filter((task) => task.runId === run || task.runId.startsWith(run));
+          const runId = matches.length === 1 ? matches[0]!.runId : run;
+          if (sub === 'link') {
+            if (matches.length !== 1) fail(matches.length === 0 ? `no task ${run} in ${projectId}` : `${run} matches ${matches.length} tasks in ${projectId}: give more of its id`);
+            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/tasks`, { method: 'POST', body: { projectId, runId } });
+            io.log(`filed [[task:${projectId}/${runId}]] under goal “${goal.title}” (${goal.id}); it left any other goal it was in`);
+          } else {
+            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/tasks/${encodeURIComponent(projectId)}/${encodeURIComponent(runId)}`, { method: 'DELETE' });
+            io.log(`took ${runId} out of goal “${goal.title}” (${goal.id})`);
+          }
+          return 0;
+        }
+        fail(`unknown subcommand '${sub ?? ''}' for 'goal'. Valid: ${GOAL_SUBCOMMANDS.join(', ')}. See: cez manager goal --help`);
       }
 
       case 'rename': {
