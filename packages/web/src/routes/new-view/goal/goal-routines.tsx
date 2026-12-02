@@ -1,13 +1,15 @@
 import { ChevronRightIcon } from 'lucide-react'
 import { Link, useNavigate } from 'react-router'
 
+import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { routinesPath } from '../paths'
 import { attentionOf, stateDot } from '../routines-model'
 import { useNewViewPhone } from '../new-view-shell'
-import { RoutineDot, RoutineLine, RowButtons } from '../routines-page'
-import { useRoutineActions, useWorkspaceRoutines } from '../routines-source'
+import { RoutineDot, RoutineLine, routineMenuItems, RowButtons } from '../routines-page'
+import { RowMenu, useRowMenu } from '../row-menu'
+import { useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions } from '../routines-source'
 
 /**
  * The goal panel's Routines section (prototype `rtRailSection`): the routines serving this goal,
@@ -28,19 +30,7 @@ export function GoalRoutines({ manager, goalId }: { manager: ManagerSummary; goa
       </h3>
       {mine.map((routine) => {
         const to = `${base}?routine=${encodeURIComponent(routine.id)}`
-        return (
-          <div key={routine.id} data-slot="goal-panel-routine" className="group/rail relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted">
-            <RoutineDot tone={stateDot(routine, attentionOf(routine, []))} />
-            <span className="min-w-0 flex-1">
-              <Link to={to} className="block truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{routine.title}</Link>
-              <RoutineLine routine={routine} actions={actions} />
-              {/* Above the row's link overlay. */}
-              <span className="relative z-10 block">
-                <RowButtons routine={routine} actions={actions} phone={phone} onOpen={() => void navigate(to)} hoverGroup="group-hover/rail:opacity-100" />
-              </span>
-            </span>
-          </div>
-        )
+        return <RailRoutine key={routine.id} routine={routine} actions={actions} phone={phone} onOpen={() => void navigate(to)} to={to} navigate={(path) => void navigate(path)} />
       })}
       <Link to={base} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-ui hover:bg-muted">
         All routines
@@ -48,5 +38,23 @@ export function GoalRoutines({ manager, goalId }: { manager: ManagerSummary; goa
         <ChevronRightIcon aria-hidden="true" className="size-3.5" />
       </Link>
     </section>
+  )
+}
+
+function RailRoutine({ routine, actions, phone, to, onOpen, navigate }: { routine: Routine; actions: RoutineActions; phone: boolean; to: string; onOpen: () => void; navigate: (to: string) => void }) {
+  const menu = useRowMenu()
+  return (
+    <div {...menu.press} data-slot="goal-panel-routine" className={cn('group/rail relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted', menu.press.className)}>
+      <RoutineDot tone={stateDot(routine, attentionOf(routine, []))} />
+      <span className="min-w-0 flex-1">
+        <Link to={to} className="block truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{routine.title}</Link>
+        <RoutineLine routine={routine} actions={actions} />
+        {/* Above the row's link overlay. */}
+        <span className="relative z-10 block">
+          <RowButtons routine={routine} actions={actions} phone={phone} onOpen={onOpen} hoverGroup="group-hover/rail:opacity-100" />
+        </span>
+      </span>
+      <RowMenu label={`More for “${routine.title}”`} title={routine.title} items={routineMenuItems(routine, actions, onOpen, navigate)} open={menu.open} onOpenChange={menu.setOpen} reveal="group-hover/rail:opacity-100" className="-my-1 size-6 text-soft-foreground" />
+    </div>
   )
 }

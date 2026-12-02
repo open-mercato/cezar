@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronUpIcon, CopyIcon, ExternalLinkIcon, FolderIcon, HomeIcon, PlusIcon, RepeatIcon, RotateCwIcon, TargetIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronUpIcon, CopyIcon, ExternalLinkIcon, FolderIcon, HomeIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, RotateCwIcon, TargetIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
@@ -14,6 +14,7 @@ import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { goalPath } from './paths'
 import { RoutineSheet } from './routine-detail'
+import { RowMenu, useRowMenu, type RowMenuItem } from './row-menu'
 import {
   achievedLine,
   attentionOf,
@@ -353,11 +354,34 @@ function GoalLine({
   )
 }
 
+/** A routine row's menu (Routines page, goal rail): the row's own actions, plus pause/resume from its sheet. */
+export function routineMenuItems(routine: Routine, actions: RoutineActions, onOpen: () => void, navigate: (to: string) => void): RowMenuItem[] {
+  const acts = rowActions(routine, false)
+  const run = (work: () => Promise<void>, done: string, failed: string) => () => {
+    work().then(() => toast(done), (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }))
+  }
+  const items: RowMenuItem[] = [{ key: 'open', label: 'Open routine', icon: PanelRightOpenIcon, slot: 'routine-menu-open', onSelect: onOpen }]
+  const openRun = acts?.failed ? acts.openRun : null
+  if (openRun?.to) items.push({ key: 'run', label: 'Open failed run', icon: ExternalLinkIcon, slot: 'routine-menu-failed-run', onSelect: () => navigate(openRun.to!) })
+  else if (openRun?.href) items.push({ key: 'run', label: 'Open failed run', icon: ExternalLinkIcon, slot: 'routine-menu-failed-run', onSelect: () => window.open(openRun.href, '_blank', 'noreferrer') })
+  if (acts?.rerun) {
+    items.push({ key: 'rerun', label: acts.failed ? 'Rerun' : 'Run again', icon: RotateCwIcon, slot: 'routine-menu-rerun', disabled: actions.busy, onSelect: run(() => actions.runNow(routine), `Running “${routine.title}” again. It reports as it is set to.`, 'Could not start a run') })
+  }
+  if (!routine.pending && !routine.pausedWithGoal) {
+    items.push(routine.on
+      ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'routine-menu-pause', disabled: actions.busy, separated: true, onSelect: run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
+      : { key: 'resume', label: 'Turn on', icon: PlayIcon, slot: 'routine-menu-resume', disabled: actions.busy, separated: true, onSelect: run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
+  }
+  return items
+}
+
 function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: Routine; attention: Attention | null; actions: RoutineActions; phone: boolean; onOpen: () => void }) {
   const runs = routine.runs.slice(0, 14).reverse()
+  const menu = useRowMenu()
+  const navigate = useNavigate()
   // The open button stretches behind the row, so its report picker and buttons stay siblings, not nested.
   return (
-    <div data-slot="routine-row" className="group/row relative flex w-full items-start gap-2.5 border-t border-border px-1 py-2.5 text-left hover:bg-muted">
+    <div {...menu.press} data-slot="routine-row" className={cn('group/row relative flex w-full items-start gap-2.5 border-t border-border px-1 py-2.5 text-left hover:bg-muted', menu.press.className)}>
       <button type="button" onClick={onOpen} aria-label={`Open “${routine.title}”`} data-slot="routine-row-open" className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       <RoutineDot tone={stateDot(routine, attention)} />
       <span className="pointer-events-none relative min-w-0 flex-1 [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
@@ -373,6 +397,7 @@ function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: R
         <RunStrip states={runs.map((run) => run.state)} titles={runs.map((run) => `${new Date(run.at).toLocaleString()} · ${run.text}`)} />
         <span className="text-right text-xs text-muted-foreground">{achievedLine(routine)}</span>
       </span>
+      <RowMenu label={`More for “${routine.title}”`} title={routine.title} items={routineMenuItems(routine, actions, onOpen, (to) => void navigate(to))} open={menu.open} onOpenChange={menu.setOpen} className="-my-1 text-soft-foreground" />
     </div>
   )
 }
