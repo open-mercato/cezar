@@ -3818,12 +3818,19 @@ export class RunManager {
     const note = (message: string, tone?: 'danger') =>
       this.store.appendEvent(parentId, { type: 'note', stepId: this.active.get(parentId)?.currentStepId, message, ...(tone ? { tone } : {}) });
 
-    // The graph counts visits: the last permitted retry is at max, and only the
-    // next failed attempt takes the exhausted port. Continue keeps those counts.
+    // Continue changes the run status, but the saved walk still shows how the
+    // workflow ended. An exhausted loop can route to a successful escalation.
     if (input.kind === 'review' && !opts.workflow && parent.workflowDef && parent.graphState) {
       const graph = parent.workflowDef.graph ?? compileV1(parent.workflowDef.steps);
-      const loops = parent.graphState.loops;
-      if (graph.nodes.some((node) => node.type === 'loop' && (loops[node.id] ?? 0) > node.max)) {
+      const { loops, taken } = parent.graphState;
+      const last = taken.at(-1);
+      const separator = last?.lastIndexOf('->') ?? -1;
+      const target = last?.slice(separator + 2);
+      const port = last && separator >= 0 && parseEdgeFrom(last.slice(0, separator), graph.nodes);
+      const failed = target === ''
+        ? port && isFailurePort(port.port)
+        : graph.nodes.some((node) => node.id === target && node.type === 'end' && node.status === 'failed');
+      if (failed && graph.nodes.some((node) => node.type === 'loop' && (loops[node.id] ?? 0) > node.max)) {
         const refused = 'the workflow exhausted its retry limit; this run cannot dispatch another review child';
         note(`dispatch refused — ${refused}`, 'danger');
         return { refused };

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PENDING_ASK_MAX_QUESTIONS, type DispatchInput, type RunDispatch } from '@open-mercato/cezar-contract';
 import { runRecordSchema, RunStore, type RunRecord } from '../runs/store.ts';
 import { WorkspaceSemaphore, type WorkspaceResourceLimits } from '../workspace/semaphore.ts';
+import { graphToSteps, type WorkflowGraph } from './graph.ts';
 import { RunManager } from './run.ts';
 import type { WorkflowDef } from './types.ts';
 
@@ -184,6 +185,60 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
         refused: expect.stringContaining('exhausted'),
       });
       expect(childrenOf(parent.id)).toHaveLength(0);
+    }, 40_000);
+
+    async function runReviewWorkflow(escalationVerdict: 'approve' | 'reject') {
+      const graph: WorkflowGraph = {
+        nodes: [
+          { id: 'start', type: 'start' },
+          { id: 'review', type: 'agent', prompt: 'mock:verdict=changes', verdicts: ['changes'] },
+          { id: 'retry', type: 'loop', max: 1 },
+          { id: 'fix', type: 'agent', prompt: 'Address the review' },
+          { id: 'escalate', type: 'agent', prompt: `mock:verdict=${escalationVerdict}`, verdicts: ['approve', 'reject'] },
+          { id: 'passed', type: 'end', status: 'success' },
+          { id: 'failed', type: 'end', status: 'failed' },
+        ],
+        edges: [
+          { from: 'start', to: 'review' },
+          { from: 'review.changes', to: 'retry' },
+          { from: 'retry.repeat', to: 'fix' },
+          { from: 'fix', to: 'review' },
+          { from: 'retry.exhausted', to: 'escalate' },
+          { from: 'escalate.approve', to: 'passed' },
+          { from: 'escalate.reject', to: 'failed' },
+        ],
+      };
+      const parent = manager.startRun(
+        { name: 'bounded-review', source: 'file', steps: graphToSteps(graph), graph },
+        { task: 'Review the change' },
+      );
+      started.push(parent.id);
+      await waitFor(parent.id, (r) => settled(r) && !manager.isActive(parent.id));
+      const finished = store.getRun(parent.id)!;
+      expect(finished.graphState?.loops).toEqual({ retry: 2 });
+      expect(finished.steps.find((s) => s.id === 'review')?.iterations).toBe(2);
+      expect(finished.steps.find((s) => s.id === 'escalate')?.iterations).toBe(1);
+      return finished;
+    }
+
+    it.each([undefined, 'Try another review'])('refuses review children after a failed escalation continues (%s)', async (text) => {
+      const parent = await runReviewWorkflow('reject');
+      expect(parent.status).toBe('failed');
+      expect(parent.error).toBe('workflow ended at "failed"');
+      expect(manager.continueRun(parent.id, text === undefined ? {} : { text })).toEqual({ ok: true });
+      await waitFor(parent.id, (r) => r?.status === 'waiting' && r.currentStepId === 'continue-1');
+      expect(store.getRun(parent.id)?.graphState).toEqual(parent.graphState);
+      expect(refusal(parent.id, order('Review the change', { kind: 'review' }))).toContain('exhausted');
+      expect(childrenOf(parent.id)).toHaveLength(0);
+    }, 40_000);
+
+    it('accepts review children after a successful escalation continues', async () => {
+      const parent = await runReviewWorkflow('approve');
+      expect(['done', 'review']).toContain(parent.status);
+      expect(manager.continueRun(parent.id)).toEqual({ ok: true });
+      await waitFor(parent.id, (r) => r?.status === 'waiting' && r.currentStepId === 'continue-1');
+      const child = dispatchOk(parent.id, order('Review the change', { kind: 'review' }));
+      expect(childrenOf(parent.id).map((r) => r.id)).toEqual([child.id]);
     }, 40_000);
 
     it('accepts review children from an eligible run', async () => {
