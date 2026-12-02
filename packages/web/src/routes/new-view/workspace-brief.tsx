@@ -4,12 +4,13 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { useAttention } from '@/api/attention'
-import { createGoal, getGoalDetail, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, sendGoalMessage, useGoals, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
-import { createWorkspaceTask, sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
+import { createGoal, getGoalDetail, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, sendGoalMessage, useGoals, useWorkspaceRoutines, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
+import { createWorkspaceTask, getManagers, sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
 import { useSetupPlan } from '@/api/new-view-setup'
 import { useProjects, useRunsIndex } from '@/api/queries'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { cn } from '@/lib/utils'
@@ -121,7 +122,10 @@ const LINE_KEY = 'mr-1 text-meta text-soft-foreground max-sm:basis-full'
 const LINK = 'text-foreground underline decoration-foreground/35 underline-offset-2 hover:decoration-foreground'
 
 function StatusLines({ workspace }: { workspace: ManagerSummary }) {
-  const goals = useGoals(workspace.id).data?.goals
+  const goalsQuery = useGoals(workspace.id)
+  const goals = goalsQuery.data?.goals
+  // A failed load must not read as "Nothing needs you" (an empty list); a failed refetch keeps the list.
+  const goalsFailed = goalsQuery.isError && !goalsQuery.data
   const live = useMemo(() => (goals ?? []).filter((goal) => goal.status !== 'done'), [goals])
   const [seenAt, markSeen] = useSeenAt(workspace.id)
   const since = seenAt ?? startOfToday()
@@ -183,7 +187,14 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
           ) : null}
         </p>
       ) : null}
-      <p className={cn(LINE, 'mb-1.5')} data-slot="ws-changed">
+      {goalsFailed ? (
+        <p className={cn(LINE, 'mb-1.5')} data-slot="ws-goals-error" role="alert">
+          <span className={cn(LINE_KEY, 'text-danger')}>Could not load</span>
+          This workspace’s goals did not load, so what changed and what needs you are unknown.
+          <button type="button" className={LINK} onClick={() => void goalsQuery.refetch()} data-slot="ws-goals-retry">Try again</button>
+        </p>
+      ) : null}
+      {goalsFailed ? null : <p className={cn(LINE, 'mb-1.5')} data-slot="ws-changed">
         <span className={LINE_KEY}>{seenAt ? `Since you looked at ${clock(seenAt)}` : 'Today'}</span>
         {changes.length ? (
           <>
@@ -195,7 +206,7 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
         ) : (
           <span className="text-soft-foreground">nothing new.</span>
         )}
-      </p>
+      </p>}
       {listOpen && changes.length ? <ChangeList workspaceId={workspace.id} changes={changes} /> : null}
       {needGoals.length || ownItems.length ? (
         <p className={cn(LINE, 'mb-1.5')} data-slot="ws-needs">
@@ -217,7 +228,7 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
             </>
           ) : null}
         </p>
-      ) : (
+      ) : goalsFailed ? null : (
         <p className={cn(LINE, 'mb-1.5')} data-slot="ws-needs">
           <b className="font-semibold text-foreground">Nothing needs you.</b>
         </p>
@@ -355,8 +366,10 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
         await refreshGoals()
         setCard({ state: 'done', text: said, result: `Started the goal “${goal.title}”. It has its own chat now.`, open: { to: goalPath(workspace.id, goal.id), label: 'Open' } })
       } else if (spec.kind === 'routine') {
-        const prevIds = new Set(workspace.jobs.map((j) => j.id))
-        const jobs = workspace.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled }))
+        // The list is replaced whole: build on the server's jobs, not this render's, so a job added meanwhile stays.
+        const current = (await getManagers()).managers.find((manager) => manager.id === workspace.id)?.jobs ?? workspace.jobs
+        const prevIds = new Set(current.map((j) => j.id))
+        const jobs = current.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled }))
         const updated = await updateManager.mutateAsync({ jobs: [...jobs, { name: spec.routine.name, prompt: spec.routine.prompt, everyMinutes: spec.routine.everyMinutes, enabled: true }] })
         const addedJob = updated.jobs.find((j) => !prevIds.has(j.id)) ?? updated.jobs.at(-1)
         const existingGoal = routineGoalId !== NEW_RECURRING_GOAL ? goals?.find((g) => g.id === routineGoalId && g.status !== 'done') : undefined
@@ -619,35 +632,40 @@ function PreviewCard({
             maxLength={80}
             onChange={(event) => onChange({ ...spec, routine: { ...spec.routine, name: event.target.value } })}
           />
-          <select
-            aria-label="How often"
-            className={field}
-            value={spec.routine.everyMinutes}
-            onChange={(event) => onChange({ ...spec, routine: { ...spec.routine, everyMinutes: Number(event.target.value) } })}
-          >
-            {(INTERVALS.some((interval) => interval.minutes === spec.routine.everyMinutes) ? INTERVALS : [{ minutes: spec.routine.everyMinutes, label: spec.routine.when }, ...INTERVALS]).map((interval) => (
-              <option key={interval.minutes} value={interval.minutes}>{interval.label}</option>
-            ))}
-          </select>
-          <select
-            aria-label="Goal for routine"
-            className={field}
-            value={routineGoalId}
-            onChange={(event) => onRoutineGoalChange(event.target.value)}
-          >
-            {activeGoals.map((g) => (
-              <option key={g.id} value={g.id}>{g.title}</option>
-            ))}
-            <option value={NEW_RECURRING_GOAL}>A new recurring goal for it</option>
-          </select>
+          <Select value={String(spec.routine.everyMinutes)} onValueChange={(value) => onChange({ ...spec, routine: { ...spec.routine, everyMinutes: Number(value) } })}>
+            <SelectTrigger aria-label="How often" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(INTERVALS.some((interval) => interval.minutes === spec.routine.everyMinutes) ? INTERVALS : [{ minutes: spec.routine.everyMinutes, label: spec.routine.when }, ...INTERVALS]).map((interval) => (
+                <SelectItem key={interval.minutes} value={String(interval.minutes)}>{interval.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={routineGoalId} onValueChange={onRoutineGoalChange}>
+            <SelectTrigger aria-label="Goal for routine" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {activeGoals.map((g) => (
+                <SelectItem key={g.id} value={g.id}>{g.title}</SelectItem>
+              ))}
+              <SelectItem value={NEW_RECURRING_GOAL}>A new recurring goal for it</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
       ) : null}
       {card.adjusting && spec.kind === 'task' && projects.length > 1 ? (
         <div className="mb-2.5 flex items-center gap-2">
           <label className="text-meta text-muted-foreground" htmlFor="ws-say-project">Project</label>
-          <select id="ws-say-project" className={field} value={spec.task.projectId ?? ''} onChange={(event) => onChange({ ...spec, task: { ...spec.task, projectId: event.target.value } })}>
-            {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-          </select>
+          <Select value={spec.task.projectId ?? undefined} onValueChange={(value) => onChange({ ...spec, task: { ...spec.task, projectId: value } })}>
+            <SelectTrigger id="ws-say-project" size="sm">
+              <SelectValue placeholder="Pick a project" />
+            </SelectTrigger>
+            <SelectContent>
+              {projects.map((project) => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
@@ -740,7 +758,9 @@ function SettingsRow({ workspace }: { workspace: ManagerSummary }) {
   const agent = workspace.activeAgent
     ? 'on backup'
     : (PROVIDER_LABELS as Record<string, string>)[workspace.runner ?? 'claude'] ?? workspace.runner ?? 'Claude Code'
-  const routines = workspace.jobs.filter((job) => job.enabled).length
+  // The read model counts the projects' automations beside the manager's jobs; jobs alone until it loads.
+  const readModel = useWorkspaceRoutines(workspace.id).data?.routines
+  const routines = readModel ? readModel.filter((routine) => routine.enabled).length : workspace.jobs.filter((job) => job.enabled).length
   const chip = 'inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-meta text-foreground hover:bg-muted'
   const item = (to: string, label: string, value: ReactNode, slot: string, warn = false) => (
     <Link to={to} className={cn(chip, warn && 'border-pending/45 text-pending-strong')} data-slot={slot}>
