@@ -4,7 +4,7 @@ import { useCallback, useEffect } from 'react'
 import { useNavigate } from 'react-router'
 
 import { putWorkspaceUiState } from '@/api/client'
-import { useWorkspaceUiState, workspaceQueryKeys } from '@/api/queries'
+import { useHealth, useWorkspaceUiState, workspaceQueryKeys } from '@/api/queries'
 import { toast } from '@/components/ui/toaster'
 import { tasksHref } from '@/lib/manager-location'
 
@@ -37,11 +37,13 @@ function writeStoredView(view: CockpitView): void {
 /** Keeps the mirror on the server's answer, so the next cold boot on any browser agrees. */
 export function useViewPreferenceSync(): CockpitView {
   const served = useWorkspaceUiState().data
+  // The new view is workspaces (managers): with them off (CEZ_MANAGERS=0) a stored 'new' reads as Classic.
+  const managersOff = useHealth().data?.capabilities.managers === false
+  const view: CockpitView | undefined = managersOff ? 'classic' : served === undefined ? undefined : served.view === 'new' ? 'new' : 'classic'
   useEffect(() => {
-    if (served !== undefined) writeStoredView(served.view === 'new' ? 'new' : 'classic')
-  }, [served])
-  if (served !== undefined) return served.view === 'new' ? 'new' : 'classic'
-  return storedView()
+    if (view !== undefined) writeStoredView(view)
+  }, [view])
+  return view ?? storedView()
 }
 
 /**
