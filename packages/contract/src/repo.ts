@@ -144,6 +144,8 @@ export const changesPayloadSchema = z.object({
   repointedHead: z.object({ headBranch: z.string(), taskBranch: z.string() }).optional(),
   /** The diff's anchor commit as a full sha — the `rev` an image's old side is fetched at. */
   baseSha: z.string().optional(),
+  /** The task's worktree was reclaimed: these are its kept branch's committed changes. */
+  fromBranch: z.string().optional(),
 });
 export type ChangesPayload = z.infer<typeof changesPayloadSchema>;
 

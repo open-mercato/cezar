@@ -92,6 +92,14 @@ export const runPrRefSchema = z.object({
 });
 export type RunPrRef = z.infer<typeof runPrRefSchema>;
 /** Which of a task's PR associations speaks for it, best first: one it created, then one it declared. */
+/** The task's own pull request ended (merged or closed), as a GitHub read saw it. A wait that began
+ *  before `at` is stale: the work landed or was dropped, so the task reads done (`deriveTaskState`). */
+export const runPrEndedSchema = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(['merged', 'closed']),
+  at: z.string(),
+});
+export type RunPrEnded = z.infer<typeof runPrEndedSchema>;
 export const RUN_PR_REF_RANK: Record<RunPrRef['origin'], number> = { created: 0, marker: 1, legacy: 2, derived: 3 };
 
 export const runStatusSchema = z.enum([
@@ -460,6 +468,7 @@ export const runRecordSchema = z.object({
   /** The PR/issue number this task is ABOUT (task auto-naming spec) — display tier only. */
   prNumber: z.number().optional(),
   prRefs: z.array(runPrRefSchema).max(8).optional(),
+  prEnded: runPrEndedSchema.optional(),
   issueNumber: z.number().optional(),
   /** Server-side provenance: referenced-issue discovery currently owns `issueNumber`. */
   referencedIssueNumberSeeded: z.boolean().optional(),
@@ -686,6 +695,8 @@ export const runIndexEntrySchema = z.object({
   referencedPrCandidates: z.array(z.string()).optional(),
   prNumber: z.number().optional(),
   prRefs: z.array(runPrRefSchema).max(8).optional(),
+  /** `deriveTaskState` reads it: an ended PR settles an older wait. */
+  prEnded: runPrEndedSchema.optional(),
   issueNumber: z.number().optional(),
   referencedIssueUrl: z.string().optional(),
   referencedIssueCandidates: z.array(z.string()).optional(),

@@ -64,6 +64,20 @@ describe('buildAttentionList', () => {
     expect(list.counts).toEqual({ total: 5, question: 1, approval: 1, task: 1, review: 1, failed: 1, message: 1 });
   });
 
+  it('drops a task whose own PR merged after its wait began from the list and every count', () => {
+    const merged = { number: 17, state: 'merged' as const, at: ago(1) };
+    const list = buildAttentionList(sources({
+      questions: [question('r:app:wait:req', { source: { kind: 'task', projectId: 'app', runId: 'wait', title: 'Task wait', status: 'waiting' }, askedAt: ago(70) })],
+      projects: [{ id: 'app', runs: [
+        run('wait', { status: 'waiting', waitingSince: ago(70), prEnded: merged }),
+        run('rev', { status: 'review', finishedAt: ago(70), prEnded: { ...merged, number: 16, state: 'closed' } }),
+      ] }],
+    }));
+    expect(list.items.filter((item) => item.kind === 'task' || item.kind === 'review')).toEqual([]);
+    expect(list.items.find((item) => item.kind === 'question')?.settled).toEqual({ why: 'pr-merged', detail: 'PR #17 merged' });
+    expect(list.counts.total).toBe(0);
+  });
+
   it('shows a task that asked a question once, as the question', () => {
     const list = buildAttentionList(sources({
       questions: [question('r:app:wait:req', { source: { kind: 'task', projectId: 'app', runId: 'wait', title: 'Task wait', status: 'waiting' } })],

@@ -27,7 +27,7 @@ import {
   useReferenceProjectId,
   useRuns,
 } from '@/api/queries'
-import type { ApiRun } from '@open-mercato/cezar-api-client'
+import { supersedingPrEnd, type ApiRun } from '@open-mercato/cezar-api-client'
 import { DiffStatLabel } from '@/components/diff-stat'
 import { TitleEditInput, useTitleEditor, type TitleEditor } from '@/components/editable-title'
 import { TOGGLE_ON_ICON_CLASS } from '@/components/pin-toggle'
@@ -315,6 +315,8 @@ export function statusChipLabel(run: ApiRun, queuePosition?: number): string | n
   // Closed after inactivity is a quiet word, never a chip (task-state rule, prototype `task-reopen`).
   if (isClosedAfterInactivity(run)) return null
   if (lifecycle?.needsAttention || lifecycle?.activeOperationId) return sentence(attention.label)
+  // Its own PR merged or closed: done, the PR chip says how (`supersedingPrEnd`).
+  if (supersedingPrEnd(run)) return null
   // Parked for a usage-limit reset: an appointment, not an outcome.
   if (run.status === 'failed' && run.autoResumeAt) return 'Scheduled'
   if (isAwaitingAnswer(run)) return 'Asked'
@@ -347,6 +349,8 @@ const sentence = (label: string) => label.charAt(0).toUpperCase() + label.slice(
 export function closedStatusWord(run: ApiRun): string | null {
   if (statusChipLabel(run) !== null) return null
   if (isClosedAfterInactivity(run)) return taskStateText('closed_after_inactivity', run)
+  const prEnd = supersedingPrEnd(run)
+  if (prEnd) return prEnd.state === 'merged' ? 'Merged' : 'PR closed'
   if (run.status === 'done') return 'Done'
   if (run.status === 'cancelled') return 'Cancelled'
   return null

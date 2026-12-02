@@ -48,6 +48,7 @@ import { GoalRoutines } from './goal-routines'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
 import { AskedLine, GoalReplyLine } from './goal-reply-line'
+import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { GoalWhatsLeftControl } from './goal-whats-left'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 
@@ -205,7 +206,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const projectsQuery = useProjects()
   const detail = useGoalDetail(manager.id, goalId)
   const goal = detail.data?.goal
-  const tasks = useMemo(() => detail.data?.tasks ?? [], [detail.data])
+  const rawTasks = useMemo(() => detail.data?.tasks ?? [], [detail.data])
+  // One source for the rail, the full list and the header's "N left" (`useGoalTasks`).
+  const taskView = useGoalTasks(rawTasks)
+  const tasks = taskView.tasks
   const messages = useGoalMessages(manager.id, goalId, Boolean(goal))
   const goalMessages = useMemo(() => messages.data ?? [], [messages.data])
   const send = useSendGoalMessage(manager.id, goalId)
@@ -423,7 +427,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         <GoalWhatsLeftControl
           manager={manager}
           goal={goal}
-          tasks={tasks}
+          view={taskView}
           mergeLinks={mergeLinks}
           scope={scope}
           phone={phone}
@@ -558,6 +562,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       fill
     >
       <GoalScopeContext.Provider value={scope}>
+      <GoalPrStatusesContext.Provider value={taskView.prStatuses}>
       <div data-slot="goal-page" className="flex min-h-0 flex-1">
         {phone && showPanel ? null : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -620,6 +625,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           />
         ) : null}
       </div>
+      </GoalPrStatusesContext.Provider>
       </GoalScopeContext.Provider>
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
         <DialogContent data-slot="goal-rename-dialog" className="max-w-md">

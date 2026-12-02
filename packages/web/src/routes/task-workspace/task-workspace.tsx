@@ -76,6 +76,7 @@ import { WorkspaceColumns, type ColumnActions } from './workspace-columns'
 import { taskTerminalScope } from './terminal-scope'
 import { IMPACT_FILE, impactAssetsPath } from '../task-assets/impact-model'
 import { useImpactAutoSwitch } from '../task-assets/use-impact-auto-switch'
+import { useChangesCount } from '@/routes/task-git/changes-count'
 
 /** Lazy: xterm is the heaviest thing on this screen, and most visits never open a shell. */
 const TerminalDrawer = lazy(() =>
@@ -385,8 +386,8 @@ function WorkspaceView({
       : undefined,
     () => navigate(impactAssetsPath(run.id)),
   )
-  // The Changes tab's count — the files the run's last turn touched (`diffStat`, a snapshot).
-  const changedFiles = run.diffStat?.files ?? 0
+  // The Changes tab's count — what the tab can show (`useChangesCount`).
+  const changedFiles = useChangesCount(run)
   const badges = useMemo(
     () =>
       assetCount > 0 || changedFiles > 0

@@ -833,3 +833,20 @@ The chat covers user-started passes. A manager-raised card is a new action type 
 - from: cez/new-view
 - status: decided
 Automations are stored per project, so a move is a re-create. History is still reachable from the old project's tasks; moving it would mean rewriting another project's run store.
+
+## nv-pr-ended · Does a merged or closed PR settle its task's stale question?
+- decision: Yes. Once a GitHub read sees the task's own PR merged or closed, the run is stamped (`prEnded`) and a wait that began before that reads Done everywhere (Classic and the new view): no Asked chip, no Answer, no Waiting on you, no count. The task's open questions asked before it expire ("PR #N merged"). A question asked after the merge still waits on you. A closed (not merged) PR counts the same as merged.
+- default: as decided
+- options: Merged and closed both settle it | Only merged settles it; closed keeps the wait
+- scenario: task-states, full
+- from: cez/new-view (task 36e5ee88)
+- status: open
+User report: goal "Shepherd telemetry PRs into the merge queue" listed four merged PRs as Waiting on you · 49d.
+
+## nv-rail-done · Where do a goal's merged PRs go in the task rail?
+- decision: A Done section under Code changes and Other tasks: merged or closed PRs and finished tasks, newest first (the last three when the goal has many; See all tasks has the rest). Code changes keeps only PRs still in play (live, waiting on you or failed). The prototype's rail has no Done section.
+- default: as decided
+- options: Done section | Keep finished PRs under Code changes, sorted last
+- scenario: rail-select
+- from: cez/new-view (task 36e5ee88)
+- status: open
