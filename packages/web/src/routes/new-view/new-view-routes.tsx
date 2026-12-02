@@ -172,7 +172,7 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
         leading={phone ? undefined : <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-[30px]" sizes="30px" />}
         actions={(
           <>
-            <WorkspaceChatButton workspace={workspace} />
+            <WorkspaceChatButton workspace={workspace} phone={phone} />
             <WorkspaceMoreMenu workspace={workspace} workspaces={workspaces} />
             {settings}
           </>
@@ -193,13 +193,14 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
 }
 
 /** The way into the workspace chat, left of ⋯ and settings, with a dot while it has unseen messages. */
-function WorkspaceChatButton({ workspace }: { workspace: ManagerSummary }) {
+function WorkspaceChatButton({ workspace, phone }: { workspace: ManagerSummary; phone: boolean }) {
   const unseen = workspace.unread > 0
+  // Phone: the icon alone, same dot (prototype 1e5fb8a0d).
   return (
-    <Button asChild variant="ghost" size="sm" className="relative gap-1.5">
-      <Link to={workspaceChatPath(workspace.id)} data-slot="ws-chat-btn" aria-label={unseen ? 'Chat, new messages' : 'Chat'}>
+    <Button asChild variant="ghost" size={phone ? 'icon-sm' : 'sm'} className="relative gap-1.5">
+      <Link to={workspaceChatPath(workspace.id)} data-slot="ws-chat-btn" aria-label={unseen ? 'Chat, new messages' : 'Chat'} title="Chat">
         <MessageSquareIcon aria-hidden="true" />
-        Chat
+        {phone ? null : 'Chat'}
         {unseen ? <span data-slot="ws-chat-unread" aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-violet" /> : null}
       </Link>
     </Button>
