@@ -550,6 +550,29 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     goalTitle: z.string().max(160).optional(),
     targetTitle: z.string().max(160).optional(),
   }),
+  /**
+   * The workspace chat's proposal (WORKSPACE-CHAT.md, #uc=wc-chat, wcj-bug, wcj-idea, wcj-drop, wcj-shipped):
+   * where a message that starts or describes work goes, asked in the reply line. Written by cezar on the
+   * user's message, never by the agent; nothing happens until the user picks (`proposalChoice`).
+   */
+  z.object({
+    type: z.literal('goal-proposal'),
+    /** The recommended move; the card offers its alternatives too. */
+    proposalKind: z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal']),
+    /** The user message it answers: its quiet outcome line sits under that message. */
+    sourceMessageId: z.string().min(1).max(200).optional(),
+    /** The goal it names (add, done, close), or the closest one (new goal, quick task). */
+    goalId: splitGoalId.optional(),
+    goalTitle: z.string().max(160).optional(),
+    /** The new goal's or task's title. */
+    title: z.string().trim().min(1).max(160),
+    /** What the user said: the task's objective or the new goal's first message. */
+    text: z.string().max(20_000).optional(),
+    /** Stamped on approval: the task it started and the goal it landed in. */
+    projectId: boundedId.optional(),
+    runId: boundedId.optional(),
+    resultGoalId: splitGoalId.optional(),
+  }),
 ]);
 export type ManagerActionRequest = z.infer<typeof managerActionRequestSchema>;
 
@@ -612,7 +635,14 @@ export type ManagerActivityNotice = z.infer<typeof managerActivityNoticeSchema>;
 
 /** Messages are replaced in place by `id`, newest write wins; `seq` orders the chat. */
 export const managerMessageSchema = z.discriminatedUnion('kind', [
-  z.object({ ...managerMessageBase, kind: z.literal('user'), text: z.string(), attachments: z.array(managerAttachmentSchema).optional() }),
+  z.object({
+    ...managerMessageBase,
+    kind: z.literal('user'),
+    text: z.string(),
+    attachments: z.array(managerAttachmentSchema).optional(),
+    /** The new view's workspace chat: the goal a plain question was about, for its "Answered" line. */
+    aboutGoalId: splitGoalId.optional(),
+  }),
   z.object({
     ...managerMessageBase,
     kind: z.literal('assistant'),
@@ -741,6 +771,8 @@ export const sendManagerMessageInputSchema = z
     idempotencyKey: z.string().uuid().optional(),
     // An inactive manager takes a message only when the user confirmed reactivating it (spec 2026-11-19-manager-deactivate).
     reactivate: z.literal(true).optional(),
+    // The new view's workspace chat: work-like words get a goal proposal instead of a model turn (WORKSPACE-CHAT.md).
+    propose: z.literal(true).optional(),
   })
   .refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
     message: 'write a message or attach a file',
@@ -751,10 +783,16 @@ export type SendManagerMessageInput = z.input<typeof sendManagerMessageInputSche
 export const managerSplitChoiceSchema = z.enum(['own-goal', 'move']);
 export type ManagerSplitChoice = z.infer<typeof managerSplitChoiceSchema>;
 
+/** A goal proposal's pick: `reject` is its "Keep it" / "Not now". */
+export const managerGoalProposalChoiceSchema = z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pause-goal']);
+export type ManagerGoalProposalChoice = z.infer<typeof managerGoalProposalChoiceSchema>;
+
 export const managerActionDecisionInputSchema = z.object({
   decision: z.enum(['approve', 'reject', 'dismiss']),
   /** A `split` card's answer with `approve`: its own goal, or move to its target. Absent: move when it has a target. */
   choice: managerSplitChoiceSchema.optional(),
+  /** A `goal-proposal` card's pick with `approve`; absent, its recommended `proposalKind`. */
+  proposalChoice: managerGoalProposalChoiceSchema.optional(),
   /** With `dismiss`: only when the card's pull request is no longer open, else `409`. */
   onlyIfStale: z.boolean().optional(),
 });
