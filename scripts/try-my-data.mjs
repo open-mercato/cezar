@@ -346,6 +346,9 @@ Object.assign(env, {
   // The copied runs carry the real cockpit's task ids: never signal a process by them.
   CEZ_TASK_PROCESS_REAP: '0',
   CEZ_NO_BANNER: '1',
+  // The preview is the fast loop for web tweaks: poll for edits so HMR survives a wedged macOS
+  // fseventsd, which silently drops every file event (read by packages/web/vite.config.ts).
+  CHOKIDAR_USEPOLLING: process.env.CHOKIDAR_USEPOLLING ?? '1',
 });
 
 const npmExecpath = process.env.npm_execpath;
