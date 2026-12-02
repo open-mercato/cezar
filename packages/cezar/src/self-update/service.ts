@@ -368,6 +368,12 @@ export class SelfUpdateService {
   restartActive(opts: { whenIdle?: boolean } = {}): void {
     const { canSelfUpdate, reason } = this.capability();
     if (!canSelfUpdate) throw new Error(reason ?? 'self-update is not available for this install');
+    // A pending "when idle" update wins: restarting now applies it, restarting when idle keeps it.
+    const scheduled = this.scheduled?.target;
+    if (scheduled) {
+      if (!opts.whenIdle) this.apply(scheduled);
+      return;
+    }
     const active = listInstalled(this.env).find((entry) => entry.active);
     if (!active) throw new Error('no active managed install to restart');
     if (opts.whenIdle) this.scheduleWhenIdle(active.id);
