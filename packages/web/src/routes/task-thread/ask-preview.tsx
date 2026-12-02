@@ -1,0 +1,108 @@
+import { ExternalLinkIcon } from 'lucide-react'
+import { useId } from 'react'
+import { Link } from 'react-router'
+
+import { previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { cn } from '@/lib/utils'
+import { taskPath } from '@/routes/manager/manager-session-card'
+
+/**
+ * What a publishing question would publish, shown before the user picks: the review's one-line
+ * finding, the recommended state and why, the exact body, and each draft item with file:line, its
+ * text, severity and the hunk it sits on. Items are kept by default; a skipped one is left out of
+ * the answer's `Post items:` line, so only the kept subset is posted.
+ */
+export function AskPreview({ preview, kept, onToggle, disabled }: {
+  preview: QuestionPreview
+  kept: ReadonlySet<string>
+  onToggle: (id: string) => void
+  disabled: boolean
+}) {
+  const ids = previewItemIds(preview)
+  const items = preview.items ?? []
+  const keptCount = ids.filter((id) => kept.has(id)).length
+  const report = preview.report?.split('/')
+  const links = [
+    ...(preview.prUrl ? [{ label: 'PR diff', href: `${preview.prUrl.replace(/\/+$/, '')}/files`, external: true }] : []),
+    ...(report?.length === 2 ? [{ label: 'Review report', href: `${taskPath(report[0]!, report[1]!)}/chat`, external: false }] : []),
+    ...(preview.links ?? []).map((link) => ({ label: link.label, href: link.url, external: true })),
+  ]
+  return (
+    <section data-slot="ask-preview" aria-label="What would be posted" className="mb-3 flex flex-col gap-2 rounded-md border border-border bg-card px-3 py-2.5 text-label">
+      <p className="flex flex-wrap items-baseline gap-x-2 text-soft-foreground">
+        <span className="font-semibold text-foreground">What would be posted</span>
+        {items.length > 0 ? (
+          <span data-slot="ask-preview-count">{keptCount === items.length ? `${items.length} ${items.length === 1 ? 'comment' : 'comments'}` : `${keptCount} of ${items.length} comments kept`}</span>
+        ) : null}
+      </p>
+      {preview.summary ? <p data-slot="ask-preview-summary" className="break-words text-foreground">{preview.summary}</p> : null}
+      {preview.recommendation ? (
+        <p data-slot="ask-preview-recommendation" className="break-words text-muted-foreground">
+          <span className="font-medium text-foreground">Recommended{preview.recommendation.state ? `: ${STATE_LABEL[preview.recommendation.state]}` : ''}</span>
+          {' — '}{preview.recommendation.reason}
+        </p>
+      ) : null}
+      {links.length > 0 ? (
+        <p data-slot="ask-preview-links" className="flex flex-wrap gap-x-3 gap-y-1">
+          {links.map((link) => link.external ? (
+            <a key={link.href} href={link.href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">
+              {link.label}<ExternalLinkIcon aria-hidden="true" className="size-3" />
+            </a>
+          ) : (
+            <Link key={link.href} to={link.href} className="font-medium text-foreground underline underline-offset-4">{link.label}</Link>
+          ))}
+        </p>
+      ) : null}
+      {preview.body ? (
+        <pre data-slot="ask-preview-body" className="max-h-64 overflow-auto rounded bg-muted px-2 py-1.5 font-sans whitespace-pre-wrap break-words text-foreground">{preview.body}</pre>
+      ) : null}
+      {items.length > 0 ? (
+        <ol data-slot="ask-preview-items" className="flex flex-col gap-2">
+          {items.map((item, index) => (
+            <PreviewItem key={ids[index]} id={ids[index]!} item={item} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} />
+          ))}
+        </ol>
+      ) : null}
+    </section>
+  )
+}
+
+const STATE_LABEL = { comment: 'Comment', approve: 'Approve', 'request-changes': 'Request changes' } as const
+
+function PreviewItem({ id, item, kept, disabled, onToggle }: {
+  id: string
+  item: NonNullable<QuestionPreview['items']>[number]
+  kept: boolean
+  disabled: boolean
+  onToggle: (id: string) => void
+}) {
+  const label = useId()
+  const where = item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : undefined
+  return (
+    <li data-slot="ask-preview-item" data-item={id} data-kept={kept} className={cn('flex flex-col gap-1 rounded border border-border px-2.5 py-2', !kept && 'opacity-60')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="inline-flex items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
+          <input
+            type="checkbox"
+            checked={kept}
+            disabled={disabled}
+            aria-describedby={label}
+            data-slot="ask-preview-keep"
+            onChange={() => onToggle(id)}
+            className="size-4 accent-primary"
+          />
+          {kept ? 'Post' : 'Skip'}
+        </label>
+        {where ? <code id={label} data-slot="ask-preview-where" className="min-w-0 break-all text-micro">{where}</code> : <span id={label} className="sr-only">Item {id}</span>}
+        {item.severity ? <span data-slot="ask-preview-severity" className="rounded-full bg-muted px-2 py-px text-micro font-semibold text-foreground">{item.severity}</span> : null}
+      </div>
+      <p data-slot="ask-preview-text" className={cn('break-words whitespace-pre-wrap text-foreground', !kept && 'line-through')}>{item.body}</p>
+      {item.hunk ? (
+        <details data-slot="ask-preview-hunk">
+          <summary className="cursor-pointer text-muted-foreground">Diff hunk</summary>
+          <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted px-2 py-1.5 text-micro">{item.hunk}</pre>
+        </details>
+      ) : null}
+    </li>
+  )
+}

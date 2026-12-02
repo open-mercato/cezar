@@ -436,6 +436,22 @@ describe('ManagerMessageRow', () => {
       expect(JSON.parse(String((sent()[0]![1] as RequestInit).body)).text).toBe('Dependabot: Assess [[pr:alpha/2897]] (recommended)')
     })
 
+    it('a relayed publishing card shows the drafts, and its answer carries the kept subset', async () => {
+      const ask = {
+        questions: [{ header: '466 POST', question: 'How should the re-review drafts go on [[pr:alpha/466]]?', options: [{ label: 'Comment only (recommended)' }, { label: 'Don’t post' }] }],
+        preview: { summary: 'One bug, one nit.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Nit.', severity: 'nit' }] },
+      }
+      renderMessage(assistantMessage(2, { text: 'Drafts ready.', ask }), vi.fn(), projects)
+      const preview = document.querySelector('[data-slot="manager-ask"] [data-slot="ask-preview"]')!
+      expect(preview.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(2)
+      fireEvent.click(preview.querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
+      const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Comment only (recommended)' }))
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      expect(JSON.parse(String((sent()[0]![1] as RequestInit).body)).text).toBe('466 POST: Comment only (recommended)\nPost items: 1 · skip: 2')
+    })
+
     it('resolves a bare #N against the only connected project, never a plain number', () => {
       const ask = { questions: [{ header: 'Merge', question: 'Merge PR #2897 now? It closes 2896.', options: [{ label: 'Yes' }, { label: 'No' }] }] }
       renderMessage(assistantMessage(2, { text: 'One PR.', ask }), vi.fn(), projects)
