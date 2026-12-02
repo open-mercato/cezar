@@ -19,6 +19,8 @@ export type WorkspaceChatPlan =
     liveTasks?: number;
     /** A pasted failure: the test or error it names; the task investigates the whole paste. */
     failure?: string;
+    /** Which request of a message that held several (#uc=wcj-multi); absent on a one-request message. */
+    segment?: number;
   }
   /** A question, a rule or chat: the manager answers; `goalId` is the goal it was about. */
   | { kind: 'answer'; goalId?: string };
@@ -100,6 +102,37 @@ export function proposalTitle(raw: string): string {
 
 /** Goals it may land in: open ones, never the Quick tasks bucket. */
 const candidates = (goals: readonly GoalLike[]) => goals.filter((goal) => goal.status !== 'done' && goal.title !== QUICK_TASKS_TITLE);
+
+/**
+ * A message's requests (prototype `wcSegments`): sentences, lines and "…, and the …" each make one, but
+ * "Give it to checkout." stays with the sentence before it, and a pasted log is one request.
+ */
+export function workspaceChatSegments(rawText: string): string[] {
+  const text = rawText.trim();
+  if (!text || LOG.test(text)) return [text];
+  const raw = text
+    .split(/(?:[.!]\s+|;\s+|\n+|,?\s+and\s+(?=(?:also\s+)?(?:the|bump|fix|add|update|write|release|make|move|drop|close)\b))/i)
+    .map((part) => part.trim().replace(/[.!]$/, ''))
+    .filter(Boolean);
+  const out: string[] = [];
+  for (const part of raw) {
+    // "Give it to…", a fragment, or words with no topic of their own ("We're done with it") belong to the one before.
+    const tail = /^(?:give|hand|send|pass|put|add)\s+(?:it|this|that)\b/i.test(part) || part.split(/\s+/).length < 3 || topicWords(part).size === 0;
+    if (out.length > 0 && tail) out[out.length - 1] += `. ${part}`;
+    else out.push(part);
+  }
+  return out.length > 0 ? out : [text];
+}
+
+/** One plan per request of the message, each numbered when there are several (#uc=wcj-multi). */
+export function planWorkspaceChat(goals: readonly GoalLike[], rawText: string): Array<{ text: string; plan: WorkspaceChatPlan }> {
+  const segments = workspaceChatSegments(rawText);
+  if (segments.length < 2) return [{ text: rawText.trim(), plan: planWorkspaceChatMessage(goals, rawText) }];
+  return segments.map((segment, index) => {
+    const plan = planWorkspaceChatMessage(goals, segment);
+    return { text: segment, plan: plan.kind === 'propose' ? { ...plan, segment: index } : plan };
+  });
+}
 
 export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: string): WorkspaceChatPlan {
   const text = rawText.trim();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closeReason, failureName, planWorkspaceChatMessage, proposalTitle } from './workspace-chat-proposal.ts';
+import { closeReason, failureName, planWorkspaceChat, planWorkspaceChatMessage, proposalTitle, workspaceChatSegments } from './workspace-chat-proposal.ts';
 
 const goals = [
   { id: 'checkout', title: 'Ship the checkout redesign', purpose: 'Customers check out on one page: coupon field, pay button and footer layout.', status: 'active' as const },
@@ -94,5 +94,22 @@ describe('proposalTitle', () => {
   it('drops the hand-off and the lead-in', () => {
     expect(proposalTitle('The pay button sits under the footer. Give it to the checkout goal.')).toBe('The pay button sits under the footer');
     expect(proposalTitle('please add dark mode!')).toBe('Add dark mode');
+  });
+});
+
+describe('workspaceChatSegments (#uc=wcj-multi)', () => {
+  it('splits sentences and “…, and the …”; keeps “Give it to…”, fragments, topic-less tails and pasted logs whole', () => {
+    expect(workspaceChatSegments('Bump vite in storefront, and the release notes for 2.15 need the new payment SDK.')).toEqual(['Bump vite in storefront', 'the release notes for 2.15 need the new payment SDK']);
+    expect(workspaceChatSegments('The pay button sits under the footer. Give it to checkout.')).toEqual(['The pay button sits under the footer. Give it to checkout']);
+    expect(workspaceChatSegments("The checkout redesign shipped yesterday. We're done with it.")).toHaveLength(1);
+    expect(workspaceChatSegments('FAIL a.spec.ts › x\n  at a.spec.ts:1:2')).toHaveLength(1);
+  });
+
+  it('plans each request, numbered', () => {
+    expect(planWorkspaceChat(goals, 'Bump vite in storefront, and the coupon field on checkout rejects lowercase codes.').map((entry) => entry.plan)).toMatchObject([
+      { kind: 'propose', proposalKind: 'quick-task', segment: 0 },
+      { kind: 'propose', proposalKind: 'add-to-goal', goalId: 'checkout', segment: 1 },
+    ]);
+    expect(planWorkspaceChat(goals, 'Bump vite in storefront.')).toEqual([{ text: 'Bump vite in storefront.', plan: expect.not.objectContaining({ segment: expect.anything() }) }]);
   });
 });

@@ -23,7 +23,7 @@ vi.mock('@/routes/manager/manager-message', () => ({
   ManagerMessageRow: ({ message }: { message: { kind: string; text?: string } }) => <p data-kind={message.kind}>{message.text}</p>,
 }))
 
-import { outcomeOf, WORKSPACE_CHAT_HINT, WorkspaceChat } from './workspace-chat'
+import { outcomeOf, outcomesOf, WORKSPACE_CHAT_HINT, WorkspaceChat } from './workspace-chat'
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
@@ -71,6 +71,12 @@ describe('outcomeOf', () => {
       .toEqual({ state: 'done', text: 'Added to “Ship the checkout redesign”, a task started', goalId: 'checkout' })
     expect(outcomeOf(said, [said, proposal(2, 'u1', { status: 'rejected', result: 'Left it' })])).toEqual({ state: 'done', text: 'Left it', goalId: 'checkout' })
     expect(outcomeOf(said, [said, proposal(2, 'u1', { status: 'failed', result: 'No project' })])).toMatchObject({ state: 'failed', text: 'No project' })
+  })
+
+  it('two requests show an outcome each, in the order they were said (#uc=wcj-multi)', () => {
+    const second = proposal(3, 'u1', { action: { type: 'goal-proposal', proposalKind: 'quick-task', sourceMessageId: 'u1', title: 'Bump vite', segment: 0 }, status: 'done', result: 'Started as a quick task' })
+    expect(outcomesOf(said, [said, proposal(2, 'u1', { action: { type: 'goal-proposal', proposalKind: 'add-to-goal', sourceMessageId: 'u1', title: 't', goalId: 'checkout', segment: 1 } }), second]))
+      .toEqual([{ state: 'done', text: 'Started as a quick task' }, { state: 'ask' }])
   })
 
   it('a question is Answered once the manager replied, linked to the goal it was about (#uc=wcj-status)', () => {

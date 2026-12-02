@@ -140,7 +140,7 @@ import { chatPrompt, followupPrompt, goalChatPrompt, jobPrompt, MANAGER_IMPORTAN
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
-import { planWorkspaceChatMessage, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
+import { planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { effectiveMergeProposals } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
@@ -1327,9 +1327,13 @@ export class ManagerEngine {
     if (!this.deps.store.get(id)) return false;
     const messages = this.deps.store.messages(id);
     // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
-    const plan = opts.propose && askId === undefined && attachments.length === 0 && this.deps.goalsStore
-      ? planWorkspaceChatMessage(opts.goals ?? this.deps.goalsStore.list(id), text)
-      : undefined;
+    // One plan per request: two requests in one message get a proposal each (#uc=wcj-multi).
+    const plans = opts.propose && askId === undefined && attachments.length === 0 && this.deps.goalsStore
+      ? planWorkspaceChat(opts.goals ?? this.deps.goalsStore.list(id), text)
+      : [];
+    const proposals = plans.flatMap((entry) => (entry.plan.kind === 'propose' ? [{ text: entry.text, plan: entry.plan }] : []));
+    const asked = plans.flatMap((entry) => (entry.plan.kind === 'answer' ? [{ text: entry.text, plan: entry.plan }] : []));
+    const aboutGoalId = asked.find((entry) => entry.plan.goalId)?.plan.goalId;
     // Free words while a proposal is open leave it (prototype `wcRespondFree`).
     if (opts.propose) {
       for (const message of messages) {
@@ -1368,16 +1372,16 @@ export class ManagerEngine {
       sourceTasks: [...answered, ...replied].flatMap((message) => message.sourceTasks ?? taskSources(message.text)),
       text,
       ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
-      ...(plan?.kind === 'answer' && plan.goalId ? { aboutGoalId: plan.goalId } : {}),
+      ...(aboutGoalId ? { aboutGoalId } : {}),
     }, true);
-    if (plan?.kind === 'propose') {
-      this.proposeGoalMove(id, messageId, text, plan);
-      return true;
-    }
+    for (const proposal of proposals) this.proposeGoalMove(id, messageId, proposal.text, proposal.plan);
+    if (proposals.length > 0 && asked.length === 0) return true;
+    // Beside proposals, the manager answers only the requests that were questions.
+    const turnText = proposals.length > 0 ? asked.map((entry) => entry.text).join('\n\n') : text;
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
-    const item: QueueItem = { kind: 'chat', text, images, paths: files.map((file) => file.path), messageIds: [messageId] };
+    const item: QueueItem = { kind: 'chat', text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId] };
     // A message typed while a limit holds carries the one waiting for it, and runs now.
     const pending = this.deps.store.state(id).resume?.chat;
     if (pending) {
@@ -4199,6 +4203,7 @@ export class ManagerEngine {
       text: text.slice(0, 20_000),
       ...(plan.liveTasks !== undefined ? { liveTasks: plan.liveTasks } : {}),
       ...(plan.failure ? { failure: plan.failure.slice(0, 200) } : {}),
+      ...(plan.segment !== undefined ? { segment: plan.segment } : {}),
     };
     this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'action', action, reason: plan.reason, status: 'pending' }, true);
     this.emitChange(id);
@@ -4687,7 +4692,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'enable-automation') return `enable:${action.projectId}:${action.automationId}:${action.revision}`;
   if (action.type === 'connector-call') return `connector:${action.connector}:${action.tool}:${canonicalJson(action.args)}`;
   if (action.type === 'split') return `split:${action.goalId}:${action.projectId ?? ''}/${action.runId ?? ''}:${action.targetGoalId ?? ''}:${action.text ?? ''}`;
-  if (action.type === 'goal-proposal') return `goal-proposal:${action.sourceMessageId ?? ''}:${action.proposalKind}:${action.goalId ?? ''}`;
+  if (action.type === 'goal-proposal') return `goal-proposal:${action.sourceMessageId ?? ''}:${action.segment ?? 0}:${action.proposalKind}:${action.goalId ?? ''}`;
   return `job:${action.name}:${action.everyMinutes}:${action.prompt}`;
 };
 
