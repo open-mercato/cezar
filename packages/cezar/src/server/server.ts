@@ -9862,7 +9862,9 @@ export function createAppParts(deps: ServerDeps) {
           if (card && !openAsk(card)) return c.json({ error: 'question already closed' }, 409);
         }
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
-        if (!managerEngine.send(id, text, attachments, askId, { propose: propose === true })) return c.json(MANAGER_NOT_FOUND, 404);
+        // The chat's proposals read the goals' tasks (titles, which still run): resolved before the send.
+        const chatGoals = propose === true ? await managerEngine.workspaceChatGoals(id) : undefined;
+        if (!managerEngine.send(id, text, attachments, askId, { propose: propose === true, ...(chatGoals ? { goals: chatGoals } : {}) })) return c.json(MANAGER_NOT_FOUND, 404);
         return c.json((answered = { ok: true as const, attachments: attachments.length }));
       } finally {
         if (receipt) receipt.settle(answered);

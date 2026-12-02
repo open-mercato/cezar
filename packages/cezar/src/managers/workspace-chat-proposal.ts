@@ -15,11 +15,34 @@ export type WorkspaceChatPlan =
     goalTitle?: string;
     title: string;
     reason: string;
+    /** A close: how many of the goal's tasks still run, cancelled on "Close it". */
+    liveTasks?: number;
   }
   /** A question, a rule or chat: the manager answers; `goalId` is the goal it was about. */
   | { kind: 'answer'; goalId?: string };
 
-type GoalLike = Pick<Goal, 'id' | 'title' | 'purpose' | 'status'>;
+/** A goal's task as the chat reads it: its title, and whether it still runs. */
+export interface WorkspaceChatTask {
+  projectId: string;
+  runId: string;
+  title: string;
+  /** Queued, running or waiting: closing the goal cancels it (prototype `LIVE`). */
+  live: boolean;
+}
+
+/** A goal as the chat reads it; `tasks` are resolved from its task links when the caller has them. */
+export type WorkspaceChatGoal = Pick<Goal, 'id' | 'title' | 'purpose' | 'status'> & { tasks?: readonly WorkspaceChatTask[] };
+type GoalLike = WorkspaceChatGoal;
+
+const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+/** "two", or "14" past twelve (prototype `word`). */
+export const numberWord = (n: number): string => NUMBER_WORDS[n] ?? String(n);
+
+/** The close proposal's why-line: how many running tasks closing cancels (prototype `wcProposal` `close`). */
+export function closeReason(live: number): string {
+  const cancelled = live > 0 ? `, its ${numberWord(live)} running ${live === 1 ? 'task is' : 'tasks are'} cancelled` : '';
+  return `You said it’s no longer wanted. It stops${cancelled}, and it moves to Done with what it made.`;
+}
 
 export const QUICK_TASKS_TITLE = 'Quick tasks';
 
@@ -75,7 +98,8 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
   const hit = ranked.find((entry) => entry.score >= 2)?.goal;
   const title = proposalTitle(text);
   if (hit && CLOSE.test(text)) {
-    return { kind: 'propose', proposalKind: 'close-goal', goalId: hit.id, goalTitle: hit.title, title: hit.title, reason: 'You said it’s no longer wanted. It stops, and it moves to Done with what it made.' };
+    const liveTasks = (hit.tasks ?? []).filter((task) => task.live).length;
+    return { kind: 'propose', proposalKind: 'close-goal', goalId: hit.id, goalTitle: hit.title, title: hit.title, liveTasks, reason: closeReason(liveTasks) };
   }
   if (hit && DONE.test(text)) {
     return { kind: 'propose', proposalKind: 'complete-goal', goalId: hit.id, goalTitle: hit.title, title: hit.title, reason: 'You said it’s finished.' };
