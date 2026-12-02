@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { createPortal } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import { useLongPress, type LongPressOptions } from '@/lib/use-long-press'
@@ -84,6 +85,14 @@ describe('useLongPress', () => {
     expect(onLongPress).toHaveBeenCalledTimes(2)
   })
 
+  it('a right-click or the Menu key opens it and swallows no later click (#2616)', () => {
+    fireEvent.contextMenu(button())
+    expect(onLongPress).toHaveBeenCalledTimes(1)
+    // The next activation, from the keyboard or a menu item, is an ordinary click.
+    fireEvent.click(button())
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
   it('a non-primary button never starts the hold', () => {
     fireEvent.pointerDown(button(), { button: 2 })
     act(() => vi.advanceTimersByTime(1_000))
@@ -127,6 +136,30 @@ function Row(props: Omit<LongPressOptions, 'onClick'> & { onNavigate: () => void
     </div>
   )
 }
+
+/** A row whose menu is portaled out of it, as RowMenu's dropdown and sheet are. */
+function RowWithMenu({ onPick, ...options }: Omit<LongPressOptions, 'onClick'> & { onPick: () => void }) {
+  const handlers = useLongPress(options)
+  return (
+    <div {...handlers}>
+      <a href="#row">open</a>
+      {createPortal(<button type="button" onClick={onPick}>Workspace settings</button>, document.body)}
+    </div>
+  )
+}
+
+describe('useLongPress with a portaled menu', () => {
+  it('a hold never swallows a click inside the portaled menu (#2616)', () => {
+    const onPick = vi.fn()
+    const onHold = vi.fn()
+    render(<RowWithMenu onLongPress={onHold} onPick={onPick} touchOnly />)
+    fireEvent.pointerDown(screen.getByText('open'), { button: 0, pointerType: 'touch' })
+    act(() => vi.advanceTimersByTime(450))
+    expect(onHold).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace settings' }))
+    expect(onPick).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('useLongPress on a row', () => {
   let onRowLongPress: Mock<() => void>
