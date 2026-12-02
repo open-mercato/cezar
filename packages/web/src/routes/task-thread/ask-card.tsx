@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { questionKey, type ApiRun } from '@open-mercato/cezar-api-client'
+import { formatPreviewKept, previewItemIds, questionKey, type ApiRun, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -19,6 +19,7 @@ import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/qu
 import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
+import { AskPreview } from './ask-preview'
 import { AskTextContext, PLAIN_ASK_TEXT } from './ask-text'
 import { ASK_MORE_INFO_ANSWER, AskAnswerSummary, askAnswerLines } from './ask-answer-summary'
 import {
@@ -156,6 +157,7 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   const dismissing = usePendingDismissals().find((entry) => entry.key === key && !entry.error)
   // A typed reply flags the card on the run record rather than closing it (Questions inbox spec).
   const stale = run.asks?.find((record) => record.requestId === ask.id && !record.closed)?.stale
+  const projectId = useActiveProjectId()
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
   return (
     <>
@@ -163,7 +165,7 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
         <StaleNote detail={stale.detail} disabled={delivery.isPending} onDismiss={() => scheduleDismiss(queryClient, key, ask.questions[0]?.header ?? 'Question')} />
       ) : null}
       <AskForm
-        ask={ask}
+        ask={ask.preview ? { ...ask, preview: threadPreview(ask.preview, projectId, run) } : ask}
         ownerId={run.id}
         delivery={delivery}
         asker={ask.fromWorkflow ? 'The workflow is asking' : 'The agent is asking'}
@@ -171,6 +173,19 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
     </>
   )
 }
+
+/** The asking task is the report behind its own preview, and its PR the target, unless it named others. */
+function threadPreview(preview: QuestionPreview, projectId: string | null | undefined, run: ApiRun): QuestionPreview {
+  const prUrl = preview.prUrl ?? run.pullRequestUrl ?? run.referencedPullRequestUrl
+  return {
+    ...preview,
+    ...(preview.report || !projectId ? {} : { report: `${projectId}/${run.id}` }),
+    ...(prUrl && /^https?:\/\//.test(prUrl) ? { prUrl } : {}),
+  }
+}
+
+/** Every answered question only asked for more information: nothing is decided, so nothing is kept. */
+const onlyMoreInfo = (answers: readonly AskQuestionAnswer[]) => answers.every((answer) => answer.moreInfo === true)
 
 /** The chips and their rules, whoever is asking: a task's agent, or a manager. */
 export function AskForm({
@@ -181,7 +196,7 @@ export function AskForm({
   composerBelow = true,
   framed = true,
 }: {
-  ask: Pick<ThreadAsk, 'id' | 'questions'>
+  ask: Pick<ThreadAsk, 'id' | 'questions'> & { preview?: QuestionPreview | undefined }
   /** Keys the held picks, so they outlive a virtualized row. */
   ownerId: string
   delivery: Pick<AskAnswerDelivery, 'mode' | 'blockedBy' | 'reason' | 'isPending' | 'error' | 'send'>
@@ -207,6 +222,20 @@ export function AskForm({
       return next
     })
 
+  // A publishing card's drafts: every one is posted unless the user skips it.
+  const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set(ask.preview ? previewItemIds(ask.preview) : []))
+  const toggleKept = (id: string) => setKept((prev) => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  /** The answer, plus the kept subset when the card has drafts: only those are posted. */
+  const withKept = (text: string, answers: readonly AskQuestionAnswer[]) => {
+    const line = ask.preview && !onlyMoreInfo(answers) ? formatPreviewKept(ask.preview, kept) : undefined
+    return line ? `${text}\n${line}` : text
+  }
+
   const answerOf = (index: number) => selections[index] ?? EMPTY_ANSWER
   const answered = (index: number) => isAnswered(answerOf(index))
   const allAnswered = questions.every((_, index) => answered(index))
@@ -217,9 +246,10 @@ export function AskForm({
     : []
 
   const sendAll = () =>
-    void delivery.send(
+    void delivery.send(withKept(
       questions.map((q, index) => formatAnswer(q, answerOf(index))).join('\n'),
-    )
+      questions.map((_, index) => answerOf(index)),
+    ))
 
   // The session ended before the question was answered — say so, because sending the
   // answer now does more than reply: it reopens the agent's session to deliver it.
@@ -261,6 +291,7 @@ export function AskForm({
           ) : null}
         </div>
       ) : null}
+      {ask.preview ? <AskPreview preview={ask.preview} kept={kept} onToggle={toggleKept} disabled={delivery.isPending || blocked} /> : null}
       <div className="flex flex-col gap-4">
         {questions.map((question, index) => (
           <AskQuestionBlock
@@ -273,7 +304,7 @@ export function AskForm({
               if (!blocked) setQuestion(index, answer)
             }}
             onSubmit={(answer) => {
-              if (!blocked && isAnswered(answer)) void delivery.send(formatAnswer(question, answer))
+              if (!blocked && isAnswered(answer)) void delivery.send(withKept(formatAnswer(question, answer), [answer]))
             }}
           />
         ))}

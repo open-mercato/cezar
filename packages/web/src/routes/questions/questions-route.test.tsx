@@ -718,6 +718,20 @@ describe('references on the Questions page (#2306)', () => {
   })
 })
 
+describe('a publishing question on the Questions page', () => {
+  it('shows the drafts and answers with the kept subset', async () => {
+    data.open = [taskItem('ask_p', 'POST', { preview: { summary: 'Two bugs.', prUrl: 'https://github.com/o/r/pull/466', report: 'alpha/run1', items: [{ file: 'a.ts', line: 1, body: 'Bug one.' }, { file: 'b.ts', line: 2, body: 'Bug two.' }] } })]
+    renderPage()
+    const group = await screen.findByRole('group', { name: 'POST' })
+    const preview = group.querySelector('[data-slot="ask-preview"]')!
+    expect(preview.textContent).toContain('Two bugs.')
+    expect(within(preview as HTMLElement).getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe('https://github.com/o/r/pull/466/files')
+    fireEvent.click(preview.querySelectorAll('[data-slot="ask-preview-keep"]')[0]!)
+    fireEvent.click(within(group).getByRole('button', { name: 'SQLite' }))
+    await waitFor(() => expect(posts).toEqual([{ path: 'answer r:alpha:run1:ask_p', body: { text: 'POST: SQLite\nPost items: 2 · skip: 1' } }]))
+  })
+})
+
 describe('question helpers', () => {
   it('answerShown drops a lone header and cuts long text', () => {
     expect(answerShown(managerItem('m1', 'Design'), 'Design: Yes')).toBe('Yes')
