@@ -17,6 +17,7 @@ import { ManagerEngine, managerWriteRules, type AutomationRunReport, type GoalRo
 import { followupPrompt, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
 import { mergeWriteWorkspaceConfig } from '../workspace/config.ts';
 import { readColdRuns, type ManagerProjectSource } from './snapshot.ts';
+import { summarizeGoal } from './routines.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { ManagerStore } from './store.ts';
 import { RestartGate } from '../workspace/restart-gate.ts';
@@ -1461,6 +1462,78 @@ describe('ManagerEngine', () => {
       expect(backend.specs[1]?.images).toHaveLength(2);
       expect(backend.specs[1]?.userPrompt).toContain('second');
       expect(backend.specs[1]?.userPrompt).toContain('third');
+    });
+  });
+
+  describe('goal filing', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const runRecord = (id: string) => ({ id, title: id, status: 'running', workflow: 'quick-task', createdAt: at, steps: [], tokensUsed: 0 }) as unknown as RunRecord;
+    const setup = async () => {
+      const goals = new GoalsStore(() => {});
+      const runs = [runRecord('new-run'), runRecord('theirs')];
+      const engine = makeEngine({ goalsStore: goals, projects: async () => [{ ...connected, runs: () => runs }] });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Ship the new view' }, at);
+      const other = goals.create(id, { title: 'Docs' }, at);
+      const refs = (goalId: string) => goals.get(id, goalId)?.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`);
+      /** Runs `act` while the manager's turn replies in `goal`'s chat. */
+      const inGoalTurn = async <T>(act: () => Promise<T>): Promise<T> => {
+        backend.scripts.push({ hold: true });
+        engine.sendGoalMessage(id, goal.id, 'Start it');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        try {
+          return await act();
+        } finally {
+          backend.open[0]?.finish();
+          await settled(engine);
+        }
+      };
+      return { goals, runs, engine, id, goal, other, refs, inGoalTurn };
+    };
+
+    it('a task created in a goal turn joins that goal, and the goal summary counts it', async () => {
+      const { goals, runs, engine, id, goal, refs, inGoalTurn } = await setup();
+      const created = await inGoalTurn(() => engine.createTask(id, { projectId: 'alpha', task: 'Build the shell' }));
+      expect(created).toMatchObject({ runId: 'new-run', goal: { id: goal.id, title: 'Ship the new view' } });
+      expect(refs(goal.id)).toEqual(['alpha/new-run']);
+      const summary = summarizeGoal(store.get(id)!, goals.get(id, goal.id)!, goals, new Map([['alpha', new Map(runs.map((run) => [run.id, run]))]]));
+      expect(summary).toMatchObject({ taskCount: 1, activeTaskCount: 1 });
+    });
+
+    it('outside a goal turn a task joins no goal', async () => {
+      const { engine, id, goal, other, refs } = await setup();
+      const created = await engine.createTask(id, { projectId: 'alpha', task: 'Build the shell' });
+      expect(created).not.toHaveProperty('goal');
+      expect([refs(goal.id), refs(other.id)]).toEqual([[], []]);
+    });
+
+    it('--goal files it under another goal, --no-goal under none, and an unknown goal is refused before anything starts', async () => {
+      const { engine, id, goal, other, refs, inGoalTurn } = await setup();
+      await inGoalTurn(async () => {
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', goalId: other.id })).toMatchObject({ goal: { id: other.id } });
+        expect([refs(goal.id), refs(other.id)]).toEqual([[], ['alpha/new-run']]);
+        const before = requests.filter((request) => request.path.endsWith('/runs')).length;
+        const refused = await engine.createTask(id, { projectId: 'alpha', task: 'x', goalId: 'nope' });
+        expect(refused).toMatchObject({ status: 400 });
+        expect('error' in refused && refused.error).toContain(`no goal nope in this workspace. Its goals: ${goal.id} (Ship the new view)`);
+        expect(requests.filter((request) => request.path.endsWith('/runs'))).toHaveLength(before);
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: 'nope' })).toMatchObject({ status: 400 });
+        const loose = await engine.createTask(id, { projectId: 'alpha', task: 'Unrelated', noGoal: true });
+        expect(loose).not.toHaveProperty('goal');
+      });
+      // --no-goal leaves the earlier link alone: it files nothing, it unfiles nothing.
+      expect([refs(goal.id), refs(other.id)]).toEqual([[], ['alpha/new-run']]);
+    });
+
+    it('following a task in a goal turn files it there too; unfollowing keeps the link', async () => {
+      const { engine, id, goal, other, refs, inGoalTurn } = await setup();
+      await inGoalTurn(async () => {
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' })).toEqual({ projectId: 'alpha', runId: 'theirs', following: true, goal: { id: goal.id, title: 'Ship the new view' } });
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'new-run', goalId: other.id })).toMatchObject({ goal: { id: other.id } });
+      });
+      expect([refs(goal.id), refs(other.id)]).toEqual([['alpha/theirs'], ['alpha/new-run']]);
+      expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', follow: false })).toEqual({ projectId: 'alpha', runId: 'theirs', following: false });
+      expect(refs(goal.id)).toEqual(['alpha/theirs']);
     });
   });
 
