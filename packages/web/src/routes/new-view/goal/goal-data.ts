@@ -37,8 +37,6 @@ export function useGoalDetail(managerId: string, goalId: string) {
   return useQuery({
     queryKey: goalQueryKeys.detail(managerId, goalId),
     queryFn: ({ signal }) => getGoalDetail(managerId, goalId, { signal }),
-    // No SSE topic for goals yet: a slow refresh keeps the task dots honest while the page is open.
-    refetchInterval: 15_000,
   })
 }
 
