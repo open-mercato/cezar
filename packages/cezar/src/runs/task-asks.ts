@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 
-import { questionCardPartlyReasked, questionCardReplaces, questionCardSharedHeaders, TASK_ASKS_MAX, type QuestionClosed, type TaskAskRecord } from '@open-mercato/cezar-contract';
+import { questionCardPartlyReasked, questionCardReplaces, questionCardSharedHeaders, TASK_ASKS_MAX, type QuestionClosed, type QuestionPreview, type TaskAskRecord } from '@open-mercato/cezar-contract';
 
 import type { AskCloseMarker } from '../core/ask.ts';
 
@@ -144,3 +144,39 @@ export function hasCommitsSince(cwd: string, iso: string): Promise<boolean> {
     });
   });
 }
+
+/** A preview's every text through `redact` (the store's secret redaction), shape unchanged. */
+export function redactPreview(preview: QuestionPreview, redact: (text: string) => string): QuestionPreview {
+  return {
+    ...preview,
+    ...(preview.summary ? { summary: redact(preview.summary) } : {}),
+    ...(preview.recommendation ? { recommendation: { ...preview.recommendation, reason: redact(preview.recommendation.reason) } } : {}),
+    ...(preview.body ? { body: redact(preview.body) } : {}),
+    ...(preview.items ? {
+      items: preview.items.map((item) => ({ ...item, body: redact(item.body), ...(item.hunk ? { hunk: redact(item.hunk) } : {}) })),
+    } : {}),
+  };
+}
+
+/** A closed ask keeps no drafts: nobody can act on them, and runs.json stays small. */
+export function withoutPreview(ask: TaskAskRecord): TaskAskRecord {
+  if (!ask.preview) return ask;
+  const { preview: _preview, ...rest } = ask;
+  return rest;
+}
+
+/**
+ * A task's preview as the card shows it: the asking task is the report behind it unless the agent
+ * named another, and the PR it works on is the one the content goes to unless it named one.
+ */
+export function taskAskPreview(
+  projectId: string,
+  run: { id: string; pullRequestUrl?: string | undefined; referencedPullRequestUrl?: string | undefined },
+  ask: Pick<TaskAskRecord, 'preview'>,
+): QuestionPreview | undefined {
+  if (!ask.preview) return undefined;
+  const prUrl = ask.preview.prUrl ?? httpUrl(run.pullRequestUrl) ?? httpUrl(run.referencedPullRequestUrl);
+  return { ...ask.preview, report: ask.preview.report ?? `${projectId}/${run.id}`, ...(prUrl ? { prUrl } : {}) };
+}
+
+const httpUrl = (url: string | undefined): string | undefined => (url && /^https?:\/\/\S+$/.test(url) ? url : undefined);

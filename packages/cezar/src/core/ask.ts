@@ -13,7 +13,7 @@
  * is always available via the composer, so it is never an explicit option.
  */
 import { z } from 'zod';
-import { questionAboutSchema, questionCardIdSchema } from '@open-mercato/cezar-contract';
+import { questionAboutSchema, questionCardIdSchema, questionPreviewSchema } from '@open-mercato/cezar-contract';
 
 /**
  * How many questions one card may carry, and how many options one question may
@@ -115,6 +115,8 @@ export const askRequestSchema = z
     id: questionCardIdSchema.optional(),
     /** The PR, issue or task the card is about; its end expires the card. */
     about: questionAboutSchema.optional(),
+    /** What a publishing question would publish, shown in the card before the user picks. */
+    preview: questionPreviewSchema.optional(),
     questions: z
       .array(askQuestionSchema)
       .min(1)
@@ -244,6 +246,9 @@ function normalizeAskRequest(value: unknown, clipped: string[] = []): unknown {
   // An invalid id or about is dropped, never the card: they only help close it later.
   if (questionCardIdSchema.safeParse(value.id).success) request.id = value.id;
   if (questionAboutSchema.safeParse(value.about).success) request.about = value.about;
+  // A malformed preview is dropped, never the card: the question still reaches the user.
+  const preview = questionPreviewSchema.safeParse(value.preview);
+  if (preview.success) request.preview = preview.data;
   if (!hasOwn(value, 'questions')) return request;
   request.questions = Array.isArray(value.questions)
     ? value.questions.map((question) => {

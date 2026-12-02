@@ -613,3 +613,41 @@ describe('reference markers in card text', () => {
     expect(askVisibleText(clipped!)).toHaveLength(280);
   });
 });
+
+describe('a CEZ:ASK preview (what a publishing question would publish)', () => {
+  const card = (preview: unknown) => `Drafts ready.\nCEZ:ASK ${JSON.stringify({
+    id: 'post',
+    preview,
+    questions: [{ header: '466 POST', question: 'Post the review?', options: [{ label: 'Comment only (recommended)' }, { label: 'Don’t post' }] }],
+  })}`;
+
+  it('parses the preview with its items, hunks and recommendation', () => {
+    const preview = {
+      kind: 'review',
+      summary: 'One bug, one nit.',
+      recommendation: { state: 'comment', reason: 'Nothing blocks the merge.' },
+      items: [
+        { file: 'src/a.ts', line: 12, body: 'Off by one.', hunk: '@@ -10,2 +10,2 @@\n-a\n+b', severity: 'important' },
+        { id: 'n1', file: 'src/b.ts', line: 3, body: 'Rename.', severity: 'nit' },
+      ],
+      prUrl: 'https://github.com/o/r/pull/466',
+    };
+    const result = parseAskMarkerResult(card(preview));
+    expect(result).toMatchObject({ kind: 'valid', normalized: false, request: { preview } });
+  });
+
+  it('drops a malformed preview, never the card', () => {
+    const result = parseAskMarkerResult(card({ items: [{ body: '' }], prUrl: 'javascript:x' }));
+    expect(result.kind).toBe('valid');
+    if (result.kind !== 'valid') return;
+    expect(result.normalized).toBe(true);
+    expect(result.request.preview).toBeUndefined();
+    expect(result.request.questions[0]?.header).toBe('466 POST');
+  });
+
+  it('an old card without a preview parses as before', () => {
+    const result = parseAskMarkerResult(card(undefined));
+    expect(result).toMatchObject({ kind: 'valid', normalized: false });
+    if (result.kind === 'valid') expect(result.request.preview).toBeUndefined();
+  });
+});

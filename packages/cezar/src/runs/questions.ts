@@ -16,7 +16,7 @@ import { loadWorkspaceConfig } from '../workspace/config.ts';
 import type { QuestionChange, QuestionProvider, QuestionResult } from '../questions/types.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
 import type { RunRecord, RunStore } from './store.ts';
-import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREADY_CLOSED } from './task-asks.ts';
+import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREADY_CLOSED, taskAskPreview } from './task-asks.ts';
 
 export interface TaskQuestionDeps {
   contexts: ProjectContexts;
@@ -85,6 +85,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
     askedAt: ask.askedAt,
     questions: ask.questions,
     ...(ask.about ? { about: ask.about } : {}),
+    ...(ask.preview && !ask.closed ? { preview: taskAskPreview(projectId, run, ask)! } : {}),
     ...(ask.stale ? { stale: ask.stale } : {}),
     older: false,
     ...(ask.closed ? { closed: ask.closed } : {}),
