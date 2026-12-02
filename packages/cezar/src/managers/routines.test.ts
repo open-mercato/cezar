@@ -2,9 +2,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Goal, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
+import type { AutomationDefinition, Goal, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { buildWorkspaceRoutines, effectiveMergeProposals, resolveGoalTasks } from './routines.ts';
+import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, resolveGoalTasks } from './routines.ts';
 
 function makeManager(over: Partial<Manager> = {}): Manager {
   return {
@@ -227,5 +227,13 @@ describe('routine read model & goal projections', () => {
     const resolved = resolveGoalTasks(goalWithTasks, new Map([['p1', new Map([['run-idle', idleRun]])]]));
     expect(resolved).toHaveLength(1);
     expect(resolved[0]?.taskState).toBe('closed_after_inactivity');
+  });
+
+  it('a goal routine with no saved report reads as summary; a saved choice stands (#uc=goal-routines)', () => {
+    const def = (report?: AutomationDefinition['report']) => ({ id: 'a', name: 'A', ...(report ? { report } : {}) }) as AutomationDefinition;
+    expect(automationReportMode(def(), true)).toBe('every');
+    expect(automationReportMode(def(), false)).toBe('silent');
+    expect(automationReportMode(def({ managerId: 'm1', mode: 'none' }), true)).toBe('silent');
+    expect(automationReportMode(def({ managerId: 'm1', mode: 'notify-on-failure' }), true)).toBe('failure');
   });
 });
