@@ -3,8 +3,8 @@ import { CheckIcon, ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
-import { cez, unwrap } from '@/api/client'
 import { goalQueryKeys, linkTaskToGoal, type GoalChecklist } from '@/api/goals'
+import { createWorkspaceTask } from '@/api/managers'
 import { useReferenceStatuses, useRunsIndex } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -300,16 +300,8 @@ export function GoalWhatsLeftControl({
         runId = existing.id
         continued = true
       } else {
-        const created = await unwrap(
-          await cez.api.v1.p[':projectId'].runs.$post({
-            param: { projectId: encodeURIComponent(projectId) },
-            json: { workflow: 'quick-task', task: promptText },
-          }),
-          `/p/${projectId}/runs`,
-        )
-        const run = 'runs' in created ? created.runs[0] : created
-        if (!run) throw new Error('Task did not return a run id.')
-        runId = run.id
+        // The workspace's own task route: the task runs on the workspace's accounts, not the project default.
+        runId = (await createWorkspaceTask(manager.id, { projectId, workflow: 'quick-task', task: promptText })).runId
       }
       await linkTaskToGoal(manager.id, goal.id, { projectId, runId })
       const next = emptyChecklist(goal.checklist)
