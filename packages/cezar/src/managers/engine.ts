@@ -4293,9 +4293,10 @@ export class ManagerEngine {
       const other = action.workspaceId === undefined ? undefined : this.deps.store.get(action.workspaceId);
       const target = other && action.goalId !== undefined ? goals.get(other.id, action.goalId) : undefined;
       if (!other || !target || target.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
+      if (other.inactive) return { ok: false, result: `${other.name} is switched off; switch it on to pass work there.` };
+      this.publishGoal(other.id, target.id, { id: randomUUID(), seq: goals.nextSeq(other.id, target.id), at, kind: 'notice', text: `Passed on from ${manager.name}’s workspace chat.` }, true);
       const sent = this.sendGoalMessage(other.id, target.id, said);
       if (!('kind' in sent)) return { ok: false, result: sent.error };
-      this.publishGoal(other.id, target.id, { id: randomUUID(), seq: goals.nextSeq(other.id, target.id), at, kind: 'notice', text: `Passed on from ${manager.name}’s workspace chat.` }, true);
       return { ok: true, result: `Passed to “${target.title}” in ${other.name}`, action: { ...action, resultGoalId: target.id, resultWorkspaceId: other.id } };
     }
     if (!goal) return { ok: false, result: 'That goal is gone.' };
