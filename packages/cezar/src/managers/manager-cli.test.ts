@@ -81,6 +81,67 @@ describe('cez manager', () => {
     expect(errors.at(-1)).toContain('usage: cez manager task follow');
   });
 
+  it('task create and follow pass --goal or --no-goal, refuse both, and say which goal the task joined', async () => {
+    const goalFetch = (inner: typeof fetch) => (async (url: string | URL | Request, init?: RequestInit) => {
+      const response = await inner(url, init);
+      if (!String(url).endsWith('/tasks') && !String(url).endsWith('/follows')) return response;
+      const body = await response.json() as Record<string, unknown>;
+      return Response.json({ ...body, goal: { id: 'g2', title: 'Docs' } });
+    }) as typeof fetch;
+    const { run, calls, logs, errors } = harness();
+    expect(await run('task', 'create', '--project', 'alpha', '--goal', 'g2', 'Write docs')).toBe(0);
+    expect(calls.at(-1)?.body).toMatchObject({ projectId: 'alpha', task: 'Write docs', goalId: 'g2' });
+    expect(await run('task', 'create', '--project', 'alpha', '--no-goal', 'Unrelated')).toBe(0);
+    expect(calls.at(-1)?.body).toMatchObject({ task: 'Unrelated', noGoal: true });
+    expect(calls.at(-1)?.body).not.toHaveProperty('goalId');
+    // Neither flag leaves it to the engine, which files it under the goal chat's goal.
+    expect(await run('task', 'create', '--project', 'alpha', 'Plain')).toBe(0);
+    expect(calls.at(-1)?.body).not.toHaveProperty('goalId');
+    expect(calls.at(-1)?.body).not.toHaveProperty('noGoal');
+    expect(await run('task', 'create', '--project', 'alpha', '--goal', 'g2', '--no-goal', 'Both')).toBe(1);
+    expect(errors.at(-1)).toContain('--goal and --no-goal: pick one');
+    expect(await run('task', 'follow', '--goal', 'g2', 'r1')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ projectId: 'alpha', runId: 'r1', follow: true, goalId: 'g2' });
+    expect(await run('task', 'follow', '--no-goal', 'r1')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ projectId: 'alpha', runId: 'r1', follow: true, noGoal: true });
+    expect(logs.join('\n')).not.toContain('filed under goal');
+    const inner = (async (url: string | URL | Request) => String(url).endsWith('/snapshot') ? Response.json(snapshot) : Response.json({ projectId: 'alpha', runId: 'new', following: true })) as typeof fetch;
+    const withGoal = harness({}, {}, [], { fetch: goalFetch(inner) });
+    expect(await withGoal.run('task', 'create', '--project', 'alpha', 'In a goal chat')).toBe(0);
+    expect(withGoal.logs).toContain('filed under goal “Docs” (g2): it shows in that goal\'s Tasks');
+    expect(await withGoal.run('task', 'follow', 'r1')).toBe(0);
+    expect(withGoal.logs.at(-1)).toContain('filed under goal “Docs” (g2)');
+  });
+
+  it('goal list, link and unlink file an existing task under a goal, completing a short run id', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const tasks = [{ runId: 'ab12cd34-0000-4000-8000-000000000001', title: 'Shell', status: 'running', workflow: 'w', childCount: 0 }];
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url: String(url), method: init?.method ?? 'GET', ...(body !== undefined ? { body } : {}) });
+      if (String(url).endsWith('/snapshot')) return Response.json({ ...snapshot, projects: [{ ...snapshot.projects[0], tasks }] });
+      if (String(url).endsWith('/goals')) return Response.json({ goals: [{ id: 'g1', title: 'Ship the new view', status: 'active', kind: 'once', taskCount: 0 }] });
+      return Response.json({ goal: { id: 'g1' } });
+    }) as typeof fetch;
+    const { run, logs, errors } = harness({}, {}, [], { fetch: fetcher });
+    expect(await run('goal', 'list')).toBe(0);
+    expect(logs.at(-1)).toBe('g1  active  Ship the new view  (0 tasks)');
+    expect(await run('goal', 'link', '--goal', 'g1', 'ab12cd34')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: 'http://x/api/v1/workspace/managers/m1/goals/g1/tasks', method: 'POST', body: { projectId: 'alpha', runId: tasks[0]!.runId } });
+    expect(logs.at(-1)).toContain(`filed [[task:alpha/${tasks[0]!.runId}]] under goal “Ship the new view” (g1)`);
+    expect(await run('goal', 'unlink', '--goal', 'g1', '--project', 'alpha', 'ab12cd34')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: `http://x/api/v1/workspace/managers/m1/goals/g1/tasks/alpha/${tasks[0]!.runId}`, method: 'DELETE' });
+    expect(await run('goal', 'link', '--goal', 'nope', 'ab12cd34')).toBe(1);
+    expect(errors.at(-1)).toContain('no goal nope in this workspace. Its goals: g1 (Ship the new view)');
+    expect(await run('goal', 'link', '--goal', 'g1', 'ffffffff')).toBe(1);
+    expect(errors.at(-1)).toContain('no task ffffffff in alpha');
+    expect(await run('goal', 'link', 'ab12cd34')).toBe(1);
+    expect(errors.at(-1)).toContain('usage: cez manager goal link');
+    const watch = harness({ CEZ_MANAGER_TURN: 'watch' }, {}, [], { fetch: fetcher });
+    expect(await watch.run('goal', 'link', '--goal', 'g1', 'ab12cd34')).toBe(1);
+    expect(watch.errors.at(-1)).toContain('read-only');
+  });
+
   it('says what a waiting task is asking', async () => {
     const { run, logs } = harness();
     expect(await run('attention')).toBe(0);
