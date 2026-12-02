@@ -283,7 +283,10 @@ export const REVIEW_PR = builtIn(
           '## Tests\n{{nodes.tests.summary}}\n\n' +
           'Check each finding against the diff, drop duplicates and anything not a real problem, and write: ' +
           'the verdict (approve, changes or reject) with one line why; the findings, each as `path:line — problem`; ' +
-          'and a draft review comment per finding, ready to paste. Write them in your final message — never post them.',
+          'and a draft review comment per finding, ready to paste. Write them in your final message — never post them. ' +
+          'If you ask the user whether to post them, attach the drafts to that CEZ:ASK card as its "preview" ' +
+          '(summary, recommendation with the review state and why, one item per finding with file, line, body, hunk and severity), ' +
+          'so the user sees exactly what would be posted and can skip single comments.',
       },
       { id: 'done', type: 'end', name: 'Reviewed', status: 'success' },
     ],
