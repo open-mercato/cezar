@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { createContext, useMemo } from 'react'
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { useReferenceStatuses } from '@/api/queries'
@@ -49,3 +49,6 @@ export function useGoalTasks(tasks: readonly GoalTask[]): GoalTasksView {
   }, [tasks, lookup])
   return useMemo(() => ({ tasks: withForgeStates(tasks, prStatuses), prStatuses }), [tasks, prStatuses])
 }
+
+/** The forge statuses of the page's one task source, so every PR chip on the page says merged or closed. */
+export const GoalPrStatusesContext = createContext<ReadonlyMap<string, ReferenceStatus>>(new Map())
