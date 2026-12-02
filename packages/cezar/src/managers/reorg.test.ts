@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -132,6 +132,52 @@ describe('WorkspaceReorg', () => {
     expect(managerStore.get('rev')!.jobs).toEqual([]);
     expect(managerStore.get('dl')!.jobs.map((j) => j.id)).toEqual(['j-sync']);
     expect(managerStore.messages('dl')).toEqual([]);
+  });
+
+  it('keeps pasted attachments reachable through a merge, its undo, and a goal move (#2616 review)', async () => {
+    managerStore.mutate(() => [mkManager('a', 'Alpha'), mkManager('b', 'Beta'), mkManager('c', 'Gamma')]);
+    const png = { data: Buffer.from('img').toString('base64'), mediaType: 'image/png' as const };
+    const chat = managerStore.saveAttachment('a', png, 1).saved;
+    managerStore.persistMessage('a', { id: 'u1', seq: 1, at: NOW, kind: 'user', text: 'see this', attachments: [chat] });
+    const goal = goalsStore.create('a', { title: 'Fix the header' }, NOW);
+    const goalFile = managerStore.saveAttachment('a', png, 2).saved;
+    goalsStore.persistMessage('a', goal.id, { id: 'g1', seq: goalsStore.nextSeq('a', goal.id), at: NOW, kind: 'user', text: 'and this', attachments: [goalFile] });
+
+    const { reorg } = makeReorg();
+    const moved = reorg.moveGoal('a', goal.id, 'c', NOW);
+    expect('error' in moved).toBe(false);
+    expect(existsSync(join(managerStore.attachmentsDir('c'), goalFile.file))).toBe(true);
+    expect(existsSync(join(managerStore.attachmentsDir('c'), chat.file))).toBe(false);
+
+    const merged = await reorg.mergeWorkspace('a', 'b', NOW);
+    if ('error' in merged) throw new Error(merged.error);
+    expect(existsSync(managerStore.dir('a'))).toBe(false);
+    expect(existsSync(join(managerStore.attachmentsDir('b'), chat.file))).toBe(true);
+
+    reorg.undoMergeWorkspace(merged.undoToken);
+    expect(existsSync(join(managerStore.attachmentsDir('a'), chat.file))).toBe(true);
+  });
+
+  it('undo keeps what was written after the merge or move: messages and settings (#2616 review)', async () => {
+    managerStore.mutate(() => [mkManager('a', 'Alpha'), mkManager('b', 'Beta', { instructions: 'Be brief' }), mkManager('c', 'Gamma')]);
+    managerStore.persistMessage('a', { id: 'old', seq: 1, at: NOW, kind: 'user', text: 'from alpha' });
+    const goal = goalsStore.create('b', { title: 'Move me' }, NOW);
+    const { reorg } = makeReorg();
+
+    const moved = reorg.moveGoal('b', goal.id, 'c', NOW);
+    if ('error' in moved) throw new Error(moved.error);
+    managerStore.persistMessage('b', { id: 'after-move', seq: managerStore.nextSeq('b'), at: NOW, kind: 'user', text: 'typed meanwhile' });
+    reorg.undoMoveGoal(moved.undoToken, NOW);
+    expect(managerStore.messages('b').map((m) => m.id)).toEqual(['after-move']);
+
+    const merged = await reorg.mergeWorkspace('a', 'b', NOW);
+    if ('error' in merged) throw new Error(merged.error);
+    managerStore.persistMessage('b', { id: 'after-merge', seq: managerStore.nextSeq('b'), at: NOW, kind: 'user', text: 'typed meanwhile' });
+    managerStore.update('b', (current) => ({ ...current, notify: false }));
+    reorg.undoMergeWorkspace(merged.undoToken);
+    expect(managerStore.messages('b').map((m) => m.id)).toEqual(['after-move', 'after-merge']);
+    expect(managerStore.get('b')).toMatchObject({ instructions: 'Be brief', notify: false });
+    expect(managerStore.messages('a').map((m) => m.id)).toEqual(['old']);
   });
 
   it('merges an active or closed workspace into another, keeping target settings, and supports full undo', async () => {

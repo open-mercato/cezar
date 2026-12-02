@@ -2,18 +2,20 @@ import {
   appendFileSync,
   chmodSync,
   closeSync,
+  copyFileSync,
   existsSync,
   fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { z } from 'zod';
 import {
   managerMessageSchema,
@@ -413,8 +415,36 @@ export class ManagerStore {
     const path = join(this.dir(id), 'chat.ndjson');
     assertCezarHomeWriteIsSandboxed(path);
     const lines = messages.map((message) => JSON.stringify(redactDeep(message, this.secrets)));
-    writeFileSync(path, lines.length > 0 ? `${lines.join('\n')}\n` : '', { encoding: 'utf8', mode: 0o600 });
+    // tmp + rename: a crash mid-write must not truncate the chat.
+    const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, lines.length > 0 ? `${lines.join('\n')}\n` : '', { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, path);
     this.logs.delete(id);
+  }
+
+  /** The attachment files a manager keeps on disk. */
+  attachmentFiles(id: string): string[] {
+    const dir = this.attachmentsDir(id);
+    return existsSync(dir) ? readdirSync(dir) : [];
+  }
+
+  /**
+   * Copies attachments (all, or the named ones) into another manager's directory so chat lines that
+   * moved with a merge or goal move still resolve (#2616 review). A name already there is kept.
+   */
+  copyAttachments(fromId: string, toId: string, files?: Iterable<string>): void {
+    const from = this.attachmentsDir(fromId);
+    const names = files ? [...new Set(files)] : this.attachmentFiles(fromId);
+    const to = this.attachmentsDir(toId);
+    for (const name of names) {
+      if (name !== basename(name)) continue;
+      const src = join(from, name);
+      const dest = join(to, name);
+      if (!existsSync(src) || existsSync(dest)) continue;
+      assertCezarHomeWriteIsSandboxed(dest);
+      mkdirSync(to, { recursive: true, mode: 0o700 });
+      copyFileSync(src, dest);
+    }
   }
 
   /** Write a full manager state snapshot (used by workspace merge undo). */

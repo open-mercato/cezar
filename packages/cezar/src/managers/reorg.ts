@@ -63,7 +63,8 @@ interface MoveGoalUndoEntry {
   addedProjects: string[];
   previousTargetProjects: Manager['projects'];
   previousTargetProjectAccess: Manager['projectAccess'];
-  previousSourceMessages: ManagerMessage[];
+  /** The notice the move posted in the source chat: undo removes it alone, never newer messages. */
+  sourceNoticeId: string;
 }
 
 interface MergeWorkspaceUndoEntry {
@@ -76,9 +77,12 @@ interface MergeWorkspaceUndoEntry {
   sourceGoals: Array<{ goal: Goal; files: { chat?: string; memory?: string } }>;
   targetManagerId: string;
   previousTargetManager: Manager;
-  previousTargetMessages: ManagerMessage[];
+  /** What the merge wrote into the target: undo removes exactly these, keeping anything newer. */
+  insertedTargetMessageIds: string[];
+  mergedJobIds: string[];
   previousTargetMemory: MemoryFile | undefined;
   movedGoalIdsOnTarget: string[];
+  sourceAttachments: string[];
 }
 
 export interface WorkspaceReorgDeps {
@@ -231,7 +235,6 @@ export class WorkspaceReorg {
 
     const previousTargetProjects = target.projects === 'all' ? 'all' : [...target.projects];
     const previousTargetProjectAccess = target.projectAccess ? { ...target.projectAccess } : undefined;
-    const previousSourceMessages = this.deps.managerStore.messages(fromManagerId);
 
     // Update target manager (projects + routines).
     if (addedProjects.length > 0 || remappedTargetJobs.length > 0) {
@@ -262,9 +265,14 @@ export class WorkspaceReorg {
     });
     if (!moved) return { error: 'goal not found', status: 404 };
 
+    // Goal-chat attachments live in the workspace's directory: copy the ones this goal names.
+    const goalFiles = this.deps.goalsStore.allMessages(targetManagerId, moved.goal.id)
+      .flatMap((message) => ('attachments' in message && message.attachments ? message.attachments.map((a) => a.file) : []));
+    if (goalFiles.length > 0) this.deps.managerStore.copyAttachments(fromManagerId, targetManagerId, goalFiles);
     this.deps.goalsStore.appendQuietNote(targetManagerId, moved.goal.id, `Moved here from ${source.name}.`, at);
+    const sourceNoticeId = randomUUID();
     this.deps.managerStore.persistMessage(fromManagerId, {
-      id: randomUUID(),
+      id: sourceNoticeId,
       seq: this.deps.managerStore.nextSeq(fromManagerId),
       at,
       kind: 'notice',
@@ -285,7 +293,7 @@ export class WorkspaceReorg {
       addedProjects,
       previousTargetProjects,
       previousTargetProjectAccess,
-      previousSourceMessages,
+      sourceNoticeId,
     });
 
     this.deps.onChanged?.([fromManagerId, targetManagerId]);
@@ -349,7 +357,10 @@ export class WorkspaceReorg {
     }
 
     // Remove the "Moved “...” to ..." notice from source workspace chat.
-    this.deps.managerStore.rewriteMessages(entry.fromManagerId, entry.previousSourceMessages);
+    this.deps.managerStore.rewriteMessages(
+      entry.fromManagerId,
+      this.deps.managerStore.messages(entry.fromManagerId).filter((message) => message.id !== entry.sourceNoticeId),
+    );
 
     this.deps.onChanged?.([entry.fromManagerId, entry.targetManagerId]);
     return { goal: entry.originalGoal, managerId: entry.fromManagerId };
@@ -386,7 +397,6 @@ export class WorkspaceReorg {
     }));
 
     const previousTargetManager: Manager = structuredClone(target);
-    const previousTargetMessages = this.deps.managerStore.messages(targetManagerId);
     const previousTargetMemory = readMemory(this.deps.managerStore.dir(targetManagerId));
 
     // Move routines (jobs) from source to target.
@@ -450,9 +460,15 @@ export class WorkspaceReorg {
 
     // Move workspace chat into target under a "From <source>" line, followed by a quiet summary notice.
     let seq = this.deps.managerStore.nextSeq(targetManagerId);
+    const insertedTargetMessageIds: string[] = [];
+    const insertedId = () => {
+      const id = randomUUID();
+      insertedTargetMessageIds.push(id);
+      return id;
+    };
     if (sourceMessages.length > 0) {
       this.deps.managerStore.persistMessage(targetManagerId, {
-        id: randomUUID(),
+        id: insertedId(),
         seq: seq++,
         at,
         kind: 'notice',
@@ -461,7 +477,7 @@ export class WorkspaceReorg {
       for (const msg of sourceMessages) {
         this.deps.managerStore.persistMessage(targetManagerId, {
           ...msg,
-          id: randomUUID(),
+          id: insertedId(),
           seq: seq++,
         });
       }
@@ -474,12 +490,16 @@ export class WorkspaceReorg {
     if (movedRoutines > 0) parts.push(`${movedRoutines} ${movedRoutines === 1 ? 'routine' : 'routines'}`);
     if (addedProjects.length > 0) parts.push(`projects ${addedProjects.join(', ')}`);
     this.deps.managerStore.persistMessage(targetManagerId, {
-      id: randomUUID(),
+      id: insertedId(),
       seq: seq++,
       at,
       kind: 'notice',
       text: `Merged ${source.name} in: ${parts.join(', ')}. ${target.name}’s own settings stay as they were.`,
     });
+
+    // Its chat lines and goal chats name these files; they must outlive the source directory.
+    const sourceAttachments = this.deps.managerStore.attachmentFiles(sourceManagerId);
+    this.deps.managerStore.copyAttachments(sourceManagerId, targetManagerId, sourceAttachments);
 
     // Remove the source workspace cleanly.
     await this.deps.removeManager(sourceManagerId);
@@ -495,9 +515,11 @@ export class WorkspaceReorg {
       sourceGoals,
       targetManagerId,
       previousTargetManager,
-      previousTargetMessages,
+      insertedTargetMessageIds,
+      mergedJobIds: remappedJobs.map((job) => job.id),
       previousTargetMemory,
       movedGoalIdsOnTarget,
+      sourceAttachments,
     });
 
     this.deps.onChanged?.([targetManagerId]);
@@ -533,6 +555,7 @@ export class WorkspaceReorg {
     });
     this.deps.managerStore.writeState(entry.sourceManager.id, entry.sourceState);
     this.deps.managerStore.rewriteMessages(entry.sourceManager.id, entry.sourceMessages);
+    this.deps.managerStore.copyAttachments(entry.targetManagerId, entry.sourceManager.id, entry.sourceAttachments);
     if (entry.sourceMemory) {
       writeMemory(this.deps.managerStore.dir(entry.sourceManager.id), entry.sourceMemory);
     }
@@ -547,8 +570,24 @@ export class WorkspaceReorg {
     }
 
     // 3. Restore target manager config, chat messages, and memory.
-    this.deps.managerStore.update(entry.targetManagerId, () => entry.previousTargetManager);
-    this.deps.managerStore.rewriteMessages(entry.targetManagerId, entry.previousTargetMessages);
+    // Only what the merge changed goes back: a setting or a message added since stays.
+    const mergedJobs = new Set(entry.mergedJobIds);
+    const previous = entry.previousTargetManager;
+    this.deps.managerStore.update(entry.targetManagerId, (current) => {
+      const { projectAccess: _merged, ...base } = current;
+      return {
+        ...base,
+        instructions: previous.instructions,
+        projects: previous.projects,
+        ...(previous.projectAccess ? { projectAccess: previous.projectAccess } : {}),
+        jobs: current.jobs.filter((job) => !mergedJobs.has(job.id)),
+      };
+    });
+    const inserted = new Set(entry.insertedTargetMessageIds);
+    this.deps.managerStore.rewriteMessages(
+      entry.targetManagerId,
+      this.deps.managerStore.messages(entry.targetManagerId).filter((message) => !inserted.has(message.id)),
+    );
     const targetMemPath = memoryPath(this.deps.managerStore.dir(entry.targetManagerId));
     if (entry.previousTargetMemory) {
       writeMemory(this.deps.managerStore.dir(entry.targetManagerId), entry.previousTargetMemory);
