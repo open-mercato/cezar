@@ -99,8 +99,8 @@ describe('proposalTitle', () => {
 
 describe('workspaceChatSegments (#uc=wcj-multi)', () => {
   it('splits sentences and “…, and the …”; keeps “Give it to…”, fragments, topic-less tails and pasted logs whole', () => {
-    expect(workspaceChatSegments('Bump vite in storefront, and the release notes for 2.15 need the new payment SDK.')).toEqual(['Bump vite in storefront', 'the release notes for 2.15 need the new payment SDK']);
-    expect(workspaceChatSegments('The pay button sits under the footer. Give it to checkout.')).toEqual(['The pay button sits under the footer. Give it to checkout']);
+    expect(workspaceChatSegments('Bump vite in storefront, and the release notes for 2.15 need the new payment SDK.')).toEqual(['Bump vite in storefront', 'The release notes for 2.15 need the new payment SDK']);
+    expect(workspaceChatSegments('The pay button sits under the footer. Give it to checkout.')).toEqual(['The pay button sits under the footer. Give it to checkout.']);
     expect(workspaceChatSegments("The checkout redesign shipped yesterday. We're done with it.")).toHaveLength(1);
     expect(workspaceChatSegments('FAIL a.spec.ts › x\n  at a.spec.ts:1:2')).toHaveLength(1);
   });

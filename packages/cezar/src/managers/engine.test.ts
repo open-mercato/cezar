@@ -2987,7 +2987,7 @@ describe('ManagerEngine', () => {
         const cards = actions(id).filter((card) => card.action.type === 'goal-proposal' && card.action.sourceMessageId === message.id);
         expect(cards.map((card) => card.action)).toMatchObject([
           { proposalKind: 'quick-task', title: 'Bump vite in storefront', text: 'Bump vite in storefront', segment: 0 },
-          { proposalKind: 'add-to-goal', goalId: checkout.id, text: 'the coupon field on checkout rejects lowercase codes', segment: 1 },
+          { proposalKind: 'add-to-goal', goalId: checkout.id, text: 'The coupon field on checkout rejects lowercase codes', segment: 1 },
         ]);
         await settled(engine);
         expect(backend.specs).toHaveLength(0);

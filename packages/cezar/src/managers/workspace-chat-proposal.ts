@@ -153,7 +153,8 @@ export function workspaceChatSegments(rawText: string): string[] {
     if (out.length > 0 && tail) out[out.length - 1] += `. ${part}`;
     else out.push(part);
   }
-  return out.length > 0 ? out : [text];
+  // "…, and the release notes…" reads as its own sentence once it stands alone.
+  return out.length > 1 ? out.map((part) => part.charAt(0).toUpperCase() + part.slice(1)) : [text];
 }
 
 /** One plan per request of the message, each numbered when there are several (#uc=wcj-multi). */
