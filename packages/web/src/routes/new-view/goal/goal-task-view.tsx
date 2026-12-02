@@ -5,6 +5,7 @@ import { Link } from 'react-router'
 import { ProjectScopeProvider } from '@/api/project-scope-context'
 import { useProjects } from '@/api/queries'
 import { LoadingState } from '@/components/loading-state'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { LinkScope } from '@/lib/project-router'
 
 /** The task workspace's views (`layout-state.ts` `ViewId`). */
@@ -51,22 +52,16 @@ export function GoalTaskView({
         </Link>
         <span className="flex-1" />
         {otherGoals && otherGoals.length > 0 && onMoveToGoal ? (
-          <select
-            aria-label="Move to another goal"
-            data-slot="goal-task-move"
-            value=""
-            disabled={moving}
-            onChange={(event) => {
-              const targetId = event.target.value
-              if (targetId) onMoveToGoal(targetId)
-            }}
-            className="h-7 max-w-[200px] truncate rounded-md border border-border bg-card px-2 text-meta text-muted-foreground outline-none transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60"
-          >
-            <option value="">Move to…</option>
-            {otherGoals.map((goal) => (
-              <option key={goal.id} value={goal.id}>{goal.title}</option>
-            ))}
-          </select>
+          <Select value="" disabled={moving} onValueChange={onMoveToGoal}>
+            <SelectTrigger size="sm" aria-label="Move to another goal" data-slot="goal-task-move" className="max-w-[200px] text-meta text-muted-foreground">
+              <SelectValue placeholder="Move to…" />
+            </SelectTrigger>
+            <SelectContent>
+              {otherGoals.map((goal) => (
+                <SelectItem key={goal.id} value={goal.id}>{goal.title}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         ) : null}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
