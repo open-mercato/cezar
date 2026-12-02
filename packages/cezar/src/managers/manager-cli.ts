@@ -21,6 +21,8 @@ export interface ManagerCliEnv {
   CEZ_MANAGER_ID?: string;
   CEZ_MANAGER_TURN?: string;
   CEZ_TASK_ID?: string;
+  /** Set on a goal chat's turns: `propose-split` defaults its goal to it. */
+  CEZ_GOAL_ID?: string;
   [key: string]: string | undefined;
 }
 
@@ -70,6 +72,9 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  proposes one connector call (--tool may also be the full
                                                  mcp__<key>__<tool>); the user approves it in the chat and
                                                  cezar runs exactly that call
+  cez manager propose-split [--goal <id>] (--task <run> [--project <id>] | --text "…" | --file <path>) [--title t] [--to <goal id>] [--reason "…"]
+                                                 in a goal chat: suggests the task or message belongs to
+                                                 another goal, or its own; the user answers in the reply box
   cez manager rename "<role>"                    a short role the user recognizes it by
 
   Every command and subcommand takes --help.`;
@@ -205,6 +210,17 @@ Proposes one connector call; the user approves it in the chat and cezar runs exa
   --tool <tool>      the tool, or the full mcp__<key>__<tool>
   --args '<json>'    the tool's input, a JSON object
   --reason "…"       why, shown on the card`,
+  'propose-split': `cez manager propose-split [--goal <id>] (--task <run> [--project <id>] | --text "…" | --file <path>) [--title t] [--to <goal id>] [--reason "…"]
+
+Suggests that a task linked to this goal, or a message the user wrote in its chat, belongs elsewhere.
+The user answers in the goal's reply box: make it its own goal, move it to --to, or keep it here.
+One open split per goal; a second is refused until the user answers the first.
+  --goal <id>        the goal it landed in (default: this goal chat's goal)
+  --task <run>       the task, with --project when more than one is connected
+  --text "…"         or the work the message asks for; --file <path> reads it from a file
+  --title t          a short title for it as its own goal (default: the task's title or the text's start)
+  --to <goal id>     the goal it reads like, when one fits
+  --reason "…"       why, in one line`,
   rename: 'cez manager rename "<role>"\n\nA short role the user recognizes this manager by, e.g. "Coding Manager".',
   memory: `cez manager memory list | set | remove   (each takes --help)
 
@@ -845,6 +861,34 @@ export async function runManagerCommand(
         }
         if (args === null || typeof args !== 'object' || Array.isArray(args)) fail('--args must be a JSON object, the tool\'s input');
         await propose({ action: { type: 'connector-call', connector, tool, args }, ...(values.reason ? { reason: values.reason } : {}) }, `calling ${tool} on ${connector}`);
+        return 0;
+      }
+
+      case 'propose-split': {
+        const { values } = parse('propose-split', rest, { goal: { type: 'string' }, task: { type: 'string' }, project: { type: 'string' }, text: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' }, to: { type: 'string' }, reason: { type: 'string' } });
+        const usage = 'usage: cez manager propose-split [--goal <id>] (--task <run> [--project <id>] | --text "…" | --file <path>) [--title t] [--to <goal id>] [--reason "…"]';
+        const goalId = values.goal ?? env.CEZ_GOAL_ID;
+        if (!goalId) fail(`name the goal with --goal: this turn is not in a goal chat. ${usage}`);
+        if ([values.task, values.text, values.file].filter((value) => value !== undefined).length !== 1) fail(`name exactly one of --task, --text or --file. ${usage}`);
+        let subject: { projectId: string; runId: string } | { text: string };
+        let fallbackTitle: string;
+        if (values.task !== undefined) {
+          const projectId = await projectForRun(values.project, values.task);
+          const found = (await snapshot()).projects.find((project) => project.projectId === projectId)?.tasks
+            .find((task) => task.runId === values.task || task.runId.startsWith(values.task!));
+          subject = { projectId, runId: found?.runId ?? values.task };
+          fallbackTitle = found?.title ?? values.task;
+        } else {
+          const text = (values.text ?? await (io.readFile ?? ((path: string) => readManagerFile(path, env)))(values.file!)).trim();
+          if (!text) fail('the text is empty: say what work the message asks for');
+          subject = { text };
+          fallbackTitle = text.split('\n')[0]!;
+        }
+        const title = (values.title ?? fallbackTitle).trim().slice(0, 160);
+        await propose({
+          action: { type: 'split', goalId, title, ...(values.to ? { targetGoalId: values.to } : {}), ...subject },
+          ...(values.reason ? { reason: values.reason } : {}),
+        }, `the split of "${title}"`);
         return 0;
       }
 

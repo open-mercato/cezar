@@ -12,7 +12,7 @@ import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } f
 import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
 import { createPrEndMemory, prEndLookup, type PrEndMemory } from '../attention/pr-ends.ts';
 import { createAttentionAnnouncer, createAttentionService } from '../attention/service.ts';
-import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
+import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, deriveTaskState, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
 import { bulkArchive, bulkCancel, bulkDelete, waitUntilIdle, type BulkRunDeps } from './bulk-runs.ts';
 import { deleteExpiredArchivedTasks } from '../runs/archived-cleanup.ts';
 import {
@@ -24,6 +24,7 @@ import {
   e2eSetupInputSchema, type E2eStatus, taskActionSurfaceSchema,
 } from '@open-mercato/cezar-contract';
 import { sendSystemNotification } from '../managers/system-notify.ts';
+import { trialMode } from '../trial.ts';
 import { SecretStore, SecretsError, type SecretScopeRef } from '../workspace/secrets.ts';
 import { E2E_SETUP_TASK, e2eCredentialsAmong, e2eSetupWorkflow, latestE2eSetupRun, readE2eStatus, setupInFlight } from '../e2e-setup.ts';
 import { createTrackerService } from './tracker/index.ts';
@@ -59,6 +60,10 @@ import {
   sendManagerMessageInputSchema,
   updateManagerInputSchema,
   managerActivityInputSchema,
+  mergeWorkspaceInputSchema,
+  undoMergeWorkspaceInputSchema,
+  type MergeWorkspaceResponse,
+  type UndoMergeWorkspaceResponse,
   workspaceEventsQuerySchema,
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
@@ -66,6 +71,11 @@ import {
 import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps } from '../managers/engine.ts';
 import { readColdRuns, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
+import { WorkspaceReorg } from '../managers/reorg.ts';
+import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
+import { goalsRoutinesRoutes } from './goals-routes.ts';
+import { newViewSetupRoutes } from './new-view-setup-routes.ts';
 import { watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
@@ -196,6 +206,8 @@ import {
   providerAuthChecksDisabled,
   type ProviderId,
   type ProviderStatusResponse,
+  mockProviderSignedOut,
+  mockProviderSignIn,
 } from '../core/provider-auth.ts';
 import { applyProviderEnablement } from '../core/provider-availability.ts';
 import {
@@ -928,7 +940,10 @@ export type WorkspaceEventName =
   | 'manager-delta'
   | 'phone-pairing'
   /** The attention list may have changed (spec 2026-11-23-needs-you-triage): payload `{}`, re-read it. */
-  | 'attention-change';
+  | 'attention-change'
+  /** A workspace's goals changed (created, edited, a task or routine linked or unlinked, done,
+   *  deleted): payload `{ managerId }`, re-read its goals (spec 2026-11-26-manager-workspace). */
+  | 'goal-change';
 
 /**
  * The in-process bus for workspace-level SSE events. The registry-mutating
@@ -2665,6 +2680,11 @@ export function createAppParts(deps: ServerDeps) {
         return c.json({ error: 'Authentication could not be verified. Try again.' }, 500);
       }
 
+      // Dry run: a mock signed-out agent "signs in" without a terminal (CEZ_MOCK_PROVIDERS_SIGNED_OUT).
+      if (mockProviderSignedOut(provider)) {
+        mockProviderSignIn(provider);
+        return c.json({ opened: true as const, command });
+      }
       if (row.status === 'connected' && !body.data.reconnect) {
         trackLoginNotOpened(provider, 'already_connected', sid);
         return c.json({ opened: false, connected: true, command });
@@ -4392,17 +4412,29 @@ export function createAppParts(deps: ServerDeps) {
     .put('/workspace/ui-state', jsonZodValidator(setWorkspaceUiStateInputSchema), async (c) => {
       const parsed = { data: c.req.valid('json') };
       try {
-        return c.json(
-          await mergeWriteWorkspaceUiState((state) => ({
-            ...state,
-            ...parsed.data,
-          })).finally(() => refreshQuestions()),
-        );
+        const updated = await mergeWriteWorkspaceUiState((state) => ({
+          ...state,
+          ...parsed.data,
+        })).finally(() => refreshQuestions());
+        if (parsed.data.view !== undefined) {
+          onWorkspaceViewChanged(updated.view === 'new');
+        }
+        return c.json(updated);
       } catch (err) {
         // A read-only home degrades to an unsaved pref, never a crash.
         return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
       }
     });
+
+  let newViewActive = false;
+  let onWorkspaceViewChanged: (isNew: boolean) => void = (isNew) => {
+    newViewActive = isNew;
+  };
+  void readWorkspaceUiState()
+    .then((state) => {
+      newViewActive = state.view === 'new';
+    })
+    .catch(() => undefined);
 
   // Partial updates only — absent keys stay untouched. Bounds mirror the
   // workspace schema (src/workspace/config.ts, step 1.2) exactly, so a value
@@ -4798,6 +4830,45 @@ export function createAppParts(deps: ServerDeps) {
       nextCheckAt: new Date(now + (automation.intervalSeconds ?? 300) * 1_000).toISOString(),
     }));
     store.appendLog({ automationId: automation.id, revision: automation.revision, result: 'baseline', reason: 'Enabled from a current-time baseline; existing records were not launched.' });
+  };
+
+  type AutomationToggle = { automation: AutomationDefinition } | { error: string; status: 400 | 404 | 409 };
+  /** The one enable path: the enable route and goal resume both arm, re-check and re-time it. */
+  const enableAutomation = async (project: ProjectContext, id: string): Promise<AutomationToggle> => {
+    const store = project.automationStore;
+    const current = store.get(id);
+    if (!current) return { error: 'not found', status: 404 };
+    if (current.deferredStart) return { error: 'Use the scheduled task actions in Tasks.', status: 409 };
+    if (current.kind === 'tracker') {
+      const issue = await trackerTriggerIssue(project, current.trackerTrigger);
+      if (issue) return { error: issue, status: 400 };
+    }
+    const passedIssue = oncePassedIssue(current.schedule, true);
+    if (passedIssue) return { error: passedIssue, status: 409 };
+    let automation: AutomationDefinition;
+    try {
+      automation = store.update(
+        current.id, current.revision,
+        { ...editableAutomation(current), enabled: true },
+        definition => armAutomation(store, definition),
+      );
+    }
+    catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
+    emitAutomationChange(project, automation.id, automation.revision);
+    automationsChanged();
+    return { automation };
+  };
+  const pauseAutomation = (project: ProjectContext, id: string): AutomationToggle => {
+    const store = project.automationStore;
+    const current = store.get(id);
+    if (!current) return { error: 'not found', status: 404 };
+    if (current.deferredStart) return { error: 'Use the scheduled task actions in Tasks.', status: 409 };
+    let automation: AutomationDefinition;
+    try { automation = store.update(current.id, current.revision, { ...editableAutomation(current), enabled: false }); }
+    catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
+    emitAutomationChange(project, automation.id, automation.revision);
+    automationsChanged();
+    return { automation };
   };
 
   /** The schedule runner's view of a project: the store, the zone, and a launcher onto its RunManager. */
@@ -5213,43 +5284,19 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/automations/:id/enable', async (c) => {
-      const store = c.get('project').automationStore;
-      const current = store.get(c.req.param('id'));
-      if (!current) return c.json({ error: 'not found' }, 404);
-      if (current.deferredStart) return c.json({ error: 'Use the scheduled task actions in Tasks.' }, 409);
-      if (current.kind === 'tracker') {
-        const issue = await trackerTriggerIssue(c.get('project'), current.trackerTrigger);
-        if (issue) return c.json({ error: issue }, 400);
-      }
-      const passedIssue = oncePassedIssue(current.schedule, true);
-      if (passedIssue) return c.json({ error: passedIssue }, 409);
-      let automation: AutomationDefinition;
-      try {
-        automation = store.update(
-          current.id, current.revision,
-          { ...editableAutomation(current), enabled: true },
-          definition => armAutomation(store, definition),
-        );
-      }
-      catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
-      emitAutomationChange(c.get('project'), automation.id, automation.revision);
-      automationsChanged();
-      if (!current.enabled) track('automation_toggled', { label: 'enabled' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return c.json({ automation });
+      const wasEnabled = c.get('project').automationStore.get(c.req.param('id'))?.enabled;
+      const result = await enableAutomation(c.get('project'), c.req.param('id'));
+      if ('error' in result) return c.json({ error: result.error }, result.status);
+      if (wasEnabled === false) track('automation_toggled', { label: 'enabled' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+      return c.json({ automation: result.automation });
     })
 
     .post('/automations/:id/pause', (c) => {
-      const store = c.get('project').automationStore;
-      const current = store.get(c.req.param('id'));
-      if (!current) return c.json({ error: 'not found' }, 404);
-      if (current.deferredStart) return c.json({ error: 'Use the scheduled task actions in Tasks.' }, 409);
-      let automation: AutomationDefinition;
-      try { automation = store.update(current.id, current.revision, { ...editableAutomation(current), enabled: false }); }
-      catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
-      emitAutomationChange(c.get('project'), automation.id, automation.revision);
-      automationsChanged();
-      if (current.enabled) track('automation_toggled', { label: 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return c.json({ automation });
+      const wasEnabled = c.get('project').automationStore.get(c.req.param('id'))?.enabled;
+      const result = pauseAutomation(c.get('project'), c.req.param('id'));
+      if ('error' in result) return c.json({ error: result.error }, result.status);
+      if (wasEnabled === true) track('automation_toggled', { label: 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+      return c.json({ automation: result.automation });
     })
 
     // What a pause leaves running (#1980): the queued and active tasks of its trees.
@@ -9163,6 +9210,7 @@ export function createAppParts(deps: ServerDeps) {
     ...(run.titleSummary !== undefined ? { titleSummary: run.titleSummary } : {}),
     ...(run.titleOrigin !== undefined ? { titleOrigin: run.titleOrigin } : {}),
     status: run.status,
+    taskState: deriveTaskState(run),
     ...(run.activity !== undefined ? { activity: run.activity } : {}),
     createdAt: run.createdAt,
     ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
@@ -9445,8 +9493,12 @@ export function createAppParts(deps: ServerDeps) {
   };
   const phonePairing = deps.relay ?? new RelayService();
   deps.onDispose?.(() => phonePairing.dispose());
+  // A goal's tasks, routines or settings changed: open goal pages and the sidebar re-read it.
+  const goalsStore = new GoalsStore(undefined, (managerId) => workspaceEvents.emit('goal-change', { managerId }));
   const managerEngine = new ManagerEngine({
     store: managerStore,
+    goalsStore,
+    isNewView: () => newViewActive,
     emit: (event, data) => workspaceEvents.emit(event, data),
     projects: workspaceProjectSources,
     github: {
@@ -9488,6 +9540,19 @@ export function createAppParts(deps: ServerDeps) {
       void deps.semaphore?.release();
     },
   });
+  onWorkspaceViewChanged = (isNew) => {
+    newViewActive = isNew;
+    if (isNew) {
+      const at = new Date().toISOString();
+      for (const m of managerStore.list()) {
+        if (m.cronMinutes > 0) {
+          managerStore.update(m.id, (current) => ({ ...current, cronMinutes: 0, updatedAt: at }));
+        }
+        attachWorkspaceRoutinesToGoals(managerStore, goalsStore, m.id, at);
+        managerEngine.jobsChanged(m.id);
+      }
+    }
+  };
   deps.onManagerEngine?.(managerEngine);
   // A manager's agent chain shares the usage limits it hits with the task queues (spec 2026-11-25-manager-agent-chain).
   const unregisterManagerHolds = deps.semaphore?.register({
@@ -9712,6 +9777,26 @@ export function createAppParts(deps: ServerDeps) {
   };
   const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
 
+  const workspaceReorg = new WorkspaceReorg({
+    managerStore,
+    goalsStore,
+    removeManager: (id) => managerEngine.remove(id),
+    connectedProjectIds: async (manager) => {
+      const all = await workspaceProjectSources();
+      return (manager.projects === 'all' ? all : all.filter((s) => manager.projects.includes(s.id)))
+        .filter((s) => s.available)
+        .map((s) => s.id);
+    },
+    onChanged: (ids) => {
+      for (const id of ids) managerEngine.jobsChanged(id);
+      attention.poke();
+    },
+    onRestored: (id) => {
+      managerEngine.jobsChanged(id);
+      attention.poke();
+    },
+  });
+
   const managersRoutes = new Hono()
     .use('/workspace/managers', requireManagers)
     .use('/workspace/managers/*', requireManagers)
@@ -9725,6 +9810,14 @@ export function createAppParts(deps: ServerDeps) {
     // Deactivate or reactivate every manager (spec 2026-11-19-manager-deactivate). Cockpit-only: `cez manager` never calls it.
     .post('/workspace/managers/activity', jsonZodValidator(managerActivityInputSchema), async (c) =>
       c.json({ ok: true as const, changed: await managerEngine.setActivity(c.req.valid('json').active) }))
+    .post('/workspace/managers/undo-merge', jsonZodValidator(undoMergeWorkspaceInputSchema), async (c) => {
+      const outcome = workspaceReorg.undoMergeWorkspace(c.req.valid('json').undoToken);
+      if ('error' in outcome) return c.json({ error: outcome.error }, outcome.status);
+      const restored = await managerEngine.summary(outcome.sourceManagerId);
+      if (!restored) return c.json(MANAGER_NOT_FOUND, 404);
+      const body: UndoMergeWorkspaceResponse = { manager: restored, targetManagerId: outcome.targetManagerId };
+      return c.json(body);
+    })
     .post('/workspace/managers', jsonZodValidator(createManagerInputSchema), async (c) => {
       const created = await managerEngine.create(c.req.valid('json'), { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
@@ -9736,6 +9829,14 @@ export function createAppParts(deps: ServerDeps) {
     .patch('/workspace/managers/:id', paramZodValidator(managerIdParamSchema), jsonZodValidator(updateManagerInputSchema), async (c) => {
       const updated = await managerEngine.update(c.req.valid('param').id, c.req.valid('json'), { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return 'error' in updated ? c.json({ error: updated.error }, updated.status) : c.json(updated);
+    })
+    .post('/workspace/managers/:id/merge', paramZodValidator(managerIdParamSchema), jsonZodValidator(mergeWorkspaceInputSchema), async (c) => {
+      const { id } = c.req.valid('param');
+      const { targetManagerId } = c.req.valid('json');
+      const outcome = await workspaceReorg.mergeWorkspace(id, targetManagerId, new Date().toISOString());
+      if ('error' in outcome) return c.json({ error: outcome.error }, outcome.status);
+      const body: MergeWorkspaceResponse = outcome;
+      return c.json(body);
     })
     .delete('/workspace/managers/:id', paramZodValidator(managerIdParamSchema), async (c) =>
       (await managerEngine.remove(c.req.valid('param').id, { sid: deviceSid(c.req.header('x-cezar-sid')) })) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
@@ -9814,8 +9915,8 @@ export function createAppParts(deps: ServerDeps) {
     // The one route that performs a proposal. The agent's tools below can only create them.
     .post('/workspace/managers/:id/actions/:actionId/decision', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerActionDecisionInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
-      const { decision, onlyIfStale } = c.req.valid('json');
-      const outcome = await managerEngine.decide(id, actionId, decision, { sid: deviceSid(c.req.header('x-cezar-sid')) }, onlyIfStale === true);
+      const { decision, onlyIfStale, choice } = c.req.valid('json');
+      const outcome = await managerEngine.decide(id, actionId, decision, { sid: deviceSid(c.req.header('x-cezar-sid')) }, onlyIfStale === true, choice);
       return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
     })
     // The agent's tools (`cez manager`): scope and the watch refusal live in the engine.
@@ -9861,6 +9962,62 @@ export function createAppParts(deps: ServerDeps) {
       const removed = await managerEngine.removeJob(id, jobId);
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });
+
+  const setGoalAutomationEnabled = async (projectId: string, automationId: string, enabled: boolean): Promise<boolean> => {
+    const bootId = await resolveBootProject();
+    const ctx = projectId === bootId ? bootContext : await contexts.context(projectId).catch(() => undefined);
+    if (!ctx) return false;
+    const current = ctx.automationStore.get(automationId);
+    if (!current || current.deferredStart || current.enabled === enabled) return false;
+    // The automation routes' own paths: enabling arms a poll's baseline, so a resume never launches a backlog.
+    const result = enabled ? await enableAutomation(ctx, automationId) : pauseAutomation(ctx, automationId);
+    return !('error' in result);
+  };
+
+  const goalsRoutes = goalsRoutinesRoutes({
+    requireManagers,
+    managerStore,
+    goalsStore,
+    reorg: workspaceReorg,
+    sendGoalMessage: (managerId, goalId, text, askId) => managerEngine.sendGoalMessage(managerId, goalId, text, askId),
+    withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
+    projectSources: async (manager) => {
+      const all = await workspaceProjectSources();
+      const connected =
+        manager.projects === 'all'
+          ? all
+          : all.filter((source) => manager.projects.includes(source.id));
+      return connected
+        .filter((source) => source.available)
+        .map((source) => ({
+          projectId: source.id,
+          dataDir: join(source.root, '.ai/cezar'),
+          runs: source.runs(),
+        }));
+    },
+    setAutomationEnabled: setGoalAutomationEnabled,
+    onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
+  });
+
+  // New view first visit (spec 2026-11-26-manager-workspace, F7): adds goals only, never moves runs.
+  const newViewSetup = newViewSetupRoutes({
+    requireManagers,
+    managerStore,
+    goalsStore,
+    projects: async () =>
+      (await workspaceProjectSources())
+        .filter((source) => source.available)
+        .map((source) => ({ projectId: source.id, name: source.name, dataDir: join(source.root, '.ai/cezar'), runs: source.runs() })),
+    projectRoot: async (projectId) =>
+      (await workspaceProjectSources()).find((source) => source.id === projectId && source.available)?.root,
+    setAutomationEnabled: setGoalAutomationEnabled,
+    onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
+    accountHolds: () => deps.semaphore?.accountHolds(),
+    accountLoad: () => deps.semaphore?.accountLoad() ?? new Map(),
+    notifySystem: (title, body) => {
+      if (capabilities().managerSystemNotifications) sendSystemNotification(title, body);
+    },
+  });
 
   // ---- chained family: phones (workspace-level, spec 2026-11-01-relay-qr-pairing) ----
   // A phone never reaches this family, so it cannot pair another phone, remove one or move the
@@ -10077,6 +10234,8 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', automationChecksRoutes)
     .route('/', runsIndexRoutes)
     .route('/', managersRoutes)
+    .route('/', goalsRoutes)
+    .route('/', newViewSetup)
     .route('/', questionsRoutes)
     .route('/', attentionRoutes)
     .route('/', phonesRoutes)
@@ -10294,7 +10453,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   // stated here rather than inherited from that detail: a definition saved while the flag is off
   // must not even ask the coordinator to refresh.
   rescheduleAutomations = () => {
-    if (!automationsEnabled()) return;
+    if (!automationsEnabled() || trialMode()) return;
     void automationScheduler.reschedule();
   };
   const unsubscribe = workspaceEvents.on((event, data) => {
@@ -10317,7 +10476,8 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   server.once('listening', () => {
     void relay.start();
     // Boot already ran the retention sweep (src/index.ts), so the guard's first pass follows it.
-    diskGuard?.start();
+    // A trial copy runs no background deletion sweep and never arms the automation scheduler.
+    if (!trialMode()) diskGuard?.start();
     void listProjects().then((projects) => {
       if (shutdownPromise) return;
       // Spec 2026-10-31-managers: arms for a manager that exists, and only behind the flag.
@@ -10328,7 +10488,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       // #801: with automations off there is nothing to warm — no remote to resolve, no receipts
       // to reconcile, and above all no scheduler to start. The skills-update coordinator above is
       // a separate feature and starts either way.
-      if (!automationsEnabled()) return;
+      if (!automationsEnabled() || trialMode()) return;
       void Promise.all(all.map(async (project) => {
         await registerAutomationProject(project.id, project.root);
         const automationStore = automationCoordinator.store(project.id, project.root);

@@ -10,6 +10,7 @@
 
 import { execFile } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
+import { trialMode } from '../trial.ts';
 
 const MARKER = 'CEZ_TASK_ID';
 const SCAN_BATCH = 64;
@@ -22,9 +23,10 @@ export interface TaskProcess {
   command: string;
 }
 
-/** Off only for the exact value `0`, like every other `CEZ_*` kill switch. */
+/** Off only for the exact value `0`, like every other `CEZ_*` kill switch. Always off in a trial:
+ *  its copied runs share task ids with the real cockpit's live processes. */
 export function taskProcessReapEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.CEZ_TASK_PROCESS_REAP !== '0';
+  return env.CEZ_TASK_PROCESS_REAP !== '0' && !trialMode(env);
 }
 
 /** The `CEZ_TASK_ID` value in a NUL-separated `/proc/<pid>/environ` blob. */

@@ -1,6 +1,6 @@
 import { BotIcon, CheckIcon, FolderOpenIcon, LayersIcon, MoonIcon, PlusIcon, SettingsIcon, ZapIcon } from 'lucide-react'
 import * as React from 'react'
-import { useNavigate as useRouterNavigate } from 'react-router'
+import { useLocation, useNavigate as useRouterNavigate } from 'react-router'
 import { orderManagers, useManagers } from '@/api/managers'
 import {
   rememberReferenceStatuses,
@@ -51,6 +51,9 @@ import {
 } from '@/lib/telemetry'
 import { openTaskPalette } from '@/components/task-palette/open'
 import { useProjectOrder } from '@/lib/use-project-order'
+import { NewViewPaletteGroups } from '@/routes/new-view/new-view-palette'
+import { useInNewViewShell } from '@/routes/new-view/new-view-shell'
+import { isNewViewPathname } from '@/routes/new-view/paths'
 import { cn } from '@/lib/utils'
 
 /**
@@ -707,6 +710,8 @@ function PaletteContent({ close }: { close: () => void }) {
   const navigate = useNavigate()
   // The UNSCOPED twin, for the handful of targets that live outside every project (`/tasks`).
   const routerNavigate = useRouterNavigate()
+  // The new view's ⌘K leads with workspaces, goals, routines and settings; Classic's views and projects step aside.
+  const newView = useInNewViewShell() || isNewViewPathname(useLocation().pathname)
   // Controlled so the body can tell the default view from a search. cmdk still owns filtering and
   // ranking (`paletteScore`); this only decides which SECTIONS exist.
   const [search, setSearch] = React.useState('')
@@ -790,7 +795,7 @@ function PaletteContent({ close }: { close: () => void }) {
   return (
     <>
       <CommandInput
-        placeholder="Search projects, tasks, views, actions, skills…"
+        placeholder={newView ? 'Search every workspace’s goals, tasks and routines' : 'Search projects, tasks, views, actions, skills…'}
         value={search}
         onValueChange={setSearch}
       />
@@ -804,18 +809,22 @@ function PaletteContent({ close }: { close: () => void }) {
         {/* First, headless, and the row an empty query pre-selects: opening ⌘K and pressing
             Enter starts a task. It used to sit ninth in Views with a duplicate down in Actions;
             one authoritative row at the top is what "New task" being the default means. */}
-        <CommandGroup>
-          <CommandItem
-            value="new task"
-            data-slot="palette-view"
-            data-nav-to="/new"
-            onSelect={() => go('/new')}
-          >
-            <PlusIcon aria-hidden="true" />
-            New task
-            <CommandShortcut>C</CommandShortcut>
-          </CommandItem>
-        </CommandGroup>
+        {/* The new view starts work from a goal or the workspace's say line (prototype palette: "New
+            goal in …"); Classic's composer is Classic's. */}
+        {newView ? null : (
+          <CommandGroup>
+            <CommandItem
+              value="new task"
+              data-slot="palette-view"
+              data-nav-to="/new"
+              onSelect={() => go('/new')}
+            >
+              <PlusIcon aria-hidden="true" />
+              New task
+              <CommandShortcut>C</CommandShortcut>
+            </CommandItem>
+          </CommandGroup>
+        )}
 
         {/* Only in the DEFAULT view. Once you type, splitting tasks by read-state is noise: it
             floats a section of near-misses above the exact match you are looking for, purely
@@ -830,6 +839,7 @@ function PaletteContent({ close }: { close: () => void }) {
           </CommandGroup>
         ) : null}
 
+        {newView ? <NewViewPaletteGroups searching={searching} go={goGlobal} close={close} /> : <>
         <CommandGroup heading="Views">
           {/* The one GLOBAL view, listed first because it is the only row here that is not
               about the project you are standing in. Multi-project only, matching the sidebar:
@@ -962,6 +972,8 @@ function PaletteContent({ close }: { close: () => void }) {
             })}
           </CommandGroup>
         ) : null}
+
+        </>}
 
         {otherTasks.shown.length > 0 ? (
           <CommandGroup heading={<TaskColumnsHeading label="Tasks" />} className={TASK_GROUP_CLASS}>

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type * as React from 'react'
+import { Link as RouterLink } from 'react-router'
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { useReferenceStatus } from '@/components/reference-status'
@@ -26,6 +27,7 @@ import {
   type ReferenceStatusPresentation,
   type ReferenceStatusTone,
 } from '@/lib/reference-status'
+import { useProjectScope } from '@/api/project-scope-context'
 import { cn, isHttpUrl } from '@/lib/utils'
 
 /** The ink per status tone — the chip's text and the status card's headline. The `-strong`
@@ -107,6 +109,13 @@ const STATUS_ICON: Record<ReferenceStatus, LucideIcon | null> = {
  * alone: color is invisible to a colorblind reader, an icon is a rebus until you have learned it,
  * and a tooltip is not there until you go looking for it.
  */
+/**
+ * Where a reference opens inside the app, when the surface has a page for it (the new view opens a
+ * PR chip on its task's changes, prototype `openRef`). Null keeps the forge link.
+ */
+export type ReferenceTarget = (reference: { kind: 'PR' | 'Issue'; number: number; projectId: string | null }) => string | null
+export const ReferenceTargetContext = createContext<ReferenceTarget | null>(null)
+
 export function ReferenceChip({
   reference,
   taskTitle,
@@ -154,6 +163,10 @@ export function ReferenceChip({
   // is a pull request paints, links and acts as that pull request, the same as every other #2104.
   const kind = entry.kind ?? reference.kind
   const url = kind === reference.kind ? reference.url : retargetReferenceUrl(reference.url, kind)
+  const target = useContext(ReferenceTargetContext)
+  // The surface's project when the caller named none (a task page's own chips); router-free on purpose.
+  const scopeProjectId = useProjectScope().projectId
+  const inApp = target && number ? target({ kind, number, projectId: projectId ?? scopeProjectId }) : null
   const status = explicitStatus ?? entry.status
   // A status this bundle has never heard of resolves to `undefined` here and is then treated
   // exactly like no status at all — the neutral chip, no glyph, no claim in the accessible name.
@@ -196,8 +209,19 @@ export function ReferenceChip({
   )
 
   // href protocol guard (#431): a transcript-scraped non-http URL degrades to inert text.
-  const chip =
-    !url || !isHttpUrl(url) ? (
+  const chip = inApp ? (
+    <RouterLink
+      to={inApp}
+      data-slot={kind === 'PR' ? 'pr-chip' : 'issue-chip'}
+      data-status={status}
+      data-in-app=""
+      {...(conflicting ? { 'data-conflicting': 'true' } : {})}
+      aria-label={ariaLabel}
+      className={cn(chipClass, TONE_HOVER[presentation?.tone ?? 'neutral'])}
+    >
+      {body}
+    </RouterLink>
+  ) : !url || !isHttpUrl(url) ? (
       <span
         data-slot={kind === 'PR' ? 'pr-chip' : 'issue-chip'}
         // The STATUS stays here even when the conflict has taken the paint: it is still what the
@@ -230,7 +254,21 @@ export function ReferenceChip({
       </a>
     )
 
-  if (!tooltip) return chip
+  // In the app the chip opens the task; the forge stays one step away, in its card.
+  const forgeLink = inApp && url && isHttpUrl(url) ? (
+    <a href={url} target="_blank" rel="noopener noreferrer" data-slot="reference-open-forge" className="inline-flex items-center gap-1 font-medium underline underline-offset-2">
+      Open on GitHub
+      <ArrowUpRightIcon className="size-2.5" aria-hidden="true" />
+    </a>
+  ) : null
+  if (!tooltip && !forgeLink) return chip
+  if (!tooltip) {
+    return (
+      <ReferenceChipCard chip={chip} action={forgeLink} state={entry.state}>
+        <span className="block font-medium">{kind === 'PR' ? 'Pull request' : 'Issue'}{number ? ` #${number}` : ''}</span>
+      </ReferenceChipCard>
+    )
+  }
 
   const panel = (
     <>
@@ -272,7 +310,7 @@ export function ReferenceChip({
   return (
     <ReferenceChipCard
       chip={chip}
-      action={conflicting ? conflictAction : undefined}
+      action={conflicting ? conflictAction : forgeLink ?? undefined}
       state={entry.state}
     >
       {panel}

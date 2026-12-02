@@ -272,12 +272,15 @@ export function SwipeRow({
   target,
   actions,
   hint = false,
+  grip = true,
   children,
 }: {
   target: TriageTarget
   actions: TriageActions
   /** The first row peeks once, so the gesture is discoverable. */
   hint?: boolean
+  /** The touch grip at the right edge; the new view's phone Now hides it, as its prototype does. */
+  grip?: boolean
   children: React.ReactNode
 }) {
   const [offset, setOffset] = React.useState(0)
@@ -364,7 +367,7 @@ export function SwipeRow({
       >
         {children}
         {/* The grip: this row slides. Touch screens only. */}
-        <span aria-hidden="true" data-slot="now-swipe-grip" className="pointer-events-none absolute top-1/2 right-1 hidden h-7 w-1 -translate-y-1/2 rounded-full bg-border pointer-coarse:block" />
+        {grip ? <span aria-hidden="true" data-slot="now-swipe-grip" className="pointer-events-none absolute top-1/2 right-1 hidden h-7 w-1 -translate-y-1/2 rounded-full bg-border pointer-coarse:block" /> : null}
       </div>
     </div>
   )

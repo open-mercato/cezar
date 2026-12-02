@@ -53,6 +53,7 @@
  */
 
 import { systemNotificationsAvailable } from '../managers/system-notify.ts';
+import { trialMode } from '../trial.ts';
 import { webhookPlatformSupported } from '../webhooks/platform.ts';
 import { followupsEnabled } from '../handoff.ts';
 import { relayBlocked } from '../relay/wire.ts';
@@ -263,5 +264,6 @@ export function resolveCapabilities(env: NodeJS.ProcessEnv = process.env, bindHo
     tokenMetrics: tokenUsageMetrics && costMetrics,
     tokenUsageMetrics,
     costMetrics,
+    ...(trialMode(env) ? { trial: true } : {}),
   };
 }

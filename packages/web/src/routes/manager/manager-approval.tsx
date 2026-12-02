@@ -143,6 +143,8 @@ function CardFacts({ action, projectName, origin }: { action: ManagerActionReque
       </>
     )
   }
+  // A goal's split suggestion; the new view answers it in the goal's chat (F1 #2600).
+  if (action.type === 'split') return <Fact label="Goal">{action.targetTitle ? `${action.goalTitle ?? action.goalId} → ${action.targetTitle}` : action.goalTitle ?? action.goalId}</Fact>
   return (
     <>
       <Fact label="Project">{projectName ?? action.projectId}</Fact>
@@ -332,7 +334,7 @@ const closedChecked = new Set<string>()
  * The fallback for a PR that merges while the chat is open: the chip's own status, which the
  * cockpit already polls, re-sends the onlyIfStale dismiss. The server confirms before closing.
  */
-function DismissWhenPrCloses({ message, onDecide }: { message: ActionMessage; onDecide: DecideAction }) {
+export function DismissWhenPrCloses({ message, onDecide }: { message: ActionMessage; onDecide: DecideAction }) {
   const { action } = message
   const merge = action.type === 'merge-pr' ? action : undefined
   const status = useReferenceStatus('PR', merge?.number, merge?.projectId).status

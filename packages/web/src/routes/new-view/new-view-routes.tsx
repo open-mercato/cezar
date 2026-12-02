@@ -1,0 +1,208 @@
+import { PlusIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
+import { Link, Navigate, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router'
+
+import { CenteredState } from '@/components/centered-state'
+import { ScreenLoading } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
+import { managerRowPreview } from '@/lib/managers'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
+import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+
+import { useSetupPlan } from '@/api/new-view-setup'
+
+import { DoneGoalsPage } from './goal/done-goals'
+import { NewViewFirstRun } from './first-run'
+import { NewViewFirstVisit } from './first-visit'
+import { GoalPage } from './goal/goal-page'
+import { NewGoalPage } from './new-goal-page'
+import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
+import { NowPage } from './now-page'
+import { useWorkspaces } from './new-view-sidebar'
+import { NewViewTaskRoute } from './new-view-task-page'
+import { NewViewTasksTab } from './new-view-tasks-tab'
+import { PhoneMore } from './phone-more'
+import { PhoneWorkspaces } from './phone-workspaces'
+import { RoutinesPage } from './routines-page'
+import { ReferenceText } from './reference-text'
+import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspacePath, workspaceSettingsPath } from './paths'
+import { WorkflowDetailPage } from './workflow-page'
+import { WorkspaceBrief } from './workspace-brief'
+import { WorkspaceMoreMenu } from './workspace-merge-menu'
+import { WorkspaceSettingsPage } from './workspace-settings-page'
+
+/** Every new-view page. Mounted under `/w/*` and `/ws/*` by `AppRoutes`. Preview merge of F1–F8 (STACK.md). */
+export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
+  return base === 'w' ? (
+    <Routes>
+      <Route index element={<NewViewHome />} />
+      <Route path="now" element={<NowPage />} />
+      <Route path="tasks" element={<NewViewTasksTab />} />
+      <Route path="tasks/:projectId/:id" element={<NewViewTaskRoute />} />
+      <Route path="tasks/:projectId/:id/commits/:sha" element={<NewViewTaskRoute />} />
+      <Route path="tasks/:projectId/:id/assets/:name" element={<NewViewTaskRoute />} />
+      <Route path="tasks/:projectId/:id/:sub" element={<NewViewTaskRoute />} />
+      <Route path="more" element={<MoreTab />} />
+      <Route path="welcome" element={<NewViewFirstRun />} />
+      <Route path="setup" element={<NewViewFirstVisit />} />
+      <Route path="workflows/:workflowName" element={<StandaloneWorkflowRoute />} />
+      <Route path="*" element={<Navigate to={NEW_VIEW_HOME} replace />} />
+    </Routes>
+  ) : (
+    <Routes>
+      <Route path=":workspaceId" element={<WorkspaceScope page="brief" />} />
+      <Route path=":workspaceId/goals/new" element={<WorkspaceScope page="new-goal" />} />
+      <Route path=":workspaceId/goals/:goalId" element={<WorkspaceScope page="goal" />} />
+      <Route path=":workspaceId/goals/:goalId/settings" element={<WorkspaceScope page="goal-settings" />} />
+      <Route path=":workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={<WorkspaceScope page="goal" />} />
+      <Route path=":workspaceId/routines" element={<WorkspaceScope page="routines" />} />
+      <Route path=":workspaceId/done" element={<WorkspaceScope page="done" />} />
+      <Route path=":workspaceId/settings" element={<WorkspaceScope page="settings" />} />
+      <Route path=":workspaceId/workflows/new" element={<WorkspaceScope page="workflow-new" />} />
+      <Route path=":workspaceId/workflows/:workflowName" element={<WorkspaceScope page="workflow" />} />
+      <Route path="*" element={<Navigate to={NEW_VIEW_HOME} replace />} />
+    </Routes>
+  )
+}
+
+/** Reached from outside a workspace URL (for example a task header's workflow chip). */
+function StandaloneWorkflowRoute() {
+  const { workflowName = '' } = useParams()
+  const [searchParams] = useSearchParams()
+  const { workspaces } = useWorkspaces()
+  const workspace = standaloneWorkflowWorkspace(workspaces, rememberedWorkspace(), searchParams.get('project'))
+  return (
+    <>
+      {workspace ? <WorkspaceSettingsPage workspace={workspace} /> : null}
+      <WorkflowDetailPage workspace={workspace} mode="view" workflowName={workflowName} />
+    </>
+  )
+}
+
+/** The phone's More tab (F8 `PhoneMore`). Desktop has no More tab, so `/w/more` goes to the overview (F6). */
+function MoreTab() {
+  const phone = useNewViewPhone()
+  if (!phone) return <Navigate to={NEW_VIEW_HOME} replace />
+  return <PhoneMore />
+}
+
+/** `/w`: a phone lists the workspaces (the Manager tab's list); desktop opens the last one. */
+function NewViewHome() {
+  const phone = useNewViewPhone()
+  const { workspaces, loading } = useWorkspaces()
+  // F7: a first visit reviews what is here; a first run starts the first workspace.
+  const setup = useSetupPlan()
+  if (loading || (setup.isPending && setup.fetchStatus !== 'idle')) return <ScreenLoading label="Loading workspaces…" />
+  // Onboarding has its own URLs, so finishing it (a workspace appears) cannot yank it away mid-step.
+  if (setup.data?.status === 'pending') return <Navigate to={NEW_VIEW_SETUP} replace />
+  if (workspaces.length === 0 && setup.data) return <Navigate to={NEW_VIEW_WELCOME} replace />
+  if (workspaces.length === 0) {
+    return (
+      <CenteredState
+        icon={<SparklesIcon />}
+        tone="primary"
+        backdrop
+        title="Start your first workspace"
+        subtitle="A workspace looks after a few projects for you: it holds your goals, their tasks and the routines that keep them going."
+        action={
+          <Button asChild>
+            <Link to={NEW_VIEW_WELCOME}><PlusIcon aria-hidden="true" />New workspace</Link>
+          </Button>
+        }
+      />
+    )
+  }
+  if (!phone) {
+    const remembered = rememberedWorkspace()
+    const target = workspaces.find((workspace) => workspace.id === remembered) ?? workspaces[0]!
+    return <Navigate to={workspacePath(target.id)} replace />
+  }
+  return <PhoneWorkspaces workspaces={workspaces} />
+}
+
+type WorkspacePage = 'brief' | 'new-goal' | 'goal' | 'goal-settings' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
+
+/** Resolves `:workspaceId` to its manager once, for every workspace page. */
+function WorkspaceScope({ page }: { page: WorkspacePage }) {
+  const { workspaceId = '', goalId = '', workflowName = '' } = useParams()
+  const { workspaces, loading } = useWorkspaces()
+  if (loading) return <ScreenLoading label="Loading workspace…" />
+  const workspace = workspaces.find((candidate) => candidate.id === workspaceId)
+  if (!workspace) {
+    return (
+      <CenteredState
+        icon={<SparklesIcon />}
+        title="This workspace is gone"
+        subtitle="It was deleted, or the link is from another computer."
+        action={<Button asChild variant="outline"><Link to={NEW_VIEW_HOME}>All workspaces</Link></Button>}
+      />
+    )
+  }
+  return <WorkspacePageBody workspace={workspace} workspaces={workspaces} page={page} goalId={goalId} workflowName={workflowName} />
+}
+
+function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; page: WorkspacePage; goalId: string; workflowName: string }) {
+  const phone = useNewViewPhone()
+  const location = useLocation()
+  const home = workspacePath(workspace.id)
+  const upToWorkspace = { to: home, label: workspace.name }
+  const settings = (
+    <Button asChild variant="ghost" size="icon-sm" aria-label={`Settings for ${workspace.name}`} title="Workspace settings">
+      <Link to={workspaceSettingsPath(workspace.id)}><SettingsIcon aria-hidden="true" /></Link>
+    </Button>
+  )
+  if (page === 'settings') return <WorkspaceSettingsPage workspace={workspace} />
+  if (page === 'workflow' || page === 'workflow-new') {
+    // F5: the workflow opens as a sheet over the page it came from (routines or workspace settings).
+    const fromRoutines = (location.state as { from?: string } | null)?.from === 'routines'
+    return (
+      <>
+        {fromRoutines ? <RoutinesRoute workspace={workspace} back={upToWorkspace} /> : <WorkspaceSettingsPage workspace={workspace} />}
+        <WorkflowDetailPage workspace={workspace} mode={page === 'workflow-new' ? 'new' : 'view'} workflowName={page === 'workflow' ? workflowName : undefined} />
+      </>
+    )
+  }
+  if (page === 'brief') {
+    return (
+      <NewViewPage
+        title={workspace.name}
+        subtitle={<ReferenceText text={managerRowPreview(workspace)} projectIds={workspace.connectedProjectIds ?? workspace.projects} about={workspace.name} />}
+        // The prototype's phone Brief header has no avatar: back, name and purpose, settings.
+        leading={phone ? undefined : <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-[30px]" sizes="30px" />}
+        actions={(
+          <>
+            <WorkspaceMoreMenu workspace={workspace} workspaces={workspaces} />
+            {settings}
+          </>
+        )}
+        back={{ to: NEW_VIEW_HOME, label: 'Workspaces' }}
+        slot="new-view-workspace-page"
+      >
+        <WorkspaceBrief workspace={workspace} />
+      </NewViewPage>
+    )
+  }
+  // F5's goal settings popover opens over F1's goal page (preview integration, STACK.md).
+  if (page === 'goal' || page === 'goal-settings') return <GoalPage key={goalId} manager={workspace} workspaces={workspaces} goalId={goalId} back={upToWorkspace} settingsOpen={page === 'goal-settings'} />
+  if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
+  if (page === 'new-goal') return <NewGoalRoute workspace={workspace} back={upToWorkspace} />
+  return <RoutinesRoute workspace={workspace} back={upToWorkspace} />
+}
+
+/** Hooks need a component of their own: `WorkspacePageBody` branches before this page renders. */
+function RoutinesRoute({ workspace, back }: { workspace: ManagerSummary; back: { to: string; label: string } }) {
+  const crumb = useWorkspaceCrumb(workspace.id, 'Routines')
+  return (
+    <NewViewPage {...crumb} back={back} slot="new-view-routines-page">
+      <RoutinesPage workspace={workspace} />
+    </NewViewPage>
+  )
+}
+
+function NewGoalRoute({ workspace, back }: { workspace: ManagerSummary; back: { to: string; label: string } }) {
+  const crumb = useWorkspaceCrumb(workspace.id, 'New goal')
+  return (
+    <NewViewPage {...crumb} back={back} slot="new-view-new-goal-page">
+      <NewGoalPage workspace={workspace} />
+    </NewViewPage>
+  )
+}

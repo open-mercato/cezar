@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
 import { questionAboutSchema, questionCardReplaces, questionClosedSchema, questionStaleSchema } from './questions.ts';
+import { taskStateSchema } from './task-state.ts';
 
 /**
  * Managers (spec `.ai/specs/2026-10-31-managers.md`): global, long-lived agents the user talks to
@@ -57,6 +58,18 @@ export const managerAccessSchema = z.enum(['read', 'write']);
 export type ManagerAccess = z.infer<typeof managerAccessSchema>;
 
 export const managerProjectAccessSchema = z.record(z.string().min(1).max(200), managerAccessSchema);
+
+/** A local branch name by `git check-ref-format --branch` rules: never option-shaped (`-x`) either. */
+const branchNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^(?![-./])(?!.*(?:\.\.|@\{|\/\/|\/\.|\.lock(?:\/|$)))[^\s~^:?*[\\\x00-\x1f\x7f]+(?<![./])$/, 'not a branch name')
+  .refine((name) => name !== '@', 'not a branch name');
+
+/** Per project, the branch the first run picked for a workspace. Recorded only: task launches do not read it yet. */
+export const managerProjectBranchesSchema = z.record(z.string().min(1).max(200), branchNameSchema);
 
 /** One project's access: its own, else the manager's, else write. */
 export function managerAccessOf(
@@ -237,7 +250,35 @@ export const managerBashDenialSchema = z.object({
 });
 export type ManagerBashDenial = z.infer<typeof managerBashDenialSchema>;
 
+/** How a workspace proposes pull request merges in the manager view. Absent defaults to `card`. */
+export const mergeProposalsModeSchema = z.enum(['card', 'chip', 'off']);
+export type MergeProposalsMode = z.infer<typeof mergeProposalsModeSchema>;
+/** A merge card's result when switching merge proposals off withdrew it: the cockpit shows nothing for it. */
+export const MERGE_PROPOSALS_OFF_RESULT = 'Withdrawn: merge proposals were turned off';
+
+/** How much a workspace handles autonomously before asking. Absent defaults to `routine`. */
+export const workspaceAutonomySchema = z.enum(['ask', 'routine', 'all']);
+export type WorkspaceAutonomy = z.infer<typeof workspaceAutonomySchema>;
+
+/** What a workspace notifies the user about. Absent defaults to `decisions`. */
+export const workspaceNotifyModeSchema = z.enum(['decisions', 'everything', 'off']);
+export type WorkspaceNotifyMode = z.infer<typeof workspaceNotifyModeSchema>;
+
+/** The new view's say-line hints this workspace dismissed: each an item set (`projectId/runId`). */
+export const MANAGER_HINTS_DISMISSED_MAX = 200;
+export const managerHintsSchema = z.object({
+  dismissed: z.array(z.array(z.string().min(1).max(300)).max(500)).max(MANAGER_HINTS_DISMISSED_MAX),
+});
+export type ManagerHints = z.infer<typeof managerHintsSchema>;
+
 /** The user-owned definition, persisted in `~/.cezar/managers.json`. */
+export const managerClosedSchema = z.object({
+  reason: z.string().max(240),
+  lastActivity: z.string().max(64).optional(),
+  closedAt: z.string(),
+});
+export type ManagerClosed = z.infer<typeof managerClosedSchema>;
+
 export const managerSchema = z.object({
   id: managerIdSchema,
   name: z.string().trim().min(1).max(80),
@@ -269,6 +310,14 @@ export const managerSchema = z.object({
   notify: z.boolean().optional(),
   /** false: a followed task's status card still posts, but no turn follows it up. Absent = on. */
   followUp: z.boolean().optional(),
+  /** The branch the new view's first run picked per project. Recorded only; task launches do not read it yet. */
+  projectBranches: managerProjectBranchesSchema.optional(),
+  /** How this workspace proposes merges (`card`, `chip`, `off`). Absent = `card`. */
+  mergeProposals: mergeProposalsModeSchema.optional(),
+  /** How much this workspace does alone (`ask`, `routine`, `all`). Absent = `routine`. */
+  autonomy: workspaceAutonomySchema.optional(),
+  /** Granular notification mode (`decisions`, `everything`, `off`). Absent = `decisions`. */
+  notifyMode: workspaceNotifyModeSchema.optional(),
   /** claude.ai connectors and other MCP servers this manager may use. Absent = all off. */
   connectors: managerConnectorsSchema.optional(),
   /** Which approvals open a summary first; a type it does not name falls back to the global `managerConfirm`. */
@@ -277,12 +326,16 @@ export const managerSchema = z.object({
   quickPrompts: z.array(managerQuickPromptSchema).max(MANAGER_QUICK_PROMPTS_MAX).optional(),
   /** `task cancel` and `task switch` may act on other tasks in connected write projects. Absent = own only. */
   cancelAnyTask: z.boolean().optional(),
+  /** The new view's dismissed hints. Absent = none; a malformed value reads as none. */
+  hints: managerHintsSchema.optional().catch(undefined),
   /** Read-only `gh` patterns the user allowed beyond the built-in policy. Absent = none. */
   bashAllow: z.array(managerBashPatternSchema).max(MANAGER_BASH_ALLOW_MAX).optional(),
   jobs: z.array(managerJobSchema).max(32),
   /** Deactivated by the user (spec 2026-11-19-manager-deactivate): no checks, jobs, follow-ups or
    *  model calls until reactivated. Absent = active. */
   inactive: z.object({ since: z.string() }).optional(),
+  /** Closed by the migration sort or user because all its work finished and it has been quiet. */
+  closed: managerClosedSchema.optional(),
   /** The last reactivation: the floor every check and job due time counts from, so nothing overdue fires at once. */
   activeSince: z.string().optional(),
   createdAt: z.string(),
@@ -355,6 +408,10 @@ export const createManagerInputSchema = z.object({
   avatar: z.number().int().min(0).max(63).optional(),
   mascot: managerMascotSchema.optional(),
   connectors: managerConnectorsSchema.optional(),
+  mergeProposals: mergeProposalsModeSchema.optional(),
+  autonomy: workspaceAutonomySchema.optional(),
+  notifyMode: workspaceNotifyModeSchema.optional(),
+  projectBranches: managerProjectBranchesSchema.optional(),
 });
 export type CreateManagerInput = z.infer<typeof createManagerInputSchema>;
 
@@ -385,6 +442,11 @@ export const updateManagerInputSchema = z.object({
   mascot: managerMascotSchema.optional(),
   notify: z.boolean().optional(),
   followUp: z.boolean().optional(),
+  mergeProposals: mergeProposalsModeSchema.optional(),
+  autonomy: workspaceAutonomySchema.optional(),
+  notifyMode: workspaceNotifyModeSchema.optional(),
+  /** Replaces the whole map. */
+  projectBranches: managerProjectBranchesSchema.optional(),
   /** Replaces the whole map; applies from the next turn. */
   connectors: managerConnectorsSchema.optional(),
   /** Replaces the whole map. */
@@ -392,6 +454,8 @@ export const updateManagerInputSchema = z.object({
   /** Replaces the whole list; `[]` removes every chip. */
   quickPrompts: z.array(managerQuickPromptSchema).max(MANAGER_QUICK_PROMPTS_MAX).optional(),
   cancelAnyTask: z.boolean().optional(),
+  /** Replaces the whole record. */
+  hints: managerHintsSchema.optional(),
   /** Replaces the whole list; `[]` removes every pattern. */
   bashAllow: z.array(managerBashPatternSchema).max(MANAGER_BASH_ALLOW_MAX).optional(),
   /** Forget the refused-command log. */
@@ -401,6 +465,8 @@ export const updateManagerInputSchema = z.object({
   active: z.boolean().optional(),
   /** With `active: true`: run one forced check on reactivation (one model call). */
   catchUp: z.literal(true).optional(),
+  /** `null` reopens a closed workspace. */
+  closed: managerClosedSchema.nullable().optional(),
 });
 export type UpdateManagerInput = z.infer<typeof updateManagerInputSchema>;
 
@@ -423,6 +489,9 @@ export const managerCommandSchema = z.object({
   isError: z.boolean().optional(),
 });
 export type ManagerCommand = z.infer<typeof managerCommandSchema>;
+
+/** Same shape as goals.ts `goalIdSchema`; goals.ts imports this file, so it cannot be imported here. */
+const splitGoalId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 
 /** What a manager may only PROPOSE: the user approves it in the chat, the server then does it. */
 export const managerActionRequestSchema = z.discriminatedUnion('type', [
@@ -460,6 +529,26 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     args: z.record(z.string(), z.any()).refine((args) => JSON.stringify(args).length <= 50_000, 'args exceed 50000 characters of JSON'),
     /** Stamped by the server: Claude's server name, for the card. */
     connectorName: z.string().max(200).optional(),
+  }),
+  /**
+   * A goal manager's split suggestion (AI-SORTING.md §3, F1 #2600): a message or a task that belongs
+   * elsewhere. Part of its reply, no extra call. Approve with `choice` makes it its own goal or moves
+   * it to `targetGoalId`; reject keeps it here.
+   */
+  z.object({
+    type: z.literal('split'),
+    /** The goal it landed in. */
+    goalId: splitGoalId,
+    /** The new goal's title, when it becomes its own. */
+    title: z.string().trim().min(1).max(160),
+    targetGoalId: splitGoalId.optional(),
+    /** A task that landed in the wrong goal; absent, the suggestion is about `text`. */
+    projectId: boundedId.optional(),
+    runId: boundedId.optional(),
+    text: z.string().max(20_000).optional(),
+    /** Stamped by the server at proposal: the titles the card shows. */
+    goalTitle: z.string().max(160).optional(),
+    targetTitle: z.string().max(160).optional(),
   }),
 ]);
 export type ManagerActionRequest = z.infer<typeof managerActionRequestSchema>;
@@ -659,8 +748,13 @@ export const sendManagerMessageInputSchema = z
   });
 export type SendManagerMessageInput = z.input<typeof sendManagerMessageInputSchema>;
 
+export const managerSplitChoiceSchema = z.enum(['own-goal', 'move']);
+export type ManagerSplitChoice = z.infer<typeof managerSplitChoiceSchema>;
+
 export const managerActionDecisionInputSchema = z.object({
   decision: z.enum(['approve', 'reject', 'dismiss']),
+  /** A `split` card's answer with `approve`: its own goal, or move to its target. Absent: move when it has a target. */
+  choice: managerSplitChoiceSchema.optional(),
   /** With `dismiss`: only when the card's pull request is no longer open, else `409`. */
   onlyIfStale: z.boolean().optional(),
 });
@@ -712,6 +806,8 @@ export const managerSnapshotTaskSchema = z.object({
   runId: z.string(),
   title: z.string(),
   status: z.string(),
+  /** Derived 7-state user-facing task status (`deriveTaskState`). */
+  taskState: taskStateSchema.optional(),
   workflow: z.string(),
   branch: z.string().optional(),
   parentRunId: z.string().optional(),
@@ -958,17 +1054,23 @@ export const managerChangeEventSchema = z.object({
 });
 export type ManagerChangeEvent = z.infer<typeof managerChangeEventSchema>;
 
-/** `manager-message` on `/workspace/events`: one message created or replaced. */
-export const managerMessageEventSchema = z.object({ managerId: z.string(), message: managerMessageSchema });
+/** `manager-message` on `/workspace/events`: one message created or replaced. When `goalId` is set, the message belongs to that goal's chat thread, not the Classic manager chat. */
+export const managerMessageEventSchema = z.object({
+  managerId: z.string(),
+  goalId: z.string().optional(),
+  message: managerMessageSchema,
+});
 export type ManagerMessageEvent = z.infer<typeof managerMessageEventSchema>;
 
 /**
  * `manager-delta` on `/workspace/events`: a streaming reply grew. Its text is the previous text cut
  * at `offset` plus `append`; `commands`, when present, replaces the list. A reply that changes in
  * any other way, settles, or doubles in length since the last full frame is a `manager-message`.
+ * When `goalId` is set, the delta belongs to that goal's chat thread, not the Classic manager chat.
  */
 export const managerDeltaEventSchema = z.object({
   managerId: z.string(),
+  goalId: z.string().optional(),
   messageId: z.string(),
   offset: z.number().int().min(0),
   append: z.string(),
@@ -1009,3 +1111,32 @@ export const putManagerMemoryInputSchema = z.object({
   source: z.enum(['user', 'manager']),
 });
 export type PutManagerMemoryInput = z.infer<typeof putManagerMemoryInputSchema>;
+
+// ---- workspace merge & undo (moving a whole workspace into another) ------------------------
+
+export const mergeWorkspaceInputSchema = z.object({
+  targetManagerId: managerIdSchema,
+});
+export type MergeWorkspaceInput = z.infer<typeof mergeWorkspaceInputSchema>;
+
+export const mergeWorkspaceResponseSchema = z.object({
+  sourceManagerId: z.string(),
+  targetManagerId: z.string(),
+  movedGoals: z.number().int().min(0),
+  movedActiveGoals: z.number().int().min(0),
+  movedRoutines: z.number().int().min(0),
+  addedProjects: z.array(z.string()),
+  undoToken: z.string(),
+});
+export type MergeWorkspaceResponse = z.infer<typeof mergeWorkspaceResponseSchema>;
+
+export const undoMergeWorkspaceInputSchema = z.object({
+  undoToken: z.string().min(1).max(200),
+});
+export type UndoMergeWorkspaceInput = z.infer<typeof undoMergeWorkspaceInputSchema>;
+
+export const undoMergeWorkspaceResponseSchema = z.object({
+  manager: managerSummarySchema,
+  targetManagerId: z.string(),
+});
+export type UndoMergeWorkspaceResponse = z.infer<typeof undoMergeWorkspaceResponseSchema>;

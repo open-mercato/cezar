@@ -79,12 +79,12 @@ function LocationProbe() {
   return <span data-testid="location">{useLocation().pathname}</span>
 }
 
-function renderDialog() {
+function renderDialog(onAdded?: (projectId: string) => void) {
   const onOpenChange = vi.fn()
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter initialEntries={['/p/cezar/']}>
-        <CloneProjectDialog open onOpenChange={onOpenChange} />
+        <CloneProjectDialog open onOpenChange={onOpenChange} {...(onAdded ? { onAdded } : {})} />
         <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -288,5 +288,18 @@ describe('githubSsoUrl', () => {
   })
   it.each(['https://github.com.evil.example', 'http://github.com', 'https://evil.example@github.com'])('rejects %s', (host) => {
     expect(githubSsoUrl(new Error(url.replace('https://github.com', host)))).toBeNull()
+  })
+})
+
+describe('CloneProjectDialog with onAdded (the first run)', () => {
+  it('hands the cloned project id to onAdded and does not navigate', async () => {
+    serve()
+    const onAdded = vi.fn()
+    renderDialog(onAdded)
+    await waitFor(() => expect(slot('clone-target')).toBeTruthy())
+    fireEvent.change(urlInput(), { target: { value: 'https://github.com/open-mercato/cezar.git' } })
+    fireEvent.click(cloneButton())
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith('cezar-2'))
+    expect(document.querySelector('[data-testid="location"]')?.textContent).toBe('/p/cezar/')
   })
 })

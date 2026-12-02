@@ -1,0 +1,568 @@
+import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, SearchIcon, XIcon } from 'lucide-react'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router'
+
+import { ReferenceChip } from '@/components/reference-chip'
+import { Button } from '@/components/ui/button'
+import { shortAge } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
+
+import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
+import { taskStateText } from '@/lib/task-state'
+import type { GoalTask, TaskState } from './goal-data'
+
+const LIVE = new Set<TaskState>(['queued', 'in_progress', 'waiting_on_you'])
+const isLive = (task: GoalTask) => LIVE.has(task.taskState)
+const isCode = (task: GoalTask) => task.prNumber !== undefined
+const newest = (a: GoalTask, b: GoalTask) => (a.lastActivityAt < b.lastActivityAt ? 1 : a.lastActivityAt > b.lastActivityAt ? -1 : 0)
+const hay = (task: GoalTask) => `${task.title} ${task.prNumber ? `#${task.prNumber}` : ''} ${task.branch ?? ''}`.toLowerCase()
+
+const REVIEW_WORKFLOW_RE = /review/i
+const REVIEW_OR_FIX_TITLE_RE = /^(re-?)?review\b|^fix review\b/i
+
+export function isReviewTask(task: Pick<GoalTask, 'workflow' | 'title'>): boolean {
+  return REVIEW_WORKFLOW_RE.test(task.workflow) || /^(re-?)?review\b/i.test(task.title.trim())
+}
+
+export interface CodeChangeGroup {
+  /** Stable key: `${projectId}#${prNumber}`. */
+  key: string
+  projectId: string
+  prNumber: number
+  prUrl?: string
+  /** Tasks folded into this pull request, newest first. */
+  tasks: GoalTask[]
+  /** Representative implementing task (or newest task if all are review/fix). */
+  main: GoalTask
+  title: string
+  /** Aggregate state: waiting_on_you (or open merge) > in_progress > failed > queued > done. */
+  state: TaskState
+  lastActivityAt: string
+  mergeLink?: string
+}
+
+const GROUP_RANK: Record<TaskState, number> = {
+  waiting_on_you: 0,
+  in_progress: 1,
+  failed: 2,
+  queued: 3,
+  done: 4,
+  cancelled: 5,
+  closed_after_inactivity: 5,
+}
+
+/**
+ * One row per pull request (prototype `prGroups`, #uc=pr-group): folds implementing, review, fix
+ * and re-review tasks that share `${projectId}#${prNumber}` into one row, surfacing what needs
+ * attention first.
+ */
+export function groupCodeChanges(
+  tasks: readonly GoalTask[],
+  mergeLinks?: ReadonlyMap<string, string>,
+): CodeChangeGroup[] {
+  const byKey = new Map<string, GoalTask[]>()
+  for (const task of tasks) {
+    if (task.prNumber === undefined) continue
+    const key = `${task.projectId}#${task.prNumber}`
+    const bucket = byKey.get(key)
+    if (bucket) bucket.push(task)
+    else byKey.set(key, [task])
+  }
+  const groups: CodeChangeGroup[] = []
+  for (const [key, bucket] of byKey) {
+    const sorted = [...bucket].sort(newest)
+    const first = sorted[0]!
+    const mergeLink = mergeLinks?.get(key)
+    const states = sorted.map((t) => t.taskState)
+    const state: TaskState =
+      mergeLink || states.includes('waiting_on_you')
+        ? 'waiting_on_you'
+        : states.includes('in_progress')
+          ? 'in_progress'
+          : states.includes('failed')
+            ? 'failed'
+            : states.includes('queued')
+              ? 'queued'
+              : first.taskState
+    const main =
+      sorted.find((t) => !isReviewTask(t) && !REVIEW_OR_FIX_TITLE_RE.test(t.title.trim())) ??
+      sorted.find((t) => !isReviewTask(t)) ??
+      sorted.find((t) => t.taskState === 'waiting_on_you') ??
+      first
+    const prUrl = sorted.find((t) => t.prUrl)?.prUrl
+    groups.push({
+      key,
+      projectId: first.projectId,
+      prNumber: first.prNumber!,
+      ...(prUrl ? { prUrl } : {}),
+      tasks: sorted,
+      main,
+      title: main.title,
+      state,
+      lastActivityAt: first.lastActivityAt,
+      ...(mergeLink ? { mergeLink } : {}),
+    })
+  }
+  return groups.sort(
+    (a, b) =>
+      GROUP_RANK[a.state] - GROUP_RANK[b.state] ||
+      (a.lastActivityAt < b.lastActivityAt ? 1 : a.lastActivityAt > b.lastActivityAt ? -1 : 0),
+  )
+}
+
+/** Where a task opens: inside its goal's page when the goal is known, else the new view's task page; its changes when it has a pull request. */
+export function taskHref(task: GoalTask, scope?: GoalScope | null): string {
+  if (scope) return goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId, isCode(task) ? 'changes' : undefined)
+  return newViewTaskPath(task.projectId, task.runId, isCode(task) ? 'changes' : undefined)
+}
+
+/** The goal a panel belongs to: its tasks open inside that goal's page (prototype `taskView`). */
+export interface GoalScope { workspaceId: string; goalId: string }
+export const GoalScopeContext = createContext<GoalScope | null>(null)
+const useTaskHref = () => {
+  const scope = useContext(GoalScopeContext)
+  return (task: GoalTask) => taskHref(task, scope)
+}
+
+/** The task open beside the panel (scenario `rail-select`): marked, and a second click goes back to the chat. */
+export interface OpenTaskRef { projectId: string; runId: string }
+const isOpen = (task: GoalTask, open: OpenTaskRef | null | undefined) => open?.projectId === task.projectId && open.runId === task.runId
+
+function PrChip({ task }: { task: GoalTask }) {
+  if (task.prNumber === undefined) return null
+  return <ReferenceChip reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }} taskTitle={task.title} projectId={task.projectId} />
+}
+
+function TaskRow({ task, selected = false, mergeLink, nested = false }: { task: GoalTask; selected?: boolean; mergeLink?: string | undefined; nested?: boolean }) {
+  const href = useTaskHref()
+  const scope = useContext(GoalScopeContext)
+  const to = selected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(task)
+  return (
+    <div
+      data-slot={nested ? 'goal-panel-nested-task' : 'goal-panel-task'}
+      data-selected={selected || undefined}
+      className={cn(
+        'group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted',
+        nested && 'py-1',
+        selected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]',
+      )}
+    >
+      {/* Above the row's link overlay, so hovering the dot shows its state name. */}
+      <span className="relative z-10 mt-0.5 flex"><TaskStateDot state={task.taskState} /></span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <Link
+          to={to}
+          aria-current={selected ? 'page' : undefined}
+          className={cn(
+            'truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
+            nested ? 'text-meta text-foreground' : 'text-ui',
+            selected && 'font-semibold',
+          )}
+          title={selected ? `${task.title} · open, click again to go back to the goal chat` : task.title}
+        >
+          {task.title}
+        </Link>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-muted-foreground">
+          {/* Above the row's link overlay, so the chip opens the pull request, not the task. */}
+          {!nested ? <span className="relative z-10 empty:hidden"><PrChip task={task} /></span> : null}
+          {/* The chip stays a plain chip: an open merge is only a question in the chat (F1 #2600). */}
+          {!nested && mergeLink ? <Link to={mergeLink} data-slot="goal-panel-merge-link" className="relative z-10 underline underline-offset-2 hover:text-foreground">Merge? In the chat</Link> : null}
+          <span className="truncate">{taskStateText(task.taskState, task)} · {shortAge(task.lastActivityAt)}</span>
+        </span>
+      </span>
+    </div>
+  )
+}
+
+function PrGroupRow({
+  group,
+  selected,
+  expanded,
+  onToggleExpand,
+}: {
+  group: CodeChangeGroup
+  selected?: OpenTaskRef | null
+  expanded: boolean
+  onToggleExpand: () => void
+}) {
+  const href = useTaskHref()
+  const scope = useContext(GoalScopeContext)
+  const anySelected = group.tasks.some((t) => isOpen(t, selected))
+  const to = anySelected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(group.main)
+  const hasMultiple = group.tasks.length > 1
+
+  return (
+    <div data-slot={`pr-group-${group.prNumber}`}>
+      <div
+        data-slot="goal-panel-task"
+        data-selected={anySelected || undefined}
+        className={cn('group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted', anySelected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]')}
+      >
+        <span className="relative z-10 mt-0.5 flex"><TaskStateDot state={group.state} /></span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <Link
+            to={to}
+            aria-current={anySelected ? 'page' : undefined}
+            className={cn('truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50', anySelected && 'font-semibold')}
+            title={anySelected ? `${group.title} · open, click again to go back to the goal chat` : group.title}
+          >
+            {group.title}
+          </Link>
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-muted-foreground">
+            <span className="relative z-10 empty:hidden"><PrChip task={group.main} /></span>
+            {group.mergeLink ? <Link to={group.mergeLink} data-slot="goal-panel-merge-link" className="relative z-10 underline underline-offset-2 hover:text-foreground">Merge? In the chat</Link> : null}
+            <span className={cn('truncate', group.state === 'waiting_on_you' && 'font-medium text-foreground')}>
+              {taskStateText(group.state, group.main)} · {shortAge(group.lastActivityAt)}
+            </span>
+            {hasMultiple ? (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                data-slot={`pr-fold-${group.prNumber}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onToggleExpand()
+                }}
+                className="relative z-10 rounded px-1 text-meta text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground"
+              >
+                {group.tasks.length} tasks
+              </button>
+            ) : null}
+          </span>
+        </span>
+      </div>
+      {hasMultiple && expanded ? (
+        <div data-slot={`pr-nested-${group.prNumber}`} className="mt-0.5 mb-1 ml-4 flex flex-col gap-0.5 border-l border-border pl-2">
+          {group.tasks.map((task) => (
+            <TaskRow key={`${task.projectId}/${task.runId}`} task={task} selected={isOpen(task, selected)} nested />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function Section({ title, count, children, pinned = false }: { title: string; count: number; children: React.ReactNode; pinned?: boolean }) {
+  return (
+    <section data-slot={pinned ? 'goal-panel-code' : 'goal-panel-other'} className={cn('flex flex-col gap-0.5', pinned && 'rounded-xl bg-muted/50 p-1')}>
+      <h3 className="flex items-center gap-1.5 px-2 pt-1 pb-0.5 text-meta font-semibold text-muted-foreground">
+        {title} <span className="font-normal tabular-nums">{count}</span>
+      </h3>
+      {children}
+    </section>
+  )
+}
+
+const CODE_PANEL_LIMIT = 5
+
+/**
+ * The goal's task panel (prototype `rail()`): code changes grouped by pull request (top 5, needing-you first,
+ * with expandable "N tasks" fold and "Show all N"), then other tasks; "See all tasks" toggles the full list.
+ */
+export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, className, routines, selected, mergeLinks }: {
+  tasks: readonly GoalTask[]
+  /** The task open in the main column, marked in the list. */
+  selected?: OpenTaskRef | null
+  /** `project#pr` → where that pull request's open merge question sits in the chat. */
+  mergeLinks?: ReadonlyMap<string, string>
+  /** The Routines section (`GoalRoutines`), under the tasks. */
+  routines?: React.ReactNode
+  allOpen: boolean
+  onToggleAll: () => void
+  onShowAllCode?: () => void
+  onHide: () => void
+  className?: string
+}) {
+  const [query, setQuery] = useState('')
+  const [expandedPrs, setExpandedPrs] = useState<ReadonlySet<string>>(() => new Set())
+  const q = query.trim().toLowerCase()
+  const match = (task: GoalTask) => !q || hay(task).includes(q)
+  const allCodeGroups = useMemo(() => groupCodeChanges(tasks, mergeLinks), [tasks, mergeLinks])
+  const filteredCodeGroups = useMemo(
+    () => (q ? groupCodeChanges(tasks.filter(match), mergeLinks) : allCodeGroups),
+    [q, tasks, mergeLinks, allCodeGroups],
+  )
+  const shownCodeGroups = q ? filteredCodeGroups : filteredCodeGroups.slice(0, CODE_PANEL_LIMIT)
+  const other = tasks.filter((task) => !isCode(task))
+  const live = other.filter(isLive).sort(newest)
+  const finished = other.filter((task) => !isLive(task)).sort(newest)
+  // Hundreds of tasks: the panel keeps the live ones and the last three; See all tasks has the rest.
+  const many = other.length > 8 && !q
+  const otherShown = q ? other.filter(match).sort(newest) : [...live, ...(many ? finished.slice(0, 3) : finished)]
+
+  const togglePr = (key: string) => {
+    setExpandedPrs((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  return (
+    <aside id="goal-panel" aria-label="Tasks of this goal" data-slot="goal-panel" className={cn('flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3', className)}>
+      <div className="flex items-center gap-1 px-1">
+        <b className="text-ui font-semibold">Tasks</b>
+        <span className="text-meta text-muted-foreground tabular-nums">{tasks.length}</span>
+        <TaskStateLegendButton />
+        <span className="flex-1" />
+        <Button variant="ghost" size="icon-sm" aria-label="Hide the task panel" title="Hide tasks" onClick={onHide}>
+          <XIcon aria-hidden="true" />
+        </Button>
+      </div>
+      {tasks.length > 3 ? (
+        <label className="flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-meta focus-within:ring-[3px] focus-within:ring-ring/50">
+          <SearchIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a task or pull request" aria-label="Find a task or pull request" className="min-w-0 flex-1 bg-transparent outline-none" />
+        </label>
+      ) : null}
+      {tasks.length === 0 ? <p className="px-2 text-meta text-muted-foreground">No tasks yet. When this goal starts work, its tasks show here.</p> : null}
+      {shownCodeGroups.length ? (
+        <Section title="Code changes" count={q ? filteredCodeGroups.length : allCodeGroups.length} pinned>
+          {shownCodeGroups.map((group) => (
+            <PrGroupRow
+              key={group.key}
+              group={group}
+              selected={selected}
+              expanded={expandedPrs.has(group.key)}
+              onToggleExpand={() => togglePr(group.key)}
+            />
+          ))}
+          {!q && allCodeGroups.length > CODE_PANEL_LIMIT ? (
+            <button
+              type="button"
+              data-slot="goal-panel-code-all"
+              onClick={onShowAllCode ?? onToggleAll}
+              className="mt-0.5 self-start rounded-md px-2 py-1 text-meta font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              Show all {allCodeGroups.length}
+            </button>
+          ) : null}
+        </Section>
+      ) : null}
+      {otherShown.length ? (
+        <Section title={allCodeGroups.length > 0 ? 'Other tasks' : 'Tasks'} count={other.length}>
+          {otherShown.map((task) => <TaskRow key={`${task.projectId}/${task.runId}`} task={task} selected={isOpen(task, selected)} />)}
+        </Section>
+      ) : q && !shownCodeGroups.length ? <p className="px-2 text-meta text-muted-foreground">No task matches.</p> : null}
+      {tasks.length ? (
+        <button
+          type="button"
+          data-slot="goal-panel-all"
+          aria-pressed={allOpen}
+          title={allOpen ? 'Back to the chat' : 'Open the full list'}
+          onClick={onToggleAll}
+          className={cn('flex items-center gap-2 rounded-lg px-2 py-1.5 text-ui hover:bg-muted', allOpen && 'bg-muted font-semibold')}
+        >
+          See all tasks
+          <span className="flex-1" />
+          {allOpen ? <XIcon aria-hidden="true" className="size-3.5" /> : <ChevronRightIcon aria-hidden="true" className="size-3.5" />}
+        </button>
+      ) : null}
+      {routines}
+    </aside>
+  )
+}
+
+export type AllTasksFilter = 'all' | 'code' | 'live' | 'failed'
+const PAGE = 40
+
+function dayOf(iso: string, now = new Date()): string {
+  const date = new Date(iso)
+  const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const days = Math.round((start(now) - start(date)) / 86_400_000)
+  if (days <= 0) return 'Today'
+  if (days === 1) return 'Yesterday'
+  return date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
+}
+
+type AllTasksRowItem =
+  | { kind: 'group'; key: string; day: string; group: CodeChangeGroup }
+  | { kind: 'task'; key: string; day: string; task: GoalTask }
+
+/** Every task the goal ran, for the record (prototype `allTasksView()`): filters (including Code changes), PR grouping, search, by day. */
+export function AllTasksView({
+  tasks,
+  onClose,
+  initialFilter = 'all',
+  mergeLinks,
+}: {
+  tasks: readonly GoalTask[]
+  onClose: () => void
+  initialFilter?: AllTasksFilter
+  mergeLinks?: ReadonlyMap<string, string>
+}) {
+  const href = useTaskHref()
+  const [filter, setFilter] = useState<AllTasksFilter>(initialFilter)
+  useEffect(() => { setFilter(initialFilter) }, [initialFilter])
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(PAGE)
+  const [expandedPrs, setExpandedPrs] = useState<ReadonlySet<string>>(() => new Set())
+  const all = useMemo(() => [...tasks].sort(newest), [tasks])
+  const allGroups = useMemo(() => groupCodeChanges(all, mergeLinks), [all, mergeLinks])
+  const counts: Record<AllTasksFilter, number> = {
+    all: all.length,
+    code: allGroups.length,
+    live: all.filter(isLive).length,
+    failed: all.filter((task) => task.taskState === 'failed').length,
+  }
+  const q = query.trim().toLowerCase()
+
+  const rows = useMemo<AllTasksRowItem[]>(() => {
+    const filteredTasks = all
+      .filter((task) =>
+        filter === 'all' ||
+        filter === 'code'
+          ? true
+          : filter === 'live'
+            ? isLive(task)
+            : task.taskState === 'failed',
+      )
+      .filter((task) => !q || hay(task).includes(q))
+
+    if (filter === 'code') {
+      const groups = groupCodeChanges(filteredTasks, mergeLinks)
+      return groups.map((group) => ({ kind: 'group', key: group.key, day: dayOf(group.lastActivityAt), group }))
+    }
+
+    const groups = groupCodeChanges(filteredTasks, mergeLinks)
+    const groupByTask = new Map<string, CodeChangeGroup>()
+    for (const group of groups) {
+      for (const task of group.tasks) groupByTask.set(`${task.projectId}/${task.runId}`, group)
+    }
+    const seenGroups = new Set<string>()
+    const out: AllTasksRowItem[] = []
+    for (const task of filteredTasks) {
+      const group = groupByTask.get(`${task.projectId}/${task.runId}`)
+      if (group) {
+        if (seenGroups.has(group.key)) continue
+        seenGroups.add(group.key)
+        out.push({ kind: 'group', key: group.key, day: dayOf(group.lastActivityAt), group })
+      } else {
+        out.push({ kind: 'task', key: `${task.projectId}/${task.runId}`, day: dayOf(task.lastActivityAt), task })
+      }
+    }
+    return out
+  }, [all, filter, q, mergeLinks])
+
+  const since = all.reduce<string | undefined>((min, task) => (min === undefined || task.createdAt < min ? task.createdAt : min), undefined)
+  const togglePr = (key: string) => {
+    setExpandedPrs((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  let lastDay = ''
+  return (
+    <div data-slot="goal-all-tasks" className="mx-auto flex w-full max-w-[860px] flex-col gap-3 px-4 py-4 md:px-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="ghost" size="icon-sm" aria-label="Back to the chat" title="Back to the chat" onClick={onClose}>
+          <ArrowLeftIcon aria-hidden="true" />
+        </Button>
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-1 text-ui">
+            <b className="font-semibold">{all.length} tasks</b>
+            <TaskStateLegendButton />
+            <span className="text-muted-foreground">· everything this goal ran, for the record</span>
+          </p>
+          {since ? <p className="text-meta text-muted-foreground">Since {dayOf(since)}</p> : null}
+        </div>
+        <label className="flex w-64 items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-meta focus-within:ring-[3px] focus-within:ring-ring/50 max-md:w-full">
+          <SearchIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a task or pull request" aria-label="Find a task or pull request" className="min-w-0 flex-1 bg-transparent outline-none" />
+        </label>
+      </div>
+      <div role="group" aria-label="Filter tasks" className="flex flex-wrap gap-1 border-b border-border">
+        {([['all', 'All'], ['code', 'Code changes'], ['live', 'Running'], ['failed', 'Failed']] as const)
+          .filter(([key]) => key === 'all' || key === filter || counts[key] > 0)
+          .map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={filter === key}
+              data-slot={`all-tasks-filter-${key}`}
+              onClick={() => { setFilter(key); setLimit(PAGE) }}
+              className={cn('-mb-px border-b-2 px-2.5 py-1.5 text-ui', filter === key ? 'border-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground')}
+            >
+              {label} <span className="text-meta tabular-nums text-muted-foreground">{counts[key]}</span>
+            </button>
+          ))}
+      </div>
+      <div className="flex flex-col">
+        {rows.slice(0, limit).map((item) => {
+          const head = item.day !== lastDay ? <p className="pt-3 pb-1 text-meta font-semibold text-muted-foreground">{item.day}</p> : null
+          lastDay = item.day
+          if (item.kind === 'group') {
+            const { group } = item
+            const expanded = expandedPrs.has(group.key)
+            return (
+              <div key={item.key} data-slot={`all-pr-${group.prNumber}`}>
+                {head}
+                <div className="relative flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-muted">
+                  <span className="relative z-10 flex"><TaskStateDot state={group.state} /></span>
+                  <Link to={href(group.main)} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">
+                    {group.title}
+                  </Link>
+                  <span className="relative z-10 empty:hidden"><PrChip task={group.main} /></span>
+                  {group.tasks.length > 1 ? (
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      data-slot={`all-pr-fold-${group.prNumber}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        togglePr(group.key)
+                      }}
+                      className="relative z-10 rounded px-1 text-meta text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground"
+                    >
+                      {group.tasks.length} tasks
+                    </button>
+                  ) : null}
+                  <span className="shrink-0 text-meta text-muted-foreground">
+                    {taskStateText(group.state, group.main)} · {shortAge(group.lastActivityAt)}
+                  </span>
+                </div>
+                {group.tasks.length > 1 && expanded ? (
+                  <div className="mb-1 ml-5 flex flex-col border-l border-border pl-2">
+                    {group.tasks.map((task) => (
+                      <div key={`${task.projectId}/${task.runId}`} className="relative flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-muted">
+                        <span className="relative z-10 flex"><TaskStateDot state={task.taskState} /></span>
+                        <Link to={href(task)} className="min-w-0 flex-1 truncate text-meta text-foreground outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">
+                          {task.title}
+                        </Link>
+                        <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            )
+          }
+          const { task } = item
+          return (
+            <div key={item.key}>
+              {head}
+              <div className="relative flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-muted">
+                <span className="relative z-10 flex"><TaskStateDot state={task.taskState} /></span>
+                <Link to={href(task)} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{task.title}</Link>
+                <span className="relative z-10 empty:hidden"><PrChip task={task} /></span>
+                <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
+              </div>
+            </div>
+          )
+        })}
+        {rows.length === 0 ? <p className="py-6 text-center text-meta text-muted-foreground">No task matches.</p> : null}
+        {rows.length > limit ? (
+          <Button variant="ghost" size="sm" className="mt-2 self-center" onClick={() => setLimit(limit + PAGE)}>
+            <ChevronDownIcon aria-hidden="true" />
+            Show {Math.min(PAGE, rows.length - limit)} more of {rows.length - limit}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+}

@@ -28,7 +28,11 @@ import type {
   managerTaskDetailSchema,
   managerTaskMessageInputSchema,
   managerTaskMessageResponseSchema,
+  mergeWorkspaceInputSchema,
+  mergeWorkspaceResponseSchema,
   sendManagerMessageInputSchema,
+  undoMergeWorkspaceInputSchema,
+  undoMergeWorkspaceResponseSchema,
   updateManagerInputSchema,
 } from '@open-mercato/cezar-contract';
 import type { AppType } from './app-type.ts';
@@ -74,6 +78,8 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
     Assert<Mutual<z.infer<typeof managerProposeActionResponseSchema>, InferResponseType<One['actions']['$post'], 201>>>,
     Assert<Mutual<Ok, InferResponseType<One['jobs'][':jobId']['$delete'], 200>>>,
     Assert<Mutual<z.infer<typeof managerActivityResponseSchema>, InferResponseType<Managers['activity']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof mergeWorkspaceResponseSchema>, InferResponseType<One['merge']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof undoMergeWorkspaceResponseSchema>, InferResponseType<Managers['undo-merge']['$post'], 200>>>,
 
     Assert<Mutual<z.input<typeof createManagerInputSchema>, Body<InferRequestType<Managers['$post']>>>>,
     Assert<Mutual<z.input<typeof updateManagerInputSchema>, Body<InferRequestType<One['$patch']>>>>,
@@ -87,6 +93,8 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
     Assert<Mutual<z.input<typeof managerRetryTaskInputSchema>, Body<InferRequestType<One['task-retry']['$post']>>>>,
     Assert<Mutual<z.input<typeof managerProposeActionInputSchema>, Body<InferRequestType<One['actions']['$post']>>>>,
     Assert<Mutual<z.input<typeof managerActivityInputSchema>, Body<InferRequestType<Managers['activity']['$post']>>>>,
+    Assert<Mutual<z.input<typeof mergeWorkspaceInputSchema>, Body<InferRequestType<One['merge']['$post']>>>>,
+    Assert<Mutual<z.input<typeof undoMergeWorkspaceInputSchema>, Body<InferRequestType<Managers['undo-merge']['$post']>>>>,
   ];
 
   it('is enforced by tsc, not at runtime', () => {

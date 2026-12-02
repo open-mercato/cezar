@@ -1,0 +1,83 @@
+import { ArrowLeftIcon } from 'lucide-react'
+import { lazy, Suspense } from 'react'
+import { Link } from 'react-router'
+
+import { ProjectScopeProvider } from '@/api/project-scope-context'
+import { useProjects } from '@/api/queries'
+import { LoadingState } from '@/components/loading-state'
+import { LinkScope } from '@/lib/project-router'
+
+/** The task workspace's views (`layout-state.ts` `ViewId`). */
+export type TaskView = 'session' | 'changes' | 'commits' | 'files' | 'browser' | 'graph' | 'assets' | 'terminal'
+
+/** The handoff journal is its own page in Classic (`/tasks/:id/notes`), so it has its own mode here. */
+const TaskNotes = lazy(() => import('@/routes/task-thread/task-notes').then((m) => ({ default: m.TaskNotesRoute })))
+
+/** Classic's task workspace, lazy: the goal page should not pay for its diff and terminal chunks. */
+const TaskWorkspace = lazy(() => import('@/routes/task-workspace/task-workspace').then((m) => ({ default: m.TaskWorkspaceRoute })))
+
+/**
+ * A goal's task, opened in place of the goal's chat (prototype `taskView`, scenario `taskview`):
+ * the task workspace itself, scoped to the task's project, with a way back to the chat and
+ * an optional "Move to…" selector to re-file the task under another active goal (#uc=goal-edit).
+ */
+export function GoalTaskView({
+  projectId,
+  view,
+  backTo,
+  backText = 'Back to the goal’s chat',
+  otherGoals,
+  onMoveToGoal,
+  moving = false,
+}: {
+  projectId: string
+  view: TaskView | 'notes' | undefined
+  backTo: string
+  backText?: string
+  otherGoals?: ReadonlyArray<{ id: string; title: string }>
+  onMoveToGoal?: (targetGoalId: string) => void
+  moving?: boolean
+}) {
+  const projects = useProjects()
+  if (!projects.data && !projects.isError) return <LoadingState label="Loading task…" />
+  // The boot project mounts unscoped, as `ProjectScopeRoute` does: its API calls stay `/api/v1/…`.
+  const scopeId = projects.data?.bootProject === projectId ? null : projectId
+  return (
+    <div data-slot="goal-task-view" className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-2 border-b border-border px-4 py-1.5 md:px-6">
+        <Link to={backTo} className="inline-flex items-center gap-1 rounded-md text-meta text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50" data-slot="goal-task-back">
+          <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
+          {backText}
+        </Link>
+        <span className="flex-1" />
+        {otherGoals && otherGoals.length > 0 && onMoveToGoal ? (
+          <select
+            aria-label="Move to another goal"
+            data-slot="goal-task-move"
+            value=""
+            disabled={moving}
+            onChange={(event) => {
+              const targetId = event.target.value
+              if (targetId) onMoveToGoal(targetId)
+            }}
+            className="h-7 max-w-[200px] truncate rounded-md border border-border bg-card px-2 text-meta text-muted-foreground outline-none transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60"
+          >
+            <option value="">Move to…</option>
+            {otherGoals.map((goal) => (
+              <option key={goal.id} value={goal.id}>{goal.title}</option>
+            ))}
+          </select>
+        ) : null}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <ProjectScopeProvider projectId={scopeId}>
+          <LinkScope projectId={projectId}>
+            <Suspense fallback={<LoadingState label="Loading task…" />}>
+              {view === 'notes' ? <TaskNotes /> : <TaskWorkspace {...(view ? { view } : {})} />}
+            </Suspense>
+          </LinkScope>
+        </ProjectScopeProvider>
+      </div>
+    </div>
+  )
+}

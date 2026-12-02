@@ -336,6 +336,9 @@ export const workspaceUiStateSchema = z.looseObject({
   questions: z.looseObject({ olderAfterDays: z.number().int().min(0).max(365).optional() }).optional(),
   /** Which approval types ask for confirmation; one value per server (mobile spec, Q13). */
   managerConfirm: managerConfirmSchema.optional(),
+  /** Classic cockpit or the new workspaces-and-goals view (spec 2026-11-26-manager-workspace).
+   *  Absent = classic; an unknown value from a newer cockpit reads as absent. */
+  view: z.enum(['classic', 'new']).optional().catch(undefined),
   /** First-run onboarding (spec 2026-10-26-first-run-onboarding). Workspace-wide — the same
    *  person sets up every project. */
   onboarding: z

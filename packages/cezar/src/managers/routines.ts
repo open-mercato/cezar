@@ -1,0 +1,626 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  deriveTaskState,
+  routineIdOf,
+  schedulesOf,
+  type AutomationDefinition,
+  type AutomationLogRecord,
+  type AutomationRuntimeState,
+  type Goal,
+  type GoalSummary,
+  type GoalTaskEntry,
+  type Manager,
+  type ManagerMessage,
+  type MergeProposalsMode,
+  type Routine,
+  type RoutineOutcome,
+  type RoutineReportMode,
+  type RoutineRun,
+  type RoutineRunDestination,
+  type RoutineRunRef,
+  type RoutineTrigger,
+  type RoutineWeekStats,
+} from '@open-mercato/cezar-contract';
+import {
+  automationDefinitionsFileSchema,
+  automationLogRecordSchema,
+  automationStateFileSchema,
+} from '../automations/types.ts';
+import { lastActivityAt } from '../runs/run-index.ts';
+import type { RunRecord } from '../runs/store.ts';
+import type { GoalsStore } from './goals-store.ts';
+
+/**
+ * Routine read model over existing manager jobs and project automations (no storage rewrite).
+ *
+ * Reads project automation definitions, runtime state, and execution logs read-only from disk
+ * (the same non-owning pattern as `readRunIndexFromDisk`), joins them with runs and manager chat
+ * messages, and projects them into one unified `Routine[]` list per workspace or goal.
+ */
+
+const MAX_RUNS_PER_ROUTINE = 20;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1_000;
+const PR_TOKEN_RE = /\[\[pr:([^/\]]+)\/(\d+)\]\]/g;
+const TASK_TOKEN_RE = /\[\[task:([^/\]]+)\/([^\]]+)\]\]/g;
+const PR_URL_NUMBER_RE = /\/pull\/(\d+)(?:[/?#]|$)/;
+
+export interface ProjectRoutineSource {
+  projectId: string;
+  dataDir: string;
+  runs: RunRecord[];
+}
+
+export interface ProjectAutomationSnapshot {
+  definitions: AutomationDefinition[];
+  states: Record<string, AutomationRuntimeState>;
+  logs: AutomationLogRecord[];
+}
+
+/** Read-only snapshot of a project's automations, state, and log without opening or mutating stores. */
+export function readProjectAutomationsFromDisk(dataDir: string): ProjectAutomationSnapshot {
+  let definitions: AutomationDefinition[] = [];
+  const defsPath = join(dataDir, 'automations.json');
+  if (existsSync(defsPath)) {
+    try {
+      const parsed = automationDefinitionsFileSchema.safeParse(JSON.parse(readFileSync(defsPath, 'utf8')));
+      if (parsed.success) definitions = parsed.data.automations as AutomationDefinition[];
+    } catch {
+      // unreadable definitions file degrades to empty
+    }
+  }
+
+  let states: Record<string, AutomationRuntimeState> = {};
+  const statePath = join(dataDir, 'automation-state.json');
+  if (existsSync(statePath)) {
+    try {
+      const parsed = automationStateFileSchema.safeParse(JSON.parse(readFileSync(statePath, 'utf8')));
+      if (parsed.success) states = parsed.data.states as Record<string, AutomationRuntimeState>;
+    } catch {
+      // unreadable state file degrades to empty
+    }
+  }
+
+  const logs: AutomationLogRecord[] = [];
+  const logPath = join(dataDir, 'automation-log.ndjson');
+  if (existsSync(logPath)) {
+    try {
+      const lines = readFileSync(logPath, 'utf8').split('\n');
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const parsed = automationLogRecordSchema.safeParse(JSON.parse(line));
+          if (parsed.success) logs.push(parsed.data as AutomationLogRecord);
+        } catch {
+          // skip unreadable log line
+        }
+      }
+    } catch {
+      // unreadable log degrades to empty
+    }
+  }
+
+  return { definitions, states, logs };
+}
+
+function formatIntervalLabel(everyMinutes: number): string {
+  if (everyMinutes === 60) return 'Every hour';
+  if (everyMinutes % 1440 === 0) {
+    const days = everyMinutes / 1440;
+    return days === 1 ? 'Every day' : `Every ${days} days`;
+  }
+  if (everyMinutes % 60 === 0) {
+    return `Every ${everyMinutes / 60} hours`;
+  }
+  return `Every ${everyMinutes} minutes`;
+}
+
+const SCHEDULE_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+
+function formatHm(hour: number | undefined, minute: number | undefined): string {
+  return `${String(hour ?? 0).padStart(2, '0')}:${String(minute ?? 0).padStart(2, '0')}`;
+}
+
+function formatAutomationTrigger(def: AutomationDefinition): RoutineTrigger {
+  if (def.kind === 'schedule') {
+    const schedules = schedulesOf(def);
+    const first = schedules[0];
+    let label = 'Scheduled';
+    if (first) {
+      const at = formatHm(first.hour, first.minute);
+      switch (first.type) {
+        case 'daily':
+          label = `Every day at ${at}`;
+          break;
+        case 'weekdays':
+          label = `Every weekday at ${at}`;
+          break;
+        case 'weekly':
+          label = `Every ${SCHEDULE_DAYS[first.day ?? 1] ?? 'Monday'} at ${at}`;
+          break;
+        case 'hours':
+          label = first.every === 1 ? 'Every hour' : `Every ${first.every ?? 1} hours`;
+          break;
+        case 'once':
+          label = `Once on ${first.date ?? ''} at ${at}`.trim();
+          break;
+      }
+      if (schedules.length > 1) label += ` (+${schedules.length - 1} more)`;
+    }
+    return { kind: 'schedule', schedules, label };
+  }
+  if (def.kind === 'tracker') {
+    const events = def.trackerTrigger?.events ?? [];
+    const label = events.length > 0 ? `On tracker: ${events.join(', ')}` : 'On tracker event';
+    return {
+      kind: 'tracker-event',
+      events,
+      ...(def.intervalSeconds !== undefined ? { intervalSeconds: def.intervalSeconds } : {}),
+      label,
+    };
+  }
+  const events = def.events ?? [];
+  const label = events.length > 0 ? `On GitHub: ${events.join(', ')}` : 'On GitHub event';
+  return {
+    kind: 'github-event',
+    events,
+    ...(def.intervalSeconds !== undefined ? { intervalSeconds: def.intervalSeconds } : {}),
+    label,
+  };
+}
+
+function automationReportMode(def: AutomationDefinition): RoutineReportMode {
+  const mode = def.report?.mode;
+  if (mode === 'post-result') return 'every';
+  if (mode === 'notify-on-failure') return 'failure';
+  return 'silent';
+}
+
+function clipLine(text: string, max = 180): string {
+  const firstLine = text.split(/\r?\n/).find((line) => line.trim())?.trim() ?? '';
+  if (!firstLine) return '';
+  return firstLine.length <= max ? firstLine : `${firstLine.slice(0, max - 1).trimEnd()}…`;
+}
+
+function extractMessageRefs(text: string): RoutineRunRef[] {
+  const refs: RoutineRunRef[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(PR_TOKEN_RE)) {
+    const projectId = match[1]!;
+    const number = Number(match[2]!);
+    const key = `pr:${projectId}:${number}`;
+    if (seen.has(key) || !Number.isFinite(number)) continue;
+    seen.add(key);
+    refs.push({ kind: 'pr', label: `#${number}`, projectId, number });
+  }
+  for (const match of text.matchAll(TASK_TOKEN_RE)) {
+    const projectId = match[1]!;
+    const runId = match[2]!;
+    const key = `task:${projectId}:${runId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push({ kind: 'task', label: `Task ${runId.slice(0, 8)}`, projectId, runId });
+  }
+  return refs;
+}
+
+function tallyWeek(runs: readonly RoutineRun[], nowMs: number): RoutineWeekStats {
+  const stats: RoutineWeekStats = {
+    runs: 0,
+    done: 0,
+    nothing: 0,
+    cancelled: 0,
+    failed: 0,
+    running: 0,
+    queued: 0,
+  };
+  for (const run of runs) {
+    const ts = Date.parse(run.at);
+    if (!Number.isNaN(ts) && nowMs - ts > WEEK_MS) continue;
+    stats.runs += 1;
+    stats[run.outcome] += 1;
+  }
+  return stats;
+}
+
+function outcomeFromRun(run: RunRecord): RoutineOutcome {
+  const state = deriveTaskState(run);
+  switch (state) {
+    case 'queued':
+      return 'queued';
+    case 'in_progress':
+    case 'waiting_on_you':
+      return 'running';
+    case 'done':
+    case 'closed_after_inactivity':
+      return 'done';
+    case 'failed':
+      return 'failed';
+    case 'cancelled':
+      return 'cancelled';
+  }
+}
+
+function prInfoOfRun(run: RunRecord): { number?: number; url?: string } {
+  const primary =
+    run.prRefs?.find((ref) => ref.origin === 'created') ??
+    run.prRefs?.find((ref) => ref.origin === 'marker') ??
+    run.prRefs?.[0];
+  const url = primary?.url ?? run.pullRequestUrl;
+  const number =
+    primary?.number ??
+    (url ? Number(PR_URL_NUMBER_RE.exec(url)?.[1]) || undefined : undefined) ??
+    run.markerRefs?.pr;
+  return {
+    ...(number !== undefined ? { number } : {}),
+    ...(url !== undefined ? { url } : {}),
+  };
+}
+
+function mapAutomationLogToRoutineRun(
+  log: AutomationLogRecord,
+  projectId: string,
+  runById: ReadonlyMap<string, RunRecord>,
+  reportMsgByRunId: ReadonlyMap<string, ManagerMessage>,
+  managerId: string,
+  goalId: string | null,
+): RoutineRun | undefined {
+  if (log.result === 'baseline' || log.result === 'preview') return undefined;
+
+  const run = log.runId ? runById.get(log.runId) : undefined;
+  let outcome: RoutineOutcome;
+  let summary: string;
+
+  if (log.result === 'no-match' || log.result === 'duplicate') {
+    outcome = 'nothing';
+    summary = log.reason ?? (log.result === 'duplicate' ? 'Already handled' : 'Nothing to do');
+  } else if (log.result === 'skipped') {
+    outcome = 'cancelled';
+    summary = log.reason ?? 'Skipped';
+  } else if (log.result === 'error' || log.result === 'failed' || log.result === 'rate-limited') {
+    outcome = 'failed';
+    summary = log.reason ?? (log.result === 'rate-limited' ? 'GitHub rate limit reached' : 'Failed');
+  } else {
+    outcome = run ? outcomeFromRun(run) : 'done';
+    summary =
+      run?.titleSummary ??
+      run?.title ??
+      log.githubTitle ??
+      log.trackerTitle ??
+      log.reason ??
+      'Launched task';
+  }
+
+  const refs: RoutineRunRef[] = [];
+  if (log.githubNumber !== undefined) {
+    const isPr = log.event?.startsWith('pull_request.') || (log.githubUrl?.includes('/pull/') ?? false);
+    refs.push({
+      kind: isPr ? 'pr' : 'issue',
+      label: `#${log.githubNumber}`,
+      projectId,
+      number: log.githubNumber,
+      ...(log.githubUrl ? { url: log.githubUrl } : {}),
+    });
+  } else if (run) {
+    const pr = prInfoOfRun(run);
+    if (pr.number !== undefined) {
+      refs.push({
+        kind: 'pr',
+        label: `#${pr.number}`,
+        projectId,
+        number: pr.number,
+        ...(pr.url ? { url: pr.url } : {}),
+      });
+    }
+  }
+  if (log.trackerKey) {
+    refs.push({
+      kind: 'issue',
+      label: log.trackerKey,
+      projectId,
+      ...(log.trackerUrl ? { url: log.trackerUrl } : {}),
+    });
+  }
+  const reportMsg = log.runId ? reportMsgByRunId.get(log.runId) : undefined;
+  if (reportMsg) {
+    refs.push({
+      kind: 'message',
+      label: 'Posted in chat',
+      managerId,
+      ...(goalId ? { goalId } : {}),
+      messageId: reportMsg.id,
+    });
+  }
+
+  let destination: RoutineRunDestination;
+  if (log.runId) {
+    destination = {
+      kind: 'task',
+      label: `Task · ${run?.titleSummary ?? run?.title ?? log.runId.slice(0, 8)}`,
+      projectId,
+      runId: log.runId,
+      ...(refs.length > 0 ? { refs } : {}),
+    };
+  } else if (log.githubNumber !== undefined) {
+    const isPr = log.event?.startsWith('pull_request.') || (log.githubUrl?.includes('/pull/') ?? false);
+    destination = {
+      kind: isPr ? 'pr' : 'issue',
+      label: `${isPr ? 'PR' : 'Issue'} #${log.githubNumber}`,
+      projectId,
+      number: log.githubNumber,
+      ...(log.githubUrl ? { url: log.githubUrl } : {}),
+    };
+  } else if (log.trackerKey) {
+    destination = {
+      kind: 'issue',
+      label: log.trackerKey,
+      projectId,
+      ...(log.trackerUrl ? { url: log.trackerUrl } : {}),
+    };
+  } else {
+    destination = {
+      kind: 'none',
+      label: outcome === 'nothing' ? 'Nothing to do' : 'Nothing posted',
+    };
+  }
+
+  return {
+    id: log.runId ? `run:${log.runId}` : `log:${log.seq}`,
+    at: log.ts,
+    outcome,
+    summary: clipLine(summary) || summary,
+    destination,
+  };
+}
+
+export function buildWorkspaceRoutines(params: {
+  manager: Manager;
+  goals: readonly Goal[];
+  messages: readonly ManagerMessage[];
+  projects: readonly ProjectRoutineSource[];
+  now?: Date;
+  filterGoalId?: string;
+}): Routine[] {
+  const { manager, goals, messages, projects, filterGoalId } = params;
+  const nowMs = (params.now ?? new Date()).getTime();
+
+  // Map routineId → { goalId, pausedWithGoal }
+  const goalLinkByRoutineId = new Map<string, { goalId: string; pausedWithGoal: boolean }>();
+  const goalTitleById = new Map<string, string>();
+  for (const goal of goals) {
+    goalTitleById.set(goal.id, goal.title);
+    for (const ref of goal.routineRefs) {
+      goalLinkByRoutineId.set(routineIdOf(ref), {
+        goalId: goal.id,
+        pausedWithGoal: ref.pausedWithGoal === true,
+      });
+    }
+  }
+
+  // Index automation report messages posted to manager chat by `projectId/runId`
+  const reportMsgByProjectRun = new Map<string, ManagerMessage>();
+  for (const msg of messages) {
+    if (msg.kind === 'assistant' && msg.automationReport) {
+      reportMsgByProjectRun.set(`${msg.automationReport.projectId}/${msg.automationReport.runId}`, msg);
+    }
+  }
+
+  const routines: Routine[] = [];
+
+  // 1. Manager jobs
+  for (const job of manager.jobs) {
+    const id = routineIdOf({ kind: 'manager-job', jobId: job.id });
+    const link = goalLinkByRoutineId.get(id);
+    const goalId = link?.goalId ?? null;
+    const goalTitle = goalId ? goalTitleById.get(goalId) : undefined;
+
+    const jobMessages = messages
+      .filter(
+        (m): m is Extract<ManagerMessage, { kind: 'assistant' }> =>
+          m.kind === 'assistant' && m.turn === 'job' && m.jobName === job.name && m.automationReport === undefined,
+      )
+      .slice()
+      .sort((a, b) => b.seq - a.seq);
+
+    const allRuns: RoutineRun[] = jobMessages.map((msg) => {
+      const outcome: RoutineOutcome = msg.streaming
+        ? 'running'
+        : msg.error
+          ? 'failed'
+          : msg.stopped
+            ? 'cancelled'
+            : 'done';
+      const summary = clipLine(msg.error ?? msg.text) || (outcome === 'running' ? 'Running' : 'Completed');
+      const refs = extractMessageRefs(msg.text);
+      const where = goalTitle ? `“${goalTitle}”` : manager.name;
+      return {
+        id: msg.id,
+        at: msg.at,
+        outcome,
+        summary,
+        destination: {
+          kind: 'message',
+          label: `Posted in ${where}`,
+          managerId: manager.id,
+          ...(goalId ? { goalId } : {}),
+          messageId: msg.id,
+          ...(refs.length > 0 ? { refs } : {}),
+        },
+      };
+    });
+
+    const nextRunAt =
+      job.enabled && !manager.inactive
+        ? new Date(
+            Math.max(
+              job.lastRunAt ? Date.parse(job.lastRunAt) || nowMs : nowMs,
+              manager.activeSince ? Date.parse(manager.activeSince) || 0 : 0,
+            ) +
+              job.everyMinutes * 60_000,
+          ).toISOString()
+        : undefined;
+
+    routines.push({
+      id,
+      source: { kind: 'manager-job', managerId: manager.id, jobId: job.id },
+      managerId: manager.id,
+      goalId,
+      name: job.name,
+      enabled: job.enabled,
+      pausedWithGoal: link?.pausedWithGoal ?? false,
+      trigger: {
+        kind: 'interval',
+        everyMinutes: job.everyMinutes,
+        label: formatIntervalLabel(job.everyMinutes),
+      },
+      target: { kind: 'ask-manager', prompt: job.prompt },
+      reportMode: 'every',
+      ...(nextRunAt !== undefined ? { nextRunAt } : {}),
+      ...(job.lastRunAt !== undefined ? { lastRunAt: job.lastRunAt } : {}),
+      runs: allRuns.slice(0, MAX_RUNS_PER_ROUTINE),
+      week: tallyWeek(allRuns, nowMs),
+    });
+  }
+
+  // 2. Project automations across connected projects
+  for (const project of projects) {
+    const snap = readProjectAutomationsFromDisk(project.dataDir);
+    const runById = new Map(project.runs.map((run) => [run.id, run]));
+    const logsByAuto = new Map<string, AutomationLogRecord[]>();
+    for (const log of snap.logs) {
+      const list = logsByAuto.get(log.automationId);
+      if (list) list.push(log);
+      else logsByAuto.set(log.automationId, [log]);
+    }
+    const reportMapForProject = new Map<string, ManagerMessage>();
+    for (const [key, msg] of reportMsgByProjectRun.entries()) {
+      if (key.startsWith(`${project.projectId}/`)) {
+        reportMapForProject.set(key.slice(project.projectId.length + 1), msg);
+      }
+    }
+
+    for (const def of snap.definitions) {
+      // Skip internal one-off composer deferred starts
+      if (def.deferredStart) continue;
+      const id = routineIdOf({ kind: 'automation', projectId: project.projectId, automationId: def.id });
+      const link = goalLinkByRoutineId.get(id);
+      const goalId = link?.goalId ?? null;
+      const state = snap.states[def.id];
+      const rawLogs = (logsByAuto.get(def.id) ?? []).slice().sort((a, b) => b.seq - a.seq);
+      const allRuns: RoutineRun[] = [];
+      for (const log of rawLogs) {
+        const mapped = mapAutomationLogToRoutineRun(
+          log,
+          project.projectId,
+          runById,
+          reportMapForProject,
+          manager.id,
+          goalId,
+        );
+        if (mapped) allRuns.push(mapped);
+      }
+
+      const nextRunAt = def.enabled ? (state?.nextRunAt ?? state?.nextCheckAt) : undefined;
+      const lastRunAt = state?.lastRunAt ?? state?.lastSuccessAt ?? allRuns[0]?.at;
+
+      routines.push({
+        id,
+        source: {
+          kind: 'automation',
+          projectId: project.projectId,
+          automationId: def.id,
+          automationKind: def.kind,
+        },
+        managerId: manager.id,
+        goalId,
+        name: def.name,
+        ...(def.description !== undefined ? { description: def.description } : {}),
+        enabled: def.enabled,
+        pausedWithGoal: link?.pausedWithGoal ?? false,
+        trigger: formatAutomationTrigger(def),
+        target: {
+          kind: 'run-task',
+          projectId: project.projectId,
+          workflow: def.task.workflow ?? 'quick-task',
+          prompt: def.task.prompt,
+          ...(def.task.runner !== undefined ? { runner: def.task.runner } : {}),
+          ...(def.task.model !== undefined ? { model: def.task.model } : {}),
+        },
+        reportMode: automationReportMode(def),
+        ...(nextRunAt !== undefined ? { nextRunAt } : {}),
+        ...(lastRunAt !== undefined ? { lastRunAt } : {}),
+        runs: allRuns.slice(0, MAX_RUNS_PER_ROUTINE),
+        week: tallyWeek(allRuns, nowMs),
+      });
+    }
+  }
+
+  if (filterGoalId !== undefined) {
+    if (filterGoalId === '__workspace') return routines.filter((r) => r.goalId === null);
+    return routines.filter((r) => r.goalId === filterGoalId);
+  }
+  return routines;
+}
+
+export function effectiveMergeProposals(manager: Manager, goal: Goal): MergeProposalsMode {
+  const goalPref = goal.settings?.mergeProposals;
+  if (goalPref && goalPref !== 'inherit') return goalPref;
+  return manager.mergeProposals ?? 'card';
+}
+
+export function resolveGoalTasks(
+  goal: Goal,
+  runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
+): GoalTaskEntry[] {
+  const entries: GoalTaskEntry[] = [];
+  for (const ref of goal.taskRefs) {
+    const run = runsByProject.get(ref.projectId)?.get(ref.runId);
+    if (!run) continue;
+    const pr = prInfoOfRun(run);
+    entries.push({
+      projectId: ref.projectId,
+      runId: ref.runId,
+      linkedAt: ref.linkedAt,
+      title: run.titleSummary ?? run.title,
+      status: run.status,
+      taskState: deriveTaskState(run),
+      workflow: run.workflow,
+      ...(run.branch !== undefined ? { branch: run.branch } : {}),
+      ...(pr.number !== undefined ? { prNumber: pr.number } : {}),
+      ...(pr.url !== undefined ? { prUrl: pr.url } : {}),
+      lastActivityAt: lastActivityAt(run),
+      createdAt: run.createdAt,
+      ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
+      ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
+      ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
+      ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
+    });
+  }
+  return entries.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
+}
+
+export function summarizeGoal(
+  manager: Manager,
+  goal: Goal,
+  goalsStore: GoalsStore,
+  runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
+): GoalSummary {
+  let activeTaskCount = 0;
+  let waitingTaskCount = 0;
+  for (const ref of goal.taskRefs) {
+    const run = runsByProject.get(ref.projectId)?.get(ref.runId);
+    if (!run) continue;
+    const state = deriveTaskState(run);
+    if (state === 'queued' || state === 'in_progress') activeTaskCount += 1;
+    else if (state === 'waiting_on_you') waitingTaskCount += 1;
+  }
+  return {
+    ...goal,
+    taskCount: goal.taskRefs.length,
+    activeTaskCount,
+    waitingTaskCount,
+    routineCount: goal.routineRefs.length,
+    memoryCount: goalsStore.memoryCount(manager.id, goal.id),
+    effectiveMergeProposals: effectiveMergeProposals(manager, goal),
+  };
+}

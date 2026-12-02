@@ -1,0 +1,199 @@
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SearchIcon, TargetIcon } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router'
+
+import { useGoals } from '@/api/goals'
+import { useWorkspaceConfig } from '@/api/queries'
+import { BrandLockup } from '@/components/brand-mark'
+import { openCommandPalette } from '@/components/command-palette'
+import { isInactive, managerAttention, managerRowPreview, MANAGER_ATTENTION_TEXT } from '@/lib/managers'
+import { useNow } from '@/lib/use-now'
+import { cn } from '@/lib/utils'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
+import type { GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client'
+
+import { NewViewPage } from './new-view-shell'
+import { NewViewPill } from './new-view-pill'
+import { doneGoalsPath, goalPath, NEW_VIEW_WELCOME, rememberedWorkspace, rememberWorkspace, workspacePath } from './paths'
+import { denseRows, denseWorkspaces, workspaceDescription, workspaceNeedsCount } from './sidebar-density'
+
+/** "Next: your answer" while a goal's tasks wait on you (the prototype names the step; the read model counts them). */
+export function goalNextLine(goal: Pick<GoalSummary, 'waitingTaskCount'>): string | null {
+  if (goal.waitingTaskCount <= 0) return null
+  return goal.waitingTaskCount === 1 ? 'Next: your answer' : `Next: ${goal.waitingTaskCount} answers from you`
+}
+
+/** The row's time: the clock today, else the short date (prototype `.pgoal .tm`). */
+export function goalRowTime(iso: string, now = new Date()): string {
+  const at = new Date(iso)
+  if (Number.isNaN(at.getTime())) return ''
+  const sameDay = at.toDateString() === now.toDateString()
+  return sameDay
+    ? at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
+    : at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+}
+
+/**
+ * The phone's Manager tab (prototype `phone.js` workspace list): the lockup and search on top, every
+ * workspace, and the open one's goals inline with their next step and time. A row opens a workspace's
+ * goals here; its chat icon opens the workspace page.
+ */
+export function PhoneWorkspaces({ workspaces }: { workspaces: readonly ManagerSummary[] }) {
+  const branding = useWorkspaceConfig().data?.branding
+  const remembered = rememberedWorkspace()
+  const activeWorkspaces = useMemo(() => workspaces.filter((workspace) => !workspace.closed), [workspaces])
+  const closedWorkspaces = useMemo(() => workspaces.filter((workspace) => Boolean(workspace.closed)), [workspaces])
+  const [open, setOpen] = useState<string | null>(() => {
+    const preferred = activeWorkspaces.find((workspace) => workspace.id === remembered) ?? activeWorkspaces[0] ?? workspaces[0]
+    return preferred?.id ?? null
+  })
+  const [closedOpen, setClosedOpen] = useState(false)
+  return (
+    <NewViewPage
+      slot="new-view-workspaces"
+      title={<BrandLockup name={branding?.name ?? 'cezar'} logoUrl={branding?.logoUrl ?? null} />}
+      actions={
+        <>
+          <NewViewPill />
+          <button
+            type="button"
+            aria-label="Search everything"
+            onClick={() => openCommandPalette()}
+            className="flex size-11 items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            <SearchIcon className="size-[18px]" aria-hidden="true" />
+          </button>
+        </>
+      }
+    >
+      <ul className="-mx-0.5 flex flex-col gap-0.5">
+        {activeWorkspaces.map((workspace) => (
+          <li key={workspace.id}>
+            <WorkspaceRow
+              workspace={workspace}
+              dense={denseWorkspaces(activeWorkspaces.length)}
+              open={workspace.id === open}
+              onToggle={() => {
+                const next = workspace.id === open ? null : workspace.id
+                setOpen(next)
+                if (next) rememberWorkspace(next)
+              }}
+            />
+            {workspace.id === open ? <OpenGoals workspaceId={workspace.id} /> : null}
+          </li>
+        ))}
+      </ul>
+      {closedWorkspaces.length > 0 ? (
+        <div className="mt-3 border-t border-border/60 pt-2.5" data-slot="phone-closed-workspaces">
+          <button
+            type="button"
+            aria-expanded={closedOpen}
+            onClick={() => setClosedOpen((was) => !was)}
+            data-slot="phone-closed-workspaces-toggle"
+            className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-soft-foreground hover:text-foreground"
+          >
+            {closedOpen ? <ChevronDownIcon className="size-4 shrink-0" aria-hidden="true" /> : <ChevronRightIcon className="size-4 shrink-0" aria-hidden="true" />}
+            <span className="flex-1">Closed workspaces</span>
+            <span className="font-mono text-meta tabular-nums">{closedWorkspaces.length}</span>
+          </button>
+          {closedOpen ? (
+            <ul className="-mx-0.5 mt-1 flex flex-col gap-0.5 opacity-80">
+              {closedWorkspaces.map((workspace) => (
+                <li key={workspace.id}>
+                  <WorkspaceRow
+                    workspace={workspace}
+                    dense={denseWorkspaces(closedWorkspaces.length)}
+                    open={workspace.id === open}
+                    onToggle={() => {
+                      const next = workspace.id === open ? null : workspace.id
+                      setOpen(next)
+                      if (next) rememberWorkspace(next)
+                    }}
+                  />
+                  {workspace.id === open ? <OpenGoals workspaceId={workspace.id} /> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+      <Link to={NEW_VIEW_WELCOME} className="mt-3 flex min-h-11 items-center gap-2 self-start rounded-md px-2 text-ui text-soft-foreground hover:text-foreground">
+        <PlusIcon className="size-4" aria-hidden="true" />
+        New workspace
+      </Link>
+    </NewViewPage>
+  )
+}
+
+function WorkspaceRow({ workspace, open, dense, onToggle }: { workspace: ManagerSummary; open: boolean; dense: boolean; onToggle: () => void }) {
+  const attention = workspace.closed ? null : managerAttention(workspace)
+  const needsYou = attention === 'needs-you'
+  const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
+  // 8fb7ba877: 52px rows (40px compact past the threshold), a second line only from the user's description.
+  const description = workspaceDescription(workspace)
+  const needsCount = workspaceNeedsCount(workspace)
+  return (
+    <div data-slot="phone-workspace" data-open={open || undefined} data-closed={workspace.closed ? 'true' : undefined} data-dense={dense || undefined} className={cn('flex items-center rounded-xl', open && 'bg-muted')}>
+      <button type="button" onClick={onToggle} title={preview} aria-expanded={open} aria-controls={open ? phoneGoalsId(workspace.id) : undefined} className={cn('flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', dense ? 'min-h-10 py-1' : 'min-h-[52px] py-2')}>
+        <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className={dense ? 'size-[26px]' : 'size-8'} sizes={dense ? '26px' : '32px'} />
+        <span className="min-w-0 flex-1">
+          <span className={cn('block truncate text-[15.5px] leading-tight', needsYou ? 'font-bold text-foreground' : open ? 'font-medium text-foreground' : 'font-medium text-muted-foreground')}>
+            {workspace.name}
+            {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
+          </span>
+          {description && !dense ? <span data-slot="ws-description" className="mt-0.5 block truncate text-ui text-soft-foreground">{description}</span> : null}
+        </span>
+        {needsCount > 0 ? (
+          <span data-slot="ws-needs-count" aria-label={`${needsCount} waiting on you`} className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-[12px] leading-5 font-medium text-pending-strong tabular-nums">
+            {needsCount}
+          </span>
+        ) : null}
+      </button>
+      <Link to={workspacePath(workspace.id)} aria-label={`Open ${workspace.name}`} data-slot="phone-workspace-open" className="flex size-11 shrink-0 items-center justify-center rounded-md text-soft-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+        <MessageSquareIcon className="size-4" aria-hidden="true" />
+      </Link>
+    </div>
+  )
+}
+
+const phoneGoalsId = (workspaceId: string) => `phone-goals-${workspaceId}`
+
+const GOAL_ROW = 'flex w-full items-start gap-3 border-b border-border px-1 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
+// 8fb7ba877: 44px goal rows, 36px once more than SIDEBAR_DENSE.rows.
+const goalRowSize = (dense: boolean) => (dense ? 'min-h-9 py-[7px]' : 'min-h-11 py-[11px]')
+
+function OpenGoals({ workspaceId }: { workspaceId: string }) {
+  const goals = useGoals(workspaceId).data?.goals
+  // A minute tick, so a row's clock time turns into a date at midnight without a data update.
+  const now = new Date(useNow(60_000))
+  if (!goals) return null
+  const open = goals.filter((goal) => goal.status !== 'done')
+  const done = goals.length - open.length
+  const dense = denseRows(open.length + (done > 0 ? 1 : 0))
+  return (
+    <div id={phoneGoalsId(workspaceId)} data-slot="phone-goals" data-dense={dense || undefined} className="mb-1.5 ml-[22px] border-l border-border pl-2">
+      {open.map((goal) => {
+        const next = goalNextLine(goal)
+        const Icon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
+        return (
+          <Link key={goal.id} to={goalPath(workspaceId, goal.id)} data-slot="phone-goal" className={cn(GOAL_ROW, goalRowSize(dense))}>
+            <Icon className="mt-[3px] size-3.5 shrink-0 text-soft-foreground" aria-label={goal.kind === 'ongoing' ? 'Recurring' : 'One-off'} />
+            <span className="min-w-0 flex-1">
+              <span className={cn('block text-body', next ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
+              {next ? <span className="mt-0.5 block text-[12.5px] font-semibold text-foreground">{next}</span> : null}
+            </span>
+            <span className="shrink-0 text-label whitespace-nowrap text-soft-foreground tabular-nums">{goalRowTime(goal.updatedAt, now)}</span>
+          </Link>
+        )
+      })}
+      {done > 0 ? (
+        <Link to={doneGoalsPath(workspaceId)} className={cn(GOAL_ROW, goalRowSize(dense))}>
+          <CheckIcon className="mt-[3px] size-3.5 shrink-0 text-soft-foreground" aria-hidden="true" />
+          <span className="flex-1 text-body text-muted-foreground">Done</span>
+          <span className="text-label text-soft-foreground tabular-nums">{done}</span>
+        </Link>
+      ) : null}
+      {open.length === 0 && done === 0 ? <p className="px-1 py-2 text-ui text-soft-foreground">No goals yet.</p> : null}
+    </div>
+  )
+}

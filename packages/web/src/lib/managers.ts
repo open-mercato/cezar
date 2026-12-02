@@ -43,7 +43,8 @@ export interface ManagerReferenceProject {
 
 /** Not a fragment, an entity or a markdown link's own text. */
 const BARE_NUMBER = /(?<![\w/#&[])#(\d{1,7})\b/g
-const PR_WORD_BEFORE = /\b(?:PRs?|pull requests?)\s*$/i
+// Only a pull request merges: "Merge of storefront#212" (an approval's title) names a PR too.
+const PR_WORD_BEFORE = /\b(?:PRs?|pull requests?|merge(?:s|d)? of)\s*$/i
 const GITHUB_URL = /(?<![("<[])(https:\/\/github\.com\/[^\s/]+\/[^\s/]+)\/(pull|issues)\/(\d+)(?![\w/])/g
 const INLINE_CODE = /(`[^`]*`)/
 /** `frontends/2902` or `frontends#2902`: it names its project, so it is safe to resolve when that
@@ -419,6 +420,7 @@ export function actionTitle(action: ManagerActionRequest): string {
     case 'enable-automation': return `Enable automation ${action.name ?? action.automationId}`
     case 'add-job': return `Add job ${action.name}`
     case 'connector-call': return `${action.connectorName ?? action.connector}: ${action.tool}`
+    case 'split': return `Move “${action.title}” out of ${action.goalTitle ?? 'its goal'}`
   }
 }
 

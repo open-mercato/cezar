@@ -14,6 +14,8 @@ import {
   type ManagerMessage,
   type ManagerMessagesResponse,
   type ManagerSummary,
+  type MergeWorkspaceResponse,
+  type UndoMergeWorkspaceResponse,
   type UpdateManagerInput,
 } from '@open-mercato/cezar-api-client'
 import {
@@ -30,6 +32,7 @@ import { uuidv7 } from '@/lib/sid'
 
 import { bounded } from './bounded'
 import { ApiError, cez, unwrap } from './client'
+import { applyGoalMessage, goalQueryKeys } from './goals'
 import { cachedAt } from './query-persist'
 
 /**
@@ -222,11 +225,11 @@ export async function markManagerRead(id: string) {
   return unwrap(await managers()[':id'].read.$post({ param: managerParam(id) }), managerPath(id, '/read'))
 }
 
-export async function decideManagerAction(id: string, actionId: string, decision: ManagerActionDecisionInput['decision'], opts?: { onlyIfStale?: boolean }) {
+export async function decideManagerAction(id: string, actionId: string, decision: ManagerActionDecisionInput['decision'], opts?: { onlyIfStale?: boolean; choice?: ManagerActionDecisionInput['choice'] }) {
   return unwrap(
     await managers()[':id'].actions[':actionId'].decision.$post({
       param: { ...managerParam(id), actionId: encodeURIComponent(actionId) },
-      json: { decision, ...(opts?.onlyIfStale ? { onlyIfStale: true } : {}) },
+      json: { decision, ...(opts?.onlyIfStale ? { onlyIfStale: true } : {}), ...(opts?.choice ? { choice: opts.choice } : {}) },
     }),
     managerPath(id, `/actions/${encodeURIComponent(actionId)}/decision`),
   )
@@ -255,6 +258,20 @@ export async function deleteManagerMemory(id: string, key: string): Promise<Mana
   return unwrap(
     await managers()[':id'].memory[':key'].$delete({ param: { ...managerParam(id), key } }),
     managerPath(id, `/memory/${encodeURIComponent(key)}`),
+  )
+}
+
+export async function mergeWorkspace(id: string, targetManagerId: string): Promise<MergeWorkspaceResponse> {
+  return unwrap(
+    await managers()[':id'].merge.$post({ param: managerParam(id), json: { targetManagerId } }),
+    managerPath(id, '/merge'),
+  )
+}
+
+export async function undoMergeWorkspace(undoToken: string): Promise<UndoMergeWorkspaceResponse> {
+  return unwrap(
+    await managers()['undo-merge'].$post({ json: { undoToken } }),
+    '/workspace/managers/undo-merge',
   )
 }
 
@@ -383,7 +400,10 @@ function reconcileLive(managerId: string, message: ManagerMessage, since: number
 }
 
 function cachedStreaming(queryClient: QueryClient, delta: ManagerDeltaEvent): { managerId: string; message: Assistant } | undefined {
-  const message = managerChat(queryClient.getQueryData<MessagePages>(managerKeys.messages(delta.managerId))).find((row) => row.id === delta.messageId)
+  const rows = delta.goalId
+    ? (queryClient.getQueryData<ManagerMessagesResponse>(goalQueryKeys.messages(delta.managerId, delta.goalId))?.messages ?? [])
+    : managerChat(queryClient.getQueryData<MessagePages>(managerKeys.messages(delta.managerId)))
+  const message = rows.find((row) => row.id === delta.messageId)
   return message && isStreaming(message) ? { managerId: delta.managerId, message } : undefined
 }
 
@@ -396,6 +416,13 @@ function applyDelta(queryClient: QueryClient, delta: ManagerDeltaEvent): void {
   ahead.set(delta.messageId, [...(ahead.get(delta.messageId) ?? []), delta])
   const message = settleLive(delta.managerId, known.message)
   if (message === known.message) return
+  if (delta.goalId) {
+    queryClient.setQueryData<ManagerMessagesResponse>(
+      goalQueryKeys.messages(delta.managerId, delta.goalId),
+      (prev) => applyGoalMessage(prev, message),
+    )
+    return
+  }
   queryClient.setQueryData<MessagePages>(managerKeys.messages(delta.managerId), (pages) => applyManagerMessage(pages, message))
 }
 
@@ -430,8 +457,12 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
   if (name === 'manager-message') {
     const parsed = managerMessageEventSchema.safeParse(payload)
     if (!parsed.success) return
-    const { managerId } = parsed.data
+    const { managerId, goalId } = parsed.data
     let message = parsed.data.message
+    // A job's run is its assistant message (routines read model): its start and its end repaint Routines.
+    if (message.kind === 'assistant' && message.turn === 'job') {
+      void queryClient.invalidateQueries({ queryKey: ['workspace', 'managers', managerId, 'routines'] })
+    }
     if (message.kind === 'assistant') {
       if (message.streaming) {
         // The stream is ordered: a full frame already holds every delta sent before it.
@@ -439,6 +470,13 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
         message = settleLive(managerId, message)
       }
       else remember(message)
+    }
+    if (goalId) {
+      queryClient.setQueryData<ManagerMessagesResponse>(
+        goalQueryKeys.messages(managerId, goalId),
+        (prev) => applyGoalMessage(prev, message),
+      )
+      return
     }
     queryClient.setQueryData<MessagePages>(managerKeys.messages(managerId), (pages) => applyManagerMessage(pages, message))
     if (message.kind === 'action') {
@@ -464,6 +502,11 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
   // A frame that raced the page fetch would otherwise leave a half-written reply until reload.
   if (before?.status === 'working' && manager && manager.status !== 'working') {
     void refreshManagerChat(queryClient, id).catch(() => {})
+    void queryClient.invalidateQueries({
+      queryKey: goalQueryKeys.list(id),
+      // Every goal's thread (`goalQueryKeys.messages`), not the list, details or memory.
+      predicate: (query) => query.queryKey.at(-1) === 'messages',
+    })
   }
 }
 

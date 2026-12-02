@@ -1,6 +1,7 @@
 import { worktreeLifecycleInvalidationSchema } from '@open-mercato/cezar-api-client'
 import { lifecycleQueryKeys } from './worktree-lifecycle'
 import { applyAccountReconnectedEvent, applyAgentLoginEvent } from './agent-login'
+import { applyGoalChange, noteGoalTaskChanged } from './goals'
 import { applyManagerEvent, managerKeys, MANAGER_EVENT_NAMES, refreshManagerApprovalLists, refreshManagerChats } from './managers'
 import { dashboardProjectTransition, dashboardTransition } from './dashboard-truth'
 import { dashboardWorkspaceUsageSchema } from '@open-mercato/cezar-api-client'
@@ -831,6 +832,8 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           // the namer had rewritten stayed stale until the next tick, and the tick does not run
           // in a background tab, so coming back to one showed yesterday's rows until a reload.
           runsIndexRefresher.onEvent(parsed.event)
+          // A goal's task panel spans projects too: its goals re-read whichever project the run is in.
+          if (parsed.event.type === 'run' && parsed.project) noteGoalTaskChanged(queryClient, parsed.project, parsed.event.run.id)
           if (parsed.event.type === 'run' || parsed.event.type === 'run-deleted') {
             noteQuestionsMaybeChanged(queryClient)
             noteAttentionMaybeChanged(queryClient)
@@ -957,6 +960,12 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
 
       // A snooze ending, a phone's dismissal, a PR closing: nothing else on the stream says so
       // (spec 2026-11-23-needs-you-triage).
+      current.addEventListener('goal-change', (event) => {
+        if (disposed || source !== current) return
+        lastFrameAt = Date.now()
+        applyGoalChange(queryClient, (event as MessageEvent<string>).data)
+      })
+
       current.addEventListener('attention-change', () => {
         if (disposed || source !== current) return
         lastFrameAt = Date.now()

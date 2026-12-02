@@ -29,6 +29,7 @@ import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { useKeyboardInsetVar } from '@/lib/keyboard-inset'
 import { budgetStop, isAwaitingAnswer, isIdleClosed } from '@/lib/attention'
+import { isClosedAfterInactivity, taskStateText } from '@/lib/task-state'
 import { isUnread } from '@/lib/read-state'
 import { taskIssueUrl, taskPrUrl } from '@/lib/tasks-table'
 import { isHttpUrl } from '@/lib/utils'
@@ -583,8 +584,18 @@ export function ThreadView({
           )
         ) : !lifecycleGate && run.status === 'waiting' ? (
           <div data-slot="paused-hint" className={HINT_ROW}>
-            <StatusDot tone="pending" pulse />
-            <span className={HINT_TEXT}>The agent is paused, waiting for your reply</span>
+            {/* Closed after inactivity is quiet and still: no process waits, and writing reopens it. */}
+            {isClosedAfterInactivity(run) ? (
+              <>
+                <StatusDot tone="neutral" />
+                <span className={HINT_TEXT}>{taskStateText('closed_after_inactivity', run)}</span>
+              </>
+            ) : (
+              <>
+                <StatusDot tone="pending" pulse />
+                <span className={HINT_TEXT}>The agent is paused, waiting for your reply</span>
+              </>
+            )}
             {/* The other answer to "your turn": not replying at all. It sits beside the hint
                 because that is the moment the choice is made — reply below, or end it here. */}
             <span aria-hidden="true" className="max-sm:hidden">·</span>

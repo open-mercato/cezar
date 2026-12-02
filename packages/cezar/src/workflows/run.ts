@@ -38,6 +38,7 @@ import {
   type PrivateMcpServer,
 } from '../core/private-mcp.ts';
 import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
+import { trialMode } from '../trial.ts';
 import { describeReaped, reapTaskProcesses, taskProcessReapEnabled } from '../core/task-processes.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
@@ -2910,6 +2911,9 @@ export class RunManager {
    */
   async recover(): Promise<void> {
     await this.lifecycle.reconcile();
+    // A trial copy shows the real cockpit's live tasks as they were: resuming them would replay the
+    // user's work on the mock agent and wake their managers (TRY-ON-MY-DATA.md).
+    if (trialMode()) return;
     this.noteDeferredLostInRestart();
     const live = this.store
       .listRuns()

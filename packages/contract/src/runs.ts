@@ -13,6 +13,7 @@ import { referenceStatusSchema } from './github.ts';
 import { workflowDefSchema, workflowStepDefSchema } from './workflows.ts';
 import { taskAskRecordSchema } from './questions.ts';
 import { RUN_TAGS_MAX, runTagSchema, taskTagRefSchema } from './task-tags.ts';
+import { taskStateSchema } from './task-state.ts';
 
 /** `GET /runs` query: `full=1` keeps each run's `workflowDef` (about 1.3 MB per run), which the list omits by default. */
 export const runsListQuerySchema = z.object({ full: z.enum(['1']).optional() });
@@ -608,6 +609,8 @@ export const runIndexEntrySchema = z.object({
   titleSummary: z.string().optional(),
   titleOrigin: z.enum(['user', 'auto', 'marker']).optional(),
   status: runStatusSchema,
+  /** Derived 7-state user-facing task status (`deriveTaskState`); closed after inactivity is not a failure. */
+  taskState: taskStateSchema.optional(),
   activity: runActivitySchema.optional(),
   createdAt: z.string(),
   finishedAt: z.string().optional(),
