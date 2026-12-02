@@ -7,6 +7,8 @@ import { GoalsStore } from './goals-store.ts';
 import { attachWorkspaceRoutinesToGoals } from './routine-goal-attach.ts';
 import { ManagerStore } from './store.ts';
 
+const textOf = (message: object): string => ('text' in message && typeof message.text === 'string' ? message.text : '');
+
 const NOW = '2026-12-02T17:00:00.000Z';
 
 describe('attachWorkspaceRoutinesToGoals', () => {
@@ -62,9 +64,9 @@ describe('attachWorkspaceRoutinesToGoals', () => {
 
     const wsNotices = managerStore.messages('ws1');
     expect(wsNotices).toHaveLength(1);
-    expect(wsNotices[0]!.text).toContain('Moved 2 workspace routines into goals:');
-    expect(wsNotices[0]!.text).toContain('Watch flaky CI builds → Keep CI builds green');
-    expect(wsNotices[0]!.text).toContain('Morning summary → Morning summary');
+    expect(textOf(wsNotices[0]!)).toContain('Moved 2 workspace routines into goals:');
+    expect(textOf(wsNotices[0]!)).toContain('Watch flaky CI builds → Keep CI builds green');
+    expect(textOf(wsNotices[0]!)).toContain('Morning summary → Morning summary');
 
     // Idempotent on second run
     expect(attachWorkspaceRoutinesToGoals(managerStore, goalsStore, 'ws1', NOW)).toEqual([]);
