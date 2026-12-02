@@ -822,5 +822,6 @@ Legacy records (`failed` with `idleClosedAt`) keep their own idle period in the 
 - options: A new agent-raised action card through `cez-manager` (approve hands the fix over) | Keep it user-initiated from the chat only
 - scenario: handoff
 - from: cez/new-view
-- status: open
+- status: decided
+- decision: Build it as the prototype shows: an agent-raised card that only proposes; offered only for workspaces with write access to the target project (none → said in the goal chat, no card); approval creates a task in the target workspace linked back to the asking goal, shown as handed off until it finishes; one open card per goal and target; the manager cannot approve its own card or hand off what its workspace can already write
 The chat covers user-started passes. A manager-raised card is a new action type the agent proposes, with its own approval and safety rules, so it waits for a product decision.
