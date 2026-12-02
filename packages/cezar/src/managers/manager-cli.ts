@@ -40,7 +40,8 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
 
   cez manager status | attention | tasks | prs   what is going on (add --json for data)
   cez manager task <run> [--project <id>]        one task, its model, PR, last message and children
-  cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] "<objective>"
+  cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] [--goal <id> | --no-goal] "<objective>"
+                                                 in a goal chat the task joins that goal unless --goal/--no-goal
   cez manager task say --project <id> <run> [--model m] [--effort e] [--fresh] "<text>"
                                                  --model/--effort/--fresh only when it continues a finished task;
                                                  --fresh starts a new session with no prior conversation
@@ -50,7 +51,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  stops it and every task it dispatched; worktree and branch stay
   cez manager task retry --project <id> <run> [--runner r] [--account id] [--model m] [--effort e]
                                                  retry in place with agent flags, or start over without them
-  cez manager task follow|unfollow [--project <id>] <run>
+  cez manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>
                                                  hear when a task you did not start settles or needs the user
       content flags for create and say:
         --attach-last-user-message   copy the user's newest message into the task verbatim, attachments too
@@ -103,6 +104,10 @@ const HISTORY_MESSAGE_CHARS = 800;
 const RUN_ID_LIKE = /^[0-9a-f]{8}(?:-[0-9a-f-]+)?$/i;
 const EFFORTS = managerTaskEffortSchema.options;
 
+const GOAL_HELP = `
+  --goal <id>        file it under this goal of the workspace (default: the goal chat you reply in, if any)
+  --no-goal          file it under no goal, even in a goal chat`;
+
 const CONTENT_HELP = `
   --attach-last-user-message   copy the user's newest message into the task verbatim, attachments too
   --from-message <id>          the same for a given chat message
@@ -144,7 +149,7 @@ Starts a task.
   --model <m>        a model id or alias the runner can use, e.g. opus; refused with the valid ones otherwise
   --effort <e>       ${EFFORTS.join(' | ')}; refused when the runner or model has no such level
   --dispatch         start it as the root of a dispatch tree, only for work worth splitting;
-                     ignored in a trunk-based project, whose tasks work in its checkout${CONTENT_HELP}`,
+                     ignored in a trunk-based project, whose tasks work in its checkout${GOAL_HELP}${CONTENT_HELP}`,
   'task say': `cez manager task say --project <id> <run> [flags] "<text>"
 
 Messages a running task, or continues a finished one with the text.
@@ -171,10 +176,10 @@ Only a task this manager started, unless the user allowed "Cancel or switch any 
 With any agent flag, retry a failed or cancelled task in place using the switch command's permissions.
 With no agent flags, start a new task with the same objective, workflow, runner, model and effort.
   --project <id>     the task's project`,
-  'task follow': `cez manager task follow [--project <id>] <run>
+  'task follow': `cez manager task follow [--project <id>] [--goal <id> | --no-goal] <run>
 
 Hear when a task you did not start finishes, fails or needs the user: cezar posts its card here, then wakes you.
-  --project <id>     the task's project; found from the snapshot when omitted`,
+  --project <id>     the task's project; found from the snapshot when omitted${GOAL_HELP}`,
   'task unfollow': `cez manager task unfollow [--project <id>] <run>
 
 Stops following a task.
@@ -286,6 +291,15 @@ function parse<O extends Options>(key: string, args: string[], options: O, allow
     if (/Unexpected argument/.test(message)) fail(`'${key}' takes no arguments besides its flags (${flags}). See: cez manager ${key} --help`);
     fail(`${message.split('. ')[0]}. See: cez manager ${key} --help`);
   }
+}
+
+const GOAL_OPTIONS = { goal: { type: 'string' }, 'no-goal': { type: 'boolean' } } as const;
+
+/** `--goal`/`--no-goal`; neither leaves it to the engine: the goal chat the turn replies in. */
+function goalFiling(values: { goal?: unknown; 'no-goal'?: unknown }): { goalId?: string; noGoal?: true } {
+  if (values['no-goal'] && values.goal !== undefined) fail('--goal and --no-goal: pick one');
+  if (values['no-goal']) return { noGoal: true };
+  return typeof values.goal === 'string' && values.goal ? { goalId: values.goal } : {};
 }
 
 const goalLine = (goal: { id: string; title: string }) => `filed under goal “${goal.title}” (${goal.id}): it shows in that goal's Tasks`;
@@ -587,9 +601,10 @@ export async function runManagerCommand(
           const { values, positionals } = parse('task create', taskArgs, {
             project: { type: 'string' }, title: { type: 'string' }, workflow: { type: 'string' },
             runner: { type: 'string' }, account: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, dispatch: { type: 'boolean' },
-            ...CONTENT_OPTIONS,
+            ...GOAL_OPTIONS, ...CONTENT_OPTIONS,
           }, true);
           const effort = effortOf(values.effort);
+          const filing = goalFiling(values);
           const { text: task, ...content } = await contentOf(positionals, values, io, env);
           if (!task && !content.fromMessage) fail('an objective is required: cez manager task create --project <id> "<objective>" (or --attach-last-user-message)');
           const project = await projectOf(values.project);
@@ -606,6 +621,7 @@ export async function runManagerCommand(
               ...(values.model ? { model: values.model } : {}),
               ...(effort ? { effort } : {}),
               ...(values.dispatch ? { dispatch: true } : {}),
+              ...filing,
             },
           });
           io.log(`[[task:${created.projectId}/${created.runId}]]`);
@@ -673,11 +689,12 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'follow' || sub === 'unfollow') {
-          const { values, positionals } = parse(`task ${sub}`, taskArgs, { project: { type: 'string' } }, true);
+          const { values, positionals } = parse(`task ${sub}`, taskArgs, { project: { type: 'string' }, ...(sub === 'follow' ? GOAL_OPTIONS : {}) }, true);
           const [runId, ...extra] = positionals;
-          if (!runId || extra.length > 0) fail(`usage: cez manager task ${sub} [--project <id>] <run>`);
+          if (!runId || extra.length > 0) fail(`usage: cez manager task ${sub} [--project <id>]${sub === 'follow' ? ' [--goal <id> | --no-goal]' : ''} <run>`);
+          const filing = sub === 'follow' ? goalFiling(values) : {};
           const projectId = await projectForRun(values.project, runId);
-          const followed = await call<ManagerFollowTaskResponse>('/follows', { method: 'POST', body: { projectId, runId, follow: sub === 'follow' } });
+          const followed = await call<ManagerFollowTaskResponse>('/follows', { method: 'POST', body: { projectId, runId, follow: sub === 'follow', ...filing } });
           io.log(sub === 'follow'
             ? `following ${runId}: cezar posts its card here when it finishes, fails or needs the user, then wakes you`
             : `no longer following ${runId}`);

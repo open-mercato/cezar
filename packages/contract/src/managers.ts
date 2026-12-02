@@ -993,6 +993,14 @@ export type ManagerForwarded = z.infer<typeof managerForwardedSchema>;
 export const managerTaskEffortSchema = z.enum(['low', 'medium', 'high', 'max']);
 export type ManagerTaskEffort = z.infer<typeof managerTaskEffortSchema>;
 
+/** Which goal a task the manager starts or follows joins: by default the goal chat the turn replies in. */
+const goalFilingFields = {
+  /** File it under this goal of the workspace instead. */
+  goalId: boundedId.optional(),
+  /** File it under no goal, even in a goal chat. */
+  noGoal: z.boolean().optional(),
+};
+
 export const managerCreateTaskInputSchema = z.object({
   projectId: boundedId,
   /** Optional only when `fromMessage` carries the content. */
@@ -1004,6 +1012,7 @@ export const managerCreateTaskInputSchema = z.object({
   model: modelInput.optional(),
   effort: managerTaskEffortSchema.optional(),
   dispatch: z.boolean().optional(),
+  ...goalFilingFields,
   ...forwardFields,
 }).refine((input) => Boolean(input.task) || input.fromMessage !== undefined, {
   message: 'write an objective or forward a message (fromMessage)',
@@ -1056,6 +1065,7 @@ export const managerFollowTaskInputSchema = z.object({
   projectId: boundedId,
   runId: boundedId,
   follow: z.boolean().optional(),
+  ...goalFilingFields,
 });
 export type ManagerFollowTaskInput = z.infer<typeof managerFollowTaskInputSchema>;
 
