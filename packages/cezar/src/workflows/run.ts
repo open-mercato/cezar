@@ -1316,7 +1316,9 @@ function splitTaskRules(text: string): { extra: string; rules: string[] } {
  *  `## Global instructions` stays project text. */
 function recordedProjectText(extra: string): string {
   const known = GLOBAL_HEADINGS.find((heading) => extra === heading || extra.startsWith(`${heading}\n\n`));
-  const split = extra.startsWith('## Global instructions\n\n') ? extra.indexOf(`${PART_DIVIDER}${PROJECT_HEADING_TITLE}`) : -1;
+  const split = (known || extra.startsWith('## Global instructions\n\n'))
+    ? extra.indexOf(`${PART_DIVIDER}${PROJECT_HEADING_TITLE}`)
+    : -1;
   if (split >= 0) {
     const project = extra.slice(split + PART_DIVIDER.length);
     const explained = project.indexOf('\n\n', PROJECT_HEADING_TITLE.length);
@@ -1326,14 +1328,36 @@ function recordedProjectText(extra: string): string {
 }
 
 /**
+ * Splits a run's recorded extra prompt around the CURRENT global instructions so callers can place
+ * the user's global rules FIRST at the very top of the system prompt (ahead of skill bodies,
+ * dispatch and automations instructions) while keeping project instructions and task rules
+ * (manager line, landing, read-only) in their recorded order. `combined` is the full extra prompt
+ * echoed on the run record.
+ */
+export function splitExtraSystemPrompt(
+  stored: string | undefined,
+  current: string | undefined,
+): { globalBlock: string | undefined; rest: string | undefined; combined: string | undefined } {
+  const { extra, rules } = splitTaskRules(stored?.trim() ?? '');
+  const project = recordedProjectText(extra).trim() || undefined;
+  const global = current?.trim() || undefined;
+  const globalBlock = global ? `${GLOBAL_INSTRUCTIONS_HEADING}\n\n${global}` : undefined;
+  const projectBlock = project
+    ? (globalBlock ? `${PROJECT_INSTRUCTIONS_HEADING}\n\n${project}` : project)
+    : undefined;
+  const rest = composeSystemPrompt(projectBlock, ...rules) || undefined;
+  const combined = composeSystemPrompt(globalBlock, rest) || undefined;
+  return { globalBlock, rest, combined };
+}
+
+/**
  * A run's recorded extra prompt rebuilt around the CURRENT global instructions. The record snapshots
  * them at start, so a Continue, resume or agent switch would otherwise keep the text from before the
  * user edited Settings, or none when they were set later. The project text and the task rules after
  * it (manager line, landing, read-only) are kept as recorded.
  */
 export function withCurrentGlobalInstructions(stored: string | undefined, current: string | undefined): string | undefined {
-  const { extra, rules } = splitTaskRules(stored?.trim() ?? '');
-  return composeSystemPrompt(resolveExtraSystemPrompt(recordedProjectText(extra), undefined, current), ...rules) || undefined;
+  return splitExtraSystemPrompt(stored, current).combined;
 }
 
 /**
@@ -6175,11 +6199,14 @@ export class RunManager {
     return false;
   }
 
-  /** `withCurrentGlobalInstructions` for one session, echoed on the record so it shows what ran. */
-  private async refreshedExtraPrompt(runId: string, stored: string | undefined): Promise<string | undefined> {
-    const refreshed = withCurrentGlobalInstructions(stored, (await loadWorkspaceConfig().catch(() => null))?.systemPrompt);
-    if (refreshed !== stored && this.store.getRun(runId)) this.store.updateRun(runId, { systemPrompt: refreshed });
-    return refreshed;
+  /** `splitExtraSystemPrompt` for one session, echoing `combined` on the record so it shows what ran. */
+  private async refreshedExtraPrompt(
+    runId: string,
+    stored: string | undefined,
+  ): Promise<{ globalBlock: string | undefined; rest: string | undefined; combined: string | undefined }> {
+    const parts = splitExtraSystemPrompt(stored, (await loadWorkspaceConfig().catch(() => null))?.systemPrompt);
+    if (parts.combined !== stored && this.store.getRun(runId)) this.store.updateRun(runId, { systemPrompt: parts.combined });
+    return parts;
   }
 
   /** Switch the queued job or hand the live run over after its current owner releases the tree. */
@@ -7269,13 +7296,14 @@ export class RunManager {
       const started = runner.startSession(
         {
           // The Continue step is a fresh agent session on the same run — the
-          // run's extra system prompt (resolved at execute time, global part refreshed above,
-          // echoed on the record) rides along with the handoff contract, and a
-          // dispatch prompt rides along with both (spec 2026-09-10-dispatch).
+          // user's global rules come FIRST at the top of the system prompt, then
+          // dispatch/automations guidance, then the project/task rules, then the
+          // artifacts and handoff contracts.
           systemPrompt: composeSystemPrompt(
-            dispatchPromptPart(state.dispatchPrompt, recordedPrompt),
+            recordedPrompt.globalBlock,
+            dispatchPromptPart(state.dispatchPrompt, recordedPrompt.combined),
             state.automationsPrompt,
-            recordedPrompt,
+            recordedPrompt.rest,
             artifactsPromptPart(artifactsDir(this.dataDir, runId)),
             generateFollowups ? HANDOFF_INSTRUCTIONS : HANDOFF_ONLY_INSTRUCTIONS,
           ),
@@ -9907,16 +9935,18 @@ export class RunManager {
     const launch = (launchSessionId: string, resume: boolean, prompt: string): AgentSession =>
       runner.startSession(
         {
-          // Skill body, then the dispatch prompt (spec 2026-09-10-dispatch — how a task dispatches,
+          // User's global rules FIRST at the top of the system prompt, then the skill body,
+          // then the dispatch prompt (spec 2026-09-10-dispatch — how a task dispatches,
           // reports and asks), then the automations prompt (spec 2026-09-13-automations-from-prompt
-          // — how a task creates a GitHub automation), then the run's extra
-          // prompt (POST override or config default, which may amend any of them), then the
-          // handoff/todos contract — every agent step.
+          // — how a task creates a GitHub automation), then the run's remaining extra
+          // prompt (project instructions / override + task rules), then the
+          // artifacts and handoff/todos contracts — every agent step.
           systemPrompt: composeSystemPrompt(
+            stepExtraPrompt.globalBlock,
             systemPrompt,
-            dispatchPromptPart(state.dispatchPrompt, stepExtraPrompt),
+            dispatchPromptPart(state.dispatchPrompt, stepExtraPrompt.combined),
             state.automationsPrompt,
-            stepExtraPrompt,
+            stepExtraPrompt.rest,
             artifactsPromptPart(artifactsDir(this.dataDir, runId)),
             followupsEnabled() && input.generateFollowups !== false
               ? HANDOFF_INSTRUCTIONS
