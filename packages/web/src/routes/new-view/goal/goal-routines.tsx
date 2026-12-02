@@ -6,7 +6,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 import { routinesPath } from '../paths'
 import { attentionOf, stateDot } from '../routines-model'
 import { useNewViewPhone } from '../new-view-shell'
-import { plainLine, RoutineDot, RowButtons } from '../routines-page'
+import { RoutineDot, RoutineLine, RowButtons } from '../routines-page'
 import { useRoutineActions, useWorkspaceRoutines } from '../routines-source'
 
 /**
@@ -33,7 +33,7 @@ export function GoalRoutines({ manager, goalId }: { manager: ManagerSummary; goa
             <RoutineDot tone={stateDot(routine, attentionOf(routine, []))} />
             <span className="min-w-0 flex-1">
               <Link to={to} className="block truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{routine.title}</Link>
-              <span className="block truncate text-meta text-muted-foreground">{plainLine(routine)}</span>
+              <RoutineLine routine={routine} actions={actions} />
               {/* Above the row's link overlay. */}
               <span className="relative z-10 block">
                 <RowButtons routine={routine} actions={actions} phone={phone} onOpen={() => void navigate(to)} hoverGroup="group-hover/rail:opacity-100" />
