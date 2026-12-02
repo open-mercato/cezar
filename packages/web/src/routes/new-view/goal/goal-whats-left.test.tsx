@@ -65,7 +65,7 @@ function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: bo
         <GoalWhatsLeftControl
           manager={managerFixture({ id: 'ws', connectedProjectIds: ['shop'] })}
           goal={props.goal}
-          tasks={props.tasks}
+          view={{ tasks: props.tasks, prStatuses: new Map() }}
           scope={{ workspaceId: 'ws', goalId: props.goal.id }}
           phone={props.phone ?? false}
           markingDone={false}
