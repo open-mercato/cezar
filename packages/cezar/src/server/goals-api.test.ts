@@ -96,6 +96,30 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it('a task whose own PR merged after its wait began is done in the goal detail and out of the needs-you count', async () => {
+    const wait = { workflow: 'quick-task', status: 'waiting', waitingSince: '2026-10-14T10:00:00.000Z', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-10-14T09:00:00.000Z' };
+    const runs = [
+      { ...wait, id: 'merged', title: 'Shepherd #17', task: 't', pullRequestUrl: 'https://github.com/o/r/pull/17', prEnded: { number: 17, state: 'merged', at: '2026-12-01T09:00:00.000Z' } },
+      { ...wait, id: 'open', title: 'Shepherd #18', task: 't', pullRequestUrl: 'https://github.com/o/r/pull/18' },
+    ] as RunRecord[];
+    app = goalsRoutinesRoutes({
+      requireManagers: async (_c, next) => { await next(); },
+      managerStore,
+      goalsStore,
+      projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
+      setAutomationEnabled: async () => false,
+      now: () => new Date('2026-12-01T12:00:00.000Z'),
+    });
+    const goal = goalsStore.create('m1', { title: 'Shepherd telemetry PRs' }, '2026-12-01T09:00:00.000Z');
+    for (const runId of ['merged', 'open']) {
+      expect((await jsonReq(`/workspace/managers/m1/goals/${goal.id}/tasks`, { method: 'POST', body: { projectId: 'p1', runId } })).status).toBe(200);
+    }
+    const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
+    const states = Object.fromEntries((detail.body.tasks as Array<{ runId: string; taskState: string }>).map((t) => [t.runId, t.taskState]));
+    expect(states).toEqual({ merged: 'done', open: 'waiting_on_you' });
+    expect((detail.body.goal as { waitingTaskCount: number }).waitingTaskCount).toBe(1);
+  });
+
   it('a goal message carries pictures and files to the engine, read like the workspace chat’s', async () => {
     const goal = goalsStore.create('m1', { title: 'Fix checkout' }, '2026-12-01T09:00:00.000Z');
     const handed: unknown[] = [];
