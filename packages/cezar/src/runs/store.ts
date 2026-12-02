@@ -35,7 +35,7 @@ import { track } from '../telemetry.ts';
 import { reportAgentError } from './agent-error-telemetry.ts';
 // Pure, dependency-free reference helpers — the same sanity bound the marker parser applies.
 import { MAX_REF } from './task-refs.ts';
-import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk } from './task-asks.ts';
+import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, redactPreview, withoutPreview } from './task-asks.ts';
 import { askClosedEvent } from '../core/ui-events.ts';
 // Type-only module (zod + nothing else), so this cannot cycle back into the store.
 import { workflowDefSchema } from '../workflows/types.ts';
@@ -2005,13 +2005,14 @@ export class RunStore extends EventEmitter {
           ...(option.description ? { description: this.redactText(option.description, runId) } : {}),
         })),
       })),
+      ...(ask.preview ? { preview: redactPreview(ask.preview, (text) => this.redactText(text, runId)) } : {}),
     };
     const replaced = new Set(asksReplacedBy(run.asks, redacted).map((old) => old.requestId));
     const at = new Date().toISOString();
     const closed: TaskAskRecord[] = [];
     const asks = (run.asks ?? []).map((old) => {
       if (!replaced.has(old.requestId)) return old;
-      const next = { ...old, closed: { reason: 'replaced' as const, at, replacedBy: ask.cardId ?? ask.requestId } };
+      const next = { ...withoutPreview(old), closed: { reason: 'replaced' as const, at, replacedBy: ask.cardId ?? ask.requestId } };
       closed.push(next);
       return next;
     });
@@ -2043,7 +2044,7 @@ export class RunStore extends EventEmitter {
     const done: TaskAskRecord[] = [];
     run.asks = run.asks.map((ask) => {
       if (!isOpenAsk(ask) || !select(ask)) return ask;
-      const next = { ...ask, closed: bounded, stale: undefined };
+      const next = { ...withoutPreview(ask), closed: bounded, stale: undefined };
       done.push(next);
       return next;
     });
