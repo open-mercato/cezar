@@ -816,3 +816,11 @@ Legacy records (`failed` with `idleClosedAt`) keep their own idle period in the 
 - scenario: full
 - from: cez/new-view-preview (data layer #2599, F6 #2606)
 - status: decided
+
+## nv-handoff-card · How does a goal manager hand a fix to another workspace that can write there (#uc=handoff)?
+- default: Not built yet; the user passes work across workspaces from the chat ("Pass it to <workspace>")
+- options: A new agent-raised action card through `cez-manager` (approve hands the fix over) | Keep it user-initiated from the chat only
+- scenario: handoff
+- from: cez/new-view
+- status: open
+The chat covers user-started passes. A manager-raised card is a new action type the agent proposes, with its own approval and safety rules, so it waits for a product decision.
