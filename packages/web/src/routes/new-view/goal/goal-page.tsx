@@ -45,7 +45,8 @@ import {
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext, type AllTasksFilter } from './goal-panel'
 import { GoalRoutines } from './goal-routines'
-import { GoalReplyBox, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
+import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
+import { GoalHandoffs, HandedFromLine } from './goal-handoff'
 import { AskedLine, GoalReplyLine } from './goal-reply-line'
 import { GoalWhatsLeftControl } from './goal-whats-left'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
@@ -123,6 +124,7 @@ function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, s
   return (
     <section ref={box} aria-label={`Conversation about ${goal.title}`} tabIndex={0} data-slot="goal-transcript" className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
       <div className="mx-auto flex w-full max-w-[860px] flex-col gap-5 px-4 py-6 md:px-6">
+        <HandedFromLine goal={goal} />
         {goal.purpose ? <p className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
         {stream.length === 0 ? <p className="py-8 text-center text-ui text-muted-foreground">Ask how it is going, or say what to do next.</p> : null}
         {stream.map((message) => {
@@ -391,7 +393,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
     try {
       const sent = await send.mutateAsync(askId ? { text, askId } : text)
-      if (answering && isMergeDecision(answering)) await decide(answering.id, 'reject').catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+      // A handoff answered in your own words is a "Not now" too (prototype `respondFree` `handoff`).
+      if (answering && (isMergeDecision(answering) || isHandoffDecision(answering))) await decide(answering.id, 'reject').catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       return sent
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
@@ -583,6 +586,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             ) : null}
             {/* An open task has its own composer: writing there reaches the task (scenario `goalchat`). */}
             <div className={cn('mx-auto w-full max-w-[860px] px-3 pb-3 md:px-6', openTask && 'hidden')}>
+              <GoalHandoffs goal={goal} />
               {!done && shown[0] ? (
                 <GoalReplyLine
                   key={shown[0].id}
