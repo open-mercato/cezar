@@ -140,7 +140,7 @@ import { chatPrompt, followupPrompt, goalChatPrompt, jobPrompt, MANAGER_IMPORTAN
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
-import { planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
+import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { effectiveMergeProposals } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
@@ -4204,6 +4204,7 @@ export class ManagerEngine {
       ...(plan.liveTasks !== undefined ? { liveTasks: plan.liveTasks } : {}),
       ...(plan.failure ? { failure: plan.failure.slice(0, 200) } : {}),
       ...(plan.segment !== undefined ? { segment: plan.segment } : {}),
+      ...(plan.tasks ? { tasks: plan.tasks.map((task) => ({ ...task, title: task.title.slice(0, 200), fromGoalTitle: task.fromGoalTitle.slice(0, 160) })) } : {}),
     };
     this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'action', action, reason: plan.reason, status: 'pending' }, true);
     this.emitChange(id);
@@ -4262,6 +4263,21 @@ export class ManagerEngine {
       return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
     }
     if (!goal) return { ok: false, result: 'That goal is gone.' };
+    if (pick === 'move-tasks') {
+      // The goal page's Move to…: one goal per task, so linking it here unlinks it there (prototype `H.wcMove`).
+      if (goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
+      const from = new Map<string, number>();
+      for (const task of action.tasks ?? []) {
+        const linked = goals.linkTask(id, goal.id, { projectId: task.projectId, runId: task.runId }, at);
+        if (!linked || 'error' in linked) return { ok: false, result: linked ? linked.error : 'That goal is gone.' };
+        from.set(task.fromGoalId, (from.get(task.fromGoalId) ?? 0) + 1);
+      }
+      const moved = action.tasks?.length ?? 0;
+      const tasks = (n: number) => `${numberWord(n)} ${n === 1 ? 'task' : 'tasks'}`;
+      for (const [fromId, count] of from) if (goals.get(id, fromId)) note(fromId, `${tasks(count).replace(/^./, (c) => c.toUpperCase())} moved to “${goal.title}”.`);
+      note(goal.id, `${tasks(moved).replace(/^./, (c) => c.toUpperCase())} moved here from the workspace chat.`);
+      return { ok: true, result: `Moved ${tasks(moved)} to “${goal.title}”`, action: { ...action, resultGoalId: goal.id } };
+    }
     if (pick === 'pass-to-goal') {
       // Into the goal's chat: its manager reads it with the goal's context and passes it to its running task (prototype `wcDo` `follow`).
       if (goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
@@ -4671,7 +4687,7 @@ const actionProject = (action: ManagerActionRequest): string | undefined =>
 const LIVE_RUN_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'waiting']);
 
 const goalProposalKept = (action: GoalProposalAction): string =>
-  (action.proposalKind === 'complete-goal' || action.proposalKind === 'close-goal') && action.goalTitle ? `Kept “${action.goalTitle}” as it is` : 'Left it';
+  action.proposalKind === 'move-tasks' ? 'Left them where they are' : (action.proposalKind === 'complete-goal' || action.proposalKind === 'close-goal') && action.goalTitle ? `Kept “${action.goalTitle}” as it is` : 'Left it';
 
 /** Also read at the decision: a grant revoked while the card waited fails it. */
 const accessRefusal = (manager: Manager, action: ManagerActionRequest): string | undefined => {

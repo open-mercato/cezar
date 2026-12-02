@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closeReason, failureName, planWorkspaceChat, planWorkspaceChatMessage, proposalTitle, workspaceChatSegments } from './workspace-chat-proposal.ts';
+import { closeReason, failureName, moveSpec, planWorkspaceChat, planWorkspaceChatMessage, proposalTitle, workspaceChatSegments } from './workspace-chat-proposal.ts';
 
 const goals = [
   { id: 'checkout', title: 'Ship the checkout redesign', purpose: 'Customers check out on one page: coupon field, pay button and footer layout.', status: 'active' as const },
@@ -111,5 +111,30 @@ describe('workspaceChatSegments (#uc=wcj-multi)', () => {
       { kind: 'propose', proposalKind: 'add-to-goal', goalId: 'checkout', segment: 1 },
     ]);
     expect(planWorkspaceChat(goals, 'Bump vite in storefront.')).toEqual([{ text: 'Bump vite in storefront.', plan: expect.not.objectContaining({ segment: expect.anything() }) }]);
+  });
+});
+
+describe('moving work from the chat (#uc=wcj-move)', () => {
+  const task = (runId: string, title: string, live = false) => ({ projectId: 'storefront', runId, title, live });
+  const withTasks = [
+    { ...goals[0]!, tasks: [task('safari', 'Safari: the pay button sits under the footer', true)] },
+    { ...goals[1]!, tasks: [task('cache', 'Cache search suggestions')] },
+    goals[2]!,
+    { ...goals[3]!, tasks: [task('badge', 'Rename CartBadge to CartCount', true), task('drawer', 'Fix the cart drawer spacing on small screens'), task('vite', 'Bump vite')] },
+  ];
+
+  it('the goal after “to”, the tasks before it, loose quick tasks first', () => {
+    expect(moveSpec(withTasks, 'Move the cart tasks to the checkout goal.')).toMatchObject({ target: { id: 'checkout' }, tasks: [{ runId: 'badge', fromGoalId: 'quick' }, { runId: 'drawer', fromGoalId: 'quick', fromGoalTitle: 'Quick tasks' }] });
+    expect(planWorkspaceChatMessage(withTasks, 'Move the cart tasks to the checkout goal.')).toMatchObject({
+      kind: 'propose', proposalKind: 'move-tasks', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'Move two tasks to “Ship the checkout redesign”',
+      reason: 'Rename CartBadge to CartCount (from Quick tasks) · Fix the cart drawer spacing on small screens (from Quick tasks)',
+    });
+    // Loose tasks go first; with none loose, any goal's.
+    expect(moveSpec(withTasks, 'Move the suggestions work to offline mode')).toMatchObject({ target: { id: 'offline' }, tasks: [{ runId: 'cache', fromGoalId: 'search' }] });
+  });
+
+  it('no tasks or no goal it can tell: the manager answers', () => {
+    expect(planWorkspaceChatMessage(withTasks, 'Move the billing tasks to the checkout goal.')).toEqual({ kind: 'answer', goalId: 'checkout' });
+    expect(planWorkspaceChatMessage(withTasks, 'Move the cart tasks somewhere else.')).toMatchObject({ kind: 'answer' });
   });
 });
