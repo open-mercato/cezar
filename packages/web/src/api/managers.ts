@@ -214,6 +214,11 @@ export async function sendManagerMessage(id: string, text: string, images?: Atta
 export const managerAttachmentUrl = (id: string, file: string): string =>
   apiPath(managerPath(id, `/attachments/${encodeURIComponent(file)}`))
 
+/** Starts a task the way the workspace's own manager does: on the workspace's accounts (`taskAgentsOf`), followed by it. */
+export async function createWorkspaceTask(id: string, input: { projectId: string; task: string; workflow?: string; title?: string }) {
+  return unwrap(await managers()[':id'].tasks.$post({ param: managerParam(id), json: input }), managerPath(id, '/tasks'))
+}
+
 export async function stopManager(id: string) {
   return unwrap(await managers()[':id'].stop.$post({ param: managerParam(id) }), managerPath(id, '/stop'))
 }
