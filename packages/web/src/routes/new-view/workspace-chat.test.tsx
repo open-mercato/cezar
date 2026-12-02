@@ -127,6 +127,16 @@ describe('the workspace chat page', () => {
     await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'reject', undefined))
   })
 
+  it('a move names the tasks and asks Move them or Not now (#uc=wcj-move)', async () => {
+    renderChat([user('u1', 1, 'Move the cart tasks to the checkout goal.'), proposal(2, 'u1', { reason: 'Fix the cart drawer spacing (from Quick tasks)', action: { type: 'goal-proposal', proposalKind: 'move-tasks', sourceMessageId: 'u1', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'Move one task to “Ship the checkout redesign”', tasks: [{ projectId: 'p', runId: 'r1', title: 'Fix the cart drawer spacing', fromGoalId: 'quick', fromGoalTitle: 'Quick tasks' }] } })])
+    expect(screen.getByText('Move work')).toBeTruthy()
+    expect(screen.getByText('Move one task to “Ship the checkout redesign”?')).toBeTruthy()
+    const picks = screen.getAllByRole('button').filter((button) => button.dataset.slot === 'wc-proposal-pick').map((button) => button.textContent)
+    expect(picks).toEqual(['Move them', 'Not now'])
+    fireEvent.click(screen.getByRole('button', { name: 'Move them' }))
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'move-tasks' }))
+  })
+
   it('with nothing open, the composer carries the hint and sends with propose', async () => {
     renderChat([user('u1', 1, 'Status?'), reply(2, 'All fine.')])
     expect(screen.getByText(WORKSPACE_CHAT_HINT)).toBeTruthy()
