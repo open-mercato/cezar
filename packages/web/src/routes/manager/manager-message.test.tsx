@@ -69,7 +69,7 @@ describe('ManagerMessageRow', () => {
 
   it('shows a task named mid-sentence as a card too, with its title in the sentence', () => {
     renderMessage(assistantMessage(2, { text: 'The spec task is running: [[task:alpha/run-1]]. More soon.' }))
-    expect(document.querySelector('[data-slot="manager-task-chip"]')?.textContent).toBe('Session 123123')
+    expect(document.querySelector('[data-slot="task-marker-link"]')?.textContent).toBe('Session 123123')
     expect(document.querySelectorAll('[data-slot="session-card"]')).toHaveLength(1)
   })
 
@@ -414,7 +414,7 @@ describe('ManagerMessageRow', () => {
       const option = card.querySelector('[data-slot="ask-choice"]')!
       expect(option.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/o/alpha/pull/2897')
       expect(option.querySelector('[data-slot="issue-chip"]')?.getAttribute('href')).toBe('https://github.com/o/alpha/issues/41')
-      expect(option.querySelector('[data-slot="manager-task-chip"]')?.textContent).toBe('Session 123123')
+      expect(option.querySelector('[data-slot="task-marker-link"]')?.textContent).toBe('Session 123123')
       // The pick is still one button, named by what the label reads.
       expect(screen.getByRole('button', { name: 'Assess #2897 (recommended)' })).toBeTruthy()
       expect(card.textContent).not.toContain('[[')
@@ -466,7 +466,7 @@ describe('ManagerMessageRow', () => {
       const ask = { questions: [{ header: 'Odd', question: 'Look at [[pr:elsewhere/12]] and [[issue:alpha/abc]]?', options: [{ label: 'About [[task:elsewhere/abcdef1234]]' }, { label: 'No' }] }] }
       renderMessage(assistantMessage(2, { text: 'Hm.', ask }), vi.fn(), projects)
       const card = document.querySelector('[data-slot="manager-ask"]')!
-      expect(card.querySelectorAll('[data-slot="pr-chip"], [data-slot="issue-chip"], [data-slot="manager-task-chip"]')).toHaveLength(0)
+      expect(card.querySelectorAll('[data-slot="pr-chip"], [data-slot="issue-chip"], [data-slot="task-marker-link"]')).toHaveLength(0)
       expect(card.querySelector('[role="group"] p')!.textContent).toContain('Look at #12 and issue abc?')
       expect(screen.getByRole('button', { name: 'About task abcdef12' })).toBeTruthy()
       expect(card.textContent).not.toContain('[[')

@@ -19,7 +19,7 @@ import type { ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunReco
 
 import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
-import { ForgeReference, ManagerReferenceText } from './manager-reference'
+import { ManagerReferenceText, MarkerReference } from './manager-reference'
 import { taskPath } from './manager-session-card'
 
 export type DecideAction = (actionId: string, decision: 'approve' | 'reject' | 'dismiss', opts?: { onlyIfStale?: boolean }) => Promise<unknown>
@@ -115,7 +115,7 @@ function CardFacts({ action, projectName, origin }: { action: ManagerActionReque
         <Fact label="Project">{projectName ?? action.projectId}</Fact>
         <Fact label="Pull request">
           {/* The chat's own chip: without the URL it painted an inert span. */}
-          <ForgeReference kind="PR" projectId={action.projectId} number={action.number} {...(action.title ? { title: action.title } : {})} />
+          <MarkerReference kind="PR" projectId={action.projectId} number={action.number} {...(action.title ? { title: action.title } : {})} />
           {action.title ? <span className="ml-1.5">{action.title}</span> : null}
         </Fact>
         <PrTasks projectId={action.projectId} number={action.number} projectName={projectName} origin={origin} />

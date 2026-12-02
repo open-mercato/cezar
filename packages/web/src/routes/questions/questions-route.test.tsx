@@ -709,7 +709,7 @@ describe('references on the Questions page (#2306)', () => {
     renderPage()
     const group = await screen.findByRole('group', { name: '466 POST' })
     await waitFor(() => expect(chipsIn(group)).toHaveLength(1))
-    expect(group.querySelector('[data-slot="manager-task-chip"]')).toBeTruthy()
+    expect(group.querySelector('[data-slot="task-marker-link"]')).toBeTruthy()
     expect(group.textContent).not.toContain('[[')
     fireEvent.click(await screen.findByRole('button', { name: /Closed · 1/ }))
     const row = document.querySelector('[data-slot="question-closed"]')!

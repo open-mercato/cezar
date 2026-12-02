@@ -50,7 +50,7 @@ import {
 import { ActionCard, type DecideAction } from './manager-approval'
 import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
-import { ForgeReference, ManagerAskText, ManagerProjectsContext, TaskReference } from './manager-reference'
+import { ManagerAskText, ManagerProjectsContext, MarkerReference, TaskMarker } from './manager-reference'
 import { SessionCard, taskPath } from './manager-session-card'
 import { ReplyUsageNote, type ReplyUsage } from './manager-plan-usage'
 import { AgentSwitchNotice, ReplyAgentLabel } from './manager-agent-chain'
@@ -65,11 +65,11 @@ export { PrTitlesContext, usePrTitles } from './manager-reference'
 function ManagerLink({ href, children, ...props }: ComponentProps<'a'>) {
   const origin = useContext(OriginContext)
   const pr = parseReferenceLink(href, PR_LINK_PREFIX)
-  if (pr) return <ForgeReference kind="PR" projectId={pr.projectId} number={Number(pr.id)} />
+  if (pr) return <MarkerReference kind="PR" projectId={pr.projectId} number={Number(pr.id)} />
   const issue = parseReferenceLink(href, ISSUE_LINK_PREFIX)
-  if (issue) return <ForgeReference kind="Issue" projectId={issue.projectId} number={Number(issue.id)} />
+  if (issue) return <MarkerReference kind="Issue" projectId={issue.projectId} number={Number(issue.id)} />
   const task = parseReferenceLink(href, TASK_LINK_PREFIX)
-  if (task) return <TaskReference projectId={task.projectId} runId={task.id} origin={origin} />
+  if (task) return <TaskMarker projectId={task.projectId} runId={task.id} origin={origin} />
   return <TranscriptLink href={href} {...props}>{children}</TranscriptLink>
 }
 
