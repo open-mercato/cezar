@@ -1,0 +1,153 @@
+import { EllipsisIcon } from 'lucide-react'
+import { Fragment, useMemo, useState, type ComponentType } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
+import { PRESSABLE_CLASS, useLongPress, type LongPressHandlers } from '@/lib/use-long-press'
+import { cn } from '@/lib/utils'
+
+import { useNewViewPhone } from './new-view-shell'
+
+/** One action of a row's menu: the same list renders as the desktop dropdown and the phone's bottom sheet. */
+export interface RowMenuItem {
+  key: string
+  label: string
+  icon?: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' }>
+  onSelect: () => void
+  destructive?: boolean
+  disabled?: boolean
+  slot?: string
+  /** A rule above this item. */
+  separated?: boolean
+}
+
+type PressProps = Pick<LongPressHandlers, 'onPointerDown' | 'onPointerMove' | 'onPointerUp' | 'onPointerCancel' | 'onPointerLeave' | 'onContextMenu' | 'onClickCapture'> & { className: string }
+
+/**
+ * A row's menu state plus the props that open it: spread `press` on the row's wrapper. A touch hold
+ * (450 ms, cancelled by an 8 px move or a scroll) or a right-click opens it; a plain tap still
+ * reaches the row's link, and the click a hold leaves behind never does.
+ */
+export function useRowMenu(): { open: boolean; setOpen: (open: boolean) => void; press: PressProps } {
+  const [open, setOpen] = useState(false)
+  const handlers = useLongPress({ onLongPress: () => setOpen(true), touchOnly: true, haptic: true })
+  const { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture } = handlers
+  const press = useMemo(
+    () => ({ onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture, className: PRESSABLE_CLASS }),
+    [onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture],
+  )
+  return { open, setOpen, press }
+}
+
+/**
+ * The row's ⋯ and its menu. Desktop: a dropdown anchored to the ⋯, shown on hover (`reveal`). Phone
+ * (the new view's phone layout): the ⋯ stays visible and the same items open as a bottom sheet.
+ */
+export function RowMenu({
+  label,
+  title,
+  items,
+  open,
+  onOpenChange,
+  reveal = 'group-hover/row:opacity-100',
+  triggerSlot = 'row-menu-trigger',
+  contentSlot = 'row-menu',
+  triggerTitle,
+  className,
+}: {
+  /** The ⋯'s accessible name, e.g. "More for Delivery". */
+  label: string
+  /** The menu's heading (the row's name). */
+  title?: string
+  items: readonly RowMenuItem[]
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** The hover class that shows the desktop ⋯; `null` keeps it always visible. */
+  reveal?: string | null
+  triggerSlot?: string
+  contentSlot?: string
+  triggerTitle?: string
+  className?: string
+}) {
+  const phone = useNewViewPhone()
+  if (items.length === 0) return null
+  const trigger = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      title={triggerTitle}
+      data-slot={triggerSlot}
+      // The ⋯ is its own tap: never the start of the row's hold.
+      onPointerDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.stopPropagation()}
+      className={cn(
+        'relative z-10 shrink-0',
+        !phone && reveal !== null && cn('opacity-0 focus-visible:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100', reveal),
+        className,
+      )}
+      {...(phone ? { onClick: () => onOpenChange(true), 'aria-haspopup': 'dialog' as const, 'aria-expanded': open } : {})}
+    >
+      <EllipsisIcon aria-hidden="true" />
+    </Button>
+  )
+  if (!phone) {
+    return (
+      <DropdownMenu open={open} onOpenChange={onOpenChange} modal={false}>
+        <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-60" data-slot={contentSlot}>
+          {title ? <DropdownMenuLabel className="truncate">{title}</DropdownMenuLabel> : null}
+          {items.map((item) => (
+            <Fragment key={item.key}>
+              {item.separated ? <DropdownMenuSeparator /> : null}
+              <DropdownMenuItem data-slot={item.slot} disabled={item.disabled} variant={item.destructive ? 'destructive' : 'default'} onSelect={item.onSelect}>
+                {item.icon ? <item.icon aria-hidden="true" /> : null}
+                {item.label}
+              </DropdownMenuItem>
+            </Fragment>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+  }
+  return (
+    <>
+      {trigger}
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent side="bottom" showCloseButton={false} data-slot={contentSlot} data-sheet="" className="gap-0 rounded-t-2xl px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+          <SheetTitle className={cn('truncate px-3 pt-2 pb-1.5 text-meta font-semibold text-muted-foreground', !title && 'sr-only')}>{title ?? label}</SheetTitle>
+          <SheetDescription className="sr-only">{label}</SheetDescription>
+          <div role="menu" aria-label={title ?? label} className="flex flex-col">
+            {items.map((item) => (
+              <Fragment key={item.key}>
+                {item.separated ? <div role="separator" className="mx-3 my-1 h-px bg-border" /> : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-slot={item.slot}
+                  disabled={item.disabled}
+                  onClick={() => {
+                    onOpenChange(false)
+                    item.onSelect()
+                  }}
+                  className={cn(
+                    'flex min-h-12 items-center gap-3 rounded-lg px-3 text-left text-body outline-none hover:bg-muted focus-visible:bg-muted disabled:opacity-50 [&_svg]:size-[18px] [&_svg]:shrink-0',
+                    item.destructive ? 'text-destructive' : 'text-foreground',
+                  )}
+                >
+                  {item.icon ? <item.icon aria-hidden="true" /> : null}
+                  {item.label}
+                </button>
+              </Fragment>
+            ))}
+            <button type="button" onClick={() => onOpenChange(false)} className="mt-1 flex min-h-12 items-center justify-center rounded-lg text-body font-medium text-muted-foreground outline-none hover:bg-muted focus-visible:bg-muted">
+              Cancel
+            </button>
+          </div>
+        </SheetContent>
+      </Sheet>
+    </>
+  )
+}
