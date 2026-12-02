@@ -5013,12 +5013,34 @@ describe('ManagerEngine', () => {
       expect(posted().at(-1)?.text).toBe('Retrying it.');
     });
 
-    it('marks a cancelled run important', async () => {
+    it('marks a cancelled run important but spends no turn on it', async () => {
       const { engine, report, posted } = await setup();
-      backend.scripts.push(say('Noted.'));
       engine.reportGoalRoutineRun(report({ outcome: 'cancelled', text: undefined }));
       expect(posted()[0]).toMatchObject({ important: true, headline: 'Daily notes brief was cancelled', text: '**Daily notes brief** was cancelled.\n\n[[task:alpha/run-1]]' });
       await settled(engine);
+      expect(backend.specs).toEqual([]);
+    });
+
+    it('spends no turn on a failure that resumes on its own, or when follow-ups are off', async () => {
+      const { engine, id, report } = await setup();
+      engine.reportGoalRoutineRun(report({ runId: 'run-r', outcome: 'failure', text: undefined, reason: 'limit', resumesAt: '2026-12-02T09:00:00.000Z' }));
+      await settled(engine);
+      expect(backend.specs).toEqual([]);
+      await engine.update(id, { followUp: false });
+      engine.reportGoalRoutineRun(report({ runId: 'run-f', outcome: 'failure', text: undefined, reason: 'boom' }));
+      await settled(engine);
+      expect(backend.specs).toEqual([]);
+    });
+
+    it('caps a failing routine at its hourly follow-up budget', async () => {
+      const { engine, report, posted } = await setup();
+      for (let n = 0; n < 8; n += 1) {
+        backend.scripts.push(say(`Look ${n}.`));
+        engine.reportGoalRoutineRun(report({ runId: `run-${n}`, outcome: 'failure', text: undefined, reason: 'boom' }));
+        await settled(engine);
+      }
+      expect(backend.specs.length).toBeLessThan(8);
+      expect(posted().filter((message) => message.automationReport)).toHaveLength(8);
     });
 
     it('wakes the goal for a success only when its last message asks something', async () => {
