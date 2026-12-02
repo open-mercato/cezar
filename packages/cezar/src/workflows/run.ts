@@ -3818,6 +3818,18 @@ export class RunManager {
     const note = (message: string, tone?: 'danger') =>
       this.store.appendEvent(parentId, { type: 'note', stepId: this.active.get(parentId)?.currentStepId, message, ...(tone ? { tone } : {}) });
 
+    // The graph counts visits: the last permitted retry is at max, and only the
+    // next failed attempt takes the exhausted port. Continue keeps those counts.
+    if (input.kind === 'review' && !opts.workflow && parent.workflowDef && parent.graphState) {
+      const graph = parent.workflowDef.graph ?? compileV1(parent.workflowDef.steps);
+      const loops = parent.graphState.loops;
+      if (graph.nodes.some((node) => node.type === 'loop' && (loops[node.id] ?? 0) > node.max)) {
+        const refused = 'the workflow exhausted its retry limit; this run cannot dispatch another review child';
+        note(`dispatch refused — ${refused}`, 'danger');
+        return { refused };
+      }
+    }
+
     const runs = this.store.listRuns();
     const held = !opts.workflow && opts.automationPaused ? pausedAutomationHold(runs, parent, opts.automationPaused) : undefined;
     if (held) {
@@ -6750,6 +6762,7 @@ export class RunManager {
       finishedAt: undefined,
       currentStepId: stepId,
       activity: undefined, // resuming a monitoring run — it's actively working again (#490)
+      // A standalone Continue retires the workflow cursor and retains its retry accounting.
       ...(record?.graphState?.cursor && { graphState: { ...record.graphState, cursor: undefined } }),
       ...(record?.agentSwitch?.checkRepair && { agentSwitch: { ...record.agentSwitch, checkRepair: undefined } }),
     });

@@ -162,6 +162,36 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
   // ---- dispatch ------------------------------------------------------------------------------
 
   describe('dispatch()', () => {
+    it.each([undefined, 'Try another review'])('refuses review children after an exhausted workflow continues (%s)', async (text) => {
+      const parent = manager.startRun({
+        name: 'bounded-check',
+        source: 'file',
+        steps: [
+          ...SINGLE_STEP.steps,
+          { id: 'check', name: 'Check', command: 'exit 1', onFail: { retry: 'task', max: 1 } },
+        ],
+      }, { task: 'Implement a change' });
+      started.push(parent.id);
+      await waitFor(parent.id, (r) => r?.status === 'failed' && !manager.isActive(parent.id));
+      const exhausted = store.getRun(parent.id);
+      expect(exhausted?.steps.find((s) => s.id === 'check')?.iterations).toBe(2);
+      expect(exhausted?.graphState?.loops).toEqual({ 'check-retry': 2 });
+
+      expect(manager.continueRun(parent.id, text === undefined ? {} : { text })).toEqual({ ok: true });
+      await waitFor(parent.id, (r) => r?.status === 'waiting' && r.currentStepId === 'continue-1');
+      expect(store.getRun(parent.id)?.graphState).toEqual(exhausted?.graphState);
+      expect(manager.dispatch(parent.id, order('Review the change', { kind: 'review' }))).toEqual({
+        refused: expect.stringContaining('exhausted'),
+      });
+      expect(childrenOf(parent.id)).toHaveLength(0);
+    }, 40_000);
+
+    it('accepts review children from an eligible run', async () => {
+      const parent = await parkedRoot();
+      const child = dispatchOk(parent.id, order('Review the change', { kind: 'review' }));
+      expect(childrenOf(parent.id).map((r) => r.id)).toEqual([child.id]);
+    }, 40_000);
+
     it('preserves an explicit empty child tool grant instead of restoring unrestricted defaults', async () => {
       reboot({ maxParallel: 1, maxMonitoringSessions: 0 });
       const parent = await parkedRoot();
