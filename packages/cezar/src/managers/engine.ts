@@ -4254,6 +4254,13 @@ export class ManagerEngine {
       return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
     }
     if (!goal) return { ok: false, result: 'That goal is gone.' };
+    if (pick === 'pass-to-goal') {
+      // Into the goal's chat: its manager reads it with the goal's context and passes it to its running task (prototype `wcDo` `follow`).
+      if (goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
+      const sent = this.sendGoalMessage(id, goal.id, said);
+      if (!('kind' in sent)) return { ok: false, result: sent.error };
+      return { ok: true, result: `Passed to “${goal.title}”`, action: { ...action, resultGoalId: goal.id } };
+    }
     // Closing stops its work: its running tasks are cancelled through the run cancel route (prototype `wcDo` `close`).
     const cancelled = pick === 'close-goal' ? await this.cancelGoalTasks(id, manager, goal) : 0;
     // The goal routes pause its routines with it.
