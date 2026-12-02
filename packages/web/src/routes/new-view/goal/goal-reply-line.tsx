@@ -15,6 +15,7 @@ import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalTask, SplitAnswer } from './goal-data'
+import { DraftsMissing, publishesBlind } from './drafts-missing'
 import type { Decision } from './goal-reply'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
@@ -196,8 +197,12 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   if (decision.kind === 'assistant' && decision.ask) {
     const ask = decision.ask
     send = (text) => onAnswerAsk(decision, text)
+    // A card asked before previews existed: no blind picks, ask for the drafts (#2616).
+    const blind = publishesBlind(ask)
     buttons = (
       <ManagerAskText ask={ask}>
+        {blind ? <DraftsMissing ask={ask} onAskManager={onSend} /> : null}
+        <div inert={blind} aria-disabled={blind || undefined} className={blind ? 'opacity-50' : undefined}>
         <AskForm
           ask={{ id: decision.id, questions: ask.questions }}
           ownerId={ownerId}
@@ -205,6 +210,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
           asker="Your decision"
           framed={false}
         />
+        </div>
       </ManagerAskText>
     )
   } else if (decision.kind === 'action') {
