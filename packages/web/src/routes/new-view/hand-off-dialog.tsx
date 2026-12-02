@@ -7,6 +7,7 @@ import { createGoal, deleteGoal, goalQueryKeys, linkTaskToGoal, unlinkTaskFromGo
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { cn } from '@/lib/utils'
@@ -122,18 +123,18 @@ export function HandOffDialog({ task, workspaces, goals, onClose }: {
                 </button>
               ))}
             </div>
-            <label className="flex flex-col gap-1 text-label text-muted-foreground">
-              Goal
-              <select
-                value={goalChoice}
-                onChange={(event) => setGoalChoice(event.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-2 text-ui text-foreground"
-                data-slot="hand-off-goal"
-              >
-                <option value={NEW_GOAL}>A new goal</option>
-                {openGoals.map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
-              </select>
-            </label>
+            <div className="flex flex-col gap-1 text-label text-muted-foreground">
+              <span id="hand-off-goal-label">Goal</span>
+              <Select value={goalChoice} onValueChange={setGoalChoice}>
+                <SelectTrigger aria-labelledby="hand-off-goal-label" className="w-full text-foreground" data-slot="hand-off-goal">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NEW_GOAL}>A new goal</SelectItem>
+                  {openGoals.map((goal) => <SelectItem key={goal.id} value={goal.id}>{goal.title}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
             {goalChoice === NEW_GOAL ? (
               <label className="flex flex-col gap-1 text-label text-muted-foreground">
                 New goal’s title
