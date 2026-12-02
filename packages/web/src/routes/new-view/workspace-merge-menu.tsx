@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { GitMergeIcon, MoreHorizontalIcon, SettingsIcon } from 'lucide-react'
-import { useState } from 'react'
+import { GitMergeIcon, SettingsIcon } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 
 import { goalQueryKeys, useGoals, useWorkspaceRoutines, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
@@ -9,10 +9,10 @@ import { managerKeys, mergeWorkspace, undoMergeWorkspace } from '@/api/managers'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toaster'
 
 import { workspacePath, workspaceSettingsPath } from './paths'
+import { RowMenu, type RowMenuItem } from './row-menu'
 
 const UNDO_TOAST_MS = 10_000
 
@@ -73,12 +73,35 @@ export function WorkspaceMoreMenu({
   workspace: ManagerSummary
   workspaces: readonly ManagerSummary[]
 }) {
+  const [open, setOpen] = useState(false)
+  const { items, dialog } = useWorkspaceMenu(workspace, workspaces)
+  return (
+    <>
+      <RowMenu
+        label={`More for ${workspace.name}`}
+        title={workspace.name}
+        triggerTitle="More for this workspace"
+        items={items}
+        open={open}
+        onOpenChange={setOpen}
+        reveal={null}
+        triggerSlot="workspace-more-menu"
+        contentSlot="workspace-more-content"
+      />
+      {dialog}
+    </>
+  )
+}
+
+/** The workspace menu's items and the merge dialog they open: the header's ⋯ and every workspace row share them. */
+export function useWorkspaceMenu(workspace: ManagerSummary, workspaces: readonly ManagerSummary[]): { items: RowMenuItem[]; dialog: ReactNode } {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [mergeOpen, setMergeOpen] = useState(false)
   const [targetId, setTargetId] = useState('')
   const [merging, setMerging] = useState(false)
-  const goalsQuery = useGoals(workspace.id)
+  // Read only while the dialog is open: every sidebar row carries this menu.
+  const goalsQuery = useGoals(mergeOpen ? workspace.id : undefined)
 
   const others = workspaces.filter((candidate) => candidate.id !== workspace.id)
   const target = others.find((candidate) => candidate.id === targetId)
@@ -136,45 +159,24 @@ export function WorkspaceMoreMenu({
     }
   }
 
-  return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`More for ${workspace.name}`}
-            title="More for this workspace"
-            data-slot="workspace-more-menu"
-          >
-            <MoreHorizontalIcon aria-hidden="true" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-60" data-slot="workspace-more-content">
-          <DropdownMenuLabel className="truncate">{workspace.name}</DropdownMenuLabel>
-          {others.length > 0 ? (
-            <DropdownMenuItem
-              data-slot="workspace-merge-open"
-              onSelect={() => {
-                setTargetId('')
-                setMergeOpen(true)
-              }}
-            >
-              <GitMergeIcon aria-hidden="true" />
-              Merge into another workspace…
-            </DropdownMenuItem>
-          ) : null}
-          <DropdownMenuItem
-            data-slot="workspace-menu-settings"
-            onSelect={() => void navigate(workspaceSettingsPath(workspace.id))}
-          >
-            <SettingsIcon aria-hidden="true" />
-            Workspace settings
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+  const items: RowMenuItem[] = [
+    ...(others.length > 0
+      ? [{
+          key: 'merge',
+          label: 'Merge into another workspace…',
+          icon: GitMergeIcon,
+          slot: 'workspace-merge-open',
+          onSelect: () => {
+            setTargetId('')
+            setMergeOpen(true)
+          },
+        }]
+      : []),
+    { key: 'settings', label: 'Workspace settings', icon: SettingsIcon, slot: 'workspace-menu-settings', onSelect: () => void navigate(workspaceSettingsPath(workspace.id)) },
+  ]
 
+  const dialog = (
+    <>
       <Dialog open={mergeOpen} onOpenChange={(next) => { if (!next && !merging) setMergeOpen(false) }}>
         <DialogContent data-slot="workspace-merge-dialog" className="max-w-md">
           <DialogHeader>
@@ -227,4 +229,5 @@ export function WorkspaceMoreMenu({
       </Dialog>
     </>
   )
+  return { items, dialog }
 }
