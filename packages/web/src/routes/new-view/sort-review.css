@@ -13,8 +13,6 @@
 .nvob .srt-why { display: block; font-size: 12.5px; color: var(--muted-foreground); }
 .nvob .srt-tools { display: flex; align-items: center; gap: 8px; }
 .nvob .srt-tools .tbtn { font-size: 12.5px; }
-.nvob .srt-tools .sel, .nvob .srt-i .sel { width: auto; flex: none; height: 30px; font-size: 12.5px; max-width: 210px; }
-.nvob .srt-tools .sel { max-width: 140px; }
 .nvob .srt-b { padding: 0 0 10px 26px; }
 .nvob .srt-i { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 13.5px; }
 .nvob .srt-t { min-width: 0; }
@@ -46,4 +44,3 @@
 .nvob.is-phone .srt-tools { padding-left: 24px; }
 .nvob.is-phone .srt-b { padding-left: 8px; }
 .nvob.is-phone .srt-i { flex-wrap: wrap; }
-.nvob.is-phone .srt-i .sel { max-width: 140px; }
