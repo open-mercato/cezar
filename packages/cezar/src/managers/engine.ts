@@ -24,6 +24,8 @@ import {
   type ManagerCommand,
   type ManagerConnectorsResponse,
   type ManagerCreateTaskInput,
+  type ManagerFollowTaskInput,
+  type ManagerFollowTaskResponse,
   type ManagerCreateTaskResponse,
   type ManagerForwarded,
   type ManagerJob,
@@ -2418,10 +2420,18 @@ export class ManagerEngine {
 
   // ---- followed tasks (spec § Followed tasks) --------------------------------------------
 
-  /** The goal a task the manager starts or follows joins: the goal chat this turn replies in. */
-  private taskGoal(id: string): Goal | undefined {
+  /** The goal a task the manager starts or follows joins: `goalId`, else the goal chat this turn replies in; `noGoal` none. */
+  private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean } = {}): Goal | undefined | ManagerRefusal {
+    if (input.noGoal) return undefined;
+    const goalsStore = this.deps.goalsStore;
+    if (input.goalId !== undefined) {
+      const goal = goalsStore?.get(id, input.goalId);
+      if (goal) return goal;
+      const known = (goalsStore?.list(id) ?? []).map((other) => `${other.id} (${other.title})`).slice(0, 20);
+      return { error: `no goal ${input.goalId} in this workspace. Its goals: ${known.join(', ') || 'none'}`, status: 400 };
+    }
     const goalId = this.runtimes.get(id)?.active?.goalId;
-    return goalId ? this.deps.goalsStore?.get(id, goalId) : undefined;
+    return goalId ? goalsStore?.get(id, goalId) : undefined;
   }
 
   /** Files the task under `goal`; a line for the agent when it could not. */
@@ -2434,14 +2444,15 @@ export class ManagerEngine {
   }
 
   /** `cez-manager task follow|unfollow`; `task create` follows on its own. */
-  async followTask(id: string, input: { projectId: string; runId: string; follow?: boolean }): Promise<{ projectId: string; runId: string; following: boolean; goal?: { id: string; title: string }; notice?: string } | ManagerRefusal> {
+  async followTask(id: string, input: ManagerFollowTaskInput): Promise<ManagerFollowTaskResponse | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
     const following = input.follow !== false;
     if (following && !scope.source?.runs().some((run) => run.id === input.runId)) return { error: 'task not found', status: 404 };
     if (following) {
+      const goal = this.taskGoal(id, input);
+      if (goal && 'error' in goal) return goal;
       this.recordFollow(id, input.projectId, input.runId, this.iso(), false);
-      const goal = this.taskGoal(id);
       const notice = this.fileUnderGoal(id, goal, input.projectId, input.runId);
       return { projectId: input.projectId, runId: input.runId, following, ...(goal && !notice ? { goal: { id: goal.id, title: goal.title } } : {}), ...(notice ? { notice } : {}) };
     } else {
@@ -3757,7 +3768,8 @@ export class ManagerEngine {
   async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }, fileInGoal = true): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
-    const goal = fileInGoal ? this.taskGoal(id) : undefined;
+    const goal = fileInGoal ? this.taskGoal(id, input) : undefined;
+    if (goal && 'error' in goal) return goal;
     /** Files the task under the turn's goal; the response names the goal, or why it was not filed. */
     const filed = (runId: string, notice?: string): Pick<ManagerCreateTaskResponse, 'goal' | 'notice'> => {
       const missed = this.fileUnderGoal(id, goal, input.projectId, runId);
