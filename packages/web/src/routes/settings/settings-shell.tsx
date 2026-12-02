@@ -20,6 +20,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Sheet, SheetTrigger } from '@/components/ui/sheet'
 import { Link as ScopedLink, NavLink as ScopedNavLink, pathnameProjectId, scopeTo } from '@/lib/project-router'
 import { settingsReturnLocation } from '@/lib/settings-return'
+import { NEW_VIEW_HOME } from '@/routes/new-view/paths'
+import { storedView } from '@/routes/new-view/view-preference'
 import { cn } from '@/lib/utils'
 import { ProjectGeneral } from './project-general'
 import { ProjectLocationNav } from './project-location'
@@ -128,6 +130,10 @@ function useLeaveSettings(fallbackProjectId: string | null): () => void {
     const recorded = settingsReturnLocation()
     if (recorded !== null) {
       navigate(recorded)
+      return
+    }
+    if (storedView() === 'new') {
+      navigate(NEW_VIEW_HOME)
       return
     }
     // A bare `/` is the legacy redirect, which resolves the boot project itself when nothing

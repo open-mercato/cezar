@@ -1,0 +1,173 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { routineIdOf } from '@open-mercato/cezar-contract';
+import { GoalsStore } from './goals-store.ts';
+
+describe('GoalsStore', () => {
+  let home: string;
+  let prevHome: string | undefined;
+  let store: GoalsStore;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'cez-goals-store-'));
+    prevHome = process.env.CEZ_HOME;
+    process.env.CEZ_HOME = home;
+    store = new GoalsStore(() => {});
+  });
+
+  afterEach(() => {
+    if (prevHome === undefined) delete process.env.CEZ_HOME;
+    else process.env.CEZ_HOME = prevHome;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('tells its owner after every write, so open goal pages can refresh', () => {
+    const changed: string[] = [];
+    const watched = new GoalsStore(() => {}, (managerId) => changed.push(managerId));
+    const goal = watched.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    watched.linkTask('m1', goal.id, { projectId: 'p1', runId: 'r1' }, '2026-12-01T10:01:00Z');
+    watched.unlinkTask('m1', goal.id, 'p1', 'r1', '2026-12-01T10:02:00Z');
+    watched.update('m1', goal.id, { title: 'Ship it now' }, '2026-12-01T10:03:00Z');
+    watched.remove('m1', goal.id);
+    expect(changed).toEqual(['m1', 'm1', 'm1', 'm1', 'm1']);
+    // Reads tell nobody.
+    watched.list('m1');
+    expect(changed).toHaveLength(5);
+  });
+
+  it('creates, lists, updates, and deletes goals with unique slug ids', () => {
+    const g1 = store.create('m1', { title: 'Ship checkout redesign', purpose: 'One-page checkout' }, '2026-12-01T10:00:00Z');
+    const g2 = store.create('m1', { title: 'Ship checkout redesign', kind: 'ongoing' }, '2026-12-01T10:01:00Z');
+
+    expect(g1.id).toBe('ship-checkout-redesign');
+    expect(g2.id).not.toBe(g1.id);
+    expect(g1.kind).toBe('once');
+    expect(g2.kind).toBe('ongoing');
+    expect(store.list('m1')).toHaveLength(2);
+
+    const updated = store.update(
+      'm1',
+      g1.id,
+      { title: 'Ship checkout v2', settings: { mergeProposals: 'chip' }, projects: ['storefront'] },
+      '2026-12-01T10:05:00Z',
+    );
+    expect(updated?.title).toBe('Ship checkout v2');
+    expect(updated?.settings?.mergeProposals).toBe('chip');
+    expect(updated?.projects).toEqual(['storefront']);
+
+    expect(store.remove('m1', g1.id)).toBe(true);
+    expect(store.get('m1', g1.id)).toBeUndefined();
+    expect(store.list('m1')).toHaveLength(1);
+  });
+
+  it('moves task and routine links cleanly between goals in the same workspace', () => {
+    const g1 = store.create('m1', { title: 'Goal A' }, '2026-12-01T10:00:00Z');
+    const g2 = store.create('m1', { title: 'Goal B' }, '2026-12-01T10:00:00Z');
+
+    store.linkTask('m1', g1.id, { projectId: 'p1', runId: 'r1' }, '2026-12-01T10:01:00Z');
+    store.linkRoutine('m1', g1.id, { kind: 'manager-job', jobId: 'j1' }, '2026-12-01T10:01:00Z');
+    expect(store.get('m1', g1.id)?.taskRefs).toHaveLength(1);
+    expect(store.get('m1', g1.id)?.routineRefs).toHaveLength(1);
+
+    // Linking the same task/routine to Goal B automatically removes it from Goal A
+    store.linkTask('m1', g2.id, { projectId: 'p1', runId: 'r1' }, '2026-12-01T10:02:00Z');
+    store.linkRoutine('m1', g2.id, { kind: 'manager-job', jobId: 'j1' }, '2026-12-01T10:02:00Z');
+
+    expect(store.get('m1', g1.id)?.taskRefs).toHaveLength(0);
+    expect(store.get('m1', g1.id)?.routineRefs).toHaveLength(0);
+    expect(store.get('m1', g2.id)?.taskRefs).toHaveLength(1);
+    expect(store.get('m1', g2.id)?.routineRefs).toHaveLength(1);
+
+    store.unlinkTask('m1', g2.id, 'p1', 'r1', '2026-12-01T10:03:00Z');
+    store.unlinkRoutine('m1', g2.id, routineIdOf({ kind: 'manager-job', jobId: 'j1' }), '2026-12-01T10:03:00Z');
+    expect(store.get('m1', g2.id)?.taskRefs).toHaveLength(0);
+    expect(store.get('m1', g2.id)?.routineRefs).toHaveLength(0);
+  });
+
+  it('persists goal memory and goal chat messages', () => {
+    const g = store.create('m1', { title: 'Keep main green' }, '2026-12-01T10:00:00Z');
+    const setRes = store.setMemory(
+      'm1',
+      g.id,
+      'flaky-cart',
+      { kind: 'feedback', text: 'Cart badge test is flaky on fast machines', source: 'user' },
+      '2026-12-01T10:01:00Z',
+    );
+    expect('entries' in setRes && setRes.entries).toHaveLength(1);
+    expect(store.memoryCount('m1', g.id)).toBe(1);
+
+    const rmRes = store.removeMemory('m1', g.id, 'flaky-cart');
+    expect('entries' in rmRes && rmRes.entries).toHaveLength(0);
+
+    const m0 = store.appendUserMessage('m1', g.id, 'Hello goal', '2026-12-01T10:02:00Z');
+    const m1 = store.appendUserMessage('m1', g.id, 'Second message', '2026-12-01T10:03:00Z');
+    expect(m0.seq).toBe(0);
+    expect(m1.seq).toBe(1);
+
+    const page = store.messages('m1', g.id, { limit: 1 });
+    expect(page.hasMore).toBe(true);
+    expect(page.messages).toHaveLength(1);
+    expect(page.messages[0]?.id).toBe(m1.id);
+  });
+
+  it('preserves unknown fields from newer versions on round-trip', () => {
+    const g = store.create('m1', { title: 'Future goal' }, '2026-12-01T10:00:00Z');
+    const filePath = join(home, 'managers', 'm1', 'goals.json');
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as { version: number; goals: Array<Record<string, unknown>> };
+    raw.goals[0]!.futureKey = 'keep-me';
+    writeFileSync(filePath, JSON.stringify(raw), 'utf8');
+
+    store.update('m1', g.id, { title: 'Updated title' }, '2026-12-01T10:05:00Z');
+    const after = JSON.parse(readFileSync(filePath, 'utf8')) as { goals: Array<Record<string, unknown>> };
+    expect(after.goals[0]?.futureKey).toBe('keep-me');
+    expect(after.goals[0]?.title).toBe('Updated title');
+  });
+  it('writes nothing for a deleted goal, so a new goal reusing its slug starts clean', () => {
+    const g = store.create('m1', { title: 'Ship checkout' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'hello', '2026-12-01T10:01:00Z');
+    expect(store.remove('m1', g.id)).toBe(true);
+
+    // A turn still in flight for the deleted goal keeps publishing and saves its session.
+    const late = { id: 'late', seq: 1, at: '2026-12-01T10:02:00Z', kind: 'assistant' as const, turn: 'chat' as const, text: 'late', commands: [] };
+    store.setLiveMessage('m1', g.id, { ...late, streaming: true });
+    store.persistMessage('m1', g.id, { ...late, streaming: false });
+    store.saveSession('m1', g.id, 'old-session', 'claude|');
+    expect(existsSync(store.goalDir('m1', g.id))).toBe(false);
+
+    const again = store.create('m1', { title: 'Ship checkout' }, '2026-12-01T10:03:00Z');
+    expect(again.id).toBe(g.id);
+    expect(store.allMessages('m1', again.id)).toEqual([]);
+    expect(store.session('m1', again.id)).toEqual({});
+  });
+
+  it('merges a goal into another (moving tasks and routines and noting both chats) and persists checklist state', () => {
+    const a = store.create('m1', { title: 'Flaky checkout test' }, '2026-12-01T10:00:00Z');
+    const b = store.create('m1', { title: 'Ship checkout redesign' }, '2026-12-01T10:01:00Z');
+    store.linkTask('m1', a.id, { projectId: 'p1', runId: 'r1' }, '2026-12-01T10:02:00Z');
+    store.linkRoutine('m1', a.id, { kind: 'manager-job', jobId: 'j1' }, '2026-12-01T10:02:00Z');
+
+    const res = store.merge('m1', a.id, b.id, '2026-12-01T10:05:00Z');
+    expect(res?.movedTasks).toBe(1);
+    expect(res?.movedRoutines).toBe(1);
+    expect(res?.merged.status).toBe('done');
+    expect(res?.target.taskRefs).toHaveLength(1);
+    expect(res?.target.routineRefs).toHaveLength(1);
+    expect(store.allMessages('m1', a.id)[0]?.kind).toBe('notice');
+    expect(store.allMessages('m1', b.id)[0]?.kind).toBe('notice');
+
+    const updated = store.update('m1', b.id, {
+      checklist: {
+        gaps: [{ id: 'g-1', title: 'Mobile sign-off' }],
+        mine: [{ id: 'm-1', title: 'Update changelog', done: false }],
+        ticked: { 'pr-1': true },
+        dismissed: { 't-2': true },
+      },
+    }, '2026-12-01T10:06:00Z');
+    expect(updated?.checklist?.gaps).toHaveLength(1);
+    expect(updated?.checklist?.mine?.[0]?.title).toBe('Update changelog');
+    expect(updated?.checklist?.ticked?.['pr-1']).toBe(true);
+    expect(updated?.checklist?.dismissed?.['t-2']).toBe(true);
+  });
+});

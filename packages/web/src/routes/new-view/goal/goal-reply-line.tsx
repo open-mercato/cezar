@@ -1,0 +1,236 @@
+import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
+import { useContext, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
+
+import { ReferenceChip } from '@/components/reference-chip'
+import { ReferenceStatusProvider } from '@/components/reference-status'
+import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/toaster'
+import { actionTitle } from '@/lib/managers'
+import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
+import { AskForm } from '@/routes/task-thread/ask-card'
+import type { ManagerMessage } from '@open-mercato/cezar-api-client'
+
+import { workspaceSettingsPath } from '../paths'
+import { GoalScopeContext, taskHref } from './goal-panel'
+import type { GoalTask, SplitAnswer } from './goal-data'
+import type { Decision } from './goal-reply'
+
+type Action = Extract<ManagerMessage, { kind: 'action' }>
+type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** The reply line's label per kind (prototype `KLABEL`, "Propose merge" for merges). */
+export function replyLabel(decision: Decision): string {
+  if (decision.kind === 'assistant') return 'Needs your answer'
+  if (decision.action.type === 'merge-pr') return 'Propose merge'
+  if (decision.action.type === 'split') return 'Belongs elsewhere?'
+  return 'Needs your approval'
+}
+
+/** What its own input says, per kind (prototype `PH`). */
+export function replyPlaceholder(decision: Decision): string {
+  if (decision.kind === 'assistant') return 'Or answer in your own words…'
+  if (decision.action.type === 'merge-pr') return 'Or say what should change before it merges…'
+  if (decision.action.type === 'split') return 'Or say where it goes…'
+  return 'Or say what you want instead…'
+}
+
+const splitQuestion = (action: { runId?: string | undefined; title: string }) =>
+  action.runId ? `Move “${action.title}” out of this goal?` : 'Where should this go?'
+
+/** The quiet line where a question was asked; its choices sit in the reply line (prototype `msgHTML` `dec`). */
+export function AskedLine({ decision }: { decision: Decision }) {
+  const what = decision.kind === 'assistant'
+    ? decision.ask?.questions[0]?.question ?? 'A question'
+    : decision.action.type === 'merge-pr'
+      ? `Merge ${decision.action.title ? `“${decision.action.title}”` : `#${decision.action.number}`}?`
+      : decision.action.type === 'split' ? splitQuestion(decision.action) : actionTitle(decision.action)
+  return (
+    <p data-slot="goal-asked" data-decision={decision.id} id={`decision-${decision.id}`} className="text-center text-meta text-muted-foreground">
+      Asked you: <b className="font-semibold text-foreground">{what}</b> · in the reply box
+    </p>
+  )
+}
+
+/** The reply line's own input: your words answer the question (prototype `.compose.in`). */
+function ReplyInput({ placeholder, label, onSend }: { placeholder: string; label: string; onSend: (text: string) => Promise<unknown> }) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const send = () => {
+    const value = text.trim()
+    if (!value || busy) return
+    setBusy(true)
+    void onSend(value)
+      .then(() => setText(''))
+      .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div data-slot="goal-reply-input" className="flex items-end gap-2 rounded-[10px] bg-background py-1 pr-1.5 pl-3">
+      <textarea
+        rows={1}
+        value={text}
+        aria-label={label}
+        placeholder={placeholder}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            send()
+          }
+        }}
+        className="max-h-40 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-body outline-none placeholder:text-soft-foreground field-sizing-content"
+      />
+      <Button type="button" size="icon-sm" variant="ghost" aria-label="Send" disabled={busy || !text.trim()} onClick={send}>
+        <SendIcon aria-hidden="true" />
+      </Button>
+    </div>
+  )
+}
+
+function MergeButtons({ decision, task, onDecide }: { decision: Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }; task: GoalTask | undefined; onDecide: DecideAction }) {
+  const [armed, setArmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const decide = (verdict: 'approve' | 'reject') => {
+    setBusy(true)
+    void onDecide(decision.id, verdict).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+  }
+  return (
+    <>
+      <Button size="sm" disabled={busy} data-slot="goal-merge-approve" aria-live="polite" onClick={() => (armed ? decide('approve') : setArmed(true))} onBlur={() => setArmed(false)}>
+        <GitMergeIcon aria-hidden="true" />
+        {armed ? 'Press again to merge' : 'Merge'}
+      </Button>
+      <Button size="sm" variant="outline" disabled={busy} data-slot="goal-merge-reject" onClick={() => decide('reject')}>Don’t merge</Button>
+      {task?.prUrl ? (
+        <Button size="sm" variant="ghost" asChild>
+          <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github"><ExternalLinkIcon aria-hidden="true" />Merge on GitHub</a>
+        </Button>
+      ) : null}
+    </>
+  )
+}
+
+/** An enable, a job or a connector call: approve on the second press, reject, or dismiss it as moot. */
+function ApprovalButtons({ decision, onDecide }: { decision: Action; onDecide: DecideAction }) {
+  const [armed, setArmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const decide = (verdict: 'approve' | 'reject' | 'dismiss') => {
+    setBusy(true)
+    void onDecide(decision.id, verdict).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+  }
+  return (
+    <>
+      <Button size="sm" disabled={busy} data-slot="goal-approval-approve" onClick={() => (armed ? decide('approve') : setArmed(true))} onBlur={() => setArmed(false)}>
+        {armed ? 'Press again to approve' : 'Approve'}
+      </Button>
+      <Button size="sm" variant="outline" disabled={busy} data-slot="goal-approval-reject" onClick={() => decide('reject')}>Reject</Button>
+      <Button size="sm" variant="ghost" disabled={busy} data-slot="goal-approval-dismiss" onClick={() => decide('dismiss')}>Dismiss</Button>
+    </>
+  )
+}
+
+function SplitButtons({ decision, onAnswer }: { decision: Action & { action: Extract<Action['action'], { type: 'split' }> }; onAnswer: (actionId: string, answer: SplitAnswer) => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  const answer = (choice: SplitAnswer) => {
+    setBusy(true)
+    void onAnswer(decision.id, choice).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+  }
+  return (
+    <>
+      <Button size="sm" disabled={busy} data-slot="goal-split-own" onClick={() => answer('own-goal')}>Make it its own goal</Button>
+      {decision.action.targetTitle ? <Button size="sm" variant="outline" disabled={busy} data-slot="goal-split-move" onClick={() => answer('move')}>Move to “{decision.action.targetTitle}”</Button> : null}
+      <Button size="sm" variant="ghost" disabled={busy} data-slot="goal-split-keep" onClick={() => answer('keep')}>Keep it here</Button>
+    </>
+  )
+}
+
+/**
+ * The goal's reply line (prototype `responseArea`, restored 3 Dec): while a question or approval is
+ * open, the reply box IS that question: its label and "1 of N", the pull request for a merge, the
+ * question and the manager's reason, its choices, and your own words in its input. Nothing is
+ * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
+ */
+export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSend }: {
+  decision: Decision
+  position: number
+  total: number
+  tasks: readonly GoalTask[]
+  /** The workspace whose question this is: the options form keeps its picks under it. */
+  ownerId: string
+  onDecide: DecideAction
+  onAnswerSplit: (actionId: string, answer: SplitAnswer) => Promise<unknown>
+  /** A question's answer, delivered where it was asked (its workspace chat or the goal's). */
+  onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
+  /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
+  onSend: (text: string) => Promise<unknown>
+}) {
+  const scope = useContext(GoalScopeContext)
+  const label = `${replyLabel(decision)}${total > 1 ? ` · ${position} of ${total}` : ''}`
+  let sub: ReactNode = null
+  let question: ReactNode = null
+  let evidence: ReactNode = null
+  let buttons: ReactNode = null
+  let send: (text: string) => Promise<unknown> = onSend
+  if (decision.kind === 'assistant' && decision.ask) {
+    const ask = decision.ask
+    send = (text) => onAnswerAsk(decision, text)
+    buttons = (
+      <AskForm
+        ask={{ id: decision.id, questions: ask.questions }}
+        ownerId={ownerId}
+        delivery={{ mode: 'live', isPending: false, send: async (text: string) => { try { await onAnswerAsk(decision, text); return undefined } catch (error) { return errorText(error) } } }}
+        asker="Your decision"
+        framed={false}
+      />
+    )
+  } else if (decision.kind === 'action') {
+    const action = decision.action
+    if (action.type === 'merge-pr') {
+      const merge = decision as Action & { action: typeof action }
+      const task = tasks.find((candidate) => candidate.projectId === action.projectId && candidate.prNumber === action.number)
+      sub = (
+        <p data-slot="goal-reply-sub" className="mt-0.5 mb-1.5 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
+          <DismissWhenPrCloses message={merge} onDecide={onDecide} />
+          <ReferenceChip reference={{ kind: 'PR', number: action.number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={action.title ?? `#${action.number}`} projectId={action.projectId} />
+          {action.title ? <span className="text-foreground">{action.title}</span> : null}
+        </p>
+      )
+      question = `Merge ${action.title ? `“${action.title}”` : `#${action.number}`}?`
+      evidence = task ? <Link to={taskHref(task, scope)} className="underline underline-offset-2 hover:text-foreground">See the changes</Link> : null
+      buttons = <MergeButtons decision={merge} task={task} onDecide={onDecide} />
+    } else if (action.type === 'split') {
+      const split = decision as Action & { action: typeof action }
+      question = splitQuestion(action)
+      buttons = <SplitButtons decision={split} onAnswer={onAnswerSplit} />
+    } else {
+      question = actionTitle(action)
+      buttons = <ApprovalButtons decision={decision} onDecide={onDecide} />
+    }
+  }
+  const body = (
+    <div data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} className="flex flex-col rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
+      <div className="mb-[3px] flex items-center justify-between gap-2.5">
+        <p className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
+        {/* Top right, a quiet way to the switch, never a one-click off (user, 2 Dec); a phone shortens it. */}
+        {scope && decision.kind === 'action' && decision.action.type === 'merge-pr' ? (
+          <Link to={`${workspaceSettingsPath(scope.workspaceId)}#merges`} aria-label="Stop proposing merges…" title="Stop proposing merges: workspace settings › Propose merges" data-slot="goal-reply-merge-settings" className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label font-normal text-soft-foreground underline-offset-2 hover:text-foreground hover:underline">
+            <SettingsIcon aria-hidden="true" className="size-3" />
+            <span>Stop proposing<span className="max-md:hidden"> merges…</span></span>
+          </Link>
+        ) : null}
+      </div>
+      {sub}
+      {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-[15px]">{question}</p> : null}
+      {decision.kind === 'action' && decision.reason ? <p className="mb-[7px] text-[13.5px] leading-normal text-muted-foreground max-md:text-ui">{decision.reason}</p> : null}
+      {evidence ? <p className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</p> : null}
+      <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
+      <ReplyInput placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
+    </div>
+  )
+  return decision.kind === 'action' && decision.action.type === 'merge-pr'
+    ? <ReferenceStatusProvider requests={[{ projectId: decision.action.projectId, kind: 'PR', number: decision.action.number }]}>{body}</ReferenceStatusProvider>
+    : body
+}

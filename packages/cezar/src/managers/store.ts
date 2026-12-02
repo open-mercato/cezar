@@ -407,6 +407,22 @@ export class ManagerStore {
     return next;
   }
 
+  /** Replace a manager's chat log (used by workspace merge & undo). */
+  rewriteMessages(id: string, messages: readonly ManagerMessage[]): void {
+    this.ensureDir(id);
+    const path = join(this.dir(id), 'chat.ndjson');
+    assertCezarHomeWriteIsSandboxed(path);
+    const lines = messages.map((message) => JSON.stringify(redactDeep(message, this.secrets)));
+    writeFileSync(path, lines.length > 0 ? `${lines.join('\n')}\n` : '', { encoding: 'utf8', mode: 0o600 });
+    this.logs.delete(id);
+  }
+
+  /** Write a full manager state snapshot (used by workspace merge undo). */
+  writeState(id: string, state: ManagerState): void {
+    this.ensureDir(id);
+    atomicWriteJsonSync(join(this.dir(id), 'state.json'), state);
+  }
+
   removeFiles(id: string): void {
     this.logs.delete(id);
     assertCezarHomeWriteIsSandboxed(this.dir(id));

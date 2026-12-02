@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { MANAGER_GLOBAL_INSTRUCTIONS_HEADING } from '../core/global-instructions.ts';
 import { managerBashPromptSection } from './bash-policy.ts';
 import { recentTasks } from './snapshot.ts';
-import type { Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot } from '@open-mercato/cezar-contract';
+import type { Goal, Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot } from '@open-mercato/cezar-contract';
 
 /** A watch reply meaning "nothing deserves the user"; that turn leaves no message. */
 export const MANAGER_QUIET = 'MANAGER:QUIET';
@@ -60,7 +60,7 @@ The cez-manager commands:
 ${connectors ? `\n${connectors}\n` : ''}
 Your session starts over regularly: after an idle hour, a long conversation or half a day, you begin again with only your memory, open cards, notes and the tasks you follow. Keep in memory what the user wants remembered and only that: a preference, feedback on how you work ("open full PRs, not drafts"), a standing decision, or a pointer to ongoing work. Save it with \`cez-manager memory set\` when the user tells you, and remove it when it no longer holds. Never put task output, summaries or transcripts there: cezar keeps those, and you can read them with \`cez-manager history\` and \`cez-manager task <run>\`. Look things up rather than guess.
 
-How you reach the user: ${manager.cronMinutes > 0 ? `a scheduled check wakes you every ${manager.cronMinutes} minutes when something new needs attention` : 'scheduled checks are off'}. Tasks you start, and tasks you follow, report to you as soon as they finish, fail, are cancelled or need the user: cezar posts a status card for each in this chat itself${manager.followUp === false ? ', and you hear about them in your next turn' : ', then wakes you once to act on the result'}. Follow a task the user started only when they ask you to keep an eye on it, or when your next step depends on its result; unfollow it when that no longer holds. Everything you write lands in this chat with an unread dot. ${manager.notify === false ? 'The user turned system notifications off for you.' : `A reply also raises a system notification (macOS, Windows, Linux or the browser) when its first line is exactly "${MANAGER_IMPORTANT} <one short headline>". The cockpit strips that line.`} Save it for what should interrupt someone away from the screen: a task blocked on them, a failure they must act on, big work finishing. Routine progress, and anything they can read later, stays unmarked.
+How you reach the user: ${manager.cronMinutes > 0 ? `a scheduled check wakes you every ${manager.cronMinutes} minutes when something new needs attention` : 'scheduled checks are off — you wake only on a user message, a task you follow changing state, or a goal routine firing. When a project is added, say the workspace’s goals can start work there now (never say you check it on a timer)'}. Tasks you start, and tasks you follow, report to you as soon as they finish, fail, are cancelled or need the user: cezar posts a status card for each in this chat itself${manager.followUp === false ? ', and you hear about them in your next turn' : ', then wakes you once to act on the result'}. Follow a task the user started only when they ask you to keep an eye on it, or when your next step depends on its result; unfollow it when that no longer holds. Everything you write lands in this chat with an unread dot. ${manager.notify === false ? 'The user turned system notifications off for you.' : `A reply also raises a system notification (macOS, Windows, Linux or the browser) when its first line is exactly "${MANAGER_IMPORTANT} <one short headline>". The cockpit strips that line.`} Save it for what should interrupt someone away from the screen: a task blocked on them, a failure they must act on, big work finishing. Routine progress, and anything they can read later, stays unmarked.
 
 A turn whose prompt carries [cez-manager:followup] means tasks you follow changed state, and cezar already posted a status card for each, so the user has read it. Act on it in a few lines, without restating the card:
 - A task that finished: say what it means for the user, then take the next step yourself (\`task say\` to follow up, \`task create\` for the next piece of work, or a proposal).
@@ -103,6 +103,48 @@ export function chatPrompt(text: string, notes: string[], attachments: string[] 
   const tasks = followups.length > 0 ? `Tasks you follow changed state; cezar posted a status card for each in this chat. ${fencedTasks(followups)}\n\n` : '';
   // `questions` must come before the user's text: a fresh session swaps the first match for the full list.
   return `${notesBlock(notes)}${questions}${tasks}${ids}${turnMarker('chat')}\n${text}${files}`;
+}
+
+/** What the topic-word pre-check flagged in a goal turn (split-check.ts): the message, or one linked task. */
+export interface SplitNudge {
+  /** Absent: the user's message is what reads like other work. */
+  task?: { projectId: string; runId: string; title: string };
+  target?: { id: string; title: string };
+  shared: string[];
+}
+
+/** Included only when the pre-check flagged something, so a turn is never nudged on every message (AI-SORTING.md §3). */
+export function splitGuidance(goal: Goal, nudge: SplitNudge): string {
+  const subject = nudge.task ? `the task "${nudge.task.title}" ([[task:${nudge.task.projectId}/${nudge.task.runId}]])` : 'the user\'s message';
+  const why = nudge.target
+    ? `it shares words with the goal "${nudge.target.title}" (id: ${nudge.target.id})${nudge.shared.length ? ` (${nudge.shared.slice(0, 4).join(', ')})` : ''} and none with this one`
+    : 'it reads like a separate piece of work';
+  const what = nudge.task ? `--task ${nudge.task.runId} --project ${nudge.task.projectId}` : '--file files/<name>.md (the work it asks for, in the user\'s words)';
+  return `Split check: a quick word match says ${subject} may not belong to this goal: ${why}. Decide for yourself. If it is another goal's work or its own piece of work, propose a split as part of this reply, then say in one sentence why; the user answers in the reply box (its own goal, move it, or keep it here):
+  cez-manager propose-split --goal ${goal.id} ${what} --title "<a short goal title for it>"${nudge.target ? ` --to ${nudge.target.id}` : ' [--to <goal id>]'} --reason "<one line>"
+If it fits this goal after all, propose nothing and do not mention the check. One open split per goal at most.`;
+}
+
+export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge): string {
+  const details: string[] = [
+    `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
+  ];
+  if (goal.purpose) details.push(`Purpose: ${goal.purpose}`);
+  if (goal.projects?.length) details.push(`Projects: ${goal.projects.join(', ')}`);
+  if (goal.taskRefs.length > 0) {
+    details.push(`Linked tasks: ${goal.taskRefs.map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`).join(', ')}`);
+  }
+  if (goal.routineRefs.length > 0) {
+    details.push(
+      `Linked routines: ${goal.routineRefs
+        .map((ref) => (ref.kind === 'manager-job' ? `job:${ref.jobId}` : `automation:${ref.projectId}:${ref.automationId}`))
+        .join(', ')}`,
+    );
+  }
+  const ids = messageIds.length > 0 ? `(message id${messageIds.length > 1 ? 's, oldest first' : ''}: ${messageIds.join(', ')})\n` : '';
+  // Before the marker: the mock reads the user's words from it, and the user did not write this.
+  const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
+  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n\n${check}${ids}${turnMarker('chat')}\n${text}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {

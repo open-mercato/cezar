@@ -52,11 +52,27 @@ function PhoneGlyph({ state }: { state: PhoneIconState }) {
  * The sidebar footer's way to the phone before one is paired: a labelled row, like What's new.
  * Gone on phone-sized screens and once a phone is paired, when {@link PhonesLink} takes over.
  */
-export function ConnectPhoneLink({ onNavigate }: { onNavigate?: () => void }) {
+export function ConnectPhoneLink({ onNavigate, icon = false }: { onNavigate?: () => void; icon?: boolean }) {
   const data = usePhoneList()
   if (data?.phones.length !== 0) return null
   // No phone, no socket: only a removal still owed to the relay can light the dot here.
   const indicator = relayIndicator(data)
+  // `icon`: the new view's footer button (prototype #uc=phone-link), same target and dot.
+  if (icon) {
+    return (
+      <Link
+        to={CONNECT_PHONE_HREF}
+        data-slot="connect-phone-link"
+        aria-label="Connect your phone"
+        title={indicator?.text ?? 'Connect your phone'}
+        onClick={onNavigate}
+        className="relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
+        <SmartphoneIcon className="size-4" aria-hidden="true" />
+        <RelayDot state={phoneIconState(data)} className="top-1 right-1" />
+      </Link>
+    )
+  }
   return (
     <Link
       to={CONNECT_PHONE_HREF}
@@ -79,7 +95,7 @@ export function ConnectPhoneLink({ onNavigate }: { onNavigate?: () => void }) {
  * summary popover with the way into Settings. `rail`: the folded sidebar's copy, above the expand
  * button. In the footer it carries the row's `ml-auto` (#702: every control stays a sibling).
  */
-export function PhonesLink({ onNavigate, rail = false }: { onNavigate?: () => void; rail?: boolean }) {
+export function PhonesLink({ onNavigate, rail = false, icon = false }: { onNavigate?: () => void; rail?: boolean; icon?: boolean }) {
   const data = usePhoneList()
   const account = useCachedRelayAccount()
   if (!data || data.phones.length === 0) return null
@@ -96,11 +112,11 @@ export function PhonesLink({ onNavigate, rail = false }: { onNavigate?: () => vo
           title={`Phones · ${words}`}
           className={cn(
             'relative shrink-0',
-            rail ? 'size-8 text-muted-foreground hover:bg-muted hover:text-foreground' : 'ml-auto hidden size-7 md:inline-flex',
+            rail || icon ? 'size-8 text-muted-foreground hover:bg-muted hover:text-foreground' : 'ml-auto hidden size-7 md:inline-flex',
           )}
         >
           <PhoneGlyph state={state} />
-          <RelayDot state={state} className={rail ? 'top-1 right-1' : undefined} />
+          <RelayDot state={state} className={rail || icon ? 'top-1 right-1' : undefined} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent

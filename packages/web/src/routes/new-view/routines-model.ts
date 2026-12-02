@@ -1,0 +1,308 @@
+/**
+ * What the Routines page says about routines, in plain words (prototype `routines.js`, chosen 1 Dec):
+ * when one needs you, what a week of runs achieved, and which routines do the same thing.
+ */
+import { SCHEDULE_HOURS_OPTIONS, type AutomationSchedule } from '@open-mercato/cezar-api-client'
+
+import type { Routine, RoutineRun, RoutineRunState } from './routines-source'
+
+// ---- the editor's "when" ------------------------------------------------------------------------
+
+export type When =
+  | { k: 'every'; minutes: number }
+  | { k: 'daily' | 'weekdays'; at: string }
+  | { k: 'weekly'; day: number; at: string }
+
+/** Manager jobs run every N minutes; automations every 1–12 hours (`automationScheduleSchema.every`). */
+export const ASK_EVERY = [15, 30, 60, 120, 240, 360, 720, 1440]
+export const TASK_EVERY = SCHEDULE_HOURS_OPTIONS.map((hours) => hours * 60)
+
+const closest = (options: readonly number[], minutes: number) =>
+  options.reduce((best, option) => (Math.abs(option - minutes) < Math.abs(best - minutes) ? option : best))
+
+/** The allowed automation interval closest to `minutes` (an "every day" job has no `hours` twin). */
+export function taskEvery(minutes: number): number {
+  return closest(TASK_EVERY, minutes)
+}
+
+/** The manager-job interval closest to `minutes` (a 3-hour automation has no job twin). */
+export function askEvery(minutes: number): number {
+  return closest(ASK_EVERY, minutes)
+}
+
+export function scheduleOf(when: When): AutomationSchedule {
+  if (when.k === 'every') return { type: 'hours', every: (taskEvery(when.minutes) / 60) as AutomationSchedule['every'] }
+  const [hour = 9, minute = 0] = when.at.split(':').map(Number)
+  return when.k === 'weekly' ? { type: 'weekly', day: when.day, hour, minute } : { type: when.k, hour, minute }
+}
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+const STUCK_MS = 6 * 60 * 60 * 1000
+
+export interface Week {
+  runs: number
+  done: number
+  nothing: number
+  cancelled: number
+  failed: number
+}
+
+export function weekOf(routine: Routine, now = Date.now()): Week {
+  if (routine.week) return { runs: routine.runs7d, ...routine.week }
+  const week: Week = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0 }
+  for (const run of routine.runs) {
+    if (now - Date.parse(run.at) > WEEK_MS) continue
+    week.runs++
+    if (run.state === 'done' || run.state === 'nothing' || run.state === 'cancelled' || run.state === 'failed') week[run.state]++
+  }
+  // The read model counts every run of the week; `runs` holds only the newest few.
+  if (routine.runs7d > week.runs) week.runs = routine.runs7d
+  return week
+}
+
+/** "This week, 12 runs: 9 did something · 2 cancelled · 1 failed" (prototype `rtWeekLine`). */
+export function weekLine(routine: Routine): string {
+  const week = weekOf(routine)
+  const parts = [
+    week.done ? `${week.done} did something` : '',
+    week.nothing ? `${week.nothing} with nothing to do` : '',
+    week.cancelled ? `${week.cancelled} cancelled` : '',
+    week.failed ? `${week.failed} failed` : '',
+  ].filter(Boolean)
+  return `This week, ${week.runs} ${week.runs === 1 ? 'run' : 'runs'}${parts.length ? `: ${parts.join(' · ')}` : ''}`
+}
+
+/** The row's right-hand words: what it achieved, else why not. */
+export function achievedLine(routine: Routine): string {
+  const week = weekOf(routine)
+  if (week.done) return `Did something ${week.done} ${week.done === 1 ? 'time' : 'times'}`
+  if (week.runs) return week.nothing ? `${week.nothing} with nothing to do` : `${week.runs} ${week.runs === 1 ? 'run' : 'runs'} this week`
+  return routine.runs.length ? 'No runs this week' : 'No runs yet'
+}
+
+export type Tone = 'ask' | 'bad' | 'warn'
+export type FixAction = 'turn-on' | 'run-now' | 'open-task' | 'overlap'
+
+export interface Attention {
+  tone: Tone
+  short: string
+  text: string
+  fix?: { label: string; action: FixAction }
+  /** The flag is an overlap: the page counts the overlap once, not per routine. */
+  overlap?: boolean
+}
+
+export interface Overlap {
+  id: string
+  ids: string[]
+  why: string
+  /** The routine the others merge into: the busiest one, kept as it is. */
+  into: string
+  goalId: string | null
+}
+
+const lastFinished = (routine: Routine): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
+
+export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now = Date.now()): Attention | null {
+  if (routine.pending) return { tone: 'ask', short: 'Waiting for your yes', text: 'Off until you turn it on.', fix: { label: 'Turn on', action: 'turn-on' } }
+  if (!routine.on) return null
+  const running = routine.runs.find((run) => run.state === 'running')
+  if (running && now - Date.parse(running.at) > STUCK_MS) {
+    const hours = Math.floor((now - Date.parse(running.at)) / 3_600_000)
+    return { tone: 'bad', short: `Running for ${hours} hours`, text: `This run started ${hours} hours ago. It may be stuck.`, ...(running.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
+  }
+  const last = lastFinished(routine)
+  if (last?.state === 'failed') {
+    return { tone: 'bad', short: 'Last run failed', text: last.why ?? 'The last run failed.', fix: routine.canRunNow ? { label: 'Run it again', action: 'run-now' } : last.dest.to ? { label: 'Open its task', action: 'open-task' } : undefined }
+  }
+  const week = weekOf(routine, now)
+  const overlap = overlaps.find((candidate) => candidate.ids.includes(routine.id))
+  if (week.runs >= 6 && week.cancelled / week.runs > 0.35) {
+    const pct = Math.round((100 * week.cancelled) / week.runs)
+    return { tone: 'warn', short: `${pct}% cancelled`, text: `${week.cancelled} of ${week.runs} runs this week were cancelled.`, ...(overlap ? { fix: { label: 'See the overlap', action: 'overlap' as const }, overlap: true } : {}) }
+  }
+  if (overlap) return { tone: 'warn', short: 'Overlaps', text: 'Does the same as another routine.', fix: { label: 'See the overlap', action: 'overlap' }, overlap: true }
+  return null
+}
+
+/**
+ * A routine row's own buttons (prototype `rtRunActs`, scenario rt-row-acts): a failed last run
+ * shows Open failed run and Rerun; a finished one offers Run again on hover, never on a phone.
+ * Rerun uses the same run API as the sheet's Run now, so only routines that can run now get it.
+ */
+export interface RowActions {
+  failed: boolean
+  /** The failed run to open; `null` = it has no task or page of its own, so the sheet opens. */
+  openRun?: { to?: string; href?: string } | null
+  rerun: boolean
+}
+
+export function rowActions(routine: Routine, phone: boolean): RowActions | null {
+  if (routine.pending) return null
+  const last = lastFinished(routine)
+  if (!last) return null
+  const failed = last.state === 'failed'
+  if (!failed && phone) return null
+  const inFlight = routine.runs.some((run) => run.state === 'running' || run.state === 'queued')
+  const rerun = routine.canRunNow && !inFlight
+  if (!failed) return rerun ? { failed, rerun } : null
+  const openRun = last.dest.to || last.dest.href ? { ...(last.dest.to ? { to: last.dest.to } : { href: last.dest.href }) } : null
+  return { failed, openRun, rerun }
+}
+
+/** The row's dot (prototype `rtStateDot`). */
+export function stateDot(routine: Routine, attention: Attention | null): 'wait' | 'off' | 'fail' | 'done' {
+  if (routine.pending) return 'wait'
+  if (!routine.on) return 'off'
+  if (attention?.tone === 'bad') return 'fail'
+  if (attention) return 'wait'
+  return 'done'
+}
+
+/** What needs a look: each flagged routine once, and an overlap once however many routines it spans. */
+export function needItems(routines: readonly Routine[], attention: ReadonlyMap<string, Attention | null>, overlaps: readonly Overlap[]): string[] {
+  const own = routines.flatMap((routine) => {
+    const flag = attention.get(routine.id)
+    return flag && !flag.overlap ? [flag.short] : []
+  })
+  return [...own, ...overlaps.map(() => 'Overlap')]
+}
+
+// ---- overlaps -----------------------------------------------------------------------------------
+
+/**
+ * Routines that do the same thing: automations running the same workflow on a timer, or on the
+ * same GitHub events. `quick-task` runs differ by prompt, so two
+ * of them overlap only when the prompt is the same too. Manager jobs overlap on an identical prompt.
+ */
+export function findOverlaps(routines: readonly Routine[], keptApart: ReadonlySet<string>): Overlap[] {
+  const groups = new Map<string, Routine[]>()
+  for (const routine of routines) {
+    if (routine.pending || !routine.on) continue
+    const key = overlapKey(routine)
+    if (!key) continue
+    groups.set(key, [...(groups.get(key) ?? []), routine])
+  }
+  const out: Overlap[] = []
+  for (const list of groups.values()) {
+    if (list.length < 2) continue
+    const ids = list.map((routine) => routine.id).sort()
+    const id = ids.join('+')
+    if (keptApart.has(id)) continue
+    const into = [...list].sort((a, b) => weekOf(b).runs - weekOf(a).runs)[0]!
+    const first = list[0]!
+    const why = first.what.kind === 'ask'
+      ? 'They ask the manager the same thing.'
+      : first.triggerKind === 'github-event'
+        ? `They listen for the same GitHub events and run ${first.what.workflow}. The first to see an item usually takes it, so the others are cancelled or never run.`
+        : `They run ${first.what.workflow} on a timer${new Set(list.map((routine) => routine.what.kind === 'task' ? routine.what.project : '')).size > 1 ? ' across these projects' : ''}, so they keep picking up the same work.`
+    const goals = new Set(list.map((routine) => routine.goalId))
+    out.push({ id, ids, why, into: into.id, goalId: goals.size === 1 ? first.goalId : null })
+  }
+  return out
+}
+
+function overlapKey(routine: Routine): string | null {
+  if (routine.what.kind === 'ask') return `ask|${routine.what.prompt.trim().toLowerCase()}`
+  const prompt = routine.what.workflow === 'quick-task' ? `|${routine.what.prompt.trim().toLowerCase()}` : ''
+  if (routine.triggerKind === 'github-event' || routine.triggerKind === 'tracker-event') return `${routine.triggerKind}|${routine.raw.split(', ').sort().join(',')}|${routine.what.workflow}${prompt}`
+  return `timer|${routine.what.workflow}${prompt}`
+}
+
+const KEPT_KEY = 'cez-new-view-routines-kept-apart'
+
+export function readKeptApart(): Set<string> {
+  try {
+    const raw = localStorage.getItem(KEPT_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    return new Set(Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+const KEPT_EVENT = 'cez-new-view-routines-kept-apart'
+
+export function writeKeptApart(ids: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(KEPT_KEY, JSON.stringify([...ids]))
+  } catch {
+    // Private mode: the suggestion comes back next visit.
+  }
+  window.dispatchEvent(new Event(KEPT_EVENT))
+}
+
+/** Calls `listener` when the kept-apart pairs change, here or in another tab; returns the unsubscribe. */
+export function subscribeKeptApart(listener: () => void): () => void {
+  const onStorage = (event: StorageEvent) => { if (event.key === KEPT_KEY) listener() }
+  window.addEventListener(KEPT_EVENT, listener)
+  window.addEventListener('storage', onStorage)
+  return () => {
+    window.removeEventListener(KEPT_EVENT, listener)
+    window.removeEventListener('storage', onStorage)
+  }
+}
+
+// ---- groups (one line per goal) -----------------------------------------------------------------
+
+export interface RoutineGroup {
+  key: string
+  title: string
+  kind: 'goal' | 'workspace' | 'project'
+  goalId: string | null
+  routines: Routine[]
+}
+
+/**
+ * One line per goal (prototype `rtGroups`). A routine with no goal serves the workspace itself;
+ * unlinked automations get a line per project, so a workspace with no goals yet still reads in
+ * groups [routines-unlinked-groups].
+ */
+export function groupRoutines(routines: readonly Routine[], goals: ReadonlyArray<{ id: string; title: string; done: boolean }>): RoutineGroup[] {
+  const groups = new Map<string, RoutineGroup>()
+  const add = (key: string, make: () => Omit<RoutineGroup, 'routines'>, routine: Routine) => {
+    const group = groups.get(key) ?? { ...make(), routines: [] }
+    group.routines.push(routine)
+    groups.set(key, group)
+  }
+  for (const routine of routines) {
+    const goal = routine.goalId ? goals.find((candidate) => candidate.id === routine.goalId) : undefined
+    if (goal) add(`goal:${goal.id}`, () => ({ key: `goal:${goal.id}`, title: goal.title, kind: 'goal', goalId: goal.id }), routine)
+    else if (routine.source.kind === 'automation') {
+      const { projectId, projectName } = routine.source
+      add(`project:${projectId}`, () => ({ key: `project:${projectId}`, title: `${projectName}`, kind: 'project', goalId: null }), routine)
+    } else add('workspace', () => ({ key: 'workspace', title: 'The workspace itself', kind: 'workspace', goalId: null }), routine)
+  }
+  const order = (group: RoutineGroup) => (group.kind === 'goal' ? goals.findIndex((goal) => goal.id === group.goalId) : group.kind === 'project' ? 1000 : 2000)
+  return [...groups.values()].sort((a, b) => order(a) - order(b) || a.title.localeCompare(b.title))
+}
+
+export function groupSummary(group: RoutineGroup): string {
+  let runs = 0
+  let done = 0
+  for (const routine of group.routines) {
+    const week = weekOf(routine)
+    runs += week.runs
+    done += week.done
+  }
+  if (done) return `${done} ${done === 1 ? 'run' : 'runs'} did something this week`
+  return runs ? `${runs} ${runs === 1 ? 'run' : 'runs'}, nothing done yet` : 'No runs yet'
+}
+
+/** The newest runs across a group, oldest first, for its strip. */
+export function groupStrip(group: RoutineGroup, n = 18): RoutineRunState[] {
+  return group.routines
+    .flatMap((routine) => routine.runs.slice(0, 12))
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+    .slice(0, n)
+    .reverse()
+    .map((run) => run.state)
+}
+
+export function word(n: number): string {
+  return ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'][n] ?? String(n)
+}
+
+export function reportWords(report: Routine['report']): string {
+  return report === 'every' ? 'tells you every run' : report === 'fail' ? 'tells you on failure' : 'silent'
+}

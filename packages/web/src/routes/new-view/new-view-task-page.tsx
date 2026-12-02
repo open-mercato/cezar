@@ -1,0 +1,64 @@
+import { useQueries } from '@tanstack/react-query'
+import { Navigate, useLocation, useParams } from 'react-router'
+
+import { getGoals, goalQueryKeys } from '@/api/goals'
+import { LoadingState } from '@/components/loading-state'
+
+import { GoalTaskView, type TaskView } from './goal/goal-task-view'
+import { useWorkspaces } from './new-view-sidebar'
+import { backLabel, goalTaskPath, lastNewViewPage, NEW_VIEW_TASKS, type TaskFrom } from './paths'
+
+/** Classic's sub-page names → the task workspace's views (`routes.tsx`, `/p/:project/tasks/:id/…`). */
+const VIEW_OF: Record<string, TaskView | 'notes' | undefined> = {
+  notes: 'notes',
+  chat: 'session',
+  changes: 'changes',
+  files: 'files',
+  graph: 'graph',
+  commits: 'commits',
+  preview: 'browser',
+  assets: 'assets',
+  terminal: 'terminal',
+}
+
+/** The goal a task is linked to, across every workspace; `undefined` while the goal lists load. */
+export function useTaskGoal(projectId: string, runId: string): { workspaceId: string; goalId: string } | null | undefined {
+  const { workspaces, loading } = useWorkspaces()
+  const lists = useQueries({
+    queries: workspaces.map((workspace) => ({
+      queryKey: goalQueryKeys.list(workspace.id),
+      queryFn: ({ signal }: { signal: AbortSignal }) => getGoals(workspace.id, { signal }),
+    })),
+  })
+  if (loading || lists.some((list) => list.isPending)) return undefined
+  for (const [index, list] of lists.entries()) {
+    const goal = list.data?.goals.find((candidate) => candidate.taskRefs.some((ref) => ref.projectId === projectId && ref.runId === runId))
+    if (goal) return { workspaceId: workspaces[index]!.id, goalId: goal.id }
+  }
+  return null
+}
+
+/**
+ * `/w/tasks/:projectId/:id/…`: every task the new view opens (prototype `openTask`). A goal's task
+ * opens inside its goal's page; any other task here, in the new view's frame, with a way back to
+ * the page it was opened from.
+ */
+export function NewViewTaskRoute() {
+  const { projectId = '', id = '', sub } = useParams()
+  const location = useLocation()
+  // A link that named no origin (a chat chip, a deep link) returns to the last new-view page shown.
+  const from = (location.state as TaskFrom | null)?.from ?? lastNewViewPage() ?? undefined
+  const goal = useTaskGoal(projectId, id)
+  if (goal === undefined) return <LoadingState label="Loading task…" />
+  const page = sub ?? (location.pathname.includes('/commits/') ? 'commits' : location.pathname.includes('/assets/') ? 'assets' : undefined)
+  // The goal page shows a task's activity or its changes; deeper views stay on this page.
+  if (goal && (page === undefined || page === 'chat' || page === 'changes')) {
+    return <Navigate to={goalTaskPath(goal.workspaceId, goal.goalId, projectId, id, page === 'changes' ? 'changes' : undefined)} replace state={from ? { from } : null} />
+  }
+  const back = from ?? NEW_VIEW_TASKS
+  return (
+    <div data-slot="new-view-task-page" className="flex h-full min-h-0 flex-col">
+      <GoalTaskView key={`${projectId}/${id}`} projectId={projectId} view={page ? VIEW_OF[page] : undefined} backTo={back} backText={backLabel(back)} />
+    </div>
+  )
+}

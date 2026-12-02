@@ -25,7 +25,8 @@ import { trackAddProjectOpened } from '@/lib/telemetry'
  * Not gh-gated here: the dialogs are mounted only while open, so a shell without a QueryClient
  * still renders the menu, and the degradation lands one click later with the server's own words.
  */
-export function AddProjectMenu({ className }: { className?: string }) {
+/** `onAdded` keeps the user where they are (the new view's first run) instead of opening the project. */
+export function AddProjectMenu({ className, onAdded }: { className?: string; onAdded?: (projectId: string) => void }) {
   const [browsing, setBrowsing] = React.useState(false)
   const [cloning, setCloning] = React.useState(false)
   const [creating, setCreating] = React.useState(false)
@@ -72,17 +73,17 @@ export function AddProjectMenu({ className }: { className?: string }) {
       </DropdownMenuContent>
       {browsing ? (
         <DialogErrorBoundary label="Open local folder" onError={() => setBrowsing(false)}>
-          <AddProjectDialog open onOpenChange={setBrowsing} />
+          <AddProjectDialog open onOpenChange={setBrowsing} {...(onAdded ? { onAdded } : {})} />
         </DialogErrorBoundary>
       ) : null}
       {cloning ? (
         <DialogErrorBoundary label="Clone from GitHub" onError={() => setCloning(false)}>
-          <CloneProjectDialog open onOpenChange={setCloning} />
+          <CloneProjectDialog open onOpenChange={setCloning} {...(onAdded ? { onAdded } : {})} />
         </DialogErrorBoundary>
       ) : null}
       {creating ? (
         <DialogErrorBoundary label="New project" onError={() => setCreating(false)}>
-          <CreateProjectDialog open onOpenChange={setCreating} />
+          <CreateProjectDialog open onOpenChange={setCreating} {...(onAdded ? { onAdded } : {})} />
         </DialogErrorBoundary>
       ) : null}
     </DropdownMenu>

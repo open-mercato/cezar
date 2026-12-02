@@ -4,7 +4,7 @@ import { delimiter, join } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
-import { managerAccessOf, type GithubData, type ManagerAsk, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { MERGE_PROPOSALS_OFF_RESULT, managerAccessOf, type GithubData, type ManagerAsk, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { AgentEvent, AgentRunner, AgentRunSpec, AgentSession, RunnerId } from '../core/agent-runner.ts';
 import { inRelayScope, runInRelayScope } from '../relay/scope.ts';
 import { buildClaudeArgs, ClaudeCliRunner } from '../core/claude-cli-runner.ts';
@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { MANAGER_BASH_FILTERS, MANAGER_TEXT_IN_FILES } from './bash-policy.ts';
 import { compileCodexRestrictedPolicy } from '../core/codex-restricted-policy.ts';
 import { CodexReadBroker } from '../core/codex-restricted-tools.ts';
+import { GoalsStore } from './goals-store.ts';
 import { ManagerEngine, managerWriteRules, type AutomationRunReport, type ManagerEngineDeps } from './engine.ts';
 import { followupPrompt, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
 import { mergeWriteWorkspaceConfig } from '../workspace/config.ts';
@@ -165,6 +166,16 @@ describe('ManagerEngine', () => {
     expect(store.get(id)?.quickPrompts).toHaveLength(1);
     await engine.update(id, { quickPrompts: [] });
     expect(store.get(id)).not.toHaveProperty('quickPrompts');
+  });
+
+  it('keeps the new view\'s dismissed hints across other saves', async () => {
+    const engine = makeEngine();
+    const id = await create(engine);
+    expect(store.get(id)).not.toHaveProperty('hints');
+    const hints = { dismissed: [['p1/r1', 'p1/r2', 'p1/r3']] };
+    expect(await engine.update(id, { hints })).toMatchObject({ hints });
+    await engine.update(id, { notify: false });
+    expect(store.get(id)?.hints).toEqual(hints);
   });
 
   it('persists a chosen mascot and defaults only newly created managers', async () => {
@@ -2350,6 +2361,22 @@ describe('ManagerEngine', () => {
       expect(store.state(id).sessions.chat).toMatchObject({ turns: 1 });
     });
 
+    it('in a trial copy, never resumes a session that came with the copy, only one the trial started (TRY-ON-MY-DATA.md)', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await create(engine, 0);
+      await turn(engine, id, 'before the copy', reply('Noted.'));
+      vi.stubEnv('CEZ_TRIAL', '1');
+      try {
+        clock += 60_000;
+        const copied = await turn(engine, id, 'in the trial', reply('Fresh.'));
+        expect(copied.resume).toBeUndefined();
+        clock += 60_000;
+        expect((await turn(engine, id, 'again', reply('Same session.'))).resume).toBe(true);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('tells a resumed session its unchanged open cards by id only, and the full list when they change', async () => {
       const engine = makeEngine({ now: () => clock });
       const id = await create(engine, 0);
@@ -2771,10 +2798,125 @@ describe('ManagerEngine', () => {
       await settled(engine);
       expect(backend.specs).toHaveLength(0);
     });
+
+    it('a trial copy runs no due job and no watch (TRY-ON-MY-DATA.md)', async () => {
+      let now = Date.parse('2026-10-31T12:00:00.000Z');
+      const engine = makeEngine({ now: () => now });
+      const id = await create(engine, 15);
+      await engine.update(id, { jobs: [{ name: 'Digest', prompt: 'x', everyMinutes: 60, enabled: true }] });
+      vi.stubEnv('CEZ_TRIAL', '1');
+      try {
+        now += 24 * 60 * 60_000;
+        engine.tick();
+        await settled(engine);
+        expect(backend.specs).toHaveLength(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 
   describe('safety', () => {
     const merge = { type: 'merge-pr', projectId: 'alpha', number: 7 } as const;
+
+    it('switching merge proposals off withdraws open merge questions, refuses new ones and brings none back', async () => {
+      const goals = new GoalsStore(() => {});
+      const run = (id: string, number: number) => ({ id, title: id, status: 'done', workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0, pullRequestUrl: `https://github.com/o/r/pull/${number}` }) as unknown as RunRecord;
+      const runs = [run('r1', 7), run('r2', 8)];
+      const engine = makeEngine({ goalsStore: goals, projects: async () => [{ ...connected, runs: () => runs }] });
+      const id = await create(engine, 0);
+      const at = '2026-12-01T10:00:00.000Z';
+      // A goal that keeps proposals on overrides the workspace.
+      const kept = goals.create(id, { title: 'Ship checkout', settings: { mergeProposals: 'card' } }, at);
+      goals.linkTask(id, kept.id, { projectId: 'alpha', runId: 'r2' }, at);
+      const loose = await engine.propose(id, { action: merge });
+      const held = await engine.propose(id, { action: { ...merge, number: 8 } });
+      if (!('actionId' in loose) || !('actionId' in held)) throw new Error('not proposed');
+      const card = (actionId: string) => store.messages(id).find((message) => message.id === actionId);
+      await engine.update(id, { mergeProposals: 'off' });
+      expect(card(loose.actionId)).toMatchObject({ status: 'dismissed', result: MERGE_PROPOSALS_OFF_RESULT });
+      expect(card(held.actionId)).toMatchObject({ status: 'pending' });
+      expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 409 });
+      await engine.update(id, { mergeProposals: 'card' });
+      expect(card(loose.actionId)).toMatchObject({ status: 'dismissed' });
+      expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'pending' });
+      // The goal's own switch withdraws its question too.
+      goals.update(id, kept.id, { settings: { mergeProposals: 'off' } }, at);
+      engine.withdrawMergeProposals(id);
+      expect(card(held.actionId)).toMatchObject({ status: 'dismissed', result: MERGE_PROPOSALS_OFF_RESULT });
+    });
+
+    it('a split waits for the user: move takes the task over, own goal makes one, reject keeps it (AI-SORTING §3)', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const at = '2026-12-01T10:00:00.000Z';
+      const reviews = goals.create(id, { title: 'Keep pull requests reviewed' }, at);
+      const search = goals.create(id, { title: 'Make search faster' }, at);
+      goals.linkTask(id, reviews.id, { projectId: 'alpha', runId: 'r1' }, at);
+      const split = { type: 'split', goalId: reviews.id, title: 'Speed up the search filters', targetGoalId: search.id, projectId: 'alpha', runId: 'r1' } as const;
+      expect(await engine.propose(id, { action: { ...split, targetGoalId: reviews.id } })).toMatchObject({ status: 409 });
+      const proposed = await engine.propose(id, { action: split });
+      if ('error' in proposed) throw proposed;
+      const card = store.message(id, proposed.actionId);
+      expect(card).toMatchObject({ kind: 'action', status: 'pending', action: { goalTitle: 'Keep pull requests reviewed', targetTitle: 'Make search faster' } });
+      expect(goals.get(id, reviews.id)?.taskRefs).toHaveLength(1);
+      await engine.decide(id, proposed.actionId, 'approve', {}, false, 'move');
+      expect(goals.get(id, reviews.id)?.taskRefs).toHaveLength(0);
+      expect(goals.get(id, search.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['r1']);
+      expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: 'Moved it to “Make search faster”.' });
+
+      const again = await engine.propose(id, { action: { ...split, goalId: search.id, targetGoalId: undefined } });
+      if ('error' in again) throw again;
+      await engine.decide(id, again.actionId, 'approve', {}, false, 'own-goal');
+      const own = goals.list(id).find((goal) => goal.title === 'Speed up the search filters');
+      expect(own?.taskRefs.map((ref) => ref.runId)).toEqual(['r1']);
+      expect(goals.get(id, search.id)?.taskRefs).toHaveLength(0);
+
+      const kept = await engine.propose(id, { action: { ...split, goalId: own!.id, targetGoalId: search.id } });
+      if ('error' in kept) throw kept;
+      await engine.decide(id, kept.actionId, 'reject');
+      expect(store.message(id, kept.actionId)).toMatchObject({ status: 'rejected', result: 'Kept it here' });
+      expect(goals.get(id, own!.id)?.taskRefs).toHaveLength(1);
+    });
+
+    it('one open split per goal: a second waits until the user answers the first', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const at = '2026-12-01T10:00:00.000Z';
+      const reviews = goals.create(id, { title: 'Keep pull requests reviewed' }, at);
+      const first = await engine.propose(id, { action: { type: 'split', goalId: reviews.id, title: 'Search ranking', text: 'Also fix the search ranking' } });
+      if ('error' in first) throw first;
+      expect(await engine.propose(id, { action: { type: 'split', goalId: reviews.id, title: 'Logger', text: 'Also rename the logger' } })).toMatchObject({ status: 409 });
+      await engine.decide(id, first.actionId, 'reject');
+      expect(await engine.propose(id, { action: { type: 'split', goalId: reviews.id, title: 'Logger', text: 'Also rename the logger' } })).toMatchObject({ status: 'pending' });
+    });
+
+    it('a goal turn hears the split check only when the topic words flag it (AI-SORTING §3)', async () => {
+      const goals = new GoalsStore(() => {});
+      const now = Date.parse('2026-12-01T12:00:00.000Z');
+      const runs = [{ id: 'r1', title: 'Speed up the search filters', status: 'done', workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0 } as unknown as RunRecord];
+      const engine = makeEngine({ goalsStore: goals, now: () => now, projects: async () => [{ ...connected, runs: () => runs }] });
+      const id = await create(engine, 0);
+      const at = '2026-12-01T10:00:00.000Z';
+      const reviews = goals.create(id, { title: 'Keep pull requests reviewed', purpose: 'Every pull request gets a review within an hour.' }, at);
+      const search = goals.create(id, { title: 'Make search faster' }, at);
+      goals.linkTask(id, reviews.id, { projectId: 'alpha', runId: 'r1' }, at);
+      const turn = async (text: string) => {
+        engine.sendGoalMessage(id, reviews.id, text);
+        await settled(engine);
+        return backend.specs.at(-1)!.userPrompt;
+      };
+      expect(await turn('Who reviews the pull request today?')).toContain(`Split check: a quick word match says the task "Speed up the search filters" ([[task:alpha/r1]])`);
+      expect(await turn('Also fix the search ranking')).toContain(`propose-split --goal ${reviews.id} --file files/<name>.md (the work it asks for, in the user's words) --title "<a short goal title for it>" --to ${search.id}`);
+      const proposed = await engine.propose(id, { action: { type: 'split', goalId: reviews.id, title: 'Speed up the search filters', projectId: 'alpha', runId: 'r1', targetGoalId: search.id } });
+      if ('error' in proposed) throw proposed;
+      // An open split silences the check; once answered, that task is never asked about again.
+      expect(await turn('Also fix the search ranking')).not.toContain('Split check');
+      await engine.decide(id, proposed.actionId, 'reject');
+      expect(await turn('Who reviews the pull request today?')).not.toContain('Split check');
+    });
 
     it('a job the agent asks for waits for approval, and its interval starts at the click', async () => {
       const now = Date.parse('2026-10-31T12:00:00.000Z');
@@ -4596,6 +4738,44 @@ describe('ManagerEngine', () => {
     });
     afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+    it('in a trial copy, a mock task settling posts no card and wakes no turn (TRY-ON-MY-DATA.md)', async () => {
+      const engine = followedEngine();
+      const id = await started(engine);
+      vi.stubEnv('CEZ_TRIAL', '1');
+      try {
+        finalMessage('new-run', 'Done (dry-run mock).');
+        const done = run({ id: 'new-run', status: 'review', finishedAt: later(1) });
+        runs = [done];
+        engine.taskChanged('alpha', dataDir(), done, () => undefined);
+        engine.taskChanged('alpha', dataDir(), run({ id: 'new-run', status: 'waiting', waitingSince: later(2) }), () => undefined);
+        await settled(engine);
+        expect(cards(id)).toEqual([]);
+        expect(store.state(id).followups).toEqual([]);
+        expect(backend.specs).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('in a trial copy, start() does not replay follow-ups copied from the real cockpit (TRY-ON-MY-DATA.md)', async () => {
+      const engine = followedEngine();
+      const id = await started(engine);
+      store.updateState(id, (state) => ({
+        ...state,
+        followups: [{ ledger: 'old-ledger', line: 'Task finished before copy' }],
+      }));
+      const rebooted = followedEngine();
+      vi.stubEnv('CEZ_TRIAL', '1');
+      try {
+        rebooted.start();
+        await settled(rebooted);
+        expect(backend.specs).toEqual([]);
+      } finally {
+        rebooted.dispose();
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('posts the result card at once, then the manager follows it up in its own turn', async () => {
       const engine = followedEngine();
       const id = await started(engine);
@@ -5547,5 +5727,63 @@ describe('ManagerEngine', () => {
 
     const run = (id: string, over: Record<string, unknown> = {}) =>
       ({ id, title: id, task: `do ${id}`, workflow: 'quick-task', status: 'running', steps: [], ...over }) as unknown as RunRecord;
+  });
+
+  describe('PR review and fix task continuation', () => {
+    const mkRun = (id: string, over: Record<string, unknown> = {}) =>
+      ({ id, title: id, task: `do ${id}`, workflow: 'quick-task', status: 'done', steps: [], createdAt: '2026-12-01T10:00:00Z', lastActivityAt: '2026-12-01T10:00:00Z', ...over }) as unknown as RunRecord;
+
+    const withPrRuns = (runs: RunRecord[]) => makeEngine({
+      projects: async () => [{ ...connected, runs: () => runs }],
+      request: async (path, init) => {
+        requests.push({ path, method: init?.method ?? 'GET', ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
+        if (path.endsWith('/runs')) return Response.json({ id: 'new-run' }, { status: 201 });
+        if (path.endsWith('/messages')) return Response.json({ error: 'finished' }, { status: 409 });
+        if (path.endsWith('/continue')) return Response.json({ ok: true });
+        return Response.json({ ok: true });
+      },
+    });
+
+    it('continues an existing review task for a PR instead of creating a duplicate', async () => {
+      const existing = mkRun('rev-2463', {
+        title: 'Review PR #2463',
+        workflow: 'review-pr',
+        prRefs: [{ number: 2463, url: 'https://github.com/org/repo/pull/2463', origin: 'derived' }],
+      });
+      const engine = withPrRuns([existing]);
+      const id = await create(engine);
+      const res = await engine.createTask(id, { projectId: 'alpha', task: 'Re-review PR #2463 at c07881ab8', workflow: 'review-pr' });
+      expect(res).toMatchObject({
+        projectId: 'alpha',
+        runId: 'rev-2463',
+        notice: expect.stringContaining('Continued existing review task for PR #2463'),
+      });
+      expect(requests.some((r) => r.path.endsWith('/runs'))).toBe(false);
+      expect(requests.some((r) => r.path.endsWith('/runs/rev-2463/continue'))).toBe(true);
+    });
+
+    it('continues an existing fix task for a PR and creates a new task when the PR has none', async () => {
+      const existingFix = mkRun('fix-2463', {
+        title: 'Let managers switch agents',
+        workflow: 'quick-task',
+        pullRequestUrl: 'https://github.com/org/repo/pull/2463',
+      });
+      const engine = withPrRuns([existingFix]);
+      const id = await create(engine);
+
+      // Fix for PR #2463 continues existing fix task
+      const fixRes = await engine.createTask(id, { projectId: 'alpha', task: 'Fix review findings on PR #2463', workflow: 'quick-task' });
+      expect(fixRes).toMatchObject({
+        projectId: 'alpha',
+        runId: 'fix-2463',
+        notice: expect.stringContaining('Continued existing fix task for PR #2463'),
+      });
+      expect(requests.some((r) => r.path.endsWith('/runs/fix-2463/continue'))).toBe(true);
+
+      // Review for PR #2463 has no review task yet → creates a new run
+      const revRes = await engine.createTask(id, { projectId: 'alpha', task: 'Review PR #2463', workflow: 'review-pr' });
+      expect(revRes).toMatchObject({ projectId: 'alpha', runId: 'new-run' });
+      expect(requests.some((r) => r.path.endsWith('/runs'))).toBe(true);
+    });
   });
 });

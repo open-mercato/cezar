@@ -6,6 +6,7 @@ import { Composer } from '@/components/composer/composer'
 import type { ComposerOptionRow } from '@/components/composer/composer-options'
 import { toast } from '@/components/ui/toaster'
 import { Link } from '@/lib/project-router'
+import { isClosedAfterInactivity, taskStateText } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { useActiveProviderAvailability } from './active-provider'
@@ -170,6 +171,8 @@ export function TaskComposer({
         stop={stoppable ? { label: 'Stop the run', onStop: stopRun.request, pending: stopRun.pending } : undefined}
         placeholder={
           queued ? 'Add to the prompt — sent when the run starts…'
+          // Writing reopens it: a message to an idle park, or a Continue to a legacy close.
+          : isClosedAfterInactivity(run) && (sessionOpen || continuable) ? `${taskStateText('closed_after_inactivity', run)}…`
           : continuable ? 'Continue — add a prompt, or send to just reopen the session…'
           : run.status === 'waiting' ? 'Reply — / for skills, @ for files…'
           : 'Message the agent — / for skills, @ for files…'

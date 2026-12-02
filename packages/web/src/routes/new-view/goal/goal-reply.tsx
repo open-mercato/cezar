@@ -1,0 +1,166 @@
+import { useQuery } from '@tanstack/react-query'
+import { CheckCircle2Icon, ExternalLinkIcon, GitMergeIcon, XIcon } from 'lucide-react'
+import { useContext, useMemo, useState } from 'react'
+
+import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
+import { Composer } from '@/components/composer/composer'
+import { ReferenceChip } from '@/components/reference-chip'
+import { ReferenceStatusProvider } from '@/components/reference-status'
+import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/toaster'
+import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
+import { MERGE_PROPOSALS_OFF_RESULT, supersededAskIds, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { Link } from 'react-router'
+
+import { GoalScopeContext, taskHref } from './goal-panel'
+import type { GoalSummary, GoalTask, MergeProposalsMode, SplitAnswer } from './goal-data'
+
+type Action = Extract<ManagerMessage, { kind: 'action' }>
+type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
+export type Decision = Action | Assistant
+
+const isMerge = (message: Decision): message is Action => message.kind === 'action' && message.action.type === 'merge-pr'
+const openAsk = (message: ManagerMessage): message is Assistant =>
+  message.kind === 'assistant' && message.ask !== undefined && message.askAnswer === undefined && message.askClosed === undefined
+const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action' && message.status === 'pending'
+
+/**
+ * What waits on the user in this goal, oldest first (prototype `openDecs`): the goal's own open
+ * questions and approvals, plus the workspace's that name one of its tasks or pull requests.
+ * Until the engine files decisions under goals, that naming is the link [nv-goal-decisions].
+ */
+export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], workspaceMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): Decision[] {
+  const prs = new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
+  const prNumbers = new Set(tasks.flatMap((task) => (task.prNumber ? [task.prNumber] : [])))
+  const runs = new Set(tasks.map((task) => `${task.projectId}/${task.runId}`))
+  const workspace = new Map<string, ManagerMessage>()
+  for (const message of workspaceMessages) workspace.set(message.id, message)
+  const all = [...workspace.values()]
+  const superseded = supersededAskIds(all)
+  const mine = (message: ManagerMessage): message is Decision => {
+    if (pendingAction(message)) {
+      if (message.action.type === 'split') return message.action.goalId === goalId
+      return message.action.type === 'merge-pr' && prs.has(`${message.action.projectId}#${message.action.number}`)
+    }
+    if (!openAsk(message) || superseded.has(message.id)) return false
+    return (message.ask?.about ?? []).some((ref) => ('pr' in ref && prNumbers.has(ref.pr)) || ('task' in ref && runs.has(ref.task)))
+  }
+  const ownSuperseded = supersededAskIds(goalMessages)
+  const own = goalMessages.filter((message): message is Decision => pendingAction(message) || (openAsk(message) && !ownSuperseded.has(message.id)))
+  return [...own, ...all.filter(mine)]
+    .filter((message) => !(isMerge(message) && mergeStyle === 'off'))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+}
+
+export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string> } {
+  const chat = useManagerChat(manager.id)
+  const pending = useQuery({
+    queryKey: managerKeys.approvals(manager.id),
+    queryFn: ({ signal }) => getPendingManagerActions(manager.id, signal),
+    enabled: manager.pendingActions > 0,
+  })
+  return useMemo(() => {
+    // The chat first: the approvals list is the fresher read of a pending card.
+    const workspace = [...chat.messages, ...(manager.pendingActions > 0 ? pending.data ?? [] : [])]
+    const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
+    return { decisions: selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId), merges: selectGoalMerges(tasks, workspace), withdrawn }
+  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId])
+}
+
+/** What the reply box's free text says, per kind of decision (prototype `PH`). */
+function placeholderFor(decision: Decision | undefined, goal: GoalSummary): string {
+  if (!decision) return `Write about ${goal.title.charAt(0).toLowerCase()}${goal.title.slice(1)}`
+  if (decision.kind === 'action') {
+    if (decision.action.type === 'merge-pr') return 'Or say what should change before it merges…'
+    return decision.action.type === 'split' ? 'Or say where it goes…' : 'Or say what you want instead…'
+  }
+  return 'Or answer in your own words…'
+}
+
+type MergeAction = Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }
+const isMergeAction = (message: ManagerMessage): message is MergeAction => message.kind === 'action' && message.action.type === 'merge-pr'
+
+/**
+ * Every merge card about one of the goal's pull requests, whatever its state: a pending one is the
+ * Propose merge question (or, with proposals off, a "Ready to merge" line); a settled one, its outcome.
+ */
+export function selectGoalMerges(tasks: readonly GoalTask[], workspaceMessages: readonly ManagerMessage[]): MergeAction[] {
+  const prs = new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
+  const byId = new Map<string, MergeAction>()
+  for (const message of workspaceMessages) {
+    if (!isMergeAction(message) || !prs.has(`${message.action.projectId}#${message.action.number}`)) continue
+    // Withdrawn by switching merge proposals off: it leaves no trace in the goal.
+    if (message.result === MERGE_PROPOSALS_OFF_RESULT) { byId.delete(message.id); continue }
+    // The chat and the approvals list may both hold it: the later read wins (it carries the status).
+    byId.set(message.id, message)
+  }
+  return [...byId.values()]
+}
+
+type SplitAction = Action & { action: Extract<Action['action'], { type: 'split' }> }
+export const isSplitDecision = (message: ManagerMessage): message is SplitAction => message.kind === 'action' && message.action.type === 'split'
+
+const MERGE_OUTCOME: Partial<Record<Action['status'], string>> = { done: 'Merged', rejected: 'You chose not to merge', running: 'Merging' }
+
+/**
+ * A merge card's quiet line in the stream: its outcome once settled, or, with merge proposals off,
+ * the pull request simply "Ready to merge" (scenario `merge-off`).
+ */
+export function MergeLine({ decision, task, settingsHref }: { decision: MergeAction; task: GoalTask | undefined; settingsHref: string }) {
+  const { projectId, number, title } = decision.action
+  const chip = <ReferenceChip reference={{ kind: 'PR', number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={title ?? `#${number}`} projectId={projectId} />
+  const pending = decision.status === 'pending'
+  const text = pending ? 'Ready to merge' : MERGE_OUTCOME[decision.status] ?? decision.result ?? 'Closed'
+  return (
+    <p data-slot={pending ? 'goal-merge-ready' : 'goal-merge-outcome'} data-decision={decision.id} className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
+      {pending ? <GitMergeIcon aria-hidden="true" className="size-3.5" /> : decision.status === 'done' ? <CheckCircle2Icon aria-hidden="true" className="size-3.5 text-success" /> : <XIcon aria-hidden="true" className="size-3.5" />}
+      {chip}
+      <span className={pending ? 'text-foreground' : undefined}>{text}</span>
+      {pending ? <span>· merge proposals are off in <Link to={settingsHref} className="underline underline-offset-2 hover:text-foreground">settings</Link></span> : null}
+      {decision.status === 'failed' && decision.result ? <span>· {decision.result}</span> : null}
+    </p>
+  )
+}
+
+export const isMergeDecision = (message: ManagerMessage): message is MergeAction => isMergeAction(message)
+
+/**
+ * The goal's reply box: its composer, and nothing stacked on it. While a question or approval is open the
+ * reply line (`GoalReplyLine`) takes its place. A done goal shows its done line with Reopen instead.
+ */
+export function GoalReplyBox({ goal, decisions, onSend, onReopen }: {
+  goal: GoalSummary
+  decisions: readonly Decision[]
+  onSend: (text: string) => Promise<unknown>
+  onReopen: () => void
+}) {
+  const [draft, setDraft] = useState('')
+  if (goal.status === 'done') {
+    return (
+      <div data-slot="goal-done-bar" className="flex items-center gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3 text-ui">
+        <CheckCircle2Icon aria-hidden="true" className="size-4 shrink-0 text-success" />
+        <span className="min-w-0 flex-1">
+          <b className="font-semibold">Done{goal.doneAt ? ` ${new Date(goal.doneAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : ''}.</b>{' '}
+          {goal.routineRefs.some((ref) => ref.pausedWithGoal) ? <span className="text-muted-foreground">Its routines are paused.</span> : null}
+        </span>
+        <Button size="sm" data-slot="goal-reopen" onClick={onReopen}>Reopen goal</Button>
+      </div>
+    )
+  }
+  return (
+    <div data-slot="goal-reply" className="flex flex-col">
+      <Composer
+        dictation={false}
+        value={draft}
+        onValueChange={setDraft}
+        onSubmit={async (text, attachments) => {
+          if (attachments.length > 0) throw new Error('Pictures cannot go to a goal’s chat yet: send the text alone.')
+          return onSend(text)
+        }}
+        placeholder={placeholderFor(decisions[0], goal)}
+        ariaLabel={`Write about ${goal.title}`}
+        sendShortcut="↵"
+      />
+    </div>
+  )
+}

@@ -1,0 +1,222 @@
+import { afterEach, describe, expect, it } from 'vitest'
+
+import {
+  ASK_EVERY,
+  achievedLine,
+  askEvery,
+  attentionOf,
+  findOverlaps,
+  groupRoutines,
+  readKeptApart,
+  rowActions,
+  scheduleOf,
+  stateDot,
+  taskEvery,
+  weekLine,
+  weekOf,
+  writeKeptApart,
+} from './routines-model'
+import type { Routine, RoutineRun, RoutineRunState } from './routines-source'
+
+const NOW = Date.parse('2026-12-01T12:00:00Z')
+const hoursAgo = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString()
+
+function run(state: RoutineRunState, hours: number, extra: Partial<RoutineRun> = {}): RoutineRun {
+  return { id: `${state}-${hours}`, at: hoursAgo(hours), state, text: state, dest: { label: 'here' }, ...extra }
+}
+
+function automation(id: string, extra: Partial<Routine> = {}): Routine {
+  return {
+    id: `automation:p1:${id}`,
+    title: id,
+    source: { kind: 'automation', projectId: 'p1', projectName: 'Shop', automationId: id, automationKind: 'schedule' },
+    goalId: null,
+    on: true,
+    pausedWithGoal: false,
+    pending: false,
+    when: 'Every 6 hours',
+    what: { kind: 'task', workflow: 'triage', project: 'Shop', prompt: 'look' },
+    report: 'every',
+    raw: 'every 6 hours',
+    triggerKind: 'schedule' as Routine['triggerKind'],
+    runs7d: 0,
+    runs: [],
+    canRunNow: true,
+    ...extra,
+  }
+}
+
+function job(id: string, prompt: string, extra: Partial<Routine> = {}): Routine {
+  return automation(id, {
+    id: `job:${id}`,
+    source: { kind: 'job', managerId: 'm1', job: { id, name: id, prompt, everyMinutes: 60, enabled: true } },
+    what: { kind: 'ask', prompt },
+    canRunNow: false,
+    ...extra,
+  })
+}
+
+describe('routine schedules', () => {
+  it('maps every manager interval to an hours schedule the server accepts', () => {
+    const allowed = [1, 2, 3, 4, 6, 8, 12]
+    for (const minutes of ASK_EVERY) {
+      const schedule = scheduleOf({ k: 'every', minutes })
+      expect(schedule.type).toBe('hours')
+      expect(allowed).toContain(schedule.every)
+    }
+  })
+
+  it('snaps "every day" to the longest automation interval instead of every: 24', () => {
+    expect(taskEvery(1440)).toBe(720)
+    expect(scheduleOf({ k: 'every', minutes: 1440 })).toEqual({ type: 'hours', every: 12 })
+    expect(taskEvery(15)).toBe(60)
+    expect(taskEvery(360)).toBe(360)
+  })
+
+  it('keeps a time of day', () => {
+    expect(scheduleOf({ k: 'weekly', day: 3, at: '07:30' })).toEqual({ type: 'weekly', day: 3, hour: 7, minute: 30 })
+    expect(scheduleOf({ k: 'weekdays', at: '18:05' })).toEqual({ type: 'weekdays', hour: 18, minute: 5 })
+  })
+})
+
+describe('a week of runs', () => {
+  it('counts only the last seven days, and trusts the read model for the total', () => {
+    const routine = automation('a', { runs7d: 5, runs: [run('done', 1), run('failed', 2), run('done', 200)] })
+    expect(weekOf(routine, NOW)).toEqual({ runs: 5, done: 1, nothing: 0, cancelled: 0, failed: 1 })
+  })
+
+  it('says what a week achieved', () => {
+    const routine = automation('a', { runs: [run('done', 1), run('nothing', 2)] })
+    expect(weekLine(routine)).toMatch(/^This week, 2 runs: 1 did something · 1 with nothing to do$/)
+    expect(achievedLine(routine)).toBe('Did something 1 time')
+    expect(achievedLine(automation('b'))).toBe('No runs yet')
+  })
+})
+
+describe('attention', () => {
+  it('asks for a yes on a pending routine', () => {
+    const routine = automation('a', { pending: true, on: false })
+    expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'ask', fix: { action: 'turn-on' } })
+    expect(stateDot(routine, attentionOf(routine, [], NOW))).toBe('wait')
+  })
+
+  it('says nothing about a paused routine', () => {
+    expect(attentionOf(automation('a', { on: false, runs: [run('failed', 1)] }), [], NOW)).toBeNull()
+  })
+
+  it('flags a run stuck for over six hours', () => {
+    const routine = automation('a', { runs: [run('running', 7, { dest: { label: 'task', to: '/p/p1/tasks/r1' } })] })
+    expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', short: 'Running for 7 hours', fix: { action: 'open-task' } })
+  })
+
+  it('offers a rerun when the last finished run failed', () => {
+    const routine = automation('a', { runs: [run('queued', 0), run('failed', 1, { why: 'boom' })] })
+    expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', text: 'boom', fix: { action: 'run-now' } })
+  })
+
+  it('warns when more than 35% of a week was cancelled', () => {
+    const runs = [run('cancelled', 1), run('cancelled', 2), run('cancelled', 3), run('done', 4), run('done', 5), run('done', 6)]
+    expect(attentionOf(automation('a', { runs }), [], NOW)).toMatchObject({ tone: 'warn', short: '50% cancelled' })
+  })
+
+  it('is quiet for a healthy routine', () => {
+    const routine = automation('a', { runs: [run('done', 1)] })
+    expect(attentionOf(routine, [], NOW)).toBeNull()
+    expect(stateDot(routine, null)).toBe('done')
+  })
+})
+
+describe('row actions', () => {
+  it('offers Open failed run and Rerun after a failure, on a phone too', () => {
+    const routine = automation('a', { runs: [run('failed', 1, { dest: { label: 'task', to: '/p/p1/tasks/r1' } })] })
+    expect(rowActions(routine, false)).toEqual({ failed: true, openRun: { to: '/p/p1/tasks/r1' }, rerun: true })
+    expect(rowActions(routine, true)).toEqual({ failed: true, openRun: { to: '/p/p1/tasks/r1' }, rerun: true })
+  })
+
+  it('falls back to the sheet when the failed run has nothing to open', () => {
+    expect(rowActions(automation('a', { runs: [run('failed', 1)] }), false)).toMatchObject({ openRun: null })
+  })
+
+  it('offers Run again after a success on a desktop only', () => {
+    const routine = automation('a', { runs: [run('done', 1)] })
+    expect(rowActions(routine, false)).toEqual({ failed: false, rerun: true })
+    expect(rowActions(routine, true)).toBeNull()
+  })
+
+  it('has no rerun for a routine that cannot run now or is already running', () => {
+    expect(rowActions(job('j', 'hi', { runs: [run('done', 1)] }), false)).toBeNull()
+    expect(rowActions(automation('a', { runs: [run('running', 0), run('failed', 1)] }), false)).toMatchObject({ failed: true, rerun: false })
+  })
+
+  it('has nothing before the first finished run or while it waits for a yes', () => {
+    expect(rowActions(automation('a'), false)).toBeNull()
+    expect(rowActions(automation('a', { pending: true, runs: [run('failed', 1)] }), false)).toBeNull()
+  })
+})
+
+describe('overlaps', () => {
+  it('pairs timers that run the same workflow and keeps the busiest', () => {
+    const a = automation('a', { runs7d: 2 })
+    const b = automation('b', { runs7d: 9 })
+    const [overlap] = findOverlaps([a, b], new Set())
+    expect(overlap).toMatchObject({ ids: [a.id, b.id].sort(), into: b.id })
+    expect(attentionOf(a, [overlap!], NOW)).toMatchObject({ short: 'Overlaps', overlap: true })
+  })
+
+  it('needs the same prompt for quick-task, and ignores paused or pending routines', () => {
+    const quick = (id: string, prompt: string, extra: Partial<Routine> = {}) => automation(id, { what: { kind: 'task', workflow: 'quick-task', project: 'Shop', prompt }, ...extra })
+    expect(findOverlaps([quick('a', 'one'), quick('b', 'two')], new Set())).toEqual([])
+    expect(findOverlaps([quick('a', 'Same'), quick('b', ' same ')], new Set())).toHaveLength(1)
+    expect(findOverlaps([quick('a', 'x'), quick('b', 'x', { on: false })], new Set())).toEqual([])
+  })
+
+  it('pairs manager jobs on an identical prompt, unless kept apart', () => {
+    const routines = [job('a', 'Check CI'), job('b', 'check ci')]
+    const [overlap] = findOverlaps(routines, new Set())
+    expect(overlap?.why).toBe('They ask the manager the same thing.')
+    expect(findOverlaps(routines, new Set([overlap!.id]))).toEqual([])
+  })
+})
+
+describe('kept-apart storage', () => {
+  afterEach(() => localStorage.clear())
+
+  it('round-trips and survives garbage', () => {
+    writeKeptApart(new Set(['a+b']))
+    expect([...readKeptApart()]).toEqual(['a+b'])
+    localStorage.setItem('cez-new-view-routines-kept-apart', '{nope')
+    expect(readKeptApart().size).toBe(0)
+  })
+})
+
+describe('groups', () => {
+  it('puts goals first in goal order, then projects, then the workspace', () => {
+    const groups = groupRoutines(
+      [job('w', 'p'), automation('loose'), automation('g2', { goalId: 'g2' }), automation('g1', { goalId: 'g1' })],
+      [{ id: 'g1', title: 'First', done: false }, { id: 'g2', title: 'Second', done: false }],
+    )
+    expect(groups.map((group) => group.key)).toEqual(['goal:g1', 'goal:g2', 'project:p1', 'workspace'])
+  })
+
+  it('treats a link to an unknown goal as unlinked', () => {
+    const groups = groupRoutines([automation('a', { goalId: 'gone' })], [])
+    expect(groups.map((group) => group.key)).toEqual(['project:p1'])
+  })
+})
+
+describe('the read model week tallies', () => {
+  it('counts the whole week, not just the newest runs loaded', () => {
+    const busy = automation('a', { runs7d: 40, week: { done: 20, nothing: 5, cancelled: 15, failed: 0 }, runs: [run('done', 1)] })
+    expect(weekOf(busy, NOW)).toEqual({ runs: 40, done: 20, nothing: 5, cancelled: 15, failed: 0 })
+    expect(attentionOf(busy, [], NOW)?.short).toBe('38% cancelled')
+  })
+})
+
+describe('askEvery', () => {
+  it('snaps an automation interval to a manager-job interval', () => {
+    expect(askEvery(180)).toBe(120)
+    expect(askEvery(480)).toBe(360)
+    expect(askEvery(240)).toBe(240)
+    expect(ASK_EVERY).toContain(askEvery(700))
+  })
+})

@@ -54,6 +54,20 @@ describe('ConnectPhoneLink', () => {
     expect(link.className).toMatch(/^hidden\b.*\bmd:flex\b/)
   })
 
+  it('icon variant (new view footer): always visible, same target, then the summary icon once paired', async () => {
+    api.getPhones.mockResolvedValue(list([]))
+    const showIcon = () => render(<MemoryRouter><QueryClientProvider client={createQueryClient()}><ConnectPhoneLink icon /><PhonesLink icon /></QueryClientProvider></MemoryRouter>)
+    showIcon()
+    const link = await screen.findByRole('link', { name: 'Connect your phone' })
+    expect(link.getAttribute('href')).toBe(CONNECT_PHONE_HREF)
+    expect(link.className).not.toMatch(/\bhidden\b/)
+    cleanup()
+    api.getPhones.mockResolvedValue(list(IPAD))
+    showIcon()
+    const icon = await screen.findByRole('button', { name: /^Phones/ })
+    expect(icon.className).not.toMatch(/\bhidden\b/)
+  })
+
   it('is gone once a phone is paired, and with pairing off', async () => {
     api.getPhones.mockResolvedValue(list([{ deviceId: 'd'.repeat(22), label: 'Pixel', prefs: DEFAULT_PHONE_PUSH_PREFS, platform: 'android', addedAt: '', connected: true }]))
     show()

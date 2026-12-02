@@ -1,0 +1,729 @@
+import { useQueries, useQueryClient } from '@tanstack/react-query'
+import { CheckCircle2Icon, ChevronRightIcon, MessageSquareIcon, PlayIcon, RepeatIcon, SendIcon, SettingsIcon, SparklesIcon, TargetIcon } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import { Link, useNavigate } from 'react-router'
+
+import { useAttention } from '@/api/attention'
+import { cez, unwrap } from '@/api/client'
+import { createGoal, getGoalDetail, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, sendGoalMessage, useGoals, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
+import { sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
+import { useSetupPlan } from '@/api/new-view-setup'
+import { useProjects, useRunsIndex } from '@/api/queries'
+import { StatusDot } from '@/components/status-dot'
+import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/toaster'
+import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
+import { cn } from '@/lib/utils'
+import { Markdown } from '@/routes/task-thread/markdown'
+import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+
+import { openClosedWorkspacesSection } from './new-view-sidebar'
+import { doneGoalsPath, goalPath, NEW_VIEW_NOW, newGoalPath, newViewTaskPath, routinesPath, workspaceSettingsPath } from './paths'
+import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from './pr-task-reuse'
+import { INTERVALS, sayKind, saySuggestions, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
+import { useSeenAt } from './seen-at'
+import { WorkspaceHint } from './workspace-hint'
+
+/**
+ * The workspace page, Brief direction (#uc=ws-brief, declare-goal, declare-routine): what changed
+ * since you looked and what needs you, a line each; one line to say what you want next; a row of
+ * settings. Goals stay in the sidebar and are never listed here.
+ */
+export function WorkspaceBrief({ workspace }: { workspace: ManagerSummary }) {
+  const { data: projectList } = useProjects()
+  const projects = useMemo<SayProject[]>(() => {
+    const names = new Map((projectList?.projects ?? []).map((project) => [project.id, project.name]))
+    return workspace.connectedProjectIds.map((id) => ({ id, name: names.get(id) ?? id }))
+  }, [projectList, workspace.connectedProjectIds])
+  return (
+    <div data-slot="workspace-brief" className="flex flex-col gap-0.5">
+      <StatusLines workspace={workspace} />
+      <SayLine workspace={workspace} projects={projects} />
+      <SettingsRow workspace={workspace} />
+    </div>
+  )
+}
+
+// ---- the two lines ----------------------------------------------------------------------------
+
+interface Change {
+  key: string
+  at: string
+  goal: GoalSummary
+  task: GoalTaskEntry
+}
+
+const CHANGE_STATES = new Set(['done', 'waiting_on_you', 'failed', 'in_progress'])
+
+function startOfToday(): string {
+  const day = new Date()
+  day.setHours(0, 0, 0, 0)
+  return day.toISOString()
+}
+
+/** Tasks of the workspace's goals that moved after `since`, newest first, one row per task. */
+function useChanges(workspaceId: string, goals: readonly GoalSummary[], since: string): Change[] {
+  const withTasks = goals.filter((goal) => goal.taskCount > 0)
+  const details = useQueries({
+    queries: withTasks.map((goal) => ({
+      queryKey: goalQueryKeys.detail(workspaceId, goal.id),
+      queryFn: ({ signal }: { signal: AbortSignal }) => getGoalDetail(workspaceId, goal.id, { signal }),
+      staleTime: 30_000,
+    })),
+  })
+  const stamp = details.map((detail) => detail.dataUpdatedAt).join(',')
+  return useMemo(() => {
+    const byTask = new Map<string, Change>()
+    details.forEach((detail, index) => {
+      const goal = withTasks[index]
+      if (!goal || !detail.data) return
+      for (const task of detail.data.tasks) {
+        if (!CHANGE_STATES.has(task.taskState)) continue
+        const at = task.finishedAt ?? task.lastActivityAt
+        if (at <= since) continue
+        const key = `${task.projectId}/${task.runId}`
+        const known = byTask.get(key)
+        if (!known || known.at < at) byTask.set(key, { key, at, goal, task })
+      }
+    })
+    return [...byTask.values()].sort((a, b) => (a.at < b.at ? 1 : -1))
+    // `stamp` and the ids stand for the query results and goals, which are new arrays every render.
+  }, [stamp, since, withTasks.map((goal) => goal.id).join(',')])
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n === 1 ? 'one' : n === 2 ? 'two' : n === 3 ? 'three' : String(n)} ${n === 1 ? one : many}`
+
+/** "Two tasks finished, one ready for you, one failed" (prototype `changesLine`). */
+export function changesSentence(changes: readonly Pick<Change, 'task'>[]): string {
+  const n = (state: string) => changes.filter((change) => change.task.taskState === state).length
+  const parts: string[] = []
+  if (n('done')) parts.push(`${count(n('done'), 'task')} finished`)
+  if (n('waiting_on_you')) parts.push(`${count(n('waiting_on_you'), 'ready', 'ready')} for you`)
+  if (n('failed')) parts.push(`${count(n('failed'), 'failed', 'failed')}`)
+  if (n('in_progress')) parts.push(`${count(n('in_progress'), 'in progress', 'in progress')}`)
+  const text = parts.join(', ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+const STATE_TONE = { done: 'success', waiting_on_you: 'pending', failed: 'danger', in_progress: 'violet' } as const
+
+function clock(iso: string): string {
+  const date = new Date(iso)
+  const today = new Date()
+  const sameDay = date.toDateString() === today.toDateString()
+  return sameDay
+    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+const LINE = 'flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5 text-ui text-muted-foreground'
+// On a phone each line's key sits on its own row, as in the prototype's phone Brief.
+const LINE_KEY = 'mr-1 text-meta text-soft-foreground max-sm:basis-full'
+const LINK = 'text-foreground underline decoration-foreground/35 underline-offset-2 hover:decoration-foreground'
+
+function StatusLines({ workspace }: { workspace: ManagerSummary }) {
+  const goals = useGoals(workspace.id).data?.goals
+  const live = useMemo(() => (goals ?? []).filter((goal) => goal.status !== 'done'), [goals])
+  const [seenAt, markSeen] = useSeenAt(workspace.id)
+  const since = seenAt ?? startOfToday()
+  const changes = useChanges(workspace.id, live, since)
+  const [listOpen, setListOpen] = useState(false)
+  const attention = useAttention().data?.items
+  const goalTasks = useMemo(() => new Set(live.flatMap((goal) => goal.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`))), [live])
+  // What waits on the workspace itself, not on one of its goals' tasks: its chat's questions and approvals.
+  const ownItems = (attention ?? []).filter((item) => item.managerId === workspace.id && !item.settled && !(item.runId && goalTasks.has(`${item.projectId}/${item.runId}`)))
+  const needGoals = live.filter((goal) => goal.waitingTaskCount > 0)
+  const setActive = useSetManagerActive()
+  const updateManager = useUpdateManager(workspace.id)
+  const tidy = useSetupPlan().data?.tidy
+
+  const onSeen = () => {
+    markSeen(changes[0]?.at ?? new Date().toISOString())
+    setListOpen(false)
+    toast('Marked as seen. New changes show here as they come.')
+  }
+
+  const reopen = () => {
+    updateManager.mutate(
+      { closed: null },
+      {
+        onSuccess: () => toast(`Reopened ${workspace.name}.`),
+        onError: (cause) => toast(cause instanceof Error ? cause.message : 'Could not reopen workspace.', { tone: 'danger' }),
+      },
+    )
+  }
+
+  const tidyParts: string[] = []
+  if (tidy?.filedGoals) tidyParts.push(`Filed ${tidy.filedGoals} finished ${tidy.filedGoals === 1 ? 'goal' : 'goals'} as done`)
+  if (tidy?.closedWorkspaces) tidyParts.push(`${tidyParts.length ? 'closed' : 'Closed'} ${tidy.closedWorkspaces} quiet ${tidy.closedWorkspaces === 1 ? 'workspace' : 'workspaces'}`)
+
+  return (
+    <>
+      {workspace.closed ? (
+        <p className={cn(LINE, 'mb-1.5')} data-slot="ws-closed">
+          <span className={LINE_KEY}>Closed</span>
+          {workspace.closed.reason}. Reopen to return it to your active workspaces.
+          <button type="button" className={LINK} disabled={updateManager.isPending} onClick={reopen} data-slot="ws-reopen">Reopen</button>
+        </p>
+      ) : null}
+      {workspace.inactive ? (
+        <p className={cn(LINE, 'mb-1.5')} data-slot="ws-paused">
+          <span className={LINE_KEY}>Paused</span>
+          Since {clock(workspace.inactive.since)}: running tasks finish, nothing new starts.
+          <button type="button" className={LINK} onClick={() => setActive.mutate({ id: workspace.id, active: true })}>Resume</button>
+        </p>
+      ) : null}
+      {!workspace.closed && tidy && tidyParts.length > 0 ? (
+        <p className={cn(LINE, 'mb-1.5 text-meta')} data-slot="ws-tidy-note">
+          <span>{tidyParts.join(' and ')}. Reopen any with one click.</span>
+          {tidy.filedGoals > 0 ? (
+            <Link to={doneGoalsPath(workspace.id)} className={LINK} data-slot="ws-tidy-done">See the done goals</Link>
+          ) : null}
+          {tidy.closedWorkspaces > 0 ? (
+            <button type="button" className={LINK} onClick={() => openClosedWorkspacesSection()} data-slot="ws-tidy-closed">Closed workspaces</button>
+          ) : null}
+        </p>
+      ) : null}
+      <p className={cn(LINE, 'mb-1.5')} data-slot="ws-changed">
+        <span className={LINE_KEY}>{seenAt ? `Since you looked at ${clock(seenAt)}` : 'Today'}</span>
+        {changes.length ? (
+          <>
+            <button type="button" className={LINK} aria-expanded={listOpen} onClick={() => setListOpen((open) => !open)} data-slot="ws-changes">
+              {changesSentence(changes)}
+            </button>
+            <button type="button" className="text-meta text-muted-foreground hover:text-foreground max-sm:basis-full max-sm:text-left" onClick={onSeen} data-slot="ws-seen">Mark as seen</button>
+          </>
+        ) : (
+          <span className="text-soft-foreground">nothing new.</span>
+        )}
+      </p>
+      {listOpen && changes.length ? <ChangeList workspaceId={workspace.id} changes={changes} /> : null}
+      {needGoals.length || ownItems.length ? (
+        <p className={cn(LINE, 'mb-1.5')} data-slot="ws-needs">
+          <span className={cn(LINE_KEY, 'text-pending-strong')}>Needs you</span>
+          {needGoals.slice(0, 2).map((goal, index) => (
+            <span key={goal.id}>
+              <Link to={goalPath(workspace.id, goal.id)} className={LINK}>{goal.title}</Link>
+              {index < Math.min(needGoals.length, 2) - 1 ? ',' : ''}
+            </span>
+          ))}
+          {needGoals.length > 2 ? <span className="text-soft-foreground">and {count(needGoals.length - 2, 'more', 'more')}</span> : null}
+          {ownItems.length ? (
+            <>
+              {needGoals.length ? <span aria-hidden="true">·</span> : null}
+              {/* Its questions and approvals are answered on Now, filtered to this workspace. */}
+              <Link to={`${NEW_VIEW_NOW}?ws=${encodeURIComponent(workspace.id)}`} className={LINK}>
+                {count(ownItems.length, 'thing')} waiting in the workspace chat
+              </Link>
+            </>
+          ) : null}
+        </p>
+      ) : (
+        <p className={cn(LINE, 'mb-1.5')} data-slot="ws-needs">
+          <b className="font-semibold text-foreground">Nothing needs you.</b>
+        </p>
+      )}
+    </>
+  )
+}
+
+function ChangeList({ workspaceId, changes }: { workspaceId: string; changes: readonly Change[] }) {
+  return (
+    <ul data-slot="ws-change-list" className="mb-2 flex flex-col rounded-xl border border-border bg-card py-1">
+      {changes.map(({ key, at, goal, task }) => (
+        <li key={key}>
+          <Link to={newViewTaskPath(task.projectId, task.runId)} className="flex items-center gap-2.5 px-3 py-1.5 text-ui hover:bg-muted">
+            <span className="w-14 shrink-0 text-meta text-soft-foreground tabular-nums">{clock(at)}</span>
+            <StatusDot tone={STATE_TONE[task.taskState as keyof typeof STATE_TONE] ?? 'neutral'} pulse={task.taskState === 'in_progress'} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">{task.title}</span>
+              <span className="block truncate text-meta text-soft-foreground">{goal.title}</span>
+            </span>
+          </Link>
+        </li>
+      ))}
+      <li className="px-3 pt-1 pb-1.5 text-meta text-soft-foreground">
+        Goals keep their own history: <Link to={goalPath(workspaceId, changes[0]!.goal.id)} className={LINK}>open {changes[0]!.goal.title}</Link>
+      </li>
+    </ul>
+  )
+}
+
+// ---- the say line -----------------------------------------------------------------------------
+
+type Card =
+  | { state: 'open'; text: string; spec: SaySpec; armed?: boolean; adjusting?: boolean; busy?: boolean }
+  | { state: 'done'; text: string; result: string; open?: { to: string; label: string } }
+  | { state: 'asked'; text: string; askedAt: number; floor: number | null }
+
+const KINDS: { kind: SayKind; label: string; icon: ReactNode }[] = [
+  { kind: 'goal', label: 'Goal', icon: <TargetIcon className="size-3" aria-hidden="true" /> },
+  { kind: 'routine', label: 'Routine', icon: <RepeatIcon className="size-3" aria-hidden="true" /> },
+  { kind: 'task', label: 'One-off task', icon: <PlayIcon className="size-3" aria-hidden="true" /> },
+  { kind: 'ask', label: 'Just ask', icon: <MessageSquareIcon className="size-3" aria-hidden="true" /> },
+]
+
+const QUICK_TASKS = 'Quick tasks'
+const NEW_RECURRING_GOAL = '__new_goal__'
+
+function findFittingGoalForSay(goals: readonly GoalSummary[], name: string, prompt: string): GoalSummary | undefined {
+  const active = goals.filter((g) => g.status !== 'done' && g.title !== QUICK_TASKS)
+  if (active.length === 0) return undefined
+  const wordsOf = (s: string) =>
+    new Set(
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]+/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4),
+    )
+  const rWords = wordsOf(`${name} ${prompt}`)
+  const norm = `${name} ${prompt}`.toLowerCase()
+  let best: { goal: GoalSummary; score: number } | undefined
+  for (const goal of active) {
+    const tWords = wordsOf(goal.title)
+    const pWords = wordsOf(goal.purpose ?? '')
+    let score = 0
+    for (const w of rWords) {
+      if (tWords.has(w)) score += 3
+      else if (pWords.has(w)) score += 1
+    }
+    const nt = goal.title.trim().toLowerCase()
+    if (nt.length >= 4 && norm.includes(nt)) score += 5
+    if (score >= 5 && (!best || score > best.score)) best = { goal, score }
+  }
+  return best?.goal
+}
+
+function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects: readonly SayProject[] }) {
+  const [text, setText] = useState('')
+  const [card, setCard] = useState<Card | null>(null)
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [routineGoalId, setRoutineGoalId] = useState<string>(NEW_RECURRING_GOAL)
+  const updateManager = useUpdateManager(workspace.id)
+  const goals = useGoals(workspace.id).data?.goals
+  const runsIndex = useRunsIndex()
+  // Loaded before a question is asked, so its reply is told apart from the chat's history.
+  const chat = useManagerChat(workspace.id)
+
+  const ask = async (said: string) => {
+    const floor = chat.isSuccess ? (chat.messages.at(-1)?.seq ?? -1) : null
+    setCard({ state: 'asked', text: said, askedAt: Date.now(), floor })
+    try {
+      await sendManagerMessage(workspace.id, said, undefined, undefined, workspace.inactive ? { reactivate: true } : undefined)
+    } catch (error) {
+      setCard(null)
+      setText(said)
+      toast(error instanceof Error ? error.message : 'Could not send it to the workspace.', { tone: 'danger' })
+    }
+  }
+
+  const submit = () => {
+    const said = text.trim()
+    if (!said) return
+    setText('')
+    const kind = sayKind(said)
+    if (kind === 'ask') void ask(said)
+    else {
+      const nextSpec = saySpec(said, kind, projects)
+      if (nextSpec.kind === 'routine') {
+        const fit = findFittingGoalForSay(goals ?? [], nextSpec.routine.name, nextSpec.routine.prompt)
+        setRoutineGoalId(fit?.id ?? NEW_RECURRING_GOAL)
+      }
+      setCard({ state: 'open', text: said, spec: nextSpec })
+    }
+  }
+
+  const setOpen = (patch: Partial<Extract<Card, { state: 'open' }>>) =>
+    setCard((current) => (current?.state === 'open' ? { ...current, ...patch } : current))
+
+  const refreshGoals = () => queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
+
+  const confirm = async () => {
+    if (card?.state !== 'open') return
+    const { spec, text: said } = card
+    if (spec.kind === 'routine' && !card.armed) {
+      setOpen({ armed: true })
+      return
+    }
+    setOpen({ busy: true })
+    try {
+      if (spec.kind === 'goal') {
+        const { goal } = await createGoal(workspace.id, { title: spec.goal.title, kind: spec.goal.kind, purpose: said })
+        // Its manager plans the first step from what the user said (prototype: "It has its own chat now").
+        void sendGoalMessage(workspace.id, goal.id, { text: said }).catch(() => undefined)
+        await refreshGoals()
+        setCard({ state: 'done', text: said, result: `Started the goal “${goal.title}”. It has its own chat now.`, open: { to: goalPath(workspace.id, goal.id), label: 'Open' } })
+      } else if (spec.kind === 'routine') {
+        const prevIds = new Set(workspace.jobs.map((j) => j.id))
+        const jobs = workspace.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled }))
+        const updated = await updateManager.mutateAsync({ jobs: [...jobs, { name: spec.routine.name, prompt: spec.routine.prompt, everyMinutes: spec.routine.everyMinutes, enabled: true }] })
+        const addedJob = updated.jobs.find((j) => !prevIds.has(j.id)) ?? updated.jobs.at(-1)
+        const existingGoal = routineGoalId !== NEW_RECURRING_GOAL ? goals?.find((g) => g.id === routineGoalId && g.status !== 'done') : undefined
+        const targetGoal = existingGoal ?? (await createGoal(workspace.id, {
+          title: spec.routine.name,
+          kind: 'ongoing',
+          purpose: `Runs “${spec.routine.name}” and keeps its results in one place.`,
+        })).goal
+        if (addedJob) {
+          await linkRoutineToGoal(workspace.id, targetGoal.id, { kind: 'manager-job', jobId: addedJob.id }).catch(() => undefined)
+        }
+        await refreshGoals()
+        const when = INTERVALS.find((interval) => interval.minutes === spec.routine.everyMinutes)?.label ?? spec.routine.when
+        setCard({
+          state: 'done',
+          text: said,
+          result: existingGoal
+            ? `Added the routine “${spec.routine.name}” to “${targetGoal.title}”, on. ${when}.`
+            : `Started the recurring goal “${targetGoal.title}” with this routine, on. ${when}.`,
+          open: { to: goalPath(workspace.id, targetGoal.id), label: 'Open goal' },
+        })
+      } else if (spec.kind === 'task') {
+        const projectId = spec.task.projectId
+        if (!projectId) throw new Error('This workspace has no project to run a task in.')
+        const prTask = classifyNewViewPrTask(spec.task.workflow, said)
+        const existing = prTask
+          ? findExistingPrRun(runsIndex.data?.runs ?? [], projectId, prTask.prNumber, prTask.kind)
+          : undefined
+        if (prTask && existing) {
+          await continueExistingPrRun(projectId, existing.id, said)
+          await refreshGoals()
+          setCard({
+            state: 'done',
+            text: said,
+            result: `Continued the existing ${prTask.kind} task for PR #${prTask.prNumber}.`,
+            open: { to: newViewTaskPath(projectId, existing.id), label: 'Open' },
+          })
+          return
+        }
+        const created = await unwrap(
+          await cez.api.v1.p[':projectId'].runs.$post({ param: { projectId: encodeURIComponent(projectId) }, json: { workflow: spec.task.workflow, task: said } }),
+          `/p/${projectId}/runs`,
+        )
+        const run = 'runs' in created ? created.runs[0] : created
+        // The run exists now: a failure to file it must not offer a retry that starts a second one.
+        let filed = false
+        try {
+          const quick = goals?.find((goal) => goal.title === QUICK_TASKS && goal.status !== 'done')
+            ?? (await createGoal(workspace.id, { title: QUICK_TASKS, kind: 'ongoing', purpose: 'Small one-off tasks you asked for.' })).goal
+          if (run) await linkTaskToGoal(workspace.id, quick.id, { projectId, runId: run.id })
+          filed = true
+        } catch {
+          // Reported in the result line below.
+        }
+        await refreshGoals()
+        const project = projects.find((candidate) => candidate.id === projectId)?.name ?? projectId
+        setCard({
+          state: 'done',
+          text: said,
+          result: filed
+            ? `Started the task “${spec.task.title}” in ${project}, filed under ${QUICK_TASKS}.`
+            : `Started the task “${spec.task.title}” in ${project}. It could not be filed under ${QUICK_TASKS}.`,
+          ...(run ? { open: { to: newViewTaskPath(projectId, run.id), label: 'Open' } } : {}),
+        })
+      }
+    } catch (error) {
+      setOpen({ busy: false, armed: false })
+      toast(error instanceof Error ? error.message : 'That did not work. Try again.', { tone: 'danger' })
+    }
+  }
+
+  const switchKind = (kind: SayKind) => {
+    if (card?.state !== 'open') return
+    if (kind === 'ask') void ask(card.text)
+    else {
+      const nextSpec = saySpec(card.text, kind, projects)
+      if (nextSpec.kind === 'routine') {
+        const fit = findFittingGoalForSay(goals ?? [], nextSpec.routine.name, nextSpec.routine.prompt)
+        setRoutineGoalId(fit?.id ?? NEW_RECURRING_GOAL)
+      }
+      setCard({ state: 'open', text: card.text, spec: nextSpec })
+    }
+  }
+
+  const adjust = () => {
+    if (card?.state !== 'open') return
+    if (card.spec.kind === 'goal') {
+      const query = new URLSearchParams({ title: card.spec.goal.title, kind: card.spec.goal.kind, purpose: card.text })
+      navigate(`${newGoalPath(workspace.id)}?${query}`)
+      return
+    }
+    setOpen({ adjusting: !card.adjusting, armed: false })
+  }
+
+  const suggestions = useMemo(() => saySuggestions(goals ?? [], projects, [QUICK_TASKS]), [goals, projects])
+  const showExamples = !text && !card && suggestions.length > 0
+
+  return (
+    <div data-slot="ws-say" className="mt-3">
+      <div className="rounded-[14px] border border-border bg-card focus-within:border-primary/55">
+        <textarea
+          id="ws-say-input"
+          rows={2}
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              submit()
+            }
+          }}
+          aria-label="Say what you want"
+          placeholder="Say what you want: something to get done, something to do regularly, or a question"
+          className="block w-full resize-none border-0 bg-transparent px-4 pt-3 pb-1 text-[15px] leading-normal text-foreground outline-none placeholder:text-soft-foreground"
+        />
+        <div className="flex items-center gap-2.5 px-2.5 pt-1.5 pb-2">
+          <span className="flex min-w-0 items-center gap-1.5 text-meta text-soft-foreground">
+            <SparklesIcon className="size-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">A goal, a routine or a task comes back as a preview you confirm.</span>
+          </span>
+          <span className="flex-1" />
+          <Button asChild variant="ghost" size="sm">
+            <Link to={newGoalPath(workspace.id)} data-slot="ws-new-goal">New goal page</Link>
+          </Button>
+          <Button size="icon-sm" aria-label="Send" onClick={submit} disabled={!text.trim()}>
+            <SendIcon aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+      <WorkspaceHint workspace={workspace} />
+      {showExamples ? (
+        <p className="mt-2 flex flex-wrap gap-1.5" data-slot="ws-say-examples">
+          {suggestions.map((example) => (
+            <button
+              key={example}
+              type="button"
+              className="rounded-full border border-border px-2.5 py-1 text-meta text-muted-foreground hover:bg-muted hover:text-foreground"
+              onClick={() => {
+                setText(example)
+                document.getElementById('ws-say-input')?.focus()
+              }}
+            >
+              {example}
+            </button>
+          ))}
+        </p>
+      ) : null}
+      {card ? (
+        <div className="mt-2.5 flex flex-col gap-1.5" data-slot="ws-say-thread">
+          <p className="self-end rounded-xl bg-muted px-3 py-1.5 text-ui">{card.text}</p>
+          {card.state === 'open' ? (
+            <PreviewCard
+              card={card}
+              projects={projects}
+              goals={goals ?? []}
+              routineGoalId={routineGoalId}
+              onRoutineGoalChange={setRoutineGoalId}
+              onKind={switchKind}
+              onConfirm={() => void confirm()}
+              onAdjust={adjust}
+              onDrop={() => setCard(null)}
+              onChange={(spec) => setOpen({ spec })}
+            />
+          ) : card.state === 'done' ? (
+            <div className="flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-ui text-muted-foreground" data-slot="ws-say-done">
+              <CheckCircle2Icon className="size-3.5 shrink-0 text-success" aria-hidden="true" />
+              <span className="flex-1">{card.result}</span>
+              {card.open ? (
+                <Link to={card.open.to} className="inline-flex items-center gap-0.5 text-meta font-semibold text-foreground hover:underline">
+                  {card.open.label}
+                  <ChevronRightIcon className="size-3" aria-hidden="true" />
+                </Link>
+              ) : null}
+            </div>
+          ) : (
+            <AskReply key={card.askedAt} workspaceId={workspace.id} text={card.text} floor={card.floor} />
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function PreviewCard({
+  card,
+  projects,
+  goals,
+  routineGoalId,
+  onRoutineGoalChange,
+  onKind,
+  onConfirm,
+  onAdjust,
+  onDrop,
+  onChange,
+}: {
+  card: Extract<Card, { state: 'open' }>
+  projects: readonly SayProject[]
+  goals: readonly GoalSummary[]
+  routineGoalId: string
+  onRoutineGoalChange: (goalId: string) => void
+  onKind: (kind: SayKind) => void
+  onConfirm: () => void
+  onAdjust: () => void
+  onDrop: () => void
+  onChange: (spec: SaySpec) => void
+}) {
+  const { spec } = card
+  const projectName = (id: string | null) => projects.find((project) => project.id === id)?.name ?? id ?? 'no project'
+  const activeGoals = goals.filter((g) => g.status !== 'done' && g.title !== QUICK_TASKS)
+  const chosenGoal = routineGoalId !== NEW_RECURRING_GOAL ? activeGoals.find((g) => g.id === routineGoalId) : undefined
+  let title = ''
+  let body: ReactNode = null
+  let yes = ''
+  if (spec.kind === 'goal') {
+    title = spec.goal.title
+    body = `${spec.goal.kind === 'ongoing' ? 'Recurring' : 'One-off'} goal, with its own chat, tasks and routines. Its manager plans the first step and asks you when it needs to.`
+    yes = 'Start goal'
+  } else if (spec.kind === 'routine') {
+    title = chosenGoal ? `${spec.routine.name} (in “${chosenGoal.title}”)` : spec.routine.name
+    const when = INTERVALS.find((interval) => interval.minutes === spec.routine.everyMinutes)?.label ?? spec.routine.when
+    body = chosenGoal
+      ? `${when}, the workspace’s manager does this and reports in its chat. Routines always live inside a goal — this fits “${chosenGoal.title}”.`
+      : `${when}, the workspace’s manager does this and reports in its chat. Routines always live inside a goal, so it starts a recurring goal of its own.`
+    yes = card.armed ? 'Press again to turn it on' : chosenGoal ? `Add to “${chosenGoal.title}”` : 'Start a recurring goal'
+  } else if (spec.kind === 'task') {
+    title = spec.task.title
+    body = (
+      <>
+        One task, <span className="font-mono">{spec.task.workflow}</span> in <span className="font-mono">{projectName(spec.task.projectId)}</span>, filed under {QUICK_TASKS}. It ends at review, as usual.
+      </>
+    )
+    yes = 'Start task'
+  }
+  const field = 'h-8 rounded-md border border-border bg-background px-2 text-ui'
+  return (
+    <div data-slot="ws-say-card" className="rounded-xl border border-border bg-card px-3 py-2.5 text-ui">
+      <p className="mb-1.5 text-meta text-soft-foreground">I’d make this a</p>
+      <div role="radiogroup" aria-label="Make it a" className="mb-2 inline-flex flex-wrap rounded-lg border border-border p-0.5">
+        {KINDS.map(({ kind, label, icon }) => (
+          <button
+            key={kind}
+            type="button"
+            role="radio"
+            aria-checked={spec.kind === kind}
+            onClick={() => onKind(kind)}
+            className={cn('inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-meta', spec.kind === kind ? 'bg-muted font-semibold text-foreground' : 'text-muted-foreground hover:text-foreground')}
+          >
+            {icon}
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className="mb-0.5 font-semibold">{title}</p>
+      <p className="mb-2.5 text-meta text-muted-foreground">{body}</p>
+      {card.adjusting && spec.kind === 'routine' ? (
+        <div className="mb-2.5 flex flex-wrap items-center gap-2">
+          <input
+            aria-label="Routine name"
+            className={cn(field, 'min-w-0 flex-1')}
+            value={spec.routine.name}
+            maxLength={80}
+            onChange={(event) => onChange({ ...spec, routine: { ...spec.routine, name: event.target.value } })}
+          />
+          <select
+            aria-label="How often"
+            className={field}
+            value={spec.routine.everyMinutes}
+            onChange={(event) => onChange({ ...spec, routine: { ...spec.routine, everyMinutes: Number(event.target.value) } })}
+          >
+            {(INTERVALS.some((interval) => interval.minutes === spec.routine.everyMinutes) ? INTERVALS : [{ minutes: spec.routine.everyMinutes, label: spec.routine.when }, ...INTERVALS]).map((interval) => (
+              <option key={interval.minutes} value={interval.minutes}>{interval.label}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Goal for routine"
+            className={field}
+            value={routineGoalId}
+            onChange={(event) => onRoutineGoalChange(event.target.value)}
+          >
+            {activeGoals.map((g) => (
+              <option key={g.id} value={g.id}>{g.title}</option>
+            ))}
+            <option value={NEW_RECURRING_GOAL}>A new recurring goal for it</option>
+          </select>
+        </div>
+      ) : null}
+      {card.adjusting && spec.kind === 'task' && projects.length > 1 ? (
+        <div className="mb-2.5 flex items-center gap-2">
+          <label className="text-meta text-muted-foreground" htmlFor="ws-say-project">Project</label>
+          <select id="ws-say-project" className={field} value={spec.task.projectId ?? ''} onChange={(event) => onChange({ ...spec, task: { ...spec.task, projectId: event.target.value } })}>
+            {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </select>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant={card.armed ? 'contrast' : 'primary'} onClick={onConfirm} disabled={card.busy || (spec.kind === 'routine' && !spec.routine.name.trim()) || (spec.kind === 'task' && !spec.task.projectId)} data-slot="ws-say-yes">
+          {yes}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onAdjust} data-slot="ws-say-adjust">{card.adjusting ? 'Done adjusting' : 'Adjust'}</Button>
+        <button type="button" className="text-meta text-muted-foreground hover:text-foreground" onClick={onDrop}>Not now</button>
+      </div>
+    </div>
+  )
+}
+
+/** A question goes to the workspace's manager; its answer shows here, in place, and in the chat. */
+function AskReply({ workspaceId, text, floor }: { workspaceId: string; text: string; floor: number | null }) {
+  const { messages } = useManagerChat(workspaceId)
+  const replyText = askReplyText(messages, text, floor)
+  return (
+    <div data-slot="ws-say-reply" className="rounded-xl border border-border bg-card px-3 py-2.5 text-ui">
+      {replyText ? (
+        <Markdown>{replyText}</Markdown>
+      ) : (
+        <p className="text-muted-foreground">Asking the workspace…</p>
+      )}
+      <Link to={`/manager/${encodeURIComponent(workspaceId)}`} className="mt-1.5 inline-flex items-center gap-0.5 text-meta text-muted-foreground hover:text-foreground">
+        Continue in the workspace chat
+        <ChevronRightIcon className="size-3" aria-hidden="true" />
+      </Link>
+    </div>
+  )
+}
+
+type ChatLine = { kind: string; seq: number; text?: string }
+
+/**
+ * The reply to the question `text`. `floor` is the chat's last seq when it was asked, so an earlier
+ * identical question is not this one; asked before the chat loaded (null), the newest match is.
+ */
+export function askReplyText(messages: readonly ChatLine[], text: string, floor: number | null): string {
+  const asked = messages.filter((message) => message.kind === 'user' && message.text === text)
+  const mine = floor === null ? asked.at(-1) : asked.find((message) => message.seq > floor)
+  const reply = mine ? messages.find((message) => message.kind === 'assistant' && message.seq > mine.seq) : undefined
+  return reply?.text ?? ''
+}
+
+// ---- settings chips ---------------------------------------------------------------------------
+
+const MERGES = { card: 'as a card', chip: 'as a chip', off: 'don’t propose' } as const
+const NOTIFY = { decisions: 'decisions', everything: 'everything', off: 'off' } as const
+
+function SettingsRow({ workspace }: { workspace: ManagerSummary }) {
+  const settings = workspaceSettingsPath(workspace.id)
+  const agent = workspace.activeAgent
+    ? 'on backup'
+    : (PROVIDER_LABELS as Record<string, string>)[workspace.runner ?? 'claude'] ?? workspace.runner ?? 'Claude Code'
+  const routines = workspace.jobs.filter((job) => job.enabled).length
+  const chip = 'inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-meta text-foreground hover:bg-muted'
+  const item = (to: string, label: string, value: ReactNode, slot: string, warn = false) => (
+    <Link to={to} className={cn(chip, warn && 'border-pending/45 text-pending-strong')} data-slot={slot}>
+      <span className="text-soft-foreground">{label}</span>
+      {value}
+    </Link>
+  )
+  return (
+    <div data-slot="ws-settings-row" className="mt-[18px] flex flex-wrap gap-1.5 border-t border-border pt-3.5">
+      {item(`${settings}#projects`, 'Projects', workspace.projects === 'all' ? 'all' : workspace.connectedProjectIds.length, 'ws-set-projects')}
+      {item(`${settings}#agent`, 'Agent', agent, 'ws-set-agent', Boolean(workspace.activeAgent))}
+      {item(`${settings}#merges`, 'Merges', MERGES[workspace.mergeProposals ?? 'card'], 'ws-set-merges')}
+      {item(`${settings}#notify`, 'Notify', NOTIFY[workspace.notifyMode ?? 'decisions'], 'ws-set-notify')}
+      {routines ? item(routinesPath(workspace.id), 'Routines', routines, 'ws-set-routines') : null}
+      <Link to={settings} className={chip} data-slot="ws-set-all">
+        <SettingsIcon className="size-3" aria-hidden="true" />
+        All settings
+      </Link>
+    </div>
+  )
+}

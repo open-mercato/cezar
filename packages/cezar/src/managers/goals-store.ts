@@ -1,0 +1,736 @@
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { z } from 'zod';
+import {
+  MANAGER_MEMORY_LIMITS,
+  goalSchema,
+  managerMessageSchema,
+  routineIdOf,
+  type CreateGoalInput,
+  type Goal,
+  type GoalRoutineRef,
+  type LinkGoalRoutineInput,
+  type LinkGoalTaskInput,
+  type ManagerMemoryResponse,
+  type ManagerMessage,
+  type ManagerMessagesResponse,
+  type PutManagerMemoryInput,
+  type UpdateGoalInput,
+} from '@open-mercato/cezar-contract';
+import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
+import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
+import { atomicWriteJsonSync } from '../workspace/config.ts';
+import {
+  memoryBytes,
+  readMemory,
+  removeMemoryEntry,
+  setMemoryEntry,
+  writeMemory,
+  type MemoryRefusal,
+} from './memory.ts';
+
+/**
+ * Persistent goals per workspace (manager):
+ * - `~/.cezar/managers/<managerId>/goals.json`
+ * - `~/.cezar/managers/<managerId>/goals/<goalId>/memory.json`
+ * - `~/.cezar/managers/<managerId>/goals/<goalId>/chat.ndjson`
+ *
+ * Zero-config & additive-zod: missing files read as empty; unknown keys survive round trips;
+ * a corrupt file is preserved aside rather than crashing boot or losing data.
+ */
+
+const goalsFileSchema = z
+  .object({
+    version: z.number().int().optional(),
+    goals: z.array(z.unknown()).catch([]),
+  })
+  .passthrough();
+
+interface GoalRow {
+  raw: Record<string, unknown>;
+  goal?: Goal;
+}
+
+function mergeGoalRow(row: GoalRow): Record<string, unknown> {
+  if (!row.goal) return row.raw;
+  const extras = Object.fromEntries(Object.entries(row.raw).filter(([key]) => !(key in goalSchema.shape)));
+  return { ...extras, ...row.goal };
+}
+
+/** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
+export const GOAL_TASK_REFS_MAX = 2000;
+export const GOAL_ROUTINE_REFS_MAX = 500;
+export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
+
+function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
+  const base = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .replace(/-+$/, '') || 'goal';
+  if (!existingIds.has(base)) return base;
+  for (let i = 0; i < 16; i += 1) {
+    const candidate = `${base.slice(0, 55)}-${randomBytes(3).toString('hex')}`;
+    if (!existingIds.has(candidate)) return candidate;
+  }
+  return `goal-${randomBytes(6).toString('hex')}`;
+}
+
+const goalSessionSchema = z.object({
+  sessionId: z.string().optional(),
+  sessionKey: z.string().optional(),
+});
+export type GoalSessionState = z.infer<typeof goalSessionSchema>;
+
+export class GoalsStore {
+  private readonly warned = new Set<string>();
+  private readonly secrets = collectSecretValues();
+  /** In-memory live streaming messages keyed by `<managerId>\0<goalId>\0<messageId>`. */
+  private readonly live = new Map<string, ManagerMessage>();
+
+  constructor(
+    private readonly warn: (message: string) => void = (message) => console.warn(message),
+    /** Every write to a workspace's goals (create, edit, done, task and routine links, delete): the
+     *  server turns it into a `goal-change` workspace event so open goal pages refresh. */
+    private readonly onChange?: (managerId: string) => void,
+  ) {}
+
+  private liveKey(managerId: string, goalId: string, messageId: string): string {
+    return `${managerId}\0${goalId}\0${messageId}`;
+  }
+
+  private livePrefix(managerId: string, goalId: string): string {
+    return `${managerId}\0${goalId}\0`;
+  }
+
+  private sessionPath(managerId: string, goalId: string): string {
+    return join(this.goalDir(managerId, goalId), 'session.json');
+  }
+
+  private warnOnce(message: string): void {
+    if (this.warned.has(message)) return;
+    this.warned.add(message);
+    this.warn(message);
+  }
+
+  private managerDir(managerId: string): string {
+    return join(managersDir(), managerId);
+  }
+
+  private goalsPath(managerId: string): string {
+    return join(this.managerDir(managerId), 'goals.json');
+  }
+
+  goalDir(managerId: string, goalId: string): string {
+    return join(this.managerDir(managerId), 'goals', goalId);
+  }
+
+  private chatPath(managerId: string, goalId: string): string {
+    return join(this.goalDir(managerId, goalId), 'chat.ndjson');
+  }
+
+  private ensureDir(dir: string): void {
+    assertCezarHomeWriteIsSandboxed(dir);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // best effort on filesystems without POSIX modes
+    }
+  }
+
+  private readRows(managerId: string): { file: Record<string, unknown>; rows: GoalRow[]; corrupt: boolean } {
+    const path = this.goalsPath(managerId);
+    if (!existsSync(path)) return { file: { version: 1 }, rows: [], corrupt: false };
+    let parsed: z.infer<typeof goalsFileSchema>;
+    try {
+      parsed = goalsFileSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+    } catch {
+      this.warnOnce(`[cezar] ${path} is unreadable; goals start empty`);
+      return { file: { version: 1 }, rows: [], corrupt: true };
+    }
+    const { goals, ...file } = parsed;
+    const rows = goals.flatMap((entry): GoalRow[] => {
+      if (typeof entry !== 'object' || entry === null) return [];
+      const result = goalSchema.safeParse(entry);
+      if (!result.success) this.warnOnce(`[cezar] ${path}: skipped an invalid goal entry`);
+      return [{ raw: entry as Record<string, unknown>, ...(result.success ? { goal: result.data } : {}) }];
+    });
+    return { file: { version: 1, ...file }, rows, corrupt: false };
+  }
+
+  list(managerId: string): Goal[] {
+    return this.readRows(managerId).rows.flatMap((row) => (row.goal ? [row.goal] : []));
+  }
+
+  get(managerId: string, goalId: string): Goal | undefined {
+    return this.list(managerId).find((goal) => goal.id === goalId);
+  }
+
+  mutate(managerId: string, change: (goals: Goal[]) => Goal[]): Goal[] {
+    const { file, rows, corrupt } = this.readRows(managerId);
+    const path = this.goalsPath(managerId);
+    if (corrupt && existsSync(path)) renameSync(path, `${path}.corrupt-${Date.now()}`);
+    this.ensureDir(this.managerDir(managerId));
+    const invalid = rows.filter((row) => !row.goal);
+    const byId = new Map(rows.flatMap((row) => (row.goal ? [[row.goal.id, row] as const] : [])));
+    const next = change(rows.flatMap((row) => (row.goal ? [row.goal] : [])));
+    atomicWriteJsonSync(path, {
+      ...file,
+      version: 1,
+      goals: [...next.map((goal) => mergeGoalRow({ raw: byId.get(goal.id)?.raw ?? {}, goal })), ...invalid.map(mergeGoalRow)],
+    });
+    this.onChange?.(managerId);
+    return next;
+  }
+
+  create(managerId: string, input: CreateGoalInput, at: string): Goal {
+    let created!: Goal;
+    this.mutate(managerId, (goals) => {
+      const existingIds = new Set(goals.map((g) => g.id));
+      const id = makeGoalId(input.title, existingIds);
+      created = {
+        id,
+        managerId,
+        title: input.title.trim(),
+        ...(input.purpose?.trim() ? { purpose: input.purpose.trim() } : {}),
+        kind: input.kind ?? 'once',
+        status: 'active',
+        ...(input.projects && input.projects.length > 0 ? { projects: [...new Set(input.projects)] } : {}),
+        ...(input.settings ? { settings: input.settings } : {}),
+        taskRefs: [],
+        routineRefs: [],
+        createdAt: at,
+        updatedAt: at,
+      };
+      return [...goals, created];
+    });
+    return created;
+  }
+
+  update(managerId: string, goalId: string, input: UpdateGoalInput, at: string): Goal | undefined {
+    let updated: Goal | undefined;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const { purpose: _prevPurpose, projects: _prevProjects, settings: _prevSettings, checklist: _prevChecklist, ...base } = goal;
+        const nextPurpose =
+          input.purpose === null
+            ? undefined
+            : input.purpose !== undefined
+              ? input.purpose.trim() || undefined
+              : goal.purpose;
+        const nextProjects =
+          input.projects === null
+            ? undefined
+            : input.projects !== undefined
+              ? input.projects.length > 0
+                ? [...new Set(input.projects)]
+                : undefined
+              : goal.projects;
+        const mergedSettings =
+          input.settings !== undefined ? { ...(goal.settings ?? {}), ...input.settings } : goal.settings;
+        const nextChecklist =
+          input.checklist === null
+            ? undefined
+            : input.checklist !== undefined
+              ? input.checklist
+              : goal.checklist;
+        updated = {
+          ...base,
+          ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+          ...(nextPurpose !== undefined ? { purpose: nextPurpose } : {}),
+          ...(input.kind !== undefined ? { kind: input.kind } : {}),
+          ...(nextProjects !== undefined ? { projects: nextProjects } : {}),
+          ...(mergedSettings && Object.keys(mergedSettings).length > 0 ? { settings: mergedSettings } : {}),
+          ...(nextChecklist ? { checklist: nextChecklist } : {}),
+          updatedAt: at,
+        };
+        return updated;
+      }),
+    );
+    return updated;
+  }
+
+  /** Merge `fromGoalId` into `targetGoalId`: move all tasks and routines, mark `fromGoalId` done, and note both chats. */
+  merge(
+    managerId: string,
+    fromGoalId: string,
+    targetGoalId: string,
+    at: string,
+  ): { merged: Goal; target: Goal; movedTasks: number; movedRoutines: number } | undefined {
+    if (fromGoalId === targetGoalId) return undefined;
+    let merged: Goal | undefined;
+    let target: Goal | undefined;
+    let movedTasks = 0;
+    let movedRoutines = 0;
+    this.mutate(managerId, (goals) => {
+      const from = goals.find((g) => g.id === fromGoalId);
+      const into = goals.find((g) => g.id === targetGoalId);
+      if (!from || !into) return goals;
+      const existingTasks = new Set(into.taskRefs.map((r) => `${r.projectId}/${r.runId}`));
+      const nextTasks = [...into.taskRefs];
+      for (const ref of from.taskRefs) {
+        const key = `${ref.projectId}/${ref.runId}`;
+        if (!existingTasks.has(key) && nextTasks.length < GOAL_TASK_REFS_MAX) {
+          existingTasks.add(key);
+          nextTasks.push(ref);
+          movedTasks += 1;
+        }
+      }
+      const existingRoutines = new Set(into.routineRefs.map((r) => routineIdOf(r)));
+      const nextRoutines = [...into.routineRefs];
+      for (const ref of from.routineRefs) {
+        const key = routineIdOf(ref);
+        if (!existingRoutines.has(key) && nextRoutines.length < GOAL_ROUTINE_REFS_MAX) {
+          existingRoutines.add(key);
+          nextRoutines.push(ref);
+          movedRoutines += 1;
+        }
+      }
+      const nextProjects = [...new Set([...(into.projects ?? []), ...(from.projects ?? [])])];
+      target = {
+        ...into,
+        ...(nextProjects.length > 0 ? { projects: nextProjects } : {}),
+        taskRefs: nextTasks,
+        routineRefs: nextRoutines,
+        updatedAt: at,
+      };
+      const { pausedAt: _pausedAt, ...fromBase } = from;
+      merged = {
+        ...fromBase,
+        status: 'done',
+        doneAt: at,
+        taskRefs: [],
+        routineRefs: [],
+        updatedAt: at,
+      };
+      return goals.map((g) => (g.id === fromGoalId ? merged! : g.id === targetGoalId ? target! : g));
+    });
+    if (!merged || !target) return undefined;
+    this.appendQuietNote(managerId, merged.id, `Merged into “${target.title}”.`, at);
+    this.appendQuietNote(
+      managerId,
+      target.id,
+      `“${merged.title}” merged in: ${movedTasks} ${movedTasks === 1 ? 'task' : 'tasks'}${movedRoutines ? ` and ${movedRoutines} ${movedRoutines === 1 ? 'routine' : 'routines'}` : ''} moved here.`,
+      at,
+    );
+    return { merged, target, movedTasks, movedRoutines };
+  }
+
+  remove(managerId: string, goalId: string): boolean {
+    let existed = false;
+    this.mutate(managerId, (goals) => {
+      const next = goals.filter((goal) => {
+        if (goal.id === goalId) {
+          existed = true;
+          return false;
+        }
+        return true;
+      });
+      return next;
+    });
+    if (existed) {
+      const prefix = this.livePrefix(managerId, goalId);
+      for (const key of this.live.keys()) {
+        if (key.startsWith(prefix)) this.live.delete(key);
+      }
+      const dir = this.goalDir(managerId, goalId);
+      if (existsSync(dir)) {
+        assertCezarHomeWriteIsSandboxed(dir);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    return existed;
+  }
+
+  /** Link a task to this goal; enforces at most one goal per task within a workspace. */
+  linkTask(managerId: string, goalId: string, input: LinkGoalTaskInput, at: string): Goal | typeof GOAL_LINKS_FULL | undefined {
+    let target: Goal | undefined;
+    let full = false;
+    this.mutate(managerId, (goals) => {
+      const goal = goals.find((candidate) => candidate.id === goalId);
+      if (!goal) return goals;
+      const linked = goal.taskRefs.some((ref) => ref.projectId === input.projectId && ref.runId === input.runId);
+      if (!linked && goal.taskRefs.length >= GOAL_TASK_REFS_MAX) {
+        full = true;
+        return goals;
+      }
+      return goals.map((goal) => {
+        const filtered = goal.taskRefs.filter(
+          (ref) => !(ref.projectId === input.projectId && ref.runId === input.runId),
+        );
+        if (goal.id !== goalId) {
+          return filtered.length === goal.taskRefs.length ? goal : { ...goal, taskRefs: filtered, updatedAt: at };
+        }
+        const existing = goal.taskRefs.find(
+          (ref) => ref.projectId === input.projectId && ref.runId === input.runId,
+        );
+        const taskRefs = existing
+          ? goal.taskRefs
+          : [...filtered, { projectId: input.projectId, runId: input.runId, linkedAt: at }];
+        target = { ...goal, taskRefs, updatedAt: at };
+        return target;
+      });
+    });
+    return full ? GOAL_LINKS_FULL : target;
+  }
+
+  unlinkTask(managerId: string, goalId: string, projectId: string, runId: string, at: string): Goal | undefined {
+    let target: Goal | undefined;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const taskRefs = goal.taskRefs.filter((ref) => !(ref.projectId === projectId && ref.runId === runId));
+        target = { ...goal, taskRefs, updatedAt: at };
+        return target;
+      }),
+    );
+    return target;
+  }
+
+  /** Link a manager job or project automation to this goal; unlinks from any other goal in this workspace. */
+  linkRoutine(managerId: string, goalId: string, input: LinkGoalRoutineInput, at: string): Goal | typeof GOAL_LINKS_FULL | undefined {
+    const rid = routineIdOf(input);
+    let target: Goal | undefined;
+    let full = false;
+    this.mutate(managerId, (goals) => {
+      const goal = goals.find((candidate) => candidate.id === goalId);
+      if (!goal) return goals;
+      if (!goal.routineRefs.some((ref) => routineIdOf(ref) === rid) && goal.routineRefs.length >= GOAL_ROUTINE_REFS_MAX) {
+        full = true;
+        return goals;
+      }
+      return goals.map((goal) => {
+        const filtered = goal.routineRefs.filter((ref) => routineIdOf(ref) !== rid);
+        if (goal.id !== goalId) {
+          return filtered.length === goal.routineRefs.length ? goal : { ...goal, routineRefs: filtered, updatedAt: at };
+        }
+        const existing = goal.routineRefs.find((ref) => routineIdOf(ref) === rid);
+        const newRef: GoalRoutineRef =
+          input.kind === 'manager-job'
+            ? { kind: 'manager-job', jobId: input.jobId, linkedAt: at }
+            : { kind: 'automation', projectId: input.projectId, automationId: input.automationId, linkedAt: at };
+        const routineRefs = existing ? goal.routineRefs : [...filtered, newRef];
+        target = { ...goal, routineRefs, updatedAt: at };
+        return target;
+      });
+    });
+    return full ? GOAL_LINKS_FULL : target;
+  }
+
+  unlinkRoutine(managerId: string, goalId: string, routineId: string, at: string): Goal | undefined {
+    let target: Goal | undefined;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const routineRefs = goal.routineRefs.filter((ref) => routineIdOf(ref) !== routineId);
+        target = { ...goal, routineRefs, updatedAt: at };
+        return target;
+      }),
+    );
+    return target;
+  }
+
+  setLifecycle(
+    managerId: string,
+    goalId: string,
+    status: 'active' | 'paused' | 'done',
+    at: string,
+    opts?: { markPausedRoutineIds?: ReadonlySet<string>; clearPausedRoutineIds?: ReadonlySet<string> },
+  ): Goal | undefined {
+    let updated: Goal | undefined;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const { doneAt: _d, pausedAt: _p, ...base } = goal;
+        const routineRefs = goal.routineRefs.map((ref): GoalRoutineRef => {
+          const rid = routineIdOf(ref);
+          if (opts?.markPausedRoutineIds?.has(rid)) return { ...ref, pausedWithGoal: true };
+          if (opts?.clearPausedRoutineIds?.has(rid)) {
+            const { pausedWithGoal: _pwg, ...clean } = ref;
+            return clean;
+          }
+          return ref;
+        });
+        updated = {
+          ...base,
+          status,
+          ...(status === 'done' ? { doneAt: at } : {}),
+          ...(status === 'paused' ? { pausedAt: at } : {}),
+          routineRefs,
+          updatedAt: at,
+        };
+        return updated;
+      }),
+    );
+    return updated;
+  }
+
+  // ---- goal memory (reuses managers/memory.ts) ----------------------------------------------
+
+  memoryCount(managerId: string, goalId: string): number {
+    return readMemory(this.goalDir(managerId, goalId), (m) => this.warnOnce(m))?.entries.length ?? 0;
+  }
+
+  memory(managerId: string, goalId: string): ManagerMemoryResponse {
+    const file = readMemory(this.goalDir(managerId, goalId), (m) => this.warnOnce(m)) ?? { entries: [] };
+    return {
+      entries: file.entries,
+      limits: { entries: MANAGER_MEMORY_LIMITS.entries, bytes: MANAGER_MEMORY_LIMITS.bytes },
+      usedBytes: memoryBytes(file.entries),
+    };
+  }
+
+  setMemory(
+    managerId: string,
+    goalId: string,
+    key: string,
+    input: PutManagerMemoryInput,
+    at: string,
+  ): ManagerMemoryResponse | MemoryRefusal {
+    const dir = this.goalDir(managerId, goalId);
+    const current = readMemory(dir, (m) => this.warnOnce(m)) ?? { entries: [] };
+    const next = setMemoryEntry(current, key, input, at, input.source);
+    if ('error' in next) return next;
+    this.ensureDir(dir);
+    writeMemory(dir, next);
+    return {
+      entries: next.entries,
+      limits: { entries: MANAGER_MEMORY_LIMITS.entries, bytes: MANAGER_MEMORY_LIMITS.bytes },
+      usedBytes: memoryBytes(next.entries),
+    };
+  }
+
+  removeMemory(managerId: string, goalId: string, key: string): ManagerMemoryResponse | MemoryRefusal {
+    const dir = this.goalDir(managerId, goalId);
+    const current = readMemory(dir, (m) => this.warnOnce(m)) ?? { entries: [] };
+    const next = removeMemoryEntry(current, key);
+    if ('error' in next) return next;
+    this.ensureDir(dir);
+    writeMemory(dir, next);
+    return {
+      entries: next.entries,
+      limits: { entries: MANAGER_MEMORY_LIMITS.entries, bytes: MANAGER_MEMORY_LIMITS.bytes },
+      usedBytes: memoryBytes(next.entries),
+    };
+  }
+
+  // ---- goal session (isolated from Classic manager session) ---------------------------------
+
+  session(managerId: string, goalId: string): GoalSessionState {
+    const path = this.sessionPath(managerId, goalId);
+    if (!existsSync(path)) return {};
+    try {
+      const parsed = goalSessionSchema.safeParse(JSON.parse(readFileSync(path, 'utf8')));
+      return parsed.success ? parsed.data : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveSession(managerId: string, goalId: string, sessionId: string, sessionKey: string): void {
+    // A turn outliving its goal must not recreate the directory: ids are title slugs, so a new
+    // goal with the same title would inherit the session.
+    if (!this.get(managerId, goalId)) return;
+    const dir = this.goalDir(managerId, goalId);
+    this.ensureDir(dir);
+    atomicWriteJsonSync(this.sessionPath(managerId, goalId), { sessionId, sessionKey });
+  }
+
+  // ---- goal chat (append-only NDJSON of ManagerMessage + in-memory live overlay) ------------
+
+  allMessages(managerId: string, goalId: string): ManagerMessage[] {
+    const byId = new Map<string, ManagerMessage>();
+    const path = this.chatPath(managerId, goalId);
+    if (existsSync(path)) {
+      try {
+        const lines = readFileSync(path, 'utf8').split('\n');
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const parsed = managerMessageSchema.safeParse(JSON.parse(line));
+            if (parsed.success) byId.set(parsed.data.id, parsed.data);
+          } catch {
+            // skip unreadable line
+          }
+        }
+      } catch {
+        // return live messages if disk read fails
+      }
+    }
+    const prefix = this.livePrefix(managerId, goalId);
+    for (const [key, live] of this.live) {
+      if (key.startsWith(prefix)) byId.set(live.id, live);
+    }
+    return [...byId.values()].sort((a, b) => a.seq - b.seq);
+  }
+
+  message(managerId: string, goalId: string, messageId: string): ManagerMessage | undefined {
+    const live = this.live.get(this.liveKey(managerId, goalId, messageId));
+    if (live) return live;
+    return this.allMessages(managerId, goalId).find((m) => m.id === messageId);
+  }
+
+  nextSeq(managerId: string, goalId: string): number {
+    const all = this.allMessages(managerId, goalId);
+    let max = -1;
+    for (const m of all) if (m.seq > max) max = m.seq;
+    return max + 1;
+  }
+
+  messages(
+    managerId: string,
+    goalId: string,
+    query: { before?: number; limit?: number } = {},
+  ): ManagerMessagesResponse {
+    const all = this.allMessages(managerId, goalId);
+    const filtered = query.before !== undefined ? all.filter((m) => m.seq < query.before!) : all;
+    const limit = query.limit ?? 50;
+    const hasMore = filtered.length > limit;
+    const slice = hasMore ? filtered.slice(filtered.length - limit) : filtered;
+    return { messages: slice, hasMore };
+  }
+
+  setLiveMessage(managerId: string, goalId: string, message: ManagerMessage): ManagerMessage {
+    const safe = redactDeep(message, this.secrets) as ManagerMessage;
+    if (this.get(managerId, goalId)) this.live.set(this.liveKey(managerId, goalId, safe.id), safe);
+    return safe;
+  }
+
+  /** A deleted goal's in-flight turn writes nothing (see `saveSession`). */
+  persistMessage(managerId: string, goalId: string, message: ManagerMessage): ManagerMessage {
+    const safe = redactDeep(message, this.secrets) as ManagerMessage;
+    if (!this.get(managerId, goalId)) return safe;
+    const key = this.liveKey(managerId, goalId, safe.id);
+    if (safe.kind === 'assistant' && safe.streaming) this.live.set(key, safe);
+    else this.live.delete(key);
+    const dir = this.goalDir(managerId, goalId);
+    this.ensureDir(dir);
+    appendFileSync(this.chatPath(managerId, goalId), `${JSON.stringify(safe)}\n`, { encoding: 'utf8', mode: 0o600 });
+    return safe;
+  }
+
+  appendUserMessage(managerId: string, goalId: string, text: string, at: string): ManagerMessage {
+    const seq = this.nextSeq(managerId, goalId);
+    return this.persistMessage(managerId, goalId, {
+      id: randomUUID(),
+      seq,
+      at,
+      kind: 'user' as const,
+      text,
+    });
+  }
+
+  /** Record a quiet system/audit note in a goal's chat (merge, mark done with open items, etc.). */
+  appendQuietNote(managerId: string, goalId: string, text: string, at: string): ManagerMessage {
+    const seq = this.nextSeq(managerId, goalId);
+    return this.persistMessage(managerId, goalId, {
+      id: randomUUID(),
+      seq,
+      at,
+      kind: 'notice' as const,
+      text,
+    });
+  }
+
+  /** Capture raw goal chat & memory files on disk so a move/merge can be undone cleanly. */
+  snapshotGoalFiles(managerId: string, goalId: string): { chat?: string; memory?: string } {
+    const chat = this.chatPath(managerId, goalId);
+    const memory = join(this.goalDir(managerId, goalId), 'memory.json');
+    return {
+      ...(existsSync(chat) ? { chat: readFileSync(chat, 'utf8') } : {}),
+      ...(existsSync(memory) ? { memory: readFileSync(memory, 'utf8') } : {}),
+    };
+  }
+
+  /** Restore raw goal chat & memory files on disk (used on move & undo). */
+  restoreGoalFiles(managerId: string, goalId: string, files: { chat?: string; memory?: string }): void {
+    const prefix = this.livePrefix(managerId, goalId);
+    for (const key of this.live.keys()) {
+      if (key.startsWith(prefix)) this.live.delete(key);
+    }
+    const dir = this.goalDir(managerId, goalId);
+    if (files.chat === undefined && files.memory === undefined) {
+      if (existsSync(dir)) {
+        assertCezarHomeWriteIsSandboxed(dir);
+        rmSync(dir, { recursive: true, force: true });
+      }
+      return;
+    }
+    this.ensureDir(dir);
+    const chat = this.chatPath(managerId, goalId);
+    const memory = join(dir, 'memory.json');
+    if (files.chat !== undefined) {
+      writeFileSync(chat, files.chat, { encoding: 'utf8', mode: 0o600 });
+    } else if (existsSync(chat)) {
+      rmSync(chat, { force: true });
+    }
+    if (files.memory !== undefined) {
+      writeFileSync(memory, files.memory, { encoding: 'utf8', mode: 0o600 });
+    } else if (existsSync(memory)) {
+      rmSync(memory, { force: true });
+    }
+  }
+
+  /**
+   * Move a goal (with its tasks, routines, checklist, chat, open questions, and memory)
+   * from `fromManagerId` into `toManagerId`.
+   */
+  moveToManager(
+    fromManagerId: string,
+    toManagerId: string,
+    goalId: string,
+    opts: {
+      at: string;
+      preferredId?: string;
+      prepend?: boolean;
+      index?: number;
+      routineJobIdRemap?: ReadonlyMap<string, string>;
+    },
+  ): { goal: Goal; originalGoal: Goal; originalIndex: number; files: { chat?: string; memory?: string } } | undefined {
+    if (fromManagerId === toManagerId) return undefined;
+    const fromGoals = this.list(fromManagerId);
+    const originalIndex = fromGoals.findIndex((g) => g.id === goalId);
+    if (originalIndex < 0) return undefined;
+    const originalGoal = fromGoals[originalIndex]!;
+    const files = this.snapshotGoalFiles(fromManagerId, goalId);
+
+    let movedGoal!: Goal;
+    this.mutate(toManagerId, (targetGoals) => {
+      const existingIds = new Set(targetGoals.map((g) => g.id));
+      const desired = opts.preferredId ?? originalGoal.id;
+      const candidateFrom = `${originalGoal.id.slice(0, 48)}-${fromManagerId.slice(0, 14)}`.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+      const newId = !existingIds.has(desired)
+        ? desired
+        : candidateFrom && !existingIds.has(candidateFrom)
+          ? candidateFrom
+          : makeGoalId(originalGoal.title, existingIds);
+      const routineRefs = opts.routineJobIdRemap?.size
+        ? originalGoal.routineRefs.map((ref) =>
+            ref.kind === 'manager-job' && opts.routineJobIdRemap!.has(ref.jobId)
+              ? { ...ref, jobId: opts.routineJobIdRemap!.get(ref.jobId)! }
+              : ref,
+          )
+        : originalGoal.routineRefs;
+      movedGoal = {
+        ...originalGoal,
+        id: newId,
+        managerId: toManagerId,
+        routineRefs,
+        updatedAt: opts.at,
+      };
+      if (opts.index !== undefined) {
+        const next = [...targetGoals];
+        next.splice(Math.max(0, Math.min(opts.index, next.length)), 0, movedGoal);
+        return next;
+      }
+      return opts.prepend ? [movedGoal, ...targetGoals] : [...targetGoals, movedGoal];
+    });
+    this.restoreGoalFiles(toManagerId, movedGoal.id, files);
+    this.remove(fromManagerId, goalId);
+    return { goal: movedGoal, originalGoal, originalIndex, files };
+  }
+}

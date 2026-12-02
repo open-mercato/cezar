@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { matchPath, useLocation } from 'react-router'
+import { matchPath, Navigate, useLocation } from 'react-router'
 
 import { useManagers } from '@/api/managers'
 import { useAttention } from '@/api/attention'
@@ -11,6 +11,7 @@ import { TaskPalette } from '@/components/task-palette/task-palette'
 import { ListViewProvider } from '@/components/list-view'
 import { HostUsageWidget } from '@/components/host-usage-widget'
 import { BuildSkewBanner } from '@/components/build-skew-banner'
+import { TrialBanner } from '@/components/trial-banner'
 import { ProviderBannerContainer } from '@/components/provider-banner-container'
 import { ConnectionBanner } from '@/components/cache-status'
 import { TelemetryConsentBanner } from '@/components/telemetry-consent'
@@ -36,6 +37,12 @@ import { isManagerPathname, managersAttention } from '@/lib/managers'
 import { MANAGER_NOW_PATH, countLive, managerNowEntries } from '@/routes/manager/manager-now-model'
 import { useManagerModeTelemetry } from '@/lib/manager-telemetry'
 import { pageTitleContext, preloadManagerRoutes } from '@/routes'
+import { NewViewShell } from '@/routes/new-view/new-view-shell'
+import { TryNewViewEntry, TryNewViewMenuItem, TryNewViewRailEntry } from '@/routes/new-view/new-view-pill'
+import { PrepBanner, PrepNewViewDialog } from '@/routes/new-view/prep-new-view'
+import { isNewViewPathname, lastNewViewPage, newViewFromClassic, noteShownView, shouldUseNewViewShell } from '@/routes/new-view/paths'
+import { useViewPreferenceSync } from '@/routes/new-view/view-preference'
+import { isSettingsPathname } from '@/lib/settings-path'
 
 /**
  * Derive the sidebar's repo chip from `/api/health`.
@@ -105,6 +112,38 @@ export function sidebarCounts(runs: readonly RunRecord[]): SidebarCounts {
  * reconcile — not a change here.
  */
 export const AppShellContainer = memo(function AppShellContainer({ children }: { children: ReactNode }) {
+  const { pathname, search, hash } = useLocation()
+  const viewPref = useViewPreferenceSync()
+  const bootProject = useProjects().data?.bootProject ?? null
+  // In the new view, every reachable route (workflow graph editor, settings, PR views, project
+  // pages, usage, agents, etc.) stays inside the new-view shell — Classic's sidebar never appears.
+  const newPath = isNewViewPathname(pathname)
+  const useNewShell = shouldUseNewViewShell(pathname, viewPref === 'new')
+  const intoNewView = !newPath && useNewShell ? newViewFromClassic(pathname, bootProject, search, hash) : null
+  // Global settings and other shared pages keep the view they were opened from.
+  const neutral = isSettingsPathname(pathname) || (!newPath && useNewShell)
+  useEffect(() => {
+    if (!neutral) noteShownView(useNewShell)
+  }, [neutral, useNewShell])
+  if (intoNewView) return <Navigate to={intoNewView} replace state={{ from: lastNewViewPage() ?? undefined }} />
+  return useNewShell ? <NewViewShellContainer>{children}</NewViewShellContainer> : <ClassicShellContainer>{children}</ClassicShellContainer>
+})
+
+/** The new view's chrome (spec 2026-11-26-manager-workspace) around the same banners and palettes Classic has. */
+function NewViewShellContainer({ children }: { children: ReactNode }) {
+  const banner = useMemo(() => <><PrepBanner /><TrialBanner /><ConnectionBanner /><BuildSkewBanner /><ProviderBannerContainer /><RelayAccountNotice /></>, [])
+  const footerBanner = useMemo(() => <TelemetryConsentBanner />, [])
+  return (
+    <ListViewProvider>
+      <NewViewShell banner={banner} footerBanner={footerBanner}>{children}</NewViewShell>
+      <CommandPalette />
+      <TaskPalette />
+      <TaskSwitchShortcut />
+    </ListViewProvider>
+  )
+}
+
+const ClassicShellContainer = memo(function ClassicShellContainer({ children }: { children: ReactNode }) {
   const { pathname, search } = useLocation()
   const projectId = useActiveProjectId()
   const health = useHealth()
@@ -220,7 +259,7 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
           },
     [globalSettings, navProjectId, projectId, navProject?.name, projectName, registry?.projects],
   )
-  const banner = useMemo(() => <><ConnectionBanner /><BuildSkewBanner /><ProviderBannerContainer /><RelayAccountNotice /></>, [])
+  const banner = useMemo(() => <><PrepBanner /><TrialBanner /><ConnectionBanner /><BuildSkewBanner /><ProviderBannerContainer /><RelayAccountNotice /></>, [])
   // The opt-in ask (docs/telemetry.md): renders nothing once this machine has answered.
   const footerBanner = useMemo(() => <TelemetryConsentBanner />, [])
   const currentTasks = useMemo(() => <CurrentTasksContainer />, [])
@@ -273,6 +312,9 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
   const managerSidebar = useMemo(() => <ManagerSidebar nowTo={MANAGER_NOW_PATH} nowCount={managerNowCount} />, [managerNowCount])
   const managerRail = useMemo(() => <ManagerRail />, [])
   const managerHeads = useMemo(() => <ManagerHeads />, [])
+  const newViewEntry = useMemo(() => <TryNewViewEntry />, [])
+  const newViewRail = useMemo(() => <TryNewViewRailEntry />, [])
+  const newViewMenuItem = useMemo(() => <TryNewViewMenuItem />, [])
   const connectPhone = useMemo(() => <ConnectPhoneLink />, [])
   const phonesLink = useMemo(() => <PhonesLink />, [])
   const phonesRail = useMemo(() => <PhonesLink rail />, [])
@@ -336,6 +378,9 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
         managerSidebar={managerSidebar}
         managerRail={managerRail}
         managerHeads={managerHeads}
+        newViewEntry={newViewEntry}
+        newViewRail={newViewRail}
+        newViewMenuItem={newViewMenuItem}
         projectSwitcher={projectSwitcher}
       >
         {children}
@@ -345,6 +390,8 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
       <CommandPalette />
       {/* ⌘P, its task-scoped twin (spec 2026-10-17-task-palette). */}
       <TaskPalette />
+      {/* Background "Preparing your new view" dialog opened from Classic's "Try the new view" entry. */}
+      <PrepNewViewDialog />
       {/* ⌥↑/⌥↓ walk the sidebar's tasks, ⌥⇧ the ones that need you — on every page. */}
       <TaskSwitchShortcut />
     </ListViewProvider>

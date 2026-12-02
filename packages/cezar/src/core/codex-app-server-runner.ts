@@ -54,6 +54,8 @@ export interface CodexRunnerOptions {
   timeoutMs?: number;
   /** Waits between `thread/resume` retries while another process holds the thread. */
   resumeLockRetryMs?: readonly number[];
+  /** Trial real-AI turns (`trialRealAiRunner`): read auth/config from the real Codex home even under CEZ_DRY_RUN=1. */
+  allowRealHomeInDryRun?: boolean;
 }
 
 /** ~16s: outlasts a previous session's own EOF→TERM→KILL teardown (12s) before forking. */
@@ -111,12 +113,14 @@ export class CodexAppServerRunner implements AgentRunner {
   private readonly bin: string;
   private readonly timeoutMs: number;
   private readonly resumeLockRetryMs: readonly number[];
+  private readonly allowRealHomeInDryRun: boolean;
   private lastSession: CodexSession | null = null;
 
   constructor(opts: CodexRunnerOptions = {}) {
     this.bin = resolveCodexExecutable(opts.bin);
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     this.resumeLockRetryMs = opts.resumeLockRetryMs ?? RESUME_LOCK_RETRY_MS;
+    this.allowRealHomeInDryRun = opts.allowRealHomeInDryRun === true;
   }
 
   async run(spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void): Promise<AgentRunResult> {
@@ -133,7 +137,7 @@ export class CodexAppServerRunner implements AgentRunner {
     opts: SessionOptions = {},
   ): AgentSession {
     const policy = compileCodexRestrictedPolicy(spec);
-    const session = new CodexSession(this.bin, this.timeoutMs, this.resumeLockRetryMs, spec, onEvent, opts, policy);
+    const session = new CodexSession(this.bin, this.timeoutMs, this.resumeLockRetryMs, spec, onEvent, opts, policy, this.allowRealHomeInDryRun);
     this.lastSession = session;
     return session;
   }
@@ -220,10 +224,11 @@ class CodexSession implements AgentSession {
     private readonly onEvent: ((event: AgentEvent) => void) | undefined,
     private readonly opts: SessionOptions,
     private readonly policy?: CodexRestrictedPolicy,
+    allowRealHomeInDryRun = false,
   ) {
     if (policy) {
       if (process.platform !== 'darwin' && process.platform !== 'linux') throw new CodexToolPolicyError('restricted execution is unavailable on this platform');
-      this.restrictedHome = prepareRestrictedCodexHome(spec);
+      this.restrictedHome = prepareRestrictedCodexHome(spec, process.env, { allowRealHome: allowRealHomeInDryRun });
       this.readBroker = new CodexReadBroker(policy, spec, this.restrictedHome.toolEnv, this.restrictedHome.githubReadsAllowed);
     }
     watchOwnSignals();

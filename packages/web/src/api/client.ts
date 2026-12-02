@@ -826,9 +826,13 @@ export async function getUiState(opts?: ReadOptions): Promise<UiState> {
 }
 
 export async function getWorkflows(opts?: ReadOptions): Promise<WorkflowsResponse> {
+  return getWorkflowsForProject(queryScope(), opts)
+}
+
+export async function getWorkflowsForProject(projectId: string, opts?: ReadOptions): Promise<WorkflowsResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].workflows.$get(
-      { param: { projectId: queryScope() } },
+      { param: { projectId } },
       init(opts),
     ),
     '/workflows',
@@ -836,11 +840,15 @@ export async function getWorkflows(opts?: ReadOptions): Promise<WorkflowsRespons
 }
 
 export async function getSkills(opts?: ReadOptions): Promise<Skill[]> {
+  return getSkillsForProject(queryScope(), opts)
+}
+
+export async function getSkillsForProject(projectId: string, opts?: ReadOptions): Promise<Skill[]> {
   return unwrap(
     await cez.api.v1.p[':projectId'].skills.$get(
       // `query` is required once the route declares one, even when every key in it is optional
       // — `hc` drops the empty search string, so the URL is the one this call always sent.
-      { param: { projectId: queryScope() }, query: {} },
+      { param: { projectId }, query: {} },
       init(opts),
     ),
     '/skills',
@@ -1848,9 +1856,9 @@ export async function archiveFinished(projectId: string = queryScope()): Promise
 export type BulkRunAction = 'cancel' | 'archive' | 'delete'
 
 /** The Tasks list's bulk Stop / Archive / Delete: one result per id (`ok`/`skipped`/`error`). */
-export async function bulkRunAction(action: BulkRunAction, ids: string[]): Promise<BulkRunsResponse> {
+export async function bulkRunAction(action: BulkRunAction, ids: string[], projectId: string = queryScope()): Promise<BulkRunsResponse> {
   const runs = cez.api.v1.p[':projectId'].runs
-  const args = { param: { projectId: queryScope() }, json: { ids } }
+  const args = { param: { projectId }, json: { ids } }
   const res = action === 'cancel' ? await runs['bulk-cancel'].$post(args)
     : action === 'archive' ? await runs['bulk-archive'].$post(args)
     : await runs['bulk-delete'].$post(args)
@@ -2676,9 +2684,13 @@ export async function getAutomationTemplates(exclude: string | null, opts?: Read
 /** Save an approved plan as a reusable chain. A 409 carries `exists: true` on the ApiError —
  *  ask the user, then retry with `overwrite: true`. */
 export async function createWorkflow(input: SaveWorkflowInput): Promise<SaveWorkflowResponse> {
+  return createWorkflowForProject(queryScope(), input)
+}
+
+export async function createWorkflowForProject(projectId: string, input: SaveWorkflowInput): Promise<SaveWorkflowResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].workflows.$post({
-      param: { projectId: queryScope() },
+      param: { projectId },
       json: input,
     }),
     '/workflows',
@@ -2730,9 +2742,13 @@ export async function parseWorkflow(yaml: string): Promise<ParsedWorkflow> {
 /** Delete a saved workflow file (spec 012 follow-up). Built-ins answer 400 — they have no
  *  file and always come back. */
 export async function deleteWorkflow(name: string): Promise<DeleteWorkflowResponse> {
+  return deleteWorkflowForProject(queryScope(), name)
+}
+
+export async function deleteWorkflowForProject(projectId: string, name: string): Promise<DeleteWorkflowResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].workflows[':name'].$delete({
-      param: { projectId: queryScope(), name: encodeURIComponent(name) },
+      param: { projectId, name: encodeURIComponent(name) },
     }),
     `/workflows/${encodeURIComponent(name)}`,
   )
