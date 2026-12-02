@@ -4,7 +4,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
-import type { ManagerMessagesResponse, ManagerSplitChoice } from '@open-mercato/cezar-api-client'
+import type { ManagerMessagesResponse, ManagerSplitChoice, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
 
 import { decideManagerAction, managerKeys } from '@/api/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
@@ -53,7 +53,7 @@ export function useSendGoalMessage(managerId: string, goalId: string) {
   const client = useQueryClient()
   return useMutation({
     // `askId` answers one of the goal's own question cards (#2179).
-    mutationFn: (input: string | { text: string; askId: string }) => sendGoalMessage(managerId, goalId, typeof input === 'string' ? { text: input } : input),
+    mutationFn: (input: string | SendGoalMessageInput) => sendGoalMessage(managerId, goalId, typeof input === 'string' ? { text: input } : input),
     onSuccess: ({ message }) => {
       client.setQueryData<ManagerMessagesResponse>(goalQueryKeys.messages(managerId, goalId), (response) =>
         response ? { ...response, messages: [...response.messages.filter((m) => m.id !== message.id), message] } : response)
