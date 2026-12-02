@@ -713,6 +713,7 @@ export class ManagerEngine {
   private readonly alerts = new Set<NodeJS.Timeout>();
   /** Per manager, the pending follow-up's coalescing window. */
   private readonly followupTimers = new Map<string, NodeJS.Timeout>();
+  private readonly goalRoutineTurns = new Map<string, number[]>();
   /** Per manager, the newest `manager-change` asked for: summaries resolve out of order. */
   private readonly changes = new Map<string, number>();
   /** Attention keys already pushed, so a watch that keeps failing does not push the same task again. */
@@ -2048,7 +2049,10 @@ export class ManagerEngine {
     }, true);
     this.markReported(id, input.attentionKeys);
     this.emitChange(id);
-    if (input.outcome !== 'success' || runAsksForAction(input.text)) {
+    // The task follow-up's brakes (#2616 review): a cancel is the user's doing, an auto-resume reports again,
+    // followUp off or an inactive manager buys no turn, and one routine gets at most FOLLOWUP_TURNS_PER_TASK an hour.
+    const wantsTurn = input.outcome === 'failure' ? !input.resumesAt : input.outcome === 'success' && runAsksForAction(input.text);
+    if (wantsTurn && manager.followUp !== false && !this.inactive(id) && this.takeGoalRoutineTurn(`${id}/${goal.id}/${input.projectId}/${input.automationId}`)) {
       const what = input.outcome === 'success' ? 'finished and asks for something' : input.outcome === 'cancelled' ? 'was cancelled' : 'failed';
       const detail = input.outcome === 'failure' && reason ? `\nReason: ${reason}` : '';
       const last = input.text ? `\nIts final message:\n${input.text.slice(0, FOLLOWUP_EXCERPT_LIMIT)}` : '';
@@ -2063,6 +2067,18 @@ export class ManagerEngine {
       });
     }
     return 'posted';
+  }
+
+  /** A sliding one-hour budget per goal routine, in memory: a restart forgives, a failing loop does not spend all day. */
+  private takeGoalRoutineTurn(key: string): boolean {
+    const now = this.now();
+    const recent = (this.goalRoutineTurns.get(key) ?? []).filter((at) => now - at < FOLLOWUP_TURN_WINDOW_MS);
+    if (recent.length >= FOLLOWUP_TURNS_PER_TASK) {
+      this.goalRoutineTurns.set(key, recent);
+      return false;
+    }
+    this.goalRoutineTurns.set(key, [...recent, now]);
+    return true;
   }
 
   private markReported(id: string, keys: string[]): void {
