@@ -480,7 +480,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
           </span>
           <span className="flex-1" />
           <Button asChild variant="ghost" size="sm">
-            <Link to={newGoalPath(workspace.id)} data-slot="ws-new-goal">New goal page</Link>
+            <Link to={newGoalPath(workspace.id)} data-slot="ws-new-goal" className="whitespace-nowrap">New goal page</Link>
           </Button>
           <Button size="icon-sm" aria-label="Send" onClick={submit} disabled={!text.trim()}>
             <SendIcon aria-hidden="true" />
@@ -683,32 +683,37 @@ function AskReply({ workspaceId, text, floor }: { workspaceId: string; text: str
   )
 }
 
-const RECENT_CHAT_MS = 24 * 60 * 60 * 1000
-
-/** The newest chat line worth a glance, or null when the chat is quiet (no question, nothing unseen or recent). */
+/**
+ * What the quiet line under the say line says (prototype 1e5fb8a0d): only while the chat waits on the
+ * user. An open question reads "Asks you in chat"; otherwise the newest unseen line, in plain words.
+ */
 export function latestChatLine(
-  messages: readonly { kind: string; at: string; text?: string }[],
+  messages: readonly { kind: string; text?: string }[],
   workspace: Pick<ManagerSummary, 'unread' | 'pendingQuestions'>,
-  now: number,
-): string | null {
+): { kind: 'asks' } | { kind: 'line'; text: string } | null {
+  if (workspace.pendingQuestions > 0) return { kind: 'asks' }
+  if (workspace.unread === 0) return null
   const last = [...messages].reverse().find((message) => message.kind !== 'user' && typeof message.text === 'string' && message.text.trim())
-  if (!last?.text) return null
-  const recent = now - Date.parse(last.at) < RECENT_CHAT_MS
-  if (!recent && workspace.unread === 0 && workspace.pendingQuestions === 0) return null
-  const plain = last.text.replace(/\[\[[^\]]*\]\]/g, '').replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim()
-  return plain.length > 90 ? `${plain.slice(0, 89).trimEnd()}…` : plain || null
+  const plain = (last?.text ?? '').replace(/\[\[[^\]]*\]\]/g, '').replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim()
+  if (!plain) return null
+  return { kind: 'line', text: plain.length > 90 ? `${plain.slice(0, 89).trimEnd()}…` : plain }
 }
 
-/** One quiet line under the say line: the newest in the workspace chat, with a way there. */
+/** One quiet line under the say line while the workspace chat waits on the user, with a way there. */
 function LatestInChat({ workspace }: { workspace: ManagerSummary }) {
   const { messages } = useManagerChat(workspace.id)
-  const [now] = useState(() => Date.now())
-  const line = latestChatLine(messages, workspace, now)
+  const line = latestChatLine(messages, workspace)
   if (!line) return null
   return (
     <p data-slot="ws-latest-chat" className="mt-2 flex min-w-0 items-center gap-1.5 text-meta text-soft-foreground">
-      <span className="shrink-0">Latest in chat:</span>
-      <span className="min-w-0 truncate text-muted-foreground">{line}</span>
+      {line.kind === 'asks' ? (
+        <span className="shrink-0 text-muted-foreground">Asks you in chat</span>
+      ) : (
+        <>
+          <span className="shrink-0">Latest in chat:</span>
+          <span className="min-w-0 truncate text-muted-foreground">{line.text}</span>
+        </>
+      )}
       <span aria-hidden="true">·</span>
       <Link to={workspaceChatPath(workspace.id)} className="shrink-0 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Open chat</Link>
     </p>
