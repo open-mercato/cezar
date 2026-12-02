@@ -54,6 +54,89 @@ export const questionStaleSchema = z.object({
 });
 export type QuestionStale = z.infer<typeof questionStaleSchema>;
 
+/**
+ * What a question that PUBLISHES something would publish (a GitHub review and its inline comments,
+ * a comment, a PR body, a release note), shown in the card before the user picks. Optional: a card
+ * without it renders as before. The user may skip single `items`; the answer then carries the kept
+ * subset as one `Post items:` line (`formatPreviewKept`), and only that subset is published.
+ */
+export const QUESTION_PREVIEW_ITEMS_MAX = 50;
+export const questionPreviewItemIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+const previewUrlSchema = z.string().max(2000).regex(/^https?:\/\/\S+$/);
+
+export const questionPreviewItemSchema = z.object({
+  /** Stable name in the `Post items:` answer line; absent = its 1-based position. */
+  id: questionPreviewItemIdSchema.optional(),
+  file: z.string().min(1).max(500).optional(),
+  line: z.number().int().positive().optional(),
+  /** The exact text that would be posted. */
+  body: z.string().min(1).max(8000),
+  /** The diff hunk the comment sits on, shown collapsed. */
+  hunk: z.string().max(8000).optional(),
+  /** The review's own label (`critical`, `important`, `nit`, …). */
+  severity: z.string().min(1).max(24).optional(),
+});
+export type QuestionPreviewItem = z.infer<typeof questionPreviewItemSchema>;
+
+export const questionPreviewKindSchema = z.enum(['review', 'comment', 'pr-body', 'release-note', 'other']);
+export const questionReviewStateSchema = z.enum(['comment', 'approve', 'request-changes']);
+export type QuestionReviewState = z.infer<typeof questionReviewStateSchema>;
+
+export const questionPreviewSchema = z.object({
+  kind: questionPreviewKindSchema.optional(),
+  /** One line: what the review found. */
+  summary: z.string().min(1).max(500).optional(),
+  /** The recommended review state and why. */
+  recommendation: z.object({
+    state: questionReviewStateSchema.optional(),
+    reason: z.string().min(1).max(800),
+  }).optional(),
+  /** Content published as a whole (a review's top comment, a PR body, a release note), verbatim. */
+  body: z.string().min(1).max(20_000).optional(),
+  items: z.array(questionPreviewItemSchema).max(QUESTION_PREVIEW_ITEMS_MAX).refine(
+    (items) => new Set(items.map((item, index) => item.id ?? String(index + 1))).size === items.length,
+    { message: 'item ids must be unique' },
+  ).optional(),
+  /** The pull request the content goes to; the card links its diff. */
+  prUrl: previewUrlSchema.optional(),
+  /** `<projectId>/<runId>` of the task whose report backs the content; the card links it. */
+  report: z.string().min(3).max(300).regex(/^[^/\s]+\/[^/\s]+$/).optional(),
+  links: z.array(z.object({ label: z.string().min(1).max(80), url: previewUrlSchema })).max(8).optional(),
+});
+export type QuestionPreview = z.infer<typeof questionPreviewSchema>;
+
+/** Any preview-shaped value: the helpers read only its items' ids. */
+type PreviewItemsShape = { readonly items?: ReadonlyArray<{ readonly id?: string | undefined; readonly body: string }> | undefined; readonly [key: string]: unknown };
+
+/** Each item's id in the answer line: its own, else its 1-based position. */
+export function previewItemIds(preview: PreviewItemsShape): string[] {
+  return (preview.items ?? []).map((item, index) => item.id ?? String(index + 1));
+}
+
+export const PREVIEW_KEPT_PREFIX = 'Post items:';
+const PREVIEW_KEPT_RE = /^Post items: (none|[A-Za-z0-9._, -]+?)(?: · skip: ([A-Za-z0-9._, -]+))?$/m;
+
+/**
+ * The answer's kept-subset line, `Post items: 1, 3 · skip: 2`, or undefined for a preview without
+ * items. Ids not in the preview are ignored; the order is the preview's.
+ */
+export function formatPreviewKept(preview: PreviewItemsShape, kept: Iterable<string>): string | undefined {
+  const ids = previewItemIds(preview);
+  if (ids.length === 0) return undefined;
+  const keep = new Set(kept);
+  const posted = ids.filter((id) => keep.has(id));
+  const skipped = ids.filter((id) => !keep.has(id));
+  return `${PREVIEW_KEPT_PREFIX} ${posted.length > 0 ? posted.join(', ') : 'none'}${skipped.length > 0 ? ` · skip: ${skipped.join(', ')}` : ''}`;
+}
+
+/** Read the kept subset back from an answer, or undefined when it carries no `Post items:` line. */
+export function parsePreviewKept(answer: string): { kept: string[]; skipped: string[] } | undefined {
+  const match = PREVIEW_KEPT_RE.exec(answer);
+  if (!match) return undefined;
+  const list = (value: string | undefined) => (value ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+  return { kept: match[1] === 'none' ? [] : list(match[1]), skipped: list(match[2]) };
+}
+
 export const questionOptionSchema = z.object({ label: z.string(), description: z.string().optional() });
 export const questionQuestionSchema = z.object({
   id: z.string().optional(),
@@ -80,6 +163,8 @@ export const questionItemSchema = z.object({
   askedAt: z.string(),
   questions: z.array(questionQuestionSchema),
   about: questionAboutSchema.optional(),
+  /** What the card would publish, shown before the user picks. */
+  preview: questionPreviewSchema.optional(),
   /** Tasks the card names (`[[task:…]]`), for the Source task block. */
   sourceTasks: z.array(questionTaskRefSchema).optional(),
   stale: questionStaleSchema.optional(),
@@ -132,6 +217,8 @@ export const taskAskRecordSchema = z.object({
   cardId: z.string().optional(),
   about: questionAboutSchema.optional(),
   questions: z.array(questionQuestionSchema).max(20),
+  /** Dropped once the card closes: runs.json keeps no drafts nobody can act on. */
+  preview: questionPreviewSchema.optional(),
   closed: questionClosedSchema.optional(),
   stale: questionStaleSchema.optional(),
 });
