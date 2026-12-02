@@ -16,6 +16,12 @@ describe('planWorkspaceChatMessage', () => {
     });
   });
 
+  it('one topic word of a short title is enough; activity words never are', () => {
+    const v2 = [{ id: 'v2', title: 'Ship checkout v2', purpose: 'New checkout live for all EU shoppers.', status: 'active' as const }, { id: 'speed', title: 'Make search faster', status: 'active' as const }];
+    expect(planWorkspaceChatMessage(v2, 'The checkout v2 summary step shows the wrong total')).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'v2' });
+    expect(planWorkspaceChatMessage(v2, 'Product pages should feel faster on phones')).toMatchObject({ proposalKind: 'new-goal' });
+  });
+
   it('proposes a new goal for a bigger idea no goal owns, naming the closest (#uc=wcj-idea)', () => {
     const plan = planWorkspaceChatMessage(goals, 'We should make the product pages feel faster on phones.');
     expect(plan).toMatchObject({ kind: 'propose', proposalKind: 'new-goal', title: 'Make the product pages feel faster on phones' });
