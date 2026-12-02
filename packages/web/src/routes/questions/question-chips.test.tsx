@@ -87,4 +87,10 @@ describe('every question surface paints [[task:]]/[[pr:]] as chips', () => {
     const { container } = mount(<PhoneAttentionRow entry={{ item, place: { workspace: undefined, goal: undefined } }} />)
     expectChips(container)
   })
+
+  it('the goal reply line shows a relayed card’s drafts', () => {
+    const withPreview = { ...assistant, ask: { ...ASK, preview: { summary: 'One bug.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.' }] } } } as unknown as Decision
+    const { container } = mount(<GoalReplyLine decision={withPreview} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} />)
+    expect(container.querySelector('[data-slot="ask-preview-item"] [data-slot="ask-preview-where"]')?.textContent).toBe('a.ts:3')
+  })
 })

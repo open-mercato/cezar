@@ -204,7 +204,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         {blind ? <DraftsMissing ask={ask} onAskManager={onSend} /> : null}
         <div inert={blind} aria-disabled={blind || undefined} className={blind ? 'opacity-50' : undefined}>
         <AskForm
-          ask={{ id: decision.id, questions: ask.questions }}
+          ask={{ id: decision.id, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) }}
           ownerId={ownerId}
           delivery={{ mode: 'live', isPending: false, send: async (text: string) => { try { await onAnswerAsk(decision, text); return undefined } catch (error) { return errorText(error) } } }}
           asker="Your decision"

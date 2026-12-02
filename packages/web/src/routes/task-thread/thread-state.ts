@@ -1,4 +1,4 @@
-import type { RunEvent, RunStatus, Runner } from '@open-mercato/cezar-api-client'
+import type { QuestionPreview, RunEvent, RunStatus, Runner } from '@open-mercato/cezar-api-client'
 import { runItemKey } from '@/api/run-events'
 import { isOutdatedBackendError } from '@/lib/agent-errors'
 import {
@@ -62,6 +62,11 @@ export interface ThreadImage {
  * `ask.requested`). The cockpit renders it as clickable option chips. It closes on the
  * server's `ask.closed` (Questions inbox spec), so a reloaded thread draws the same state.
  */
+/** A wire preview worth drawing; the server validated it, this only guards a corrupt line. */
+const isPreview = (value: unknown): value is QuestionPreview =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+  && (!('items' in value) || Array.isArray((value as { items?: unknown }).items))
+
 export interface ThreadAsk {
   kind: 'ask'
   id: string
@@ -72,6 +77,8 @@ export interface ThreadAsk {
   closed?: Pick<QuestionClosed, 'reason' | 'detail' | 'replacedBy' | 'answer' | 'answeredIn'> & { at?: string }
   /** A workflow gate/question rather than the agent (spec 2026-09-30-workflow-node-editor). */
   fromWorkflow?: boolean
+  /** What a publishing question would publish (`ask.requested`'s preview). */
+  preview?: QuestionPreview
 }
 
 /** A persisted, cezar-owned recovery marker for a provider's runtime authentication failure. */
@@ -844,6 +851,7 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
           questions,
           resolved: false,
           ...(event.source === 'workflow' ? { fromWorkflow: true } : {}),
+          ...(isPreview(event.preview) ? { preview: event.preview } : {}),
         }
         currentTurn().entries.push({ origin: 'meta', entry: ask })
         pendingAsk = ask
