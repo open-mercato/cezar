@@ -3004,6 +3004,23 @@ describe('ManagerEngine', () => {
         expect(backend.specs[0]!.userPrompt).toMatch(/\[cez-manager:chat\]\nHow is the checkout redesign going\?$/);
       });
 
+      it('a move re-files the named tasks under the goal, saying so in both goals (#uc=wcj-move)', async () => {
+        const { goals, engine, id, checkout, proposalOf } = await setup();
+        const quick = goals.create(id, { title: 'Quick tasks', kind: 'ongoing' }, '2026-12-01T10:00:00.000Z');
+        goals.linkTask(id, quick.id, { projectId: 'alpha', runId: 'r1' }, '2026-12-01T10:00:00.000Z');
+        const move = { projectId: 'alpha', runId: 'r1', title: 'Fix the cart drawer spacing', fromGoalId: quick.id, fromGoalTitle: 'Quick tasks' };
+        const chatGoals = goals.list(id).map((goal) => (goal.id === quick.id ? { ...goal, tasks: [{ projectId: 'alpha', runId: 'r1', title: move.title, live: true }] } : goal));
+        engine.send(id, 'Move the cart tasks to the checkout goal.', [], undefined, { propose: true, goals: chatGoals });
+        const card = proposalOf(store.messages(id).filter((message) => message.kind === 'user').at(-1)!.id)!;
+        expect(card).toMatchObject({ reason: 'Fix the cart drawer spacing (from Quick tasks)', action: { proposalKind: 'move-tasks', goalId: checkout.id, tasks: [move] } });
+        await engine.decide(id, card.id, 'approve', {}, false, undefined, 'move-tasks');
+        expect(goals.get(id, checkout.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['r1']);
+        expect(goals.get(id, quick.id)?.taskRefs).toEqual([]);
+        expect(store.message(id, card.id)).toMatchObject({ status: 'done', result: 'Moved one task to “Ship the checkout redesign”', action: { resultGoalId: checkout.id } });
+        expect(goals.allMessages(id, quick.id).at(-1)).toMatchObject({ kind: 'notice', text: 'One task moved to “Ship the checkout redesign”.' });
+        expect(requests.some((request) => request.path.endsWith('/runs'))).toBe(false);
+      });
+
       it('closing names its running tasks and cancels them through the run cancel route; pause and keep cancel nothing (#uc=wcj-drop)', async () => {
         const goals = new GoalsStore(() => {});
         const run = (id: string, status: string) => ({ id, title: `Offline ${id}`, status, workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0 }) as unknown as RunRecord;

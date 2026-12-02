@@ -443,6 +443,7 @@ export function goalProposalQuestion(action: GoalProposal): string {
     case 'complete-goal': return `Mark “${goal}” as done?`
     case 'close-goal': return `Close “${goal}”?`
     case 'pass-to-goal': return `Pass this to “${goal}”?`
+    case 'move-tasks': return `${action.title}?`
   }
 }
 
@@ -452,6 +453,7 @@ export function goalProposalLabel(action: GoalProposal): string {
   if (action.proposalKind === 'new-goal') return 'New goal'
   if (action.proposalKind === 'complete-goal') return 'Finish a goal'
   if (action.proposalKind === 'close-goal') return 'Close a goal'
+  if (action.proposalKind === 'move-tasks') return 'Move work'
   return 'Where this goes'
 }
 
@@ -471,6 +473,7 @@ export function goalProposalOptions(action: GoalProposal): { pick: GoalProposalP
     case 'complete-goal': return [{ pick: 'complete-goal', label: 'Mark it done' }, { pick: 'keep', label: 'Keep it open' }]
     case 'close-goal': return [{ pick: 'close-goal', label: 'Close it' }, { pick: 'pause-goal', label: 'Pause it instead' }, { pick: 'keep', label: 'Keep it going' }]
     case 'pass-to-goal': return [{ pick: 'pass-to-goal', label: 'Pass it on' }, { pick: 'add-to-goal', label: 'Make it a separate task' }, { pick: 'new-goal', label: 'Start a new goal' }]
+    case 'move-tasks': return [{ pick: 'move-tasks', label: 'Move them' }, { pick: 'keep', label: 'Not now' }]
   }
 }
 
