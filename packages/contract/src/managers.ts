@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
-import { questionAboutSchema, questionCardReplaces, questionClosedSchema, questionStaleSchema } from './questions.ts';
+import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionClosedSchema, questionStaleSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
 
 /**
@@ -632,6 +632,8 @@ export const managerAskSchema = z.object({
     multiSelect: z.boolean().optional(),
     options: z.array(z.object({ label: z.string(), description: z.string().optional() })),
   })),
+  /** What the card would publish (its own, or the relayed task card's). */
+  preview: questionPreviewSchema.optional(),
 });
 export type ManagerAsk = z.infer<typeof managerAskSchema>;
 
