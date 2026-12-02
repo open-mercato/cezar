@@ -140,7 +140,7 @@ import { chatPrompt, followupPrompt, goalChatPrompt, jobPrompt, MANAGER_IMPORTAN
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
-import { planWorkspaceChatMessage, QUICK_TASKS_TITLE, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
+import { planWorkspaceChatMessage, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { effectiveMergeProposals } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
@@ -1319,12 +1319,16 @@ export class ManagerEngine {
 
   // ---- chat --------------------------------------------------------------------------------
 
-  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean } = {}): boolean {
+  /**
+   * `propose`: the new view's workspace chat. `goals` are the workspace's goals with their tasks
+   * resolved (`workspaceChatGoals`); absent, the goals alone.
+   */
+  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[] } = {}): boolean {
     if (!this.deps.store.get(id)) return false;
     const messages = this.deps.store.messages(id);
     // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
     const plan = opts.propose && askId === undefined && attachments.length === 0 && this.deps.goalsStore
-      ? planWorkspaceChatMessage(this.deps.goalsStore.list(id), text)
+      ? planWorkspaceChatMessage(opts.goals ?? this.deps.goalsStore.list(id), text)
       : undefined;
     // Free words while a proposal is open leave it (prototype `wcRespondFree`).
     if (opts.propose) {
@@ -1421,6 +1425,21 @@ export class ManagerEngine {
     );
     this.enqueue(id, { kind: 'chat', goalId, text, images: [], paths: [], messageIds: [messageId] });
     return written;
+  }
+
+  /** The workspace's goals with their tasks' titles and whether they still run, for the chat's proposals. */
+  async workspaceChatGoals(id: string): Promise<WorkspaceChatGoal[]> {
+    const manager = this.deps.store.get(id);
+    const goals = manager ? this.deps.goalsStore?.list(id) ?? [] : [];
+    if (!manager || goals.length === 0) return goals;
+    const runs = new Map((await this.sources(manager)).map((source) => [source.id, source.runs()] as const));
+    return goals.map((goal) => ({
+      ...goal,
+      tasks: goal.taskRefs.flatMap((ref) => {
+        const run = runs.get(ref.projectId)?.find((candidate) => candidate.id === ref.runId);
+        return run ? [{ projectId: ref.projectId, runId: ref.runId, title: (run.titleSummary ?? run.title).slice(0, 200), live: LIVE_RUN_STATUSES.has(run.status) }] : [];
+      }),
+    }));
   }
 
   /** Interrupts the running turn. A message queued behind it still runs: it was never stopped. */
@@ -4178,9 +4197,24 @@ export class ManagerEngine {
       ...(plan.goalId ? { goalId: plan.goalId, ...(plan.goalTitle ? { goalTitle: plan.goalTitle.slice(0, 160) } : {}) } : {}),
       title: plan.title.slice(0, 160),
       text: text.slice(0, 20_000),
+      ...(plan.liveTasks !== undefined ? { liveTasks: plan.liveTasks } : {}),
     };
     this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'action', action, reason: plan.reason, status: 'pending' }, true);
     this.emitChange(id);
+  }
+
+  /** Cancels a goal's queued, running and waiting tasks; answers how many stopped. */
+  private async cancelGoalTasks(id: string, manager: Manager, goal: Goal): Promise<number> {
+    const live = (await this.workspaceChatGoals(id)).find((candidate) => candidate.id === goal.id)?.tasks?.filter((task) => task.live) ?? [];
+    let cancelled = 0;
+    for (const task of live) {
+      const response = await this.forward(`/p/${encodeURIComponent(task.projectId)}/runs/${encodeURIComponent(task.runId)}/cancel`, {
+        method: 'POST',
+        body: { reason: `Its goal “${goal.title}” was closed from the workspace chat.`.slice(0, 2000), cancelledBy: manager.name.slice(0, 200) },
+      });
+      if (response.ok && ((await response.json().catch(() => ({}))) as { cancelled?: boolean }).cancelled === true) cancelled += 1;
+    }
+    return cancelled;
   }
 
   /** An approved goal proposal: the picked move, done the way the goal routes do it. */
@@ -4220,13 +4254,15 @@ export class ManagerEngine {
       return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
     }
     if (!goal) return { ok: false, result: 'That goal is gone.' };
+    // Closing stops its work: its running tasks are cancelled through the run cancel route (prototype `wcDo` `close`).
+    const cancelled = pick === 'close-goal' ? await this.cancelGoalTasks(id, manager, goal) : 0;
     // The goal routes pause its routines with it.
     const response = await this.forward(`/workspace/managers/${encodeURIComponent(id)}/goals/${encodeURIComponent(goal.id)}/${pick === 'pause-goal' ? 'pause' : 'done'}`, { method: 'POST', body: {} });
     if (!response.ok) return { ok: false, result: (await ManagerEngine.refusalOf(response)).error };
     const [text, result] = pick === 'pause-goal'
       ? ['Paused from the workspace chat.', `Paused “${goal.title}”`]
       : pick === 'close-goal'
-        ? ['Closed from the workspace chat: no longer wanted.', `Closed “${goal.title}”`]
+        ? [`Closed from the workspace chat: no longer wanted.${cancelled > 0 ? ` Cancelled ${cancelled === 1 ? 'its running task' : `its ${cancelled} running tasks`}.` : ''}`, `Closed “${goal.title}”`]
         : ['Marked done from the workspace chat.', `Marked “${goal.title}” done`];
     note(goal.id, text);
     return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
@@ -4616,6 +4652,9 @@ const actionProject = (action: ManagerActionRequest): string | undefined =>
   action.type === 'add-job' || action.type === 'connector-call' || action.type === 'split' || action.type === 'goal-proposal' ? undefined : action.projectId;
 
 /** A goal proposal's "Keep it" / "Not now" line under the message it answered. */
+/** What closing a goal cancels (prototype `LIVE`). */
+const LIVE_RUN_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'waiting']);
+
 const goalProposalKept = (action: GoalProposalAction): string =>
   (action.proposalKind === 'complete-goal' || action.proposalKind === 'close-goal') && action.goalTitle ? `Kept “${action.goalTitle}” as it is` : 'Left it';
 
