@@ -547,6 +547,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     >
       <GoalScopeContext.Provider value={scope}>
       <GoalPrStatusesContext.Provider value={taskView.prStatuses}>
+      {/* The rail's PR chips read conflicts and the status card from here, as the tasks list's do. */}
+      <ReferenceStatusProvider requests={taskView.tasks.flatMap((task) => (task.prNumber !== undefined ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : []))}>
       <div data-slot="goal-page" className="flex min-h-0 flex-1">
         {phone && showPanel ? null : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -609,6 +611,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           />
         ) : null}
       </div>
+      </ReferenceStatusProvider>
       </GoalPrStatusesContext.Provider>
       </GoalScopeContext.Provider>
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>

@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 
-import { useProjects, useRunsIndex } from '@/api/queries'
+import { useRunsIndex } from '@/api/queries'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 
@@ -50,7 +50,6 @@ export function referencePieces(text: string, projectIds: readonly string[], run
 /** Text with its PR and issue numbers as cezar's chips (a PR chip opens its task's changes). */
 export function ReferenceText({ text, projectIds, about }: { text: string; projectIds: readonly string[]; about: string }) {
   const runs = useRunsIndex().data?.runs
-  const projects = useProjects().data?.projects
   const pieces = useMemo(() => referencePieces(text, projectIds, runs ?? []), [text, projectIds, runs])
   if (pieces.every((piece) => piece.kind === 'text')) return text
   const requests = pieces.flatMap((piece) => (piece.kind === 'text' ? [] : [{ projectId: piece.projectId, kind: piece.kind, number: piece.number }]))
@@ -58,13 +57,11 @@ export function ReferenceText({ text, projectIds, about }: { text: string; proje
     <ReferenceStatusProvider requests={requests}>
       {pieces.map((piece, index) => {
         if (piece.kind === 'text') return piece.text
-        const repoUrl = projects?.find((project) => project.id === piece.projectId)?.repoUrl
-        const url = piece.url ?? (repoUrl ? `${repoUrl}/${piece.kind === 'PR' ? 'pull' : 'issues'}/${piece.number}` : undefined)
+        // No URL: the chip links the project's registered repository itself.
         return (
           <ReferenceChip
             key={index}
-            compact
-            reference={{ kind: piece.kind, number: piece.number, ...(url ? { url } : {}) }}
+            reference={{ kind: piece.kind, number: piece.number, ...(piece.url ? { url: piece.url } : {}) }}
             taskTitle={about}
             projectId={piece.projectId}
             className="align-middle"
