@@ -44,7 +44,7 @@ function mount(node: ReactNode) {
 /** No raw marker anywhere, and both references painted as the chat's chips. */
 function expectChips(root: HTMLElement) {
   expect(root.textContent).not.toMatch(/\[\[(task|pr|issue):/)
-  expect(root.querySelector('[data-slot="manager-task-chip"]')).toBeTruthy()
+  expect(root.querySelector('[data-slot="task-marker-link"]')).toBeTruthy()
   expect(root.querySelector('[data-slot="manager-inline-reference"]')).toBeTruthy()
 }
 

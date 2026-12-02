@@ -2,9 +2,8 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { useProjects, useRunsIndex } from '@/api/queries'
-import { chipClass } from '@/components/chip'
 import { ReferenceChip } from '@/components/reference-chip'
-import { ResolveConflictsForPr } from '@/components/reference-conflict-action'
+import { ResolveConflictsForPr, TaskReferenceChip } from '@/components/reference-conflict-action'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import {
   hasReferenceMarker,
@@ -18,6 +17,7 @@ import {
   type ManagerReferenceProject,
 } from '@/lib/managers'
 import { runTitle } from '@/lib/task-groups'
+import { taskReferences, type TaskReferenceInput } from '@/lib/tasks-table'
 import { cn } from '@/lib/utils'
 import { AskTextContext, type AskTextRenderer } from '@/routes/task-thread/ask-text'
 import type { ManagerAsk, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
@@ -36,16 +36,16 @@ export function usePrTitles(messages: readonly ManagerMessage[]): ReadonlyMap<st
   return useMemo(() => new Map(JSON.parse(entries) as Array<[string, string]>), [entries])
 }
 
-/** The chat's one PR/issue chip, in a sentence and on a proposal card alike: the same bubble the
- *  task tables show, its status from the surrounding provider. Coarse pointers get a 44 px target. */
-export function ForgeReference({ kind, projectId, number, title, tight = false }: {
+/** A `[[pr:…]]` or `[[issue:…]]`: the shared `ReferenceChip`, exactly as the task header paints it.
+ *  Coarse pointers get a 44 px target unless `tight` (inside a pick button it would swallow taps). */
+export function MarkerReference({ kind, projectId, number, title, tight = false }: {
   kind: 'PR' | 'Issue'
   projectId: string
   number: number
-  title?: string
-  /** No 44 px halo: inside a pick button it would swallow taps meant to pick. */
+  title?: string | undefined
   tight?: boolean
 }) {
+  const known = projectId !== UNKNOWN_PROJECT
   const project = useProjects().data?.projects.find((entry) => entry.id === projectId)
   const proposed = useContext(PrTitlesContext).get(`${projectId}/${number}`)
   // Named by the reference, not the manager: its title, the task that opened it, else its project.
@@ -54,26 +54,57 @@ export function ForgeReference({ kind, projectId, number, title, tight = false }
   const about = title ?? (kind === 'PR' ? proposed : undefined) ?? (task ? runTitle(task as unknown as RunRecord) : project?.name)
   return (
     <ReferenceChip
-      compact
-      reference={{ kind, number, ...(project?.repoUrl ? { url: `${project.repoUrl}/${kind === 'PR' ? 'pull' : 'issues'}/${number}` } : {}) }}
-      taskTitle={`#${number}${about ? `, ${about}` : ''}`}
-      {...(projectId === UNKNOWN_PROJECT ? {} : { projectId })}
-      // Either kind: a `#N` guessed as an issue can be a PR, and the chip shows this only then.
-      {...(projectId === UNKNOWN_PROJECT
-        ? {}
-        : { conflictAction: <ResolveConflictsForPr projectId={projectId} prNumber={number} /> })}
-      className={cn('align-middle no-underline', !tight && 'pointer-coarse:relative pointer-coarse:after:absolute pointer-coarse:after:-inset-3')}
+      reference={{ kind, number }}
+      taskTitle={about ? `#${number}, ${about}` : `#${number}`}
+      {...(known ? { projectId, conflictAction: <ResolveConflictsForPr projectId={projectId} prNumber={number} /> } : {})}
+      className={cn('align-middle', !tight && 'pointer-coarse:relative pointer-coarse:after:absolute pointer-coarse:after:-inset-3')}
     />
   )
 }
 
-/** A `[[task:…]]` inside a sentence or a card: the task's title, a way into its thread. */
-export function TaskReference({ projectId, runId, origin, className }: { projectId: string; runId: string; origin?: ManagerOrigin | undefined; className?: string }) {
+/** A `[[task:…]]`: the task's title as a link into its thread, then its PR or issue as the tasks
+ *  list paints it (`TaskReferenceChip`). */
+export function TaskMarker({ projectId, runId, origin }: { projectId: string; runId: string; origin?: ManagerOrigin | undefined }) {
+  const run = useRunsIndex().data?.runs.find((entry) => entry.projectId === projectId && entry.id === runId)
+  const repoBase = useProjects().data?.projects.find((project) => project.id === projectId)?.repoUrl
+  const references = run ? taskReferences(run as unknown as TaskReferenceInput, repoBase) : []
+  const reference = references[0]
   return (
-    <Link to={taskPath(projectId, runId)} state={origin ? { manager: origin } : undefined} data-slot="manager-task-chip" className={cn(chipClass, 'inline-flex no-underline', className)}>
-      <TaskChipLabel projectId={projectId} runId={runId} />
-    </Link>
+    <span data-slot="task-marker" className="inline-flex max-w-full items-center gap-1 align-middle">
+      <Link
+        to={taskPath(projectId, runId)}
+        state={origin ? { manager: origin } : undefined}
+        data-slot="task-marker-link"
+        className="inline-flex min-w-0 font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
+      >
+        <TaskChipLabel projectId={projectId} runId={runId} />
+      </Link>
+      {run && reference ? (
+        <ReferenceStatusProvider projectId={projectId} requests={references.flatMap((item) => (item.number === undefined ? [] : [{ projectId, kind: item.kind, number: item.number }]))}>
+          <TaskReferenceChip run={run as unknown as TaskRun} projectId={projectId} reference={reference} />
+        </ReferenceStatusProvider>
+      ) : null}
+    </span>
   )
+}
+
+type TaskRun = TaskReferenceInput & Parameters<typeof runTitle>[0] & { id: string }
+
+/** One reference piece of a card text, through the shared components. It sits above whatever
+ *  overlays the card (an option's button), so a click on it opens it rather than picking. */
+function InlinePieces({ pieces, origin, tight = false }: { pieces: readonly InlineReference[]; origin?: ManagerOrigin | undefined; tight?: boolean }) {
+  return pieces.map((piece, index) => {
+    if (piece.kind === 'text') return piece.text
+    return (
+      <span key={index} data-slot="manager-inline-reference" className="relative z-10 inline-flex align-middle">
+        {piece.kind === 'task' ? (
+          <TaskMarker projectId={piece.projectId} runId={piece.runId} origin={origin} />
+        ) : (
+          <MarkerReference kind={piece.kind === 'pr' ? 'PR' : 'Issue'} projectId={piece.projectId} number={piece.number} tight={tight} />
+        )}
+      </span>
+    )
+  })
 }
 
 /** The chat's connected projects, for card text a row draws outside the reply's own markdown. */
@@ -81,28 +112,14 @@ export const ManagerProjectsContext = createContext<readonly ManagerReferencePro
 
 /** The projects a question's markers resolve against: the chat's connected ones, else every
  *  registered project, so a task's card or a goal's reply line paints the same chips. */
-function useReferenceProjects(): { projects: readonly ManagerReferenceProject[]; bare: boolean } {
+function useReferenceProjects(): { projects: readonly ManagerReferenceProject[]; bare: boolean; registered: readonly ManagerReferenceProject[] } {
   const connected = useContext(ManagerProjectsContext)
   const registry = useProjects().data?.projects
-  // Outside a manager's chat only explicit markers are references: bare `#12`s stay words.
-  return useMemo(() => (connected.length > 0 ? { projects: connected, bare: true } : { projects: registry ?? [], bare: false }), [connected, registry])
-}
-
-/** Card text with its references as the chat's chips. They sit above whatever overlays the card
- *  (an option's button), so a click on one opens it rather than picking. */
-export function InlineReferences({ pieces, origin, tight = false }: { pieces: readonly InlineReference[]; origin?: ManagerOrigin | undefined; tight?: boolean }) {
-  return pieces.map((piece, index) => {
-    if (piece.kind === 'text') return piece.text
-    return (
-      <span key={index} data-slot="manager-inline-reference" className="relative z-10 inline-flex align-middle">
-        {piece.kind === 'task' ? (
-          <TaskReference projectId={piece.projectId} runId={piece.runId} origin={origin} />
-        ) : (
-          <ForgeReference kind={piece.kind === 'pr' ? 'PR' : 'Issue'} projectId={piece.projectId} number={piece.number} tight={tight} />
-        )}
-      </span>
-    )
-  })
+  // Outside a manager's chat only explicit markers are references: bare `#12`s stay words. A marker
+  // naming a registered project the chat is not connected to is still a chip.
+  return useMemo(() => (connected.length > 0
+    ? { projects: connected, bare: true, registered: registry ?? [] }
+    : { projects: registry ?? [], bare: false, registered: [] }), [connected, registry])
 }
 
 /** One plain text with chips (a proposal's reason, a question's line), its own status lookup included.
@@ -114,11 +131,11 @@ export function ManagerReferenceText({ text, origin }: { text: string; origin?: 
 }
 
 function ReferenceText({ text, origin }: { text: string; origin?: ManagerOrigin | undefined }) {
-  const { projects, bare } = useReferenceProjects()
-  const pieces = useMemo(() => parseInlineReferences(text, projects, undefined, bare), [text, projects, bare])
+  const { projects, bare, registered } = useReferenceProjects()
+  const pieces = useMemo(() => parseInlineReferences(text, projects, undefined, bare, registered), [text, projects, bare, registered])
   return (
     <ReferenceStatusProvider requests={inlineReferenceRequests([pieces])}>
-      <InlineReferences pieces={pieces} origin={origin} />
+      <InlinePieces pieces={pieces} origin={origin} />
     </ReferenceStatusProvider>
   )
 }
@@ -139,19 +156,19 @@ export function ManagerAskText({ ask, origin, children }: { ask: Pick<ManagerAsk
 }
 
 function AskReferences({ ask, origin, children }: { ask: Pick<ManagerAsk, 'questions'>; origin?: ManagerOrigin | undefined; children: ReactNode }) {
-  const { projects, bare } = useReferenceProjects()
+  const { projects, bare, registered } = useReferenceProjects()
   const { renderer, requests } = useMemo(() => {
     const texts = askTexts(ask)
     const project = referenceProjectOf(texts, projects)
-    const parsed = new Map(texts.map((text) => [text, parseInlineReferences(text, projects, project, bare)]))
-    const piecesOf = (text: string) => parsed.get(text) ?? parseInlineReferences(text, projects, project, bare)
+    const parsed = new Map(texts.map((text) => [text, parseInlineReferences(text, projects, project, bare, registered)]))
+    const piecesOf = (text: string) => parsed.get(text) ?? parseInlineReferences(text, projects, project, bare, registered)
     const renderer: AskTextRenderer = {
-      render: (text, where) => <InlineReferences pieces={piecesOf(text)} origin={origin} tight={where === 'option'} />,
+      render: (text, where) => <InlinePieces pieces={piecesOf(text)} origin={origin} tight={where === 'option'} />,
       plain: inlineReferenceText,
       interactive: (text) => piecesOf(text).some((piece) => piece.kind !== 'text'),
     }
     return { renderer, requests: inlineReferenceRequests([...parsed.values()]) }
-  }, [ask, projects, bare, origin])
+  }, [ask, projects, bare, registered, origin])
   return (
     <AskTextContext.Provider value={renderer}>
       <ReferenceStatusProvider requests={requests}>{children}</ReferenceStatusProvider>
