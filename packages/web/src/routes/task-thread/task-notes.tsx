@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 import { Markdown } from './markdown'
 import { RunHeader } from './run-header'
 import { THREAD_PROSE_MEASURE } from './thread-items'
+import { useChangesCount } from '@/routes/task-git/changes-count'
 
 /**
  * `/tasks/:id/notes` — the handoff journal (spec 007) as its own tab: what the agent did and
@@ -51,7 +52,7 @@ function NotesHeader({ run }: { run: ApiRun }) {
   const strip = useMemo(() => stripEntries(fixedViews), [fixedViews])
   const { hints, show } = useStripKeyHints(strip)
   const assetCount = useRunArtifacts(run.id).data?.artifacts?.length ?? 0
-  const changedFiles = run.diffStat?.files ?? 0
+  const changedFiles = useChangesCount(run)
   const tabs = useMemo(
     () => (
       <LayoutCards
