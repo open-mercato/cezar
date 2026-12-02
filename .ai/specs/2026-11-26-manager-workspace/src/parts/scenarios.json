@@ -387,7 +387,8 @@
         "wcj-status",
         "wcj-log",
         "wcj-multi",
-        "wcj-move"
+        "wcj-move",
+        "wc-entry"
       ],
       "desc": "Say what you need; the manager proposes the move in the reply line, and each thing you said shows what became of it.",
       "hint": "Try the journeys: a bug for a goal, a vague idea, dropping a goal, a finished goal, a follow-up, a status question, a pasted failure, two requests at once, moving work. Each is also its own scenario with the message typed in."
