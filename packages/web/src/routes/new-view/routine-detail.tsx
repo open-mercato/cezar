@@ -20,10 +20,10 @@ import type { CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
-import { ASK_EVERY, TASK_EVERY, askEvery, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
+import { ASK_EVERY, REPORT_WORDS, TASK_EVERY, askEvery, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
 import { workflowPath } from './paths'
 import { RunStrip, cut } from './routines-page'
-import { everyText, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
+import { editableWhen, everyText, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
 
@@ -62,7 +62,7 @@ export function RoutineSheet({
         {selected === 'new' ? (
           <RoutineEditor workspace={workspace} data={data} actions={actions} goalId={goalId} onCreated={onOpen} onCancel={onClose} />
         ) : routine ? (
-          <RoutineDetail workspace={workspace} routine={routine} actions={actions} attention={attention} onClose={onClose} onShowOverlap={() => onShowOverlap(routine)} />
+          <RoutineDetail key={routine.id} workspace={workspace} data={data} routine={routine} actions={actions} attention={attention} onClose={onClose} onMoved={onOpen} onShowOverlap={() => onShowOverlap(routine)} />
         ) : null}
       </SheetContent>
     </Sheet>
@@ -71,12 +71,14 @@ export function RoutineSheet({
 
 // ---- one routine ---------------------------------------------------------------------------------
 
-function RoutineDetail({ workspace, routine, actions, attention, onClose, onShowOverlap }: {
+function RoutineDetail({ workspace, data, routine, actions, attention, onClose, onMoved, onShowOverlap }: {
   workspace: ManagerSummary
+  data: WorkspaceRoutines
   routine: Routine
   actions: RoutineActions
   attention: Attention | null
   onClose: () => void
+  onMoved: (id: string) => void
   onShowOverlap: () => void
 }) {
   const [armed, setArmed] = useState<'enable' | 'delete' | null>(null)
@@ -167,7 +169,7 @@ function RoutineDetail({ workspace, routine, actions, attention, onClose, onShow
             {attention.fix?.action === 'overlap' ? <Button size="sm" variant="ghost" onClick={onShowOverlap}>{attention.fix.label}</Button> : null}
           </div>
         ) : null}
-        <Sentence routine={routine} workspaceId={workspace.id} />
+        <Sentence routine={routine} workspace={workspace} data={data} actions={actions} onMoved={onMoved} />
         <div className="flex items-center gap-2">
           {routine.pending ? null : (
             <>
@@ -207,7 +209,7 @@ function RoutineDetail({ workspace, routine, actions, attention, onClose, onShow
   )
 }
 
-function Chip({ children, quiet, empty, on, onClick }: { children: ReactNode; quiet?: boolean; empty?: boolean; on?: boolean; onClick?: () => void }) {
+function Chip({ children, quiet, empty, on, onClick, slot }: { children: ReactNode; quiet?: boolean; empty?: boolean; on?: boolean; onClick?: () => void; slot?: string }) {
   const className = cn(
     'inline rounded-lg border border-border bg-card px-2 py-0.5 text-[14.5px] leading-normal [box-decoration-break:clone]',
     quiet && 'italic',
@@ -215,44 +217,115 @@ function Chip({ children, quiet, empty, on, onClick }: { children: ReactNode; qu
     on && 'border-violet bg-violet/12',
     onClick && 'cursor-pointer hover:bg-muted',
   )
-  return onClick ? <button type="button" className={className} onClick={onClick} aria-expanded={on}>{children}</button> : <span className={className}>{children}</span>
+  return onClick ? <button type="button" className={className} onClick={onClick} aria-expanded={!!on} data-slot={slot}>{children}</button> : <span className={className} data-slot={slot}>{children}</span>
 }
 
 const REPORT_TEXT: Record<RoutineReport, string> = { every: 'a summary of every run', fail: 'failures only', silent: 'stay silent' }
 const Arrow = () => <span className="text-muted-foreground" aria-hidden="true">→</span>
 const W = ({ children }: { children: ReactNode }) => <span className="text-muted-foreground">{children}</span>
 
-/** The routine as one sentence (prototype `jobSentence`): when → what runs → how it reports. */
-function Sentence({ routine, workspaceId }: { routine: Routine; workspaceId: string }) {
+type SheetPart = 'when' | 'workflow' | 'proj' | 'prompt' | 'report' | null
+
+/**
+ * The routine as one sentence (prototype `jobSentence`): when → what runs → how it reports. Each
+ * chip opens its picker, and a pick saves at once through the routine's own route.
+ */
+function Sentence({ routine, workspace, data, actions, onMoved }: {
+  routine: Routine
+  workspace: ManagerSummary
+  data: WorkspaceRoutines
+  actions: RoutineActions
+  onMoved: (id: string) => void
+}) {
+  const [part, setPart] = useState<SheetPart>(null)
+  const [when, setWhen] = useState<When | null>(routine.whenValue)
+  const [prompt, setPrompt] = useState(routine.what.prompt)
+  // A save (or another tab) refreshes the routine: the pickers follow what is stored.
+  const storedWhen = JSON.stringify(routine.whenValue)
+  useEffect(() => setWhen(JSON.parse(storedWhen) as When | null), [storedWhen])
+  useEffect(() => setPrompt(routine.what.prompt), [routine.what.prompt])
   const what = routine.what
-  const wfHref =
-    what.kind === 'task'
-      ? workflowPath(
-          workspaceId,
-          what.workflow,
-          routine.source.kind === 'automation' ? routine.source.projectId : undefined,
-        )
-      : null
+  const automation = routine.source.kind === 'automation' ? routine.source : null
+  const ask = routine.source.kind === 'job'
+  const toggle = (next: SheetPart) => setPart(part === next ? null : next)
+  const save = async (work: () => Promise<unknown>, done: string) => {
+    try {
+      await work()
+      toast(done)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'That did not save', { tone: 'danger' })
+    }
+  }
+  const saveWhen = (next: When, settled: boolean) => {
+    setWhen(next)
+    if (!settled || JSON.stringify(next) === JSON.stringify(routine.whenValue)) return
+    void save(() => actions.edit(routine, { when: next }), `“${routine.title}” now runs ${whenText(next).replace(/^E/, 'e')}.`)
+  }
+  const saveWorkflow = (workflow: string) => {
+    if (what.kind !== 'task' || workflow === what.workflow) return
+    void save(() => actions.edit(routine, { workflow }), `“${routine.title}” now runs ${workflow}.`)
+  }
+  const saveProject = (projectId: string) => {
+    if (!automation || projectId === automation.projectId) return
+    const name = data.projects.find((project) => project.id === projectId)?.name ?? projectId
+    void save(async () => onMoved(await actions.moveToProject(routine, projectId)), `“${routine.title}” now runs in ${name}.`)
+  }
+  const saveReport = (report: RoutineReport) => {
+    if (report === routine.report) return
+    void save(() => actions.setReport(routine, report), report === 'silent' ? `“${routine.title}” stays silent; its runs still show here.` : `“${routine.title}” now reports: ${REPORT_WORDS[report]}.`)
+  }
+  const promptChanged = prompt.trim() !== what.prompt.trim()
+  const savePrompt = () => {
+    if (!prompt.trim()) return toast('Write what it should do each time.', { tone: 'danger' })
+    if (!promptChanged) return setPart(null)
+    void save(async () => { await actions.edit(routine, { prompt: prompt.trim() }); setPart(null) }, 'Saved its instructions.')
+  }
+  const whenEditable = editableWhen(routine)
+  const promptChip = <Chip quiet={!!what.prompt} empty={!what.prompt} on={part === 'prompt'} onClick={() => toggle('prompt')} slot="routine-chip-prompt">{what.prompt ? `“${cut(what.prompt, what.kind === 'ask' ? 70 : 50)}”` : 'what should it do?'}</Chip>
   return (
-    <p data-slot="routine-sentence" className="my-1 text-[15.5px] leading-[2.05]">
-      <Chip>{routine.when}</Chip> <Arrow />{' '}
-      {what.kind === 'ask' ? (
-        <><Chip>ask the manager</Chip> <Chip quiet>“{cut(what.prompt, 70)}”</Chip></>
-      ) : (
-        <>
-          <Link
-            to={wfHref!}
-            state={{ from: 'routines' }}
-            data-slot="routine-sentence-workflow"
-            className="inline rounded-lg border border-border bg-card px-2 py-0.5 text-[14.5px] leading-normal transition-colors [box-decoration-break:clone] hover:bg-muted"
-          >
-            run workflow {what.workflow}
-          </Link>{' '}
-          <W>in</W> <Chip>{what.project}</Chip>
-        </>
-      )}{' '}
-      <Arrow /> {routine.report === 'silent' ? <Chip>stay silent</Chip> : <><W>tell me</W> <Chip>{REPORT_TEXT[routine.report]}</Chip></>}
-    </p>
+    <>
+      <p data-slot="routine-sentence" className="my-1 text-[15.5px] leading-[2.05]">
+        <Chip on={part === 'when'} onClick={whenEditable ? () => toggle('when') : undefined} slot="routine-chip-when">{when && whenEditable ? whenText(when) : routine.when}</Chip> <Arrow />{' '}
+        {what.kind === 'ask' ? (
+          <><Chip>ask the manager</Chip> {promptChip}</>
+        ) : (
+          <>
+            <Chip on={part === 'workflow'} onClick={automation ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">run workflow {what.workflow}</Chip>{' '}
+            <W>in</W> <Chip on={part === 'proj'} onClick={automation ? () => toggle('proj') : undefined} slot="routine-chip-project">{what.project}</Chip> {promptChip}
+          </>
+        )}{' '}
+        <Arrow />{' '}
+        {routine.report === 'silent' ? null : <><W>tell me</W> </>}
+        <Chip on={part === 'report'} onClick={automation ? () => toggle('report') : undefined} slot="routine-chip-report">{REPORT_TEXT[routine.report]}</Chip>
+      </p>
+      {part ? (
+        <div data-slot="routine-part-editor" className="flex flex-col gap-2 rounded-xl border border-border bg-muted/40 p-3">
+          {part === 'when' && when ? (
+            <WhenPicker value={when} ask={ask} disabled={actions.busy} onChange={saveWhen} />
+          ) : part === 'workflow' && automation && what.kind === 'task' ? (
+            <WorkflowPicker projectId={automation.projectId} value={what.workflow} disabled={actions.busy} onChange={saveWorkflow} />
+          ) : part === 'proj' && automation ? (
+            <>
+              <ProjectPicker projects={data.projects} value={automation.projectId} disabled={actions.busy} onChange={saveProject} />
+              <p className="text-meta text-muted-foreground">It moves with its settings, its goal and how it reports. Its past runs stay in the old project.</p>
+            </>
+          ) : part === 'prompt' ? (
+            <>
+              <label htmlFor="routine-sheet-prompt" className="text-meta font-medium">{ask ? 'What should the manager do each time?' : 'What should the task do each time?'}</label>
+              <Textarea id="routine-sheet-prompt" rows={5} autoFocus value={prompt} onChange={(event) => setPrompt(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) savePrompt() }} />
+              <div className="flex justify-end gap-2">
+                <Button size="sm" variant="ghost" onClick={() => { setPrompt(what.prompt); setPart(null) }}>Cancel</Button>
+                <Button size="sm" disabled={actions.busy || !promptChanged} onClick={savePrompt} data-slot="routine-prompt-save">Save</Button>
+              </div>
+            </>
+          ) : part === 'report' ? (
+            <ReportOptions value={routine.report} ask={ask} disabled={actions.busy} onChange={saveReport} />
+          ) : null}
+          {part !== 'prompt' ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div> : null}
+        </div>
+      ) : null}
+    </>
   )
 }
 
@@ -425,12 +498,6 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
   const [name, setName] = useState<string | null>(null)
   const [part, setPart] = useState<Part>('prompt')
   const [error, setError] = useState('')
-  const workflows = useQuery({
-    queryKey: routineKeys.workflows(projectId),
-    queryFn: ({ signal }) => projectWorkflows(projectId, signal),
-    enabled: kind === 'task' && !!projectId,
-    staleTime: 60_000,
-  })
   const projectName = data.projects.find((project) => project.id === projectId)?.name ?? projectId
   const title = name ?? nameFrom(prompt, kind === 'task' ? workflow : null)
   const toggle = (next: Part) => setPart(part === next ? null : next)
@@ -478,14 +545,6 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
       setError(cause instanceof Error ? cause.message : 'Could not add the routine')
     }
   }
-  const option = (on: boolean, label: string, hint: string, onClick: () => void, disabled?: string) => (
-    <button type="button" key={label} disabled={!!disabled} onClick={onClick} aria-pressed={on} className={cn('flex flex-col items-start rounded-lg border px-3 py-2 text-left disabled:opacity-50', on ? 'border-violet bg-violet/10' : 'border-border hover:bg-muted')}>
-      <span className="text-ui font-medium">{label}{disabled ? <span className="ml-1.5 text-xs text-muted-foreground">{disabled}</span> : null}</span>
-      {hint ? <span className="text-meta text-muted-foreground">{hint}</span> : null}
-    </button>
-  )
-  const select = 'h-8 rounded-md border border-border bg-card px-2 text-meta'
-  const workflowEntry = workflows.data?.workflows.find((candidate) => candidate.name === workflow)
   return (
     <div data-slot="routine-editor" className="flex flex-col">
       <SheetHeader className="px-5 pt-5 pb-0">
@@ -526,45 +585,16 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
           <div data-slot="routine-part-editor" className="flex flex-col gap-2 rounded-xl border border-border bg-muted/40 p-3">
             {part === 'when' ? (
               <>
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label="When">
-                  {(['every', 'daily', 'weekdays', 'weekly'] as const).map((k) => (
-                    <Button key={k} size="sm" variant={when.k === k ? 'contrast' : 'outline'} disabled={kind === 'ask' && k !== 'every'} aria-pressed={when.k === k} onClick={() => {
-                      const at = when.k === 'every' ? '09:00' : when.at
-                      setWhen(k === 'every' ? { k, minutes: kind === 'ask' ? 240 : 360 } : k === 'weekly' ? { k, day: 1, at } : { k, at })
-                    }}>{{ every: 'Every few', daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly' }[k]}</Button>
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-meta">
-                  {when.k === 'every' ? (
-                    <><W>Every</W><select className={select} aria-label="How often" value={when.minutes} onChange={(event) => setWhen({ k: 'every', minutes: Number(event.target.value) })}>
-                      {(kind === 'ask' ? ASK_EVERY : TASK_EVERY).map((minutes) => <option key={minutes} value={minutes}>{everyText(minutes).replace(/^Every /, '')}</option>)}
-                    </select></>
-                  ) : (
-                    <>
-                      {when.k === 'weekly' ? <><W>Every</W><select className={select} aria-label="Day" value={when.day} onChange={(event) => setWhen({ k: 'weekly', day: Number(event.target.value), at: when.at })}>{DAYS.map((day, index) => <option key={day} value={index + 1}>{day}</option>)}</select></> : <W>{when.k === 'daily' ? 'Every day' : 'Monday to Friday'}</W>}
-                      <W>at</W><input type="time" className={select} aria-label="Time" value={when.at} onChange={(event) => setWhen({ ...when, at: event.target.value || when.at })} />
-                    </>
-                  )}
-                </div>
-                {kind === 'ask' ? <p className="text-meta text-muted-foreground">The manager repeats on an interval; for a time of day, run a workflow instead.</p> : null}
+                <WhenPicker value={when} ask={kind === 'ask'} onChange={setWhen} />
                 {canTask ? <p className="text-meta text-muted-foreground">On a GitHub event instead? <Link className="underline" to={`/p/${encodeURIComponent(projectId)}/automations/new`}>Set it up in the automation editor</Link>.</p> : null}
               </>
             ) : part === 'what' ? (
               <>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {option(kind === 'ask', 'Ask the manager', 'A prompt, answered in the workspace chat. No task and no worktree: the cheapest.', () => pickKind('ask'))}
-                  {option(kind === 'task', 'Run a task', 'A workflow in one project, in its own worktree. It shows with your tasks.', () => pickKind('task'), canTask ? undefined : data.automationsOff ? 'Automations are off' : 'No project yet')}
+                  <Option on={kind === 'ask'} label="Ask the manager" hint="A prompt, answered in the workspace chat. No task and no worktree: the cheapest." onClick={() => pickKind('ask')} />
+                  <Option on={kind === 'task'} label="Run a task" hint="A workflow in one project, in its own worktree. It shows with your tasks." onClick={() => pickKind('task')} disabled={canTask ? false : data.automationsOff ? 'Automations are off' : 'No project yet'} />
                 </div>
-                {kind === 'task' ? (
-                  <>
-                    <label className="flex items-center gap-2 text-meta"><W>Workflow</W>
-                      <select className={cn(select, 'min-w-0 flex-1')} value={workflow} onChange={(event) => setWorkflow(event.target.value)} aria-label="Workflow">
-                        {(workflows.data?.workflows ?? [{ name: 'quick-task' } as WorkflowCatalogEntry]).map((entry) => <option key={entry.name} value={entry.name}>{entry.name}{entry.description ? ` · ${cut(entry.description, 50)}` : ''}</option>)}
-                      </select>
-                    </label>
-                    {workflowEntry ? <div className="rounded-lg border border-border bg-background px-3 py-2 text-meta"><WorkflowFacts workflow={workflowEntry} /></div> : null}
-                  </>
-                ) : null}
+                {kind === 'task' ? <WorkflowPicker projectId={projectId} value={workflow} onChange={setWorkflow} /> : null}
               </>
             ) : part === 'prompt' ? (
               <>
@@ -573,19 +603,11 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
               </>
             ) : part === 'proj' ? (
               <>
-                <label className="flex items-center gap-2 text-meta"><W>In</W>
-                  <select className={select} value={projectId} onChange={(event) => setProjectId(event.target.value)} aria-label="Project">
-                    {data.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-                  </select>
-                </label>
+                <ProjectPicker projects={data.projects} value={projectId} onChange={setProjectId} />
                 <p className="text-meta text-muted-foreground">One routine runs in one project. For another project, add another routine.</p>
               </>
             ) : (
-              <div className="flex flex-col gap-1.5">
-                {option(report === 'every', 'Summary', 'A few lines in the chat after every run, with its task.', () => setReport('every'))}
-                {option(report === 'fail', 'Failures only', 'A failed or cancelled run.', () => setReport('fail'), kind === 'ask' ? 'Manager answers always post' : undefined)}
-                {option(report === 'silent', 'Silent', 'Nothing in the chat. Runs still show here.', () => setReport('silent'), kind === 'ask' ? 'Manager answers always post' : undefined)}
-              </div>
+              <ReportOptions value={report} ask={kind === 'ask'} onChange={setReport} />
             )}
             <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div>
           </div>
@@ -601,6 +623,104 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
           <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
         </div>
       </div>
+    </div>
+  )
+}
+
+// ---- the sentence's pickers: the new-routine editor and the routine sheet share them -------------
+
+const SELECT = 'h-8 rounded-md border border-border bg-card px-2 text-meta'
+
+/** `disabled`: `true` while saving; a string says why it cannot be picked. */
+function Option({ on, label, hint, onClick, disabled }: { on: boolean; label: string; hint: string; onClick: () => void; disabled?: string | boolean }) {
+  return (
+    <button type="button" disabled={!!disabled} onClick={onClick} aria-pressed={on} className={cn('flex flex-col items-start rounded-lg border px-3 py-2 text-left disabled:opacity-50', on ? 'border-violet bg-violet/10' : 'border-border hover:bg-muted')}>
+      <span className="text-ui font-medium">{label}{typeof disabled === 'string' ? <span className="ml-1.5 text-xs text-muted-foreground">{disabled}</span> : null}</span>
+      {hint ? <span className="text-meta text-muted-foreground">{hint}</span> : null}
+    </button>
+  )
+}
+
+/**
+ * Time and days. `settled` is false while a time is being typed: the sheet saves on settled
+ * changes only (a pick, or leaving the time field), so one edit is one save.
+ */
+function WhenPicker({ value, ask, disabled, onChange }: { value: When; ask: boolean; disabled?: boolean; onChange: (next: When, settled: boolean) => void }) {
+  const set = (next: When) => onChange(next, true)
+  return (
+    <>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="When">
+        {(['every', 'daily', 'weekdays', 'weekly'] as const).map((k) => (
+          <Button key={k} size="sm" variant={value.k === k ? 'contrast' : 'outline'} disabled={disabled || ask && k !== 'every'} aria-pressed={value.k === k} onClick={() => {
+            if (value.k === k) return
+            const at = value.k === 'every' ? '09:00' : value.at
+            set(k === 'every' ? { k, minutes: ask ? 240 : 360 } : k === 'weekly' ? { k, day: 1, at } : { k, at })
+          }}>{{ every: 'Every few', daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly' }[k]}</Button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-meta">
+        {value.k === 'every' ? (
+          <><W>Every</W><select className={SELECT} aria-label="How often" disabled={disabled} value={value.minutes} onChange={(event) => set({ k: 'every', minutes: Number(event.target.value) })}>
+            {(ask ? ASK_EVERY : TASK_EVERY).map((minutes) => <option key={minutes} value={minutes}>{everyText(minutes).replace(/^Every /, '')}</option>)}
+          </select></>
+        ) : (
+          <>
+            {value.k === 'weekly' ? <><W>Every</W><select className={SELECT} aria-label="Day" disabled={disabled} value={value.day} onChange={(event) => set({ k: 'weekly', day: Number(event.target.value), at: value.at })}>{DAYS.map((day, index) => <option key={day} value={index + 1}>{day}</option>)}</select></> : <W>{value.k === 'daily' ? 'Every day' : 'Monday to Friday'}</W>}
+            <W>at</W><input type="time" className={SELECT} aria-label="Time" disabled={disabled} value={value.at}
+              onChange={(event) => onChange({ ...value, at: event.target.value || value.at }, false)}
+              onBlur={() => onChange(value, true)}
+              onKeyDown={(event) => { if (event.key === 'Enter') onChange(value, true) }} />
+          </>
+        )}
+      </div>
+      {ask ? <p className="text-meta text-muted-foreground">The manager repeats on an interval; for a time of day, run a workflow instead.</p> : null}
+    </>
+  )
+}
+
+/** The project's workflows, with what the picked one may do. */
+function WorkflowPicker({ projectId, value, disabled, onChange }: { projectId: string; value: string; disabled?: boolean; onChange: (workflow: string) => void }) {
+  const workflows = useQuery({
+    queryKey: routineKeys.workflows(projectId),
+    queryFn: ({ signal }) => projectWorkflows(projectId, signal),
+    enabled: !!projectId,
+    staleTime: 60_000,
+  })
+  const list = workflows.data?.workflows ?? [{ name: 'quick-task' } as WorkflowCatalogEntry]
+  // A workflow the project no longer has still shows, so the select never lies about the saved one.
+  const options = list.some((entry) => entry.name === value) ? list : [...list, { name: value } as WorkflowCatalogEntry]
+  const entry = workflows.data?.workflows.find((candidate) => candidate.name === value)
+  return (
+    <>
+      <label className="flex items-center gap-2 text-meta"><W>Workflow</W>
+        <select className={cn(SELECT, 'min-w-0 flex-1')} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} aria-label="Workflow">
+          {options.map((option) => <option key={option.name} value={option.name}>{option.name}{option.description ? ` · ${cut(option.description, 50)}` : ''}</option>)}
+        </select>
+      </label>
+      {entry ? <div className="rounded-lg border border-border bg-background px-3 py-2 text-meta"><WorkflowFacts workflow={entry} /></div> : null}
+    </>
+  )
+}
+
+function ProjectPicker({ projects, value, disabled, onChange }: { projects: WorkspaceRoutines['projects']; value: string; disabled?: boolean; onChange: (projectId: string) => void }) {
+  return (
+    <label className="flex items-center gap-2 text-meta"><W>In</W>
+      <select className={cn(SELECT, 'min-w-0')} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} aria-label="Project">
+        {projects.some((project) => project.id === value) ? null : <option value={value}>{value}</option>}
+        {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+      </select>
+    </label>
+  )
+}
+
+/** Summary / failures only / silent: the row's report choice (#uc=goal-routines), as buttons with hints. */
+function ReportOptions({ value, ask, disabled, onChange }: { value: RoutineReport; ask: boolean; disabled?: boolean; onChange: (report: RoutineReport) => void }) {
+  const always = ask ? 'Manager answers always post' : !!disabled
+  return (
+    <div className="flex flex-col gap-1.5" role="group" aria-label="How it reports">
+      <Option on={value === 'every'} label="Summary" hint="A few lines in the chat after every run, with its task." onClick={() => onChange('every')} disabled={!!disabled} />
+      <Option on={value === 'fail'} label="Failures only" hint="A failed or cancelled run." onClick={() => onChange('fail')} disabled={always} />
+      <Option on={value === 'silent'} label="Silent" hint="Nothing in the chat. Runs still show here." onClick={() => onChange('silent')} disabled={always} />
     </div>
   )
 }
