@@ -1327,13 +1327,8 @@ function recordedProjectText(extra: string): string {
   return known ? '' : extra;
 }
 
-/**
- * Splits a run's recorded extra prompt around the CURRENT global instructions so callers can place
- * the user's global rules FIRST at the very top of the system prompt (ahead of skill bodies,
- * dispatch and automations instructions) while keeping project instructions and task rules
- * (manager line, landing, read-only) in their recorded order. `combined` is the full extra prompt
- * echoed on the run record.
- */
+/** `withCurrentGlobalInstructions`, split so a session can put `globalBlock` above the skill and
+ *  dispatch parts (#2617); `combined` is what the run record echoes. */
 export function splitExtraSystemPrompt(
   stored: string | undefined,
   current: string | undefined,
@@ -1361,11 +1356,9 @@ export function withCurrentGlobalInstructions(stored: string | undefined, curren
 }
 
 /**
- * Joins the parts of one agent step's system prompt in fixed order — skill
- * body (most task-specific), then the run's extra prompt (user guidance, can
- * amend the skill), then the handoff contract (always last, never optional in
- * practice). Blank parts drop out; survivors join with the same `\n\n---\n\n`
- * divider the skill+handoff composition has always used.
+ * Joins the parts of a system prompt in the order given — at the session sites: the global
+ * rules, the skill body, dispatch/automations guidance, the rest of the run's extra prompt, then
+ * the handoff contract (#2617). Blank parts drop out; survivors join with `\n\n---\n\n`.
  */
 export function composeSystemPrompt(...parts: Array<string | undefined>): string {
   return parts
