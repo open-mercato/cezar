@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TASK_STATE_META, type GoalTask } from './goal-data'
-import { AllTasksView, GoalPanel, GoalScopeContext, groupCodeChanges, taskHref } from './goal-panel'
+import { AllTasksView, GoalPanel, GoalScopeContext, goalRailSections, groupCodeChanges, taskHref } from './goal-panel'
 
 afterEach(cleanup)
 
@@ -51,23 +51,41 @@ describe('GoalPanel', () => {
   })
 
 
-  it('pins code changes first, live ones before finished ones', () => {
-    const tasks = [task({ title: 'Old PR', prNumber: 3 }), task({ title: 'Live PR', prNumber: 4, taskState: 'in_progress' }), task({ title: 'Chore' })]
+  it('pins code changes still in play first; a merged or finished PR and finished tasks go under Done', () => {
+    const tasks = [
+      task({ title: 'Old PR', prNumber: 3 }),
+      task({ title: 'Live PR', prNumber: 4, taskState: 'in_progress' }),
+      task({ title: 'Broken PR', prNumber: 5, taskState: 'failed' }),
+      task({ title: 'Chore' }),
+      task({ title: 'Live chore', taskState: 'in_progress' }),
+    ]
     renderPanel(tasks)
-    expect(titles('goal-panel-code')).toEqual(['Live PR', 'Old PR'])
-    expect(titles('goal-panel-other')).toEqual(['Chore'])
+    expect(titles('goal-panel-code')).toEqual(['Live PR', 'Broken PR'])
+    expect(titles('goal-panel-other')).toEqual(['Live chore'])
+    expect(titles('goal-panel-done')).toEqual(['Chore', 'Old PR'])
     expect(screen.getByText('Other tasks')).toBeTruthy()
+    expect(screen.getByText('Done')).toBeTruthy()
   })
 
-  it('with many other tasks keeps the live ones and the last three finished', () => {
+  it('lists the merged PRs of a goal under Done, with no Waiting on you', () => {
+    // The report: four merged PRs whose tasks the server now reads done (`supersedingPrEnd`).
+    const merged = [17, 16, 14, 12].map((pr) => task({ title: `Telemetry #${pr}`, prNumber: pr, status: 'waiting', taskState: 'done' }))
+    renderPanel(merged)
+    expect(document.querySelector('[data-slot="goal-panel-code"]')).toBeNull()
+    expect(titles('goal-panel-done')).toHaveLength(4)
+    expect(document.body.textContent).not.toContain('Waiting on you')
+  })
+
+  it('with many tasks keeps the live ones and the last three finished', () => {
     const finished = Array.from({ length: 8 }, (_, i) => task({ title: `Done ${i}` }))
     const live = task({ title: 'Running', taskState: 'waiting_on_you', lastActivityAt: '2026-01-01T00:00:00.000Z' })
     renderPanel([...finished, live])
-    expect(titles('goal-panel-other')).toEqual(['Running', 'Done 7', 'Done 6', 'Done 5'])
-    // The section still counts every task, and search reaches the hidden ones.
-    expect(within(document.querySelector('[data-slot="goal-panel-other"]')!).getByText('9')).toBeTruthy()
+    expect(titles('goal-panel-other')).toEqual(['Running'])
+    expect(titles('goal-panel-done')).toEqual(['Done 7', 'Done 6', 'Done 5'])
+    // The section still counts every finished task, and search reaches the hidden ones.
+    expect(within(document.querySelector('[data-slot="goal-panel-done"]')!).getByText('8')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Find a task or pull request'), { target: { value: 'done 0' } })
-    expect(titles('goal-panel-other')).toEqual(['Done 0'])
+    expect(titles('goal-panel-done')).toEqual(['Done 0'])
   })
 
   it('shows search only past three tasks, and says when nothing matches', () => {
@@ -100,7 +118,7 @@ describe('GoalPanel', () => {
     const impl = task({ title: 'Add checkout retries', prNumber: 42, workflow: 'quick-task', lastActivityAt: '2026-11-20T09:00:00.000Z' })
     const rev = task({ title: 'Review PR #42', prNumber: 42, workflow: 'pr-review', lastActivityAt: '2026-11-20T10:00:00.000Z' })
     const fix = task({ title: 'Fix review comments on #42', prNumber: 42, workflow: 'quick-task', taskState: 'waiting_on_you', lastActivityAt: '2026-11-20T11:00:00.000Z' })
-    const morePrs = Array.from({ length: 5 }, (_, i) => task({ title: `PR ${i + 1}`, prNumber: 100 + i }))
+    const morePrs = Array.from({ length: 5 }, (_, i) => task({ title: `PR ${i + 1}`, prNumber: 100 + i, taskState: 'in_progress' }))
     const onShowAllCode = vi.fn()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
     render(
@@ -122,6 +140,18 @@ describe('GoalPanel', () => {
     expect(showAll.textContent).toBe('Show all 6')
     fireEvent.click(showAll)
     expect(onShowAllCode).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('goalRailSections', () => {
+  it('splits by real state: PRs in play, other live tasks, and Done newest first', () => {
+    const merged = task({ title: 'Merged', prNumber: 7, taskState: 'done', lastActivityAt: '2026-11-21T10:00:00.000Z' })
+    const review = task({ title: 'Review #8', prNumber: 8, taskState: 'waiting_on_you' })
+    const chore = task({ title: 'Chore', taskState: 'cancelled', lastActivityAt: '2026-11-22T10:00:00.000Z' })
+    const sections = goalRailSections([merged, review, chore])
+    expect(sections.code.map((group) => group.prNumber)).toEqual([8])
+    expect(sections.other).toEqual([])
+    expect(sections.done.map((item) => (item.kind === 'group' ? `#${item.group.prNumber}` : item.task.title))).toEqual(['Chore', '#7'])
   })
 })
 
