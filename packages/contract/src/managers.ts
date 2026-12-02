@@ -551,14 +551,14 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     targetTitle: z.string().max(160).optional(),
   }),
   /**
-   * The workspace chat's proposal (WORKSPACE-CHAT.md, #uc=wc-chat, wcj-bug, wcj-idea, wcj-drop, wcj-shipped):
+   * The workspace chat's proposal (WORKSPACE-CHAT.md, #uc=wc-chat, wcj-bug, wcj-idea, wcj-drop, wcj-shipped, wcj-follow):
    * where a message that starts or describes work goes, asked in the reply line. Written by cezar on the
    * user's message, never by the agent; nothing happens until the user picks (`proposalChoice`).
    */
   z.object({
     type: z.literal('goal-proposal'),
     /** The recommended move; the card offers its alternatives too. */
-    proposalKind: z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal']),
+    proposalKind: z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pass-to-goal']),
     /** The user message it answers: its quiet outcome line sits under that message. */
     sourceMessageId: z.string().min(1).max(200).optional(),
     /** The goal it names (add, done, close), or the closest one (new goal, quick task). */
@@ -786,7 +786,7 @@ export const managerSplitChoiceSchema = z.enum(['own-goal', 'move']);
 export type ManagerSplitChoice = z.infer<typeof managerSplitChoiceSchema>;
 
 /** A goal proposal's pick: `reject` is its "Keep it" / "Not now". */
-export const managerGoalProposalChoiceSchema = z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pause-goal']);
+export const managerGoalProposalChoiceSchema = z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pause-goal', 'pass-to-goal']);
 export type ManagerGoalProposalChoice = z.infer<typeof managerGoalProposalChoiceSchema>;
 
 export const managerActionDecisionInputSchema = z.object({

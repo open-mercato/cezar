@@ -44,6 +44,13 @@ describe('planWorkspaceChatMessage', () => {
     });
   });
 
+  it('passes a follow-up on to the goal already doing that work (#uc=wcj-follow)', () => {
+    expect(planWorkspaceChatMessage(goals, 'For search, try caching the facet counts too.')).toMatchObject({
+      kind: 'propose', proposalKind: 'pass-to-goal', goalId: 'search', goalTitle: 'Make search faster', title: 'For search, try caching the facet counts too',
+    });
+    expect(planWorkspaceChatMessage(goals, 'Search filters ignore the brand facet')).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'search' });
+  });
+
   it('a close names how many of its tasks still run, and that they are cancelled', () => {
     const task = (runId: string, live: boolean) => ({ projectId: 'app', runId, title: `Offline ${runId}`, live });
     const withTasks = goals.map((goal) => (goal.id === 'offline' ? { ...goal, tasks: [task('a', true), task('b', true), task('c', false)] } : goal));

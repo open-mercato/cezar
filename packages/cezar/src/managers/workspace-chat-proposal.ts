@@ -9,7 +9,7 @@ import { topicWords } from './split-check.ts';
 export type WorkspaceChatPlan =
   | {
     kind: 'propose';
-    proposalKind: 'add-to-goal' | 'new-goal' | 'quick-task' | 'complete-goal' | 'close-goal';
+    proposalKind: 'add-to-goal' | 'new-goal' | 'quick-task' | 'complete-goal' | 'close-goal' | 'pass-to-goal';
     /** The goal it names, or the closest one for a new goal or quick task. */
     goalId?: string;
     goalTitle?: string;
@@ -52,6 +52,8 @@ const CONNECT_REPO = /\b(?:add|connect|watch|include)\b.*\b(?:repo|repository|pr
 const ROUTINE = /\b(?:every|each|nightly|daily|weekly|hourly|weekdays?)\b/i;
 const CLOSE = /\b(?:drop|cancel|abandon|forget about|no longer|not needed|postponed?|shelve|kill)\b/i;
 const DONE = /\b(?:shipped|is done|are done|we['’]?re done|we are done|done with|finished|completed|wrapped up)\b/i;
+/** "For search, try…", "also", "instead": a note for work a goal already does (prototype `WC_FOLLOW`). */
+const FOLLOW = /^(?:for|on|about)\s|\b(?:also|try|instead)\b/i;
 const SMALL_TASK = /^(?:fix|bump|rename|update|upgrade|remove|delete|add|revert|backport|rebase)\b/i;
 const CHATTER = /^(?:hi|hey|hello|thanks|thank you|ok|okay|sounds good|got it|cool|nice|great)[.!]*$/i;
 
@@ -103,6 +105,9 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
   }
   if (hit && DONE.test(text)) {
     return { kind: 'propose', proposalKind: 'complete-goal', goalId: hit.id, goalTitle: hit.title, title: hit.title, reason: 'You said it’s finished.' };
+  }
+  if (hit && FOLLOW.test(text)) {
+    return { kind: 'propose', proposalKind: 'pass-to-goal', goalId: hit.id, goalTitle: hit.title, title, reason: 'It’s a note for work that goal is already doing; its manager picks it up in its chat.' };
   }
   if (hit) {
     return { kind: 'propose', proposalKind: 'add-to-goal', goalId: hit.id, goalTitle: hit.title, title, reason: `It’s about what “${hit.title}” works on. A task starts there and you follow it in that goal.` };

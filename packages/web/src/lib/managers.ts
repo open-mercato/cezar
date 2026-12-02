@@ -441,6 +441,7 @@ export function goalProposalQuestion(action: GoalProposal): string {
     case 'quick-task': return `Start “${action.title}” as a quick task?`
     case 'complete-goal': return `Mark “${goal}” as done?`
     case 'close-goal': return `Close “${goal}”?`
+    case 'pass-to-goal': return `Pass this to “${goal}”?`
   }
 }
 
@@ -462,6 +463,7 @@ export function goalProposalOptions(action: GoalProposal): { pick: GoalProposalP
     case 'quick-task': return [{ pick: 'quick-task', label: 'Start the quick task' }, ...addTo, { pick: 'new-goal', label: 'Make it a goal' }]
     case 'complete-goal': return [{ pick: 'complete-goal', label: 'Mark it done' }, { pick: 'keep', label: 'Keep it open' }]
     case 'close-goal': return [{ pick: 'close-goal', label: 'Close it' }, { pick: 'pause-goal', label: 'Pause it instead' }, { pick: 'keep', label: 'Keep it going' }]
+    case 'pass-to-goal': return [{ pick: 'pass-to-goal', label: 'Pass it on' }, { pick: 'add-to-goal', label: 'Make it a separate task' }, { pick: 'new-goal', label: 'Start a new goal' }]
   }
 }
 

@@ -2955,6 +2955,22 @@ describe('ManagerEngine', () => {
         expect(store.message(id, again.id)).toMatchObject({ status: 'done', result: 'Marked “Ship the checkout redesign” done', action: { resultGoalId: checkout.id } });
       });
 
+      it('a follow-up is passed into the goal’s chat, where its manager picks it up (#uc=wcj-follow)', async () => {
+        const { goals, engine, id, proposalOf, said } = await setup();
+        const search = goals.create(id, { title: 'Make search faster' }, '2026-12-01T10:00:00.000Z');
+        const card = proposalOf(said('For search, try caching the facet counts too.').id)!;
+        expect(card).toMatchObject({ reason: 'It’s a note for work that goal is already doing; its manager picks it up in its chat.', action: { proposalKind: 'pass-to-goal', goalId: search.id } });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(0);
+        backend.scripts.push(say('Noted.'));
+        await engine.decide(id, card.id, 'approve', {}, false, undefined, 'pass-to-goal');
+        expect(goals.allMessages(id, search.id).find((message) => message.kind === 'user')).toMatchObject({ text: 'For search, try caching the facet counts too.' });
+        expect(store.message(id, card.id)).toMatchObject({ status: 'done', result: 'Passed to “Make search faster”', action: { resultGoalId: search.id } });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+        expect(requests.some((request) => request.path.endsWith('/runs'))).toBe(false);
+      });
+
       it('closing names its running tasks and cancels them through the run cancel route; pause and keep cancel nothing (#uc=wcj-drop)', async () => {
         const goals = new GoalsStore(() => {});
         const run = (id: string, status: string) => ({ id, title: `Offline ${id}`, status, workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0 }) as unknown as RunRecord;
