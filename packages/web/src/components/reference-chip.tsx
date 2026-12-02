@@ -297,7 +297,8 @@ export function ReferenceChip({
           DIFFERENT repository than the project on screen (#526), and the host is the only
           thing that says so. */}
       {url && isHttpUrl(url) ? (
-        <span className="block opacity-70">{url.replace(/^https?:\/\//, '')}</span>
+        // One line inside the card: a long repository path is cut in the middle, the whole URL in its title.
+        <span data-slot="reference-card-url" title={url} className="block overflow-hidden whitespace-nowrap opacity-70">{middleEllipsis(url.replace(/^https?:\/\//, ''), URL_CHARS)}</span>
       ) : null}
     </>
   )
@@ -452,7 +453,10 @@ function ReferenceChipCard({
         role={action ? 'dialog' : 'tooltip'}
         data-slot="reference-status-card"
         data-tooltip-state={state}
-        className="w-64 space-y-2 p-3 text-xs"
+        // Never wider than the screen (a 390 px phone included), every word wrapped inside it, and
+        // kept 8 px off the viewport's edges: Radix flips and shifts it within that padding.
+        className="w-64 max-w-[calc(100vw-1rem)] space-y-2 p-3 text-xs wrap-anywhere"
+        collisionPadding={8}
         // Opening because a pointer paused must never move the caret.
         onOpenAutoFocus={(event) => event.preventDefault()}
         // Radix would hand focus back to a TRIGGER; this panel is anchored, not triggered, so the
@@ -537,6 +541,16 @@ function lowerFirst(text: string): string {
 }
 
 /** `…/issues/12` ⇄ `…/pull/12` on a github-shaped URL; anything else is left alone. */
+/** How many characters of a URL fit one line of the 16rem card at `text-xs`. */
+const URL_CHARS = 42
+
+/** `github.com/shopw…/pull/466`: the start and the end, which say the host and the number, kept. */
+export function middleEllipsis(text: string, max: number): string {
+  if (text.length <= max) return text
+  const tail = Math.ceil((max - 1) * 0.45)
+  return `${text.slice(0, max - 1 - tail)}…${text.slice(text.length - tail)}`
+}
+
 export function retargetReferenceUrl(url: string | undefined, kind: 'PR' | 'Issue'): string | undefined {
   if (!url) return url
   return kind === 'PR' ? url.replace(/\/issues\/(\d+)(?=$|[?#/])/, '/pull/$1') : url.replace(/\/pull\/(\d+)(?=$|[?#/])/, '/issues/$1')
