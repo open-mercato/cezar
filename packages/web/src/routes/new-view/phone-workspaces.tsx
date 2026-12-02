@@ -1,6 +1,6 @@
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SearchIcon, TargetIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 
 import { useGoals } from '@/api/goals'
 import { useWorkspaceConfig } from '@/api/queries'
@@ -15,7 +15,9 @@ import type { GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client
 import { NewViewPage } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
 import { doneGoalsPath, goalPath, NEW_VIEW_WELCOME, rememberedWorkspace, rememberWorkspace, workspacePath } from './paths'
+import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, workspaceDescription, workspaceNeedsCount } from './sidebar-density'
+import { useWorkspaceMenu } from './workspace-merge-menu'
 
 /** "Next: your answer" while a goal's tasks wait on you (the prototype names the step; the read model counts them). */
 export function goalNextLine(goal: Pick<GoalSummary, 'waitingTaskCount'>): string | null {
@@ -71,6 +73,7 @@ export function PhoneWorkspaces({ workspaces }: { workspaces: readonly ManagerSu
           <li key={workspace.id}>
             <WorkspaceRow
               workspace={workspace}
+              workspaces={workspaces}
               dense={denseWorkspaces(activeWorkspaces.length)}
               open={workspace.id === open}
               onToggle={() => {
@@ -102,6 +105,7 @@ export function PhoneWorkspaces({ workspaces }: { workspaces: readonly ManagerSu
                 <li key={workspace.id}>
                   <WorkspaceRow
                     workspace={workspace}
+                    workspaces={workspaces}
                     dense={denseWorkspaces(closedWorkspaces.length)}
                     open={workspace.id === open}
                     onToggle={() => {
@@ -125,7 +129,9 @@ export function PhoneWorkspaces({ workspaces }: { workspaces: readonly ManagerSu
   )
 }
 
-function WorkspaceRow({ workspace, open, dense, onToggle }: { workspace: ManagerSummary; open: boolean; dense: boolean; onToggle: () => void }) {
+function WorkspaceRow({ workspace, workspaces, open, dense, onToggle }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; open: boolean; dense: boolean; onToggle: () => void }) {
+  const menu = useRowMenu()
+  const { items, dialog } = useWorkspaceMenu(workspace, workspaces)
   const attention = workspace.closed ? null : managerAttention(workspace)
   const needsYou = attention === 'needs-you'
   const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
@@ -133,7 +139,7 @@ function WorkspaceRow({ workspace, open, dense, onToggle }: { workspace: Manager
   const description = workspaceDescription(workspace)
   const needsCount = workspaceNeedsCount(workspace)
   return (
-    <div data-slot="phone-workspace" data-open={open || undefined} data-closed={workspace.closed ? 'true' : undefined} data-dense={dense || undefined} className={cn('flex items-center rounded-xl', open && 'bg-muted')}>
+    <div {...menu.press} data-slot="phone-workspace" data-open={open || undefined} data-closed={workspace.closed ? 'true' : undefined} data-dense={dense || undefined} className={cn('group/row flex items-center rounded-xl', open && 'bg-muted', menu.press.className)}>
       <button type="button" onClick={onToggle} title={preview} aria-expanded={open} aria-controls={open ? phoneGoalsId(workspace.id) : undefined} className={cn('flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', dense ? 'min-h-10 py-1' : 'min-h-[52px] py-2')}>
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className={dense ? 'size-[26px]' : 'size-8'} sizes={dense ? '26px' : '32px'} />
         <span className="min-w-0 flex-1">
@@ -152,6 +158,8 @@ function WorkspaceRow({ workspace, open, dense, onToggle }: { workspace: Manager
       <Link to={workspacePath(workspace.id)} aria-label={`Open ${workspace.name}`} data-slot="phone-workspace-open" className="flex size-11 shrink-0 items-center justify-center rounded-md text-soft-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
         <MessageSquareIcon className="size-4" aria-hidden="true" />
       </Link>
+      <RowMenu label={`More for ${workspace.name}`} title={workspace.name} items={items} open={menu.open} onOpenChange={menu.setOpen} className="mr-1 size-9 text-soft-foreground" />
+      {dialog}
     </div>
   )
 }
@@ -172,20 +180,9 @@ function OpenGoals({ workspaceId }: { workspaceId: string }) {
   const dense = denseRows(open.length + (done > 0 ? 1 : 0))
   return (
     <div id={phoneGoalsId(workspaceId)} data-slot="phone-goals" data-dense={dense || undefined} className="mb-1.5 ml-[22px] border-l border-border pl-2">
-      {open.map((goal) => {
-        const next = goalNextLine(goal)
-        const Icon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
-        return (
-          <Link key={goal.id} to={goalPath(workspaceId, goal.id)} data-slot="phone-goal" className={cn(GOAL_ROW, goalRowSize(dense))}>
-            <Icon className="mt-[3px] size-3.5 shrink-0 text-soft-foreground" aria-label={goal.kind === 'ongoing' ? 'Recurring' : 'One-off'} />
-            <span className="min-w-0 flex-1">
-              <span className={cn('block text-body', next ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
-              {next ? <span className="mt-0.5 block text-label font-semibold text-foreground">{next}</span> : null}
-            </span>
-            <span className="shrink-0 text-label whitespace-nowrap text-soft-foreground tabular-nums">{goalRowTime(goal.updatedAt, now)}</span>
-          </Link>
-        )
-      })}
+      {open.map((goal) => (
+        <PhoneGoalRow key={goal.id} goal={goal} workspaceId={workspaceId} dense={dense} now={now} />
+      ))}
       {done > 0 ? (
         <Link to={doneGoalsPath(workspaceId)} className={cn(GOAL_ROW, goalRowSize(dense))}>
           <CheckIcon className="mt-[3px] size-3.5 shrink-0 text-soft-foreground" aria-hidden="true" />
@@ -194,6 +191,26 @@ function OpenGoals({ workspaceId }: { workspaceId: string }) {
         </Link>
       ) : null}
       {open.length === 0 && done === 0 ? <p className="px-1 py-2 text-ui text-soft-foreground">No goals yet.</p> : null}
+    </div>
+  )
+}
+
+function PhoneGoalRow({ goal, workspaceId, dense, now }: { goal: GoalSummary; workspaceId: string; dense: boolean; now: Date }) {
+  const menu = useRowMenu()
+  const navigate = useNavigate()
+  const next = goalNextLine(goal)
+  const Icon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
+  return (
+    <div {...menu.press} className={cn('flex items-center border-b border-border', menu.press.className)}>
+      <Link to={goalPath(workspaceId, goal.id)} data-slot="phone-goal" className={cn(GOAL_ROW, 'min-w-0 flex-1 border-b-0', goalRowSize(dense))}>
+        <Icon className="mt-[3px] size-3.5 shrink-0 text-soft-foreground" aria-label={goal.kind === 'ongoing' ? 'Recurring' : 'One-off'} />
+        <span className="min-w-0 flex-1">
+          <span className={cn('block text-body', next ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
+          {next ? <span className="mt-0.5 block text-label font-semibold text-foreground">{next}</span> : null}
+        </span>
+        <span className="shrink-0 text-label whitespace-nowrap text-soft-foreground tabular-nums">{goalRowTime(goal.updatedAt, now)}</span>
+      </Link>
+      <RowMenu label={`More for ${goal.title}`} title={goal.title} items={goalMenuItems((path) => void navigate(path), workspaceId, goal.id)} open={menu.open} onOpenChange={menu.setOpen} className="text-soft-foreground" />
     </div>
   )
 }

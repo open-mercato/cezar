@@ -16,7 +16,7 @@ import {
   TargetIcon,
 } from 'lucide-react'
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Link, NavLink, useLocation } from 'react-router'
+import { Link, NavLink, useLocation, useNavigate } from 'react-router'
 
 import { useManagers } from '@/api/managers'
 import {
@@ -58,8 +58,10 @@ import { useWorkspaceGoals, type ShellGoal } from './goals-source'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
+import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, workspaceDescription, workspaceNeedsCount } from './sidebar-density'
 import { useSwitchView } from './view-preference'
+import { useWorkspaceMenu } from './workspace-merge-menu'
 
 /** Workspaces keep their place (prototype: a fixed order), unlike Manager's most-recent-first list. */
 export function orderWorkspaces(managers: readonly ManagerSummary[]): ManagerSummary[] {
@@ -135,7 +137,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
           </IconTooltip>
         </div>
         {activeWorkspaces.map((workspace) => (
-          <WorkspaceRow key={workspace.id} workspace={workspace} current={workspace.id === current} pathname={pathname} dense={denseWorkspaces(activeWorkspaces.length)} onNavigate={onNavigate} />
+          <WorkspaceRow key={workspace.id} workspace={workspace} workspaces={workspaces} current={workspace.id === current} pathname={pathname} dense={denseWorkspaces(activeWorkspaces.length)} onNavigate={onNavigate} />
         ))}
         {!loading && activeWorkspaces.length === 0 && closedWorkspaces.length === 0 ? <p className="px-2 py-1 text-ui text-soft-foreground">No workspaces yet.</p> : null}
         {closedWorkspaces.length > 0 ? (
@@ -154,7 +156,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
             {closedOpen ? (
               <div className="mt-1 flex flex-col gap-0.5 opacity-80">
                 {closedWorkspaces.map((workspace) => (
-                  <WorkspaceRow key={workspace.id} workspace={workspace} current={workspace.id === current} pathname={pathname} dense={denseWorkspaces(closedWorkspaces.length)} onNavigate={onNavigate} />
+                  <WorkspaceRow key={workspace.id} workspace={workspace} workspaces={workspaces} current={workspace.id === current} pathname={pathname} dense={denseWorkspaces(closedWorkspaces.length)} onNavigate={onNavigate} />
                 ))}
               </div>
             ) : null}
@@ -166,7 +168,12 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
   )
 })
 
-function WorkspaceRow({ workspace, current, pathname, dense, onNavigate }: { workspace: ManagerSummary; current: boolean; pathname: string; dense: boolean; onNavigate?: (() => void) | undefined }) {
+// The hover ⋯ sits over the row's right edge, like Classic's manager rows (design § 02).
+const ROW_MENU = 'absolute top-1/2 right-1 -translate-y-1/2 bg-muted'
+
+function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavigate }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; current: boolean; pathname: string; dense: boolean; onNavigate?: (() => void) | undefined }) {
+  const menu = useRowMenu()
+  const { items, dialog } = useWorkspaceMenu(workspace, workspaces)
   const attention = workspace.closed ? null : managerAttention(workspace)
   const needsYou = attention === 'needs-you'
   const home = workspacePath(workspace.id)
@@ -176,6 +183,7 @@ function WorkspaceRow({ workspace, current, pathname, dense, onNavigate }: { wor
   const needsCount = workspaceNeedsCount(workspace)
   return (
     <div data-slot="new-view-workspace" data-current={current || undefined} data-closed={workspace.closed ? 'true' : undefined} data-dense={dense || undefined}>
+      <div {...menu.press} className={cn('group/row relative', menu.press.className)}>
       <Link
         to={home}
         onClick={onNavigate}
@@ -203,6 +211,9 @@ function WorkspaceRow({ workspace, current, pathname, dense, onNavigate }: { wor
           </span>
         ) : null}
       </Link>
+      <RowMenu label={`More for ${workspace.name}`} title={workspace.name} items={items} open={menu.open} onOpenChange={menu.setOpen} className={ROW_MENU} />
+      </div>
+      {dialog}
       {current ? <WorkspaceGoalsNav workspace={workspace} pathname={pathname} onNavigate={onNavigate} /> : null}
     </div>
   )
@@ -220,7 +231,7 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
   return (
     <div data-slot="new-view-goals" data-dense={dense || undefined} className={cn('mt-0.5 mb-2 ml-3.5 flex flex-col border-l border-border pl-2', dense ? 'gap-px' : 'gap-[3px]')}>
       {open.map((goal) => (
-        <GoalRow key={goal.id} goal={goal} to={goalPath(workspaceId, goal.id)} current={goal.id === currentGoal} dense={dense} onNavigate={onNavigate} />
+        <GoalRow key={goal.id} goal={goal} workspaceId={workspaceId} to={goalPath(workspaceId, goal.id)} current={goal.id === currentGoal} dense={dense} onNavigate={onNavigate} />
       ))}
       {done > 0 ? (
         <SubRow to={doneGoalsPath(workspaceId)} current={pathname === doneGoalsPath(workspaceId)} icon={<CheckIcon className="size-3" aria-hidden="true" />} label="Done" count={done} dense={dense} onNavigate={onNavigate} />
@@ -230,20 +241,32 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
   )
 }
 
-function GoalRow({ goal, to, current, dense, onNavigate }: { goal: ShellGoal; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
+function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: ShellGoal; workspaceId: string; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
   const Icon = goal.kind === 'recurring' ? RepeatIcon : TargetIcon
+  const menu = useRowMenu()
+  const navigate = useNavigate()
   return (
-    <Link
-      to={to}
-      onClick={onNavigate}
-      aria-current={current ? 'page' : undefined}
-      title={`${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`}
-      data-slot="new-view-goal"
-      className={cn(SUB_ROW, subRowSize(dense), current && 'bg-muted', goal.needsYou ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
-    >
-      <Icon className="size-3 shrink-0 text-soft-foreground" aria-label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
-      <span className="min-w-0 flex-1 truncate">{goal.title}</span>
-    </Link>
+    <div {...menu.press} className={cn('group/row relative', menu.press.className)}>
+      <Link
+        to={to}
+        onClick={onNavigate}
+        aria-current={current ? 'page' : undefined}
+        title={`${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`}
+        data-slot="new-view-goal"
+        className={cn(SUB_ROW, subRowSize(dense), current && 'bg-muted', goal.needsYou ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
+      >
+        <Icon className="size-3 shrink-0 text-soft-foreground" aria-label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
+        <span className="min-w-0 flex-1 truncate">{goal.title}</span>
+      </Link>
+      <RowMenu
+        label={`More for ${goal.title}`}
+        title={goal.title}
+        items={goalMenuItems((path) => { onNavigate?.(); void navigate(path) }, workspaceId, goal.id)}
+        open={menu.open}
+        onOpenChange={menu.setOpen}
+        className={cn(ROW_MENU, 'size-6')}
+      />
+    </div>
   )
 }
 
