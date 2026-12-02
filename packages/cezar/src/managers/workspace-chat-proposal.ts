@@ -1,5 +1,7 @@
 import type { Goal } from '@open-mercato/cezar-contract';
 
+import { topicWords } from './split-check.ts';
+
 /**
  * Reading a workspace chat message for what it means to the workspace's goals (WORKSPACE-CHAT.md
  * "How it decides", prototype `wschat.js` `wcPlanOne`/`wcProposal`). Cheap and local: no model call.
@@ -21,15 +23,6 @@ type GoalLike = Pick<Goal, 'id' | 'title' | 'purpose' | 'status'>;
 
 export const QUICK_TASKS_TITLE = 'Quick tasks';
 
-const STOP = new Set([
-  'where', 'which', 'what', 'find', 'show', 'goal', 'goals', 'work', 'about', 'the', 'that', 'this',
-  'with', 'from', 'into', 'move', 'tasks', 'task', 'them', 'give', 'hand', 'send', 'pass', 'reassign',
-  'there', 'everything', 'stuff', 'open', 'make', 'should', 'need', 'needs', 'want', 'feel', 'please',
-  'could', 'would', 'thing', 'going', 'done', 'also', 'some', 'more', 'team', 'today', 'yesterday',
-  'have', 'just', 'been', 'will', 'your', 'ours', 'they', 'when', 'then', 'shipped', 'finished',
-  'drop', 'cancel', 'postponed', 'longer', 'needed',
-]);
-
 const QUESTION = /^(?:where|find|show me|which|what|look for|how|status of|any news on|who|why|did|does|do|is|are|can|could you tell|tell me)\b/i;
 const RULE = /^(?:always|never|don['’]?t|do not|when|whenever)\b/i;
 const CONNECT_REPO = /\b(?:add|connect|watch|include)\b.*\b(?:repo|repository|project)\b/i;
@@ -39,23 +32,12 @@ const DONE = /\b(?:shipped|is done|are done|we['’]?re done|we are done|done wi
 const SMALL_TASK = /^(?:fix|bump|rename|update|upgrade|remove|delete|add|revert|backport|rebase)\b/i;
 const CHATTER = /^(?:hi|hey|hello|thanks|thank you|ok|okay|sounds good|got it|cool|nice|great)[.!]*$/i;
 
-function wordsOf(text: string): string[] {
-  return text
-    .toLowerCase()
-    .replace(/[^\w\s.-]/g, ' ')
-    .split(/\s+/)
-    .map((word) => word.replace(/^[.-]+|[.-]+$/g, ''))
-    .filter((word) => word.length > 3 && !STOP.has(word));
-}
-
-const stem = (word: string) => word.replace(/s$/, '');
-
-/** Two points per title word, one per purpose word, whole words only (prototype `goalScore`). */
+/** Two points per title topic word, one per purpose word (prototype `goalScore`, AI-SORTING.md topic words). */
 function goalScore(goal: GoalLike, text: string): number {
-  const title = new Set(wordsOf(goal.title).map(stem));
-  const purpose = new Set(wordsOf(goal.purpose ?? '').map(stem));
+  const title = topicWords(goal.title);
+  const purpose = topicWords(goal.purpose ?? '');
   let score = 0;
-  for (const word of new Set(wordsOf(text).map(stem))) {
+  for (const word of topicWords(text)) {
     if (title.has(word)) score += 2;
     else if (purpose.has(word)) score += 1;
   }
@@ -89,8 +71,8 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
   // Questions, rules, setup and routines are the manager's to answer or set up (prototype `ask`/`status`/`routine`).
   if (QUESTION.test(text) || /\?\s*$/.test(text) || RULE.test(text) || CONNECT_REPO.test(text) || ROUTINE.test(text)) return answer();
 
-  // Two title words, or a title word and the purpose: one shared word is only "closest".
-  const hit = ranked.find((entry) => entry.score >= 3)?.goal;
+  // A topic word of its title (activity words like "faster" or "keep" never count).
+  const hit = ranked.find((entry) => entry.score >= 2)?.goal;
   const title = proposalTitle(text);
   if (hit && CLOSE.test(text)) {
     return { kind: 'propose', proposalKind: 'close-goal', goalId: hit.id, goalTitle: hit.title, title: hit.title, reason: 'You said it’s no longer wanted. It stops, and it moves to Done with what it made.' };
