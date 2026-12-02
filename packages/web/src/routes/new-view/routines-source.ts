@@ -66,6 +66,8 @@ export interface RoutineRun {
   /** A plain reason, for failed and cancelled runs. */
   why?: string
   dest: RunDestination
+  /** A re-read of an item a run already handled: quiet, and listed once per item. */
+  handled?: boolean
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -210,18 +212,32 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     ...(routine.nextRunAt ? { nextRunAt: routine.nextRunAt } : {}),
     runs7d: routine.week.runs,
     week: { done: routine.week.done, nothing: routine.week.nothing, cancelled: routine.week.cancelled, failed: routine.week.failed },
-    runs: routine.runs.map((run) => ({
-      id: run.id,
-      at: run.at,
-      state: run.outcome,
-      // Words wherever a run is a plain string (a tooltip, an attention line); `said` keeps the
-      // markers for the sheet, which draws them as cezar's chips.
-      text: run.summary ? inlineReferenceText(run.summary) : RUN_TEXT[run.outcome],
-      ...(run.summary ? { said: run.summary } : {}),
-      ...(run.outcome === 'failed' || run.outcome === 'cancelled' ? { why: run.summary && inlineReferenceText(run.summary) } : {}),
-      dest: destOf(run.destination, workspace.id),
-    })),
+    runs: routine.runs.map((run) => runOf(run, workspace.id)),
     canRunNow: source.kind === 'automation' && source.automationKind === 'schedule',
+  }
+}
+
+/** An already-handled read; older servers wrote it as "A durable receipt already exists…". */
+const HANDLED_RE = /^(?:Already handled|A durable receipt already exists)/i
+
+function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): RoutineRun {
+  const dest = destOf(run.destination, workspaceId)
+  // A skip that started no task is a quiet check, not a cancelled run (older servers sent `cancelled`).
+  const state: RoutineRunState = run.outcome === 'cancelled' && run.id.startsWith('log:') ? 'nothing' : run.outcome
+  if (state === 'nothing' && run.summary && HANDLED_RE.test(run.summary)) {
+    const ref = dest.reference
+    return { id: run.id, at: run.at, state, text: `Already handled${ref ? ` · ${ref.kind === 'PR' ? 'PR' : 'Issue'} #${ref.number}` : ''}`, dest, handled: true }
+  }
+  return {
+    id: run.id,
+    at: run.at,
+    state,
+    // Words wherever a run is a plain string (a tooltip, an attention line); `said` keeps the
+    // markers for the sheet, which draws them as cezar's chips.
+    text: run.summary ? inlineReferenceText(run.summary) : RUN_TEXT[state],
+    ...(run.summary ? { said: run.summary } : {}),
+    ...(state === 'failed' || state === 'cancelled' ? { why: run.summary && inlineReferenceText(run.summary) } : {}),
+    dest,
   }
 }
 

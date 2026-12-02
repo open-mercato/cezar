@@ -5,9 +5,11 @@ import {
   achievedLine,
   askEvery,
   attentionOf,
+  distinctRuns,
   findOverlaps,
   groupRoutines,
   readKeptApart,
+  runLog,
   rowActions,
   scheduleOf,
   stateDot,
@@ -89,9 +91,44 @@ describe('a week of runs', () => {
 
   it('says what a week achieved', () => {
     const routine = automation('a', { runs: [run('done', 1), run('nothing', 2)] })
-    expect(weekLine(routine)).toMatch(/^This week, 2 runs: 1 did something · 1 with nothing to do$/)
+    expect(weekLine(routine)).toMatch(/^This week, 2 runs: 1 did something · 1 quiet check$/)
     expect(achievedLine(routine)).toBe('Did something 1 time')
     expect(achievedLine(automation('b'))).toBe('No runs yet')
+  })
+})
+
+describe('the Runs log', () => {
+  const handled = (hours: number) => run('nothing', hours, { id: `h-${hours}`, handled: true, text: 'Already handled · PR #16', dest: { label: 'PR #16', reference: { kind: 'PR', number: 16, projectId: 'p1' } } })
+  const quiet = (hours: number) => run('nothing', hours, { id: `q-${hours}` })
+
+  it('folds consecutive quiet checks into one line between runs that did something or failed', () => {
+    const runs = [quiet(0.25), quiet(0.5), quiet(0.75), run('done', 1), quiet(1.25), run('failed', 2), quiet(3)]
+    expect(runLog(runs, false)).toEqual([
+      { kind: 'quiet', count: 3, lastAt: hoursAgo(0.25) },
+      { kind: 'run', run: runs[3] },
+      { kind: 'quiet', count: 1, lastAt: hoursAgo(1.25) },
+      { kind: 'run', run: runs[5] },
+      { kind: 'quiet', count: 1, lastAt: hoursAgo(3) },
+    ])
+    expect(runLog(runs, true).map((entry) => entry.kind === 'run' && entry.run.id)).toEqual(runs.map((r) => r.id))
+  })
+
+  it('treats an already-handled item as quiet and lists it once, at its newest read', () => {
+    const runs = [quiet(0.25), handled(0.25), quiet(0.5), handled(0.5), run('done', 1)]
+    expect(distinctRuns(runs).map((r) => r.id)).toEqual(['q-0.25', 'h-0.25', 'q-0.5', 'done-1'])
+    expect(runLog(runs, false)).toEqual([{ kind: 'quiet', count: 3, lastAt: hoursAgo(0.25) }, { kind: 'run', run: runs[4] }])
+  })
+
+  it('caps the rows, never the fold lines', () => {
+    const runs = Array.from({ length: 12 }, (_, index) => run('done', index + 1))
+    expect(runLog([quiet(0.1), ...runs], false, 8).filter((entry) => entry.kind === 'run')).toHaveLength(8)
+  })
+
+  it('counts quiet checks as nothing to do, like the list and the strip', () => {
+    const runs = [quiet(0.25), handled(0.5), run('done', 1)]
+    const routine = automation('a', { runs })
+    expect(weekOf(routine, NOW)).toMatchObject({ runs: 3, done: 1, nothing: 2 })
+    expect(weekLine(routine)).toBe('This week, 3 runs: 1 did something · 2 quiet checks')
   })
 })
 

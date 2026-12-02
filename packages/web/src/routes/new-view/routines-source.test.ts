@@ -84,6 +84,22 @@ describe('routineFromReadModel pending', () => {
     const run = routineFromReadModel(automationRoutine({ runs: [{ ...doneRun, outcome: 'cancelled', summary }] }), workspace, names).runs[0]!
     expect(run).toMatchObject({ text: 'Two PRs wait: #205 and #84.', why: 'Two PRs wait: #205 and #84.', said: summary })
   })
+
+  it('reads an already-handled item as a quiet check in plain words, and a skip with no task as quiet too', () => {
+    const pr = { kind: 'pr' as const, label: 'PR #16', projectId: 'p1', number: 16, url: 'https://github.com/acme/shop/pull/16' }
+    const runs = routineFromReadModel(automationRoutine({ runs: [
+      { id: 'log:3', at: '2026-12-01T10:00:00Z', outcome: 'nothing', summary: 'A durable receipt already exists for this aut…', destination: pr },
+      { id: 'log:2', at: '2026-12-01T09:45:00Z', outcome: 'nothing', summary: 'Already handled', destination: pr },
+      { id: 'log:1', at: '2026-12-01T09:30:00Z', outcome: 'cancelled', summary: 'An earlier run is still queued.', destination: { kind: 'none', label: 'Nothing posted' } },
+      { ...doneRun, id: 'run:x', outcome: 'cancelled' },
+    ] }), workspace, names).runs
+    expect(runs[0]).toMatchObject({ state: 'nothing', handled: true, text: 'Already handled · PR #16' })
+    expect(runs[0]!.said).toBeUndefined()
+    expect(runs[1]).toMatchObject({ state: 'nothing', handled: true })
+    expect(runs[2]).toMatchObject({ state: 'nothing', text: 'An earlier run is still queued.' })
+    // A cancelled task stays cancelled.
+    expect(runs[3]!.state).toBe('cancelled')
+  })
 })
 
 describe('routinesNavLabel', () => {
