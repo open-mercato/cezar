@@ -2893,6 +2893,89 @@ describe('ManagerEngine', () => {
       expect(await engine.propose(id, { action: { type: 'split', goalId: reviews.id, title: 'Logger', text: 'Also rename the logger' } })).toMatchObject({ status: 'pending' });
     });
 
+    describe('workspace chat goal proposals (WORKSPACE-CHAT.md)', () => {
+      const setup = async () => {
+        const goals = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore: goals });
+        const id = await create(engine, 0);
+        const at = '2026-12-01T10:00:00.000Z';
+        const checkout = goals.create(id, { title: 'Ship the checkout redesign', purpose: 'One-page checkout: coupon field, pay button.' }, at);
+        const proposalOf = (sourceId: string) => actions(id).find((message) => message.action.type === 'goal-proposal' && message.action.sourceMessageId === sourceId);
+        const said = (text: string) => {
+          expect(engine.send(id, text, [], undefined, { propose: true })).toBe(true);
+          return store.messages(id).filter((message) => message.kind === 'user').at(-1)!;
+        };
+        return { goals, engine, id, checkout, proposalOf, said };
+      };
+
+      it('work-like words get a proposal and no model turn; nothing happens until the pick (#uc=wcj-bug)', async () => {
+        const { goals, engine, id, checkout, proposalOf, said } = await setup();
+        const message = said('The coupon field on checkout rejects lowercase codes.');
+        await settled(engine);
+        expect(backend.specs).toHaveLength(0);
+        const card = proposalOf(message.id);
+        expect(card).toMatchObject({ status: 'pending', reason: expect.stringContaining('Ship the checkout redesign'), action: { proposalKind: 'add-to-goal', goalId: checkout.id, title: 'The coupon field on checkout rejects lowercase codes' } });
+        expect(requests.some((request) => request.path.endsWith('/runs'))).toBe(false);
+        await engine.decide(id, card!.id, 'approve', {}, false, undefined, 'add-to-goal');
+        expect(requests.find((request) => request.path.endsWith('/runs'))?.body).toMatchObject({ task: 'The coupon field on checkout rejects lowercase codes.' });
+        expect(goals.get(id, checkout.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['new-run']);
+        expect(store.message(id, card!.id)).toMatchObject({ status: 'done', result: 'Added to “Ship the checkout redesign”, a task started', action: { projectId: 'alpha', runId: 'new-run', resultGoalId: checkout.id } });
+      });
+
+      it('a new goal is made and hears the words; a quick task lands in Quick tasks (#uc=wcj-idea)', async () => {
+        const { goals, engine, id, proposalOf, said } = await setup();
+        const idea = proposalOf(said('We should make the product pages feel faster on phones.').id)!;
+        expect(idea.action).toMatchObject({ proposalKind: 'new-goal', title: 'Make the product pages feel faster on phones' });
+        await engine.decide(id, idea.id, 'approve');
+        const made = goals.list(id).find((goal) => goal.title === 'Make the product pages feel faster on phones');
+        expect(made).toBeDefined();
+        expect(goals.allMessages(id, made!.id).find((message) => message.kind === 'user')).toMatchObject({ text: 'We should make the product pages feel faster on phones.' });
+        expect(store.message(id, idea.id)).toMatchObject({ status: 'done', result: 'New goal “Make the product pages feel faster on phones”, tracking it', action: { resultGoalId: made!.id } });
+        await settled(engine);
+
+        const bump = proposalOf(said('Bump vite in storefront').id)!;
+        expect(bump.action).toMatchObject({ proposalKind: 'quick-task' });
+        await engine.decide(id, bump.id, 'approve');
+        const quick = goals.list(id).find((goal) => goal.title === 'Quick tasks');
+        expect(quick?.taskRefs.map((ref) => ref.runId)).toEqual(['new-run']);
+        expect(store.message(id, bump.id)).toMatchObject({ result: 'Started as a quick task', action: { resultGoalId: quick!.id } });
+      });
+
+      it('done and close go through the goal route; keep leaves it (#uc=wcj-shipped, wcj-drop)', async () => {
+        const { engine, id, checkout, proposalOf, said } = await setup();
+        const shipped = proposalOf(said("The checkout redesign shipped yesterday, we're done with it.").id)!;
+        expect(shipped.action).toMatchObject({ proposalKind: 'complete-goal', goalId: checkout.id });
+        await engine.decide(id, shipped.id, 'reject');
+        expect(store.message(id, shipped.id)).toMatchObject({ status: 'rejected', result: 'Kept “Ship the checkout redesign” as it is' });
+        expect(requests.some((request) => request.path.endsWith('/done'))).toBe(false);
+
+        const again = proposalOf(said('The checkout redesign shipped, we are done with it.').id)!;
+        await engine.decide(id, again.id, 'approve');
+        expect(requests.find((request) => request.path.endsWith('/done'))).toMatchObject({ method: 'POST', path: `/api/v1/workspace/managers/${id}/goals/${checkout.id}/done` });
+        expect(store.message(id, again.id)).toMatchObject({ status: 'done', result: 'Marked “Ship the checkout redesign” done', action: { resultGoalId: checkout.id } });
+      });
+
+      it('questions get a model turn and the goal they were about; new words leave an open proposal (#uc=wcj-status)', async () => {
+        const { engine, id, checkout, proposalOf, said } = await setup();
+        const open = proposalOf(said('The coupon field on checkout rejects lowercase codes.').id)!;
+        const question = said("What's going on with checkout?");
+        expect(question).toMatchObject({ aboutGoalId: checkout.id });
+        expect(proposalOf(question.id)).toBeUndefined();
+        expect(store.message(id, open.id)).toMatchObject({ status: 'dismissed', result: 'Left it: you said something else' });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+      });
+
+      it('a Classic send never proposes, and the agent cannot propose one', async () => {
+        const { engine, id, checkout } = await setup();
+        engine.send(id, 'The coupon field on checkout rejects lowercase codes.');
+        expect(actions(id)).toHaveLength(0);
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+        expect(await engine.propose(id, { action: { type: 'goal-proposal', proposalKind: 'complete-goal', goalId: checkout.id, title: 'x' } })).toMatchObject({ status: 400 });
+      });
+    });
+
     it('a goal turn hears the split check only when the topic words flag it (AI-SORTING §3)', async () => {
       const goals = new GoalsStore(() => {});
       const now = Date.parse('2026-12-01T12:00:00.000Z');

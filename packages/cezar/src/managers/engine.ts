@@ -56,7 +56,7 @@ import {
   questionCardSharedHeaders,
   MERGE_PROPOSALS_OFF_RESULT,
 } from '@open-mercato/cezar-contract';
-import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, ManagerBashDenial, ManagerSplitChoice } from '@open-mercato/cezar-contract';
+import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
 import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
@@ -140,6 +140,7 @@ import { chatPrompt, followupPrompt, goalChatPrompt, jobPrompt, MANAGER_IMPORTAN
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
+import { planWorkspaceChatMessage, QUICK_TASKS_TITLE, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { effectiveMergeProposals } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
@@ -505,6 +506,7 @@ const CONNECTOR_CALL_LIMIT_MS = 5 * 60_000;
 
 type ConnectorCall = Extract<ManagerActionRequest, { type: 'connector-call' }>;
 type SplitAction = Extract<ManagerActionRequest, { type: 'split' }>;
+type GoalProposalAction = Extract<ManagerActionRequest, { type: 'goal-proposal' }>;
 
 /** A linked task is checked for a split only while it is new to the goal, and only the newest few. */
 const SPLIT_TASK_WINDOW_MS = 7 * 24 * 60 * 60_000;
@@ -1317,9 +1319,19 @@ export class ManagerEngine {
 
   // ---- chat --------------------------------------------------------------------------------
 
-  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string): boolean {
+  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean } = {}): boolean {
     if (!this.deps.store.get(id)) return false;
     const messages = this.deps.store.messages(id);
+    // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
+    const plan = opts.propose && askId === undefined && attachments.length === 0 && this.deps.goalsStore
+      ? planWorkspaceChatMessage(this.deps.goalsStore.list(id), text)
+      : undefined;
+    // Free words while a proposal is open leave it (prototype `wcRespondFree`).
+    if (opts.propose) {
+      for (const message of messages) {
+        if (message.kind === 'action' && message.status === 'pending' && message.action.type === 'goal-proposal') this.settleAction(id, message, 'dismissed', 'Left it: you said something else');
+      }
+    }
     // A second answer to one card is a double submit: the first already woke the manager (#2293).
     const target = askId === undefined ? undefined : messages.find((message) => message.id === askId);
     if (target?.kind === 'assistant' && target.ask && target.askAnswer !== undefined) return true;
@@ -1352,7 +1364,12 @@ export class ManagerEngine {
       sourceTasks: [...answered, ...replied].flatMap((message) => message.sourceTasks ?? taskSources(message.text)),
       text,
       ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
+      ...(plan?.kind === 'answer' && plan.goalId ? { aboutGoalId: plan.goalId } : {}),
     }, true);
+    if (plan?.kind === 'propose') {
+      this.proposeGoalMove(id, messageId, text, plan);
+      return true;
+    }
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
@@ -4040,7 +4057,7 @@ export class ManagerEngine {
 
   /** Checked against the forge now, so a card never offers a merge that was already impossible. */
   private async stampAction(id: string, action: ManagerActionRequest): Promise<ManagerActionRequest | ManagerRefusal> {
-    if (action.type === 'add-job') return action;
+    if (action.type === 'add-job' || action.type === 'goal-proposal') return action;
     if (action.type === 'split') return this.stampSplit(id, action);
     // Claude's server name, never the agent's: the card is what the user decides on.
     if (action.type === 'connector-call') return { ...action, connectorName: connectorDisplayName(action.connector, this.deps.store.state(id).connectors).slice(0, 200) };
@@ -4152,11 +4169,75 @@ export class ManagerEngine {
     return { ok: true, result: done };
   }
 
+  /** The reply line's question under a workspace chat message; nothing happens until the user picks. */
+  private proposeGoalMove(id: string, sourceMessageId: string, text: string, plan: Extract<WorkspaceChatPlan, { kind: 'propose' }>): void {
+    const action: GoalProposalAction = {
+      type: 'goal-proposal',
+      proposalKind: plan.proposalKind,
+      sourceMessageId,
+      ...(plan.goalId ? { goalId: plan.goalId, ...(plan.goalTitle ? { goalTitle: plan.goalTitle.slice(0, 160) } : {}) } : {}),
+      title: plan.title.slice(0, 160),
+      text: text.slice(0, 20_000),
+    };
+    this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'action', action, reason: plan.reason, status: 'pending' }, true);
+    this.emitChange(id);
+  }
+
+  /** An approved goal proposal: the picked move, done the way the goal routes do it. */
+  private async performGoalProposal(id: string, action: GoalProposalAction, choice: ManagerGoalProposalChoice | undefined): Promise<{ ok: boolean; result: string; action?: GoalProposalAction }> {
+    const goals = this.deps.goalsStore;
+    const manager = this.deps.store.get(id);
+    if (!goals || !manager) return { ok: false, result: 'Goals are not available here.' };
+    const pick = choice ?? action.proposalKind;
+    const at = this.iso();
+    const said = action.text?.trim() || action.title;
+    const goal = action.goalId === undefined ? undefined : goals.get(id, action.goalId);
+    const note = (goalId: string, text: string) => this.publishGoal(id, goalId, { id: randomUUID(), seq: goals.nextSeq(id, goalId), at, kind: 'notice', text }, true);
+    const startIn = async (target: Goal, result: string): Promise<{ ok: boolean; result: string; action?: GoalProposalAction }> => {
+      const projectId = target.projects?.[0] ?? (await this.sources(manager))[0]?.id;
+      if (!projectId) return { ok: false, result: 'This workspace has no project to run a task in.' };
+      const created = await this.createTask(id, { projectId, task: said, title: action.title });
+      if ('error' in created) return { ok: false, result: created.error };
+      const started = { ...action, projectId, runId: created.runId };
+      const linked = goals.linkTask(id, target.id, { projectId, runId: created.runId }, at);
+      if (!linked || 'error' in linked) return { ok: false, result: `Started the task, but it could not be filed under “${target.title}”.`, action: started };
+      note(target.id, 'Started from the workspace chat.');
+      return { ok: true, result, action: { ...started, resultGoalId: target.id } };
+    };
+    if (pick === 'add-to-goal') {
+      if (!goal || goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
+      return startIn(goal, `Added to “${goal.title}”, a task started`);
+    }
+    if (pick === 'quick-task') {
+      const quick = goals.list(id).find((candidate) => candidate.title === QUICK_TASKS_TITLE && candidate.status !== 'done')
+        ?? goals.create(id, { title: QUICK_TASKS_TITLE, kind: 'ongoing', purpose: 'Small one-off tasks you asked for.' }, at);
+      return startIn(quick, 'Started as a quick task');
+    }
+    if (pick === 'new-goal') {
+      const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
+      // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
+      if (!manager.inactive) this.sendGoalMessage(id, made.id, said);
+      return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
+    }
+    if (!goal) return { ok: false, result: 'That goal is gone.' };
+    // The goal routes pause its routines with it.
+    const response = await this.forward(`/workspace/managers/${encodeURIComponent(id)}/goals/${encodeURIComponent(goal.id)}/${pick === 'pause-goal' ? 'pause' : 'done'}`, { method: 'POST', body: {} });
+    if (!response.ok) return { ok: false, result: (await ManagerEngine.refusalOf(response)).error };
+    const [text, result] = pick === 'pause-goal'
+      ? ['Paused from the workspace chat.', `Paused “${goal.title}”`]
+      : pick === 'close-goal'
+        ? ['Closed from the workspace chat: no longer wanted.', `Closed “${goal.title}”`]
+        : ['Marked done from the workspace chat.', `Marked “${goal.title}” done`];
+    note(goal.id, text);
+    return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
+  }
+
   async propose(id: string, input: ManagerProposeActionInput): Promise<{ actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[] } | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
     const refused = accessRefusal(scope.manager, input.action);
     if (refused) return { error: refused, status: 403 };
+    if (input.action.type === 'goal-proposal') return { error: 'goal proposals come from the workspace chat itself, not from a tool call', status: 400 };
     if (input.action.type === 'connector-call') {
       if (managerConnectorToolMode(scope.manager.connectors?.[input.action.connector], input.action.tool) === 'allow') {
         return { error: `${connectorToolName(input.action.connector, input.action.tool)} is granted without asking: call it directly instead of proposing it`, status: 400 };
@@ -4282,6 +4363,7 @@ export class ManagerEngine {
     ctx: ManagerTelemetryContext = {},
     onlyIfStale = false,
     choice?: ManagerSplitChoice,
+    proposalChoice?: ManagerGoalProposalChoice,
   ): Promise<{ ok: true } | ManagerRefusal> {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
@@ -4313,12 +4395,12 @@ export class ManagerEngine {
     const settle = (status: ManagerActionStatus, result: string) => this.settleAction(id, message, status, result);
     if (decision === 'reject') {
       // A split's reject is its "Keep it here".
-      settle('rejected', message.action.type === 'split' ? 'Kept it here' : 'Rejected');
+      settle('rejected', message.action.type === 'split' ? 'Kept it here' : message.action.type === 'goal-proposal' ? goalProposalKept(message.action) : 'Rejected');
       return { ok: true as const };
     }
     this.publish(id, { ...message, status: 'running' }, true);
     const projectId = actionProject(message.action);
-    let outcome: { ok: boolean; result: string; dismissed?: boolean };
+    let outcome: { ok: boolean; result: string; dismissed?: boolean; action?: GoalProposalAction };
     try {
       const connected = projectId === undefined || (await this.sources(manager)).some((source) => source.id === projectId);
       // Read fresh: access may have been lowered while the card waited.
@@ -4327,12 +4409,16 @@ export class ManagerEngine {
         ? { ok: false, result: `This manager is no longer connected to ${projectId}.` }
         : refused
           ? { ok: false, result: refused }
-          : message.action.type === 'split' ? this.performSplit(id, message.action, choice) : await this.perform(id, message.action);
+          : message.action.type === 'split' ? this.performSplit(id, message.action, choice)
+            : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
+              : await this.perform(id, message.action);
     } catch (cause) {
       // `running` has no other exit but a restart.
       outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
     }
-    settle(outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result);
+    const stamped = outcome.action;
+    if (stamped) this.settleAction(id, { ...message, action: stamped }, outcome.ok ? 'done' : 'failed', outcome.result);
+    else settle(outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result);
     return { ok: true as const };
   }
 
@@ -4429,7 +4515,7 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction>): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction>): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -4526,7 +4612,12 @@ const askNote = (message: Extract<ManagerMessage, { kind: 'assistant' }>): strin
 
 const actionProject = (action: ManagerActionRequest): string | undefined =>
   // A split moves a task between goals: it reads the task's project, it never writes there.
-  action.type === 'add-job' || action.type === 'connector-call' || action.type === 'split' ? undefined : action.projectId;
+  // A goal proposal's projectId is the task it started, stamped after the pick.
+  action.type === 'add-job' || action.type === 'connector-call' || action.type === 'split' || action.type === 'goal-proposal' ? undefined : action.projectId;
+
+/** A goal proposal's "Keep it" / "Not now" line under the message it answered. */
+const goalProposalKept = (action: GoalProposalAction): string =>
+  (action.proposalKind === 'complete-goal' || action.proposalKind === 'close-goal') && action.goalTitle ? `Kept “${action.goalTitle}” as it is` : 'Left it';
 
 /** Also read at the decision: a grant revoked while the card waited fails it. */
 const accessRefusal = (manager: Manager, action: ManagerActionRequest): string | undefined => {
@@ -4547,6 +4638,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'enable-automation') return `enable:${action.projectId}:${action.automationId}:${action.revision}`;
   if (action.type === 'connector-call') return `connector:${action.connector}:${action.tool}:${canonicalJson(action.args)}`;
   if (action.type === 'split') return `split:${action.goalId}:${action.projectId ?? ''}/${action.runId ?? ''}:${action.targetGoalId ?? ''}:${action.text ?? ''}`;
+  if (action.type === 'goal-proposal') return `goal-proposal:${action.sourceMessageId ?? ''}:${action.proposalKind}:${action.goalId ?? ''}`;
   return `job:${action.name}:${action.everyMinutes}:${action.prompt}`;
 };
 
@@ -4573,6 +4665,7 @@ export const describeAction = (action: ManagerActionRequest): string => {
   if (action.type === 'enable-automation') return `Enabling automation ${action.name ?? action.automationId}`;
   if (action.type === 'connector-call') return `Calling ${action.tool} on ${action.connectorName ?? action.connector}`;
   if (action.type === 'split') return `Moving “${action.title}” out of ${action.goalTitle ? `“${action.goalTitle}”` : action.goalId}`;
+  if (action.type === 'goal-proposal') return `Workspace chat proposal for “${action.title}”`;
   return `Adding job ${action.name}`;
 };
 
