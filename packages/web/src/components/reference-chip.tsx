@@ -18,7 +18,7 @@ import type * as React from 'react'
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { useReferenceStatus } from '@/components/reference-status'
-import { workspaceQueryKeys, type ReferenceStatusEntry } from '@/api/queries'
+import type { ReferenceStatusEntry } from '@/api/queries'
 import { StatusDot } from '@/components/status-dot'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import {
@@ -509,6 +509,9 @@ function lowerFirst(text: string): string {
 }
 
 const NO_SUBSCRIPTION = () => () => {}
+/** `workspaceQueryKeys.projects`, spelled out: a type-only import keeps the chip loadable under a
+ *  test's partial `@/api/queries` mock (the chip test pins the two together). */
+const PROJECTS_KEY = ['workspace', 'projects'] as const
 
 /** The registered project's repository, read from the projects query when one is cached. Outside a
  *  query client (a bare render, a test) there is none, and the chip stays as it was. */
@@ -520,7 +523,7 @@ function useRegisteredRepoUrl(projectId: string | undefined): string | undefined
   )
   return useSyncExternalStore(subscribe, () => {
     if (!client || !projectId) return undefined
-    const data = client.getQueryData<{ projects?: readonly { id: string; repoUrl?: string | undefined }[] }>(workspaceQueryKeys.projects)
+    const data = client.getQueryData<{ projects?: readonly { id: string; repoUrl?: string | undefined }[] }>(PROJECTS_KEY)
     const repoUrl = data?.projects?.find((project) => project.id === projectId)?.repoUrl
     return repoUrl?.replace(/\/+$/, '')
   })
