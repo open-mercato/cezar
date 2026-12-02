@@ -1,3 +1,4 @@
+import { sortJobSchema } from '@open-mercato/cezar-api-client'
 import type {
   ApplySetupInput,
   ApplySortResponse,
@@ -148,30 +149,51 @@ export function useStartSort() {
   })
 }
 
+/** One shared sort-events stream: subscribers ref-count it so the cockpit never holds more than one. */
+type SortJobListener = (job: SortJob) => void
+const sortJobListeners = new Set<SortJobListener>()
+let sortJobSource: EventSource | null = null
+
+function onSortJobMessage(event: MessageEvent<string>): void {
+  let raw: unknown
+  try {
+    raw = JSON.parse(event.data)
+  } catch {
+    return
+  }
+  const parsed = sortJobSchema.safeParse(raw)
+  if (!parsed.success) return
+  for (const listener of [...sortJobListeners]) listener(parsed.data)
+}
+
+/** Subscribe to sort job frames; the EventSource opens on the first subscriber and closes on the last. */
+export function subscribeSortJobEvents(listener: SortJobListener): () => void {
+  const Source = globalThis.EventSource
+  if (typeof Source === 'undefined') return () => undefined
+  sortJobListeners.add(listener)
+  if (!sortJobSource) {
+    sortJobSource = new Source('/api/v1/workspace/new-view/sort/events', { withCredentials: true })
+    sortJobSource.addEventListener('job', onSortJobMessage as EventListener)
+  }
+  return () => {
+    if (!sortJobListeners.delete(listener) || sortJobListeners.size > 0 || !sortJobSource) return
+    sortJobSource.removeEventListener('job', onSortJobMessage as EventListener)
+    sortJobSource.close()
+    sortJobSource = null
+  }
+}
+
 /** Stream real sort progress (`batch`, `place`, `merge`, `ready`, `failed`) over SSE into `sortQueryKey`. */
 export function useSortJobEvents(enabled: boolean): void {
   const queryClient = useQueryClient()
   useEffect(() => {
-    const Source = globalThis.EventSource
-    if (!enabled || typeof Source === 'undefined') return
-    const es = new Source('/api/v1/workspace/new-view/sort/events', { withCredentials: true })
-    const onJob = (event: MessageEvent<string>) => {
-      let job: SortJob
-      try {
-        job = JSON.parse(event.data) as SortJob
-      } catch {
-        return
-      }
+    if (!enabled) return
+    return subscribeSortJobEvents((job) => {
       queryClient.setQueryData<SortStateResponse>(sortQueryKey, (old) => (old ? { ...old, job } : old))
       if (job.status === 'ready' || job.status === 'failed') {
         void queryClient.invalidateQueries({ queryKey: sortQueryKey })
       }
-    }
-    es.addEventListener('job', onJob as EventListener)
-    return () => {
-      es.removeEventListener('job', onJob as EventListener)
-      es.close()
-    }
+    })
   }, [enabled, queryClient])
 }
 
