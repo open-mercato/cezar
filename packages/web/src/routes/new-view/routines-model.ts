@@ -79,7 +79,7 @@ export function weekLine(routine: Routine): string {
   const week = weekOf(routine)
   const parts = [
     week.done ? `${week.done} did something` : '',
-    week.nothing ? `${week.nothing} with nothing to do` : '',
+    week.nothing ? `${week.nothing} quiet ${week.nothing === 1 ? 'check' : 'checks'}` : '',
     week.cancelled ? `${week.cancelled} cancelled` : '',
     week.failed ? `${week.failed} failed` : '',
   ].filter(Boolean)
@@ -92,6 +92,51 @@ export function achievedLine(routine: Routine): string {
   if (week.done) return `Did something ${week.done} ${week.done === 1 ? 'time' : 'times'}`
   if (week.runs) return week.nothing ? `${week.nothing} with nothing to do` : `${week.runs} ${week.runs === 1 ? 'run' : 'runs'} this week`
   return routine.runs.length ? 'No runs this week' : 'No runs yet'
+}
+
+// ---- the Runs log: what happened, not every idle tick ------------------------------------------
+
+/** A check that started nothing: nothing to do, skipped, or an item already handled. */
+export const isQuiet = (run: RoutineRun): boolean => run.state === 'nothing'
+
+/** The runs with an already-handled item listed once, at its newest read (older servers logged one per tick). */
+export function distinctRuns(runs: readonly RoutineRun[]): RoutineRun[] {
+  const seen = new Set<string>()
+  return runs.filter((run) => {
+    if (!run.handled) return true
+    const ref = run.dest.reference
+    const key = ref ? `${ref.kind}:${ref.projectId ?? ''}:${ref.number}` : run.dest.label
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+export type RunLogEntry =
+  | { kind: 'run'; run: RoutineRun }
+  /** Consecutive quiet checks, folded into one muted line; `lastAt` is the newest. */
+  | { kind: 'quiet'; count: number; lastAt: string }
+
+/**
+ * The Runs log, newest first: runs that did something or failed, each on its own row; quiet checks
+ * between them fold into one line unless `showQuiet`. `limit` caps the rows, a fold line not counted.
+ */
+export function runLog(runs: readonly RoutineRun[], showQuiet: boolean, limit = 8): RunLogEntry[] {
+  const out: RunLogEntry[] = []
+  let rows = 0
+  let fold: Extract<RunLogEntry, { kind: 'quiet' }> | null = null
+  for (const run of distinctRuns(runs)) {
+    if (isQuiet(run) && !showQuiet) {
+      if (fold) fold.count++
+      else out.push(fold = { kind: 'quiet', count: 1, lastAt: run.at })
+      continue
+    }
+    if (rows === limit) break
+    fold = null
+    out.push({ kind: 'run', run })
+    rows++
+  }
+  return out
 }
 
 export type Tone = 'ask' | 'bad' | 'warn'

@@ -203,6 +203,52 @@ describe('routine sheet: every chip of the sentence is editable', () => {
   })
 })
 
+describe('routine sheet: the Runs log', () => {
+  afterEach(cleanup)
+
+  // A GitHub poll every 15 minutes: each tick a "nothing to do" and an already-handled PR #16.
+  const pr = { kind: 'pr' as const, label: 'PR #16', projectId: 'notes', number: 16, url: 'https://github.com/acme/notes/pull/16' }
+  const at = (minutes: number) => new Date(Date.parse('2026-12-01T22:09:00Z') - minutes * 60_000).toISOString()
+  const ticks = Array.from({ length: 6 }, (_, tick) => [
+    { id: `log:n${tick}`, at: at(tick * 15), outcome: 'nothing' as const, summary: 'Scheduled check completed.', destination: { kind: 'none' as const, label: 'Nothing to do' } },
+    { id: `log:d${tick}`, at: at(tick * 15), outcome: 'nothing' as const, summary: 'A durable receipt already exists for this automation and event.', destination: pr },
+  ]).flat()
+  const launched = { id: 'run:r1', at: at(200), outcome: 'done' as const, summary: 'Reviewed the checkout PR', destination: { kind: 'task' as const, label: 'Task · review', projectId: 'notes', runId: 'r1' } }
+  const polling = () => brief({ runs: [...ticks, launched], week: { ...WEEK, runs: 13, done: 1, nothing: 12 } })
+  const rows = () => [...document.querySelectorAll('[data-slot="routine-runs"] button[aria-expanded]')].filter((row) => row.getAttribute('aria-label') !== 'What the dots mean').map((row) => row.getAttribute('aria-label'))
+
+  it('lists only the run that did something and folds the quiet checks into one line', () => {
+    open(polling())
+    const runs = document.querySelector('[data-slot="routine-runs"]') as HTMLElement
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toContain('Reviewed the checkout PR')
+    // 6 no-match ticks + PR #16 once.
+    const fold = runs.querySelectorAll('[data-slot="routine-quiet-checks"]')
+    expect(fold).toHaveLength(1)
+    expect(fold[0]!.textContent).toMatch(/^7 quiet checks · last /)
+    expect(runs.textContent).toContain('This week, 13 runs: 1 did something · 12 quiet checks')
+    expect(runs.textContent).not.toMatch(/durable receipt/i)
+  })
+
+  it('shows the quiet checks on request, the handled PR once and in plain words', () => {
+    open(polling())
+    const toggle = screen.getByRole('button', { name: 'Show quiet checks' })
+    fireEvent.click(toggle)
+    expect(screen.getByRole('button', { name: 'Hide quiet checks' }).getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelector('[data-slot="routine-quiet-checks"]')).toBeNull()
+    expect(rows()).toHaveLength(8)
+    expect(rows().filter((label) => label?.includes('Already handled · PR #16'))).toHaveLength(1)
+    const runs = document.querySelector('[data-slot="routine-runs"]') as HTMLElement
+    expect(runs.textContent).not.toMatch(/durable receipt/i)
+  })
+
+  it('offers no toggle when every run did something', () => {
+    open(brief({ runs: [launched], week: { ...WEEK, runs: 1, done: 1 } }))
+    expect(screen.queryByRole('button', { name: /quiet checks/ })).toBeNull()
+    expect(rows()).toHaveLength(1)
+  })
+})
+
 describe('new routine', () => {
   afterEach(cleanup)
 
