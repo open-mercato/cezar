@@ -312,6 +312,12 @@ BROWSER_INSTALLED=0
 BROWSER_COMMAND=""
 BROWSER_VERSION=unknown
 BROWSER_ENV_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+# Throwaway profile, never the login keychain: without these, macOS asks for the keychain
+# password ("Chrome for Testing wants to use Chromium Safe Storage").
+case ",${AGENT_BROWSER_ARGS:-}," in
+  *,--use-mock-keychain,*) ;;
+  *) AGENT_BROWSER_ARGS="${AGENT_BROWSER_ARGS:+$AGENT_BROWSER_ARGS,}--use-mock-keychain,--password-store=basic"; export AGENT_BROWSER_ARGS ;;
+esac
 BROWSER_ENV_AGENT_BROWSER_ARGS="${AGENT_BROWSER_ARGS:-}"
 BROWSER_NOTES=""
 
