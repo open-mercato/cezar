@@ -3,7 +3,7 @@ import { XIcon, ZapIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
-import { createGoal, goalQueryKeys, linkTaskToGoal } from '@/api/goals'
+import { createGoal, deleteGoal, goalQueryKeys, linkTaskToGoal } from '@/api/goals'
 import { useUpdateManager } from '@/api/managers'
 import { useProjects, useRunsIndex } from '@/api/queries'
 import { TaskStateDot } from '@/components/task-state-dot'
@@ -112,8 +112,22 @@ export function WorkspaceHint({ workspace }: { workspace: ManagerSummary }) {
         ? hint.from ? `Made from tasks in ${hint.from.title} with one topic.` : 'Made from tasks without a goal that share one topic.'
         : `Split out of “${hint.from?.title ?? ''}”.`
       const { goal } = await createGoal(workspace.id, { title: hint.title, kind: 'once', purpose, projects: [...new Set(hint.items.map((item) => item.projectId))] })
-      // Linking moves a task: a task sits in one goal per workspace.
-      for (const item of hint.items) await linkTaskToGoal(workspace.id, goal.id, { projectId: item.projectId, runId: item.runId })
+      // Linking moves a task: a task sits in one goal per workspace. A failure part way removes the new
+      // goal and moves the tasks it took back, so a retry does not leave a second, partial goal.
+      const moved: typeof hint.items = []
+      try {
+        for (const item of hint.items) {
+          await linkTaskToGoal(workspace.id, goal.id, { projectId: item.projectId, runId: item.runId })
+          moved.push(item)
+        }
+      } catch (error) {
+        await deleteGoal(workspace.id, goal.id).catch(() => undefined)
+        for (const item of moved) {
+          if (item.goalId) await linkTaskToGoal(workspace.id, item.goalId, { projectId: item.projectId, runId: item.runId }).catch(() => undefined)
+        }
+        void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
+        throw error
+      }
       settle(hint)
       setWhy(false)
       setAt(0)
