@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   createGoal: vi.fn(),
   sendGoalMessage: vi.fn(),
   markFresh: vi.fn(),
+  toast: vi.fn(),
 }))
 
 vi.mock('@/api/goals', () => ({ createGoal: api.createGoal, sendGoalMessage: api.sendGoalMessage }))
@@ -38,6 +39,7 @@ vi.mock('@/api/queries', () => ({
   useWorkspaceConfig: () => ({ data: undefined }),
 }))
 vi.mock('@/components/add-account/add-account-dialog', () => ({ AddAccountDialog: () => null }))
+vi.mock('@/components/ui/toaster', () => ({ toast: api.toast }))
 vi.mock('@/components/add-project-menu', () => ({ AddProjectMenu: () => null }))
 vi.mock('../new-view-shell', () => ({ useNewViewPhone: () => false, useNewViewSidebarMode: () => undefined }))
 
@@ -112,6 +114,17 @@ describe('GoalStep', () => {
     expect(api.createGoal).toHaveBeenCalledTimes(2)
     expect(api.createGoal.mock.calls.map((call) => call[0])).toEqual(['m1', 'm1'])
     expect(onDone.mock.calls[0]?.[0]).toMatchObject({ workspaceId: 'm1', goalId: 'g1' })
+  })
+})
+
+describe('GoalStep first message', () => {
+  it('tells the user when their request did not reach the new goal chat, and still opens the goal', async () => {
+    api.createManager.mockResolvedValue({ id: 'm1', name: 'shop' })
+    api.sendGoalMessage.mockRejectedValueOnce(new Error('offline'))
+    const { onDone } = renderStep()
+    fireEvent.click(startButton())
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    expect(api.toast).toHaveBeenCalledWith(expect.stringContaining('did not reach its chat'), { tone: 'danger' })
   })
 })
 
