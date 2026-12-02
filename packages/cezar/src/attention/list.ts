@@ -11,6 +11,7 @@ import {
   type ManagerSummary,
   type QuestionItem,
   deriveTaskState,
+  supersedingPrEnd,
 } from '@open-mercato/cezar-contract';
 import { taskAttention } from '../managers/snapshot.ts';
 import { activeOverrides } from './overrides.ts';
@@ -128,6 +129,8 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
   for (const project of sources.projects) for (const run of project.runs) runs.set(`${project.id}/${run.id}`, run);
   const prSettled = (projectId: string | undefined, runId: string | undefined, since: string): AttentionSettled | undefined => {
     const run = projectId && runId ? runs.get(`${projectId}/${runId}`) : undefined;
+    const own = run ? supersedingPrEnd(run) : undefined;
+    if (own) return { why: own.state === 'merged' ? 'pr-merged' : 'pr-closed', detail: `PR #${own.number} ${own.state}` };
     const ended = run ? sources.prEnded?.(projectId!, run) : undefined;
     return ended && endedAfter(ended, since) ? { why: ended.state === 'merged' ? 'pr-merged' : 'pr-closed', detail: `PR #${ended.number} ${ended.state}` } : undefined;
   };
@@ -179,10 +182,13 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
     // An idle close is housekeeping, not news: the task reads "Closed after …" everywhere, so a wait
     // it closed on is no row and no count (user decision 2026-12-02, after spec 2026-11-04 § Revision).
     const idleClosed = new Set(project.runs.filter((run) => deriveTaskState(run, { now: sources.now }) === 'closed_after_inactivity').map((run) => run.id));
+    // Its own PR merged or closed after the wait began: done, so no row and no count (`supersedingPrEnd`).
+    const prDone = new Set(project.runs.filter((run) => supersedingPrEnd(run) !== undefined).map((run) => run.id));
     for (const row of taskAttention(project.id, [...project.runs], sources.now)) {
       const kind = TASK_KIND[row.kind];
       if (!kind || !row.runId) continue;
       if (kind === 'task' && idleClosed.has(row.runId)) continue;
+      if (prDone.has(row.runId)) continue;
       // Its question is already a row of its own.
       if (kind === 'task' && asked.has(`${project.id}/${row.runId}`)) continue;
       const since = row.since ?? new Date(sources.now).toISOString();

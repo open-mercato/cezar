@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveTaskState, taskStateText, TASK_STATES, TASK_STATE_META } from '@open-mercato/cezar-contract';
+import { deriveTaskState, supersedingPrEnd, taskStateText, TASK_STATES, TASK_STATE_META } from '@open-mercato/cezar-contract';
 
 describe('deriveTaskState', () => {
   it('exposes metadata for all 7 canonical task states', () => {
@@ -69,5 +69,28 @@ describe('deriveTaskState', () => {
     expect(deriveTaskState({ status: 'cancelled', ...cleanupFailed })).toBe('waiting_on_you');
     expect(deriveTaskState({ status: 'waiting', idleClosedAt: '2026-11-25T10:00:00Z', worktreeLifecycle: { phase: 'setup', needsAttention: true } })).toBe('waiting_on_you');
     expect(deriveTaskState({ status: 'done', worktreeLifecycle: { phase: 'cleanup', needsAttention: false } })).toBe('done');
+  });
+
+  describe('a merged or closed PR of its own', () => {
+    const asked = '2026-10-14T10:00:00.000Z';
+    const merged = { number: 17, state: 'merged' as const, at: '2026-12-02T09:00:00.000Z' };
+
+    it('beats a stale open question, review or ask: the task is done', () => {
+      expect(deriveTaskState({ status: 'waiting', waitingSince: asked, prEnded: merged })).toBe('done');
+      expect(deriveTaskState({ status: 'waiting', waitingSince: asked, prEnded: merged }, { hasOpenQuestion: true })).toBe('done');
+      expect(deriveTaskState({ status: 'failed', awaitingAnswerSince: asked, prEnded: merged })).toBe('done');
+      expect(deriveTaskState({ status: 'review', finishedAt: asked, prEnded: { ...merged, state: 'closed' } })).toBe('done');
+      expect(deriveTaskState({ status: 'failed', prEnded: merged })).toBe('done');
+      expect(supersedingPrEnd({ status: 'waiting', waitingSince: asked, prEnded: merged })).toEqual({ number: 17, state: 'merged' });
+    });
+
+    it('leaves a wait that began after the PR ended, and working or cancelled runs, alone', () => {
+      const later = '2026-12-02T10:00:00.000Z';
+      expect(deriveTaskState({ status: 'waiting', waitingSince: later, prEnded: merged })).toBe('waiting_on_you');
+      expect(deriveTaskState({ status: 'running', prEnded: merged })).toBe('in_progress');
+      expect(deriveTaskState({ status: 'queued', prEnded: merged })).toBe('queued');
+      expect(deriveTaskState({ status: 'cancelled', prEnded: merged })).toBe('cancelled');
+      expect(deriveTaskState({ status: 'waiting', waitingSince: asked })).toBe('waiting_on_you');
+    });
   });
 });

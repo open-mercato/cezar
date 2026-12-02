@@ -180,6 +180,7 @@ describe('workspace runs index API', () => {
       'referencedIssueCandidates',
       'markerRefs',
       'prRefs',
+      'prEnded',
       'costUsd',
       'peakRssBytes',
       'peakProcCount',
@@ -224,6 +225,9 @@ describe('workspace runs index API', () => {
         pullRequestUrl: 'https://github.com/acme/demo/pull/42',
         prNumber: 42,
         markerRefs: { pr: 42 },
+        status: 'waiting',
+        waitingSince: '2026-07-14T11:00:00Z',
+        prEnded: { number: 42, state: 'merged', at: '2026-07-15T09:00:00Z' },
       }),
     ]);
 
@@ -236,6 +240,9 @@ describe('workspace runs index API', () => {
       pullRequestUrl: 'https://github.com/acme/demo/pull/42',
       prNumber: 42,
       markerRefs: { pr: 42 },
+      // Its own PR merged after the wait began: done, under the one rule (`supersedingPrEnd`).
+      prEnded: { number: 42, state: 'merged', at: '2026-07-15T09:00:00Z' },
+      taskState: 'done',
     });
     // Still the slim row — the expensive half never rides along.
     expect(row).not.toHaveProperty('steps');

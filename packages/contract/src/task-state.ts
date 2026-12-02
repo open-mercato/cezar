@@ -108,6 +108,10 @@ export interface TaskStateInput {
   /** The slim index's last move, the idle period's fallback start. */
   lastActivityAt?: string | undefined;
   awaitingAnswerSince?: string | undefined;
+  /** When the run last settled; the start of a review or done task's wait. */
+  finishedAt?: string | undefined;
+  /** The task's own pull request ended (`RunRecord.prEnded`). */
+  prEnded?: { number: number; state: 'merged' | 'closed'; at: string } | undefined;
   autoResumeAt?: string | undefined;
   parked?: { kind?: string } | undefined;
   worktreeLifecycle?: {
@@ -122,6 +126,21 @@ export interface TaskStateOptions {
   hasOpenQuestion?: boolean;
   /** The clock a wait's quiet period is measured against; defaults to now. */
   now?: number;
+}
+
+/**
+ * The task's own pull request ended (merged or closed) after its current wait began: that wait is
+ * stale, so the task is done and nothing asks the user. A queued, running or cancelled run keeps its
+ * own state, and a wait that began after the end (a new question once the PR merged) still counts.
+ */
+export function supersedingPrEnd(
+  run: Pick<TaskStateInput, 'status' | 'prEnded' | 'waitingSince' | 'awaitingAnswerSince' | 'finishedAt'>,
+): { number: number; state: 'merged' | 'closed' } | undefined {
+  const end = run.prEnded;
+  if (!end || run.status === 'queued' || run.status === 'running' || run.status === 'cancelled') return undefined;
+  const since = Date.parse(run.waitingSince ?? run.awaitingAnswerSince ?? run.finishedAt ?? '');
+  if (Number.isFinite(since) && since > Date.parse(end.at)) return undefined;
+  return { number: end.number, state: end.state };
 }
 
 function isWorktreeRestoring(lifecycle: TaskStateInput['worktreeLifecycle']): boolean {
@@ -141,10 +160,13 @@ function isWorktreeRestoring(lifecycle: TaskStateInput['worktreeLifecycle']): bo
  *   (`parked`) surfaces as `waiting_on_you`.
  * - A worktree setup or cleanup that needs attention is `waiting_on_you` whatever the status, as the
  *   Classic lists show it (`deriveAttention`): a done task whose cleanup failed is not plain Done.
+ * - The task's own PR merged or closed after its wait began ({@link supersedingPrEnd}) is `done`:
+ *   a stale question or review on landed work asks nothing of the user.
  */
 export function deriveTaskState(run: TaskStateInput, options?: TaskStateOptions): TaskState {
   const hasOpenQuestion = options?.hasOpenQuestion === true;
   if (run.worktreeLifecycle?.needsAttention === true) return 'waiting_on_you';
+  if (supersedingPrEnd(run) && !isWorktreeRestoring(run.worktreeLifecycle)) return 'done';
 
   switch (run.status) {
     case 'queued':

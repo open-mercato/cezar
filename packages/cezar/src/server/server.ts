@@ -456,6 +456,7 @@ import { parseRemote, resolveForge, type ForgeAvailability } from './forge/index
 import { isGithubHost } from '../github-hosts.ts';
 import { createGithubDriver } from './forge/github.ts';
 import { onPrClosed, reportPrClosed } from './forge/pr-closed.ts';
+import { stampEndedPr } from './pr-ended-runs.ts';
 import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubRefStatus, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
 import { ensureLaunchKey } from './launch-key.ts';
 import { openInTerminal } from './open-in-terminal.ts';
@@ -9249,6 +9250,7 @@ export function createAppParts(deps: ServerDeps) {
       : {}),
     ...(run.prNumber !== undefined ? { prNumber: run.prNumber } : {}),
     ...(run.prRefs !== undefined ? { prRefs: run.prRefs } : {}),
+    ...(run.prEnded !== undefined ? { prEnded: run.prEnded } : {}),
     ...(run.issueNumber !== undefined ? { issueNumber: run.issueNumber } : {}),
     ...(run.referencedIssueUrl !== undefined ? { referencedIssueUrl: run.referencedIssueUrl } : {}),
     // #819: evidence, not a link — the candidates are what let the client prove a bare
@@ -9730,6 +9732,14 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => managerEngine.dispose());
   // A GitHub read that sees a PR merged or closed closes its waiting merge cards (#2241 follow-up).
   const stopPrClosed = onPrClosed((root, number, state, verify) => {
+    // A task whose own PR ended is done, and its stale asks expire. A `verify` read named the repo
+    // by remote (a fork clone's number may be another repo's), so it stamps nothing.
+    if (!verify) {
+      const built = [bootContext, ...contexts.ids().flatMap((id) => contexts.peek(id) ?? [])];
+      const stamped = stampEndedPr([...new Map(built.map((ctx) => [ctx.store, ctx])).values()], root, number, state);
+      // Workspace cards about those tasks expire as for any ended task.
+      for (const { projectId, run } of stamped) managerEngine.taskEnded(projectId, run.id, run);
+    }
     void managerEngine.pullRequestClosed(root, number, state, verify).catch(() => {});
     // A paused task or a card on that PR moves to Probably done.
     attentionChanged();
