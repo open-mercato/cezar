@@ -26,6 +26,7 @@ import {
   type UpdateGoalInput,
 } from '@/api/goals'
 import { useProjects } from '@/api/queries'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -455,20 +456,23 @@ function GoalSettingsBody({
         highlighted={highlightedSection === 'rules'}
         title="Does alone"
       >
-        <select
-          aria-label="Goal autonomy"
+        <Select
           value={autonomySetting}
           disabled={updateMutation.isPending}
-          onChange={(event) => patchSettings({ autonomy: event.target.value as GoalAutonomySetting })}
-          className="h-8 w-full rounded-md border border-border bg-card px-2.5 text-ui text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          onValueChange={(value) => patchSettings({ autonomy: value as GoalAutonomySetting })}
         >
-          <option value="inherit">Follow {workspace.name} ({workspaceAutonomyLabel})</option>
-          {AUTONOMY_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger aria-label="Goal autonomy" size="sm" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="inherit">Follow {workspace.name} ({workspaceAutonomyLabel})</SelectItem>
+            {AUTONOMY_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </PopoverSection>
 
       {/* Merge proposals override */}
