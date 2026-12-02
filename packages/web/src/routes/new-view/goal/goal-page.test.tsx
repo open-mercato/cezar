@@ -48,10 +48,9 @@ vi.mock('./goal-task-view', () => ({
     <div>
       <p>The task view</p>
       {otherGoals?.length ? (
-        <select aria-label="Move to another goal" data-slot="goal-task-move" value="" onChange={(e) => e.target.value && onMoveToGoal?.(e.target.value)}>
-          <option value="">Move to…</option>
-          {otherGoals.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
-        </select>
+        <div data-slot="goal-task-move">
+          {otherGoals.map((g) => <button key={g.id} type="button" onClick={() => onMoveToGoal?.(g.id)}>Move to {g.title}</button>)}
+        </div>
       ) : null}
     </div>
   ),
@@ -114,7 +113,7 @@ describe('GoalPage on a phone', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Fix the thing' }))
     expect(screen.getByText('The task view')).toBeTruthy()
     expect(document.querySelector('[data-slot="goal-panel"]')).toBeNull()
-    fireEvent.change(document.querySelector('[data-slot="goal-task-move"]')!, { target: { value: 'g2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Checkout polish' }))
     expect(mocks.moveTask).toHaveBeenCalledWith({ targetGoalId: 'g2', projectId: 'alpha', runId: 'r1' }, expect.anything())
   })
 
@@ -139,8 +138,8 @@ describe('GoalPage on a phone', () => {
     expect(mocks.updateGoal).toHaveBeenCalledWith({ title: 'Ship checkout cleanly' }, expect.anything())
 
     fireEvent.pointerDown(document.querySelector('[data-slot="goal-more-menu"]')!)
-    const mergeSelect = await screen.findByLabelText('Merge into another goal')
-    fireEvent.change(mergeSelect, { target: { value: 'g2' } })
+    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'Merge into' }), { key: 'ArrowRight' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Checkout polish' }))
     const confirmBtn = await screen.findByRole('button', { name: 'Merge' })
     fireEvent.click(confirmBtn)
     expect(mocks.mergeGoal).toHaveBeenCalledWith('g2', expect.anything())
@@ -189,16 +188,14 @@ describe('GoalPage on a phone', () => {
 
     // 1. Same project → moves immediately without confirmation dialog
     fireEvent.pointerDown(screen.getByRole('button', { name: 'More for this goal' }), { button: 0, ctrlKey: false })
-    const moveSelect = await screen.findByLabelText('Move to another workspace')
-    fireEvent.change(moveSelect, { target: { value: 'ws-same' } })
+    await pickWorkspace('Mobile')
     expect(mocks.moveToWorkspace).toHaveBeenCalledWith('ws-same', expect.anything())
     expect(document.querySelector('[data-slot="goal-move-workspace-dialog"]')).toBeNull()
 
     // 2. Missing project on a read-only workspace → opens confirmation dialog first
     mocks.moveToWorkspace.mockClear()
     fireEvent.pointerDown(screen.getByRole('button', { name: 'More for this goal' }), { button: 0, ctrlKey: false })
-    const moveSelect2 = await screen.findByLabelText('Move to another workspace')
-    fireEvent.change(moveSelect2, { target: { value: 'ws-ro' } })
+    await pickWorkspace('Reviews')
     expect(mocks.moveToWorkspace).not.toHaveBeenCalled()
     const desc = await screen.findByText(/alpha isn’t in Reviews yet/)
     expect(desc.textContent).toContain('(read-only)')
@@ -206,6 +203,11 @@ describe('GoalPage on a phone', () => {
     expect(mocks.moveToWorkspace).toHaveBeenCalledWith('ws-ro', expect.anything())
   })
 })
+
+async function pickWorkspace(name: string) {
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'Move to workspace' }), { key: 'ArrowRight' })
+  fireEvent.click(await screen.findByRole('menuitem', { name }))
+}
 
 describe('MergeWaitsNote', () => {
   it('names the waiting pull request with cezar’s chip, not a bare “#212”', () => {
