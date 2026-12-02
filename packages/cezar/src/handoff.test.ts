@@ -229,3 +229,19 @@ describe('HANDOFF_INSTRUCTIONS — the ask card answers an agent must handle', (
     expect(paragraph).toContain('ask it again with CEZ:ASK');
   });
 });
+
+// A question that publishes something carries what it would publish (the card's preview).
+describe('HANDOFF_INSTRUCTIONS — a publishing question shows its content', () => {
+  const paragraph = HANDOFF_INSTRUCTIONS.slice(HANDOFF_INSTRUCTIONS.indexOf('Structured question marker:'));
+
+  it('asks for the drafts as the card\'s preview, not prose, and names its keys', () => {
+    expect(paragraph).toContain('"id", "about" and "preview" below');
+    expect(paragraph).toContain('attach it as the card\'s "preview", never only as prose');
+    for (const key of ['"summary"', '"recommendation"', '"items"', '"file"', '"line"', '"hunk"', '"severity"', '"prUrl"']) expect(paragraph).toContain(key);
+  });
+
+  it('publishes only the kept subset', () => {
+    expect(paragraph).toContain('"Post items: 1, 3 · skip: 2"');
+    expect(paragraph).toContain('you publish ONLY the kept items');
+  });
+});
