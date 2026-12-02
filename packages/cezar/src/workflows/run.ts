@@ -479,7 +479,7 @@ function withoutAskCloseMarkers(text: string): string {
  *  it as an ask card, #473). Returns the minted request id. */
 function emitAskRequested(sink: UiEventSink, ask: AskRequest): string {
   const requestId = randomUUID();
-  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions });
+  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) });
   return requestId;
 }
 /** A persisted, non-fatal explanation for protocol-shaped text that could not
@@ -3639,6 +3639,7 @@ export class RunManager {
       askedAt: attention.askedAt,
       ...(ask.id ? { cardId: ask.id } : {}),
       ...(ask.about ? { about: ask.about } : {}),
+      ...(ask.preview ? { preview: ask.preview } : {}),
       questions: ask.questions.map((question) => ({
         ...(question.id ? { id: question.id } : {}),
         header: question.header,

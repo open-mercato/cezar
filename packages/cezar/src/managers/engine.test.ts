@@ -2041,6 +2041,25 @@ describe('ManagerEngine', () => {
       expect(backend.specs[0]?.userPrompt).toContain('"openTaskQuestions":[{"task":"alpha/w1","ask":"base"}]');
     });
 
+    it('a card relaying a task’s question carries that task’s preview, its report and PR filled in', async () => {
+      const preview = { kind: 'review', summary: 'One bug.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', severity: 'important' }] };
+      const waiting = { id: 'w1', title: 'Review', status: 'waiting', waitingSince: new Date().toISOString(), archived: false, workflow: 'quick-task', steps: [], tokensUsed: 0, createdAt: new Date().toISOString(),
+        referencedPullRequestUrl: 'https://github.com/o/r/pull/466',
+        asks: [{ requestId: 'req-1', askedAt: new Date().toISOString(), cardId: 'base', questions: [], preview }] } as unknown as RunRecord;
+      const engine = makeEngine({ projects: async () => [{ ...connected, runs: () => [waiting] }] });
+      const id = await create(engine);
+      const card = (extra: string) => `Drafts are ready.\nCEZ:ASK {"id":"post","about":[{"task":"alpha/w1","ask":"base"}],${extra}"questions":[{"header":"466 POST","question":"Post the drafts from [[task:alpha/w1]]?","options":[{"label":"Comment only (recommended)"},{"label":"Don't post"}]}]}`;
+      backend.scripts.push(say(card('')));
+      await engine.send(id, 'go');
+      await settled(engine);
+      expect(assistants(id).at(-1)?.ask?.preview).toEqual({ ...preview, report: 'alpha/w1', prUrl: 'https://github.com/o/r/pull/466' });
+      // Its own preview wins.
+      backend.scripts.push(say(card('"preview":{"summary":"Mine."},')));
+      await engine.send(id, 'again');
+      await settled(engine);
+      expect(assistants(id).at(-1)?.ask?.preview).toEqual({ summary: 'Mine.' });
+    });
+
     describe('provider', () => {
       it('lists open cards and those closed in the last 7 days, an answer as closed answered, with source tasks', async () => {
         const engine = makeEngine();

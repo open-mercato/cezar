@@ -108,6 +108,22 @@ describe('createTaskQuestionProvider', () => {
     expect(open.closed).toBeUndefined();
   });
 
+  it('lists a task card’s preview with its own report and PR filled in, and drops it once closed', async () => {
+    const ctx = project('alpha');
+    build(ctx);
+    const runId = newRun(ctx);
+    ctx.store.updateRun(runId, { referencedPullRequestUrl: 'https://github.com/o/r/pull/466' });
+    const preview = { kind: 'review' as const, summary: 'One bug.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', hunk: '@@ -1 +1 @@', severity: 'important' }] };
+    ctx.store.recordTaskAsk(runId, ask('open', { preview }));
+    const [open] = await provider().list();
+    expect(open?.preview).toEqual({ ...preview, report: `alpha/${runId}`, prUrl: 'https://github.com/o/r/pull/466' });
+    ctx.store.closeTaskAsks(runId, () => true, { reason: 'answered', at: new Date().toISOString(), answer: 'POST: Comment\nPost items: 1' });
+    expect(ctx.store.getRun(runId)?.asks?.[0]?.preview).toBeUndefined();
+    const [closed] = await provider().list();
+    expect(closed?.preview).toBeUndefined();
+    expect(closed?.closed?.answer).toContain('Post items: 1');
+  });
+
   it('a session closed on its question reads as waiting, not failed', async () => {
     const ctx = project('alpha');
     build(ctx);

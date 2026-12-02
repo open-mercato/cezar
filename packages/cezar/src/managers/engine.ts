@@ -145,6 +145,7 @@ import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoa
 import { effectiveMergeProposals } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
+import { taskAskPreview } from '../runs/task-asks.ts';
 import {
   ageLabel,
   cardHeaders,
@@ -1936,7 +1937,7 @@ export class ManagerEngine {
     }
     // The CLI's own error line, echoed as the reply, is the cause the human line replaces.
     const reply = failed && result.text.trim() === cause?.trim() ? '' : result.text;
-    const judgement = judged(reply.replace(QUIET_LINE, '').trim());
+    const judgement = await this.withRelayedPreview(id, judged(reply.replace(QUIET_LINE, '').trim()));
     const final = publishTurnMessage({
       ...base,
       text: judgement.text,
@@ -2270,6 +2271,26 @@ export class ManagerEngine {
         const ask = openTaskAskId(run);
         return ask ? [{ task: `${source.id}/${run.id}`, ask }] : [];
       }));
+  }
+
+  /**
+   * A card relaying a task's question ("about":[{"task","ask"}]) shows what that task would publish:
+   * the task's preview rides along unless the manager wrote its own.
+   */
+  private async withRelayedPreview(id: string, judgement: Judged): Promise<Judged> {
+    const ask = judgement.ask;
+    const manager = this.deps.store.get(id);
+    if (!ask || ask.preview || !manager) return judgement;
+    for (const ref of ask.about ?? []) {
+      if (!('task' in ref) || !ref.ask) continue;
+      const [projectId, runId] = ref.task.split('/');
+      const source = (await this.sources(manager)).find((candidate) => candidate.id === projectId && candidate.available);
+      const run = source?.runs().find((candidate) => candidate.id === runId);
+      const record = run?.asks?.find((candidate) => !candidate.closed && (candidate.requestId === ref.ask || candidate.cardId === ref.ask));
+      const preview = run && record ? taskAskPreview(projectId!, run, record) : undefined;
+      if (preview) return { ...judgement, ask: { ...ask, preview } };
+    }
+    return judgement;
   }
 
   /** A turn's reply: its `CEZ:ASK-CLOSE` lines first, then a new card replaces the ones it re-asks. */
@@ -2665,7 +2686,7 @@ export class ManagerEngine {
       if (forced) this.addNotice(id, 'Checked: nothing needs you right now.');
       return;
     }
-    const judgement = judged(raw);
+    const judgement = await this.withRelayedPreview(id, judged(raw));
     const written = this.publish(id, {
       id: randomUUID(),
       seq: store.nextSeq(id),
