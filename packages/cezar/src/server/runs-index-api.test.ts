@@ -146,6 +146,7 @@ describe('workspace runs index API', () => {
       titleSummary: 'Nice summary',
       titleOrigin: 'auto',
       status: 'done',
+      taskState: 'done',
       createdAt: '2026-07-14T10:00:00Z',
       finishedAt: '2026-07-14T11:00:00Z',
       // The read receipt and the archive flag ride along so the palette can compute `isUnread`

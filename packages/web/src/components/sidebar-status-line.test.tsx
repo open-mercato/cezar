@@ -182,4 +182,11 @@ describe('SidebarStatusLine', () => {
     expect(hint.className).toContain('pointer-coarse:h-11')
     expect(hint.querySelector('[data-slot="kbd"]')?.className).toContain('pointer-coarse:hidden')
   })
+
+  it('places Try new view inside the ⋯ settings popover only', () => {
+    renderLine({ tryNewView: <div role="menuitem" data-slot="try-new-view">Try new view</div> })
+    expect(footer().querySelector('[data-slot="try-new-view"]')).toBeNull()
+    const menu = openMore()
+    expect(within(menu).getByRole('menuitem', { name: 'Try new view' })).toBeTruthy()
+  })
 })

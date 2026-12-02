@@ -72,7 +72,7 @@ const bucket = (label: string): HTMLElement => {
 }
 
 const row = (id: string) => document.querySelector(`[data-run-id="${id}"]`)
-const dotOf = (id: string) => document.querySelector(`[data-run-id="${id}"] [data-slot="status-dot"]`)
+const dotOf = (id: string) => document.querySelector(`[data-run-id="${id}"] [data-slot="task-state-dot"]`)
 
 /** The rendered text of each row under one bucket header, in order. */
 /** What an element PAINTS — screen-reader-only text (the unread marker) is not painted. */
@@ -185,7 +185,7 @@ describe('TaskQuickList', () => {
   })
 
   describe('status dots', () => {
-    it('paints one dot per row, from deriveAttention', () => {
+    it('paints one dot per row, from the canonical task state', () => {
       renderList({
         runs: [
           run({ id: 'w', status: 'waiting' }),
@@ -195,15 +195,15 @@ describe('TaskQuickList', () => {
           run({ id: 'f', status: 'failed' }),
         ],
       })
-      expect(dotOf('w')?.getAttribute('data-tone')).toBe('info')
-      expect(dotOf('v')?.getAttribute('data-tone')).toBe('info')
-      expect(dotOf('r')?.getAttribute('data-tone')).toBe('violet')
-      expect(dotOf('d')?.getAttribute('data-tone')).toBe('success')
-      expect(dotOf('f')?.getAttribute('data-tone')).toBe('danger')
+      expect(dotOf('w')?.getAttribute('data-task-state')).toBe('waiting_on_you')
+      expect(dotOf('v')?.getAttribute('data-task-state')).toBe('waiting_on_you')
+      expect(dotOf('r')?.getAttribute('data-task-state')).toBe('in_progress')
+      expect(dotOf('d')?.getAttribute('data-task-state')).toBe('done')
+      expect(dotOf('f')?.getAttribute('data-task-state')).toBe('failed')
 
       // Exactly one dot per row — the design system's "a single 7px dot per row" rule.
-      expect(document.querySelectorAll('[data-run-id="w"] [data-slot="status-dot"]')).toHaveLength(1)
-      expect(dotOf('w')?.getAttribute('aria-label')).toBe('needs you')
+      expect(document.querySelectorAll('[data-run-id="w"] [data-slot="task-state-dot"]')).toHaveLength(1)
+      expect(dotOf('w')?.getAttribute('aria-label')).toBe('Waiting on you')
     })
 
     it('pulses the transitioning rows only', () => {
@@ -521,7 +521,7 @@ describe('TaskQuickList', () => {
       // The letter chip, its own dot, and what actually differs between the variants.
       expect(row('va')?.textContent).toBe('Aclaude · IN 92.0k · OUT 4.2k · $0.31')
       expect(row('vb')?.textContent).toBe('Bcodex · IN 40.0k · OUT 1.8k · $0.12')
-      expect(dotOf('va')?.getAttribute('data-tone')).toBe('violet')
+      expect(dotOf('va')?.getAttribute('data-task-state')).toBe('in_progress')
       // Each variant is still its own deep link.
       expect(row('vb')?.querySelector('a')?.getAttribute('href')).toBe('/tasks/vb')
 
@@ -636,7 +636,7 @@ describe('TaskQuickList', () => {
 
     it('keeps the status dot on a pinned row — Pinned says where it is, not how it is', () => {
       renderList({ runs: [run({ id: 'kept', status: 'waiting', pinned: true })], onTogglePin: vi.fn() })
-      expect(dotOf('kept')?.getAttribute('data-tone')).toBe('info')
+      expect(dotOf('kept')?.getAttribute('data-task-state')).toBe('waiting_on_you')
     })
   })
 
@@ -944,7 +944,7 @@ describe('dispatched subtasks in the quick-list', () => {
     expect(marker.closest('a')).not.toBeNull()
     expect(rowEl.querySelector('[data-slot="task-row-title"]')?.className).toContain('font-semibold')
     // Only the leading status dot remains.
-    expect(rowEl.querySelectorAll('[data-slot="status-dot"]')).toHaveLength(1)
+    expect(rowEl.querySelectorAll('[data-slot="task-state-dot"]')).toHaveLength(1)
   })
 
   // A child filed in another bucket than its parent is a TOP-LEVEL row: no indent to pay for and

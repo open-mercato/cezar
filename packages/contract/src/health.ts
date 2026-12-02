@@ -103,6 +103,9 @@ export const capabilitiesSchema = z.object({
   tokenUsageMetrics: z.boolean(),
   /** Current backend-reported-cost presentation policy. */
   costMetrics: z.boolean(),
+  /** `CEZ_TRIAL=1`: this cockpit runs on a throwaway copy of the user's data (TRY-ON-MY-DATA.md);
+   *  the cockpit shows a trial banner. Sent only when true. */
+  trial: z.literal(true).optional(),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
 

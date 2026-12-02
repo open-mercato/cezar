@@ -73,6 +73,20 @@ describe('buildAttentionList', () => {
     expect(list.items[0]).toMatchObject({ projectId: 'app', runId: 'wait' });
   });
 
+  it('leaves out a wait its session closed on for inactivity: housekeeping, not news (user, 2026-12-02)', () => {
+    const list = buildAttentionList(sources({
+      projects: [{ id: 'app', runs: [
+        run('idle', { status: 'waiting', waitingSince: ago(8 * 24 * 60), idleClosedAt: ago(8 * 24 * 60 - 15) }),
+        // Reaped 15 minutes in, but not yet quiet for 7 days: still a wait.
+        run('reaped', { status: 'waiting', waitingSince: ago(30), idleClosedAt: ago(15) }),
+        run('asked', { status: 'waiting', waitingSince: ago(30), idleClosedAt: ago(15), awaitingAnswerSince: ago(30) }),
+        run('live', { status: 'waiting', waitingSince: ago(3) }),
+      ] }],
+    }));
+    expect(list.items.map((item) => item.runId).sort()).toEqual(['asked', 'live', 'reaped']);
+    expect(list.counts.task).toBe(3);
+  });
+
   it('leaves out closed questions, and an inactive manager’s cards and messages', () => {
     const list = buildAttentionList(sources({
       questions: [question('m:mgr:shut', { closed: { reason: 'answered', at: ago(1) } }), question('m:off:q', { source: { kind: 'manager', managerId: 'off', name: 'Off' } })],

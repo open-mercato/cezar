@@ -51,12 +51,14 @@ export type ManagerSettingField = (typeof MANAGER_SETTING_FIELDS)[number];
 
 // Quick prompts have no label: the server enforces a closed set, and they are not a turn setting.
 // Neither does the active toggle: it is not a stored setting (spec 2026-11-19-manager-deactivate).
-const FIELD_OF: Record<Exclude<keyof UpdateManagerInput, 'quickPrompts' | 'clearBashDenials' | 'active' | 'catchUp' | 'switchToPrimary'>, ManagerSettingField> = {
+// Nor a dismissed hint: it is the new view's state, not a setting.
+const FIELD_OF: Record<Exclude<keyof UpdateManagerInput, 'quickPrompts' | 'clearBashDenials' | 'active' | 'catchUp' | 'switchToPrimary' | 'hints' | 'closed'>, ManagerSettingField> = {
   cronMinutes: 'watch',
   runner: 'runner',
   // The agent chain is the manager's agent choice: the same closed label.
   backups: 'runner',
   failback: 'runner',
+  projectBranches: 'projects',
   taskBusyAt: 'runner',
   taskLimitSwitch: 'runner',
   taskRunner: 'runner',
@@ -65,6 +67,7 @@ const FIELD_OF: Record<Exclude<keyof UpdateManagerInput, 'quickPrompts' | 'clear
   model: 'model',
   effort: 'model',
   notify: 'notify',
+  notifyMode: 'notify',
   // How the manager hears about its tasks: the same decision as its cadence, no new label.
   followUp: 'watch',
   projects: 'projects',
@@ -80,6 +83,8 @@ const FIELD_OF: Record<Exclude<keyof UpdateManagerInput, 'quickPrompts' | 'clear
   instructions: 'persona',
   connectors: 'connectors',
   confirm: 'confirm',
+  mergeProposals: 'confirm',
+  autonomy: 'confirm',
 };
 
 /** The groups whose stored value really changed — a save that repeats a value counts nothing. */
@@ -95,14 +100,16 @@ export function changedSettingFields(before: Manager, after: Manager): ManagerSe
   return MANAGER_SETTING_FIELDS.filter((field) => changed.has(field));
 }
 
-const ACTION_LABEL: Record<ManagerActionRequest['type'], 'merge' | 'automation' | 'job' | 'connector'> = {
+/** `split` has no label yet: the labels are a closed set the telemetry server enforces, so it is not sent. */
+const ACTION_LABEL: Record<ManagerActionRequest['type'], 'merge' | 'automation' | 'job' | 'connector' | undefined> = {
   'merge-pr': 'merge',
   'enable-automation': 'automation',
   'add-job': 'job',
   'connector-call': 'connector',
+  split: undefined,
 };
 
-export function managerActionLabel(action: Pick<ManagerActionRequest, 'type'>): 'merge' | 'automation' | 'job' | 'connector' {
+export function managerActionLabel(action: Pick<ManagerActionRequest, 'type'>): 'merge' | 'automation' | 'job' | 'connector' | undefined {
   return ACTION_LABEL[action.type];
 }
 

@@ -54,8 +54,9 @@ import {
   supersededAskIds,
   questionCardPartlyReasked,
   questionCardSharedHeaders,
+  MERGE_PROPOSALS_OFF_RESULT,
 } from '@open-mercato/cezar-contract';
-import type { AttentionKind, AutomationDefinition, AutomationReportMode, ManagerBashDenial } from '@open-mercato/cezar-contract';
+import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, ManagerBashDenial, ManagerSplitChoice } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
 import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
@@ -86,7 +87,8 @@ import {
 import { isRunnerId, type AgentEvent, type AgentRunner, type AgentRunSpec, type AgentSession, type ContentBlock, type RunnerId } from '../core/agent-runner.ts';
 import { supportsProfiles } from '../core/agent-profiles.ts';
 import { readOnlyEnv } from '../core/read-only-env.ts';
-import { canEnforceReadOnly, createRunner } from '../core/runner-factory.ts';
+import { canEnforceReadOnly, createRunner, trialRealAiRunner } from '../core/runner-factory.ts';
+import { trialMode } from '../trial.ts';
 import { noCompatibleRunnerRefusal, readOnlyWorkflowRefusal, workflowSupportsBackend } from '../workflows/capabilities.ts';
 import { loadWorkflows } from '../workflows/load.ts';
 import { parseUsageLimit } from '../core/usage-limit.ts';
@@ -134,9 +136,13 @@ import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
 import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
-import { chatPrompt, followupPrompt, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, sessionPreamble, watchPrompt } from './prompts.ts';
+import { chatPrompt, followupPrompt, goalChatPrompt, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
+import { byLastActivityDesc } from '../runs/run-index.ts';
+import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
+import type { GoalsStore } from './goals-store.ts';
+import { effectiveMergeProposals } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
-import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
+import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import {
   ageLabel,
   cardHeaders,
@@ -178,6 +184,7 @@ type LoopbackRequest = (path: string, init?: RequestInit) => Response | Promise<
 
 export interface ManagerEngineDeps {
   store: ManagerStore;
+  goalsStore?: GoalsStore;
   emit: (event: 'manager-change' | 'manager-message' | 'manager-delta', data: unknown) => void;
   /** Every project this cockpit can see, read without building contexts. */
   projects: () => Promise<ManagerProjectSource[]>;
@@ -218,6 +225,8 @@ export interface ManagerEngineDeps {
   restartGate?: RestartGate;
   /** A chain row's usage limit was recorded or released: the task queues re-read `accountHolds()`. */
   onAccountHoldsChanged?: () => void;
+  /** True when the cockpit is in the new view: workspaces wake on events only, never on `cronMinutes`. */
+  isNewView?: () => boolean;
 }
 
 /** What `driveChain` ran and how it ended (spec 2026-11-25-manager-agent-chain). */
@@ -355,7 +364,7 @@ const jobDueAt = (manager: Manager, job: ManagerJob): number => floorAt(manager,
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
 type QueueItem =
-  | { kind: 'chat'; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[] }
+  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[] }
   | { kind: 'watch'; forced: boolean }
   | { kind: 'job'; jobId: string }
   /** Acts on followed-task events; reads them from state under the lease, so they coalesce. */
@@ -366,6 +375,8 @@ type QueueItem =
 interface ActiveTurn {
   sourceTasks?: ReturnType<typeof taskSources>;
   kind: ManagerTurnKind;
+  /** When set, this chat turn belongs to a goal thread and never writes to the Classic manager chat. */
+  goalId?: string;
   /** Screenshots the user sent with this message, for the model to see. */
   images?: ContentBlock[];
   /** The user messages this chat turn answers, oldest first: `fromMessage: 'last'` is the newest. */
@@ -493,7 +504,11 @@ const CONNECTOR_PROBE_LIMIT_MS = 60_000;
 const CONNECTOR_CALL_LIMIT_MS = 5 * 60_000;
 
 type ConnectorCall = Extract<ManagerActionRequest, { type: 'connector-call' }>;
+type SplitAction = Extract<ManagerActionRequest, { type: 'split' }>;
 
+/** A linked task is checked for a split only while it is new to the goal, and only the newest few. */
+const SPLIT_TASK_WINDOW_MS = 7 * 24 * 60 * 60_000;
+const SPLIT_TASKS_CHECKED = 5;
 const MEMORY_DURING_WATCH = 'Memory cannot change while a background check runs (it is read-only). Try again in a moment.';
 const WATCH_REFUSAL = 'A watch check is read-only: it may ask the user to act, it may not act. Say what you would do and let the user ask for it.';
 
@@ -729,6 +744,8 @@ export class ManagerEngine {
       this.recoveryTimer = setTimeout(() => this.recover(), LEASE_STALE_MS + 5_000);
       this.recoveryTimer.unref?.();
     }
+    // A trial copy never arms timers or replays follow-ups left over from the real cockpit (TRY-ON-MY-DATA.md).
+    if (trialMode()) return;
     this.reschedule();
     // Events that happened while cezar was down: their cards, then the turns still owed.
     void this.reconcileFollows().catch((error) => console.warn(`[cezar] manager follows: ${error instanceof Error ? error.message : String(error)}`));
@@ -782,7 +799,21 @@ export class ManagerEngine {
       }
     }
     if (!answering && messages.at(-1)?.kind === 'user') this.addNotice(id, 'cezar restarted before answering this. Send it again if you still need it.');
+    this.sweepGoals(id);
     this.collapseDuplicateCards(id);
+  }
+
+  /** Goal threads persist their streaming placeholder too: settle what a dead process left. */
+  private sweepGoals(id: string): void {
+    const { goalsStore } = this.deps;
+    if (!goalsStore) return;
+    for (const goal of goalsStore.list(id)) {
+      for (const message of goalsStore.allMessages(id, goal.id)) {
+        if (message.kind !== 'assistant' || !message.streaming) continue;
+        this.publishGoal(id, goal.id, { ...message, streaming: false, stopped: true }, true);
+        this.publishGoal(id, goal.id, { id: randomUUID(), seq: goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'notice', text: 'cezar restarted during this reply.' }, true);
+      }
+    }
   }
 
   dispose(): void {
@@ -872,6 +903,18 @@ export class ManagerEngine {
     return manager.projects === 'all' ? all : all.filter((source) => (manager.projects as string[]).includes(source.id));
   }
 
+  /**
+   * Workspaces in the new view (or any manager that already has goals) never wake on the 15-minute
+   * `cronMinutes` timer — they wake only on a user message, a followed task changing state, or a
+   * goal routine firing (Decided: "Do managers wake on a timer?").
+   */
+  private watchTimerEnabled(manager: Manager): boolean {
+    if (manager.cronMinutes <= 0) return false;
+    if (this.deps.isNewView?.()) return false;
+    if ((this.deps.goalsStore?.list(manager.id).length ?? 0) > 0) return false;
+    return true;
+  }
+
   private checkDueAt(manager: Manager, state: { lastCheckAt?: string; watchFailures: number }): number {
     return floorAt(manager, state.lastCheckAt) + manager.cronMinutes * 60_000 * 2 ** Math.min(state.watchFailures, MAX_WATCH_BACKOFF);
   }
@@ -905,7 +948,7 @@ export class ManagerEngine {
       pendingActions: messages.filter(pendingAction).length,
       pendingQuestions: messages.filter((message) => openAsk(message) && !superseded.has(message.id) && !isOlder(message.at, this.now(), olderDays)).length,
       ...(state.lastCheckAt ? { lastCheckAt: state.lastCheckAt } : {}),
-      ...(manager.cronMinutes > 0 && !manager.inactive ? { nextCheckAt: new Date(Math.max(dueAt, this.now())).toISOString() } : {}),
+      ...(this.watchTimerEnabled(manager) && !manager.inactive ? { nextCheckAt: new Date(Math.max(dueAt, this.now())).toISOString() } : {}),
       costUsd: this.deps.costVisible() ? state.costUsd : 0,
       followedTasks: followedTasks(state),
       ...denialsOf(manager, state.bashDenials),
@@ -971,6 +1014,16 @@ export class ManagerEngine {
   private publish(id: string, message: ManagerMessage, persist: boolean): ManagerMessage {
     const written = persist ? this.deps.store.persistMessage(id, message) : this.deps.store.setLiveMessage(id, message);
     this.deps.emit('manager-message', { managerId: id, message: written });
+    return written;
+  }
+
+  private publishGoal(id: string, goalId: string, message: ManagerMessage, persist: boolean): ManagerMessage {
+    const goalsStore = this.deps.goalsStore;
+    if (!goalsStore) return message;
+    const written = persist
+      ? goalsStore.persistMessage(id, goalId, message)
+      : goalsStore.setLiveMessage(id, goalId, message);
+    this.deps.emit('manager-message', { managerId: id, goalId, message: written });
     return written;
   }
 
@@ -1044,6 +1097,10 @@ export class ManagerEngine {
       ...(input.taskBusyAt !== undefined ? { taskBusyAt: input.taskBusyAt } : {}),
       ...(input.taskLimitSwitch !== undefined ? { taskLimitSwitch: input.taskLimitSwitch } : {}),
       ...(input.connectors !== undefined ? { connectors: input.connectors } : {}),
+      ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
+      ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
+      ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
+      ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode } : {}),
       cronMinutes: input.cronMinutes ?? MANAGER_DEFAULT_CRON_MINUTES,
       jobs: [],
       createdAt: at,
@@ -1107,10 +1164,16 @@ export class ManagerEngine {
       ...(input.mascot !== undefined ? { mascot: input.mascot } : {}),
       ...(input.notify !== undefined ? { notify: input.notify } : {}),
       ...(input.followUp !== undefined ? { followUp: input.followUp } : {}),
+      ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
+      ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
+      ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
+      ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode } : {}),
       ...(input.connectors !== undefined ? { connectors: input.connectors } : {}),
       ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
       ...(quickPrompts?.length ? { quickPrompts } : {}),
       ...(input.cancelAnyTask !== undefined ? { cancelAnyTask: input.cancelAnyTask } : {}),
+      ...(input.hints !== undefined ? { hints: input.hints } : {}),
+      ...(input.closed === null ? { closed: undefined } : input.closed !== undefined ? { closed: input.closed } : {}),
       ...(bashAllow?.length ? { bashAllow } : {}),
       ...(input.jobs
         ? {
@@ -1143,6 +1206,7 @@ export class ManagerEngine {
     // failed re-runs on the new one, in a fresh session (the session key follows the account).
     if ((current.agentProfile !== updated.agentProfile || current.runner !== updated.runner) && !updated.inactive) this.retryAuthFailedChat(id);
     for (const field of changedSettingFields(current, updated)) this.deps.telemetry?.track('manager_settings_changed', field, ctx);
+    if (current.mergeProposals !== updated.mergeProposals && updated.mergeProposals === 'off') this.withdrawMergeProposals(id);
     if (JSON.stringify(current.projects) !== JSON.stringify(updated.projects)) {
       const names = (await this.sources(updated)).map((source) => source.name);
       this.addNotice(id, names.length > 0 ? `Connected to ${names.join(', ')}` : 'No projects connected');
@@ -1305,6 +1369,43 @@ export class ManagerEngine {
     return true;
   }
 
+  /**
+   * Sends a user message inside a goal's own chat thread and wakes the workspace manager with the
+   * goal as context. Neither the user message nor the manager's reply is written to the Classic
+   * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
+   */
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string): ManagerMessage | ManagerRefusal {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    const goalsStore = this.deps.goalsStore;
+    const goal = goalsStore?.get(id, goalId);
+    if (!goalsStore || !goal) return { error: 'goal not found', status: 404 };
+    if (manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    // A goal card answers itself alone; an unknown id is a plain message, as on the workspace route.
+    const card = askId === undefined ? undefined : goalsStore.message(id, goalId, askId);
+    if (card && card.kind === 'assistant' && card.ask) {
+      if (!openAsk(card)) return { error: 'question already closed', status: 409 };
+      this.publishGoal(id, goalId, { ...card, askAnswer: text }, true);
+    }
+    const seq = goalsStore.nextSeq(id, goalId);
+    const messageId = randomUUID();
+    const written = this.publishGoal(
+      id,
+      goalId,
+      {
+        id: messageId,
+        seq,
+        at: this.iso(),
+        kind: 'user',
+        sourceTasks: taskSources(text),
+        text,
+      },
+      true,
+    );
+    this.enqueue(id, { kind: 'chat', goalId, text, images: [], paths: [], messageIds: [messageId] });
+    return written;
+  }
+
   /** Interrupts the running turn. A message queued behind it still runs: it was never stopped. */
   stop(id: string): boolean {
     if (!this.deps.store.get(id)) return false;
@@ -1435,13 +1536,20 @@ export class ManagerEngine {
     outsideRelayScope(() => this.pump(id));
   }
 
-  /** Chat outranks timers, and everything the user typed meanwhile folds into one turn. */
+  /** Chat outranks timers, and everything the user typed in the same thread meanwhile folds into one turn. */
   private takeNext(runtime: Runtime): QueueItem | undefined {
-    const chats = runtime.queue.filter((item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat');
-    if (chats.length > 0) {
-      runtime.queue = runtime.queue.filter((item) => item.kind !== 'chat');
+    const firstChat = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat');
+    if (firstChat) {
+      const targetGoalId = firstChat.goalId;
+      const chats = runtime.queue.filter(
+        (item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat' && item.goalId === targetGoalId,
+      );
+      runtime.queue = runtime.queue.filter(
+        (item) => !(item.kind === 'chat' && item.goalId === targetGoalId),
+      );
       return {
         kind: 'chat',
+        ...(targetGoalId !== undefined ? { goalId: targetGoalId } : {}),
         text: chats.map((item) => item.text).filter(Boolean).join('\n\n'),
         images: chats.flatMap((item) => item.images),
         paths: chats.flatMap((item) => item.paths),
@@ -1497,6 +1605,7 @@ export class ManagerEngine {
     const turn: ActiveTurn = {
       // A follow-up acts like a chat turn, in the chat's session: it may start and steer tasks.
       kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
+      ...(item.kind === 'chat' && item.goalId ? { goalId: item.goalId } : {}),
       started: false,
       stopped: false,
       ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
@@ -1562,6 +1671,15 @@ export class ManagerEngine {
       return;
     }
     if (item.kind === 'chat') {
+      if (item.goalId) {
+        const goal = this.deps.goalsStore?.get(id, item.goalId);
+        if (!goal) return;
+        turn.goalId = item.goalId;
+        turn.sourceTasks = taskSources(item.text);
+        const split = await this.splitNudge(id, manager, goal, item.text);
+        await this.visibleTurn(id, manager, goalChatPrompt(goal, item.text, item.messageIds, split), 'chat', turn, undefined, item);
+        return;
+      }
       // Only the session the user talks to needs them, and only a turn that landed has heard them.
       // Task events still owed a follow-up ride along: the user asking first answers them too.
       const { notes, followups } = store.state(id);
@@ -1631,15 +1749,21 @@ export class ManagerEngine {
     jobName?: string,
     chat?: Extract<QueueItem, { kind: 'chat' }>,
   ): Promise<TurnOutcome> {
-    const { store } = this.deps;
+    const { store, goalsStore } = this.deps;
+    const goalId = turn.goalId;
+    const nextSeq = () => (goalId && goalsStore ? goalsStore.nextSeq(id, goalId) : store.nextSeq(id));
+    const publishTurnMessage = (message: ManagerMessage, persist: boolean) =>
+      goalId ? this.publishGoal(id, goalId, message, persist) : this.publish(id, message, persist);
+    const setLiveTurnMessage = (message: ManagerMessage) =>
+      goalId && goalsStore ? goalsStore.setLiveMessage(id, goalId, message) : store.setLiveMessage(id, message);
     // Before the reply's slot: a switch notice reads above the answer it explains.
     const plan = await this.chainPlan(id, manager);
     let base = {
-      sourceTasks: turn.sourceTasks ?? [], id: randomUUID(), seq: store.nextSeq(id), at: this.iso(), kind: 'assistant' as const, turn: kind,
+      sourceTasks: turn.sourceTasks ?? [], id: randomUUID(), seq: nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
       ...(jobName ? { jobName } : {}),
       ...(plan ? { agent: plan.infos[plan.row.slot]!.ref } : {}),
     };
-    let sent = this.publish(id, { ...base, text: '', streaming: true, commands: [] }, true);
+    let sent = publishTurnMessage({ ...base, text: '', streaming: true, commands: [] }, true);
     let keyframe = 0;
     let throttle: NodeJS.Timeout | undefined;
     let read: Progress = () => ({ text: '', commands: [] });
@@ -1655,19 +1779,20 @@ export class ManagerEngine {
       });
       const text = judged(latest.text).text.replace(STREAMING_ASK, '').trim();
       // Diffed after redaction: a secret completing mid-stream rewrites the prefix, a full frame.
-      const live = store.setLiveMessage(id, { ...base, text, commands, streaming: true });
+      const live = setLiveTurnMessage({ ...base, text, commands, streaming: true });
       if (live.kind !== 'assistant' || sent.kind !== 'assistant') return;
       const before = sent;
       sent = live;
       if (!live.text.startsWith(before.text) || live.text.length >= Math.max(keyframe * 2, KEYFRAME_FLOOR)) {
         keyframe = live.text.length;
-        this.deps.emit('manager-message', { managerId: id, message: live });
+        this.deps.emit('manager-message', { managerId: id, ...(goalId ? { goalId } : {}), message: live });
         return;
       }
       const sameCommands = JSON.stringify(before.commands) === JSON.stringify(live.commands);
       if (sameCommands && live.text.length === before.text.length) return;
       this.deps.emit('manager-delta', {
         managerId: id,
+        ...(goalId ? { goalId } : {}),
         messageId: base.id,
         offset: before.text.length,
         append: live.text.slice(before.text.length),
@@ -1692,14 +1817,14 @@ export class ManagerEngine {
         // The CLI's own limit or login line, echoed as the reply, is what the notice already says.
         const echo = partial.commands.length === 0 && classifyManagerFailure(text) !== 'unknown';
         if ((!text || echo) && partial.commands.length === 0) return;
-        this.publish(id, { ...base, agent: ref, text, streaming: false, commands: partial.commands, cutOff: true }, true);
+        publishTurnMessage({ ...base, agent: ref, text, streaming: false, commands: partial.commands, cutOff: true }, true);
         base = { ...base, id: randomUUID() };
       },
       resumed: () => {
-        base = { ...base, seq: store.nextSeq(id), at: this.iso() };
+        base = { ...base, seq: nextSeq(), at: this.iso() };
         keyframe = 0;
         turn.ledgerMessageId = base.id;
-        sent = this.publish(id, { ...base, text: '', streaming: true, commands: [] }, true);
+        sent = publishTurnMessage({ ...base, text: '', streaming: true, commands: [] }, true);
       },
     }).catch((error: unknown) => ({ result: turnFailure(error), ran: manager } as ChainOutcome));
     const result = chain.result;
@@ -1715,7 +1840,7 @@ export class ManagerEngine {
     const authFailure = failed && !turn.timedOut && classifyManagerFailure(cause!) === 'auth'
       ? { provider: result.runner ?? await this.runnerOf(chain.ran), profileId: chain.ran.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID }
       : undefined;
-    if (kind === 'chat' && chat) {
+    if (!goalId && kind === 'chat' && chat) {
       store.updateState(id, (state) => ({
         ...state,
         authRetry: authFailure ? { messageId: base.id, chat: { text: chat.text, paths: chat.paths, messageIds: chat.messageIds } } : undefined,
@@ -1724,7 +1849,7 @@ export class ManagerEngine {
     // The CLI's own error line, echoed as the reply, is the cause the human line replaces.
     const reply = failed && result.text.trim() === cause?.trim() ? '' : result.text;
     const judgement = judged(reply.replace(QUIET_LINE, '').trim());
-    const final = this.publish(id, {
+    const final = publishTurnMessage({
       ...base,
       text: judgement.text,
       sourceTasks: taskSources(judgement.text).length ? taskSources(judgement.text) : turn.sourceTasks,
@@ -1736,17 +1861,22 @@ export class ManagerEngine {
       ...(authFailure ? { authFailure } : {}),
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
-    this.settleAsks(id, final, judgement.closes);
-    if (judgement.askRefused && !turn.stopped) this.addNote(id, askRefusedNote(judgement.askRefused));
-    if (resetAt) {
-      this.armResume(id, resetAt, base.id, chat);
+    if (!goalId) {
+      this.settleAsks(id, final, judgement.closes);
+      if (judgement.askRefused && !turn.stopped) this.addNote(id, askRefusedNote(judgement.askRefused));
+      if (resetAt) {
+        this.armResume(id, resetAt, base.id, chat);
+        return 'limited';
+      }
+    } else if (resetAt) {
       return 'limited';
     }
     const body = alertBody(judgement);
-    if (body) this.alert(id, base, body, judgement.important ? 'message' : 'question');
+    // `alert` gates on the Classic chat's read state; a goal thread's seq is its own counter.
+    if (body && !goalId) this.alert(id, base, body, judgement.important ? 'message' : 'question');
     const heard = !result.error && !turn.stopped;
     // A turn that got through proves the limit lifted (or the account changed).
-    if (heard && kind === 'chat') this.clearResume(id, false);
+    if (!goalId && heard && kind === 'chat') this.clearResume(id, false);
     return heard ? 'heard' : 'failed';
   }
 
@@ -2161,7 +2291,8 @@ export class ManagerEngine {
 
   /** A dispatched child reaches its root's followers only when it needs the user; a follow of the child itself hears all of it. */
   private deliverFollowed(projectId: string, dataDir: string, runs: RunRecord[], getRun: (runId: string) => RunRecord | undefined, only?: string): void {
-    if (this.disposed) return;
+    // A trial's tasks are mock runs: their events must not wake a manager (TRY-ON-MY-DATA.md).
+    if (this.disposed || trialMode()) return;
     const followers = this.deps.store.list().flatMap((manager) => {
       if ((only !== undefined && manager.id !== only) || !connectedTo(manager, projectId)) return [];
       const { follows } = this.deps.store.state(manager.id);
@@ -2467,14 +2598,20 @@ export class ManagerEngine {
     turn: ActiveTurn,
     onProgress: (progress: Progress) => void,
   ): Promise<DriveResult> {
-    const { store } = this.deps;
+    const { store, goalsStore } = this.deps;
+    const goalId = turn.goalId;
     const runner = await this.runnerOf(manager);
     const sessionKey = `${runner}|${manager.agentProfile ?? ''}`;
     // A chain keeps each row's transcript, so going back to #1 resumes it while it is still young.
-    if (hasChain(manager)) this.swapSessions(id, sessionKey);
+    if (!goalId && hasChain(manager)) this.swapSessions(id, sessionKey);
     const state = store.state(id);
     const field = SESSION_FIELD[turn.kind];
-    const resumeId = state.sessionKey === sessionKey && this.resumes(turn.kind, state.sessions[turn.kind]) ? state[field] : undefined;
+    const goalSession = goalId && goalsStore ? goalsStore.session(id, goalId) : undefined;
+    const storedId = goalId
+      ? (goalSession?.sessionKey === sessionKey ? goalSession.sessionId : undefined)
+      : (state.sessionKey === sessionKey && this.resumes(turn.kind, state.sessions[turn.kind]) ? state[field] : undefined);
+    // A trial copy carries the real cockpit's session ids: resuming one would write into the real transcript.
+    const resumeId = storedId !== undefined && trialMode() && !this.trialSessions.has(storedId) ? undefined : storedId;
     const resumable = resumeId !== undefined;
     const sources = await this.sources(manager);
     const profile = supportsProfiles(runner) ? await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile) : { env: {} };
@@ -2508,25 +2645,41 @@ export class ManagerEngine {
     const readOnlyWatch = turn.kind === 'watch' && !ALLOWLIST_FENCED.has(runner) && canEnforceReadOnly(runner);
     const bashHook = runner === 'claude' ? managerBashHookCommand() : undefined;
     // Read per turn, so a revoke applies from the next one; a watch reads untrusted text and gets none.
-    const connectorTurn = runner === 'claude' && turn.kind !== 'watch';
+    // A trial copy never reaches a connector: its writes would land in the user's real services.
+    const connectorTurn = runner === 'claude' && turn.kind !== 'watch' && !trialMode();
     // A new chat session hears what it would otherwise have remembered; a watch or job is self-contained.
     // A fresh session never saw the cards a resumed one would get by id.
     const unseen = turn.cards?.ids ? prompt.replace(turn.cards.ids, () => turn.cards!.full) : prompt;
-    const freshPrompt = turn.kind === 'chat' ? `${this.preamble(id, sources)}${unseen}` : prompt;
+    const goal = goalId && goalsStore ? goalsStore.get(id, goalId) : undefined;
+    const goalPreamble = goalId && goalsStore
+      ? sessionPreamble(
+          goalsStore.allMessages(id, goalId).filter((message) => !(message.kind === 'assistant' && message.streaming)),
+          (goal?.taskRefs ?? []).map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`),
+        )
+      : undefined;
+    const freshPrompt = turn.kind === 'chat' ? `${goalPreamble ?? this.preamble(id, sources)}${unseen}` : prompt;
     const connectorRules = connectorTurn ? connectorAllowRules(manager.connectors, state.connectors) : [];
     // A manager with nothing granted loads no connector; a watch never calls one (spec 2026-11-21 § 2.4).
     const noMcpServers = runner === 'claude' && (!connectorTurn || !hasConnectorGrant(manager.connectors));
     // Read per turn, so an edit in Settings reaches a resumed session too.
     const globalInstructions = (await loadWorkspaceConfig().catch(() => null))?.systemPrompt;
+    const workspaceMemory = renderMemory(
+      this.memoryFor(id, (profile.env as Record<string, string | undefined>).CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR).entries,
+    );
+    const goalMemoryText = goalId && goalsStore ? renderMemory(goalsStore.memory(id, goalId).entries) : '';
+    const combinedMemory = [workspaceMemory, goalMemoryText ? `Goal memory (${goal?.title ?? goalId}):\n${goalMemoryText}` : '']
+      .filter(Boolean)
+      .join('\n\n');
+    const promptManager = this.watchTimerEnabled(manager) ? manager : { ...manager, cronMinutes: 0 as const };
     const base: AgentRunSpec = {
       systemPrompt: managerSystemPrompt(
-        manager,
+        promptManager,
         sources.map((source) => ({ id: source.id, name: source.name, access: managerAccessOf(manager, source.id) })),
         connectorTurn ? connectorPromptSection(manager.connectors, state.connectors) : '',
         // Only where the turn can Write the file it would pass.
         {
           textInFiles: runner === 'claude' && writable !== undefined,
-          memory: renderMemory(this.memoryFor(id, (profile.env as Record<string, string | undefined>).CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR).entries),
+          memory: combinedMemory,
           globalInstructions,
         },
       ),
@@ -2548,6 +2701,7 @@ export class ManagerEngine {
         ...profile.env,
         CEZ_MANAGER_ID: id,
         CEZ_MANAGER_TURN: turn.kind,
+        ...(goalId ? { CEZ_GOAL_ID: goalId } : {}),
         // One memory, cezar's: Claude's own would split it per runner and grow unseen.
         ...(runner === 'claude' ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
         ...(manager.bashAllow?.length ? { [MANAGER_BASH_ALLOW_ENV]: JSON.stringify(manager.bashAllow) } : {}),
@@ -2595,6 +2749,7 @@ export class ManagerEngine {
     const { store } = this.deps;
     // Claude takes an id we mint; every other backend mints its own and reports it (`session`).
     const sessionId = resumeId ?? (runnerId === 'claude' ? randomUUID() : undefined);
+    if (sessionId && trialMode()) this.trialSessions.add(sessionId);
     const spec: AgentRunSpec = { ...base, ...(sessionId ? { sessionId } : {}), ...(resumeId ? { resume: true } : {}) };
     let committed = '';
     let draft = '';
@@ -2613,6 +2768,10 @@ export class ManagerEngine {
     const saveSession = (value: string) => {
       if (saved || !store.get(id)) return;
       saved = true;
+      if (turn.goalId && this.deps.goalsStore) {
+        this.deps.goalsStore.saveSession(id, turn.goalId, value, sessionKey);
+        return;
+      }
       const field = SESSION_FIELD[turn.kind];
       store.updateState(id, (state) => ({
         ...state,
@@ -2683,7 +2842,9 @@ export class ManagerEngine {
       id: managerConsumerId(id), kind: 'manager', title: store.get(id)?.name ?? id, managerId: id,
     }, { part: turn.kind, ...(turn.ledgerMessageId ? { messageId: turn.ledgerMessageId } : {}), endOnClose: true }) : undefined;
     try {
-      const runner = (this.deps.runnerFor ?? createRunner)(runnerId);
+      // In a trial only what the user typed reaches the real model; follow-ups, watches and jobs stay mocked.
+      const typed = turn.kind === 'chat' && (turn.messageIds?.length ?? 0) > 0;
+      const runner = this.deps.runnerFor?.(runnerId) ?? (typed ? trialRealAiRunner(runnerId) : undefined) ?? createRunner(runnerId);
       const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, {
         autoEndAfterFirstTurn: true,
         onUiEvent: (event) => { planUsage?.ui(event); onUiEvent(event); },
@@ -2703,7 +2864,7 @@ export class ManagerEngine {
     });
     // A watch that reported nothing new is "quiet": the hint weighs its cadence against that.
     planUsage?.close({ ...(turn.kind === 'watch' ? { quiet: !judged(text().replace(QUIET_LINE, '').trim()).text } : {}), turn: stats });
-    if (saved && store.get(id)) {
+    if (saved && store.get(id) && !turn.goalId) {
       const at = this.iso();
       store.updateState(id, (state) => {
         const cardsDigest = !error && turn.cards ? turn.cards.digest : resumeId ? state.sessions[turn.kind]?.cardsDigest : undefined;
@@ -2733,7 +2894,7 @@ export class ManagerEngine {
     const resume = this.deps.store.state(manager.id).resume;
     if (resume) return Math.max(msOf(resume.at), now);
     const dues = manager.jobs.filter((job) => job.enabled).map((job) => jobDueAt(manager, job));
-    if (manager.cronMinutes > 0) dues.push(this.checkDueAt(manager, this.deps.store.state(manager.id)));
+    if (this.watchTimerEnabled(manager)) dues.push(this.checkDueAt(manager, this.deps.store.state(manager.id)));
     return dues.length > 0 ? Math.max(Math.min(...dues), now) : undefined;
   }
 
@@ -2755,6 +2916,8 @@ export class ManagerEngine {
 
   /** Public for tests; the timer is its only production caller. */
   tick(): void {
+    // A trial copy runs no watch, job or held replay: only what the user does there.
+    if (trialMode()) return;
     const now = this.now();
     for (const manager of this.deps.store.list()) {
       if (manager.inactive) continue;
@@ -2769,7 +2932,7 @@ export class ManagerEngine {
       const state = this.deps.store.state(manager.id);
       // Held by a usage limit until now: the turn they were owed.
       if (resume && state.followups.length > 0) this.enqueue(manager.id, { kind: 'followup' });
-      if (manager.cronMinutes > 0 && this.checkDueAt(manager, state) <= now) {
+      if (this.watchTimerEnabled(manager) && this.checkDueAt(manager, state) <= now) {
         this.enqueue(manager.id, { kind: 'watch', forced: false });
       }
       for (const job of manager.jobs) {
@@ -2783,6 +2946,8 @@ export class ManagerEngine {
 
   /** Usage-limit holds this process recorded, per manager: `accountHolds()` is asked on every pump. */
   private readonly chainHolds = new Map<string, Map<string, number>>();
+  /** Sessions this trial process started; every other id came with the copy (`trialMode`). */
+  private readonly trialSessions = new Set<string>();
   private chainHoldsLoaded = false;
 
   /** Rows a manager's chain has exhausted, as the queue keys them, so tasks avoid them too. */
@@ -2867,9 +3032,10 @@ export class ManagerEngine {
   private chainNotice(id: string, manager: Manager, from: RowInfo, to: RowInfo, reason: ManagerAgentSwitchReason, until?: string): void {
     const lost: Array<'connectors' | 'write'> = to.ref.runner !== 'claude' && hasConnectorGrant(manager.connectors) ? ['connectors'] : [];
     const reconnect = reason === 'auth' && isRunnerId(from.ref.runner) ? { provider: from.ref.runner, profileId: from.ref.profileId } : undefined;
-    this.publish(id, {
+    const activeGoalId = this.runtime(id).active?.goalId;
+    const notice: ManagerMessage = {
       id: randomUUID(),
-      seq: this.deps.store.nextSeq(id),
+      seq: activeGoalId && this.deps.goalsStore ? this.deps.goalsStore.nextSeq(id, activeGoalId) : this.deps.store.nextSeq(id),
       at: this.iso(),
       kind: 'notice',
       text: switchNoticeText(from.ref, to.ref, reason, until, lost),
@@ -2881,7 +3047,9 @@ export class ManagerEngine {
         ...(lost.length ? { lost } : {}),
         ...(reconnect ? { reconnect } : {}),
       },
-    }, true);
+    };
+    if (activeGoalId) this.publishGoal(id, activeGoalId, notice, true);
+    else this.publish(id, notice, true);
     this.emitChange(id);
   }
 
@@ -3525,6 +3693,44 @@ export class ManagerEngine {
     }
     const agentNote = `Agent chosen by manager ${scope.manager.name}: ${choice.chosen.runner} · ${choice.chosen.label} — ${choice.reason}`;
     const prefix = `/p/${encodeURIComponent(input.projectId)}`;
+    // Keep one review task and one fix task per pull request: if this request starts a review or
+    // fix for a PR that already has a matching non-archived/non-failed/non-cancelled task, continue
+    // that existing task instead of creating a duplicate.
+    if (!retry && !input.dispatch) {
+      const prTask = classifyPrTaskKind(workflowName, input.title, input.task ?? composed.text);
+      const existing = prTask
+        ? findExistingPrTask(scope.source?.runs() ?? [], prTask.prNumber, prTask.kind, readOnly)
+        : undefined;
+      if (prTask && existing) {
+        const msgBody = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
+        const runPath = `${prefix}/runs/${encodeURIComponent(existing.id)}`;
+        const delivered = await this.forward(`${runPath}/messages`, { method: 'POST', body: msgBody });
+        const resumed = delivered.ok
+          ? delivered
+          : delivered.status === 409
+            ? await this.forward(`${runPath}/continue`, { method: 'POST', body: msgBody })
+            : delivered;
+        if (resumed.ok) {
+          this.recordFollow(id, input.projectId, existing.id, this.iso(), true);
+          this.rememberTaskSource(id, input.projectId, existing.id);
+          const named = `${input.title ?? ''}\n${input.task ?? ''}`;
+          this.managerActed(
+            id,
+            {
+              tasks: [followKey(input.projectId, existing.id), ...taskSources(named).map((task) => followKey(task.projectId, task.runId))],
+              prs: [{ projectId: input.projectId, number: prTask.prNumber }, ...prRefs(named)],
+            },
+            'you continued that task since',
+          );
+          return {
+            projectId: input.projectId,
+            runId: existing.id,
+            ...(forward ? { forwarded: forward.forwarded } : {}),
+            notice: `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`,
+          };
+        }
+      }
+    }
     // A dispatch root always gets its own worktree, which overrides a trunk-based project's in-place
     // workspace: no Commit to the base branch, no auto-land. The project's model wins over the flag.
     const dispatchIgnored = input.dispatch === true && (await this.inPlaceProject(prefix));
@@ -3835,6 +4041,7 @@ export class ManagerEngine {
   /** Checked against the forge now, so a card never offers a merge that was already impossible. */
   private async stampAction(id: string, action: ManagerActionRequest): Promise<ManagerActionRequest | ManagerRefusal> {
     if (action.type === 'add-job') return action;
+    if (action.type === 'split') return this.stampSplit(id, action);
     // Claude's server name, never the agent's: the card is what the user decides on.
     if (action.type === 'connector-call') return { ...action, connectorName: connectorDisplayName(action.connector, this.deps.store.state(id).connectors).slice(0, 200) };
     const prefix = `/p/${encodeURIComponent(action.projectId)}`;
@@ -3856,6 +4063,95 @@ export class ManagerEngine {
     return { ...action, name: automation.name.slice(0, 1000), revision: automation.revision, summary: clipSummary(JSON.stringify(definition)) };
   }
 
+  /** The goal's open split card, if any: one at a time per goal, like any question in the reply line. */
+  private openSplit(id: string, goalId: string): Extract<ManagerMessage, { kind: 'action' }> | undefined {
+    return this.deps.store.messages(id).find(
+      (message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+        message.kind === 'action' && message.status === 'pending' && message.action.type === 'split' && message.action.goalId === goalId,
+    );
+  }
+
+  /**
+   * The topic-word pre-check (AI-SORTING.md §3) before a goal turn: the user's message, else the newest
+   * linked task never asked about. No model call; nothing while the goal already has an open split.
+   */
+  private async splitNudge(id: string, manager: Manager, goal: Goal, text: string): Promise<SplitNudge | undefined> {
+    const goals = this.deps.goalsStore;
+    if (!goals || goal.status !== 'active' || this.openSplit(id, goal.id)) return undefined;
+    const others = goals.list(id).filter((other) => other.id !== goal.id && other.status === 'active');
+    const target = (candidate: SplitCandidate) => (candidate.target ? { id: candidate.target.id, title: candidate.target.title } : undefined);
+    const fromText = splitCandidate(goal, others, text);
+    if (fromText) {
+      const to = target(fromText);
+      return { ...(to ? { target: to } : {}), shared: fromText.shared };
+    }
+    if (others.length === 0) return undefined;
+    const asked = new Set(
+      this.deps.store.messages(id).flatMap((message) =>
+        message.kind === 'action' && message.action.type === 'split' && message.action.runId !== undefined ? [`${message.action.projectId}/${message.action.runId}`] : [],
+      ),
+    );
+    const since = this.now() - SPLIT_TASK_WINDOW_MS;
+    const recent = goal.taskRefs
+      .filter((ref) => !asked.has(`${ref.projectId}/${ref.runId}`) && Date.parse(ref.linkedAt) >= since)
+      .sort((a, b) => b.linkedAt.localeCompare(a.linkedAt))
+      .slice(0, SPLIT_TASKS_CHECKED);
+    if (recent.length === 0) return undefined;
+    const sources = await this.sources(manager).catch(() => []);
+    for (const ref of recent) {
+      const run = sources.find((source) => source.id === ref.projectId)?.runs().find((candidate) => candidate.id === ref.runId);
+      if (!run) continue;
+      const title = (run.titleSummary ?? run.title).slice(0, 200);
+      const prNumber = runPrNumber(run) ?? extractPrNumber(title);
+      // PR-tied tasks stay with the goal that owns their PR — never propose splitting them away.
+      if (prNumber !== undefined || hasPrReference(title)) continue;
+      const candidate = splitCandidate(goal, others, title, { prNumber });
+      // A task has no lead word: only another goal's topic counts.
+      if (candidate?.reason !== 'other-goal') continue;
+      return { task: { projectId: ref.projectId, runId: ref.runId, title }, target: target(candidate)!, shared: candidate.shared };
+    }
+    return undefined;
+  }
+
+  /** The goals a split names must exist now; the card shows their titles as they are. */
+  private stampSplit(id: string, action: SplitAction): SplitAction | ManagerRefusal {
+    const goals = this.deps.goalsStore;
+    const from = goals?.get(id, action.goalId);
+    if (!goals || !from) return { error: 'goal not found', status: 404 };
+    const target = action.targetGoalId === undefined ? undefined : goals.get(id, action.targetGoalId);
+    if (action.targetGoalId !== undefined && (!target || target.id === from.id || target.status === 'done')) return { error: 'the target goal is not an active goal', status: 409 };
+    if ((action.projectId === undefined) !== (action.runId === undefined)) return { error: 'a task is named by both projectId and runId', status: 400 };
+    if (action.projectId === undefined && !action.text?.trim()) return { error: 'a split names a task or the text it is about', status: 400 };
+    return { ...action, goalTitle: from.title, ...(target ? { targetTitle: target.title } : {}) };
+  }
+
+  /** An approved split: a new goal, or the target goal, takes the task (or the message) over. */
+  private performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined): { ok: boolean; result: string } {
+    const goals = this.deps.goalsStore;
+    const from = goals?.get(id, action.goalId);
+    if (!goals || !from) return { ok: false, result: 'That goal is gone.' };
+    const how = choice ?? (action.targetGoalId !== undefined ? 'move' : 'own-goal');
+    const at = this.iso();
+    let to: Goal | undefined;
+    if (how === 'own-goal') {
+      to = goals.create(id, { title: action.title, kind: 'once', purpose: `Split out of “${from.title}”.`, ...(from.projects?.length ? { projects: from.projects } : {}) }, at);
+    } else {
+      to = action.targetGoalId === undefined ? undefined : goals.get(id, action.targetGoalId);
+      if (!to || to.status === 'done') return { ok: false, result: 'The goal to move it to is no longer active.' };
+    }
+    if (action.projectId !== undefined && action.runId !== undefined) {
+      // One goal per task: linking it to the new goal unlinks it here.
+      const linked = goals.linkTask(id, to.id, { projectId: action.projectId, runId: action.runId }, at);
+      if (!linked || 'error' in linked) return { ok: false, result: linked ? linked.error : 'That goal is gone.' };
+    } else if (action.text?.trim()) {
+      const sent = this.sendGoalMessage(id, to.id, action.text);
+      if (!('kind' in sent)) return { ok: false, result: sent.error };
+    }
+    const done = how === 'own-goal' ? `Made it its own goal: “${to.title}”.` : `Moved it to “${to.title}”.`;
+    this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at, kind: 'notice', text: done }, true);
+    return { ok: true, result: done };
+  }
+
   async propose(id: string, input: ManagerProposeActionInput): Promise<{ actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[] } | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
@@ -3869,10 +4165,15 @@ export class ManagerEngine {
     }
     const action = await this.stampAction(id, input.action);
     if ('error' in action) return action;
+    if (action.type === 'merge-pr' && this.mergeProposalsOff(scope.manager, this.actionSources(action, input.reason ?? '', scope.source?.runs() ?? []))) {
+      return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
+    }
     // From here to `publish` nothing awaits, so two racing proposals see each other's card.
     const same = (other: ManagerActionRequest) => actionKey(other) === actionKey(action) && sameMethod(other, action);
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
     if (pending) return { actionId: pending.id, status: 'pending' };
+    const openSplit = action.type === 'split' ? this.openSplit(id, action.goalId) : undefined;
+    if (openSplit) return { error: `this goal already waits on the user's answer to split card ${openSplit.id}: one open split per goal`, status: 409 };
     // One waiting card per PR or automation: a new head, method or revision replaces the older card.
     const replaced: string[] = [];
     for (const older of this.deps.store.messages(id)) {
@@ -3893,7 +4194,8 @@ export class ManagerEngine {
     };
     this.publish(id, message, true);
     if (action.type === 'merge-pr') this.managerActed(id, { prs: [{ projectId: action.projectId, number: action.number }] }, `you proposed merging #${action.number} since`);
-    this.deps.telemetry?.track('manager_action_proposed', managerActionLabel(action));
+    const proposedLabel = managerActionLabel(action);
+    if (proposedLabel) this.deps.telemetry?.track('manager_action_proposed', proposedLabel);
     this.emitChange(id);
     // An approval always waits on the user, so it never needs the agent's judgement.
     this.alert(id, message, `Needs your approval: ${describeAction(action)}`, 'approval');
@@ -3931,6 +4233,30 @@ export class ManagerEngine {
       .map((manager) => manager.name);
   }
 
+  /** Whether merge proposals are off for a card: its goal's setting, or the workspace's when no goal holds its task. */
+  private mergeProposalsOff(manager: Manager, sources: readonly ManagerTaskSource[]): boolean {
+    const goals = this.deps.goalsStore?.list(manager.id) ?? [];
+    const goal = goals.find((candidate) => candidate.taskRefs.some((ref) => sources.some((source) => source.projectId === ref.projectId && source.runId === ref.runId)));
+    return (goal ? effectiveMergeProposals(manager, goal) : (manager.mergeProposals ?? 'card')) === 'off';
+  }
+
+  /**
+   * Turning merge proposals off withdraws every open merge question it now covers. Withdrawn cards
+   * stay dismissed: turning it back on lets the manager propose again, it brings none back.
+   */
+  withdrawMergeProposals(id: string): string[] {
+    const manager = this.deps.store.get(id);
+    if (!manager) return [];
+    const withdrawn: string[] = [];
+    for (const message of this.deps.store.messages(id)) {
+      if (message.kind !== 'action' || message.status !== 'pending' || message.action.type !== 'merge-pr') continue;
+      if (!this.mergeProposalsOff(manager, message.sourceTasks ?? [])) continue;
+      this.settleAction(id, message, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
+      withdrawn.push(message.id);
+    }
+    return withdrawn;
+  }
+
   /** Cards stored before one-per-PR (or written by two cockpits at once): the newest stays waiting. */
   private collapseDuplicateCards(id: string): void {
     const newest = new Map<string, Extract<ManagerMessage, { kind: 'action' }>>();
@@ -3955,6 +4281,7 @@ export class ManagerEngine {
     decision: 'approve' | 'reject' | 'dismiss',
     ctx: ManagerTelemetryContext = {},
     onlyIfStale = false,
+    choice?: ManagerSplitChoice,
   ): Promise<{ ok: true } | ManagerRefusal> {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
@@ -3972,19 +4299,21 @@ export class ManagerEngine {
       if (stale && current?.kind === 'action' && current.status === 'dismissed') return { ok: true as const };
       if (current?.kind !== 'action' || current.status !== 'pending') return { error: 'this action was already decided', status: 409 };
       message = current;
-      if (!onlyIfStale) this.deps.telemetry?.track('manager_action_decided', `${managerActionLabel(message.action)}:dismiss`, ctx);
+      const label = managerActionLabel(message.action);
+      if (!onlyIfStale && label) this.deps.telemetry?.track('manager_action_decided', `${label}:dismiss`, ctx);
       this.settleAction(id, message, 'dismissed', stale ?? 'Dismissed');
       return { ok: true as const };
     }
     // A connector call is a model session: it waits on the card until the manager is reactivated.
     if (decision === 'approve' && message.action.type === 'connector-call' && manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
     const type = managerActionLabel(message.action);
-    this.deps.telemetry?.track('manager_action_decided', `${type}:${decision}`, ctx);
+    if (type) this.deps.telemetry?.track('manager_action_decided', `${type}:${decision}`, ctx);
     const proposedAt = Date.parse(message.at);
-    if (Number.isFinite(proposedAt)) this.deps.telemetry?.timing('manager_action_decision', Math.max(0, this.now() - proposedAt), { operation: type, target: decision, outcome: 'ok' });
+    if (type && Number.isFinite(proposedAt)) this.deps.telemetry?.timing('manager_action_decision', Math.max(0, this.now() - proposedAt), { operation: type, target: decision, outcome: 'ok' });
     const settle = (status: ManagerActionStatus, result: string) => this.settleAction(id, message, status, result);
     if (decision === 'reject') {
-      settle('rejected', 'Rejected');
+      // A split's reject is its "Keep it here".
+      settle('rejected', message.action.type === 'split' ? 'Kept it here' : 'Rejected');
       return { ok: true as const };
     }
     this.publish(id, { ...message, status: 'running' }, true);
@@ -3998,7 +4327,7 @@ export class ManagerEngine {
         ? { ok: false, result: `This manager is no longer connected to ${projectId}.` }
         : refused
           ? { ok: false, result: refused }
-          : await this.perform(id, message.action);
+          : message.action.type === 'split' ? this.performSplit(id, message.action, choice) : await this.perform(id, message.action);
     } catch (cause) {
       // `running` has no other exit but a restart.
       outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
@@ -4100,7 +4429,7 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: ManagerActionRequest): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction>): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -4143,6 +4472,12 @@ export class ManagerEngine {
     this.reschedule();
     this.emitChange(id);
     return job;
+  }
+
+  /** A caller outside the engine (goal pause/resume) toggled jobs in the store: re-arm the timer and tell the cockpit. */
+  jobsChanged(id: string): void {
+    this.reschedule();
+    this.emitChange(id);
   }
 
   async removeJob(id: string, jobId: string): Promise<{ ok: true } | ManagerRefusal> {
@@ -4190,7 +4525,8 @@ const askNote = (message: Extract<ManagerMessage, { kind: 'assistant' }>): strin
   `Your ${message.turn} turn asked the user, who answers in their next message: ${(message.ask?.questions ?? []).map((question) => `${question.header}: ${question.question}`).join(' / ')}`.slice(0, 2_000);
 
 const actionProject = (action: ManagerActionRequest): string | undefined =>
-  action.type === 'add-job' || action.type === 'connector-call' ? undefined : action.projectId;
+  // A split moves a task between goals: it reads the task's project, it never writes there.
+  action.type === 'add-job' || action.type === 'connector-call' || action.type === 'split' ? undefined : action.projectId;
 
 /** Also read at the decision: a grant revoked while the card waited fails it. */
 const accessRefusal = (manager: Manager, action: ManagerActionRequest): string | undefined => {
@@ -4210,6 +4546,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'merge-pr') return `merge:${action.projectId}:${action.number}:${action.headSha}`;
   if (action.type === 'enable-automation') return `enable:${action.projectId}:${action.automationId}:${action.revision}`;
   if (action.type === 'connector-call') return `connector:${action.connector}:${action.tool}:${canonicalJson(action.args)}`;
+  if (action.type === 'split') return `split:${action.goalId}:${action.projectId ?? ''}/${action.runId ?? ''}:${action.targetGoalId ?? ''}:${action.text ?? ''}`;
   return `job:${action.name}:${action.everyMinutes}:${action.prompt}`;
 };
 
@@ -4217,6 +4554,7 @@ const actionKey = (action: ManagerActionRequest): string => {
 const cardSubject = (action: ManagerActionRequest): string | undefined => {
   if (action.type === 'merge-pr') return `merge:${action.projectId}:${action.number}`;
   if (action.type === 'enable-automation') return `enable:${action.projectId}:${action.automationId}`;
+  if (action.type === 'split' && action.runId !== undefined) return `split:${action.projectId}/${action.runId}`;
   return undefined;
 };
 
@@ -4234,6 +4572,7 @@ export const describeAction = (action: ManagerActionRequest): string => {
   if (action.type === 'merge-pr') return `Merge of ${action.projectId}#${action.number}`;
   if (action.type === 'enable-automation') return `Enabling automation ${action.name ?? action.automationId}`;
   if (action.type === 'connector-call') return `Calling ${action.tool} on ${action.connectorName ?? action.connector}`;
+  if (action.type === 'split') return `Moving “${action.title}” out of ${action.goalTitle ? `“${action.goalTitle}”` : action.goalId}`;
   return `Adding job ${action.name}`;
 };
 
@@ -4246,4 +4585,50 @@ const clipResult = (text: string): string =>
 async function someAsync<T>(items: T[], test: (item: T) => Promise<boolean>): Promise<boolean> {
   for (const item of items) if (await test(item)) return true;
   return false;
+}
+
+const PR_FIX_HEAD_RE = /\b(?:fix(?:es|ed|ing)?|address(?:es|ed|ing)?\s+(?:review|findings|comments)|follow-?up|rebase(?:d|s|ing)?|resolve\s+conflicts?|autofix)\b/i;
+const PR_REVIEW_HEAD_RE = /\b(?:re-?)?review(?:s|ed|ing)?\b/i;
+
+/** Detect whether a task request is a PR review or PR fix tied to a single PR number. */
+export function classifyPrTaskKind(
+  workflowName: string,
+  title: string | undefined,
+  task: string,
+): { kind: 'review' | 'fix'; prNumber: number } | undefined {
+  const firstLine = task.split(/\r?\n/, 1)[0] ?? '';
+  const head = `${title ?? ''}\n${firstLine}`;
+  const prNumber = extractPrNumber(head) ?? extractPrNumber(task);
+  if (prNumber === undefined) return undefined;
+  if (/review/i.test(workflowName)) return { kind: 'review', prNumber };
+  if (PR_FIX_HEAD_RE.test(head)) return { kind: 'fix', prNumber };
+  if (PR_REVIEW_HEAD_RE.test(head)) return { kind: 'review', prNumber };
+  return undefined;
+}
+
+function isReviewRun(run: RunRecord): boolean {
+  if (/review/i.test(run.workflow)) return true;
+  const label = run.titleSummary ?? run.title;
+  return PR_REVIEW_HEAD_RE.test(label) && !PR_FIX_HEAD_RE.test(label);
+}
+
+/** Find the newest reusable review or fix task for a PR in this project. */
+function findExistingPrTask(
+  runs: readonly RunRecord[],
+  prNumber: number,
+  kind: 'review' | 'fix',
+  readOnly: boolean,
+): RunRecord | undefined {
+  const matches = runs.filter((run) => {
+    if (run.archived || run.status === 'failed' || run.status === 'cancelled') return false;
+    if (readOnly && !run.enforceReadOnly) return false;
+    const tied = prTie(run, prNumber) !== undefined
+      || runPrNumber(run) === prNumber
+      || extractPrNumber(run.titleSummary ?? run.title) === prNumber;
+    if (!tied) return false;
+    const review = isReviewRun(run);
+    return kind === 'review' ? review : !review;
+  });
+  matches.sort(byLastActivityDesc);
+  return matches[0];
 }

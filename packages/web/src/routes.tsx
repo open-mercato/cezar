@@ -16,6 +16,8 @@ import { lazyRoute } from './lib/telemetry'
 import { bareRootLanding, locationToRestore, readStoredLastLocation } from './lib/last-location'
 import { isCezarShell, isFirstLocation, isPhone, phoneLanding, rememberFirstLocation } from './lib/phone-app'
 import { noteManagerEntry } from './lib/manager-telemetry'
+import { NEW_VIEW_HOME } from './routes/new-view/paths'
+import { storedView } from './routes/new-view/view-preference'
 import { Navigate as ScopedNavigate, pathnameProjectId, stripProjectPrefix } from './lib/project-router'
 import { AgentStep } from './components/first-run'
 import { hasSignedInAgent } from './lib/onboarding'
@@ -141,6 +143,10 @@ const QuestionsRoute = lazyRoute('questions', () =>
   import('./routes/questions/questions-route').then((m) => ({ default: m.QuestionsRoute })),
 )
 const ManagerIndexRoute = managerIndex.Route
+/** The new view (spec 2026-11-26-manager-workspace): its own chunk, nothing in Classic pays for it. */
+const NewViewRoutes = lazyRoute('new-view', () =>
+  import('./routes/new-view/new-view-routes').then((m) => ({ default: m.NewViewRoutes })),
+)
 const ManagerNewRoute = managerNew.Route
 const ManagerChatRoute = managerChat.Route
 
@@ -390,6 +396,8 @@ function FlatPathRoute() {
   const location = useLocation()
   const freshBareRoot =
     location.pathname === '/' && location.search === '' && location.hash === '' && isFirstLocation(location.key)
+  // The view this person picked last (spec 2026-11-26-manager-workspace); deep links keep theirs.
+  if (freshBareRoot && storedView() === 'new') return <Navigate to={NEW_VIEW_HOME} replace />
   return freshBareRoot && (isPhone() || isCezarShell()) ? <PhoneFreshLoad /> : <LegacyPathRedirect />
 }
 
@@ -833,6 +841,10 @@ export const AppRoutes = memo(function AppRoutes() {
       <Route path="/manager/questions" element={<QuestionsGate managersRoute />} />
       <Route path="/questions" element={<QuestionsGate managersRoute={false} />} />
       <Route path="/manager/:id" element={<ManagersGate fallback={<ManagerChatLoading />}><ManagerChatRoute /></ManagersGate>} />
+
+      {/* The new view: a workspace is a manager, so it needs managers on like Manager does. */}
+      <Route path="/w/*" element={<ManagersGate fallback={<ScreenLoading label="Loading…" />}><NewViewRoutes base="w" /></ManagersGate>} />
+      <Route path="/ws/*" element={<ManagersGate fallback={<ScreenLoading label="Loading workspace…" />}><NewViewRoutes base="ws" /></ManagersGate>} />
 
       {/* Global settings (multi-project spec, step 3.5) — the one cockpit area that is NOT
           under `/p/:projectId`, because nothing here belongs to a project: appearance and

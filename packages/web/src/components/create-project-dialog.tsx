@@ -40,7 +40,7 @@ function toRepoName(input: string): string {
  * Same conventions as the clone dialog: progress is `checkout-progress` filtered to this
  * dialog's own id, and errors are the server's words, verbatim.
  */
-export function CreateProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function CreateProjectDialog({ open, onOpenChange, onAdded }: { open: boolean; onOpenChange: (open: boolean) => void; onAdded?: (projectId: string) => void }) {
   const [name, setName] = useState('')
   const [useGithub, setUseGithub] = useState(true)
   const [owner, setOwner] = useState('')
@@ -114,6 +114,7 @@ export function CreateProjectDialog({ open, onOpenChange }: { open: boolean; onO
       {
         onSuccess: ({ project }) => {
           onOpenChange(false)
+          if (onAdded) return onAdded(project.id)
           navigate(`/p/${encodeURIComponent(project.id)}/`)
         },
       },

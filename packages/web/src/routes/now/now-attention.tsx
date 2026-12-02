@@ -41,6 +41,7 @@ export function AttentionRow({
   triage,
   run: task,
   hint = false,
+  href: hrefOverride,
 }: {
   item: AttentionItem
   actions: AttentionActions
@@ -51,6 +52,8 @@ export function AttentionRow({
   run?: RunRecord | undefined
   /** The phone's one-time swipe peek. */
   hint?: boolean
+  /** Where the row opens, when the page knows better than `itemHref` (the new view's Now). */
+  href?: string | undefined
 }) {
   const menu = useRowMenu()
   const [busy, setBusy] = React.useState(false)
@@ -61,7 +64,7 @@ export function AttentionRow({
       toast(`${failed}: ${error instanceof Error ? error.message : String(error)}`, { tone: 'danger' })
     }).finally(() => setBusy(false))
   }
-  const href = itemHref(item)
+  const href = hrefOverride ?? itemHref(item)
   const why = [KIND_LABEL[item.kind], source ?? item.managerName].filter(Boolean).join(' · ')
   const target = itemTarget(item)
   const settled = item.settled

@@ -1,0 +1,6 @@
+{
+  // Typecheck only: `npx tsc -p packages/cezar/scripts/new-view-fixtures` (the package tsconfig covers src/ alone).
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "noEmit": true, "rootDir": "../.." },
+  "include": ["../new-view-fixtures.ts", "./*.ts"]
+}

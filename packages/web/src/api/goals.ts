@@ -1,0 +1,475 @@
+import {
+  deriveTaskState,
+  routineIdOf,
+  TASK_STATES,
+  TASK_STATE_META,
+  type CreateGoalInput,
+  type Goal,
+  type GoalChecklist,
+  type GoalChecklistGap,
+  type GoalChecklistUserItem,
+  type GoalDetailResponse,
+  type GoalLifecycleResponse,
+  type GoalListResponse,
+  type GoalMessageResponse,
+  type GoalResponse,
+  type GoalSummary,
+  type GoalTaskEntry,
+  type LinkGoalRoutineInput,
+  type LinkGoalTaskInput,
+  type ManagerMemoryResponse,
+  type ManagerMessage,
+  type ManagerMessagesResponse,
+  type MergeGoalResponse,
+  type MergeProposalsMode,
+  type MoveGoalResponse,
+  type PutManagerMemoryInput,
+  type ResumeGoalInput,
+  type Routine,
+  type RoutineOutcome,
+  type RoutineRun,
+  type RoutineRunDestination,
+  type RoutinesResponse,
+  type SendGoalMessageInput,
+  type TaskState,
+  type TaskStateInput,
+  type TaskStateOptions,
+  type UndoMoveGoalResponse,
+  type UpdateGoalInput,
+} from '@open-mercato/cezar-api-client'
+import { useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query'
+
+import { cez, unwrap } from './client'
+
+export {
+  deriveTaskState,
+  routineIdOf,
+  TASK_STATES,
+  TASK_STATE_META,
+  type CreateGoalInput,
+  type Goal,
+  type GoalChecklist,
+  type GoalChecklistGap,
+  type GoalChecklistUserItem,
+  type GoalDetailResponse,
+  type GoalLifecycleResponse,
+  type GoalListResponse,
+  type GoalMessageResponse,
+  type GoalResponse,
+  type GoalSummary,
+  type GoalTaskEntry,
+  type LinkGoalRoutineInput,
+  type LinkGoalTaskInput,
+  type MergeGoalResponse,
+  type MergeProposalsMode,
+  type ResumeGoalInput,
+  type Routine,
+  type RoutineOutcome,
+  type RoutineRun,
+  type RoutineRunDestination,
+  type RoutinesResponse,
+  type SendGoalMessageInput,
+  type TaskState,
+  type TaskStateInput,
+  type TaskStateOptions,
+  type UpdateGoalInput,
+}
+
+const managerParam = (id: string) => ({ id: encodeURIComponent(id) })
+const goalParam = (id: string, goalId: string) => ({
+  id: encodeURIComponent(id),
+  goalId: encodeURIComponent(goalId),
+})
+const managers = () => cez.api.v1.workspace.managers
+const goalPath = (id: string, rest = '') => `/workspace/managers/${encodeURIComponent(id)}${rest}`
+
+// ---- goals CRUD & lifecycle -----------------------------------------------------------------
+
+export async function getGoals(managerId: string, opts?: { signal?: AbortSignal }): Promise<GoalListResponse> {
+  return unwrap(
+    await managers()[':id'].goals.$get({ param: managerParam(managerId) }, { init: { signal: opts?.signal } }),
+    goalPath(managerId, '/goals'),
+  )
+}
+
+export async function createGoal(managerId: string, input: CreateGoalInput): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals.$post({ param: managerParam(managerId), json: input }),
+    goalPath(managerId, '/goals'),
+  )
+}
+
+export async function getGoalDetail(
+  managerId: string,
+  goalId: string,
+  opts?: { signal?: AbortSignal },
+): Promise<GoalDetailResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].$get(
+      { param: goalParam(managerId, goalId) },
+      { init: { signal: opts?.signal } },
+    ),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}`),
+  )
+}
+
+export async function updateGoal(
+  managerId: string,
+  goalId: string,
+  patch: UpdateGoalInput,
+): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].$patch({ param: goalParam(managerId, goalId), json: patch }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}`),
+  )
+}
+
+export async function deleteGoal(managerId: string, goalId: string): Promise<{ ok: true }> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].$delete({ param: goalParam(managerId, goalId) }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}`),
+  )
+}
+
+export async function markGoalDone(
+  managerId: string,
+  goalId: string,
+  openChecklistItems?: readonly string[],
+): Promise<GoalLifecycleResponse> {
+  const init = openChecklistItems && openChecklistItems.length > 0
+    ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ openChecklistItems }) }
+    : undefined
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].done.$post({ param: goalParam(managerId, goalId) }, init ? { init } : undefined),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/done`),
+  )
+}
+
+export async function mergeGoal(
+  managerId: string,
+  goalId: string,
+  targetGoalId: string,
+): Promise<MergeGoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].merge.$post({ param: goalParam(managerId, goalId), json: { targetGoalId } }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/merge`),
+  )
+}
+
+export async function moveGoalToWorkspace(
+  managerId: string,
+  goalId: string,
+  targetManagerId: string,
+): Promise<MoveGoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].move.$post({ param: goalParam(managerId, goalId), json: { targetManagerId } }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/move`),
+  )
+}
+
+export async function undoMoveGoal(
+  managerId: string,
+  undoToken: string,
+): Promise<UndoMoveGoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals['undo-move'].$post({ param: managerParam(managerId), json: { undoToken } }),
+    goalPath(managerId, '/goals/undo-move'),
+  )
+}
+
+export async function pauseGoal(managerId: string, goalId: string): Promise<GoalLifecycleResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].pause.$post({ param: goalParam(managerId, goalId) }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/pause`),
+  )
+}
+
+export async function resumeGoal(
+  managerId: string,
+  goalId: string,
+  input: ResumeGoalInput = {},
+): Promise<GoalLifecycleResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].resume.$post({ param: goalParam(managerId, goalId), json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/resume`),
+  )
+}
+
+// ---- task & routine links -------------------------------------------------------------------
+
+export async function linkTaskToGoal(
+  managerId: string,
+  goalId: string,
+  input: LinkGoalTaskInput,
+): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].tasks.$post({ param: goalParam(managerId, goalId), json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/tasks`),
+  )
+}
+
+export async function unlinkTaskFromGoal(
+  managerId: string,
+  goalId: string,
+  projectId: string,
+  runId: string,
+): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].tasks[':projectId'][':runId'].$delete({
+      param: {
+        ...goalParam(managerId, goalId),
+        projectId: encodeURIComponent(projectId),
+        runId: encodeURIComponent(runId),
+      },
+    }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/tasks/${encodeURIComponent(projectId)}/${encodeURIComponent(runId)}`),
+  )
+}
+
+export async function linkRoutineToGoal(
+  managerId: string,
+  goalId: string,
+  input: LinkGoalRoutineInput,
+): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].routines.$post({ param: goalParam(managerId, goalId), json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/routines`),
+  )
+}
+
+export async function unlinkRoutineFromGoal(
+  managerId: string,
+  goalId: string,
+  routineId: string,
+): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].routines[':routineId'].$delete({
+      param: {
+        ...goalParam(managerId, goalId),
+        routineId: encodeURIComponent(routineId),
+      },
+    }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/routines/${encodeURIComponent(routineId)}`),
+  )
+}
+
+// ---- goal memory ----------------------------------------------------------------------------
+
+export async function getGoalMemory(
+  managerId: string,
+  goalId: string,
+  opts?: { signal?: AbortSignal },
+): Promise<ManagerMemoryResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].memory.$get(
+      { param: goalParam(managerId, goalId) },
+      { init: { signal: opts?.signal } },
+    ),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/memory`),
+  )
+}
+
+export async function setGoalMemory(
+  managerId: string,
+  goalId: string,
+  key: string,
+  input: PutManagerMemoryInput,
+): Promise<ManagerMemoryResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].memory[':key'].$put({
+      param: { ...goalParam(managerId, goalId), key: encodeURIComponent(key) },
+      json: input,
+    }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/memory/${encodeURIComponent(key)}`),
+  )
+}
+
+export async function deleteGoalMemory(
+  managerId: string,
+  goalId: string,
+  key: string,
+): Promise<ManagerMemoryResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].memory[':key'].$delete({
+      param: { ...goalParam(managerId, goalId), key: encodeURIComponent(key) },
+    }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/memory/${encodeURIComponent(key)}`),
+  )
+}
+
+// ---- goal chat ------------------------------------------------------------------------------
+
+export async function getGoalMessages(
+  managerId: string,
+  goalId: string,
+  opts?: { before?: number; limit?: number; signal?: AbortSignal },
+): Promise<ManagerMessagesResponse> {
+  const query = {
+    ...(opts?.limit !== undefined ? { limit: String(opts.limit) } : {}),
+    ...(opts?.before !== undefined ? { before: String(opts.before) } : {}),
+  }
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].messages.$get(
+      { param: goalParam(managerId, goalId), query },
+      { init: { signal: opts?.signal } },
+    ),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/messages`),
+  )
+}
+
+export async function sendGoalMessage(
+  managerId: string,
+  goalId: string,
+  input: SendGoalMessageInput,
+): Promise<GoalMessageResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].messages.$post({ param: goalParam(managerId, goalId), json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/messages`),
+  )
+}
+
+// ---- unified routines read model ------------------------------------------------------------
+
+export async function getWorkspaceRoutines(
+  managerId: string,
+  opts?: { goalId?: string; signal?: AbortSignal },
+): Promise<RoutinesResponse> {
+  const query = opts?.goalId !== undefined ? { goalId: opts.goalId } : {}
+  return unwrap(
+    await managers()[':id'].routines.$get(
+      { param: managerParam(managerId), query },
+      { init: { signal: opts?.signal } },
+    ),
+    goalPath(managerId, '/routines'),
+  )
+}
+
+// ---- query keys & hooks ---------------------------------------------------------------------
+
+export const goalQueryKeys = {
+  list: (managerId: string) => ['workspace', 'managers', managerId, 'goals'] as const,
+  detail: (managerId: string, goalId: string) => ['workspace', 'managers', managerId, 'goals', goalId] as const,
+  memory: (managerId: string, goalId: string) => ['workspace', 'managers', managerId, 'goals', goalId, 'memory'] as const,
+  messages: (managerId: string, goalId: string) => ['workspace', 'managers', managerId, 'goals', goalId, 'messages'] as const,
+  routines: (managerId: string, goalId?: string) =>
+    ['workspace', 'managers', managerId, 'routines', goalId ?? 'all'] as const,
+}
+
+export function useGoals(managerId: string | undefined) {
+  return useQuery({
+    queryKey: managerId ? goalQueryKeys.list(managerId) : ['workspace', 'managers', 'none', 'goals'],
+    queryFn: ({ signal }) => getGoals(managerId!, { signal }),
+    enabled: Boolean(managerId),
+  })
+}
+
+export function useGoalDetail(managerId: string | undefined, goalId: string | undefined) {
+  return useQuery({
+    queryKey:
+      managerId && goalId
+        ? goalQueryKeys.detail(managerId, goalId)
+        : ['workspace', 'managers', 'none', 'goals', 'none'],
+    queryFn: ({ signal }) => getGoalDetail(managerId!, goalId!, { signal }),
+    enabled: Boolean(managerId && goalId),
+  })
+}
+
+export function useGoalMemory(managerId: string | undefined, goalId: string | undefined) {
+  return useQuery({
+    queryKey:
+      managerId && goalId
+        ? goalQueryKeys.memory(managerId, goalId)
+        : ['workspace', 'managers', 'none', 'goals', 'none', 'memory'],
+    queryFn: ({ signal }) => getGoalMemory(managerId!, goalId!, { signal }),
+    enabled: Boolean(managerId && goalId),
+  })
+}
+
+/** Fold one live `manager-message` (with `goalId`) into a goal's cached message list. */
+export function applyGoalMessage(
+  data: ManagerMessagesResponse | undefined,
+  message: ManagerMessage,
+): ManagerMessagesResponse | undefined {
+  if (!data) return data
+  const at = data.messages.findIndex((row) => row.id === message.id)
+  if (at !== -1) {
+    const messages = [...data.messages]
+    messages[at] = message
+    return { ...data, messages }
+  }
+  return { ...data, messages: [...data.messages, message].sort((a, b) => a.seq - b.seq) }
+}
+
+export function useGoalMessages(managerId: string | undefined, goalId: string | undefined) {
+  return useQuery({
+    queryKey:
+      managerId && goalId
+        ? goalQueryKeys.messages(managerId, goalId)
+        : ['workspace', 'managers', 'none', 'goals', 'none', 'messages'],
+    queryFn: ({ signal }) => getGoalMessages(managerId!, goalId!, { signal }),
+    enabled: Boolean(managerId && goalId),
+  })
+}
+
+export function useWorkspaceRoutines(managerId: string | undefined, goalId?: string) {
+  return useQuery({
+    queryKey: managerId
+      ? goalQueryKeys.routines(managerId, goalId)
+      : ['workspace', 'managers', 'none', 'routines', 'all'],
+    queryFn: ({ signal }) => getWorkspaceRoutines(managerId!, { ...(goalId !== undefined ? { goalId } : {}), signal }),
+    enabled: Boolean(managerId),
+  })
+}
+
+// ---- live updates ----------------------------------------------------------------------------
+
+const GOAL_REFRESH_MS = 300
+const staleGoalKeys = new Map<string, QueryKey>()
+let goalRefreshTimer: ReturnType<typeof setTimeout> | undefined
+
+function scheduleGoalRefresh(client: QueryClient, keys: readonly QueryKey[]): void {
+  for (const key of keys) staleGoalKeys.set(JSON.stringify(key), key)
+  if (goalRefreshTimer !== undefined) return
+  goalRefreshTimer = setTimeout(() => {
+    goalRefreshTimer = undefined
+    const due = [...staleGoalKeys.values()]
+    staleGoalKeys.clear()
+    for (const queryKey of due) void client.invalidateQueries({ queryKey, exact: true })
+  }, GOAL_REFRESH_MS)
+}
+
+/**
+ * `goal-change` (`{ managerId }`): a workspace's goals were written (a task or routine linked or
+ * unlinked, a goal created, edited, done or deleted). Re-read its goal list and every open goal of
+ * it; their chat and memory have their own events.
+ */
+export function applyGoalChange(client: QueryClient, data: string): void {
+  let managerId: unknown
+  try {
+    managerId = (JSON.parse(data) as { managerId?: unknown }).managerId
+  } catch {
+    return
+  }
+  if (typeof managerId !== 'string') return
+  const details = client
+    .getQueryCache()
+    .findAll({ queryKey: goalQueryKeys.list(managerId) })
+    .map((query) => query.queryKey)
+    .filter((key) => key.length <= 5)
+  scheduleGoalRefresh(client, [goalQueryKeys.list(managerId), ...details])
+}
+
+/**
+ * A run changed (created, its state moved, it finished): the goals that list it re-read, so their
+ * task panel, dots and counts follow without waiting for a poll.
+ */
+export function noteGoalTaskChanged(client: QueryClient, projectId: string, runId: string): void {
+  const names = (refs: readonly { projectId: string; runId: string }[]) => refs.some((ref) => ref.projectId === projectId && ref.runId === runId)
+  const keys: QueryKey[] = []
+  for (const [key, data] of client.getQueriesData<GoalDetailResponse | GoalListResponse>({ queryKey: ['workspace', 'managers'] })) {
+    if (key[3] !== 'goals' || !data) continue
+    if (key.length === 5 && 'goal' in data && names(data.goal.taskRefs)) keys.push(key, goalQueryKeys.list(String(key[2])))
+    if (key.length === 4 && 'goals' in data && data.goals.some((goal) => names(goal.taskRefs))) keys.push(key)
+  }
+  if (keys.length > 0) scheduleGoalRefresh(client, keys)
+}

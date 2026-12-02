@@ -10,6 +10,7 @@ import {
   type ManagerMessage,
   type ManagerSummary,
   type QuestionItem,
+  deriveTaskState,
 } from '@open-mercato/cezar-contract';
 import { taskAttention } from '../managers/snapshot.ts';
 import { activeOverrides } from './overrides.ts';
@@ -175,9 +176,13 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
   }
 
   for (const project of sources.projects) {
+    // An idle close is housekeeping, not news: the task reads "Closed after …" everywhere, so a wait
+    // it closed on is no row and no count (user decision 2026-12-02, after spec 2026-11-04 § Revision).
+    const idleClosed = new Set(project.runs.filter((run) => deriveTaskState(run, { now: sources.now }) === 'closed_after_inactivity').map((run) => run.id));
     for (const row of taskAttention(project.id, [...project.runs], sources.now)) {
       const kind = TASK_KIND[row.kind];
       if (!kind || !row.runId) continue;
+      if (kind === 'task' && idleClosed.has(row.runId)) continue;
       // Its question is already a row of its own.
       if (kind === 'task' && asked.has(`${project.id}/${row.runId}`)) continue;
       const since = row.since ?? new Date(sources.now).toISOString();

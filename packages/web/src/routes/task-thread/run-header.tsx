@@ -12,11 +12,16 @@ import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
 import { ManagerBackLink } from '../manager/manager-back-link'
 import { cloneElement, Fragment, isValidElement, memo, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { RunTagChips, RunTagsEditor } from '@/components/run-tags'
-import { Link, useNavigate } from '@/lib/project-router'
+import { Link as RouterLink, useLocation } from 'react-router'
+import { Link, useActiveProjectId, useNavigate } from '@/lib/project-router'
+import { useInNewViewShell } from '@/routes/new-view/new-view-shell'
+import { isNewViewPathname, runWorkflowChipTarget } from '@/routes/new-view/paths'
+import { storedView } from '@/routes/new-view/view-preference'
 
 import {
   useConfig,
   useHealth,
+  useWorkspaceUiState,
   usePatchRun,
   useProjectRepoBase,
   useReferenceProjectId,
@@ -81,6 +86,7 @@ import { activeStepIndex, railWanted, stepTally, WorkflowSteps } from './step-ra
 import { useDraft } from './thread-draft'
 import { copyToClipboard, useCanOpenTerminal, useRunActions, useRunOpenChoices, type RunActions } from './use-run-actions'
 import { writeClipboard } from '@/lib/clipboard'
+import { isClosedAfterInactivity, TASK_STATE_META, taskStateText } from '@/lib/task-state'
 
 /**
  * The run header (design 2026-11, Proposal 3 "one header"): two lines above the view strip.
@@ -146,7 +152,7 @@ function RunHeaderView({
   headerActions,
   wide = false,
 }: RunHeaderProps) {
-  const attention = deriveAttention(run)
+  const attention = headerAttention(run)
   const budget = budgetStop(run)
   const actions = useRunActions(run, { onMarkedUnread })
   // The ⋯ menu's Rename… opens the title's own editor.
@@ -306,6 +312,8 @@ function RunHeaderView({
 export function statusChipLabel(run: ApiRun, queuePosition?: number): string | null {
   const attention = deriveAttention(run)
   const lifecycle = run.worktreeLifecycle
+  // Closed after inactivity is a quiet word, never a chip (task-state rule, prototype `task-reopen`).
+  if (isClosedAfterInactivity(run)) return null
   if (lifecycle?.needsAttention || lifecycle?.activeOperationId) return sentence(attention.label)
   // Parked for a usage-limit reset: an appointment, not an outcome.
   if (run.status === 'failed' && run.autoResumeAt) return 'Scheduled'
@@ -338,8 +346,7 @@ const sentence = (label: string) => label.charAt(0).toUpperCase() + label.slice(
  *  header still says how the task ended without a pill (calm when done). */
 export function closedStatusWord(run: ApiRun): string | null {
   if (statusChipLabel(run) !== null) return null
-  // A legacy idle close reads like the calm outcome; the close itself is only a tooltip (spec 2026-11-04-idle-closed-attention-state).
-  if (isIdleClosed(run)) return 'Done'
+  if (isClosedAfterInactivity(run)) return taskStateText('closed_after_inactivity', run)
   if (run.status === 'done') return 'Done'
   if (run.status === 'cancelled') return 'Cancelled'
   return null
@@ -347,7 +354,13 @@ export function closedStatusWord(run: ApiRun): string | null {
 
 /** The subtle, neutral detail an idle close may carry: a tooltip, never a status. */
 export const idleClosedDetail = (run: ApiRun): string | undefined =>
-  isIdleClosed(run) ? 'The session closed after inactivity. Write to the task to reopen it.' : undefined
+  isClosedAfterInactivity(run) ? TASK_STATE_META.closed_after_inactivity.description : undefined
+
+/** The header dot: an inactivity close is neutral and still, whatever rung `deriveAttention` gives the wait. */
+export function headerAttention(run: ApiRun): ReturnType<typeof deriveAttention> {
+  if (isClosedAfterInactivity(run)) return { bucket: 'none', tone: 'neutral', pulse: false, label: TASK_STATE_META.closed_after_inactivity.label.toLowerCase() }
+  return deriveAttention(run)
+}
 
 function QuietStatusWord({ word, className, title }: { word: string; className?: string; title?: string }) {
   return (
@@ -846,6 +859,12 @@ function MetaRow({
   // #526: the issue chip may be synthesized from the CEZ:ISSUE marker, and the only repository
   // such a link may name is the one on screen — never the transcript's.
   const repoBase = useProjectRepoBase()
+  const activeProjectId = useActiveProjectId()
+  const managersOn = useHealth().data?.capabilities?.managers === true
+  // ui-state is the per-user truth; the localStorage mirror only answers until it loads.
+  const servedView = useWorkspaceUiState().data?.view
+  // A task shown inside the new view opens the new view's workflow page, whatever view is stored.
+  const inNewView = useInNewViewShell() || isNewViewPathname(useLocation().pathname)
   const phoneOnly = 'md:hidden'
   // Behind the phone's "Show run details" until it is opened; always shown on desktop.
   const desktopOnly = detailsOpen ? undefined : 'max-md:hidden'
@@ -854,10 +873,28 @@ function MetaRow({
   else if (quietWord) parts.push(<QuietStatusWord key="status" word={quietWord} title={idleClosedDetail(run)} className={phoneOnly} />)
   // `workflowLabel` so an inline chain shows its first step's name, not the bare "(planned)"
   // placeholder — which reads like a status next to the live status chip.
+  // Classic opens its own workflow page; only the new view (managers on) opens `/w/workflows`.
+  const chipTarget = runWorkflowChipTarget(run.workflow, {
+    newView: managersOn && (inNewView || (servedView ?? storedView()) === 'new'),
+    projectId: activeProjectId ?? undefined,
+  })
+  const ChipLink = chipTarget?.scoped ? Link : RouterLink
   parts.push(
-    <span key="workflow" className={desktopOnly}>
-      {workflowLabel(run)}
-    </span>,
+    chipTarget ? (
+      <ChipLink
+        key="workflow"
+        to={chipTarget.to}
+        data-slot="run-workflow-chip"
+        className={cn(desktopOnly, 'underline-offset-4 hover:text-foreground hover:underline')}
+        title={`Open workflow ${run.workflow}`}
+      >
+        {workflowLabel(run)}
+      </ChipLink>
+    ) : (
+      <span key="workflow" className={desktopOnly}>
+        {workflowLabel(run)}
+      </span>
+    ),
   )
   if (run.steps.length > 0) {
     const tally = stepTally(run.steps)

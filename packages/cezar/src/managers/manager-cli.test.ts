@@ -110,6 +110,20 @@ describe('cez manager', () => {
     expect(calls).toEqual([]);
   });
 
+  it('propose-split proposes a split action for a task or a message, goal from the goal chat', async () => {
+    const { run, calls, logs, errors } = harness({ CEZ_GOAL_ID: 'reviews' });
+    expect(await run('propose-split', '--task', 'r1', '--to', 'search', '--reason', 'search speed')).toBe(0);
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { action: { type: 'split', goalId: 'reviews', projectId: 'alpha', runId: 'r1', title: 't', targetGoalId: 'search' }, reason: 'search speed' } });
+    expect(logs.at(-1)).toContain('proposed a1');
+    expect(await run('propose-split', '--goal', 'checkout', '--text', 'Also fix the search ranking', '--title', 'Search ranking')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ action: { type: 'split', goalId: 'checkout', title: 'Search ranking', text: 'Also fix the search ranking' } });
+    expect(await run('propose-split', '--task', 'r1', '--text', 'x')).toBe(1);
+    expect(errors.at(-1)).toContain('exactly one of --task, --text or --file');
+    const outside = harness();
+    expect(await outside.run('propose-split', '--text', 'x')).toBe(1);
+    expect(outside.errors.at(-1)).toContain('name the goal with --goal');
+  });
+
   it('merge only ever proposes', async () => {
     const { run, calls, logs } = harness();
     expect(await run('merge', '--project', 'alpha', '4', '--reason', 'green')).toBe(0);

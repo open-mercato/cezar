@@ -666,21 +666,32 @@ describe('the status word (Proposal 7): open states only', () => {
     expect(words[1]?.className).toContain('md:hidden')
   })
 
-  it('an idle-closed task reads "Done", the close only a neutral tooltip', () => {
+  it('a task closed after inactivity reads a quiet "Closed after … · write to reopen it", never a failure', () => {
     stubFetch()
     renderHeader(run('failed', { idleClosedAt: '2026-07-14T13:00:00.000Z' }))
     expect(document.querySelector('[data-slot="pill"]')).toBeNull()
     const words = [...document.querySelectorAll('[data-slot="run-status-word"]')]
-    expect(words.map((word) => word.textContent)).toEqual(['Done', 'Done'])
-    expect(words[0]?.getAttribute('title')).toContain('closed after inactivity')
-    expect(document.body.textContent).not.toMatch(/\bIdle\b|closed · idle/i)
+    expect(words.map((word) => word.textContent)).toEqual(['Closed after inactivity · write to reopen it', 'Closed after inactivity · write to reopen it'])
+    expect(words[0]?.className).toContain('text-muted-foreground')
+    expect(words[0]?.getAttribute('title')).toContain('Not a failure')
+    const dot = document.querySelector('[data-slot="run-status-dot"]')
+    expect(dot?.getAttribute('aria-label')).toBe('closed after inactivity')
+    expect(document.body.textContent).not.toMatch(/\bFailed\b|closed · idle/i)
+  })
+
+  it('an idle-parked wait quiet for 7 days reads closed, not "Asked"', () => {
+    stubFetch()
+    renderHeader(run('waiting', { waitingSince: '2026-07-14T13:00:00.000Z', idleClosedAt: '2026-07-14T13:15:00.000Z' }))
+    expect(document.querySelector('[data-slot="pill"]')).toBeNull()
+    const words = [...document.querySelectorAll('[data-slot="run-status-word"]')]
+    expect(words[0]?.textContent).toBe('Closed after 7 days · write to reopen it')
   })
 
   it.each([
     ['done', run('done'), 'Done'],
     ['cancelled', run('cancelled'), 'Cancelled'],
-    // An idle close is not a status: the calm outcome, the close only as a tooltip.
-    ['idle-closed', run('failed', { idleClosedAt: '2026-07-14T13:00:00.000Z' }), 'Done'],
+    // Closed after inactivity: a quiet word, never a failure (task-state rule).
+    ['idle-closed', run('failed', { idleClosedAt: '2026-07-14T13:00:00.000Z' }), 'Closed after inactivity · write to reopen it'],
     ['an open state has its chip instead', run('review'), null],
     ['failed has its chip instead', run('failed'), null],
   ] as const)('closed status word: %s', (_name, record, word) => {

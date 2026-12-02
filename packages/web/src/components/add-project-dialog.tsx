@@ -33,9 +33,12 @@ import { FolderBrowser, useBrowseTarget } from '@/components/folder-browser'
 export function AddProjectDialog({
   open,
   onOpenChange,
+  onAdded,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Stay where you are and hand the new project back (the new view's first run), instead of opening it. */
+  onAdded?: (projectId: string) => void
 }) {
   // `null` = the independently configured browse root. The dialog never spells that path itself
   // — it only ever echoes what it was told.
@@ -73,6 +76,7 @@ export function AddProjectDialog({
     register.mutate(target, {
       onSuccess: ({ project }) => {
         onOpenChange(false)
+        if (onAdded) return onAdded(project.id)
         // Raw react-router `useNavigate`, not the scope-aware wrapper: this is a deliberate
         // cross-project jump, and `/p/…` targets pass through the wrapper untouched anyway.
         navigate(`/p/${encodeURIComponent(project.id)}/`)

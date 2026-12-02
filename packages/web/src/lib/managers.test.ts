@@ -442,6 +442,13 @@ describe('parseInlineReferences', () => {
     ])
   })
 
+  it('reads an approval title "Merge of beta#12" as a pull request: only a PR merges', () => {
+    expect(parseInlineReferences('Merge of beta#12', projects)).toEqual([
+      { kind: 'text', text: 'Merge of ' },
+      { kind: 'pr', projectId: 'beta', number: 12 },
+    ])
+  })
+
   it('keeps a bare #N as words when no single project owns it', () => {
     expect(parseInlineReferences('Merge #12?', projects)).toEqual([{ kind: 'text', text: 'Merge #12?' }])
   })
