@@ -437,6 +437,7 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
           }
         }
 
+        const closedIds: string[] = [];
         const result = applyProposal(proposal, {
           earlierRuns,
           freshItems,
@@ -445,6 +446,7 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
           ...(typeof deps.managerStore.update === 'function'
             ? {
                 closeWorkspace: (managerId, closed) => {
+                  closedIds.push(managerId);
                   deps.managerStore.update(managerId, (current) => ({ ...current, closed, updatedAt: now().toISOString() }));
                 },
               }
@@ -459,7 +461,7 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
             attachWorkspaceRoutinesToGoals(deps.managerStore, deps.goalsStore, m.id, appliedAt);
           }
         }
-        recordSortApplied(result.created, now(), { filedGoals: result.filedGoals, closedWorkspaces: result.closedWorkspaces });
+        recordSortApplied(result.created, now(), { filedGoals: result.filedGoals, closedWorkspaces: result.closedWorkspaces }, closedIds);
         dropProposal();
         dropSortJob();
         liveJob = null;
@@ -516,6 +518,16 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
           goalsStore: deps.goalsStore,
           manager: (id) => deps.managerStore.get(id),
           resumeRoutines: (manager: Manager, goal) => resumePausedRoutines(deps, manager, goal, now().toISOString()),
+          ...(typeof deps.managerStore.update === 'function'
+            ? {
+                reopenWorkspace: (id: string) => {
+                  deps.managerStore.update(id, (current) => {
+                    const { closed: _closed, ...open } = current;
+                    return { ...open, updatedAt: now().toISOString() };
+                  });
+                },
+              }
+            : {}),
         });
       } catch (error) {
         return unwritable(c, error);

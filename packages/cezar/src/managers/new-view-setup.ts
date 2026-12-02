@@ -52,6 +52,8 @@ const recordSchema = z
       .array(z.object({ managerId: z.string(), goalId: z.string(), key: z.string() }))
       .catch([]),
     tidy: z.object({ filedGoals: z.number().int().min(0), closedWorkspaces: z.number().int().min(0) }).optional().catch(undefined),
+    /** The workspaces the sort closed as stale: undo reopens them. */
+    closedManagerIds: z.array(z.string()).optional().catch(undefined),
   })
   .passthrough();
 type SetupRecord = z.infer<typeof recordSchema>;
@@ -503,6 +505,7 @@ export function recordSortApplied(
   rows: ReadonlyArray<{ managerId: string; goalId: string }>,
   now?: Date,
   tidy?: { filedGoals: number; closedWorkspaces: number },
+  closedManagerIds: readonly string[] = [],
 ): void {
   const record = readSetupRecord();
   const created = [...record.created, ...rows.map((r) => ({ managerId: r.managerId, goalId: r.goalId, key: `sort:${r.goalId}` }))];
@@ -513,6 +516,7 @@ export function recordSortApplied(
     at: (now ?? new Date()).toISOString(),
     created,
     ...(hasTidy ? { tidy } : {}),
+    ...(closedManagerIds.length > 0 ? { closedManagerIds: [...new Set([...(record.closedManagerIds ?? []), ...closedManagerIds])] } : {}),
   });
 }
 
@@ -528,6 +532,8 @@ export interface UndoSetupDeps {
   manager: (id: string) => Manager | undefined;
   /** Re-enables the routines a goal paused, before the goal (their only resume control) goes. */
   resumeRoutines: (manager: Manager, goal: Goal) => Promise<unknown>;
+  /** Reopens a workspace the sort closed as stale. */
+  reopenWorkspace?: (id: string) => void;
 }
 
 /**
@@ -541,7 +547,9 @@ export async function undoSetup(deps: UndoSetupDeps): Promise<Omit<SetupResultRe
   for (const row of record.created) {
     const goal = deps.goalsStore.get(row.managerId, row.goalId);
     if (!goal) continue;
-    if (deps.goalsStore.allMessages(row.managerId, row.goalId).length > 0 || deps.goalsStore.memoryCount(row.managerId, row.goalId) > 0) {
+    // cezar's own notes (a routine filed here) are not the user's work.
+    const worked = deps.goalsStore.allMessages(row.managerId, row.goalId).some((message) => message.kind !== 'notice');
+    if (worked || deps.goalsStore.memoryCount(row.managerId, row.goalId) > 0) {
       kept += 1;
       continue;
     }
@@ -549,7 +557,8 @@ export async function undoSetup(deps: UndoSetupDeps): Promise<Omit<SetupResultRe
     if (manager) await deps.resumeRoutines(manager, goal);
     if (deps.goalsStore.remove(row.managerId, row.goalId)) removed += 1;
   }
-  const { status: _status, at: _at, tidy: _tidy, ...rest } = record;
+  for (const id of record.closedManagerIds ?? []) deps.reopenWorkspace?.(id);
+  const { status: _status, at: _at, tidy: _tidy, closedManagerIds: _closed, ...rest } = record;
   writeSetupRecord({ ...rest, created: [] });
   return { created: [], reused: 0, removed, kept, skipped: 0 };
 }
