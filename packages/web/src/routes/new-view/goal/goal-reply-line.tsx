@@ -6,12 +6,12 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
-import { actionTitle } from '@/lib/managers'
+import { actionTitle, handoffQuestion } from '@/lib/managers'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 
-import { workspaceSettingsPath } from '../paths'
+import { newViewTaskPath, workspaceSettingsPath } from '../paths'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalTask, SplitAnswer } from './goal-data'
 import type { Decision } from './goal-reply'
@@ -26,6 +26,7 @@ export function replyLabel(decision: Decision): string {
   if (decision.kind === 'assistant') return 'Needs your answer'
   if (decision.action.type === 'merge-pr') return 'Propose merge'
   if (decision.action.type === 'split') return 'Belongs elsewhere?'
+  if (decision.action.type === 'handoff') return 'Needs your call'
   return 'Needs your approval'
 }
 
@@ -34,6 +35,7 @@ export function replyPlaceholder(decision: Decision): string {
   if (decision.kind === 'assistant') return 'Or answer in your own words…'
   if (decision.action.type === 'merge-pr') return 'Or say what should change before it merges…'
   if (decision.action.type === 'split') return 'Or say where it goes…'
+  if (decision.action.type === 'handoff') return 'Or say what to do instead…'
   return 'Or say what you want instead…'
 }
 
@@ -46,7 +48,8 @@ export function AskedLine({ decision }: { decision: Decision }) {
     ? decision.ask?.questions[0]?.question ?? 'A question'
     : decision.action.type === 'merge-pr'
       ? `Merge ${decision.action.title ? `“${decision.action.title}”` : `#${decision.action.number}`}?`
-      : decision.action.type === 'split' ? splitQuestion(decision.action) : actionTitle(decision.action)
+      : decision.action.type === 'split' ? splitQuestion(decision.action)
+        : decision.action.type === 'handoff' ? handoffQuestion(decision.action) : actionTitle(decision.action)
   return (
     <p data-slot="goal-asked" data-decision={decision.id} id={`decision-${decision.id}`} className="text-center text-meta text-muted-foreground">
       Asked you: <b className="font-semibold text-foreground">{what}</b> · in the reply box
@@ -147,6 +150,21 @@ function SplitButtons({ decision, onAnswer }: { decision: Action & { action: Ext
   )
 }
 
+/** A handoff only proposes: nothing starts in the other workspace until "Hand it over" (#uc=handoff). */
+function HandoffButtons({ decision, onDecide }: { decision: Action; onDecide: DecideAction }) {
+  const [busy, setBusy] = useState(false)
+  const decide = (verdict: 'approve' | 'reject') => {
+    setBusy(true)
+    void onDecide(decision.id, verdict).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+  }
+  return (
+    <>
+      <Button size="sm" disabled={busy} data-slot="goal-handoff-approve" onClick={() => decide('approve')}>Hand it over</Button>
+      <Button size="sm" variant="outline" disabled={busy} data-slot="goal-handoff-reject" onClick={() => decide('reject')}>Not now</Button>
+    </>
+  )
+}
+
 /**
  * The goal's reply line (prototype `responseArea`, restored 3 Dec): while a question or approval is
  * open, the reply box IS that question: its label and "1 of N", the pull request for a merge, the
@@ -205,6 +223,14 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       const split = decision as Action & { action: typeof action }
       question = splitQuestion(action)
       buttons = <SplitButtons decision={split} onAnswer={onAnswerSplit} />
+    } else if (action.type === 'handoff') {
+      question = handoffQuestion(action)
+      const found = action.evidence
+      const foundTask = found ? tasks.find((candidate) => candidate.projectId === found.projectId && candidate.runId === found.runId) : undefined
+      evidence = found
+        ? <Link to={foundTask ? taskHref(foundTask, scope) : newViewTaskPath(found.projectId, found.runId)} data-slot="goal-handoff-evidence" className="underline underline-offset-2 hover:text-foreground">See what I found</Link>
+        : null
+      buttons = <HandoffButtons decision={decision} onDecide={onDecide} />
     } else {
       question = actionTitle(action)
       buttons = <ApprovalButtons decision={decision} onDecide={onDecide} />

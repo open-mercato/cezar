@@ -423,7 +423,13 @@ export function actionTitle(action: ManagerActionRequest): string {
     case 'connector-call': return `${action.connectorName ?? action.connector}: ${action.tool}`
     case 'split': return `Move “${action.title}” out of ${action.goalTitle ?? 'its goal'}`
     case 'goal-proposal': return goalProposalQuestion(action)
+    case 'handoff': return handoffQuestion(action)
   }
+}
+
+/** A handoff card's question (prototype `handoff` event: "Hand the fix to Delivery?"). */
+export function handoffQuestion(action: Extract<ManagerActionRequest, { type: 'handoff' }>): string {
+  return `Hand the fix to ${action.workspaceName ?? 'another workspace'}?`
 }
 
 type GoalProposal = Extract<ManagerActionRequest, { type: 'goal-proposal' }>

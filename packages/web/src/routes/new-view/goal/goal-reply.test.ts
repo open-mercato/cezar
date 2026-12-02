@@ -60,4 +60,9 @@ describe('selectGoalDecisions', () => {
     const split = (seq: number, goalId: string) => actionMessage(seq, { at: `2026-11-30T10:0${seq}:00.000Z`, action: { type: 'split', goalId, title: 'Speed up filters', projectId: 'alpha', runId: 'run9' } })
     expect(selectGoalDecisions(tasks, [], [split(1, 'reviews'), split(2, 'search')], 'card', 'reviews').map((m) => m.id)).toEqual(['a1'])
   })
+
+  it('takes a pending handoff raised in this goal, and no other goal’s (#uc=handoff)', () => {
+    const handoff = (seq: number, goalId: string) => actionMessage(seq, { at: `2026-11-30T10:0${seq}:00.000Z`, action: { type: 'handoff', goalId, projectId: 'storefront', workspaceId: 'delivery', workspaceName: 'Delivery', title: 'Retry 451s', text: 'A 451 drops the email.' } })
+    expect(selectGoalDecisions(tasks, [], [handoff(1, 'login'), handoff(2, 'search')], 'card', 'login').map((m) => m.id)).toEqual(['a1'])
+  })
 })

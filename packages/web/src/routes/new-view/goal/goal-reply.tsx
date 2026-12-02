@@ -39,7 +39,8 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
   const superseded = supersededAskIds(all)
   const mine = (message: ManagerMessage): message is Decision => {
     if (pendingAction(message)) {
-      if (message.action.type === 'split') return message.action.goalId === goalId
+      // A split or a handoff names the goal it was raised in.
+      if (message.action.type === 'split' || message.action.type === 'handoff') return message.action.goalId === goalId
       return message.action.type === 'merge-pr' && prs.has(`${message.action.projectId}#${message.action.number}`)
     }
     if (!openAsk(message) || superseded.has(message.id)) return false
@@ -72,6 +73,7 @@ function placeholderFor(decision: Decision | undefined, goal: GoalSummary): stri
   if (!decision) return `Write about ${goal.title.charAt(0).toLowerCase()}${goal.title.slice(1)}`
   if (decision.kind === 'action') {
     if (decision.action.type === 'merge-pr') return 'Or say what should change before it merges…'
+    if (decision.action.type === 'handoff') return 'Or say what to do instead…'
     return decision.action.type === 'split' ? 'Or say where it goes…' : 'Or say what you want instead…'
   }
   return 'Or answer in your own words…'
@@ -123,6 +125,9 @@ export function MergeLine({ decision, task, settingsHref }: { decision: MergeAct
 }
 
 export const isMergeDecision = (message: ManagerMessage): message is MergeAction => isMergeAction(message)
+
+type HandoffAction = Action & { action: Extract<Action['action'], { type: 'handoff' }> }
+export const isHandoffDecision = (message: ManagerMessage): message is HandoffAction => message.kind === 'action' && message.action.type === 'handoff'
 
 /**
  * The goal's reply box: its composer, and nothing stacked on it. While a question or approval is open the
