@@ -1,6 +1,6 @@
-import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, GitMergeIcon, ListChecksIcon, MessageSquareIcon, SearchIcon, XIcon } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 
 import { ReferenceChip } from '@/components/reference-chip'
 import { Button } from '@/components/ui/button'
@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 
 import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
+import { RowMenu, useRowMenu, type RowMenuItem } from '../row-menu'
 import { taskStateText } from '@/lib/task-state'
 import type { GoalTask, TaskState } from './goal-data'
 import { GoalPrStatusesContext, goalPrKey } from './goal-tasks'
@@ -139,15 +140,32 @@ function PrChip({ task }: { task: GoalTask }) {
   return <ReferenceChip reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }} taskTitle={task.title} projectId={task.projectId} {...(status ? { status } : {})} />
 }
 
+/** A rail task's menu: the row's own links (open, back to the chat, the merge question, its PR) in one list. */
+export function railTaskMenuItems(task: GoalTask, to: string, selected: boolean, mergeLink: string | undefined, navigate: (to: string) => void): RowMenuItem[] {
+  const items: RowMenuItem[] = [
+    selected
+      ? { key: 'open', label: 'Back to the goal chat', icon: MessageSquareIcon, slot: 'rail-task-menu-open', onSelect: () => navigate(to) }
+      : { key: 'open', label: 'Open task', icon: ListChecksIcon, slot: 'rail-task-menu-open', onSelect: () => navigate(to) },
+  ]
+  if (mergeLink) items.push({ key: 'merge', label: 'Merge? In the chat', icon: GitMergeIcon, slot: 'rail-task-menu-merge', onSelect: () => navigate(mergeLink) })
+  const prUrl = task.prUrl
+  if (prUrl) items.push({ key: 'pr', label: `Open pull request #${task.prNumber}`, icon: ExternalLinkIcon, slot: 'rail-task-menu-pr', onSelect: () => window.open(prUrl, '_blank', 'noreferrer') })
+  return items
+}
+
 function TaskRow({ task, selected = false, mergeLink, nested = false }: { task: GoalTask; selected?: boolean; mergeLink?: string | undefined; nested?: boolean }) {
   const href = useTaskHref()
   const scope = useContext(GoalScopeContext)
   const to = selected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(task)
+  const menu = useRowMenu()
+  const navigate = useNavigate()
   return (
     <div
+      {...menu.press}
       data-slot={nested ? 'goal-panel-nested-task' : 'goal-panel-task'}
       data-selected={selected || undefined}
       className={cn(
+        menu.press.className,
         'group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted',
         nested && 'py-1',
         selected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]',
@@ -176,6 +194,7 @@ function TaskRow({ task, selected = false, mergeLink, nested = false }: { task: 
           <span className="truncate">{taskStateText(task.taskState, task)} · {shortAge(task.lastActivityAt)}</span>
         </span>
       </span>
+      <RowMenu label={`More for “${task.title}”`} title={task.title} items={railTaskMenuItems(task, to, selected, nested ? undefined : mergeLink, (path) => void navigate(path))} open={menu.open} onOpenChange={menu.setOpen} reveal="group-hover:opacity-100" className="-my-1 size-6 text-soft-foreground" />
     </div>
   )
 }
@@ -196,13 +215,16 @@ function PrGroupRow({
   const anySelected = group.tasks.some((t) => isOpen(t, selected))
   const to = anySelected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(group.main)
   const hasMultiple = group.tasks.length > 1
+  const menu = useRowMenu()
+  const navigate = useNavigate()
 
   return (
     <div data-slot={`pr-group-${group.prNumber}`}>
       <div
+        {...menu.press}
         data-slot="goal-panel-task"
         data-selected={anySelected || undefined}
-        className={cn('group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted', anySelected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]')}
+        className={cn(menu.press.className, 'group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted', anySelected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]')}
       >
         <span className="relative z-10 mt-0.5 flex"><TaskStateDot state={group.state} /></span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -236,6 +258,7 @@ function PrGroupRow({
             ) : null}
           </span>
         </span>
+        <RowMenu label={`More for “${group.title}”`} title={group.title} items={railTaskMenuItems(group.main, to, anySelected, group.mergeLink, (path) => void navigate(path))} open={menu.open} onOpenChange={menu.setOpen} reveal="group-hover:opacity-100" className="-my-1 size-6 text-soft-foreground" />
       </div>
       {hasMultiple && expanded ? (
         <div data-slot={`pr-nested-${group.prNumber}`} className="mt-0.5 mb-1 ml-4 flex flex-col gap-0.5 border-l border-border pl-2">

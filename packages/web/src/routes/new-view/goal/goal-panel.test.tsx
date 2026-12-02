@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TASK_STATE_META, type GoalTask } from './goal-data'
@@ -141,6 +141,47 @@ describe('GoalPanel', () => {
     expect(showAll.textContent).toBe('Show all 6')
     fireEvent.click(showAll)
     expect(onShowAllCode).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a rail task\'s menu', () => {
+  function Where() {
+    return <output data-testid="where">{useLocation().pathname}</output>
+  }
+
+  it('opens on a touch hold without following the row link, and a tap still opens the task', () => {
+    vi.useFakeTimers()
+    try {
+      const one = task({ title: 'Held one', taskState: 'in_progress', prNumber: 9, prUrl: 'https://github.com/o/r/pull/9' })
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <GoalPanel tasks={[one]} allOpen={false} onToggleAll={vi.fn()} onHide={vi.fn()} />
+            <Where />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      const link = screen.getByRole('link', { name: 'Held one' })
+      expect(screen.getByRole('button', { name: 'More for “Held one”' })).toBeTruthy()
+
+      fireEvent.pointerDown(link, { button: 0, pointerType: 'touch', clientX: 10, clientY: 10 })
+      act(() => vi.advanceTimersByTime(450))
+      fireEvent.pointerUp(link, { pointerType: 'touch' })
+      fireEvent.click(link)
+      expect(screen.getByTestId('where').textContent).toBe('/')
+      const menu = document.querySelector('[data-slot="row-menu"]')
+      expect(menu?.textContent).toContain('Open task')
+      expect(menu?.textContent).toContain('Open pull request #9')
+
+      act(() => vi.advanceTimersByTime(1_000))
+      fireEvent.pointerDown(link, { button: 0, pointerType: 'touch' })
+      fireEvent.pointerUp(link, { pointerType: 'touch' })
+      fireEvent.click(link)
+      expect(screen.getByTestId('where').textContent).toContain(one.runId)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
