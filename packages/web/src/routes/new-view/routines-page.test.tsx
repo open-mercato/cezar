@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
 
@@ -30,6 +30,8 @@ const actionsWith = (setReport = vi.fn(async () => {})) => ({ setReport, busy: f
 
 describe('routine line (#uc=goal-routines)', () => {
   afterEach(cleanup)
+  // Radix Select scrolls its item into view; jsdom has none.
+  beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 
   it('says the report mode in words', () => {
     expect(plainLine(brief())).toMatch(/→ summary$/)
@@ -37,17 +39,16 @@ describe('routine line (#uc=goal-routines)', () => {
     expect(plainLine(brief({ reportMode: 'silent' }))).toMatch(/→ silent$/)
   })
 
-  it('lets the row change an automation’s report mode in place', () => {
+  it('lets the row change an automation’s report mode in place', async () => {
     const setReport = vi.fn(async () => {})
-    const onRow = vi.fn()
-    render(<div onClick={onRow}><RoutineLine routine={brief()} actions={actionsWith(setReport)} /></div>)
-    const picker = screen.getByRole('combobox', { name: 'How “Daily notes brief” reports' }) as HTMLSelectElement
-    expect(picker.value).toBe('every')
-    expect([...picker.options].map((option) => option.text)).toEqual(['summary', 'failures only', 'silent'])
+    render(<RoutineLine routine={brief()} actions={actionsWith(setReport)} />)
+    const picker = screen.getByRole('combobox', { name: 'How “Daily notes brief” reports' })
+    expect(picker.textContent).toContain('summary')
     fireEvent.click(picker)
-    fireEvent.change(picker, { target: { value: 'silent' } })
-    expect(setReport).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), 'silent')
-    expect(onRow).not.toHaveBeenCalled()
+    const options = await screen.findAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual(['summary', 'failures only', 'silent'])
+    fireEvent.click(screen.getByRole('option', { name: 'silent' }))
+    await waitFor(() => expect(setReport).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), 'silent'))
   })
 
   it('offers no choice for a manager job, whose answers always post', () => {

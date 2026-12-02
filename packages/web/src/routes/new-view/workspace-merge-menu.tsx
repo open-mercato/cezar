@@ -4,10 +4,11 @@ import { GitMergeIcon, MoreHorizontalIcon, SettingsIcon } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 
-import { goalQueryKeys, useGoals, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
+import { goalQueryKeys, useGoals, useWorkspaceRoutines, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
 import { managerKeys, mergeWorkspace, undoMergeWorkspace } from '@/api/managers'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toaster'
 
@@ -83,6 +84,9 @@ export function WorkspaceMoreMenu({
   const target = others.find((candidate) => candidate.id === targetId)
   const allGoals = goalsQuery.data?.goals ?? []
   const activeGoals = allGoals.filter((goal) => goal.status !== 'done').length
+  // Jobs and the automations reporting here both move; read them only while the dialog is open.
+  const routinesQuery = useWorkspaceRoutines(mergeOpen ? workspace.id : undefined)
+  const routineCount = routinesQuery.data?.routines.length ?? workspace.jobs.length
 
   const invalidateBoth = (sourceId: string, destinationId: string) =>
     Promise.allSettled([
@@ -180,20 +184,18 @@ export function WorkspaceMoreMenu({
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">
-            <select
-              aria-label="Target workspace"
-              data-slot="workspace-merge-target"
-              value={targetId}
-              onChange={(event) => setTargetId(event.target.value)}
-              className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-ui text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-            >
-              <option value="">Another workspace…</option>
-              {others.map((candidate) => (
-                <option key={candidate.id} value={candidate.id}>
-                  {candidate.name}{candidate.closed || candidate.inactive ? ' (closed)' : ''}
-                </option>
-              ))}
-            </select>
+            <Select value={targetId} onValueChange={setTargetId}>
+              <SelectTrigger aria-label="Target workspace" data-slot="workspace-merge-target" className="w-full">
+                <SelectValue placeholder="Another workspace…" />
+              </SelectTrigger>
+              <SelectContent>
+                {others.map((candidate) => (
+                  <SelectItem key={candidate.id} value={candidate.id}>
+                    {candidate.name}{candidate.closed || candidate.inactive ? ' (closed)' : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {target ? (
               <p className="text-ui leading-relaxed text-muted-foreground" data-slot="workspace-merge-summary">
                 {formatWorkspaceMergeSummary({
@@ -201,7 +203,7 @@ export function WorkspaceMoreMenu({
                   targetName: target.name,
                   totalGoals: allGoals.length,
                   activeGoals,
-                  routines: workspace.jobs.length,
+                  routines: routineCount,
                 })}
               </p>
             ) : (

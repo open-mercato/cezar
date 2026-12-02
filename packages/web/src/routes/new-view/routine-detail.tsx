@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangleIcon, ChevronRightIcon, ExternalLinkIcon, PlayIcon } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { createGoal, goalQueryKeys } from '@/api/goals'
@@ -21,11 +21,13 @@ import type { CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { ASK_EVERY, REPORT_WORDS, TASK_EVERY, askEvery, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
-import { workflowPath } from './paths'
-import { RunStrip, cut } from './routines-page'
+import { workflowPath, workspaceChatPath } from './paths'
+import { PickSelect, RunStrip, cut } from './routines-page'
 import { editableWhen, everyText, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
+/** A routine that serves no goal reports to the workspace itself (`goalId: null`). */
+const WORKSPACE_ITSELF = '__workspace__'
 
 /** The routine drawer (prototype `jobPage`), or the new-routine editor when `selected` is `new`. */
 export function RoutineSheet({
@@ -109,15 +111,28 @@ function RoutineDetail({ workspace, data, routine, actions, attention, onClose, 
       toast(`Created recurring goal “${goal.title}” for it.`)
       return
     }
-    if (nextValue) {
+    if (nextValue === WORKSPACE_ITSELF) {
+      if (routine.goalId === null) return
+      await actions.setGoal(routine, null)
+      toast('Moved to the workspace itself.')
+      return
+    }
+    if (nextValue && nextValue !== routine.goalId) {
       await actions.setGoal(routine, nextValue)
       toast('Moved to its goal.')
     }
   }
+  const servesOptions = [
+    ...goals.filter((goal) => !goal.done || goal.id === routine.goalId).map((goal) => ({ value: goal.id, label: goal.title })),
+    // Goals still loading (or one this list cannot see): the picker still names the stored choice.
+    ...(routine.goalId && !goals.some((goal) => goal.id === routine.goalId) ? [{ value: routine.goalId, label: 'Its goal' }] : []),
+    { value: WORKSPACE_ITSELF, label: 'The workspace itself' },
+    { value: NEW_RECURRING_GOAL, label: 'A new recurring goal for it' },
+  ]
   const owner = routine.source.kind === 'job' ? `${workspace.name}’s manager · a manager job` : `the ${routine.source.projectName} project · an automation`
   const classic = routine.source.kind === 'automation'
     ? `/p/${encodeURIComponent(routine.source.projectId)}/automations/${encodeURIComponent(routine.source.automationId)}`
-    : `/manager/${encodeURIComponent(workspace.id)}`
+    : workspaceChatPath(workspace.id)
   const status = routine.pending ? null : routine.on
     ? routine.nextRunAt ? `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
     : 'Paused'
@@ -129,20 +144,18 @@ function RoutineDetail({ workspace, data, routine, actions, attention, onClose, 
         <SheetTitle className="text-lg">{routine.title}</SheetTitle>
         <SheetDescription asChild>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta">
-            <label className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5">
               <span className="text-soft-foreground">Serves</span>
-              <select
-                className="h-7 max-w-56 rounded-md border border-border bg-card px-1.5 text-meta text-foreground"
-                aria-label="The goal it serves"
-                data-slot="routine-serves-select"
-                value={routine.goalId ?? NEW_RECURRING_GOAL}
+              <PickSelect
+                className="max-w-56 text-meta"
+                label="The goal it serves"
+                slot="routine-serves-select"
+                value={routine.goalId ?? WORKSPACE_ITSELF}
                 disabled={actions.busy}
-                onChange={(event) => void act(() => changeServesGoal(event.target.value))}
-              >
-                {goals.filter((goal) => !goal.done || goal.id === routine.goalId).map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
-                <option value={NEW_RECURRING_GOAL}>A new recurring goal for it</option>
-              </select>
-            </label>
+                options={servesOptions}
+                onChange={(next) => void act(() => changeServesGoal(next))}
+              />
+            </span>
             <span><span className="text-soft-foreground">Owned by </span>{owner}</span>
           </div>
         </SheetDescription>
@@ -498,6 +511,8 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
   const [name, setName] = useState<string | null>(null)
   const [part, setPart] = useState<Part>('prompt')
   const [error, setError] = useState('')
+  // What a failed create already made: a retry files it instead of adding a duplicate routine or goal.
+  const made = useRef<{ id: string; source: GoalLinkable['source']; goalId?: string } | null>(null)
   const projectName = data.projects.find((project) => project.id === projectId)?.name ?? projectId
   const title = name ?? nameFrom(prompt, kind === 'task' ? workflow : null)
   const toggle = (next: Part) => setPart(part === next ? null : next)
@@ -515,34 +530,42 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
       return
     }
     try {
-      const id = kind === 'ask'
-        ? await actions.createJob({ name: title, prompt: prompt.trim(), everyMinutes: when.k === 'every' ? when.minutes : 1440 })
-        : await actions.createAutomation(projectId, {
+      if (!made.current) {
+        const id = kind === 'ask'
+          ? await actions.createJob({ name: title, prompt: prompt.trim(), everyMinutes: when.k === 'every' ? when.minutes : 1440 })
+          : await actions.createAutomation(projectId, {
           name: title,
           kind: 'schedule',
           schedule: scheduleOf(when),
           task: { prompt: prompt.trim(), ...(workflow !== 'quick-task' ? { workflow } : {}) },
           report: { managerId: workspace.id, mode: report === 'every' ? 'post-result' : report === 'fail' ? 'notify-on-failure' : 'none' },
         } satisfies CreateAutomationInput)
+        made.current = {
+          id,
+          source: kind === 'ask'
+            ? { kind: 'job', job: { id: id.slice('job:'.length) } }
+            : { kind: 'automation', projectId, automationId: id.split(':').slice(2).join(':') },
+        }
+      }
+      const created = made.current
       let targetGoalId = servesGoalId
       if (!targetGoalId || targetGoalId === NEW_RECURRING_GOAL) {
-        const { goal } = await createGoal(workspace.id, {
+        targetGoalId = created.goalId ?? await createGoal(workspace.id, {
           title,
           kind: 'ongoing',
           purpose: `Runs “${title}” and keeps its results in one place.`,
           ...(kind === 'task' && projectId ? { projects: [projectId] } : {}),
-        })
-        targetGoalId = goal.id
+        }).then(({ goal }) => goal.id)
+        created.goalId = targetGoalId
         await queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
       }
-      const source: GoalLinkable['source'] = kind === 'ask'
-        ? { kind: 'job', job: { id: id.slice('job:'.length) } }
-        : { kind: 'automation', projectId, automationId: id.split(':').slice(2).join(':') }
-      await actions.setGoal({ id, goalId: null, source }, targetGoalId)
+      await actions.setGoal({ id: created.id, goalId: null, source: created.source }, targetGoalId)
+      made.current = null
       toast(`Added “${title}”. It waits for your yes.`)
-      onCreated(id)
+      onCreated(created.id)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not add the routine')
+      const why = cause instanceof Error ? cause.message : 'Could not add the routine'
+      setError(made.current ? `Added the routine, but could not file it under its goal: ${why} Press Add again to retry.` : why)
     }
   }
   return (
@@ -552,21 +575,21 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
         <SheetTitle className="text-lg">{title}</SheetTitle>
         <SheetDescription asChild>
           <div className="flex flex-wrap items-center gap-2 text-meta">
-            <label className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5">
               <span className="text-soft-foreground">Serves</span>
-              <select
-                className="h-7 max-w-56 rounded-md border border-border bg-card px-1.5 text-meta text-foreground"
-                aria-label="The goal it serves"
-                data-slot="new-routine-serves-select"
+              <PickSelect
+                className="max-w-56 text-meta"
+                label="The goal it serves"
+                slot="new-routine-serves-select"
                 value={servesGoalId}
-                onChange={(event) => setServesGoalId(event.target.value)}
-              >
-                {goals.filter((goal) => !goal.done).map((goal) => (
-                  <option key={goal.id} value={goal.id}>{goal.title}</option>
-                ))}
-                <option value={NEW_RECURRING_GOAL}>A new recurring goal for it</option>
-              </select>
-            </label>
+                options={[
+                  ...goals.filter((goal) => !goal.done).map((goal) => ({ value: goal.id, label: goal.title })),
+                  ...(servesGoalId !== NEW_RECURRING_GOAL && !goals.some((goal) => goal.id === servesGoalId) ? [{ value: servesGoalId, label: 'Its goal' }] : []),
+                  { value: NEW_RECURRING_GOAL, label: 'A new recurring goal for it' },
+                ]}
+                onChange={setServesGoalId}
+              />
+            </span>
             <span className="text-soft-foreground">· tap a part of the sentence to change it.</span>
           </div>
         </SheetDescription>
@@ -630,6 +653,7 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
 // ---- the sentence's pickers: the new-routine editor and the routine sheet share them -------------
 
 const SELECT = 'h-8 rounded-md border border-border bg-card px-2 text-meta'
+const PICK = 'h-8 text-meta'
 
 /** `disabled`: `true` while saving; a string says why it cannot be picked. */
 function Option({ on, label, hint, onClick, disabled }: { on: boolean; label: string; hint: string; onClick: () => void; disabled?: string | boolean }) {
@@ -660,12 +684,11 @@ function WhenPicker({ value, ask, disabled, onChange }: { value: When; ask: bool
       </div>
       <div className="flex flex-wrap items-center gap-2 text-meta">
         {value.k === 'every' ? (
-          <><W>Every</W><select className={SELECT} aria-label="How often" disabled={disabled} value={value.minutes} onChange={(event) => set({ k: 'every', minutes: Number(event.target.value) })}>
-            {(ask ? ASK_EVERY : TASK_EVERY).map((minutes) => <option key={minutes} value={minutes}>{everyText(minutes).replace(/^Every /, '')}</option>)}
-          </select></>
+          <><W>Every</W><PickSelect className={PICK} label="How often" disabled={disabled} value={String(value.minutes)} onChange={(next) => set({ k: 'every', minutes: Number(next) })}
+            options={everyChoices(ask ? ASK_EVERY : TASK_EVERY, value.minutes).map((minutes) => ({ value: String(minutes), label: everyText(minutes).replace(/^Every /, '') }))} /></>
         ) : (
           <>
-            {value.k === 'weekly' ? <><W>Every</W><select className={SELECT} aria-label="Day" disabled={disabled} value={value.day} onChange={(event) => set({ k: 'weekly', day: Number(event.target.value), at: value.at })}>{DAYS.map((day, index) => <option key={day} value={index + 1}>{day}</option>)}</select></> : <W>{value.k === 'daily' ? 'Every day' : 'Monday to Friday'}</W>}
+            {value.k === 'weekly' ? <><W>Every</W><PickSelect className={PICK} label="Day" disabled={disabled} value={String(value.day)} onChange={(next) => set({ k: 'weekly', day: Number(next), at: value.at })} options={DAYS.map((day, index) => ({ value: String(index + 1), label: day }))} /></> : <W>{value.k === 'daily' ? 'Every day' : 'Monday to Friday'}</W>}
             <W>at</W><input type="time" className={SELECT} aria-label="Time" disabled={disabled} value={value.at}
               onChange={(event) => onChange({ ...value, at: event.target.value || value.at }, false)}
               onBlur={() => onChange(value, true)}
@@ -676,6 +699,11 @@ function WhenPicker({ value, ask, disabled, onChange }: { value: When; ask: bool
       {ask ? <p className="text-meta text-muted-foreground">The manager repeats on an interval; for a time of day, run a workflow instead.</p> : null}
     </>
   )
+}
+
+/** The offered intervals, plus a stored one they lack (a week, set elsewhere), so the picker never lies. */
+export function everyChoices(offered: readonly number[], current: number): number[] {
+  return offered.includes(current) ? [...offered] : [...offered, current].sort((a, b) => a - b)
 }
 
 /** The project's workflows, with what the picked one may do. */
@@ -692,11 +720,10 @@ function WorkflowPicker({ projectId, value, disabled, onChange }: { projectId: s
   const entry = workflows.data?.workflows.find((candidate) => candidate.name === value)
   return (
     <>
-      <label className="flex items-center gap-2 text-meta"><W>Workflow</W>
-        <select className={cn(SELECT, 'min-w-0 flex-1')} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} aria-label="Workflow">
-          {options.map((option) => <option key={option.name} value={option.name}>{option.name}{option.description ? ` · ${cut(option.description, 50)}` : ''}</option>)}
-        </select>
-      </label>
+      <div className="flex items-center gap-2 text-meta"><W>Workflow</W>
+        <PickSelect className={cn(PICK, 'min-w-0 flex-1')} value={value} disabled={disabled} onChange={onChange} label="Workflow"
+          options={options.map((option) => ({ value: option.name, label: `${option.name}${option.description ? ` · ${cut(option.description, 50)}` : ''}` }))} />
+      </div>
       {entry ? <div className="rounded-lg border border-border bg-background px-3 py-2 text-meta"><WorkflowFacts workflow={entry} /></div> : null}
     </>
   )
@@ -704,12 +731,13 @@ function WorkflowPicker({ projectId, value, disabled, onChange }: { projectId: s
 
 function ProjectPicker({ projects, value, disabled, onChange }: { projects: WorkspaceRoutines['projects']; value: string; disabled?: boolean; onChange: (projectId: string) => void }) {
   return (
-    <label className="flex items-center gap-2 text-meta"><W>In</W>
-      <select className={cn(SELECT, 'min-w-0')} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} aria-label="Project">
-        {projects.some((project) => project.id === value) ? null : <option value={value}>{value}</option>}
-        {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-      </select>
-    </label>
+    <div className="flex items-center gap-2 text-meta"><W>In</W>
+      <PickSelect className={cn(PICK, 'min-w-0')} value={value} disabled={disabled} onChange={onChange} label="Project"
+        options={[
+          ...(projects.some((project) => project.id === value) || !value ? [] : [{ value, label: value }]),
+          ...projects.map((project) => ({ value: project.id, label: project.name })),
+        ]} />
+    </div>
   )
 }
 
