@@ -14,6 +14,7 @@ import {
   taskEvery,
   weekLine,
   weekOf,
+  whenOf,
   writeKeptApart,
 } from './routines-model'
 import type { Routine, RoutineRun, RoutineRunState } from './routines-source'
@@ -37,6 +38,7 @@ function automation(id: string, extra: Partial<Routine> = {}): Routine {
     when: 'Every 6 hours',
     what: { kind: 'task', workflow: 'triage', project: 'Shop', prompt: 'look' },
     report: 'every',
+    whenValue: { k: 'every', minutes: 360 },
     raw: 'every 6 hours',
     triggerKind: 'schedule' as Routine['triggerKind'],
     runs7d: 0,
@@ -218,5 +220,21 @@ describe('askEvery', () => {
     expect(askEvery(480)).toBe(360)
     expect(askEvery(240)).toBe(240)
     expect(ASK_EVERY).toContain(askEvery(700))
+  })
+})
+
+describe('whenOf (the sheet’s schedule picker)', () => {
+  it('reads each pickable schedule back, the inverse of scheduleOf', () => {
+    for (const when of [
+      { k: 'every', minutes: 180 },
+      { k: 'daily', at: '07:45' },
+      { k: 'weekdays', at: '09:05' },
+      { k: 'weekly', day: 5, at: '18:00' },
+    ] as const) expect(whenOf(scheduleOf(when))).toEqual(when)
+  })
+
+  it('fills the stored defaults and leaves a one-off to the automation editor', () => {
+    expect(whenOf({ type: 'daily' })).toEqual({ k: 'daily', at: '04:00' })
+    expect(whenOf({ type: 'once', date: '2099-01-01', hour: 9, minute: 0 })).toBeNull()
   })
 })
