@@ -10,6 +10,7 @@ function manager(over: Partial<Manager> = {}): Manager {
   return {
     id: 'm1',
     name: 'Shopware Manager',
+    instructions: '',
     projects: ['p1', 'p2'],
     runner: 'claude',
     model: 'opus',
@@ -19,7 +20,7 @@ function manager(over: Partial<Manager> = {}): Manager {
     createdAt: '2026-11-01T00:00:00.000Z',
     updatedAt: '2026-11-01T00:00:00.000Z',
     ...over,
-  };
+  } as Manager;
 }
 
 describe('resolveSortAccounts (Main → Backup account selection)', () => {
