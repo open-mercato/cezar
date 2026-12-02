@@ -1748,3 +1748,8 @@ body.has-devbar .qpanel{top:38px}
 .pscreen .prow-w.dense{min-height:40px;padding-top:4px;padding-bottom:4px}
 .pgoals .pgoal{min-height:44px}
 .pgoals.dense .pgoal{min-height:36px;padding-top:7px;padding-bottom:7px}
+
+.chatbtn{position:relative}.chatbtn .udot{position:absolute;top:3px;right:3px}
+.bline.latest{align-items:center;margin-top:-2px}
+.bline.latest .grow{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.say-in .decl-f .tbtn{white-space:nowrap}

@@ -309,7 +309,7 @@ function sayThread(m) {
   if (!show && !S.pws) return '';
   const msgs = S.pws ? m.ws.chat : recent;
   const dec = openDecs(m, '__ws').length ? `<div class="gcompose">${responseArea(m, '__ws', 'ws')}</div>` : '';
-  return `<div class="saythread" data-uc="say-thread">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="wc-open" data-id="${m.id}" data-v="earlier" data-uc="say-history">Earlier in the workspace chat (${earlier})</button>` : ''}<div class="conv" data-keep="conv-ws-${m.id}">${msgs.map((c) => msgHTML(m, c)).join('')}</div>${dec}${msgs.length && msgs[msgs.length - 1].who === 'mgr' && !dec ? `<button class="linkbtn wc-cont" data-act="wc-open" data-id="${m.id}" data-v="continue" data-uc="wc-continue">Continue in the workspace chat ${I('chev', 's12')}</button>` : ''}</div>`;
+  return `<div class="saythread" data-uc="say-thread">${earlier > 0 ? `<button class="linkbtn dock-more" data-act="wc-open" data-id="${m.id}" data-v="earlier" data-uc="say-history">Earlier in the workspace chat (${earlier})</button>` : ''}<div class="conv" data-keep="conv-ws-${m.id}">${msgs.map((c) => msgHTML(m, c)).join('')}</div>${dec}${msgs.length ? `<button class="linkbtn wc-cont" data-act="wc-open" data-id="${m.id}" data-v="continue" data-uc="wc-continue">Continue in chat ${I('chev', 's12')}</button>` : ''}</div>`;
 }
 function sayInput(m) {
   const sv = S.say || (S.say = { text: '' });
@@ -318,10 +318,18 @@ function sayInput(m) {
   return `<div class="decl say-in"><textarea id="ws-input" rows="2" placeholder="${ph}" data-bind="say-text" data-enter="say-go" data-uc="ws-input">${esc(sv.text)}</textarea>${`<div class="decl-f"><span class="soft small">${I('bot', 's12')} I propose where it goes. Nothing happens until you pick.</span><span class="grow"></span><button class="tbtn" data-act="new-goal" data-uc="decl-more">New goal page</button><button class="btn btn-primary btn-sm" data-act="say-go" data-uc="say-go" aria-label="Send">${I('send', 's14')}</button></div>`}</div>`;
 }
 /* Brief: two lines of news, one line to say what you want, one row of settings. */
+/* Where the workspace chat is (3 Dec): Chat in the header, and one quiet line here when it has something new. */
+function latestLine(m) {
+  const od = openDecs(m, '__ws')[0]; const last = m.ws.chat.slice().reverse().find((c) => c.who !== 'day' && c.who !== 'you');
+  if (!od && !(m.ws.unread && last)) return '';
+  const txt = od ? (od.kind === 'send' ? chatQ(m, od) : od.q) : last.text || (last.task && m.tasks[last.task] ? m.tasks[last.task].t : '');
+  return `<p class="bline latest" data-uc="ws-latest"><span class="bl-k">${I('msg', 's12')} ${od ? 'Asks you in chat' : 'Latest in chat'}</span><span class="grow soft">${esc(cut(txt, 70))}</span><button class="linkbtn" data-act="wc-open" data-id="${m.id}" data-v="latest" data-uc="ws-latest-open">Open chat</button></p>`;
+}
 function briefPage(m, phone) {
   const sv = S.say || (S.say = { text: '' });
   const ex = !sv.text && !m.ws.chat.some((c) => c.who === 'you') ? `<p class="say-ex">${SAY_EX.slice(0, 4).map((x, i) => `<button class="chipbtn" data-act="say-ex" data-v="${i}" data-uc="say-ex-${i}">${esc(x)}</button>`).join('')}</p>` : '';
-  return `<div class="brief" data-uc="ws-brief">${briefLines(m, phone)}${sayInput(m)}${HV === 'say' ? hintHTML(m, 'say') : ''}${hintsVbar(m)}${ex}${sayThread(m)}${wsSettingsRow(m)}</div>`;
+  const th = sayThread(m);
+  return `<div class="brief" data-uc="ws-brief">${briefLines(m, phone)}${sayInput(m)}${th ? '' : latestLine(m)}${HV === 'say' ? hintHTML(m, 'say') : ''}${hintsVbar(m)}${ex}${th}${wsSettingsRow(m)}</div>`;
 }
 function wsOverview(m, phone) { return briefPage(m, phone); }
 function wsPage() {
@@ -339,6 +347,6 @@ function wsAct(a, el, m) {
 }
 function phoneWsOverview(m) {
   const others = W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id])) || activeGoals(m).some((g) => goalNeeds(m, g));
-  const right = `${wsMenuBtn(m, 'ws-menu')}<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
+  const right = `<button class="iconbtn chatbtn" data-act="wc-open" data-id="${m.id}" data-v="page" data-uc="ws-chat-open" aria-label="The workspace chat${m.ws.unread ? ', new messages' : ''}">${I('msg')}${m.ws.unread ? '<i class="udot" aria-hidden="true"></i>' : ''}</button>${wsMenuBtn(m, 'ws-menu')}<button class="iconbtn" data-act="settings" data-uc="settings" aria-label="Settings for ${esc(m.name)}">${I('set')}</button>`;
   return { html: `${ptop('Workspaces', m.name, esc(m.role), right, others)}<div class="scroll pbody ovw"><div class="ov-in">${wsOverview(m, true)}</div></div>`, foot: '' };
 }
