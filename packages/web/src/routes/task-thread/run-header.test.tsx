@@ -630,6 +630,25 @@ describe('the takeover command lives behind "Copy take-over command"', () => {
   })
 })
 
+describe('a task whose own PR merged or closed after its wait began', () => {
+  const ended = (state: 'merged' | 'closed') => ({ prEnded: { number: 17, state, at: '2026-12-02T09:00:00.000Z' } })
+  const stale = run('waiting', { waitingSince: '2026-10-14T10:00:00.000Z', ...ended('merged') })
+
+  it('shows no "Asked" chip and no Answer, but the quiet "Merged" word', () => {
+    expect(statusChipLabel(stale)).toBeNull()
+    expect(closedStatusWord(stale)).toBe('Merged')
+    expect(closedStatusWord(run('review', { finishedAt: '2026-10-14T10:00:00.000Z', ...ended('closed') }))).toBe('PR closed')
+    expect(primaryRunAction(stale, { git: null, changesShowing: false })?.kind).not.toBe('answer')
+    expect(primaryRunAction(run('failed', { awaitingAnswerSince: '2026-10-14T10:00:00.000Z', ...ended('merged') }), { git: null, changesShowing: false })?.kind).not.toBe('answer')
+  })
+
+  it('still asks when the question came after the merge', () => {
+    const fresh = run('waiting', { waitingSince: '2026-12-02T10:00:00.000Z', ...ended('merged') })
+    expect(statusChipLabel(fresh)).toBe('Asked')
+    expect(primaryRunAction(fresh, { git: null, changesShowing: false })).toEqual({ kind: 'answer' })
+  })
+})
+
 describe('the status word (Proposal 7): open states only', () => {
   it.each([
     ['review', run('review'), 'Needs review'],
