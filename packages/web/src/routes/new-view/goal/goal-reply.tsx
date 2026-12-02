@@ -9,7 +9,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
-import { MERGE_PROPOSALS_OFF_RESULT, supersededAskIds, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { MERGE_PROPOSALS_OFF_RESULT, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
 import { GoalScopeContext, taskHref } from './goal-panel'
@@ -136,7 +136,7 @@ export const isHandoffDecision = (message: ManagerMessage): message is HandoffAc
 export function GoalReplyBox({ goal, decisions, onSend, onReopen }: {
   goal: GoalSummary
   decisions: readonly Decision[]
-  onSend: (text: string) => Promise<unknown>
+  onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
   onReopen: () => void
 }) {
   const [draft, setDraft] = useState('')
@@ -158,10 +158,7 @@ export function GoalReplyBox({ goal, decisions, onSend, onReopen }: {
         dictation={false}
         value={draft}
         onValueChange={setDraft}
-        onSubmit={async (text, attachments) => {
-          if (attachments.length > 0) throw new Error('Pictures cannot go to a goal’s chat yet: send the text alone.')
-          return onSend(text)
-        }}
+        onSubmit={(text, attachments) => onSend(text, attachments)}
         placeholder={placeholderFor(decisions[0], goal)}
         ariaLabel={`Write about ${goal.title}`}
         sendShortcut="↵"

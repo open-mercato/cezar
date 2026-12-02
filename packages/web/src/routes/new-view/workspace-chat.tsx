@@ -1,17 +1,18 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BotIcon, CheckIcon, ChevronRightIcon, ListTodoIcon, MessageSquareIcon, SendIcon, TargetIcon } from 'lucide-react'
+import { BotIcon, CheckIcon, ChevronRightIcon, ListTodoIcon, MessageSquareIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
 import { decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
+import { Composer as TaskComposer } from '@/components/composer/composer'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
-import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { AttachmentEntry, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
 import { goalPath, newViewTaskPath } from './paths'
@@ -112,7 +113,7 @@ export function FindReply({ text, found, workspaceId }: { text: string; found: F
 }
 
 /** The reply line while a proposal is open (prototype `responseArea`): its question, why, and the picks. */
-function ProposalReplyLine({ card, onPick, onSend }: { card: GoalProposalCard; onPick: (pick: GoalProposalPick) => Promise<unknown>; onSend: (text: string) => Promise<unknown> }) {
+function ProposalReplyLine({ card, onPick, onSend }: { card: GoalProposalCard; onPick: (pick: GoalProposalPick) => Promise<unknown>; onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown> }) {
   const [busy, setBusy] = useState(false)
   const pick = (choice: GoalProposalPick) => {
     setBusy(true)
@@ -135,54 +136,26 @@ function ProposalReplyLine({ card, onPick, onSend }: { card: GoalProposalCard; o
   )
 }
 
-function Composer({ placeholder, label, onSend, compact = false, hint }: { placeholder: string; label: string; onSend: (text: string) => Promise<unknown>; compact?: boolean; hint?: string }) {
-  const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
-  const send = () => {
-    const value = text.trim()
-    if (!value || busy) return
-    setBusy(true)
-    setText('')
-    void onSend(value)
-      .catch((error: unknown) => {
-        setText(value)
-        toast(errorText(error), { tone: 'danger' })
-      })
-      .finally(() => setBusy(false))
-  }
-  const input = (
-    <textarea
-      id={compact ? undefined : 'wc-input'}
-      rows={compact ? 1 : 2}
-      value={text}
-      aria-label={label}
-      placeholder={placeholder}
-      onChange={(event) => setText(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-          event.preventDefault()
-          send()
-        }
-      }}
-      className={cn('block w-full resize-none bg-transparent outline-none placeholder:text-soft-foreground', compact ? 'max-h-40 min-h-8 flex-1 py-1.5 text-body field-sizing-content' : 'px-4 pt-3 pb-1 text-[15px] leading-normal')}
-    />
-  )
-  const button = (
-    <Button type="button" size="icon-sm" variant={compact ? 'ghost' : 'primary'} aria-label="Send" disabled={busy || !text.trim()} onClick={send}>
-      <SendIcon aria-hidden="true" />
-    </Button>
-  )
-  if (compact) return <div className="flex items-end gap-2 rounded-[10px] bg-background py-1 pr-1.5 pl-3">{input}{button}</div>
+/** The task composer itself (paste, drop, picker, camera; same previews, limits and removal), with the chat's hint. */
+function Composer({ placeholder, label, onSend, compact = false, hint }: { placeholder: string; label: string; onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>; compact?: boolean; hint?: string }) {
+  const [draft, setDraft] = useState('')
   return (
-    <div data-slot="wc-composer" className="rounded-[14px] border border-border bg-card focus-within:border-primary/55">
-      {input}
-      <div className="flex items-center gap-2.5 px-2.5 pt-1.5 pb-2">
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-meta text-soft-foreground" data-slot="wc-hint">
+    <div data-slot={compact ? undefined : 'wc-composer'} className="flex flex-col gap-1.5">
+      <TaskComposer
+        dictation={false}
+        value={draft}
+        onValueChange={setDraft}
+        onSubmit={(text, attachments) => onSend(text, attachments)}
+        placeholder={placeholder}
+        ariaLabel={label}
+        sendShortcut="↵"
+      />
+      {hint ? (
+        <span className="flex min-w-0 items-center gap-1.5 px-1 text-meta text-soft-foreground" data-slot="wc-hint">
           <BotIcon className="size-3 shrink-0" aria-hidden="true" />
           <span>{hint}</span>
         </span>
-        {button}
-      </div>
+      ) : null}
     </div>
   )
 }
@@ -217,8 +190,8 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     }
   }, [refresh, workspace.id])
 
-  const send = useCallback(async (text: string) => {
-    await sendManagerMessage(workspace.id, text, undefined, undefined, { propose: true, ...(workspace.inactive ? { reactivate: true } : {}) })
+  const send = useCallback(async (text: string, attachments: AttachmentEntry[] = []) => {
+    await sendManagerMessage(workspace.id, text, attachments, undefined, { propose: true, ...(workspace.inactive ? { reactivate: true } : {}) })
     await refresh()
   }, [refresh, workspace.id, workspace.inactive])
 

@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
 import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
-import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { AttachmentEntry, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { backLabel, goalPath, goalTaskPath, NEW_VIEW_HOME, type TaskFrom } from '../paths'
@@ -389,10 +389,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // With a task or the full list open, a merge waits in the chat (prototype compact mode, `mergeNote`).
   const compact = Boolean(openTask) || allTasks
   const shown = compact ? decisions.filter((decision) => !isMergeDecision(decision)) : decisions
-  const sendToGoal = async (text: string, answering?: Decision, askId?: string) => {
+  const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = []) => {
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
     try {
-      const sent = await send.mutateAsync(askId ? { text, askId } : text)
+      const sent = await send.mutateAsync({ text, ...(askId ? { askId } : {}), ...(attachments.length > 0 ? { images: attachments } : {}) })
       // A handoff answered in your own words is a "Not now" too (prototype `respondFree` `handoff`).
       if (answering && (isMergeDecision(answering) || isHandoffDecision(answering))) await decide(answering.id, 'reject').catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       return sent
@@ -601,7 +601,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   onSend={(text) => sendToGoal(text, shown[0])}
                 />
               ) : (
-                <GoalReplyBox goal={goal} decisions={shown} onSend={(text) => sendToGoal(text)} onReopen={startReopen} />
+                <GoalReplyBox goal={goal} decisions={shown} onSend={(text, attachments) => sendToGoal(text, undefined, undefined, attachments)} onReopen={startReopen} />
               )}
             </div>
           </div>

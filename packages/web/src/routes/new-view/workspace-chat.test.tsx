@@ -166,7 +166,7 @@ describe('the workspace chat page', () => {
     expect(screen.getByText('Answered')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Tell the workspace what you need'), { target: { value: 'Add offline mode' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(api.send).toHaveBeenCalledWith('delivery', 'Add offline mode', undefined, undefined, { propose: true }))
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith('delivery', 'Add offline mode', [], undefined, { propose: true }))
   })
 
   it('a settled proposal leaves only its outcome line, linked to the goal', () => {
