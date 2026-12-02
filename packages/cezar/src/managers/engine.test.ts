@@ -3039,6 +3039,15 @@ describe('ManagerEngine', () => {
         expect(backend.specs[0]!.env?.CEZ_MANAGER_ID).toBe(docs);
       });
 
+      it('“where is…” answers with the goal, linked, with no model turn and nothing proposed (#uc=palette)', async () => {
+        const { engine, id, checkout, proposalOf, said } = await setup();
+        const message = said('Where is the checkout work?');
+        expect(proposalOf(message.id)).toBeUndefined();
+        expect(assistants(id).at(-1)).toMatchObject({ streaming: false, text: 'This one:\n- Ship the checkout redesign', found: { goals: [{ id: checkout.id, title: 'Ship the checkout redesign', done: false }], tasks: [] } });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(0);
+      });
+
       it('closing names its running tasks and cancels them through the run cancel route; pause and keep cancel nothing (#uc=wcj-drop)', async () => {
         const goals = new GoalsStore(() => {});
         const run = (id: string, status: string) => ({ id, title: `Offline ${id}`, status, workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0 }) as unknown as RunRecord;

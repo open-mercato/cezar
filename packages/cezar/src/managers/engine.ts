@@ -1333,6 +1333,7 @@ export class ManagerEngine {
       : [];
     const proposals = plans.flatMap((entry) => (entry.plan.kind === 'propose' ? [{ text: entry.text, plan: entry.plan }] : []));
     const asked = plans.flatMap((entry) => (entry.plan.kind === 'answer' ? [{ text: entry.text, plan: entry.plan }] : []));
+    const finds = plans.flatMap((entry) => (entry.plan.kind === 'find' ? [entry.plan] : []));
     const aboutGoalId = asked.find((entry) => entry.plan.goalId)?.plan.goalId;
     // Free words while a proposal is open leave it (prototype `wcRespondFree`).
     if (opts.propose) {
@@ -1374,10 +1375,12 @@ export class ManagerEngine {
       ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
       ...(aboutGoalId ? { aboutGoalId } : {}),
     }, true);
+    for (const find of finds) this.replyFound(id, find);
     for (const proposal of proposals) this.proposeGoalMove(id, messageId, proposal.text, proposal.plan);
-    if (proposals.length > 0 && asked.length === 0) return true;
-    // Beside proposals, the manager answers only the requests that were questions.
-    const turnText = proposals.length > 0 ? asked.map((entry) => entry.text).join('\n\n') : text;
+    const handled = proposals.length + finds.length;
+    if (handled > 0 && asked.length === 0) return true;
+    // Beside proposals and finds, the manager answers only the requests that were questions.
+    const turnText = handled > 0 ? asked.map((entry) => entry.text).join('\n\n') : text;
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
@@ -4200,6 +4203,18 @@ export class ManagerEngine {
     const done = how === 'own-goal' ? `Made it its own goal: “${to.title}”.` : `Moved it to “${to.title}”.`;
     this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at, kind: 'notice', text: done }, true);
     return { ok: true, result: done };
+  }
+
+  /** "Where is…" answered from the goals alone, linked, with no model turn (prototype `wcFindReply`). */
+  private replyFound(id: string, plan: Extract<WorkspaceChatPlan, { kind: 'find' }>): void {
+    const found = {
+      goals: plan.goals.map((goal) => ({ ...goal, title: goal.title.slice(0, 160) })),
+      tasks: plan.tasks.map((task) => ({ projectId: task.projectId, runId: task.runId, title: task.title.slice(0, 200), goalId: task.fromGoalId, goalTitle: task.fromGoalTitle.slice(0, 160) })),
+    };
+    // The text alone still reads for a cockpit that does not know `found`.
+    const lines = [plan.text, ...found.goals.map((goal) => `- ${goal.title}${goal.done ? ' (done)' : ''}`), ...found.tasks.map((task) => `[[task:${task.projectId}/${task.runId}]]`)];
+    this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: lines.join('\n'), found }, true);
+    this.emitChange(id);
   }
 
   /** The reply line's question under a workspace chat message; nothing happens until the user picks. */

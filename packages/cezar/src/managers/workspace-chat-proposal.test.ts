@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closeReason, failureName, moveSpec, planWorkspaceChat, planWorkspaceChatMessage, proposalTitle, workspaceChatSegments } from './workspace-chat-proposal.ts';
+import { closeReason, failureName, findText, moveSpec, planWorkspaceChat, planWorkspaceChatMessage, proposalTitle, workspaceChatSegments } from './workspace-chat-proposal.ts';
 
 const goals = [
   { id: 'checkout', title: 'Ship the checkout redesign', purpose: 'Customers check out on one page: coupon field, pay button and footer layout.', status: 'active' as const },
@@ -78,7 +78,7 @@ describe('planWorkspaceChatMessage', () => {
   it('answers questions, rules and routines with the goal they are about, proposing nothing (#uc=wcj-status)', () => {
     expect(planWorkspaceChatMessage(goals, "What's going on with checkout?")).toEqual({ kind: 'answer', goalId: 'checkout' });
     expect(planWorkspaceChatMessage(goals, 'Status of search')).toEqual({ kind: 'answer', goalId: 'search' });
-    expect(planWorkspaceChatMessage(goals, 'Where is the dependency work?')).toEqual({ kind: 'answer' });
+    expect(planWorkspaceChatMessage(goals, 'Where is the dependency work?')).toMatchObject({ kind: 'find', goals: [], tasks: [] });
     expect(planWorkspaceChatMessage(goals, 'Always squash PRs')).toEqual({ kind: 'answer' });
     expect(planWorkspaceChatMessage(goals, 'Check the search speed every morning')).toEqual({ kind: 'answer', goalId: 'search' });
     expect(planWorkspaceChatMessage(goals, 'thanks!')).toEqual({ kind: 'answer' });
@@ -133,9 +133,9 @@ describe('moving work from the chat (#uc=wcj-move)', () => {
     expect(moveSpec(withTasks, 'Move the suggestions work to offline mode')).toMatchObject({ target: { id: 'offline' }, tasks: [{ runId: 'cache', fromGoalId: 'search' }] });
   });
 
-  it('no tasks or no goal it can tell: the manager answers', () => {
-    expect(planWorkspaceChatMessage(withTasks, 'Move the billing tasks to the checkout goal.')).toEqual({ kind: 'answer', goalId: 'checkout' });
-    expect(planWorkspaceChatMessage(withTasks, 'Move the cart tasks somewhere else.')).toMatchObject({ kind: 'answer' });
+  it('no tasks or no goal it can tell: it says which, nothing proposed', () => {
+    expect(planWorkspaceChatMessage(withTasks, 'Move the billing tasks to the checkout goal.')).toMatchObject({ kind: 'find', goals: [{ id: 'checkout' }] });
+    expect(planWorkspaceChatMessage(withTasks, 'Move the cart tasks somewhere else.')).toMatchObject({ kind: 'find', text: 'Which goal should they go to? These look closest.' });
   });
 });
 
@@ -158,5 +158,24 @@ describe('work another workspace tracks (#uc=route, handoff)', () => {
   it('a goal here wins; a weak match there is not enough', () => {
     expect(planWorkspaceChatMessage(goals, 'Release notes for the checkout redesign', others)).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'checkout' });
     expect(planWorkspaceChatMessage(goals, 'Plan the meetup notes', others)).toMatchObject({ proposalKind: 'new-goal' });
+  });
+});
+
+describe('“where is…” (#uc=palette)', () => {
+  const withTasks = [...goals, { ...goals[3]!, id: 'quick2', tasks: [{ projectId: 'storefront', runId: 'badge', title: 'Rename CartBadge to CartCount', live: true }] }];
+
+  it('lists the goals it names, done ones too, and proposes nothing', () => {
+    expect(planWorkspaceChatMessage(goals, 'Where is the offline work?')).toEqual({ kind: 'find', text: 'This one:', goals: [{ id: 'offline', title: 'Design offline mode', done: false }], tasks: [] });
+    expect(planWorkspaceChatMessage(goals, 'Find the checkout goals')).toMatchObject({ kind: 'find', text: 'Two goals match:', goals: [{ id: 'checkout' }, { id: 'old', done: true }] });
+  });
+
+  it('a task whose goal is not listed, and a miss', () => {
+    expect(planWorkspaceChatMessage(withTasks, 'Where is the CartBadge rename?')).toMatchObject({ kind: 'find', text: 'This one:', goals: [], tasks: [{ runId: 'badge', fromGoalTitle: 'Quick tasks' }] });
+    expect(planWorkspaceChatMessage(goals, 'Where is the billing migration?')).toEqual({ kind: 'find', text: 'No goal matches “Where is the billing migration?”. Say it as work, and I will propose one.', goals: [], tasks: [] });
+    expect(findText('x', 1, 2)).toBe('These match:');
+  });
+
+  it('a move it cannot place says why, with the goals closest', () => {
+    expect(planWorkspaceChatMessage(goals, 'Move the billing tasks to the checkout goal.')).toEqual({ kind: 'find', text: 'I could not tell which tasks you mean. Name a word from their titles.', goals: [{ id: 'checkout', title: 'Ship the checkout redesign', done: false }], tasks: [] });
   });
 });

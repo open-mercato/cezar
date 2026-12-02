@@ -150,6 +150,15 @@ describe('the workspace chat page', () => {
     expect(outcomeOf(said, [said, proposal(2, 'u1', { status: 'rejected', result: 'Left it', action })])).toEqual({ state: 'done', text: 'Left it' })
   })
 
+  it('“where is…” shows the goals and tasks it found, each linked (#uc=palette)', () => {
+    const found = { goals: [{ id: 'offline', title: 'Design offline mode', done: false }], tasks: [{ projectId: 'p', runId: 'r1', title: 'Rename CartBadge', goalId: 'quick', goalTitle: 'Quick tasks' }] }
+    renderChat([user('u1', 1, 'Where is the offline work?'), { ...reply(2, 'These match:\n- Design offline mode'), found } as ManagerMessage])
+    expect(screen.getByText('These match:')).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Design offline mode/ }).getAttribute('href')).toBe('/ws/delivery/goals/offline')
+    expect(screen.getByRole('link', { name: /Rename CartBadge/ }).getAttribute('href')).toContain('/r1')
+    expect(screen.getByText('Answered')).toBeTruthy()
+  })
+
   it('with nothing open, the composer carries the hint and sends with propose', async () => {
     renderChat([user('u1', 1, 'Status?'), reply(2, 'All fine.')])
     expect(screen.getByText(WORKSPACE_CHAT_HINT)).toBeTruthy()
