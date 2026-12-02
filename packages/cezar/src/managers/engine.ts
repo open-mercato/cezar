@@ -166,7 +166,7 @@ import {
   type ManagerAskResult,
   type PrRef,
 } from './questions.ts';
-import { finalAssistantText, resumeLabel } from './automation-reports.ts';
+import { condenseRunText, finalAssistantText, resumeLabel, runAsksForAction } from './automation-reports.ts';
 import type { ManagerState, ManagerStore } from './store.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
 import { PlanUsageTracker, recordUsageObservation, type LedgerAccountRef } from '../usage-ledger/recorder.ts';
@@ -279,6 +279,12 @@ export interface AutomationRunReport {
   resumesAt?: string;
   /** The watch's keys for this run, marked reported. */
   attentionKeys: string[];
+}
+
+/** One finished run of a routine that serves a goal (`reportGoalRoutineRun`, #uc=goal-routines). */
+export interface GoalRoutineRunReport extends Omit<AutomationRunReport, 'outcome'> {
+  goalId: string;
+  outcome: AutomationRunReport['outcome'] | 'cancelled';
 }
 
 const REPORT_REASON_LIMIT = 300;
@@ -1989,6 +1995,85 @@ export class ManagerEngine {
     return 'posted';
   }
 
+  /** The goal an automation serves: the first active-or-not goal of any workspace that links it. */
+  goalServing(projectId: string, automationId: string): { managerId: string; goalId: string } | undefined {
+    const goals = this.deps.goalsStore;
+    if (!goals) return undefined;
+    for (const manager of this.deps.store.list()) {
+      const goal = goals.list(manager.id).find((candidate) => candidate.routineRefs.some((ref) =>
+        ref.kind === 'automation' && ref.projectId === projectId && ref.automationId === automationId));
+      if (goal) return { managerId: manager.id, goalId: goal.id };
+    }
+    return undefined;
+  }
+
+  /**
+   * A goal routine's finished run, as a few lines in THAT goal's chat with its task chip (#uc=goal-routines).
+   * A failure or cancel is important. Only something to act on (a failure, a question, an ask) buys a goal
+   * turn; a plain summary makes no model call. The message id is the ledger, as for workspace reports.
+   */
+  reportGoalRoutineRun(input: GoalRoutineRunReport): 'posted' | 'duplicate' | 'skipped' | 'gone' {
+    const { store, goalsStore } = this.deps;
+    const manager = store.get(input.managerId);
+    const goal = manager ? goalsStore?.get(manager.id, input.goalId) : undefined;
+    if (!manager || !goalsStore || !goal) return 'gone';
+    if (input.mode === 'none' || (input.mode === 'notify-on-failure' && input.outcome === 'success')) return 'skipped';
+    const id = manager.id;
+    const messageId = `automation-report:${input.projectId}/${input.runId}:${input.outcome}`;
+    if (goalsStore.message(id, goal.id, messageId)) return 'duplicate';
+    const card = `[[task:${input.projectId}/${input.runId}]]`;
+    const name = `**${input.automationName}**`;
+    const reason = input.reason?.split('\n').find((line) => line.trim())?.trim().slice(0, REPORT_REASON_LIMIT);
+    const summary = condenseRunText(input.text);
+    const body = input.outcome === 'success'
+      ? (summary ? `${name}\n${summary}` : `${name} finished without a final message.`)
+      : input.outcome === 'cancelled'
+        ? `${name} was cancelled.`
+        : `${name} failed${reason ? `: ${reason}` : '.'}${input.resumesAt ? `\nIt resumes on its own at ${input.resumesAt}.` : ''}`;
+    const headline = input.outcome === 'success' ? undefined
+      : `${input.automationName} ${input.outcome === 'cancelled' ? 'was cancelled' : `failed${reason ? `: ${reason}` : ''}`}`.slice(0, HEADLINE_LIMIT);
+    this.publishGoal(id, goal.id, {
+      id: messageId,
+      seq: goalsStore.nextSeq(id, goal.id),
+      at: this.iso(),
+      kind: 'assistant',
+      turn: 'job',
+      jobName: input.automationName,
+      automationReport: { projectId: input.projectId, automationId: input.automationId, runId: input.runId, outcome: input.outcome === 'success' ? 'success' : 'failure' },
+      text: `${body}\n\n${card}`,
+      streaming: false,
+      commands: [],
+      ...(headline ? { important: true, headline } : {}),
+    }, true);
+    this.markReported(id, input.attentionKeys);
+    this.emitChange(id);
+    if (input.outcome !== 'success' || runAsksForAction(input.text)) {
+      const what = input.outcome === 'success' ? 'finished and asks for something' : input.outcome === 'cancelled' ? 'was cancelled' : 'failed';
+      const detail = input.outcome === 'failure' && reason ? `\nReason: ${reason}` : '';
+      const last = input.text ? `\nIts final message:\n${input.text.slice(0, FOLLOWUP_EXCERPT_LIMIT)}` : '';
+      // No message ids: the user typed nothing, cezar posted the summary above already.
+      this.enqueue(id, {
+        kind: 'chat',
+        goalId: goal.id,
+        text: `[cezar] This goal's routine "${input.automationName}" ${what}: ${card}${detail}${last}\n\nAct on it if something needs doing here (retry, answer, follow up), or tell the user in a line what it needs from them.`,
+        images: [],
+        paths: [],
+        messageIds: [],
+      });
+    }
+    return 'posted';
+  }
+
+  private markReported(id: string, keys: string[]): void {
+    if (keys.length === 0) return;
+    const reportedAt = this.iso();
+    // The watch already has its answer for this: its keys must not buy a second turn.
+    this.deps.store.updateState(id, (state) => ({
+      ...state,
+      reported: { ...state.reported, ...Object.fromEntries(keys.map((key) => [key, reportedAt])) },
+    }));
+  }
+
   /**
    * The one path a server-side message takes into a chat (automation reports, task cards): no
    * model turn, the watch's keys marked reported, the unread dot, and for an important one the
@@ -2008,14 +2093,7 @@ export class ManagerEngine {
       commands: [],
       ...(post.headline ? { important: true, headline: post.headline } : {}),
     }, true);
-    if (post.attentionKeys.length > 0) {
-      const reportedAt = this.iso();
-      // The watch already has its answer for this: its keys must not buy a second turn.
-      store.updateState(id, (state) => ({
-        ...state,
-        reported: { ...state.reported, ...Object.fromEntries(post.attentionKeys.map((key) => [key, reportedAt])) },
-      }));
-    }
+    this.markReported(id, post.attentionKeys);
     this.emitChange(id);
     if (post.headline) this.alert(id, written, post.headline, reportKind(post.fields));
     return written;
