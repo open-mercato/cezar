@@ -9981,7 +9981,8 @@ export function createAppParts(deps: ServerDeps) {
     managerStore,
     goalsStore,
     reorg: workspaceReorg,
-    sendGoalMessage: (managerId, goalId, text, askId) => managerEngine.sendGoalMessage(managerId, goalId, text, askId),
+    sendGoalMessage: (managerId, goalId, text, askId, attachments) => managerEngine.sendGoalMessage(managerId, goalId, text, askId, attachments),
+    readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
     projectSources: async (manager) => {
       const all = await workspaceProjectSources();

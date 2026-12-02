@@ -1,5 +1,7 @@
 import { Hono, type Context, type Next } from 'hono';
 import {
+  type AttachmentEntry,
+  type AttachmentInput,
   completeGoalInputSchema,
   createGoalInputSchema,
   goalMemoryParamSchema,
@@ -62,7 +64,10 @@ export interface GoalsRoutesDeps {
     goalId: string,
     text: string,
     askId?: string,
+    attachments?: AttachmentInput[],
   ) => ManagerMessage | { error: string; status: 400 | 403 | 404 | 409 | 502 };
+  /** A message's attachments read back (staged uploads included), or the refusal: the workspace route's own reader. */
+  readAttachments?: (entries: AttachmentEntry[]) => AttachmentInput[] | string;
   /** A goal's merge setting changed: withdraw the open merge questions that are now off. */
   withdrawMergeProposals?: (managerId: string) => void;
   /** Shared workspace reorganization engine (move goal + undo). */
@@ -499,7 +504,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(sendGoalMessageInputSchema),
       async (c) => {
         const { id, goalId } = c.req.valid('param');
-        const { text, askId, idempotencyKey } = c.req.valid('json');
+        const { text, images, askId, idempotencyKey } = c.req.valid('json');
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const receipt = idempotencyKey ? await sendReceipts.claim(`${id}:${goalId}:${idempotencyKey}`) : undefined;
@@ -509,8 +514,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           // A card answered elsewhere takes no second answer (#2179).
           const card = askId === undefined ? undefined : deps.goalsStore.message(id, goalId, askId);
           if (card?.kind === 'assistant' && card.ask && !openAsk(card)) return c.json({ error: 'question already closed' }, 409);
+          const attachments = images?.length ? deps.readAttachments?.(images) ?? 'this cezar cannot take attachments in a goal chat' : [];
+          if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
           if (deps.sendGoalMessage) {
-            const sent = deps.sendGoalMessage(id, goalId, text, askId);
+            const sent = deps.sendGoalMessage(id, goalId, text, askId, attachments);
             if ('error' in sent && 'status' in sent && typeof sent.status === 'number') {
               return c.json({ error: sent.error }, sent.status);
             }
