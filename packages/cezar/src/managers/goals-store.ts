@@ -274,23 +274,28 @@ export class GoalsStore {
       if (!from || !into) return goals;
       const existingTasks = new Set(into.taskRefs.map((r) => `${r.projectId}/${r.runId}`));
       const nextTasks = [...into.taskRefs];
+      // Past the cap a ref stays on the merged goal rather than vanishing (#2616 review).
+      const leftTasks: typeof from.taskRefs = [];
       for (const ref of from.taskRefs) {
         const key = `${ref.projectId}/${ref.runId}`;
-        if (!existingTasks.has(key) && nextTasks.length < GOAL_TASK_REFS_MAX) {
+        if (existingTasks.has(key)) continue;
+        if (nextTasks.length < GOAL_TASK_REFS_MAX) {
           existingTasks.add(key);
           nextTasks.push(ref);
           movedTasks += 1;
-        }
+        } else leftTasks.push(ref);
       }
       const existingRoutines = new Set(into.routineRefs.map((r) => routineIdOf(r)));
       const nextRoutines = [...into.routineRefs];
+      const leftRoutines: typeof from.routineRefs = [];
       for (const ref of from.routineRefs) {
         const key = routineIdOf(ref);
-        if (!existingRoutines.has(key) && nextRoutines.length < GOAL_ROUTINE_REFS_MAX) {
+        if (existingRoutines.has(key)) continue;
+        if (nextRoutines.length < GOAL_ROUTINE_REFS_MAX) {
           existingRoutines.add(key);
           nextRoutines.push(ref);
           movedRoutines += 1;
-        }
+        } else leftRoutines.push(ref);
       }
       const nextProjects = [...new Set([...(into.projects ?? []), ...(from.projects ?? [])])];
       target = {
@@ -305,8 +310,8 @@ export class GoalsStore {
         ...fromBase,
         status: 'done',
         doneAt: at,
-        taskRefs: [],
-        routineRefs: [],
+        taskRefs: leftTasks,
+        routineRefs: leftRoutines,
         updatedAt: at,
       };
       return goals.map((g) => (g.id === fromGoalId ? merged! : g.id === targetGoalId ? target! : g));

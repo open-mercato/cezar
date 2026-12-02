@@ -136,11 +136,11 @@ export async function markGoalDone(
   goalId: string,
   openChecklistItems?: readonly string[],
 ): Promise<GoalLifecycleResponse> {
-  const init = openChecklistItems && openChecklistItems.length > 0
-    ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ openChecklistItems }) }
-    : undefined
   return unwrap(
-    await managers()[':id'].goals[':goalId'].done.$post({ param: goalParam(managerId, goalId) }, init ? { init } : undefined),
+    await managers()[':id'].goals[':goalId'].done.$post({
+      param: goalParam(managerId, goalId),
+      json: openChecklistItems && openChecklistItems.length > 0 ? { openChecklistItems: [...openChecklistItems] } : {},
+    }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/done`),
   )
 }

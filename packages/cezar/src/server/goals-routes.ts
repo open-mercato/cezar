@@ -256,19 +256,12 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
       return deps.goalsStore.remove(id, goalId) ? c.json({ ok: true as const }) : c.json(GOAL_NOT_FOUND, 404);
     })
-    .post('/workspace/managers/:id/goals/:goalId/done', paramZodValidator(goalParamSchema), async (c) => {
+    .post('/workspace/managers/:id/goals/:goalId/done', paramZodValidator(goalParamSchema), jsonZodValidator(completeGoalInputSchema, { absent: ({}) }), async (c) => {
       const { id, goalId } = c.req.valid('param');
       const manager = deps.managerStore.get(id);
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
       if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
-      let openChecklistItems: string[] | undefined;
-      try {
-        const raw = await c.req.json();
-        const parsed = completeGoalInputSchema.safeParse(raw);
-        if (parsed.success) openChecklistItems = parsed.data.openChecklistItems;
-      } catch {
-        // empty body is standard
-      }
+      const { openChecklistItems } = c.req.valid('json');
       const pausedRoutineIds = await pauseLinkedRoutines(manager, goalId);
       const at = iso();
       const updated = deps.goalsStore.setLifecycle(id, goalId, 'done', at, {
