@@ -98,6 +98,8 @@ function renderVisit() {
 const slot = (name: string) => document.querySelector(`[data-slot="${name}"]`) as HTMLButtonElement
 
 beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   api.plan = { isPending: false, data: plan(), error: null, refetch: () => undefined }
   api.availability = 'on'
   api.sort = { isPending: false, data: sortState(), error: null, refetch: () => undefined }
@@ -167,8 +169,8 @@ describe('NewViewFirstVisit', () => {
     expect(slot('sort-goal-other').textContent).toContain('Check this')
     expect(slot('sort-item-task:shop/r3').textContent).toContain('not sure')
     expect(slot('sort-item-task:shop/r1').querySelector('[data-slot="pr-chip"]')?.textContent).toBe('#212')
-    const select = slot('sort-item-task:shop/r3').querySelector('select')!
-    fireEvent.change(select, { target: { value: 'checkout' } })
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Move Task r3' }), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: 'Ship checkout' }))
     expect(api.save).toHaveBeenCalledWith({ goals: [{ id: 'checkout', title: 'Ship checkout', itemIds: ['task:shop/r1', 'task:shop/r2', 'task:shop/r3'] }, { id: 'other', title: 'Other work', itemIds: [] }] }, expect.anything())
     expect(slot('sort-item-task:shop/r3').textContent).not.toContain('not sure')
   })
