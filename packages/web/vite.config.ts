@@ -93,6 +93,11 @@ export default defineConfig({
     },
   },
   server: {
+    // chokidar's own switch, honoured here because Vite's CLI ignores it: `new-view:try-my-data`
+    // sets it so edits reach HMR even when FSEvents stops delivering.
+    ...(process.env.CHOKIDAR_USEPOLLING === '1'
+      ? { watch: { usePolling: true, interval: Number(process.env.CHOKIDAR_INTERVAL ?? 300), binaryInterval: 1000 } }
+      : {}),
     proxy: {
       // `ws: true` — /api/ws (the subscription socket) upgrades through the same proxy.
       [artifactsProxyKey]: { target: API_TARGET },
