@@ -9,6 +9,8 @@ import {
   routineIdOf,
   type CreateGoalInput,
   type Goal,
+  type GoalHandedFrom,
+  type GoalHandoff,
   type GoalRoutineRef,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
@@ -376,6 +378,22 @@ export class GoalsStore {
       });
     });
     return full ? GOAL_LINKS_FULL : target;
+  }
+
+  /** An approved handoff's two ends (#uc=handoff): `handoffs` on the asking goal, `handedFrom` on the new one. */
+  linkHandoff(managerId: string, goalId: string, link: { handoff: GoalHandoff } | { handedFrom: GoalHandedFrom }, at: string): Goal | undefined {
+    let target: Goal | undefined;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        target = 'handoff' in link
+          // Newest last; the cap drops the oldest rather than refusing an approved handoff.
+          ? { ...goal, handoffs: [...(goal.handoffs ?? []), link.handoff].slice(-50), updatedAt: at }
+          : { ...goal, handedFrom: link.handedFrom, updatedAt: at };
+        return target;
+      }),
+    );
+    return target;
   }
 
   unlinkTask(managerId: string, goalId: string, projectId: string, runId: string, at: string): Goal | undefined {

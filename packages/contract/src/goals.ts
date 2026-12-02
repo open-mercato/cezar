@@ -96,6 +96,27 @@ export const goalChecklistSchema = z.object({
 });
 export type GoalChecklist = z.infer<typeof goalChecklistSchema>;
 
+/** An approved handoff (#uc=handoff): the goal and task it started in another workspace. */
+export const goalHandoffSchema = z.object({
+  workspaceId: managerIdParam,
+  workspaceName: z.string().max(200),
+  goalId: goalIdSchema,
+  goalTitle: z.string().max(160),
+  projectId: boundedId,
+  runId: boundedId,
+  at: z.string(),
+});
+export type GoalHandoff = z.infer<typeof goalHandoffSchema>;
+
+/** Where a handed-over goal came from. */
+export const goalHandedFromSchema = z.object({
+  workspaceId: managerIdParam,
+  workspaceName: z.string().max(200),
+  goalId: goalIdSchema,
+  goalTitle: z.string().max(160),
+});
+export type GoalHandedFrom = z.infer<typeof goalHandedFromSchema>;
+
 export const goalSchema = z.object({
   id: goalIdSchema,
   managerId: managerIdParam,
@@ -111,10 +132,13 @@ export const goalSchema = z.object({
   checklist: goalChecklistSchema.optional(),
   taskRefs: z.array(goalTaskRefSchema).max(2000),
   routineRefs: z.array(goalRoutineRefSchema).max(500),
+  /** Fixes this goal handed to another workspace; shown as handed off until their task finishes. */
+  handoffs: z.array(goalHandoffSchema).max(50).optional(),
+  handedFrom: goalHandedFromSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
-export type Goal = z.infer<typeof goalSchema>;
+export type Goal =z.infer<typeof goalSchema>;
 
 /** A goal plus derived counts and effective settings for lists and headers. */
 export const goalSummarySchema = goalSchema.extend({
