@@ -1,10 +1,11 @@
 import type { AttentionItem, ManagerSummary, ProviderId, RunIndexEntry } from '@open-mercato/cezar-api-client'
-import { CheckIcon, ChevronRightIcon, FilterIcon, RepeatIcon } from 'lucide-react'
+import { CheckIcon, ChevronRightIcon, FilterIcon, InboxIcon, RepeatIcon } from 'lucide-react'
 import * as React from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
 import { useAttention } from '@/api/attention'
 import { useRunsIndex } from '@/api/queries'
+import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { SignInRow } from '@/components/reconnect/reconnect-row'
 import { StatusDot } from '@/components/status-dot'
@@ -97,6 +98,25 @@ export function NowPage() {
   const nothing = live.length === 0 && signIns.length === 0 && onBackup.length === 0 && failing.length === 0
 
   if (attention.isPending || index.loading) return <ScreenLoading label="Loading what needs you…" />
+  // A failed load says so and can retry, instead of a green "Nothing needs you" over an empty list.
+  if (attention.isError && !attention.data) {
+    return (
+      <NewViewPage title="Now" slot="new-view-now-tab">
+        <CenteredState
+          icon={<InboxIcon />}
+          tone="danger"
+          heading="h2"
+          title="What needs you did not load"
+          subtitle={attention.error.message}
+          action={
+            <Button type="button" variant="outline" data-action="retry-new-view-now" onClick={() => void attention.refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      </NewViewPage>
+    )
+  }
 
   const subtitle = scope ? (
     <>
@@ -343,7 +363,7 @@ interface SignInGroup {
 }
 
 /** Classic Now's `signInGroups`, over the cross-project index: one Reconnect per account. */
-function signInGroups(runs: readonly RunIndexEntry[], places: ReturnType<typeof placeTasks>): SignInGroup[] {
+export function signInGroups(runs: readonly RunIndexEntry[], places: ReturnType<typeof placeTasks>): SignInGroup[] {
   const groups = new Map<string, SignInGroup>()
   for (const run of runs) {
     const key = run.archived ? undefined : signInAccountKey(run)
