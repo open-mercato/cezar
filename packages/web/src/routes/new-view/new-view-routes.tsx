@@ -27,6 +27,7 @@ import { ReferenceText } from './reference-text'
 import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspacePath, workspaceSettingsPath } from './paths'
 import { WorkflowDetailPage } from './workflow-page'
 import { WorkspaceBrief } from './workspace-brief'
+import { WorkspaceChatRoute } from './workspace-chat'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 import { WorkspaceSettingsPage } from './workspace-settings-page'
 
@@ -55,6 +56,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route path=":workspaceId/goals/:goalId/settings" element={<WorkspaceScope page="goal-settings" />} />
       <Route path=":workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={<WorkspaceScope page="goal" />} />
       <Route path=":workspaceId/routines" element={<WorkspaceScope page="routines" />} />
+      <Route path=":workspaceId/chat" element={<WorkspaceScope page="chat" />} />
       <Route path=":workspaceId/done" element={<WorkspaceScope page="done" />} />
       <Route path=":workspaceId/settings" element={<WorkspaceScope page="settings" />} />
       <Route path=":workspaceId/workflows/new" element={<WorkspaceScope page="workflow-new" />} />
@@ -119,7 +121,7 @@ function NewViewHome() {
   return <PhoneWorkspaces workspaces={workspaces} />
 }
 
-type WorkspacePage = 'brief' | 'new-goal' | 'goal' | 'goal-settings' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
+type WorkspacePage = 'chat' | 'brief' | 'new-goal' | 'goal' | 'goal-settings' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
 
 /** Resolves `:workspaceId` to its manager once, for every workspace page. */
 function WorkspaceScope({ page }: { page: WorkspacePage }) {
@@ -183,6 +185,7 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
   }
   // F5's goal settings popover opens over F1's goal page (preview integration, STACK.md).
   if (page === 'goal' || page === 'goal-settings') return <GoalPage key={goalId} manager={workspace} workspaces={workspaces} goalId={goalId} back={upToWorkspace} settingsOpen={page === 'goal-settings'} />
+  if (page === 'chat') return <WorkspaceChatRoute workspace={workspace} back={upToWorkspace} />
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
   if (page === 'new-goal') return <NewGoalRoute workspace={workspace} back={upToWorkspace} />
   return <RoutinesRoute workspace={workspace} back={upToWorkspace} />

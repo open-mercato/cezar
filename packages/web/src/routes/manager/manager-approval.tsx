@@ -145,6 +145,15 @@ function CardFacts({ action, projectName, origin }: { action: ManagerActionReque
   }
   // A goal's split suggestion; the new view answers it in the goal's chat (F1 #2600).
   if (action.type === 'split') return <Fact label="Goal">{action.targetTitle ? `${action.goalTitle ?? action.goalId} → ${action.targetTitle}` : action.goalTitle ?? action.goalId}</Fact>
+  // The new view's workspace chat asks it in its reply line; approving here takes the recommended move.
+  if (action.type === 'goal-proposal') {
+    return (
+      <>
+        {action.goalTitle ? <Fact label="Goal">{action.goalTitle}</Fact> : null}
+        {action.text ? <Fact label="You said">{action.text}</Fact> : null}
+      </>
+    )
+  }
   return (
     <>
       <Fact label="Project">{projectName ?? action.projectId}</Fact>

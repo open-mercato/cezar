@@ -18,7 +18,7 @@ import { Markdown } from '@/routes/task-thread/markdown'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { openClosedWorkspacesSection } from './new-view-sidebar'
-import { doneGoalsPath, goalPath, NEW_VIEW_NOW, newGoalPath, newViewTaskPath, routinesPath, workspaceSettingsPath } from './paths'
+import { doneGoalsPath, goalPath, NEW_VIEW_NOW, newGoalPath, newViewTaskPath, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from './pr-task-reuse'
 import { INTERVALS, sayKind, saySuggestions, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
 import { useSeenAt } from './seen-at'
@@ -480,6 +480,9 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
           </span>
           <span className="flex-1" />
           <Button asChild variant="ghost" size="sm">
+            <Link to={workspaceChatPath(workspace.id)} data-slot="ws-chat">Chat</Link>
+          </Button>
+          <Button asChild variant="ghost" size="sm">
             <Link to={newGoalPath(workspace.id)} data-slot="ws-new-goal">New goal page</Link>
           </Button>
           <Button size="icon-sm" aria-label="Send" onClick={submit} disabled={!text.trim()}>
@@ -674,7 +677,7 @@ function AskReply({ workspaceId, text, floor }: { workspaceId: string; text: str
       ) : (
         <p className="text-muted-foreground">Asking the workspace…</p>
       )}
-      <Link to={`/manager/${encodeURIComponent(workspaceId)}`} className="mt-1.5 inline-flex items-center gap-0.5 text-meta text-muted-foreground hover:text-foreground">
+      <Link to={workspaceChatPath(workspaceId)} className="mt-1.5 inline-flex items-center gap-0.5 text-meta text-muted-foreground hover:text-foreground">
         Continue in the workspace chat
         <ChevronRightIcon className="size-3" aria-hidden="true" />
       </Link>

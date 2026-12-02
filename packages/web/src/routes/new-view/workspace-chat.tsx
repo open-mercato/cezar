@@ -1,0 +1,225 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { BotIcon, CheckIcon, MessageSquareIcon, SendIcon } from 'lucide-react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router'
+
+import { goalQueryKeys } from '@/api/goals'
+import { decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
+import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/toaster'
+import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
+import { cn } from '@/lib/utils'
+import type { DecideAction } from '@/routes/manager/manager-approval'
+import { ManagerMessageRow } from '@/routes/manager/manager-message'
+import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+
+import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
+import { goalPath } from './paths'
+
+type Action = Extract<ManagerMessage, { kind: 'action' }>
+export type GoalProposalCard = Action & { action: Extract<Action['action'], { type: 'goal-proposal' }> }
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+export const isGoalProposal = (message: ManagerMessage): message is GoalProposalCard =>
+  message.kind === 'action' && message.action.type === 'goal-proposal'
+
+/** What became of something you said (WORKSPACE-CHAT.md "What each message shows"). */
+export type Outcome = { state: 'ask' } | { state: 'done' | 'failed'; text: string; goalId?: string }
+
+/**
+ * The quiet line under a user message: waiting on its proposal, what the pick did, or "Answered"
+ * once the manager replied, linked to the goal it was about. Nothing while it is being read.
+ */
+export function outcomeOf(message: Extract<ManagerMessage, { kind: 'user' }>, messages: readonly ManagerMessage[]): Outcome | undefined {
+  const card = messages.find((candidate): candidate is GoalProposalCard => isGoalProposal(candidate) && candidate.action.sourceMessageId === message.id)
+  if (card) {
+    if (card.status === 'pending' || card.status === 'running') return { state: 'ask' }
+    const goalId = card.action.resultGoalId ?? (card.status === 'rejected' ? card.action.goalId : undefined)
+    return { state: card.status === 'failed' ? 'failed' : 'done', text: card.result ?? 'Left it', ...(goalId ? { goalId } : {}) }
+  }
+  const next = messages.find((candidate) => candidate.seq > message.seq && (candidate.kind === 'user' || candidate.kind === 'assistant'))
+  if (next?.kind !== 'assistant' || next.streaming) return undefined
+  return { state: 'done', text: 'Answered', ...(message.aboutGoalId ? { goalId: message.aboutGoalId } : {}) }
+}
+
+function OutcomeLine({ outcome, workspaceId }: { outcome: Outcome; workspaceId: string }) {
+  if (outcome.state === 'ask') {
+    return (
+      <p data-slot="wc-outcome" data-state="ask" className="flex items-center justify-end gap-1.5 text-meta text-pending-strong">
+        <MessageSquareIcon className="size-3" aria-hidden="true" />
+        Waiting for your answer below
+      </p>
+    )
+  }
+  return (
+    <p data-slot="wc-outcome" data-state={outcome.state} className={cn('flex items-center justify-end gap-1.5 text-meta', outcome.state === 'failed' ? 'text-danger' : 'text-muted-foreground')}>
+      <CheckIcon className="size-3" aria-hidden="true" />
+      {outcome.goalId ? (
+        <Link to={goalPath(workspaceId, outcome.goalId)} className="underline decoration-foreground/30 underline-offset-2 hover:text-foreground">{outcome.text}</Link>
+      ) : outcome.text}
+    </p>
+  )
+}
+
+/** The reply line while a proposal is open (prototype `responseArea`): its question, why, and the picks. */
+function ProposalReplyLine({ card, onPick, onSend }: { card: GoalProposalCard; onPick: (pick: GoalProposalPick) => Promise<unknown>; onSend: (text: string) => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  const pick = (choice: GoalProposalPick) => {
+    setBusy(true)
+    void onPick(choice).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+  }
+  return (
+    <div data-slot="wc-proposal" data-kind={card.action.proposalKind} className="flex flex-col rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
+      <p className="mb-[3px] text-label text-soft-foreground">{goalProposalLabel(card.action)}</p>
+      <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-[15px]">{goalProposalQuestion(card.action)}</p>
+      {card.reason ? <p className="mb-[7px] text-[13.5px] leading-normal text-muted-foreground max-md:text-ui">{card.reason}</p> : null}
+      <div className="mb-2.5 flex flex-wrap items-center gap-2">
+        {goalProposalOptions(card.action).map((option, index) => (
+          <Button key={option.pick} size="sm" variant={index === 0 ? 'primary' : option.pick === 'keep' ? 'ghost' : 'outline'} disabled={busy || card.status !== 'pending'} data-slot="wc-proposal-pick" data-pick={option.pick} onClick={() => pick(option.pick)}>
+            {option.label}
+          </Button>
+        ))}
+      </div>
+      <Composer placeholder="Or say something else…" label="Say something else" onSend={onSend} compact />
+    </div>
+  )
+}
+
+function Composer({ placeholder, label, onSend, compact = false, hint }: { placeholder: string; label: string; onSend: (text: string) => Promise<unknown>; compact?: boolean; hint?: string }) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const send = () => {
+    const value = text.trim()
+    if (!value || busy) return
+    setBusy(true)
+    setText('')
+    void onSend(value)
+      .catch((error: unknown) => {
+        setText(value)
+        toast(errorText(error), { tone: 'danger' })
+      })
+      .finally(() => setBusy(false))
+  }
+  const input = (
+    <textarea
+      id={compact ? undefined : 'wc-input'}
+      rows={compact ? 1 : 2}
+      value={text}
+      aria-label={label}
+      placeholder={placeholder}
+      onChange={(event) => setText(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          send()
+        }
+      }}
+      className={cn('block w-full resize-none bg-transparent outline-none placeholder:text-soft-foreground', compact ? 'max-h-40 min-h-8 flex-1 py-1.5 text-body field-sizing-content' : 'px-4 pt-3 pb-1 text-[15px] leading-normal')}
+    />
+  )
+  const button = (
+    <Button type="button" size="icon-sm" variant={compact ? 'ghost' : 'primary'} aria-label="Send" disabled={busy || !text.trim()} onClick={send}>
+      <SendIcon aria-hidden="true" />
+    </Button>
+  )
+  if (compact) return <div className="flex items-end gap-2 rounded-[10px] bg-background py-1 pr-1.5 pl-3">{input}{button}</div>
+  return (
+    <div data-slot="wc-composer" className="rounded-[14px] border border-border bg-card focus-within:border-primary/55">
+      {input}
+      <div className="flex items-center gap-2.5 px-2.5 pt-1.5 pb-2">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-meta text-soft-foreground" data-slot="wc-hint">
+          <BotIcon className="size-3 shrink-0" aria-hidden="true" />
+          <span>{hint}</span>
+        </span>
+        {button}
+      </div>
+    </div>
+  )
+}
+
+export const WORKSPACE_CHAT_HINT = 'I propose where it goes… Nothing happens until you pick.'
+
+/**
+ * The workspace chat page (WORKSPACE-CHAT.md, #uc=wc-chat): say what you need, the manager proposes
+ * where it goes in the reply line, and each thing you said shows what became of it.
+ */
+export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
+  const queryClient = useQueryClient()
+  const { messages, isLoading } = useManagerChat(workspace.id)
+  const box = useRef<HTMLDivElement>(null)
+  const origin = useMemo(() => ({ id: workspace.id, name: workspace.name }), [workspace.id, workspace.name])
+  // One question at a time in the reply line: the oldest open proposal.
+  const open = messages.find((message): message is GoalProposalCard => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running'))
+  // A settled proposal is told by its outcome line; an open one sits in the reply line.
+  const stream = useMemo(() => messages.filter((message) => !isGoalProposal(message)), [messages])
+
+  const refresh = useCallback(() => Promise.allSettled([
+    refreshManagerChat(queryClient, workspace.id),
+    queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id), exact: true }),
+    queryClient.invalidateQueries({ queryKey: managerKeys.approvals(workspace.id) }),
+  ]), [queryClient, workspace.id])
+
+  const decide = useCallback(async (actionId: string, decision: Parameters<DecideAction>[1], opts?: Parameters<typeof decideManagerAction>[3]) => {
+    try {
+      return await decideManagerAction(workspace.id, actionId, decision, opts)
+    } finally {
+      await refresh()
+    }
+  }, [refresh, workspace.id])
+
+  const send = useCallback(async (text: string) => {
+    await sendManagerMessage(workspace.id, text, undefined, undefined, { propose: true, ...(workspace.inactive ? { reactivate: true } : {}) })
+    await refresh()
+  }, [refresh, workspace.id, workspace.inactive])
+
+  const pick = (card: GoalProposalCard) => (choice: GoalProposalPick) =>
+    choice === 'keep' ? decide(card.id, 'reject') : decide(card.id, 'approve', { proposalChoice: choice })
+
+  useLayoutEffect(() => {
+    const node = box.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [messages.length, open?.id])
+
+  return (
+    <div data-slot="workspace-chat" className="flex min-h-0 flex-1 flex-col">
+      <section ref={box} aria-label={`Conversation with ${workspace.name}`} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
+        <div className="mx-auto flex w-full max-w-[860px] flex-col gap-4 px-4 py-6 md:px-6">
+          {!isLoading && stream.length === 0 ? (
+            <p className="py-8 text-center text-ui text-muted-foreground">Say what you need. I file it under a goal, start or close one, after you agree.</p>
+          ) : null}
+          {stream.map((message) => {
+            const outcome = message.kind === 'user' ? outcomeOf(message, messages) : undefined
+            return (
+              <div key={message.id} className="flex flex-col gap-1">
+                <ManagerMessageRow message={message} origin={origin} onDecide={decide} />
+                {outcome ? <OutcomeLine outcome={outcome} workspaceId={workspace.id} /> : null}
+              </div>
+            )
+          })}
+        </div>
+      </section>
+      <div className="mx-auto w-full max-w-[860px] px-4 pt-2 pb-4 md:px-6" data-slot="wc-reply">
+        {open ? (
+          <ProposalReplyLine key={open.id} card={open} onPick={pick(open)} onSend={send} />
+        ) : (
+          <Composer
+            label="Tell the workspace what you need"
+            placeholder="Tell me what you need: new work, a bug, a follow-up, or that something is finished or no longer wanted"
+            hint={WORKSPACE_CHAT_HINT}
+            onSend={send}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function WorkspaceChatRoute({ workspace, back }: { workspace: ManagerSummary; back: { to: string; label: string } }) {
+  const crumb = useWorkspaceCrumb(workspace.id, 'Workspace chat')
+  return (
+    <NewViewPage {...crumb} back={back} fill slot="new-view-workspace-chat-page">
+      <WorkspaceChat workspace={workspace} />
+    </NewViewPage>
+  )
+}
