@@ -21,6 +21,7 @@ import {
   groupSummary,
   needItems,
   readKeptApart,
+  REPORT_WORDS,
   reportWords,
   rowActions,
   stateDot,
@@ -30,7 +31,7 @@ import {
   type Overlap,
   type RoutineGroup,
 } from './routines-model'
-import { useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRunState, type WorkspaceRoutines } from './routines-source'
+import { useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineReport, type RoutineRunState, type WorkspaceRoutines } from './routines-source'
 
 const RUN_LABEL: Record<RoutineRunState, string> = {
   done: 'Did something',
@@ -70,12 +71,56 @@ export function RoutineDot({ tone }: { tone: keyof typeof DOT_CLASS }) {
 
 const TONE_TEXT = { ask: 'text-pending-strong', warn: 'text-pending-strong', bad: 'text-danger-strong' } as const
 
-/** The plain sentence of a routine: when → what → how it reports (prototype `plainLine`). */
-export function plainLine(routine: Routine): string {
+function leadLine(routine: Routine): string {
   const what = routine.what.kind === 'ask'
     ? `the manager checks in: “${cut(routine.what.prompt, 48)}”`
     : `${routine.what.workflow} in ${routine.what.project}`
-  return `${routine.when} → ${what} → ${reportWords(routine.report)}`
+  return `${routine.when} → ${what}`
+}
+
+/** The plain sentence of a routine: when → what → how it reports (prototype `plainLine`). */
+export function plainLine(routine: Routine): string {
+  return `${leadLine(routine)} → ${reportWords(routine.report)}`
+}
+
+/** The row's sentence; an automation's last words are its report choice, changeable in place (#uc=goal-routines). */
+export function RoutineLine({ routine, actions }: { routine: Routine; actions: RoutineActions }) {
+  // A manager job's answers always post: nothing to choose.
+  if (routine.source.kind !== 'automation') return <span className="block truncate text-meta text-muted-foreground">{plainLine(routine)}</span>
+  return (
+    <span data-slot="routine-line" className="flex min-w-0 items-center gap-1 text-meta text-muted-foreground" title={plainLine(routine)}>
+      <span className="min-w-0 truncate">{leadLine(routine)} →</span>
+      <ReportPicker routine={routine} actions={actions} />
+    </span>
+  )
+}
+
+const REPORT_ORDER: readonly RoutineReport[] = ['every', 'fail', 'silent']
+
+export function ReportPicker({ routine, actions }: { routine: Routine; actions: RoutineActions }) {
+  const change = async (report: RoutineReport) => {
+    try {
+      await actions.setReport(routine, report)
+      toast(report === 'silent' ? `“${routine.title}” stays silent; its runs still show here.` : `“${routine.title}” now reports: ${REPORT_WORDS[report]}.`)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not change how it reports', { tone: 'danger' })
+    }
+  }
+  return (
+    <select
+      data-slot="routine-report"
+      aria-label={`How “${routine.title}” reports`}
+      value={routine.report}
+      disabled={actions.busy}
+      // Above a row's link overlay, and its clicks stay off the row.
+      className="relative z-10 shrink-0 cursor-pointer rounded-md border border-transparent bg-transparent py-0 pr-1 text-meta text-foreground underline decoration-dotted underline-offset-2 hover:border-border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+      onChange={(event) => void change(event.target.value as RoutineReport)}
+    >
+      {REPORT_ORDER.map((report) => <option key={report} value={report}>{REPORT_WORDS[report]}</option>)}
+    </select>
+  )
 }
 
 export function cut(text: string, max: number): string {
@@ -297,7 +342,7 @@ function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: R
           {routine.title}
           {!routine.on && !routine.pending ? <span className="text-muted-foreground"> · paused</span> : null}
         </span>
-        <span className="block truncate text-meta text-muted-foreground">{plainLine(routine)}</span>
+        <RoutineLine routine={routine} actions={actions} />
         {attention ? <span className={cn('mt-0.5 inline-block text-xs', TONE_TEXT[attention.tone])}>{attention.short}</span> : null}
         <RowButtons routine={routine} actions={actions} phone={phone} onOpen={onOpen} />
       </span>

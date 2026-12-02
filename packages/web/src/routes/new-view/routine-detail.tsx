@@ -218,7 +218,7 @@ function Chip({ children, quiet, empty, on, onClick }: { children: ReactNode; qu
   return onClick ? <button type="button" className={className} onClick={onClick} aria-expanded={on}>{children}</button> : <span className={className}>{children}</span>
 }
 
-const REPORT_TEXT: Record<RoutineReport, string> = { every: 'after every run', fail: 'only on failure', silent: 'stay silent' }
+const REPORT_TEXT: Record<RoutineReport, string> = { every: 'a summary of every run', fail: 'failures only', silent: 'stay silent' }
 const Arrow = () => <span className="text-muted-foreground" aria-hidden="true">→</span>
 const W = ({ children }: { children: ReactNode }) => <span className="text-muted-foreground">{children}</span>
 
@@ -582,9 +582,9 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
               </>
             ) : (
               <div className="flex flex-col gap-1.5">
-                {option(report === 'every', 'After every run', 'One short result in the workspace chat.', () => setReport('every'))}
-                {option(report === 'fail', 'Only on failure', 'A failed run, or one that found a problem.', () => setReport('fail'), kind === 'ask' ? 'Manager answers always post' : undefined)}
-                {option(report === 'silent', 'Stay silent', 'Nothing in the chat. Runs still show here.', () => setReport('silent'), kind === 'ask' ? 'Manager answers always post' : undefined)}
+                {option(report === 'every', 'Summary', 'A few lines in the chat after every run, with its task.', () => setReport('every'))}
+                {option(report === 'fail', 'Failures only', 'A failed or cancelled run.', () => setReport('fail'), kind === 'ask' ? 'Manager answers always post' : undefined)}
+                {option(report === 'silent', 'Silent', 'Nothing in the chat. Runs still show here.', () => setReport('silent'), kind === 'ask' ? 'Manager answers always post' : undefined)}
               </div>
             )}
             <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div>

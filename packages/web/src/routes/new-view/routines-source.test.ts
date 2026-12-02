@@ -141,4 +141,24 @@ describe('useRoutineActions', () => {
     const last = vi.mocked(updateManager).mock.calls.at(-1)?.[1] as { jobs: ManagerJob[] }
     expect(last.jobs.map((job) => job.id)).toEqual(['a', 'c'])
   })
+
+  it('saves a routine’s report choice on its automation, silent as a saved none', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ automation: { id: 'a1' } }))
+    try {
+      const { setReport } = actions()
+      const routine = routineFromReadModel(automationRoutine({ goalId: 'g1' }), withJobs, names)
+      await act(async () => { await setReport(routine, 'silent') })
+      const [url, init] = fetchMock.mock.calls.at(-1) as [string | URL | Request, RequestInit | undefined]
+      expect(String(url instanceof Request ? url.url : url)).toContain('/api/v1/p/p1/automations/a1/report')
+      const method = url instanceof Request ? url.method : init?.method
+      const body = url instanceof Request ? await url.text() : String(init?.body)
+      expect(method).toBe('PUT')
+      expect(JSON.parse(body)).toEqual({ report: { managerId: 'm1', mode: 'none' } })
+      fetchMock.mockClear()
+      await act(async () => { await setReport(routineFromReadModel(jobRoutine(), withJobs, names), 'fail') })
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      fetchMock.mockRestore()
+    }
+  })
 })

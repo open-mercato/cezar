@@ -303,6 +303,9 @@ export function word(n: number): string {
   return ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'][n] ?? String(n)
 }
 
+/** The rail's last words, and the picker's labels (#uc=goal-routines). */
+export const REPORT_WORDS: Record<Routine['report'], string> = { every: 'summary', fail: 'failures only', silent: 'silent' }
+
 export function reportWords(report: Routine['report']): string {
-  return report === 'every' ? 'tells you every run' : report === 'fail' ? 'tells you on failure' : 'silent'
+  return REPORT_WORDS[report]
 }
