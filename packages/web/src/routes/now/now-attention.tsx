@@ -87,7 +87,7 @@ export function AttentionRow({
       <StatusDot tone={settled ? 'neutral' : TONE[item.kind]} className="pointer-events-none mt-1.5 md:mt-0" aria-label={KIND_LABEL[item.kind]} />
       <div className="pointer-events-none min-w-0">
         <p data-slot="now-title" className={cn('line-clamp-2 text-ui font-medium wrap-anywhere [&_a]:pointer-events-auto', settled ? 'text-muted-foreground' : 'text-foreground')}>
-          {item.managerId ? <ManagerReferenceText text={item.title} origin={{ id: item.managerId, name: item.managerName ?? '' }} /> : inlineReferenceText(item.title)}
+          <ManagerReferenceText text={item.title} origin={item.managerId ? { id: item.managerId, name: item.managerName ?? '' } : undefined} />
         </p>
         <div data-slot="now-why" className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
           {settled ? <SettledReason settled={settled} /> : null}

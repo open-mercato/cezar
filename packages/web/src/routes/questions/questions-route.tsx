@@ -32,6 +32,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Segmented } from '@/components/segmented'
 import { Button } from '@/components/ui/button'
 import { shortAge } from '@/lib/format'
+import { inlineReferenceText } from '@/lib/managers'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { useLinger, type LeaveMode } from '@/routes/manager/approvals-linger'
@@ -655,8 +656,8 @@ function LockedQuestion({ item, children }: { item: QuestionItem; children: Reac
     <div className="flex flex-col gap-2">
       {item.questions.map((question, index) => (
         <p key={index} className="break-words text-sm text-muted-foreground">
-          <span className="font-medium text-foreground">{question.header}</span>{' '}
-          {origin ? <ManagerReferenceText text={question.question} origin={origin} /> : question.question}
+          <span className="font-medium text-foreground">{inlineReferenceText(question.header)}</span>{' '}
+          <ManagerReferenceText text={question.question} origin={origin} />
         </p>
       ))}
       {children}
@@ -675,7 +676,7 @@ function QuestionOutcome({ item, row, managerById }: { item: QuestionItem; row: 
       <div tabIndex={-1} data-slot="question-outcome" data-outcome={outcome.kind} className={base}>
         <span className="flex min-w-0 items-baseline gap-1.5">
           <span className="min-w-0 flex-1 break-words text-foreground" title={outcome.text}>
-            <span className="font-medium">Answered:</span> {answerShown(item, outcome.text)}
+            <span className="font-medium">Answered:</span> <ManagerReferenceText text={answerShown(item, outcome.text)} />
           </span>
           {delivered ? <CheckIcon role="img" aria-label="Delivered" data-slot="question-delivered" className="size-3.5 shrink-0 self-center text-success" /> : null}
         </span>
@@ -690,7 +691,7 @@ function QuestionOutcome({ item, row, managerById }: { item: QuestionItem; row: 
   return (
     <div tabIndex={-1} data-slot="question-outcome" data-outcome="closed" data-reason={closed?.reason} className={cn(base, 'border-dashed')}>
       <span data-slot="question-outcome-reason" className="font-medium text-soft-foreground">{label}</span>
-      {closed?.reason === 'answered' && closed.answer ? <span className="break-words text-foreground" title={closed.answer}>{answerShown(item, closed.answer)}</span> : null}
+      {closed?.reason === 'answered' && closed.answer ? <span className="break-words text-foreground" title={closed.answer}><ManagerReferenceText text={answerShown(item, closed.answer)} /></span> : null}
       {detail ? <span className="break-words">{detail}</span> : null}
     </div>
   )
@@ -714,7 +715,8 @@ function QuestionText({ item, managerById, ask, children }: {
 }) {
   const manager = item.source.kind === 'manager' ? managerById(item.source.managerId) : undefined
   const projects = useManagerProjects(manager)
-  if (item.source.kind !== 'manager') return children
+  // A task's card paints its markers too, against every registered project.
+  if (item.source.kind !== 'manager') return <ManagerAskText ask={ask}>{children}</ManagerAskText>
   return (
     <ManagerProjectsContext.Provider value={projects}>
       <ManagerAskText ask={ask} origin={{ id: item.source.managerId, name: manager?.name ?? item.source.name }}>{children}</ManagerAskText>
@@ -731,7 +733,7 @@ function ClosedRow({ item, now, managerById }: { item: QuestionItem; now: number
   const label = closedLabel(closed, (id) => managerById(id)?.name)
   const task = source.kind === 'task' ? source : item.sourceTasks?.[0]
   const origin = source.kind === 'manager' ? { id: source.managerId, name: manager?.name ?? source.name } : undefined
-  const words = (text: string) => (origin ? <ManagerReferenceText text={text} origin={origin} /> : text)
+  const words = (text: string) => <ManagerReferenceText text={text} origin={origin} />
   return (
     <ManagerProjectsContext.Provider value={projects}>
       <li data-slot="question-closed" data-reason={closed.reason} className="flex flex-col gap-1 rounded-lg border border-border bg-card px-3 py-2 text-label text-muted-foreground">
@@ -741,7 +743,7 @@ function ClosedRow({ item, now, managerById }: { item: QuestionItem; now: number
           <span className="font-medium text-foreground">{source.kind === 'manager' ? source.name : source.title}</span>
         </span>
         {item.questions.map((question, index) => (
-          <span key={index} className="break-words"><span className="font-medium">{question.header}</span> <s>{words(question.question)}</s></span>
+          <span key={index} className="break-words"><span className="font-medium">{inlineReferenceText(question.header)}</span> <s>{words(question.question)}</s></span>
         ))}
         {closed.answer && closed.reason === 'answered' ? <span className="break-words text-foreground">{words(closed.answer)}</span> : null}
         {closed.detail ? <span className="break-words">{closed.detail}</span> : null}

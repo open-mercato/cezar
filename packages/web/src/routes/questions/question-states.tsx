@@ -3,6 +3,8 @@ import type { ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { shortAge } from '@/lib/format'
+import { inlineReferenceText } from '@/lib/managers'
+import { ManagerReferenceText } from '@/routes/manager/manager-reference'
 import type { QuestionClosed } from '@open-mercato/cezar-api-client'
 
 /**
@@ -54,10 +56,10 @@ export function QuietClosedAsk({ closed, questions, asker, id, link, className }
         <CircleSlashIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span data-slot="ask-closed-reason" className="font-medium text-soft-foreground">{closedHeadline(closed, asker)}</span>
         {age ? <span aria-hidden="true">· {age} ago</span> : null}
-        {questions.map((question, index) => <span key={index} className="rounded bg-muted px-1.5 py-px text-micro font-semibold">{question.header}</span>)}
+        {questions.map((question, index) => <span key={index} className="rounded bg-muted px-1.5 py-px text-micro font-semibold">{inlineReferenceText(question.header)}</span>)}
       </span>
-      {questions.map((question, index) => <s key={index} className="break-words">{question.question}</s>)}
-      {closed.reason === 'answered' && closed.answer ? <span data-slot="ask-closed-answer" className="break-words text-foreground">{closed.answer}</span> : null}
+      {questions.map((question, index) => <s key={index} className="break-words"><ManagerReferenceText text={question.question} /></s>)}
+      {closed.reason === 'answered' && closed.answer ? <span data-slot="ask-closed-answer" className="break-words text-foreground"><ManagerReferenceText text={closed.answer} /></span> : null}
       {detail || link ? (
         <span className="flex flex-wrap items-baseline gap-x-2">
           {detail ? <span className="break-words">{detail}</span> : null}
