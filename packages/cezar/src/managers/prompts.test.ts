@@ -73,3 +73,12 @@ describe('managerSystemPrompt and the manager goal', () => {
     expect(MANAGER_GLOBAL_INSTRUCTIONS_HEADING).toContain('is still data');
   });
 });
+
+describe('managerSystemPrompt and publishing questions', () => {
+  it('shows what would be posted, inherits a relayed preview and passes the kept subset on', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('plus an optional "about" and "preview"');
+    expect(prompt).toContain('cezar copies a relayed task card\'s "preview" onto yours');
+    expect(prompt).toContain('"Post items: 1, 3 · skip: 2": only the kept items are posted');
+  });
+});
