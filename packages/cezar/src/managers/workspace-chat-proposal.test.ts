@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { planWorkspaceChatMessage, proposalTitle } from './workspace-chat-proposal.ts';
+import { closeReason, planWorkspaceChatMessage, proposalTitle } from './workspace-chat-proposal.ts';
 
 const goals = [
   { id: 'checkout', title: 'Ship the checkout redesign', purpose: 'Customers check out on one page: coupon field, pay button and footer layout.', status: 'active' as const },
@@ -42,6 +42,16 @@ describe('planWorkspaceChatMessage', () => {
     expect(planWorkspaceChatMessage(goals, 'Drop the offline thing, the mobile team postponed it.')).toMatchObject({
       kind: 'propose', proposalKind: 'close-goal', goalId: 'offline',
     });
+  });
+
+  it('a close names how many of its tasks still run, and that they are cancelled', () => {
+    const task = (runId: string, live: boolean) => ({ projectId: 'app', runId, title: `Offline ${runId}`, live });
+    const withTasks = goals.map((goal) => (goal.id === 'offline' ? { ...goal, tasks: [task('a', true), task('b', true), task('c', false)] } : goal));
+    expect(planWorkspaceChatMessage(withTasks, 'Drop the offline thing, the mobile team postponed it.')).toMatchObject({
+      proposalKind: 'close-goal', liveTasks: 2, reason: 'You said it’s no longer wanted. It stops, its two running tasks are cancelled, and it moves to Done with what it made.',
+    });
+    expect(closeReason(1)).toBe('You said it’s no longer wanted. It stops, its one running task is cancelled, and it moves to Done with what it made.');
+    expect(closeReason(0)).toBe('You said it’s no longer wanted. It stops, and it moves to Done with what it made.');
   });
 
   it('answers questions, rules and routines with the goal they are about, proposing nothing (#uc=wcj-status)', () => {

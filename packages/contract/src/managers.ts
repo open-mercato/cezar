@@ -568,6 +568,8 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     title: z.string().trim().min(1).max(160),
     /** What the user said: the task's objective or the new goal's first message. */
     text: z.string().max(20_000).optional(),
+    /** A close: the goal's running tasks when it was proposed; "Close it" cancels them. */
+    liveTasks: z.number().int().min(0).max(2000).optional(),
     /** Stamped on approval: the task it started and the goal it landed in. */
     projectId: boundedId.optional(),
     runId: boundedId.optional(),

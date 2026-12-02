@@ -2955,6 +2955,42 @@ describe('ManagerEngine', () => {
         expect(store.message(id, again.id)).toMatchObject({ status: 'done', result: 'Marked “Ship the checkout redesign” done', action: { resultGoalId: checkout.id } });
       });
 
+      it('closing names its running tasks and cancels them through the run cancel route; pause and keep cancel nothing (#uc=wcj-drop)', async () => {
+        const goals = new GoalsStore(() => {});
+        const run = (id: string, status: string) => ({ id, title: `Offline ${id}`, status, workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0 }) as unknown as RunRecord;
+        const runs = [run('r1', 'running'), run('r2', 'waiting'), run('r3', 'done')];
+        const engine = makeEngine({ goalsStore: goals, projects: async () => [{ ...connected, runs: () => runs }], request: async (path, init) => {
+          requests.push({ path, method: init?.method ?? 'GET', ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
+          return path.endsWith('/cancel') ? Response.json({ cancelled: true }) : Response.json({ ok: true });
+        } });
+        const id = await create(engine, 0);
+        const at = '2026-12-01T10:00:00.000Z';
+        const offline = goals.create(id, { title: 'Design offline mode' }, at);
+        for (const r of runs) goals.linkTask(id, offline.id, { projectId: 'alpha', runId: r.id }, at);
+        const proposalOf = (sourceId: string) => actions(id).find((message) => message.action.type === 'goal-proposal' && message.action.sourceMessageId === sourceId)!;
+        const said = async (text: string) => {
+          engine.send(id, text, [], undefined, { propose: true, goals: await engine.workspaceChatGoals(id) });
+          return proposalOf(store.messages(id).filter((message) => message.kind === 'user').at(-1)!.id);
+        };
+
+        const kept = await said('Drop the offline thing, the mobile team postponed it.');
+        expect(kept).toMatchObject({ reason: 'You said it’s no longer wanted. It stops, its two running tasks are cancelled, and it moves to Done with what it made.', action: { proposalKind: 'close-goal', liveTasks: 2 } });
+        await engine.decide(id, kept.id, 'reject');
+        expect(store.message(id, kept.id)).toMatchObject({ result: 'Kept “Design offline mode” as it is' });
+        const paused = await said('Drop the offline thing, the mobile team postponed it.');
+        await engine.decide(id, paused.id, 'approve', {}, false, undefined, 'pause-goal');
+        expect(store.message(id, paused.id)).toMatchObject({ result: 'Paused “Design offline mode”' });
+        expect(requests.some((request) => request.path.endsWith('/cancel'))).toBe(false);
+
+        const closed = await said('Drop the offline thing, the mobile team postponed it.');
+        await engine.decide(id, closed.id, 'approve', {}, false, undefined, 'close-goal');
+        expect(requests.filter((request) => request.path.endsWith('/cancel')).map((request) => request.path)).toEqual(['/api/v1/p/alpha/runs/r1/cancel', '/api/v1/p/alpha/runs/r2/cancel']);
+        // Cancelled first, then moved to Done.
+        expect(requests.findIndex((request) => request.path.endsWith('/done'))).toBeGreaterThan(requests.findIndex((request) => request.path.endsWith('/r2/cancel')));
+        expect(store.message(id, closed.id)).toMatchObject({ status: 'done', result: 'Closed “Design offline mode”' });
+        expect(goals.allMessages(id, offline.id).at(-1)).toMatchObject({ kind: 'notice', text: 'Closed from the workspace chat: no longer wanted. Cancelled its 2 running tasks.' });
+      });
+
       it('questions get a model turn and the goal they were about; new words leave an open proposal (#uc=wcj-status)', async () => {
         const { engine, id, checkout, proposalOf, said } = await setup();
         const open = proposalOf(said('The coupon field on checkout rejects lowercase codes.').id)!;
