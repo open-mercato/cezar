@@ -3,14 +3,16 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { unlinkRoutineFromGoal } from '@/api/goals'
+import { linkRoutineToGoal, unlinkRoutineFromGoal } from '@/api/goals'
 import { updateManager } from '@/api/managers'
 import { createQueryClient } from '@/api/query-client'
-import type { ManagerJob, ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
+import type { AutomationDefinition, ManagerJob, ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
+
+import { fromDefinition } from '@/routes/automations/editor-draft'
 
 import { subscribeKeptApart, writeKeptApart } from './routines-model'
 import { routinesNavLabel } from './routines-nav'
-import { routineFromReadModel, useRoutineActions } from './routines-source'
+import { applyChange, applyJobChange, editableWhen, routineFromReadModel, useRoutineActions } from './routines-source'
 
 vi.mock('@/api/managers', async (importOriginal) => ({ ...(await importOriginal<object>()), updateManager: vi.fn(async () => ({})) }))
 vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), unlinkRoutineFromGoal: vi.fn(async () => ({})), linkRoutineToGoal: vi.fn(async () => ({})) }))
@@ -160,5 +162,111 @@ describe('useRoutineActions', () => {
     } finally {
       fetchMock.mockRestore()
     }
+  })
+
+  const DEFINITION: AutomationDefinition = {
+    id: 'a1', revision: 3, name: 'Daily notes brief', enabled: true, kind: 'schedule',
+    schedule: { type: 'daily', hour: 7, minute: 45 },
+    task: { prompt: 'brief', workflow: 'quick-task', autonomous: true, runner: 'claude' },
+    report: { managerId: 'm1', mode: 'none' },
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+  }
+
+  /** Answers GET /automations/:id with DEFINITION and records every request as [method, path, body]. */
+  function automationServer() {
+    const seen: Array<[string, string, unknown]> = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(new URL(String(input), 'http://cockpit.test'), init)
+      const text = await request.text()
+      seen.push([request.method, new URL(request.url).pathname, text ? JSON.parse(text) : undefined])
+      if (request.method === 'DELETE') return new Response(null, { status: 204 })
+      return Response.json({ automation: request.method === 'POST' ? { ...DEFINITION, id: 'b9' } : DEFINITION })
+    })
+    return { seen, restore: () => fetchMock.mockRestore() }
+  }
+
+  it('saves a sheet edit through the automation PUT with the revision it read, keeping everything else', async () => {
+    const server = automationServer()
+    try {
+      const { edit } = actions()
+      const routine = routineFromReadModel(automationRoutine({ goalId: 'g1' }), withJobs, names)
+      await act(async () => { await edit(routine, { when: { k: 'weekdays', at: '08:30' } }) })
+      await act(async () => { await edit(routine, { workflow: 'triage' }) })
+      await act(async () => { await edit(routine, { prompt: 'a longer brief' }) })
+      const puts = server.seen.filter(([method]) => method === 'PUT')
+      expect(server.seen[0]?.slice(0, 2)).toEqual(['GET', '/api/v1/p/p1/automations/a1'])
+      expect(puts.map(([, path]) => path)).toEqual(Array(3).fill('/api/v1/p/p1/automations/a1'))
+      expect(puts[0]?.[2]).toEqual({
+        name: 'Daily notes brief', kind: 'schedule', schedule: { type: 'weekdays', hour: 8, minute: 30 },
+        task: { prompt: 'brief', workflow: 'quick-task', autonomous: true, runner: 'claude' },
+        enabled: true, expectedRevision: 3,
+      })
+      expect(puts[1]?.[2]).toMatchObject({ schedule: { type: 'daily', hour: 7, minute: 45 }, task: { prompt: 'brief', workflow: 'triage' } })
+      expect(puts[2]?.[2]).toMatchObject({ task: { prompt: 'a longer brief', workflow: 'quick-task' } })
+    } finally {
+      server.restore()
+    }
+  })
+
+  it('saves a manager job edit in the manager’s job list', async () => {
+    const { edit } = actions()
+    await act(async () => { await edit(routineOf('b'), { when: { k: 'every', minutes: 120 }, prompt: 'look again' }) })
+    const last = vi.mocked(updateManager).mock.calls.at(-1)?.[1] as { jobs: ManagerJob[] }
+    expect(last.jobs.find((job) => job.id === 'b')).toMatchObject({ everyMinutes: 120, prompt: 'look again', enabled: true })
+    expect(last.jobs.find((job) => job.id === 'a')).toMatchObject({ everyMinutes: 60, prompt: 'same' })
+  })
+
+  it('moves an automation to another project with its state, report and goal, then deletes the old one', async () => {
+    const server = automationServer()
+    try {
+      const { moveToProject } = actions()
+      const routine = routineFromReadModel(automationRoutine({ goalId: 'g1' }), withJobs, names)
+      let id = ''
+      await act(async () => { id = await moveToProject(routine, 'p2') })
+      expect(id).toBe('automation:p2:b9')
+      expect(server.seen.map(([method, path]) => `${method} ${path}`)).toEqual([
+        'GET /api/v1/p/p1/automations/a1',
+        'POST /api/v1/p/p2/automations',
+        'DELETE /api/v1/p/p1/automations/a1',
+      ])
+      expect(server.seen[1]?.[2]).toMatchObject({ name: 'Daily notes brief', enable: true, report: { managerId: 'm1', mode: 'none' }, task: { prompt: 'brief' } })
+      expect(unlinkRoutineFromGoal).toHaveBeenCalledWith('m1', 'g1', 'automation:p1:a1')
+      expect(linkRoutineToGoal).toHaveBeenCalledWith('m1', 'g1', { kind: 'automation', projectId: 'p2', automationId: 'b9' })
+    } finally {
+      server.restore()
+    }
+  })
+})
+
+describe('sheet edits on the Classic editor’s draft', () => {
+  const draft = fromDefinition({
+    id: 'a1', revision: 1, name: 'Two times', enabled: false, kind: 'schedule',
+    schedule: { type: 'daily', hour: 7, minute: 0 }, schedules: [{ type: 'daily', hour: 7, minute: 0 }, { type: 'daily', hour: 19, minute: 0 }],
+    task: { prompt: 'p', steps: [{ id: 'task', name: 'review', skill: 'review', prompt: '{{task}}' }] },
+    createdAt: '', updatedAt: '',
+  })
+
+  it('replaces the schedule list with the one picked, and a workflow replaces a skill', () => {
+    const next = applyChange(draft, { when: { k: 'weekly', day: 3, at: '10:15' }, workflow: 'triage' })
+    expect(next.schedule).toEqual({ type: 'weekly', day: 3, hour: 10, minute: 15 })
+    expect(next.schedules).toBeUndefined()
+    expect([next.workflow, next.skill, next.customSteps]).toEqual(['triage', null, null])
+    expect(applyChange(draft, { workflow: 'quick-task' }).workflow).toBe('quick-task')
+    expect(applyChange(draft, { prompt: 'q' })).toEqual({ ...draft, prompt: 'q' })
+  })
+
+  it('changes only a job’s interval and prompt', () => {
+    const job = { id: 'j', name: 'j', prompt: 'p', everyMinutes: 60, enabled: true }
+    expect(applyJobChange(job, { when: { k: 'daily', at: '09:00' } })).toEqual(job)
+    expect(applyJobChange(job, { when: { k: 'every', minutes: 30 }, prompt: 'q' })).toEqual({ ...job, everyMinutes: 30, prompt: 'q' })
+  })
+
+  it('reads the picker’s value from the read model, and offers it only for one schedule or a job', () => {
+    const daily = routineFromReadModel(automationRoutine({ trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 7, minute: 45 }], label: 'every day at 07:45' } }), workspace, names)
+    expect(daily.whenValue).toEqual({ k: 'daily', at: '07:45' })
+    expect(editableWhen(daily)).toBe(true)
+    const twice = routineFromReadModel(automationRoutine({ trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 7 }, { type: 'daily', hour: 19 }], label: 'twice a day' } }), workspace, names)
+    expect(editableWhen(twice)).toBe(false)
+    expect(editableWhen(routineFromReadModel(jobRoutine(), workspace, names))).toBe(true)
   })
 })

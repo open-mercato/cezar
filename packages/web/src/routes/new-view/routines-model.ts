@@ -36,6 +36,20 @@ export function scheduleOf(when: When): AutomationSchedule {
   return when.k === 'weekly' ? { type: 'weekly', day: when.day, hour, minute } : { type: when.k, hour, minute }
 }
 
+const pad = (n: number | undefined, fallback: number) => String(n ?? fallback).padStart(2, '0')
+
+/** A stored schedule as the editor's "when"; `null` for a one-off (`once`), which the sheet cannot pick. */
+export function whenOf(schedule: AutomationSchedule): When | null {
+  const at = `${pad(schedule.hour, 4)}:${pad(schedule.minute, 0)}`
+  switch (schedule.type) {
+    case 'hours': return { k: 'every', minutes: (schedule.every ?? 6) * 60 }
+    case 'weekly': return { k: 'weekly', day: schedule.day ?? 1, at }
+    case 'daily':
+    case 'weekdays': return { k: schedule.type, at }
+    default: return null
+  }
+}
+
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 const STUCK_MS = 6 * 60 * 60 * 1000
 
