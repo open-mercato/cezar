@@ -75,6 +75,10 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager propose-split [--goal <id>] (--task <run> [--project <id>] | --text "…" | --file <path>) [--title t] [--to <goal id>] [--reason "…"]
                                                  in a goal chat: suggests the task or message belongs to
                                                  another goal, or its own; the user answers in the reply box
+  cez manager propose-handoff --project <id> [--to <workspace id>] [--goal <id>] (--text "…" | --file <path>) [--title t] [--task <run> [--task-project <id>]] [--reason "…"]
+                                                 in a goal chat: offers a fix in a project this workspace
+                                                 cannot write to, to a workspace that can; nothing starts
+                                                 there until the user approves the card
   cez manager rename "<role>"                    a short role the user recognizes it by
 
   Every command and subcommand takes --help.`;
@@ -221,6 +225,21 @@ One open split per goal; a second is refused until the user answers the first.
   --title t          a short title for it as its own goal (default: the task's title or the text's start)
   --to <goal id>     the goal it reads like, when one fits
   --reason "…"       why, in one line`,
+  'propose-handoff': `cez manager propose-handoff --project <id> [--to <workspace id>] [--goal <id>] (--text "…" | --file <path>) [--title t] [--task <run> [--task-project <id>]] [--reason "…"]
+
+Offers the user a card in this goal's chat: hand a fix in a project this workspace cannot write to,
+to a workspace that can. Nothing starts there until the user approves; on approval it starts as a new
+goal with one task in that workspace, linked back to this goal. "Not now" keeps it here.
+Refused when this workspace can write there (do the fix yourself) or when no workspace can (say so
+in the goal chat). A repeat for the same goal and workspace updates the waiting card.
+  --project <id>     the project the fix is in
+  --to <id>          the workspace to hand it to (default: the only one that can write there)
+  --goal <id>        the goal asking (default: this goal chat's goal)
+  --text "…"         what you found and what the fix is; --file <path> reads it from a file
+  --title t          a short title for the goal it starts there (default: the text's first line)
+  --task <run>       the task that found it, shown as "See what I found" (--task-project when it is
+                     not in --project)
+  --reason "…"       why, in one line: shown on the card`,
   rename: 'cez manager rename "<role>"\n\nA short role the user recognizes this manager by, e.g. "Coding Manager".',
   memory: `cez manager memory list | set | remove   (each takes --help)
 
@@ -889,6 +908,31 @@ export async function runManagerCommand(
           action: { type: 'split', goalId, title, ...(values.to ? { targetGoalId: values.to } : {}), ...subject },
           ...(values.reason ? { reason: values.reason } : {}),
         }, `the split of "${title}"`);
+        return 0;
+      }
+
+      case 'propose-handoff': {
+        const { values } = parse('propose-handoff', rest, { project: { type: 'string' }, to: { type: 'string' }, goal: { type: 'string' }, text: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' }, task: { type: 'string' }, 'task-project': { type: 'string' }, reason: { type: 'string' } });
+        const usage = 'usage: cez manager propose-handoff --project <id> [--to <workspace id>] [--goal <id>] (--text "…" | --file <path>) [--title t] [--task <run> [--task-project <id>]] [--reason "…"]';
+        const goalId = values.goal ?? env.CEZ_GOAL_ID;
+        if (!goalId) fail(`name the goal with --goal: this turn is not in a goal chat. ${usage}`);
+        if (!values.project) fail(`name the project the fix is in with --project. ${usage}`);
+        if ((values.text === undefined) === (values.file === undefined)) fail(`name exactly one of --text or --file. ${usage}`);
+        const text = (values.text ?? await (io.readFile ?? ((path: string) => readManagerFile(path, env)))(values.file!)).trim();
+        if (!text) fail('the text is empty: say what you found and what the fix is');
+        const title = (values.title ?? text.split('\n')[0]!).trim().slice(0, 160);
+        const evidence = values.task ? { projectId: values['task-project'] ?? values.project, runId: values.task } : undefined;
+        // The server answers who can write there; its refusal is the sentence to relay.
+        const proposed = await call<{ actionId: string; updated?: true }>('/actions', {
+          method: 'POST',
+          body: {
+            action: { type: 'handoff', goalId, projectId: values.project, title, text: text.slice(0, 20_000), ...(values.to ? { workspaceId: values.to } : {}), ...(evidence ? { evidence } : {}) },
+            ...(values.reason ? { reason: values.reason } : {}),
+          },
+        });
+        io.log(proposed.updated
+          ? `updated ${proposed.actionId}: the handoff card already waiting for this goal and workspace took the new words; no new card was added`
+          : `proposed ${proposed.actionId}: handing "${title}" waits for the user's approval in this goal's reply box. Nothing starts there until they approve; you cannot approve it yourself`);
         return 0;
       }
 

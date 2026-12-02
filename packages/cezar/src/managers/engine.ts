@@ -507,6 +507,7 @@ const CONNECTOR_CALL_LIMIT_MS = 5 * 60_000;
 type ConnectorCall = Extract<ManagerActionRequest, { type: 'connector-call' }>;
 type SplitAction = Extract<ManagerActionRequest, { type: 'split' }>;
 type GoalProposalAction = Extract<ManagerActionRequest, { type: 'goal-proposal' }>;
+type HandoffAction = Extract<ManagerActionRequest, { type: 'handoff' }>;
 
 /** A linked task is checked for a split only while it is new to the goal, and only the newest few. */
 const SPLIT_TASK_WINDOW_MS = 7 * 24 * 60 * 60_000;
@@ -4095,6 +4096,10 @@ export class ManagerEngine {
   private async stampAction(id: string, action: ManagerActionRequest): Promise<ManagerActionRequest | ManagerRefusal> {
     if (action.type === 'add-job' || action.type === 'goal-proposal') return action;
     if (action.type === 'split') return this.stampSplit(id, action);
+    if (action.type === 'handoff') {
+      const manager = this.deps.store.get(id);
+      return manager ? this.stampHandoff(id, manager, action) : { error: 'manager not found', status: 404 };
+    }
     // Claude's server name, never the agent's: the card is what the user decides on.
     if (action.type === 'connector-call') return { ...action, connectorName: connectorDisplayName(action.connector, this.deps.store.state(id).connectors).slice(0, 200) };
     const prefix = `/p/${encodeURIComponent(action.projectId)}`;
@@ -4203,6 +4208,101 @@ export class ManagerEngine {
     const done = how === 'own-goal' ? `Made it its own goal: “${to.title}”.` : `Moved it to “${to.title}”.`;
     this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at, kind: 'notice', text: done }, true);
     return { ok: true, result: done };
+  }
+
+  /** Whether a workspace can start write work in a project: connected to it, and not read-only there. */
+  private async canWrite(manager: Manager, projectId: string): Promise<boolean> {
+    if (managerAccessOf(manager, projectId) !== 'write') return false;
+    return (await this.sources(manager)).some((source) => source.id === projectId && source.available);
+  }
+
+  /** The other open workspaces that can write to `projectId`: the only ones a handoff may offer. */
+  private async handoffTargets(id: string, projectId: string): Promise<Manager[]> {
+    const others = this.deps.store.list().filter((manager) => manager.id !== id && !manager.inactive && !manager.closed);
+    const writable = await Promise.all(others.map((manager) => this.canWrite(manager, projectId)));
+    return others.filter((_, index) => writable[index]);
+  }
+
+  /**
+   * A handoff names an active goal here, a project this workspace cannot write to, and a workspace that
+   * can (#uc=handoff). Each refusal is a plain sentence the goal manager relays in its chat.
+   */
+  private async stampHandoff(id: string, manager: Manager, action: HandoffAction): Promise<HandoffAction | ManagerRefusal> {
+    const goal = this.deps.goalsStore?.get(id, action.goalId);
+    if (!goal) return { error: 'goal not found', status: 404 };
+    if (goal.status === 'done') return { error: `“${goal.title}” is done: reopen it before handing work on from it`, status: 409 };
+    if (await this.canWrite(manager, action.projectId)) {
+      return { error: `this workspace can write to ${action.projectId}: do the fix yourself with cez-manager task create --project ${action.projectId}, no handoff is needed`, status: 409 };
+    }
+    const targets = await this.handoffTargets(id, action.projectId);
+    if (targets.length === 0) {
+      return { error: `no other workspace can write to ${action.projectId}, so there is nobody to hand the fix to and no card was raised. Tell the user so in this goal chat`, status: 409 };
+    }
+    const list = targets.map((target) => `${target.name} (--to ${target.id})`).join(', ');
+    const target = action.workspaceId === undefined
+      ? (targets.length === 1 ? targets[0] : undefined)
+      : targets.find((candidate) => candidate.id === action.workspaceId);
+    if (!target) {
+      return {
+        error: action.workspaceId === undefined
+          ? `more than one workspace can write to ${action.projectId}: name one with --to. Those that can: ${list}`
+          : `${this.deps.store.get(action.workspaceId)?.name ?? action.workspaceId} cannot take it: it cannot write to ${action.projectId}. Those that can: ${list}`,
+        status: 409,
+      };
+    }
+    // What approval stamps is never the agent's to write.
+    const { runId: _runId, resultGoalId: _resultGoalId, ...asked } = action;
+    return { ...asked, workspaceId: target.id, workspaceName: target.name.slice(0, 200), goalTitle: goal.title };
+  }
+
+  /** The waiting handoff card for this goal and workspace: a repeat request updates it (one per pair). */
+  private openHandoff(id: string, goalId: string, workspaceId: string | undefined): Extract<ManagerMessage, { kind: 'action' }> | undefined {
+    return this.deps.store.messages(id).find(
+      (message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+        message.kind === 'action' && message.status === 'pending' && message.action.type === 'handoff' && message.action.goalId === goalId && message.action.workspaceId === workspaceId,
+    );
+  }
+
+  /**
+   * An approved handoff (prototype `H.handoff`): the task starts in the target workspace, filed under a
+   * new goal there that says where it came from; the asking goal records it as handed off.
+   */
+  private async performHandoff(id: string, action: HandoffAction): Promise<{ ok: boolean; result: string; action?: HandoffAction }> {
+    const goals = this.deps.goalsStore;
+    const manager = this.deps.store.get(id);
+    const asking = goals?.get(id, action.goalId);
+    if (!goals || !manager || !asking) return { ok: false, result: 'The goal that asked is gone.' };
+    const target = action.workspaceId === undefined ? undefined : this.deps.store.get(action.workspaceId);
+    if (!target) return { ok: false, result: 'That workspace is gone.' };
+    if (target.inactive || target.closed) return { ok: false, result: `${target.name} is switched off; switch it on to hand work there.` };
+    // Read fresh: its access may have been lowered while the card waited.
+    if (!(await this.canWrite(target, action.projectId))) return { ok: false, result: `${target.name} can no longer write to ${action.projectId}.` };
+    const at = this.iso();
+    const found = action.evidence ? `\n\nWhat found it: [[task:${action.evidence.projectId}/${action.evidence.runId}]]` : '';
+    const created = await this.createTask(target.id, {
+      projectId: action.projectId,
+      task: `${action.text}\n\nHanded over by ${manager.name}’s goal “${asking.title}”.${found}`,
+      title: action.title,
+      // The words were the asking manager's and the user approved them on the card.
+      allowPlaceholder: true,
+    });
+    if ('error' in created) return { ok: false, result: created.error };
+    const made = goals.create(target.id, { title: action.title, kind: 'once', purpose: action.text.slice(0, 2000), projects: [action.projectId] }, at);
+    goals.linkHandoff(target.id, made.id, { handedFrom: { workspaceId: id, workspaceName: manager.name.slice(0, 200), goalId: asking.id, goalTitle: asking.title } }, at);
+    goals.linkTask(target.id, made.id, { projectId: action.projectId, runId: created.runId }, at);
+    goals.linkHandoff(id, asking.id, { handoff: { workspaceId: target.id, workspaceName: target.name.slice(0, 200), goalId: made.id, goalTitle: made.title, projectId: action.projectId, runId: created.runId, at } }, at);
+    this.publishGoal(target.id, made.id, { id: randomUUID(), seq: goals.nextSeq(target.id, made.id), at, kind: 'notice', text: `Handed over by ${manager.name}: ${action.text.split('\n')[0]!.slice(0, 300)}` }, true);
+    this.publishGoal(id, asking.id, { id: randomUUID(), seq: goals.nextSeq(id, asking.id), at, kind: 'notice', text: `Handed the fix to ${target.name}: “${made.title}” is working on it there.` }, true);
+    this.emitChange(target.id);
+    return { ok: true, result: `Handed to ${target.name}: “${made.title}”, a task started`, action: { ...action, runId: created.runId, resultGoalId: made.id } };
+  }
+
+  /** "Not now": nothing starts there, and the asking goal says it carries on without the fix. */
+  private handoffDeclined(id: string, action: HandoffAction): void {
+    const goals = this.deps.goalsStore;
+    if (!goals?.get(id, action.goalId)) return;
+    const text = `Not handed to ${action.workspaceName ?? 'the other workspace'}. The goal carries on without the fix.`;
+    this.publishGoal(id, action.goalId, { id: randomUUID(), seq: goals.nextSeq(id, action.goalId), at: this.iso(), kind: 'notice', text }, true);
   }
 
   /** "Where is…" answered from the goals alone, linked, with no model turn (prototype `wcFindReply`). */
@@ -4336,7 +4436,7 @@ export class ManagerEngine {
     return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
   }
 
-  async propose(id: string, input: ManagerProposeActionInput): Promise<{ actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[] } | ManagerRefusal> {
+  async propose(id: string, input: ManagerProposeActionInput): Promise<{ actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[]; updated?: true } | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
     const refused = accessRefusal(scope.manager, input.action);
@@ -4354,6 +4454,13 @@ export class ManagerEngine {
       return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
     }
     // From here to `publish` nothing awaits, so two racing proposals see each other's card.
+    const openHandoff = action.type === 'handoff' ? this.openHandoff(id, action.goalId, action.workspaceId) : undefined;
+    if (openHandoff) {
+      // One open card per goal and workspace: a repeat request takes the new words, it adds no card.
+      this.publish(id, { ...openHandoff, action, ...(input.reason ? { reason: input.reason } : {}) }, true);
+      this.emitChange(id);
+      return { actionId: openHandoff.id, status: 'pending', updated: true };
+    }
     const same = (other: ManagerActionRequest) => actionKey(other) === actionKey(action) && sameMethod(other, action);
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
     if (pending) return { actionId: pending.id, status: 'pending' };
@@ -4499,12 +4606,13 @@ export class ManagerEngine {
     const settle = (status: ManagerActionStatus, result: string) => this.settleAction(id, message, status, result);
     if (decision === 'reject') {
       // A split's reject is its "Keep it here".
-      settle('rejected', message.action.type === 'split' ? 'Kept it here' : message.action.type === 'goal-proposal' ? goalProposalKept(message.action) : 'Rejected');
+      settle('rejected', message.action.type === 'split' ? 'Kept it here' : message.action.type === 'goal-proposal' ? goalProposalKept(message.action) : message.action.type === 'handoff' ? 'Not now: kept it here' : 'Rejected');
+      if (message.action.type === 'handoff') this.handoffDeclined(id, message.action);
       return { ok: true as const };
     }
     this.publish(id, { ...message, status: 'running' }, true);
     const projectId = actionProject(message.action);
-    let outcome: { ok: boolean; result: string; dismissed?: boolean; action?: GoalProposalAction };
+    let outcome: { ok: boolean; result: string; dismissed?: boolean; action?: GoalProposalAction | HandoffAction };
     try {
       const connected = projectId === undefined || (await this.sources(manager)).some((source) => source.id === projectId);
       // Read fresh: access may have been lowered while the card waited.
@@ -4515,6 +4623,7 @@ export class ManagerEngine {
           ? { ok: false, result: refused }
           : message.action.type === 'split' ? this.performSplit(id, message.action, choice)
             : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
+              : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
               : await this.perform(id, message.action);
     } catch (cause) {
       // `running` has no other exit but a restart.
@@ -4619,7 +4728,7 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction>): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction>): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -4717,7 +4826,8 @@ const askNote = (message: Extract<ManagerMessage, { kind: 'assistant' }>): strin
 const actionProject = (action: ManagerActionRequest): string | undefined =>
   // A split moves a task between goals: it reads the task's project, it never writes there.
   // A goal proposal's projectId is the task it started, stamped after the pick.
-  action.type === 'add-job' || action.type === 'connector-call' || action.type === 'split' || action.type === 'goal-proposal' ? undefined : action.projectId;
+  // A handoff's project is the one its workspace cannot write to: it is checked in `stampHandoff`.
+  action.type === 'add-job' || action.type === 'connector-call' || action.type === 'split' || action.type === 'goal-proposal' || action.type === 'handoff' ? undefined : action.projectId;
 
 /** A goal proposal's "Keep it" / "Not now" line under the message it answered. */
 /** What closing a goal cancels (prototype `LIVE`). */
@@ -4746,6 +4856,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'connector-call') return `connector:${action.connector}:${action.tool}:${canonicalJson(action.args)}`;
   if (action.type === 'split') return `split:${action.goalId}:${action.projectId ?? ''}/${action.runId ?? ''}:${action.targetGoalId ?? ''}:${action.text ?? ''}`;
   if (action.type === 'goal-proposal') return `goal-proposal:${action.sourceMessageId ?? ''}:${action.segment ?? 0}:${action.proposalKind}:${action.goalId ?? ''}`;
+  if (action.type === 'handoff') return `handoff:${action.goalId}:${action.workspaceId ?? ''}`;
   return `job:${action.name}:${action.everyMinutes}:${action.prompt}`;
 };
 
@@ -4773,6 +4884,7 @@ export const describeAction = (action: ManagerActionRequest): string => {
   if (action.type === 'connector-call') return `Calling ${action.tool} on ${action.connectorName ?? action.connector}`;
   if (action.type === 'split') return `Moving “${action.title}” out of ${action.goalTitle ? `“${action.goalTitle}”` : action.goalId}`;
   if (action.type === 'goal-proposal') return `Workspace chat proposal for “${action.title}”`;
+  if (action.type === 'handoff') return `Handing “${action.title}” to ${action.workspaceName ?? action.workspaceId ?? 'another workspace'}`;
   return `Adding job ${action.name}`;
 };
 
