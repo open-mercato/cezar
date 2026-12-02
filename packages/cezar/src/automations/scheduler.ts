@@ -1,4 +1,4 @@
-import { runEventPollCycle, launchEventCandidate } from './event-poll-cycle.ts';
+import { appendDuplicateOnce, runEventPollCycle, launchEventCandidate } from './event-poll-cycle.ts';
 import type { AutomationCoordinator } from './coordinator.ts';
 import { POLL_RECORD_CEILING } from './github-poller.ts';
 import type { GithubCandidate, GithubPoller, GithubPollResult } from './github-poller.ts';
@@ -156,7 +156,7 @@ export class ProjectAutomationScheduler {
 
   private async launch(definition: GithubAutomationDefinition, candidate: GithubCandidate): Promise<void> {
     if (this.hasRecentReviewRequestReceipt(definition, candidate)) {
-      this.handle.store.appendLog({ automationId: definition.id, revision: definition.revision, event: candidate.event, result: 'duplicate', reason: 'A durable receipt already exists for this automation and pull request review-request burst.', githubNumber: candidate.number, githubTitle: candidate.title, githubUrl: candidate.url });
+      appendDuplicateOnce(this.handle.store, { automationId: definition.id, revision: definition.revision, event: candidate.event, reason: 'Already handled: a review was already requested on this pull request.', githubNumber: candidate.number, githubTitle: candidate.title, githubUrl: candidate.url });
       return;
     }
     await launchEventCandidate({ store: this.handle.store, definition,
