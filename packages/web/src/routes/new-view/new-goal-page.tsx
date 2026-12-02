@@ -7,6 +7,7 @@ import { createGoal, goalQueryKeys, linkRoutineToGoal, sendGoalMessage } from '@
 import { useUpdateManager } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
@@ -160,14 +161,17 @@ export function NewGoalPage({ workspace }: { workspace: ManagerSummary }) {
       <div className="flex flex-col gap-1.5">
         {jobs.map((job, index) => (
           <div key={index} className="flex items-center gap-2">
-            <select
-              aria-label="How often"
-              className="h-9 rounded-lg border border-border bg-card px-2 text-ui"
-              value={job.everyMinutes}
-              onChange={(event) => setJobs((current) => current.map((candidate, at) => (at === index ? { ...candidate, everyMinutes: Number(event.target.value) } : candidate)))}
+            <Select
+              value={String(job.everyMinutes)}
+              onValueChange={(value) => setJobs((current) => current.map((candidate, at) => (at === index ? { ...candidate, everyMinutes: Number(value) } : candidate)))}
             >
-              {INTERVALS.map((interval) => <option key={interval.minutes} value={interval.minutes}>{interval.label}</option>)}
-            </select>
+              <SelectTrigger aria-label="How often" className="rounded-lg">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {INTERVALS.map((interval) => <SelectItem key={interval.minutes} value={String(interval.minutes)}>{interval.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
             <input
               aria-label="What the manager does each time"
               className={cn(input, 'h-9 py-1')}
