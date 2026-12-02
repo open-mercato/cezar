@@ -223,6 +223,10 @@ export class WorkspaceReorg {
         .map((ref) => ref.jobId),
     );
     const movedJobs = source.jobs.filter((job) => linkedJobIds.has(job.id));
+    // Refuse rather than drop a routine the target has no room for (#2616 review).
+    if (target.jobs.length + movedJobs.length > MAX_JOBS) {
+      return { error: `${target.name} has no room for this goal's routines (at most ${MAX_JOBS})`, status: 409 };
+    }
     const takenTargetJobIds = new Set(target.jobs.map((job) => job.id));
     const jobIdRemap = new Map<string, string>();
     const remappedTargetJobs: ManagerJob[] = [];
@@ -386,6 +390,10 @@ export class WorkspaceReorg {
     const target = managers.find((m) => m.id === targetManagerId);
     if (!source || !target) return { error: 'manager not found', status: 404 };
 
+    if (target.jobs.length + source.jobs.length > MAX_JOBS) {
+      return { error: `${target.name} has no room for ${source.name}'s routines (at most ${MAX_JOBS})`, status: 409 };
+    }
+
     // Snapshot full before-state of both workspaces for exact Undo.
     const sourceState = this.deps.managerStore.state(sourceManagerId);
     const sourceMessages = this.deps.managerStore.messages(sourceManagerId);
@@ -404,7 +412,6 @@ export class WorkspaceReorg {
     const jobIdRemap = new Map<string, string>();
     const remappedJobs: ManagerJob[] = [];
     for (const job of source.jobs) {
-      if (target.jobs.length + remappedJobs.length >= MAX_JOBS) break;
       const nextId = uniqueJobId(job.id, takenTargetJobIds);
       takenTargetJobIds.add(nextId);
       if (nextId !== job.id) jobIdRemap.set(job.id, nextId);

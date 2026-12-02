@@ -180,6 +180,19 @@ describe('WorkspaceReorg', () => {
     expect(managerStore.messages('a').map((m) => m.id)).toEqual(['old']);
   });
 
+  it('refuses a merge or move the target has no routine room for, instead of dropping routines (#2616 review)', async () => {
+    const jobs = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => ({ id: `${prefix}${i}`, name: `${prefix}${i}`, prompt: 'p', everyMinutes: 60, enabled: true }));
+    managerStore.mutate(() => [mkManager('a', 'Alpha', { jobs: jobs('a', 2) }), mkManager('b', 'Beta', { jobs: jobs('b', 31) })]);
+    const goal = goalsStore.create('a', { title: 'Two routines' }, NOW);
+    goalsStore.linkRoutine('a', goal.id, { kind: 'manager-job', jobId: 'a0' }, NOW);
+    goalsStore.linkRoutine('a', goal.id, { kind: 'manager-job', jobId: 'a1' }, NOW);
+    const { reorg } = makeReorg();
+    expect(reorg.moveGoal('a', goal.id, 'b', NOW)).toMatchObject({ status: 409 });
+    expect(await reorg.mergeWorkspace('a', 'b', NOW)).toMatchObject({ status: 409 });
+    expect(managerStore.get('a')?.jobs).toHaveLength(2);
+    expect(goalsStore.get('a', goal.id)?.routineRefs).toHaveLength(2);
+  });
+
   it('merges an active or closed workspace into another, keeping target settings, and supports full undo', async () => {
     const docsJob = { id: 'j-docs', name: 'Check broken links', prompt: 'Check links', everyMinutes: 120, enabled: true };
     managerStore.mutate(() => [
