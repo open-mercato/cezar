@@ -1,5 +1,5 @@
 import { TASK_STATES, taskStateText, type GoalSummary, type ManagerSummary, type RunIndexEntry } from '@open-mercato/cezar-api-client'
-import { ArrowRightLeftIcon, EllipsisIcon, ListChecksIcon, RepeatIcon, SearchIcon, TargetIcon, XIcon } from 'lucide-react'
+import { ArrowRightLeftIcon, ListChecksIcon, RepeatIcon, SearchIcon, TargetIcon, XIcon } from 'lucide-react'
 import * as React from 'react'
 import { Link, useSearchParams } from 'react-router'
 
@@ -11,7 +11,6 @@ import { ScreenLoading } from '@/components/loading-state'
 import { TaskStateDescription, TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { LiveNowProvider, RelativeAge } from '@/lib/live-now'
 import { taskReference, taskReferences } from '@/lib/tasks-table'
 import { lastActivityAt, runTitle } from '@/lib/task-groups'
@@ -23,6 +22,7 @@ import { TasksBulkActions } from '@/routes/tasks-bulk-actions'
 import { HandOffDialog, type HandOffTask } from './hand-off-dialog'
 import { NewViewPage } from './new-view-shell'
 import { goalPath, newViewTaskPath, workspacePath } from './paths'
+import { RowMenu, useRowMenu } from './row-menu'
 import { placeOf, placeTasks, useWorkspaceIndex, type TaskPlace } from './workspace-index'
 
 /** The filter chips (prototype phone Tasks' hold menu and All tasks' subtabs), one step away. */
@@ -336,8 +336,11 @@ function TaskRow({ row, checked, onToggle, onHandOff }: { row: Row; checked: boo
   const title = runTitle(run)
   const reference = taskReference(run)
   const statusId = React.useId()
+  const menu = useRowMenu()
+  // Only a row with a menu holds: a hold on any other row stays the browser's own.
+  const press = onHandOff ? menu.press : { className: '' }
   return (
-    <li data-slot="new-view-task-row" data-state={state} className={cn('group/row flex min-h-11 items-center gap-2.5 rounded-md px-2 hover:bg-muted', checked && 'bg-muted')}>
+    <li {...press} data-slot="new-view-task-row" data-state={state} className={cn(press.className, 'group/row flex min-h-11 items-center gap-2.5 rounded-md px-2 hover:bg-muted', checked && 'bg-muted')}>
       <input
         type="checkbox"
         checked={checked}
@@ -355,21 +358,13 @@ function TaskRow({ row, checked, onToggle, onHandOff }: { row: Row; checked: boo
       </Link>
       {/* Beside the row's link, not in it (Classic's rows, #788): a PR chip opens the task's changes. */}
       {reference ? <TaskReferenceChip run={run} reference={reference} projectId={run.projectId} compact className="shrink-0" /> : null}
-      {onHandOff ? (
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button type="button" size="icon-sm" variant="ghost" aria-label={`More for “${title}”`} className="opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100">
-              <EllipsisIcon aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={onHandOff} data-slot="task-hand-off">
-              <ArrowRightLeftIcon aria-hidden="true" />
-              Hand to another workspace…
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
+      <RowMenu
+        label={`More for “${title}”`}
+        title={title}
+        items={onHandOff ? [{ key: 'hand-off', label: 'Hand to another workspace…', icon: ArrowRightLeftIcon, slot: 'task-hand-off', onSelect: onHandOff }] : []}
+        open={menu.open}
+        onOpenChange={menu.setOpen}
+      />
     </li>
   )
 }
