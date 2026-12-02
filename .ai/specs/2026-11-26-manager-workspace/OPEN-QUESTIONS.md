@@ -825,3 +825,11 @@ Legacy records (`failed` with `idleClosedAt`) keep their own idle period in the 
 - status: decided
 - decision: Build it as the prototype shows: an agent-raised card that only proposes; offered only for workspaces with write access to the target project (none → said in the goal chat, no card); approval creates a task in the target workspace linked back to the asking goal, shown as handed off until it finishes; one open card per goal and target; the manager cannot approve its own card or hand off what its workspace can already write
 The chat covers user-started passes. A manager-raised card is a new action type the agent proposes, with its own approval and safety rules, so it waits for a product decision.
+
+## nv-routine-project-move · What happens to a routine's history when its project chip is changed?
+- default: The automation is re-created in the new project (same name, schedule, workflow, prompt, on/off, report mode and goal) and the old one is deleted; its past runs stay in the old project
+- options: Re-create in the new project; past runs stay behind | Move the run history along | Refuse project changes on an existing routine
+- scenario: rt-changelog
+- from: cez/new-view
+- status: decided
+Automations are stored per project, so a move is a re-create. History is still reachable from the old project's tasks; moving it would mean rewriting another project's run store.
