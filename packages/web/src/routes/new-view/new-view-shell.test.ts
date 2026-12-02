@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { currentTab, managerTabHref, prTargetFor, resolveSidebarMode } from './new-view-shell'
+import { currentTab, managerTabHref, resolveSidebarMode } from './new-view-shell'
 
 describe('currentTab', () => {
   it.each([
@@ -45,18 +45,3 @@ describe('resolveSidebarMode', () => {
   })
 })
 
-describe('prTargetFor (PR chips in the new view)', () => {
-  const runs = [
-    { projectId: 'api', id: 'r1', prNumber: 12 },
-    { projectId: 'web', id: 'r2', prNumber: 12 },
-  ]
-  it('opens the changes of the task behind the pull request, in its project', () => {
-    expect(prTargetFor(runs, null, '/w/now')({ kind: 'PR', number: 12, projectId: 'web' })).toBe('/w/tasks/web/r2/changes')
-    expect(prTargetFor(runs, 'api', '/w/now')({ kind: 'PR', number: 12, projectId: null })).toBe('/w/tasks/api/r1/changes')
-  })
-  it('keeps GitHub on that task’s own page, for an issue, and for a PR no task knows', () => {
-    expect(prTargetFor(runs, null, '/ws/d/goals/g/tasks/web/r2/changes')({ kind: 'PR', number: 12, projectId: 'web' })).toBeNull()
-    expect(prTargetFor(runs, null, '/w/now')({ kind: 'Issue', number: 12, projectId: 'web' })).toBeNull()
-    expect(prTargetFor(runs, null, '/w/now')({ kind: 'PR', number: 99, projectId: 'web' })).toBeNull()
-  })
-})

@@ -12,13 +12,13 @@ import {
   TriangleAlertIcon,
   type LucideIcon,
 } from 'lucide-react'
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { QueryClientContext } from '@tanstack/react-query'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type * as React from 'react'
-import { Link as RouterLink } from 'react-router'
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { useReferenceStatus } from '@/components/reference-status'
-import type { ReferenceStatusEntry } from '@/api/queries'
+import { workspaceQueryKeys, type ReferenceStatusEntry } from '@/api/queries'
 import { StatusDot } from '@/components/status-dot'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import {
@@ -109,13 +109,6 @@ const STATUS_ICON: Record<ReferenceStatus, LucideIcon | null> = {
  * alone: color is invisible to a colorblind reader, an icon is a rebus until you have learned it,
  * and a tooltip is not there until you go looking for it.
  */
-/**
- * Where a reference opens inside the app, when the surface has a page for it (the new view opens a
- * PR chip on its task's changes, prototype `openRef`). Null keeps the forge link.
- */
-export type ReferenceTarget = (reference: { kind: 'PR' | 'Issue'; number: number; projectId: string | null }) => string | null
-export const ReferenceTargetContext = createContext<ReferenceTarget | null>(null)
-
 export function ReferenceChip({
   reference,
   taskTitle,
@@ -162,11 +155,12 @@ export function ReferenceChip({
   // What the forge says the number IS wins over the caller's guess: `#2104` asked as an issue that
   // is a pull request paints, links and acts as that pull request, the same as every other #2104.
   const kind = entry.kind ?? reference.kind
-  const url = kind === reference.kind ? reference.url : retargetReferenceUrl(reference.url, kind)
-  const target = useContext(ReferenceTargetContext)
   // The surface's project when the caller named none (a task page's own chips); router-free on purpose.
   const scopeProjectId = useProjectScope().projectId
-  const inApp = target && number ? target({ kind, number, projectId: projectId ?? scopeProjectId }) : null
+  // A caller that knows only the project (a `[[pr:project/12]]` marker) still links to GitHub.
+  const repoUrl = useRegisteredRepoUrl(reference.url || !number ? undefined : projectId ?? scopeProjectId ?? undefined)
+  const given = reference.url ?? (repoUrl && number ? `${repoUrl}/${reference.kind === 'PR' ? 'pull' : 'issues'}/${number}` : undefined)
+  const url = kind === reference.kind ? given : retargetReferenceUrl(given, kind)
   const status = explicitStatus ?? entry.status
   // A status this bundle has never heard of resolves to `undefined` here and is then treated
   // exactly like no status at all — the neutral chip, no glyph, no claim in the accessible name.
@@ -209,19 +203,7 @@ export function ReferenceChip({
   )
 
   // href protocol guard (#431): a transcript-scraped non-http URL degrades to inert text.
-  const chip = inApp ? (
-    <RouterLink
-      to={inApp}
-      data-slot={kind === 'PR' ? 'pr-chip' : 'issue-chip'}
-      data-status={status}
-      data-in-app=""
-      {...(conflicting ? { 'data-conflicting': 'true' } : {})}
-      aria-label={ariaLabel}
-      className={cn(chipClass, TONE_HOVER[presentation?.tone ?? 'neutral'])}
-    >
-      {body}
-    </RouterLink>
-  ) : !url || !isHttpUrl(url) ? (
+  const chip = !url || !isHttpUrl(url) ? (
       <span
         data-slot={kind === 'PR' ? 'pr-chip' : 'issue-chip'}
         // The STATUS stays here even when the conflict has taken the paint: it is still what the
@@ -254,21 +236,7 @@ export function ReferenceChip({
       </a>
     )
 
-  // In the app the chip opens the task; the forge stays one step away, in its card.
-  const forgeLink = inApp && url && isHttpUrl(url) ? (
-    <a href={url} target="_blank" rel="noopener noreferrer" data-slot="reference-open-forge" className="inline-flex items-center gap-1 font-medium underline underline-offset-2">
-      Open on GitHub
-      <ArrowUpRightIcon className="size-2.5" aria-hidden="true" />
-    </a>
-  ) : null
-  if (!tooltip && !forgeLink) return chip
-  if (!tooltip) {
-    return (
-      <ReferenceChipCard chip={chip} action={forgeLink} state={entry.state}>
-        <span className="block font-medium">{kind === 'PR' ? 'Pull request' : 'Issue'}{number ? ` #${number}` : ''}</span>
-      </ReferenceChipCard>
-    )
-  }
+  if (!tooltip) return chip
 
   const panel = (
     <>
@@ -311,7 +279,7 @@ export function ReferenceChip({
   return (
     <ReferenceChipCard
       chip={chip}
-      action={conflicting ? conflictAction : forgeLink ?? undefined}
+      action={conflicting ? conflictAction : undefined}
       state={entry.state}
     >
       {panel}
@@ -540,7 +508,24 @@ function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1)
 }
 
-/** `…/issues/12` ⇄ `…/pull/12` on a github-shaped URL; anything else is left alone. */
+const NO_SUBSCRIPTION = () => () => {}
+
+/** The registered project's repository, read from the projects query when one is cached. Outside a
+ *  query client (a bare render, a test) there is none, and the chip stays as it was. */
+function useRegisteredRepoUrl(projectId: string | undefined): string | undefined {
+  const client = useContext(QueryClientContext)
+  const subscribe = useCallback(
+    (onChange: () => void) => (client && projectId ? client.getQueryCache().subscribe(onChange) : NO_SUBSCRIPTION()),
+    [client, projectId],
+  )
+  return useSyncExternalStore(subscribe, () => {
+    if (!client || !projectId) return undefined
+    const data = client.getQueryData<{ projects?: readonly { id: string; repoUrl?: string | undefined }[] }>(workspaceQueryKeys.projects)
+    const repoUrl = data?.projects?.find((project) => project.id === projectId)?.repoUrl
+    return repoUrl?.replace(/\/+$/, '')
+  })
+}
+
 /** How many characters of a URL fit one line of the 16rem card at `text-xs`. */
 const URL_CHARS = 42
 
@@ -551,6 +536,7 @@ export function middleEllipsis(text: string, max: number): string {
   return `${text.slice(0, max - 1 - tail)}…${text.slice(text.length - tail)}`
 }
 
+/** `…/issues/12` ⇄ `…/pull/12` on a github-shaped URL; anything else is left alone. */
 export function retargetReferenceUrl(url: string | undefined, kind: 'PR' | 'Issue'): string | undefined {
   if (!url) return url
   return kind === 'PR' ? url.replace(/\/issues\/(\d+)(?=$|[?#/])/, '/pull/$1') : url.replace(/\/pull\/(\d+)(?=$|[?#/])/, '/issues/$1')
