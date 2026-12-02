@@ -27,7 +27,7 @@ import type {
   WorkflowsResponse,
 } from '@open-mercato/cezar-api-client'
 
-import { goalPath, newViewTaskPath } from './paths'
+import { goalPath, newViewTaskPath, workspaceChatPath } from './paths'
 import { scheduleOf, whenOf, type When } from './routines-model'
 
 // ---- the shape the page reads ------------------------------------------------------------------
@@ -113,6 +113,9 @@ export interface WorkspaceRoutines {
   automationsOff: boolean
   /** The projects a new automation may go to. */
   projects: Array<{ id: string; name: string }>
+  /** The read model failed: the page says so instead of drawing an empty workspace. */
+  error?: Error | null
+  refetch?: () => void
 }
 
 // ---- project-scoped reads that name their project (the shared client follows the open project) --
@@ -146,7 +149,7 @@ function linkOf(ref: { kind: string; managerId?: string; goalId?: string; projec
   if ((ref.kind === 'pr' || ref.kind === 'issue') && ref.url) return { href: ref.url, openLabel: 'Open it on GitHub' }
   if (ref.kind === 'message') {
     const managerId = ref.managerId ?? workspaceId
-    return ref.goalId ? { to: goalPath(managerId, ref.goalId), openLabel: 'Open it in its goal' } : { to: `/manager/${encodeURIComponent(managerId)}`, openLabel: 'Open it in the workspace chat' }
+    return ref.goalId ? { to: goalPath(managerId, ref.goalId), openLabel: 'Open it in its goal' } : { to: workspaceChatPath(managerId), openLabel: 'Open it in the workspace chat' }
   }
   return {}
 }
@@ -267,6 +270,8 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
     loading: !!workspace && query.isPending,
     automationsOff,
     projects: projectIds.map((id) => ({ id, name: names.get(id) ?? id })),
+    error: query.error,
+    refetch: () => void query.refetch(),
   }
 }
 
@@ -336,7 +341,8 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspace.id) })
     await queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
-    await queryClient.invalidateQueries({ queryKey: managerKeys.all })
+    // Jobs live on the manager list; its chats and other managers' data are not routines'.
+    await queryClient.invalidateQueries({ queryKey: managerKeys.list, exact: true })
   }
   // Writes replace the whole list: each builds on the last one sent, so a merge pausing several jobs
   // in a row does not undo its own earlier pauses from a render-time `workspace.jobs`.
