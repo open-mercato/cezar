@@ -169,8 +169,9 @@ function formatAutomationTrigger(def: AutomationDefinition): RoutineTrigger {
   };
 }
 
-function automationReportMode(def: AutomationDefinition): RoutineReportMode {
-  const mode = def.report?.mode;
+/** A goal's routine with no saved choice reports a summary in the goal's chat; a saved `none` stays silent (#uc=goal-routines). */
+export function automationReportMode(def: AutomationDefinition, servesGoal = false): RoutineReportMode {
+  const mode = def.report?.mode ?? (servesGoal ? 'post-result' : undefined);
   if (mode === 'post-result') return 'every';
   if (mode === 'notify-on-failure') return 'failure';
   return 'silent';
@@ -546,7 +547,7 @@ export function buildWorkspaceRoutines(params: {
           ...(def.task.runner !== undefined ? { runner: def.task.runner } : {}),
           ...(def.task.model !== undefined ? { model: def.task.model } : {}),
         },
-        reportMode: automationReportMode(def),
+        reportMode: automationReportMode(def, goalId !== null),
         ...(nextRunAt !== undefined ? { nextRunAt } : {}),
         ...(lastRunAt !== undefined ? { lastRunAt } : {}),
         runs: allRuns.slice(0, MAX_RUNS_PER_ROUTINE),
