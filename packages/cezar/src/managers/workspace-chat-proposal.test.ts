@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { planWorkspaceChatMessage, proposalTitle } from './workspace-chat-proposal.ts';
+
+const goals = [
+  { id: 'checkout', title: 'Ship the checkout redesign', purpose: 'Customers check out on one page: coupon field, pay button and footer layout.', status: 'active' as const },
+  { id: 'search', title: 'Make search faster', purpose: 'Search filters answer in under 300ms.', status: 'active' as const },
+  { id: 'offline', title: 'Design offline mode', purpose: 'The mobile app works without a connection.', status: 'active' as const },
+  { id: 'quick', title: 'Quick tasks', status: 'active' as const },
+  { id: 'old', title: 'Ship the old checkout', status: 'done' as const },
+];
+
+describe('planWorkspaceChatMessage', () => {
+  it('proposes adding a bug to the goal that owns it (#uc=wcj-bug)', () => {
+    expect(planWorkspaceChatMessage(goals, 'The coupon field on checkout rejects lowercase codes.')).toMatchObject({
+      kind: 'propose', proposalKind: 'add-to-goal', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'The coupon field on checkout rejects lowercase codes',
+    });
+  });
+
+  it('proposes a new goal for a bigger idea no goal owns, naming the closest (#uc=wcj-idea)', () => {
+    const plan = planWorkspaceChatMessage(goals, 'We should make the product pages feel faster on phones.');
+    expect(plan).toMatchObject({ kind: 'propose', proposalKind: 'new-goal', title: 'Make the product pages feel faster on phones' });
+    expect(planWorkspaceChatMessage(goals, 'Add offline mode with background sync for tablets and phones everywhere')).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'offline' });
+  });
+
+  it('proposes a quick task for small work with no goal', () => {
+    expect(planWorkspaceChatMessage(goals, 'Bump vite in storefront')).toMatchObject({ kind: 'propose', proposalKind: 'quick-task', title: 'Bump vite in storefront' });
+  });
+
+  it('proposes marking a goal done when the user says it shipped (#uc=wcj-shipped)', () => {
+    expect(planWorkspaceChatMessage(goals, "The checkout redesign shipped yesterday, we're done with it.")).toMatchObject({
+      kind: 'propose', proposalKind: 'complete-goal', goalId: 'checkout',
+    });
+  });
+
+  it('proposes closing a goal nobody wants any more (#uc=wcj-drop)', () => {
+    expect(planWorkspaceChatMessage(goals, 'Drop the offline thing, the mobile team postponed it.')).toMatchObject({
+      kind: 'propose', proposalKind: 'close-goal', goalId: 'offline',
+    });
+  });
+
+  it('answers questions, rules and routines with the goal they are about, proposing nothing (#uc=wcj-status)', () => {
+    expect(planWorkspaceChatMessage(goals, "What's going on with checkout?")).toEqual({ kind: 'answer', goalId: 'checkout' });
+    expect(planWorkspaceChatMessage(goals, 'Status of search')).toEqual({ kind: 'answer', goalId: 'search' });
+    expect(planWorkspaceChatMessage(goals, 'Where is the dependency work?')).toEqual({ kind: 'answer' });
+    expect(planWorkspaceChatMessage(goals, 'Always squash PRs')).toEqual({ kind: 'answer' });
+    expect(planWorkspaceChatMessage(goals, 'Check the search speed every morning')).toEqual({ kind: 'answer', goalId: 'search' });
+    expect(planWorkspaceChatMessage(goals, 'thanks!')).toEqual({ kind: 'answer' });
+  });
+
+  it('never lands work in Quick tasks or a done goal by topic', () => {
+    expect(planWorkspaceChatMessage(goals, 'Quick tasks are piling up in the old checkout flow somewhere big')).not.toMatchObject({ goalId: 'quick' });
+    expect(planWorkspaceChatMessage(goals, 'Rework the old checkout')).not.toMatchObject({ goalId: 'old' });
+  });
+});
+
+describe('proposalTitle', () => {
+  it('drops the hand-off and the lead-in', () => {
+    expect(proposalTitle('The pay button sits under the footer. Give it to the checkout goal.')).toBe('The pay button sits under the footer');
+    expect(proposalTitle('please add dark mode!')).toBe('Add dark mode');
+  });
+});
