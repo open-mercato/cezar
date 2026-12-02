@@ -259,6 +259,8 @@ export function parseInlineReferences(
   project: string = referenceProjectOf([text], projects),
   /** false: only `[[…]]` markers become chips; a task's own words (`alpha/12`, `#12`) stay as written. */
   bare = true,
+  /** Projects a `[[…]]` marker may name beyond `projects`: a registered one the chat is not connected to. */
+  registered: readonly Pick<ManagerReferenceProject, 'id'>[] = [],
 ): InlineReference[] {
   const out: InlineReference[] = []
   const pushText = (value: string) => {
@@ -273,7 +275,7 @@ export function parseInlineReferences(
     const [raw, kind, projectId, id] = match as unknown as [string, string, string, string]
     pushText(text.slice(at, match.index))
     at = match.index + raw.length
-    const connected = projects.some((candidate) => candidate.id === projectId)
+    const connected = projects.some((candidate) => candidate.id === projectId) || registered.some((candidate) => candidate.id === projectId)
     if (connected && kind === 'task') out.push({ kind: 'task', projectId, runId: id })
     else if (connected && REFERENCE_NUMBER.test(id)) out.push({ kind: kind as 'pr' | 'issue', projectId, number: Number(id) })
     else {
