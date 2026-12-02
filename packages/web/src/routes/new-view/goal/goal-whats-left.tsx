@@ -444,7 +444,7 @@ export function GoalWhatsLeftControl({
             {openCount > 0 ? (
               <span
                 aria-hidden="true"
-                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-pending px-1 text-[10px] font-semibold text-background tabular-nums"
+                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-pending px-1 text-micro font-semibold text-background tabular-nums"
               >
                 {openCount}
               </span>

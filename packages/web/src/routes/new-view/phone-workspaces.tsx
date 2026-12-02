@@ -137,14 +137,14 @@ function WorkspaceRow({ workspace, open, dense, onToggle }: { workspace: Manager
       <button type="button" onClick={onToggle} title={preview} aria-expanded={open} aria-controls={open ? phoneGoalsId(workspace.id) : undefined} className={cn('flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', dense ? 'min-h-10 py-1' : 'min-h-[52px] py-2')}>
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className={dense ? 'size-[26px]' : 'size-8'} sizes={dense ? '26px' : '32px'} />
         <span className="min-w-0 flex-1">
-          <span className={cn('block truncate text-[15.5px] leading-tight', needsYou ? 'font-bold text-foreground' : open ? 'font-medium text-foreground' : 'font-medium text-muted-foreground')}>
+          <span className={cn('block truncate text-lead leading-tight', needsYou ? 'font-bold text-foreground' : open ? 'font-medium text-foreground' : 'font-medium text-muted-foreground')}>
             {workspace.name}
             {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
           </span>
           {description && !dense ? <span data-slot="ws-description" className="mt-0.5 block truncate text-ui text-soft-foreground">{description}</span> : null}
         </span>
         {needsCount > 0 ? (
-          <span data-slot="ws-needs-count" aria-label={`${needsCount} waiting on you`} className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-[12px] leading-5 font-medium text-pending-strong tabular-nums">
+          <span data-slot="ws-needs-count" aria-label={`${needsCount} waiting on you`} className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-label leading-5 font-medium text-pending-strong tabular-nums">
             {needsCount}
           </span>
         ) : null}
@@ -180,7 +180,7 @@ function OpenGoals({ workspaceId }: { workspaceId: string }) {
             <Icon className="mt-[3px] size-3.5 shrink-0 text-soft-foreground" aria-label={goal.kind === 'ongoing' ? 'Recurring' : 'One-off'} />
             <span className="min-w-0 flex-1">
               <span className={cn('block text-body', next ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
-              {next ? <span className="mt-0.5 block text-[12.5px] font-semibold text-foreground">{next}</span> : null}
+              {next ? <span className="mt-0.5 block text-label font-semibold text-foreground">{next}</span> : null}
             </span>
             <span className="shrink-0 text-label whitespace-nowrap text-soft-foreground tabular-nums">{goalRowTime(goal.updatedAt, now)}</span>
           </Link>

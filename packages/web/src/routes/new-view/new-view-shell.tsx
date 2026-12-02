@@ -245,7 +245,7 @@ export function NewViewPage({
         {leading ? <span className="flex shrink-0 items-center">{leading}</span> : null}
         <div className="min-w-0 flex-1">
           <h1 className={cn('truncate leading-[1.3]', phone ? 'text-base font-[650]' : 'text-lead font-semibold')}>{title}</h1>
-          {subtitle ? <p className={cn('truncate text-soft-foreground', phone ? 'text-label' : 'text-[12.5px]')}>{subtitle}</p> : null}
+          {subtitle ? <p className={cn('truncate text-soft-foreground', phone ? 'text-label' : 'text-label')}>{subtitle}</p> : null}
         </div>
         {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
       </header>
@@ -257,7 +257,7 @@ export function NewViewPage({
 }
 
 const TAB =
-  'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11.5px] font-medium text-muted-foreground outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50'
+  'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-meta font-medium text-muted-foreground outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50'
 const TAB_CURRENT = 'font-semibold text-foreground'
 
 type TabId = 'now' | 'tasks' | 'manager' | 'more'

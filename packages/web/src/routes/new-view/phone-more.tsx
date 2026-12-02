@@ -19,7 +19,7 @@ import { useSwitchView } from './view-preference'
 
 // Prototype `.pmore`: one row per destination, a hairline under each, a chevron on the right
 // (the Classic switch, an action rather than a destination, goes without).
-const ROW = 'flex min-h-12 w-full items-center gap-3 border-b border-border px-1 py-3 text-left text-[15px] outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50'
+const ROW = 'flex min-h-12 w-full items-center gap-3 border-b border-border px-1 py-3 text-left text-lead outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
 function Row({ icon, children, to, onClick, slot, chevron = true }: { icon: ReactNode; children: ReactNode; to?: string; onClick?: () => void; slot?: string; chevron?: boolean }) {
   const body = (

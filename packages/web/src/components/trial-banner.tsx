@@ -21,7 +21,7 @@ export function TrialBanner() {
       </span>
       {/* A phone cannot run the command; the desktop that started the trial shows it. */}
       <span className="ml-auto shrink-0 max-sm:hidden">
-        Start over: <code className="font-mono text-[11px]">{TRIAL_RESET_COMMAND}</code>
+        Start over: <code className="font-mono text-meta">{TRIAL_RESET_COMMAND}</code>
       </span>
     </div>
   )

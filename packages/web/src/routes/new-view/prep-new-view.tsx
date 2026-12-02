@@ -279,7 +279,7 @@ export function PrepNewViewDialog() {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 border-b border-border px-5 py-3.5">
-          <h3 className="min-w-0 flex-1 truncate text-[16px] font-semibold text-foreground">Preparing your new view</h3>
+          <h3 className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">Preparing your new view</h3>
           {prep.status === 'running' ? (
             <Button
               type="button"

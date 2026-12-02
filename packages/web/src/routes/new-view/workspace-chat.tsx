@@ -122,8 +122,8 @@ function ProposalReplyLine({ card, onPick, onSend }: { card: GoalProposalCard; o
   return (
     <div data-slot="wc-proposal" data-kind={card.action.proposalKind} className="flex flex-col rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
       <p className="mb-[3px] text-label text-soft-foreground">{goalProposalLabel(card.action)}</p>
-      <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-[15px]">{goalProposalQuestion(card.action)}</p>
-      {card.reason ? <p className="mb-[7px] text-[13.5px] leading-normal text-muted-foreground max-md:text-ui">{card.reason}</p> : null}
+      <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{goalProposalQuestion(card.action)}</p>
+      {card.reason ? <p className="mb-[7px] text-ui leading-normal text-muted-foreground max-md:text-ui">{card.reason}</p> : null}
       <div className="mb-2.5 flex flex-wrap items-center gap-2">
         {goalProposalOptions(card.action).map((option, index) => (
           <Button key={option.pick} size="sm" variant={index === 0 ? 'primary' : option.pick === 'keep' ? 'ghost' : 'outline'} disabled={busy || card.status !== 'pending'} data-slot="wc-proposal-pick" data-pick={option.pick} onClick={() => pick(option.pick)}>
