@@ -1,0 +1,119 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { createQueryClient } from '@/api/query-client'
+import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+
+const api = vi.hoisted(() => ({
+  messages: [] as unknown[],
+  decide: vi.fn(() => Promise.resolve({ ok: true })),
+  send: vi.fn(() => Promise.resolve({ ok: true, attachments: 0 })),
+}))
+
+vi.mock('@/api/managers', () => ({
+  managerKeys: { approvals: (id: string) => ['approvals', id], messages: (id: string) => ['messages', id] },
+  useManagerChat: () => ({ messages: api.messages, isLoading: false }),
+  decideManagerAction: api.decide,
+  sendManagerMessage: api.send,
+  refreshManagerChat: () => Promise.resolve(),
+}))
+vi.mock('@/routes/manager/manager-message', () => ({
+  ManagerMessageRow: ({ message }: { message: { kind: string; text?: string } }) => <p data-kind={message.kind}>{message.text}</p>,
+}))
+
+import { outcomeOf, WORKSPACE_CHAT_HINT, WorkspaceChat } from './workspace-chat'
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
+  api.decide.mockClear()
+  api.send.mockClear()
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+const at = '2026-12-02T10:00:00.000Z'
+const user = (id: string, seq: number, text: string, extra: object = {}) => ({ id, seq, at, kind: 'user', text, ...extra }) as Extract<ManagerMessage, { kind: 'user' }>
+const reply = (seq: number, text: string) => ({ id: `a${seq}`, seq, at, kind: 'assistant', text, turn: 'chat', streaming: false }) as ManagerMessage
+const proposal = (seq: number, sourceMessageId: string, extra: object = {}) => ({
+  id: `p${seq}`,
+  seq,
+  at,
+  kind: 'action',
+  status: 'pending',
+  reason: 'It’s about what “Ship the checkout redesign” works on.',
+  action: { type: 'goal-proposal', proposalKind: 'add-to-goal', sourceMessageId, goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'The coupon field rejects lowercase codes', text: 'The coupon field rejects lowercase codes.' },
+  ...extra,
+}) as ManagerMessage
+
+const workspace = { id: 'delivery', name: 'Delivery' } as ManagerSummary
+
+function renderChat(messages: ManagerMessage[]) {
+  api.messages = messages
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter>
+        <WorkspaceChat workspace={workspace} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+describe('outcomeOf', () => {
+  const said = user('u1', 1, 'The coupon field rejects lowercase codes.')
+
+  it('waits on an open proposal, then says what the pick did, linked to its goal', () => {
+    expect(outcomeOf(said, [said, proposal(2, 'u1')])).toEqual({ state: 'ask' })
+    expect(outcomeOf(said, [said, proposal(2, 'u1', { status: 'done', result: 'Added to “Ship the checkout redesign”, a task started', action: { type: 'goal-proposal', proposalKind: 'add-to-goal', sourceMessageId: 'u1', title: 't', resultGoalId: 'checkout' } })]))
+      .toEqual({ state: 'done', text: 'Added to “Ship the checkout redesign”, a task started', goalId: 'checkout' })
+    expect(outcomeOf(said, [said, proposal(2, 'u1', { status: 'rejected', result: 'Left it' })])).toEqual({ state: 'done', text: 'Left it', goalId: 'checkout' })
+    expect(outcomeOf(said, [said, proposal(2, 'u1', { status: 'failed', result: 'No project' })])).toMatchObject({ state: 'failed', text: 'No project' })
+  })
+
+  it('a question is Answered once the manager replied, linked to the goal it was about (#uc=wcj-status)', () => {
+    const asked = user('u2', 1, "What's going on with checkout?", { aboutGoalId: 'checkout' })
+    expect(outcomeOf(asked, [asked])).toBeUndefined()
+    expect(outcomeOf(asked, [asked, reply(2, 'Checkout: two tasks left.')])).toEqual({ state: 'done', text: 'Answered', goalId: 'checkout' })
+    expect(outcomeOf(asked, [asked, user('u3', 2, 'and?'), reply(3, 'x')])).toBeUndefined()
+  })
+})
+
+describe('the workspace chat page', () => {
+  it('asks the proposal in the reply line and acts only on a pick (#uc=wcj-bug)', async () => {
+    renderChat([user('u1', 1, 'The coupon field rejects lowercase codes.'), proposal(2, 'u1')])
+    expect(screen.getByText('Where this goes')).toBeTruthy()
+    expect(screen.getByText('Add this to “Ship the checkout redesign”?')).toBeTruthy()
+    expect(screen.getByText('Waiting for your answer below')).toBeTruthy()
+    expect(api.decide).not.toHaveBeenCalled()
+    const picks = screen.getAllByRole('button').filter((button) => button.dataset.slot === 'wc-proposal-pick').map((button) => button.textContent)
+    expect(picks).toEqual(['Add to “Ship the checkout redesign”', 'Make it a quick task', 'Start a new goal'])
+    fireEvent.click(screen.getByRole('button', { name: 'Make it a quick task' }))
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'quick-task' }))
+  })
+
+  it('“Keep it open” rejects a done proposal (#uc=wcj-shipped)', async () => {
+    renderChat([user('u1', 1, 'Checkout shipped.'), proposal(2, 'u1', { action: { type: 'goal-proposal', proposalKind: 'complete-goal', sourceMessageId: 'u1', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'Ship the checkout redesign' } })])
+    expect(screen.getByText('Mark “Ship the checkout redesign” as done?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep it open' }))
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'reject', undefined))
+  })
+
+  it('with nothing open, the composer carries the hint and sends with propose', async () => {
+    renderChat([user('u1', 1, 'Status?'), reply(2, 'All fine.')])
+    expect(screen.getByText(WORKSPACE_CHAT_HINT)).toBeTruthy()
+    expect(screen.queryByText('Where this goes')).toBeNull()
+    expect(screen.getByText('Answered')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Tell the workspace what you need'), { target: { value: 'Add offline mode' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith('delivery', 'Add offline mode', undefined, undefined, { propose: true }))
+  })
+
+  it('a settled proposal leaves only its outcome line, linked to the goal', () => {
+    renderChat([user('u1', 1, 'The coupon field rejects lowercase codes.'), proposal(2, 'u1', { status: 'done', result: 'New goal “Coupons”, tracking it', action: { type: 'goal-proposal', proposalKind: 'new-goal', sourceMessageId: 'u1', title: 'Coupons', resultGoalId: 'coupons' } })])
+    expect(screen.queryByText('New goal')).toBeNull()
+    expect(screen.getByRole('link', { name: 'New goal “Coupons”, tracking it' }).getAttribute('href')).toBe('/ws/delivery/goals/coupons')
+  })
+})
