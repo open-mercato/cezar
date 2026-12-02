@@ -435,6 +435,7 @@ const short = (title: string) => (title.length > 34 ? `${title.slice(0, 33).trim
 /** The reply line's question (prototype `wcProposal`). */
 export function goalProposalQuestion(action: GoalProposal): string {
   const goal = action.goalTitle ?? 'that goal'
+  if (action.failure) return action.proposalKind === 'add-to-goal' ? `Add this failure to “${goal}”?` : 'Investigate this failure as a quick task?'
   switch (action.proposalKind) {
     case 'add-to-goal': return `Add this to “${goal}”?`
     case 'new-goal': return `Start a goal: “${action.title}”?`
@@ -447,6 +448,7 @@ export function goalProposalQuestion(action: GoalProposal): string {
 
 /** Its label in the reply line (prototype `rk`). */
 export function goalProposalLabel(action: GoalProposal): string {
+  if (action.failure) return 'A failure'
   if (action.proposalKind === 'new-goal') return 'New goal'
   if (action.proposalKind === 'complete-goal') return 'Finish a goal'
   if (action.proposalKind === 'close-goal') return 'Close a goal'
@@ -457,6 +459,11 @@ export function goalProposalLabel(action: GoalProposal): string {
 export function goalProposalOptions(action: GoalProposal): { pick: GoalProposalPick; label: string }[] {
   const goal = action.goalTitle ? short(action.goalTitle) : undefined
   const addTo = goal ? [{ pick: 'add-to-goal' as const, label: `Add to “${goal}”` }] : []
+  if (action.failure) {
+    return action.proposalKind === 'add-to-goal'
+      ? [{ pick: 'add-to-goal', label: `Add it to “${goal ?? 'that goal'}”` }, { pick: 'quick-task', label: 'Investigate as a quick task' }, { pick: 'keep', label: 'Ignore it' }]
+      : [{ pick: 'quick-task', label: 'Investigate it' }, { pick: 'new-goal', label: 'Start a goal for it' }, { pick: 'keep', label: 'Ignore it' }]
+  }
   switch (action.proposalKind) {
     case 'add-to-goal': return [...addTo, { pick: 'quick-task', label: 'Make it a quick task' }, { pick: 'new-goal', label: 'Start a new goal' }]
     case 'new-goal': return [{ pick: 'new-goal', label: 'Start the goal and track it' }, ...addTo, { pick: 'quick-task', label: 'Just a quick task' }]

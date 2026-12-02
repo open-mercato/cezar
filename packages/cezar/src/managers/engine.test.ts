@@ -2971,6 +2971,16 @@ describe('ManagerEngine', () => {
         expect(requests.some((request) => request.path.endsWith('/runs'))).toBe(false);
       });
 
+      it('a pasted failure starts an investigating task with the whole paste (#uc=wcj-log)', async () => {
+        const { engine, id, proposalOf, said } = await setup();
+        const log = 'FAIL tests/cart.spec.ts › cart badge shows 0 after reload\n  Expected: 1\n  Received: 0';
+        const card = proposalOf(said(log).id)!;
+        expect(card.action).toMatchObject({ proposalKind: 'quick-task', title: 'Investigate: cart badge shows 0 after reload', failure: 'cart badge shows 0 after reload' });
+        await engine.decide(id, card.id, 'approve');
+        expect(requests.find((request) => request.path.endsWith('/runs'))?.body).toMatchObject({ task: `Investigate this failure and fix it:\n\n${log}` });
+        expect(store.message(id, card.id)).toMatchObject({ status: 'done', result: 'Started as a quick task' });
+      });
+
       it('closing names its running tasks and cancels them through the run cancel route; pause and keep cancel nothing (#uc=wcj-drop)', async () => {
         const goals = new GoalsStore(() => {});
         const run = (id: string, status: string) => ({ id, title: `Offline ${id}`, status, workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0 }) as unknown as RunRecord;

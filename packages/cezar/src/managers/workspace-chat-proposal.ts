@@ -17,6 +17,8 @@ export type WorkspaceChatPlan =
     reason: string;
     /** A close: how many of the goal's tasks still run, cancelled on "Close it". */
     liveTasks?: number;
+    /** A pasted failure: the test or error it names; the task investigates the whole paste. */
+    failure?: string;
   }
   /** A question, a rule or chat: the manager answers; `goalId` is the goal it was about. */
   | { kind: 'answer'; goalId?: string };
@@ -57,17 +59,32 @@ const FOLLOW = /^(?:for|on|about)\s|\b(?:also|try|instead)\b/i;
 const SMALL_TASK = /^(?:fix|bump|rename|update|upgrade|remove|delete|add|revert|backport|rebase)\b/i;
 const CHATTER = /^(?:hi|hey|hello|thanks|thank you|ok|okay|sounds good|got it|cool|nice|great)[.!]*$/i;
 
-/** Two points per title topic word, one per purpose word (prototype `goalScore`, AI-SORTING.md topic words). */
+/** Two points per title topic word, one per purpose or task-title word (prototype `goalScore`, AI-SORTING.md topic words). */
 function goalScore(goal: GoalLike, text: string): number {
   const title = topicWords(goal.title);
-  const purpose = topicWords(goal.purpose ?? '');
+  const rest = topicWords(`${goal.purpose ?? ''} ${(goal.tasks ?? []).map((task) => task.title).join(' ')}`);
   let score = 0;
   for (const word of topicWords(text)) {
     if (title.has(word)) score += 2;
-    else if (purpose.has(word)) score += 1;
+    else if (rest.has(word)) score += 1;
   }
   return score;
 }
+
+/**
+ * A pasted test failure or stack trace (prototype `WC_LOG`). Stricter than the prototype: a plain
+ * message of several lines is not a log, only one with a failure marker is.
+ */
+const LOG = /\b(?:FAIL|FAILED|Error:|Exception|Traceback|AssertionError|panicked)\b|[✕✗×]\s|^\s+at\s.+:\d+/m;
+
+/** The test or error a pasted log names: "FAIL tests/cart.spec.ts › cart badge…" → "cart badge…". */
+export function failureName(text: string): string {
+  const named = /›\s*([^\n›]+)/.exec(text)?.[1] ?? /\b(?:FAIL|FAILED)\s+([^\n]+)/.exec(text)?.[1] ?? /\b(?:\w*Error|\w*Exception):\s*([^\n]+)/.exec(text)?.[1];
+  const name = named?.trim() || 'the failure';
+  return name.length > 120 ? `${name.slice(0, 119).trimEnd()}…` : name;
+}
+
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
 
 /** "The pay button sits under the footer. Give it to checkout." → "The pay button sits under the footer". */
 export function proposalTitle(raw: string): string {
@@ -94,6 +111,18 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
   const answer = (): WorkspaceChatPlan => (near ? { kind: 'answer', goalId: near.id } : { kind: 'answer' });
   if (!text || CHATTER.test(text)) return { kind: 'answer' };
   // Questions, rules, setup and routines are the manager's to answer or set up (prototype `ask`/`status`/`routine`).
+  // A pasted failure: a goal that works on what it names takes it, else a quick task (prototype `wcProposal` `log`).
+  if (LOG.test(text)) {
+    const failure = failureName(text);
+    const owner = candidates(goals)
+      .map((goal) => ({ goal, score: goalScore(goal, `${failure} ${/\S+\.(?:spec|test)\.\w+/.exec(text)?.[0] ?? ''}`) }))
+      .filter((entry) => entry.score >= 2)
+      .sort((a, b) => b.score - a.score)[0]?.goal;
+    const investigate = `Investigate: ${cut(failure, 50)}`;
+    return owner
+      ? { kind: 'propose', proposalKind: 'add-to-goal', goalId: owner.id, goalTitle: owner.title, title: investigate, failure, reason: `“${cut(failure, 60)}” failed, and that goal works on it.` }
+      : { kind: 'propose', proposalKind: 'quick-task', title: investigate, failure, reason: 'No goal here covers it yet.' };
+  }
   if (QUESTION.test(text) || /\?\s*$/.test(text) || RULE.test(text) || CONNECT_REPO.test(text) || ROUTINE.test(text)) return answer();
 
   // A topic word of its title (activity words like "faster" or "keep" never count).

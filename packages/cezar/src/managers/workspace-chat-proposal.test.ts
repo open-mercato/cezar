@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closeReason, planWorkspaceChatMessage, proposalTitle } from './workspace-chat-proposal.ts';
+import { closeReason, failureName, planWorkspaceChatMessage, proposalTitle } from './workspace-chat-proposal.ts';
 
 const goals = [
   { id: 'checkout', title: 'Ship the checkout redesign', purpose: 'Customers check out on one page: coupon field, pay button and footer layout.', status: 'active' as const },
@@ -49,6 +49,20 @@ describe('planWorkspaceChatMessage', () => {
       kind: 'propose', proposalKind: 'pass-to-goal', goalId: 'search', goalTitle: 'Make search faster', title: 'For search, try caching the facet counts too',
     });
     expect(planWorkspaceChatMessage(goals, 'Search filters ignore the brand facet')).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'search' });
+  });
+
+  it('a pasted failure goes to the goal whose work it names, else a quick task (#uc=wcj-log)', () => {
+    const log = 'FAIL tests/cart.spec.ts › cart badge shows 0 after reload\n  Expected: 1\n  Received: 0\n    at tests/cart.spec.ts:42:18'
+    const green = { id: 'green', title: 'Keep main green', status: 'active' as const, tasks: [{ projectId: 'app', runId: 'n1', title: 'Nightly tests: cart badge failed', live: false }] }
+    expect(planWorkspaceChatMessage([...goals, green], log)).toMatchObject({
+      kind: 'propose', proposalKind: 'add-to-goal', goalId: 'green', title: 'Investigate: cart badge shows 0 after reload', failure: 'cart badge shows 0 after reload',
+      reason: '“cart badge shows 0 after reload” failed, and that goal works on it.',
+    });
+    expect(planWorkspaceChatMessage(goals, log)).toMatchObject({ proposalKind: 'quick-task', failure: 'cart badge shows 0 after reload', reason: 'No goal here covers it yet.' });
+    expect(planWorkspaceChatMessage(goals, "TypeError: Cannot read properties of undefined (reading 'id')\n    at render (src/app.tsx:12:5)")).toMatchObject({ failure: "Cannot read properties of undefined (reading 'id')" });
+    // Several plain lines are not a log.
+    expect(planWorkspaceChatMessage(goals, 'Bump vite\nin storefront\nplease')).not.toHaveProperty('failure');
+    expect(failureName('nothing named')).toBe('the failure');
   });
 
   it('a close names how many of its tasks still run, and that they are cancelled', () => {
