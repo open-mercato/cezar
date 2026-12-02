@@ -2393,6 +2393,14 @@ function hasResolvedRepository(stdout: string): boolean {
 }
 
 /**
+ * Dry runs mock GitHub. The try-my-data trial (`CEZ_TRIAL=1`, also a dry run) reads chip statuses for
+ * real with the user's own `gh`: read-only, and it is the user's own data (#2616).
+ */
+export function githubReadsMocked(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CEZ_DRY_RUN === '1' && env.CEZ_TRIAL !== '1';
+}
+
+/**
  * Route-facing reference status. Resolves the repo handle once, serves fresh cache entries,
  * queries only the misses, and degrades to `{ available: false, reason }` when `gh` or the handle
  * is unavailable — never a throw, never a 5xx.
@@ -2408,7 +2416,7 @@ export async function fetchGithubRefStatus(
 ): Promise<GithubRefStatusData> {
   const asPrs = sanitizeRefNumbers(input.prs);
   const asIssues = sanitizeRefNumbers(input.issues);
-  if (process.env.CEZ_DRY_RUN === '1') return mockGithubRefStatus(asPrs, asIssues);
+  if (githubReadsMocked()) return mockGithubRefStatus(asPrs, asIssues);
   const wanted = [...new Set([...asPrs, ...asIssues])];
 
   const resolved = { prs: {} as Record<number, ReferenceStatus>, issues: {} as Record<number, ReferenceStatus> };
