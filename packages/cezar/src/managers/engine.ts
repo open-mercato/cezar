@@ -63,7 +63,7 @@ import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { agentModelsLocked } from '../core/agent-model-policy.ts';
-import { askMarkerAttempted, describeAskIssues, parseAskCloseMarkers, parseAskMarkerResult, stripAskCloseMarkers, stripAskMarker, type AskCloseMarker } from '../core/ask.ts';
+import { askMarkerAttempted, askVisibleText, describeAskIssues, parseAskCloseMarkers, parseAskMarkerResult, stripAskCloseMarkers, stripAskMarker, type AskCloseMarker } from '../core/ask.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
 import { chooseTaskAgent, type AccountOption, type RoleRouting, type TaskAgentChoice } from './task-agent-choice.ts';
@@ -666,8 +666,11 @@ const reportKind = (fields: unknown): AttentionKind => {
 };
 
 /** A question always waits on the user, so it interrupts like an approval does. */
-const alertBody = ({ important, headline, ask, text }: Judged): string | undefined =>
-  important ? headline ?? onePlainLine(text) : ask ? 'Has a question for you' : undefined;
+/** An OS notification cannot paint chips: its `[[pr:…]]` markers read as the chip's words (`#12`). */
+export const alertBody = ({ important, headline, ask, text }: Pick<Judged, 'important' | 'headline' | 'ask' | 'text'>): string | undefined => {
+  const body = important ? headline ?? onePlainLine(text) : ask ? 'Has a question for you' : undefined;
+  return body === undefined ? undefined : askVisibleText(body);
+};
 
 /** The end of a task's assistant text, off its event file. Best effort: a task may have none. */
 function lastAssistantText(root: string, runId: string): string | undefined {
@@ -2112,7 +2115,7 @@ export class ManagerEngine {
     }, true);
     this.markReported(id, post.attentionKeys);
     this.emitChange(id);
-    if (post.headline) this.alert(id, written, post.headline, reportKind(post.fields));
+    if (post.headline) this.alert(id, written, askVisibleText(post.headline), reportKind(post.fields));
     return written;
   }
 
@@ -4617,7 +4620,7 @@ export class ManagerEngine {
     if (proposedLabel) this.deps.telemetry?.track('manager_action_proposed', proposedLabel);
     this.emitChange(id);
     // An approval always waits on the user, so it never needs the agent's judgement.
-    this.alert(id, message, `Needs your approval: ${describeAction(action)}`, 'approval');
+    this.alert(id, message, askVisibleText(`Needs your approval: ${describeAction(action)}`), 'approval');
     return { actionId: message.id, status: 'pending', ...(replaced.length ? { replaced } : {}), ...(alsoWaitingIn.length ? { alsoWaitingIn } : {}) };
   }
 

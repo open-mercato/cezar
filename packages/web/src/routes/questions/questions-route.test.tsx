@@ -701,6 +701,21 @@ describe('references on the Questions page (#2306)', () => {
     expect(chipsIn(group)).toHaveLength(0)
     expect(group.textContent).toContain('Merge alpha/12?')
   })
+
+  it('paints a task card’s explicit markers as chips, open and closed', async () => {
+    const relay = { header: '466 POST', question: 'Post the drafts from [[task:alpha/run1]] on [[pr:alpha/466]]?', options: [{ label: 'Comment only (recommended)' }, { label: 'Don’t post' }] }
+    data.open = [taskItem('ask_2', '466 POST', { questions: [relay] })]
+    data.closed = [taskItem('ask_3', '466 POST', { questions: [relay], closed: { reason: 'answered', at: new Date().toISOString(), answer: '466 POST: Comment only on [[pr:alpha/466]]' } })]
+    renderPage()
+    const group = await screen.findByRole('group', { name: '466 POST' })
+    await waitFor(() => expect(chipsIn(group)).toHaveLength(1))
+    expect(group.querySelector('[data-slot="manager-task-chip"]')).toBeTruthy()
+    expect(group.textContent).not.toContain('[[')
+    fireEvent.click(await screen.findByRole('button', { name: /Closed · 1/ }))
+    const row = document.querySelector('[data-slot="question-closed"]')!
+    await waitFor(() => expect(chipsIn(row)).toHaveLength(2))
+    expect(row.textContent).not.toContain('[[')
+  })
 })
 
 describe('question helpers', () => {

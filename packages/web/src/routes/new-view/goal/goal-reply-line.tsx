@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { actionTitle, handoffQuestion } from '@/lib/managers'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
+import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 
@@ -52,7 +53,7 @@ export function AskedLine({ decision }: { decision: Decision }) {
         : decision.action.type === 'handoff' ? handoffQuestion(decision.action) : actionTitle(decision.action)
   return (
     <p data-slot="goal-asked" data-decision={decision.id} id={`decision-${decision.id}`} className="text-center text-meta text-muted-foreground">
-      Asked you: <b className="font-semibold text-foreground">{what}</b> · in the reply box
+      Asked you: <b className="font-semibold text-foreground"><ManagerReferenceText text={what} /></b> · in the reply box
     </p>
   )
 }
@@ -196,13 +197,15 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
     const ask = decision.ask
     send = (text) => onAnswerAsk(decision, text)
     buttons = (
-      <AskForm
-        ask={{ id: decision.id, questions: ask.questions }}
-        ownerId={ownerId}
-        delivery={{ mode: 'live', isPending: false, send: async (text: string) => { try { await onAnswerAsk(decision, text); return undefined } catch (error) { return errorText(error) } } }}
-        asker="Your decision"
-        framed={false}
-      />
+      <ManagerAskText ask={ask}>
+        <AskForm
+          ask={{ id: decision.id, questions: ask.questions }}
+          ownerId={ownerId}
+          delivery={{ mode: 'live', isPending: false, send: async (text: string) => { try { await onAnswerAsk(decision, text); return undefined } catch (error) { return errorText(error) } } }}
+          asker="Your decision"
+          framed={false}
+        />
+      </ManagerAskText>
     )
   } else if (decision.kind === 'action') {
     const action = decision.action
@@ -249,8 +252,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         ) : null}
       </div>
       {sub}
-      {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{question}</p> : null}
-      {decision.kind === 'action' && decision.reason ? <p className="mb-[7px] text-ui leading-normal text-muted-foreground max-md:text-ui">{decision.reason}</p> : null}
+      {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
+      {decision.kind === 'action' && decision.reason ? <p className="mb-[7px] text-ui leading-normal text-muted-foreground max-md:text-ui"><ManagerReferenceText text={decision.reason} /></p> : null}
       {evidence ? <p className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</p> : null}
       <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
       <ReplyInput placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />

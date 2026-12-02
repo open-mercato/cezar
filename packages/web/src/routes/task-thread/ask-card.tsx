@@ -17,7 +17,9 @@ import { cn } from '@/lib/utils'
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 
 import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
-import { AskTextContext } from './ask-text'
+import { ManagerAskText } from '@/routes/manager/manager-reference'
+
+import { AskTextContext, PLAIN_ASK_TEXT } from './ask-text'
 import { ASK_MORE_INFO_ANSWER, AskAnswerSummary, askAnswerLines } from './ask-answer-summary'
 import {
   type AskQuestionAnswer,
@@ -69,6 +71,19 @@ function formatAnswer(question: UiAskQuestion, answer: AskQuestionAnswer): strin
  * to a compact summary.
  */
 export function AskCard({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
+  return <WithAskChips ask={ask}><AskCardBody ask={ask} run={run} /></WithAskChips>
+}
+
+/**
+ * Every question surface paints `[[task:…]]`/`[[pr:…]]` markers as the chat's chips; a host that
+ * already provides a renderer (a manager's card, with its own origin) keeps it.
+ */
+export function WithAskChips({ ask, children }: { ask: Pick<ThreadAsk, 'questions'>; children: ReactNode }) {
+  if (useContext(AskTextContext) !== PLAIN_ASK_TEXT) return children
+  return <ManagerAskText ask={ask}>{children}</ManagerAskText>
+}
+
+function AskCardBody({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   // Answered — by Send or by a free-form reply in the composer — so the held picks are spent.
   useEffect(() => {
     if (ask.resolved) forgetAskSelections(run.id, ask)
@@ -219,6 +234,7 @@ export function AskForm({
   }, [hash])
 
   return (
+    <WithAskChips ask={ask}>
     <div
       ref={card}
       data-slot="ask-card"
@@ -319,6 +335,7 @@ export function AskForm({
         </p>
       ) : null}
     </div>
+    </WithAskChips>
   )
 }
 
@@ -382,8 +399,8 @@ function AskQuestionBlock({
   return (
     <div role="group" aria-labelledby={questionId}>
       <div className="mb-0.5 flex items-center gap-2">
-        <span className="rounded-md bg-primary px-1.5 py-0.5 eyebrow text-primary-foreground">
-          {question.header}
+        <span data-slot="ask-header" className="rounded-md bg-primary px-1.5 py-0.5 eyebrow text-primary-foreground">
+          {text.render(question.header, 'option')}
         </span>
         {multiSelect ? (
           <span aria-hidden="true" className="ml-auto text-micro text-soft-foreground">select all that apply</span>
