@@ -13,7 +13,7 @@ import { MANAGER_BASH_FILTERS, MANAGER_TEXT_IN_FILES } from './bash-policy.ts';
 import { compileCodexRestrictedPolicy } from '../core/codex-restricted-policy.ts';
 import { CodexReadBroker } from '../core/codex-restricted-tools.ts';
 import { GoalsStore } from './goals-store.ts';
-import { ManagerEngine, managerWriteRules, type AutomationRunReport, type ManagerEngineDeps } from './engine.ts';
+import { ManagerEngine, managerWriteRules, type AutomationRunReport, type GoalRoutineRunReport, type ManagerEngineDeps } from './engine.ts';
 import { followupPrompt, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
 import { mergeWriteWorkspaceConfig } from '../workspace/config.ts';
 import { readColdRuns, type ManagerProjectSource } from './snapshot.ts';
@@ -4952,6 +4952,97 @@ describe('ManagerEngine', () => {
         expect(entry).toMatch(/^[a-z0-9_:+-]{1,40}$/);
         expect(entry).not.toMatch(/acme|secret|users|https|example|alpha/i);
       }
+    });
+  });
+
+  describe('goal routine reports (#uc=goal-routines)', () => {
+    const at = '2026-12-02T07:45:00.000Z';
+    const setup = async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Track personal tasks with daily briefs' }, at);
+      goals.linkRoutine(id, goal.id, { kind: 'automation', projectId: 'alpha', automationId: 'auto-1' }, at);
+      const report = (over: Partial<GoalRoutineRunReport> = {}): GoalRoutineRunReport => ({
+        managerId: id, goalId: goal.id, mode: 'post-result', projectId: 'alpha', automationId: 'auto-1', automationName: 'Daily notes brief',
+        runId: 'run-1', outcome: 'success', text: '# Brief\n\n- one\n- two\n- three\n- four\n- five', attentionKeys: [], ...over,
+      });
+      const posted = () => goals.allMessages(id, goal.id).filter((message): message is Extract<ManagerMessage, { kind: 'assistant' }> => message.kind === 'assistant');
+      return { goals, engine, id, goal, report, posted };
+    };
+
+    it('finds the goal a routine serves', async () => {
+      const { engine, id, goal } = await setup();
+      expect(engine.goalServing('alpha', 'auto-1')).toEqual({ managerId: id, goalId: goal.id });
+      expect(engine.goalServing('alpha', 'other')).toBeUndefined();
+    });
+
+    it('posts a condensed summary with the task chip in the goal chat, not the workspace chat, with no model turn', async () => {
+      const { engine, id, report, posted } = await setup();
+      expect(engine.reportGoalRoutineRun(report())).toBe('posted');
+      expect(posted()).toEqual([expect.objectContaining({
+        turn: 'job', jobName: 'Daily notes brief', streaming: false,
+        text: '**Daily notes brief**\nBrief\n- one\n- two\n- three\n…\n\n[[task:alpha/run-1]]',
+        automationReport: { projectId: 'alpha', automationId: 'auto-1', runId: 'run-1', outcome: 'success' },
+      })]);
+      expect(posted()[0]).not.toHaveProperty('important');
+      expect(assistants(id)).toEqual([]);
+      await settled(engine);
+      expect(backend.specs).toEqual([]);
+      expect(events.some((entry) => entry.event === 'manager-message' && (entry.data as { goalId?: string }).goalId !== undefined)).toBe(true);
+    });
+
+    it('posts each run once', async () => {
+      const { engine, report, posted } = await setup();
+      expect(engine.reportGoalRoutineRun(report())).toBe('posted');
+      expect(engine.reportGoalRoutineRun(report())).toBe('duplicate');
+      expect(posted()).toHaveLength(1);
+    });
+
+    it('marks a failure important and wakes the goal with it', async () => {
+      const { engine, report, posted } = await setup();
+      backend.scripts.push(say('Retrying it.'));
+      expect(engine.reportGoalRoutineRun(report({ outcome: 'failure', text: undefined, reason: 'Not logged in\nstack' }))).toBe('posted');
+      expect(posted()[0]).toMatchObject({ important: true, headline: 'Daily notes brief failed: Not logged in', text: '**Daily notes brief** failed: Not logged in\n\n[[task:alpha/run-1]]' });
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+      expect(backend.specs[0]?.userPrompt).toContain('routine "Daily notes brief" failed: [[task:alpha/run-1]]');
+      expect(posted().at(-1)?.text).toBe('Retrying it.');
+    });
+
+    it('marks a cancelled run important', async () => {
+      const { engine, report, posted } = await setup();
+      backend.scripts.push(say('Noted.'));
+      engine.reportGoalRoutineRun(report({ outcome: 'cancelled', text: undefined }));
+      expect(posted()[0]).toMatchObject({ important: true, headline: 'Daily notes brief was cancelled', text: '**Daily notes brief** was cancelled.\n\n[[task:alpha/run-1]]' });
+      await settled(engine);
+    });
+
+    it('wakes the goal for a success only when its last message asks something', async () => {
+      const { engine, report } = await setup();
+      backend.scripts.push(say('Answered.'));
+      engine.reportGoalRoutineRun(report({ runId: 'run-2', text: 'Done. Should I archive last week’s notes?' }));
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+      engine.reportGoalRoutineRun(report({ runId: 'run-3', text: 'Three notes filed.' }));
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+    });
+
+    it('silent posts nothing; failures only posts a failure and skips a success', async () => {
+      const { engine, report, posted } = await setup();
+      expect(engine.reportGoalRoutineRun(report({ mode: 'none', outcome: 'failure', reason: 'boom' }))).toBe('skipped');
+      expect(engine.reportGoalRoutineRun(report({ mode: 'notify-on-failure' }))).toBe('skipped');
+      expect(posted()).toEqual([]);
+      backend.scripts.push(say('Looking.'));
+      expect(engine.reportGoalRoutineRun(report({ mode: 'notify-on-failure', outcome: 'failure', reason: 'boom' }))).toBe('posted');
+      expect(posted()[0]).toMatchObject({ important: true });
+      await settled(engine);
+    });
+
+    it('answers gone when the goal no longer exists', async () => {
+      const { engine, report } = await setup();
+      expect(engine.reportGoalRoutineRun(report({ goalId: 'missing' }))).toBe('gone');
     });
   });
 

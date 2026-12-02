@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationDefinition } from '@open-mercato/cezar-contract';
 import type { RunRecord, RunStore } from '../runs/store.ts';
-import type { AutomationRunReport } from './engine.ts';
-import { finalAssistantText, watchAutomationReports } from './automation-reports.ts';
+import type { AutomationRunReport, GoalRoutineRunReport } from './engine.ts';
+import { condenseRunText, finalAssistantText, runAsksForAction, watchAutomationReports } from './automation-reports.ts';
 
 describe('automation reports', () => {
   let dataDir: string;
@@ -68,5 +68,60 @@ describe('automation reports', () => {
     await vi.waitFor(() => expect(unlink).toHaveBeenCalledWith('a1'));
     off();
     expect(store.listenerCount('run')).toBe(0);
+  });
+
+  it('routes a goal routine to its goal: summary by default, a saved choice kept, cancels and manual runs too', async () => {
+    const store = Object.assign(new EventEmitter(), { listRuns: () => [] }) as unknown as RunStore;
+    const goalReports: GoalRoutineRunReport[] = [];
+    const workspace: AutomationRunReport[] = [];
+    const definitions: Record<string, AutomationDefinition> = {
+      fresh: { id: 'fresh', name: 'Daily notes brief' } as AutomationDefinition,
+      quiet: { id: 'quiet', name: 'Quiet', report: { managerId: 'm1', mode: 'none' } } as AutomationDefinition,
+      plain: { id: 'plain', name: 'Plain', report: { managerId: 'm1', mode: 'post-result' } } as AutomationDefinition,
+    };
+    writeFileSync(join(dataDir, 'runs', 'r1.ndjson'), `${JSON.stringify({ type: 'text', text: 'Filed 3 notes.\nCEZ:DONE' })}\n`);
+    const off = watchAutomationReports({
+      projectId: () => 'alpha',
+      dataDir,
+      store,
+      automation: (id) => definitions[id],
+      report: (input) => { workspace.push(input); return 'posted'; },
+      goalOf: (projectId, automationId) => (projectId === 'alpha' && automationId !== 'plain' ? { managerId: 'm1', goalId: 'daily' } : undefined),
+      reportGoal: (input) => { goalReports.push(input); return 'posted'; },
+      unlink: vi.fn(),
+      enabled: () => true,
+    });
+    const trigger = (automationId: string, kind: 'schedule' | 'manual' = 'schedule'): Partial<RunRecord> => ({ automationTrigger: { automationId, automationRevision: 1, receiptId: 'r', trigger: kind, occurrenceAt: '' } });
+    const settle = (id: string, status: RunRecord['status'], automationId: string, kind?: 'schedule' | 'manual') => {
+      store.emit('run', { id, status: 'running', ...trigger(automationId, kind) } as RunRecord);
+      store.emit('run', { id, status, finishedAt: '2026-12-02T07:50:00.000Z', ...trigger(automationId, kind) } as RunRecord);
+    };
+    settle('r1', 'review', 'fresh', 'manual');
+    settle('r2', 'cancelled', 'fresh');
+    settle('r3', 'done', 'quiet');
+    settle('r4', 'cancelled', 'plain');
+    settle('r5', 'done', 'plain');
+    await vi.waitFor(() => expect(goalReports).toHaveLength(3));
+    await vi.waitFor(() => expect(workspace).toHaveLength(1));
+    expect(goalReports.map(({ runId, goalId, mode, outcome, text }) => ({ runId, goalId, mode, outcome, text }))).toEqual([
+      { runId: 'r1', goalId: 'daily', mode: 'post-result', outcome: 'success', text: 'Filed 3 notes.' },
+      { runId: 'r2', goalId: 'daily', mode: 'post-result', outcome: 'cancelled', text: undefined },
+      { runId: 'r3', goalId: 'daily', mode: 'none', outcome: 'success', text: undefined },
+    ]);
+    // A routine no goal links keeps the workspace report, and a cancel there stays unreported.
+    expect(workspace.map(({ runId }) => runId)).toEqual(['r5']);
+    off();
+  });
+
+  it('condenses a run to a few lines and spots an ask', () => {
+    expect(condenseRunText('## Today\n\n```\ncode\n```\n- a\n- b')).toBe('Today\n- a\n- b');
+    expect(condenseRunText('1\n2\n3\n4\n5')).toBe('1\n2\n3\n4\n…');
+    expect(condenseRunText(`${'x'.repeat(200)}`)).toBe(`${'x'.repeat(159)}…`);
+    expect(condenseRunText('  \n')).toBeUndefined();
+    expect(runAsksForAction('Filed 3 notes.')).toBe(false);
+    expect(runAsksForAction('Should I archive them?')).toBe(true);
+    expect(runAsksForAction('Action required: renew the token.')).toBe(true);
+    expect(runAsksForAction('Please confirm the new folder.')).toBe(true);
+    expect(runAsksForAction(undefined)).toBe(false);
   });
 });
