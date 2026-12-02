@@ -5,6 +5,7 @@ import { Link, useNavigate } from 'react-router'
 import { useCreateManager } from '@/api/managers'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   useApplySort,
   useDropSort,
@@ -487,20 +488,20 @@ function SortReview({ proposal, plan, onApplied }: { proposal: MigrationProposal
                     <span className="srt-tools">
                       <button type="button" className="tbtn" onClick={() => setRenaming({ id: g.id, title: g.title })} data-slot={`sort-ren-${g.id}`}>Rename</button>
                       {draft.length > 1 ? (
-                        <select
-                          className="sel"
+                        <Select
                           value=""
-                          onChange={(e) => {
-                            if (!e.target.value) return
-                            setOpen(new Set(open).add(e.target.value))
-                            commit(mergeGoal(draft, g.id, e.target.value))
+                          onValueChange={(to) => {
+                            setOpen(new Set(open).add(to))
+                            commit(mergeGoal(draft, g.id, to))
                           }}
-                          aria-label={`Merge ${g.title} into`}
-                          data-slot={`sort-merge-${g.id}`}
                         >
-                          <option value="">Merge into…</option>
-                          {draft.filter((x) => x.id !== g.id).map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
-                        </select>
+                          <SelectTrigger size="sm" className="max-w-[140px] text-label" aria-label={`Merge ${g.title} into`} data-slot={`sort-merge-${g.id}`}>
+                            <SelectValue placeholder="Merge into…" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {draft.filter((x) => x.id !== g.id).map((x) => <SelectItem key={x.id} value={x.id}>{x.title}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
                       ) : null}
                     </span>
                   </>
@@ -552,9 +553,14 @@ function SortRow({ item, notSure, goalId, goals, onMove, phone }: { item: SortIt
         {item.prNumber ? <> <ReferenceChip reference={{ kind: 'PR', number: item.prNumber }} taskTitle={item.title} compact {...(item.projectId ? { projectId: item.projectId } : {})} className="align-middle" /></> : null}
         {notSure ? <span className="srt-ns" title="The AI is not sure this belongs here; move it if it does not">not sure</span> : null}
       </span>
-      <select className="sel" value={goalId} onChange={(e) => onMove(e.target.value)} aria-label={`Move ${item.title}`} style={phone ? { maxWidth: 140 } : undefined}>
-        {goals.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
-      </select>
+      <Select value={goalId} onValueChange={onMove}>
+        <SelectTrigger size="sm" className={phone ? 'max-w-[140px] text-label' : 'max-w-[210px] text-label'} aria-label={`Move ${item.title}`}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {goals.map((g) => <SelectItem key={g.id} value={g.id}>{g.title}</SelectItem>)}
+        </SelectContent>
+      </Select>
     </div>
   )
 }

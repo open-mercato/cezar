@@ -1,5 +1,5 @@
 /* F7 onboarding, taken from the prototype's CSS (manager-goals-desktop.html: .firstrun, .fr-*, .frc,
-   .frp, .ob-*, .agx*, .ag-*, .btn, .seg, .sel, .inp). Scoped under .nvob so none of it
+   .frp, .ob-*, .agx*, .ag-*, .btn, .seg, .inp). Scoped under .nvob so none of it
    reaches Classic or the rest of the new view. Variables are the cockpit's own tokens. */
 .nvob{position:relative;display:flex;flex-direction:column;min-height:100%;font-size:14px;line-height:1.5;color:var(--foreground)}
 .nvob *{box-sizing:border-box}
@@ -34,7 +34,6 @@
 .nvob .seg{display:inline-flex;border:1px solid var(--border);border-radius:9px;padding:2px;background:var(--card);gap:2px}
 .nvob .seg button{border:0;background:transparent;padding:3px 9px;border-radius:7px;font-size:12px;font-weight:500;color:var(--muted-foreground);cursor:pointer;white-space:nowrap}
 .nvob .seg button[aria-pressed="true"]{background:var(--muted);color:var(--foreground)}
-.nvob .sel{height:28px;border:1px solid var(--border);border-radius:8px;background:var(--background);padding:0 8px;font-size:12.5px;color:var(--foreground)}
 .nvob .inp{width:100%;height:38px;border:1px solid var(--border);border-radius:10px;background:var(--background);padding:0 12px;outline:none;font-size:14.5px;color:var(--foreground)}
 .nvob .inp:focus{border-color:var(--ring)}
 .nvob .inp:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--ring) 35%,transparent)}
@@ -90,7 +89,6 @@
 .nvob .frc-k{white-space:nowrap}
 .nvob.is-phone .frc-k{display:none}
 .nvob .fr-using{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;color:var(--muted-foreground);border:1px solid var(--border);border-radius:999px;padding:0 4px 0 10px;height:30px;background:var(--background);min-width:0}
-.nvob .fr-agent{border:0;background:transparent;font:inherit;font-size:13px;color:var(--foreground);height:28px;padding:0 4px;cursor:pointer;outline:none;max-width:240px;min-width:0}
 .nvob .fr-using:focus-within{border-color:var(--ring);box-shadow:0 0 0 2px color-mix(in srgb,var(--ring) 35%,transparent)}
 .nvob .fr-l{font-size:12.5px;color:var(--soft-foreground);margin:14px 0 8px}
 .nvob .fr-l .cnt{margin-left:6px}
@@ -106,7 +104,6 @@
 .nvob .frp.on .cbx{background:var(--violet);border-color:var(--violet);color:var(--primary-foreground)}
 .nvob .frp-c{display:flex;align-items:center;gap:8px;flex:none}
 .nvob.is-phone .frp-c{padding:0 0 6px 26px;flex-wrap:wrap}
-.nvob .fr-br{font:12px var(--font-mono,ui-monospace,monospace);max-width:160px}
 .nvob .frp.add{gap:12px}
 .nvob .frp.add .tbtn{font-size:13px}
 .nvob .frp.found .frp-pick{color:var(--muted-foreground)}
