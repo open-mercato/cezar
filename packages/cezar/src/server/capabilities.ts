@@ -181,9 +181,9 @@ export function isLoopbackHostHeader(host: string | null | undefined): boolean {
 }
 
 /** A loopback or link-local origin: the machine itself, which a hosted viewer's app is never on. */
-export function isLocalOrigin(origin: string): boolean {
-  const hostname = normalizeHostname(new URL(origin).host);
-  return isLoopbackName(hostname) || /^169\.254\./.test(hostname) || /^fe[89ab][0-9a-f]:/i.test(hostname);
+export function isLocalOrigin(origin: URL): boolean {
+  const hostname = normalizeHostname(origin.hostname);
+  return isLoopbackName(hostname) || /^(169\.254\.|fe[89ab][0-9a-f]:|0:0:0:0:0:ffff:a9fe:)/i.test(hostname);
 }
 
 /**

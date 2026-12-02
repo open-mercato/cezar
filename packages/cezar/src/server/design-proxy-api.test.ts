@@ -142,11 +142,15 @@ describe('the hosted picker route', () => {
     ['an origin with credentials', q('https://user:pw@app.example.com', COCKPIT)],
     ['a non-canonical (uppercase) origin', q('https://App.Example.com', COCKPIT)],
     ['a non-http scheme', q('ftp://app.example.com', COCKPIT)],
+    ['an upstream port outside the valid range', q(`${UP}:65536`, COCKPIT)],
+    ['a malformed IPv6 parent', q(UP, 'https://[a]')],
+    ['a parent with an explicit default port', q(UP, `${COCKPIT}:443`)],
     ['a parent with a query', q(UP, `${COCKPIT}?x=1`)],
     ['no parent', q(UP)],
     ['more than four parents', q(UP, ...[1, 2, 3, 4, 5].map((n) => `https://c${n}.example.com`))],
     ['a loopback upstream', q('http://localhost:3000', COCKPIT)],
     ['a link-local upstream', q('http://169.254.169.254', COCKPIT)],
+    ['an IPv4-mapped link-local upstream', q('http://[::ffff:a9fe:a9fe]', COCKPIT)],
     ['an upstream that is a parent', q(COCKPIT, COCKPIT)],
   ])('refuses %s with 400', async (_name, query) => {
     const res = await get(query);
@@ -154,8 +158,8 @@ describe('the hosted picker route', () => {
     expect(await res.json()).toEqual({ error: expect.any(String) });
   });
 
-  it("refuses an upstream equal to the request's own Host", async () => {
-    const res = await get(q(UP, COCKPIT), { host: new URL(UP).host });
+  it.each(['', ':443'])("refuses an upstream equal to the request's own Host (port %s)", async (port) => {
+    const res = await get(q(UP, COCKPIT), { host: new URL(UP).host + port });
     expect(res.status).toBe(400);
   });
 

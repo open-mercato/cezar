@@ -4062,10 +4062,16 @@ export function createAppParts(deps: ServerDeps) {
         return c.json({ error: 'Design Mode is not hosted on this cockpit' }, 409);
       }
       const { upstream, parent } = c.req.valid('query');
+      // The portable contract checks the shape. Match the browser's canonical origins here.
+      if (![upstream, ...parent].every((origin) => URL.canParse(origin) && new URL(origin).origin === origin)) {
+        return c.json({ error: 'expected canonical http(s) origins' }, 400);
+      }
       const host = c.req.header('host');
-      const refused = new Set([...parent, ...(host ? [`http://${host}`, `https://${host}`] : [])]);
-      if (refused.has(upstream)) return c.json({ error: 'upstream is this cockpit' }, 400);
-      if (isLocalOrigin(upstream)) return c.json({ error: 'upstream must be a public address' }, 400);
+      const requestOrigins = host ? [`http://${host}`, `https://${host}`] : [];
+      if (parent.includes(upstream) || requestOrigins.some((origin) => URL.canParse(origin) && new URL(origin).origin === upstream)) {
+        return c.json({ error: 'upstream is this cockpit' }, 400);
+      }
+      if (isLocalOrigin(new URL(upstream))) return c.json({ error: 'upstream must be a public address' }, 400);
       return c.body(pickerScript({ parentOrigins: parent, upstreamOrigin: upstream }), 200, {
         'content-type': 'application/javascript; charset=utf-8',
         'cache-control': 'no-store',
