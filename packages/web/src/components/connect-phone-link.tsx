@@ -54,6 +54,9 @@ function PhoneGlyph({ state }: { state: PhoneIconState }) {
  */
 export function ConnectPhoneLink({ onNavigate, icon = false }: { onNavigate?: () => void; icon?: boolean }) {
   const data = usePhoneList()
+  const trial = useHealth().data?.capabilities.trial === true
+  // The trial copy runs with CEZ_RELAY=0 (it must not take over the real phone link): keep the icon, explain.
+  if (icon && trial && data === undefined) return <TrialPhoneIcon />
   if (data?.phones.length !== 0) return null
   // No phone, no socket: only a removal still owed to the relay can light the dot here.
   const indicator = relayIndicator(data)
@@ -87,6 +90,22 @@ export function ConnectPhoneLink({ onNavigate, icon = false }: { onNavigate?: ()
       </span>
       Connect your phone
     </Link>
+  )
+}
+
+function TrialPhoneIcon() {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" data-slot="connect-phone-link" data-trial="true" aria-label="Your phone" title="Your phone" className="relative size-8 shrink-0 text-muted-foreground hover:bg-muted hover:text-foreground">
+          <SmartphoneIcon className="size-4" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="end" data-slot="trial-phone-note" className="w-72 max-w-[calc(100vw-2rem)] p-3 text-ui">
+        <p className="font-medium text-foreground">Your phone pairs with your real cezar</p>
+        <p className="mt-1 text-muted-foreground">This trial copy keeps phone pairing off, so it never takes over your phone’s connection. Pair, or check the phone, from your real cezar.</p>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
