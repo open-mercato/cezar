@@ -20,7 +20,7 @@ import type { CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
-import { ASK_EVERY, REPORT_WORDS, TASK_EVERY, askEvery, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
+import { ASK_EVERY, REPORT_WORDS, TASK_EVERY, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
 import { workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { editableWhen, everyText, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
@@ -384,63 +384,83 @@ function WorkflowFacts({ workflow }: { workflow: WorkflowCatalogEntry }) {
   )
 }
 
-/** A run is a task: the shared task-state dot (`TaskStateDot`); "nothing to do" is a finished run. */
+/** A run is a task: the shared task-state dot (`TaskStateDot`); a quiet check gets `QuietDot`, never a green one. */
 const RUN_STATE: Record<RoutineRun['state'], TaskState> = { done: 'done', nothing: 'done', cancelled: 'cancelled', failed: 'failed', running: 'in_progress', queued: 'queued' }
 
-/** The runs, each saying where its result went and opening it (scenario `run-dest`). */
+/** The strip's muted mark for a check that started nothing. */
+const QuietDot = () => <span className="mx-[3px] inline-block size-1.5 shrink-0 rounded-full bg-soft-foreground/45" aria-hidden="true" />
+
+/** The runs, each saying where its result went and opening it (scenario `run-dest`); quiet checks fold into one line. */
 function Runs({ routine, workspace }: { routine: Routine; workspace: ManagerSummary }) {
   const [open, setOpen] = useState<string | null>(null)
-  const runs = routine.runs.slice(0, 8)
+  const [showQuiet, setShowQuiet] = useState(false)
+  const listed = distinctRuns(routine.runs)
+  const hasQuiet = listed.some(isQuiet)
+  const log = runLog(listed, showQuiet, showQuiet ? 30 : 8)
+  const runs = log.flatMap((entry) => (entry.kind === 'run' ? [entry.run] : []))
   // A run's `#91` and `[[pr:…]]` resolve against the project it ran in, else the workspace's (the chat's rule).
   const registry = useProjects().data?.projects
   const scope = routine.source.kind === 'automation' ? [routine.source.projectId] : workspace.connectedProjectIds
   const projects = useMemo(() => (registry ?? []).filter((project) => scope.includes(project.id)), [registry, scope.join('\n')])
   const origin = { id: workspace.id, name: workspace.name }
   const words = (text: string) => <ManagerReferenceText text={text} origin={origin} />
+  const row = (run: RoutineRun) => (
+    <div key={run.id} className="border-t border-border last:border-b">
+      {/* The toggle covers the row from behind, so the summary's chips stay links of their own. */}
+      <div className="relative flex items-center gap-2 pr-0.5 hover:bg-muted">
+        <button type="button" onClick={() => setOpen(open === run.id ? null : run.id)} aria-expanded={open === run.id} aria-label={`${when(run.at)} · ${run.text}`} className="absolute inset-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" />
+        <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-2.5 px-0.5 py-2 text-left text-ui [&_a]:pointer-events-auto">
+          {isQuiet(run) ? <QuietDot /> : <TaskStateDot state={RUN_STATE[run.state]} />}
+          <span className="min-w-[92px] shrink-0 text-xs text-muted-foreground">{when(run.at)}</span>
+          <span className={cn('min-w-0 flex-1 truncate', isQuiet(run) && 'text-muted-foreground')}>
+            {run.said ? words(run.said) : run.text}
+            {isQuiet(run) ? null : <span className="block truncate text-xs text-muted-foreground">{run.dest.reference ? (run.dest.reference.kind === 'PR' ? 'Pull request' : 'Issue') : run.dest.label}</span>}
+          </span>
+        </div>
+        {run.dest.reference && !mentions(run.said ?? run.text, run.dest.reference.number) ? <span className="relative z-10 inline-flex"><RunReferenceChip reference={run.dest.reference} title={routine.title} /></span> : null}
+      </div>
+      {open === run.id ? (
+        <div className="pb-2.5 pl-7 text-meta text-muted-foreground">
+          {run.why ? <p className="mb-1.5">{run.said ? words(run.said) : run.why}</p> : null}
+          {run.dest.extra?.length ? (
+            <p className="mb-1.5 flex flex-wrap gap-1.5">
+              {run.dest.extra.map((ref, index) => ref.reference ? <RunReferenceChip key={index} reference={ref.reference} title={routine.title} /> : ref.to ? <Link key={index} to={ref.to} className="rounded-full border border-border px-2 text-xs hover:bg-muted">{ref.label}</Link> : ref.href ? <a key={index} href={ref.href} target="_blank" rel="noreferrer" className="rounded-full border border-border px-2 text-xs hover:bg-muted">{ref.label}</a> : <span key={index} className="rounded-full border border-border px-2 text-xs">{ref.label}</span>)}
+            </p>
+          ) : null}
+          {run.dest.to ? (
+            <Button size="sm" variant="ghost" asChild><Link to={run.dest.to}>{run.dest.openLabel ?? 'Open it'}<ChevronRightIcon aria-hidden="true" /></Link></Button>
+          ) : run.dest.href ? (
+            <Button size="sm" variant="ghost" asChild><a href={run.dest.href} target="_blank" rel="noreferrer">{run.dest.openLabel ?? 'Open it'}<ExternalLinkIcon aria-hidden="true" /></a></Button>
+          ) : <p>{routine.report === 'silent' ? 'This routine stays silent; the result is only here.' : 'Nothing to open for this run.'}</p>}
+        </div>
+      ) : null}
+    </div>
+  )
   return (
     <ManagerProjectsContext.Provider value={projects}>
     <div data-slot="routine-runs">
-      <h4 className="mb-1 flex items-center gap-1 text-ui font-semibold">Runs <TaskStateLegendButton /></h4>
+      <h4 className="mb-1 flex items-center gap-1 text-ui font-semibold">
+        Runs <TaskStateLegendButton />
+        {hasQuiet ? (
+          <Button size="sm" variant="ghost" className="ml-auto h-6 px-1.5 text-xs font-normal text-muted-foreground" aria-pressed={showQuiet} onClick={() => setShowQuiet(!showQuiet)}>
+            {showQuiet ? 'Hide quiet checks' : 'Show quiet checks'}
+          </Button>
+        ) : null}
+      </h4>
       {routine.runs.length ? (
         <>
           <p className="mb-1 text-meta text-muted-foreground">{weekLine(routine)}</p>
-          <div className="mb-2"><RunStrip states={routine.runs.slice(0, 30).reverse().map((run) => run.state)} /></div>
+          <div className="mb-2"><RunStrip states={listed.slice(0, 30).reverse().map((run) => run.state)} /></div>
         </>
       ) : null}
-      {runs.length === 0 ? <p className="text-meta text-muted-foreground">Not run yet.</p> : (
+      {log.length === 0 ? <p className="text-meta text-muted-foreground">Not run yet.</p> : (
       <ReferenceStatusProvider requests={runReferenceRequests(runs)}>
-      {runs.map((run) => (
-        <div key={run.id} className="border-t border-border last:border-b">
-          {/* The toggle covers the row from behind, so the summary's chips stay links of their own. */}
-          <div className="relative flex items-center gap-2 pr-0.5 hover:bg-muted">
-            <button type="button" onClick={() => setOpen(open === run.id ? null : run.id)} aria-expanded={open === run.id} aria-label={`${when(run.at)} · ${run.text}`} className="absolute inset-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" />
-            <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-2.5 px-0.5 py-2 text-left text-ui [&_a]:pointer-events-auto">
-              <TaskStateDot state={RUN_STATE[run.state]} {...(run.state === 'nothing' ? { label: 'Done · nothing to do' } : {})} />
-              <span className="min-w-[92px] shrink-0 text-xs text-muted-foreground">{when(run.at)}</span>
-              <span className="min-w-0 flex-1 truncate">
-                {run.said ? words(run.said) : run.text}
-                <span className="block truncate text-xs text-muted-foreground">{run.dest.reference ? (run.dest.reference.kind === 'PR' ? 'Pull request' : 'Issue') : run.dest.label}</span>
-              </span>
-            </div>
-            {run.dest.reference && !mentions(run.said, run.dest.reference.number) ? <span className="relative z-10 inline-flex"><RunReferenceChip reference={run.dest.reference} title={routine.title} /></span> : null}
-          </div>
-          {open === run.id ? (
-            <div className="pb-2.5 pl-7 text-meta text-muted-foreground">
-              {run.why ? <p className="mb-1.5">{run.said ? words(run.said) : run.why}</p> : null}
-              {run.dest.extra?.length ? (
-                <p className="mb-1.5 flex flex-wrap gap-1.5">
-                  {run.dest.extra.map((ref, index) => ref.reference ? <RunReferenceChip key={index} reference={ref.reference} title={routine.title} /> : ref.to ? <Link key={index} to={ref.to} className="rounded-full border border-border px-2 text-xs hover:bg-muted">{ref.label}</Link> : ref.href ? <a key={index} href={ref.href} target="_blank" rel="noreferrer" className="rounded-full border border-border px-2 text-xs hover:bg-muted">{ref.label}</a> : <span key={index} className="rounded-full border border-border px-2 text-xs">{ref.label}</span>)}
-                </p>
-              ) : null}
-              {run.dest.to ? (
-                <Button size="sm" variant="ghost" asChild><Link to={run.dest.to}>{run.dest.openLabel ?? 'Open it'}<ChevronRightIcon aria-hidden="true" /></Link></Button>
-              ) : run.dest.href ? (
-                <Button size="sm" variant="ghost" asChild><a href={run.dest.href} target="_blank" rel="noreferrer">{run.dest.openLabel ?? 'Open it'}<ExternalLinkIcon aria-hidden="true" /></a></Button>
-              ) : <p>{routine.report === 'silent' ? 'This routine stays silent; the result is only here.' : 'Nothing to open for this run.'}</p>}
-            </div>
-          ) : null}
-        </div>
-      ))}
+      {log.map((entry) => entry.kind === 'quiet' ? (
+        <p key={`quiet:${entry.lastAt}`} data-slot="routine-quiet-checks" className="flex items-center gap-2.5 border-t border-border px-0.5 py-1.5 text-xs text-muted-foreground last:border-b">
+          <QuietDot />
+          {entry.count} quiet {entry.count === 1 ? 'check' : 'checks'} · last {when(entry.lastAt)}
+        </p>
+      ) : row(entry.run))}
       </ReferenceStatusProvider>
       )}
     </div>
