@@ -12,7 +12,8 @@ import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } f
 import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
 import { createPrEndMemory, prEndLookup, type PrEndMemory } from '../attention/pr-ends.ts';
 import { createAttentionAnnouncer, createAttentionService } from '../attention/service.ts';
-import { deleteExpiredArchivedInputSchema, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
+import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
+import { bulkArchive, bulkCancel, bulkDelete, waitUntilIdle, type BulkRunDeps } from './bulk-runs.ts';
 import { deleteExpiredArchivedTasks } from '../runs/archived-cleanup.ts';
 import {
   trackerWatchInputSchema, trackerWatchParamsSchema, trackerWatchQuerySchema,
@@ -670,6 +671,12 @@ async function legacyWorktreeMutation<T>(project: ProjectContext, runId: string,
   if (await legacyLifecycleGate(project, runId)) throw new Error(LIFECYCLE_ENDPOINT_REQUIRED);
   // Unconfigured projects retain their original path without requiring writable lifecycle state.
   return withWorktreeMutation(project, runId, mutate);
+}
+
+async function removeTaskWorktree(repoRoot: string, { worktreePath, branch }: Pick<RunRecord, 'worktreePath' | 'branch'>): Promise<void> {
+  if (!worktreePath) return;
+  await removeWorktree(repoRoot, worktreePath, branch);
+  if (existsSync(worktreePath)) throw new Error('Worktree removal did not complete');
 }
 
 // ---- project-scoped routing (multi-project spec, step 2.2) -----------------
@@ -3567,7 +3574,8 @@ export function createAppParts(deps: ServerDeps) {
         );
       }
 
-      const active = activeRunCount(id);
+      const { live, stranded } = activeRuns(id, entry.root);
+      const active = live.length;
       if (active > 0) {
         return c.json(
           {
@@ -3596,6 +3604,15 @@ export function createAppParts(deps: ServerDeps) {
       trackerWatches.invalidateProject(entry.root);
       // Its terminals live in the app-level registry, which no project route reaches once it is gone.
       for (const run of contexts.peek(id)?.store.listRuns() ?? []) stopTaskProcesses(run.id);
+      // dispose() leaves providers alive on purpose; a stranded run's agent must not outlive its folder.
+      for (const run of stranded) {
+        try {
+          if (!contexts.peek(id)?.manager.cancel(run.id)) console.error(`[cez] could not cancel stranded run ${run.id.slice(0, 8)} while removing project ${id}`);
+        } catch (err) {
+          // Best effort: the registry row is already gone.
+          console.error(`[cez] could not cancel stranded run ${run.id.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       stopTaskProcesses(projectTerminalOwner(entry.root));
       contexts.dispose(id);
       workspaceEvents.emit('project-removed', { id });
@@ -3935,11 +3952,23 @@ export function createAppParts(deps: ServerDeps) {
    * directories, and a stale `running` row left by a crashed process would
    * become a 409 the user could never clear.
    */
-  const activeRunCount = (projectId: string): number => {
+  const activeRuns = (projectId: string, root: string): { live: RunRecord[]; stranded: RunRecord[] } => {
     const ctx = contexts.peek(projectId);
-    if (!ctx) return 0;
-    // An idle park has no agent process to strand.
-    return ctx.store.listRuns().filter((run) => ACTIVE_RUN_STATUSES.has(run.status) && !isIdleParked(run)).length;
+    const live: RunRecord[] = [];
+    const stranded: RunRecord[] = [];
+    if (!ctx) return { live, stranded };
+    const rootGone = !existsSync(root);
+    for (const run of ctx.store.listRuns()) {
+      // An idle park has no agent process to strand.
+      if (!ACTIVE_RUN_STATUSES.has(run.status) || isIdleParked(run)) continue;
+      // Deleted from disk under a live run: nothing is left to protect, and it can never finish.
+      // A queued run's missing worktree is restored at dequeue (reclaim, retention.ts), so it is not stranded.
+      const worktreeGone = run.status !== 'queued' && !run.worktreeReclaimedAt
+        && run.worktreePath !== undefined && !existsSync(run.worktreePath);
+      if (rootGone || worktreeGone) stranded.push(run);
+      else live.push(run);
+    }
+    return { live, stranded };
   };
 
   // Workspace-level by design: update state spans project and global installs,
@@ -5545,6 +5574,54 @@ export function createAppParts(deps: ServerDeps) {
     return c.body(body, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
   };
 
+  /** Archive one run (the single route's `archived: true` path, and bulk archive's). */
+  const archiveRun = (project: ProjectContext, id: string): RunRecord | undefined => {
+    const { store, manager } = project;
+    // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
+    const retiresQuestion = store.getRun(id)?.awaitingAnswerSince !== undefined;
+    const run = store.setArchived(id, true);
+    if (!run) return undefined;
+    stopTaskProcesses(id);
+    manager.reclaimWorktreesOf([id]);
+    if (retiresQuestion) manager.notifyQuestionRetired?.(id);
+    return run;
+  };
+
+  /** `DELETE /runs/:id` without the HTTP: refuses an active or unknown run; throws a lifecycle error. */
+  const deleteRunRecord = async (
+    project: ProjectContext, id: string,
+  ): Promise<{ code: 200; status: RunRecord['status'] } | { code: 404 | 409; error: string }> => {
+    const { root: repoRoot, store, manager, dataDir } = project;
+    if (manager.isActive(id)) return { code: 409, error: 'run is active — cancel it first' };
+    const run = store.getRun(id);
+    if (!run) return { code: 404, error: 'not found' };
+    const inUse = await worktreeRemovalBlocker(id, run.worktreePath);
+    if (inUse) return { code: 409, error: inUseRefusal(inUse) };
+    // Delete cleans up after itself: worktree + branch go with the run (spec 006), and so do its terminals.
+    return legacyWorktreeMutation(project, id, async () => {
+      stopTaskProcesses(id);
+      await removeTaskWorktree(repoRoot, run);
+      // Layouts go with the task, and only with it — archiving keeps them (spec §5.3).
+      deleteRunLayouts(dataDir, id);
+      const deleted = store.deleteRun(id);
+      // The run's `refs/cezar/pr/<n>` goes with the last run that needed it (Phase 3).
+      if (deleted && run.prHead) await manager.sweepPrHeadRefs();
+      return deleted ? { code: 200 as const, status: run.status } : { code: 404 as const, error: 'not found' };
+    });
+  };
+
+  const bulkRunDeps = (project: ProjectContext): BulkRunDeps => ({
+    exists: (id) => project.store.getRun(id) !== undefined,
+    isActive: (id) => project.manager.isActive(id),
+    cancel: (id) => project.manager.cancel(id),
+    archive: (id) => { archiveRun(project, id); },
+    remove: async (id) => {
+      const result = await deleteRunRecord(project, id);
+      return result.code === 200 ? { ok: true } : { error: result.error };
+    },
+    waitIdle: (id) => waitUntilIdle(() => project.manager.isActive(id)),
+  });
+
   // ---- chained family: runs lifecycle + artifacts (project-scoped) ----
   const runsRoutes = new Hono<ProjectApiEnv>()
     // `workflowDef` is ~1.3 MB per run; the list leaves it out (`?full=1` opts back in, GET /runs/:id is always complete).
@@ -5596,8 +5673,37 @@ export function createAppParts(deps: ServerDeps) {
     // sweep above, and under the same registration-order guard.
     .post('/runs/read-all', (c) => c.json({ read: c.get('project').store.markAllRead() }))
 
+    // The Tasks list's bulk actions: one result per id, unknown ids skipped (bulk-runs.ts).
+    // Same registration-order guard as the sweeps above.
+    .post('/runs/bulk-cancel', jsonZodValidator(bulkRunsInputSchema), (c) => {
+      const project = c.get('project');
+      const results = bulkCancel(c.req.valid('json').ids, bulkRunDeps(project));
+      return c.json({ results });
+    })
+    .post('/runs/bulk-archive', jsonZodValidator(bulkRunsInputSchema), (c) => {
+      const project = c.get('project');
+      const results = bulkArchive(c.req.valid('json').ids, bulkRunDeps(project));
+      // The archive sweep's event and label: `value` = how many it archived.
+      const archived = results.filter((r) => r.status === 'ok').length;
+      if (archived > 0) track('task_archived', { label: 'bulk', value: archived }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+      return c.json({ results });
+    })
+    .post('/runs/bulk-delete', jsonZodValidator(bulkRunsInputSchema), async (c) => {
+      const project = c.get('project');
+      const { ids } = c.req.valid('json');
+      // Labelled with the status the task had when asked, as `DELETE /runs/:id` labels its event.
+      const statuses = new Map(ids.map((id) => [id, project.store.getRun(id)?.status]));
+      const results = await bulkDelete(ids, bulkRunDeps(project));
+      const sid = deviceSid(c.req.header('x-cezar-sid'));
+      for (const r of results) {
+        const status = statuses.get(r.id);
+        if (r.status === 'ok' && status) track('task_deleted', { label: status }, { sid });
+      }
+      return c.json({ results });
+    })
+
     .post('/runs/:id/archive', jsonZodValidator(archiveSchema, { absent: ({}) }), async (c) => {
-      const { store, manager } = c.get('project');
+      const { store } = c.get('project');
       const id = c.req.param('id');
       // An empty/absent body archives (the common case); a malformed body degrades
       // to `{}` just as before, but a wrong-typed `archived` is now a 400 (#429).
@@ -5605,13 +5711,7 @@ export function createAppParts(deps: ServerDeps) {
       // `setArchived` itself — the bulk sweep must obey it too (spec
       // 2026-08-03-auto-resume-after-usage-limit).
       const parsed = { data: c.req.valid('json') };
-      const retiresQuestion = parsed.data.archived !== false && store.getRun(id)?.awaitingAnswerSince !== undefined;
-      const run = store.setArchived(id, parsed.data.archived !== false);
-      if (run && parsed.data.archived !== false) {
-        stopTaskProcesses(id);
-        manager.reclaimWorktreesOf([id]);
-      }
-      if (run && retiresQuestion) manager.notifyQuestionRetired?.(id);
+      const run = parsed.data.archived !== false ? archiveRun(c.get('project'), id) : store.setArchived(id, false);
       // Labelled with the button that did it.
       if (run) track(parsed.data.archived !== false ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return run ? c.json(run) : c.json({ error: 'not found' }, 404);
@@ -6778,7 +6878,7 @@ export function createAppParts(deps: ServerDeps) {
         return await legacyWorktreeMutation(c.get('project'), id, async () => {
           // A shell must not outlive the directory it is standing in (spec §6).
           stopTaskProcesses(id);
-          if (run.worktreePath) await removeWorktree(repoRoot, run.worktreePath, run.branch);
+          await removeTaskWorktree(repoRoot, run);
           store.updateRun(id, { worktreePath: undefined, branch: undefined });
           if (run.prHead) await manager.sweepPrHeadRefs();
           return c.json({ removed: true });
@@ -6787,27 +6887,12 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .delete('/runs/:id', async (c) => {
-      const { root: repoRoot, store, manager, dataDir } = c.get('project');
       const id = c.req.param('id');
-      if (manager.isActive(id)) return c.json({ error: 'run is active — cancel it first' }, 409);
-      const run = store.getRun(id);
-      if (!run) return c.json({ error: 'not found' }, 404);
-      const inUse = await worktreeRemovalBlocker(id, run.worktreePath);
-      if (inUse) return c.json({ error: inUseRefusal(inUse) }, 409);
-      // Delete cleans up after itself: worktree + branch go with the run (spec 006), and so do its terminals.
       try {
-        return await legacyWorktreeMutation(c.get('project'), id, async () => {
-          stopTaskProcesses(id);
-          // Layouts go with the task, and only with it — archiving keeps them (spec §5.3).
-          deleteRunLayouts(dataDir, id);
-          if (run.worktreePath) await removeWorktree(repoRoot, run.worktreePath, run.branch);
-          const deleted = store.deleteRun(id);
-          // The run's `refs/cezar/pr/<n>` goes with the last run that needed it (Phase 3).
-          if (deleted && run.prHead) await manager.sweepPrHeadRefs();
-          if (!deleted) return c.json({ error: 'not found' }, 404);
-          track('task_deleted', { label: run.status }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-          return c.json({ deleted: true });
-        });
+        const result = await deleteRunRecord(c.get('project'), id);
+        if ('error' in result) return result.code === 404 ? c.json({ error: result.error }, 404) : c.json({ error: result.error }, 409);
+        track('task_deleted', { label: result.status }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+        return c.json({ deleted: true });
       } catch (error) { return lifecycleError(c, error); }
     });
 

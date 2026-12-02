@@ -52,6 +52,9 @@ import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered, useManagerChatOpened } from '@/lib/manager-telemetry'
 import { isNearBottom } from '@/routes/task-thread/thread-scroll'
+import { QuoteChips } from '@/routes/task-thread/diff-comment-chips'
+import { messageWithReview, useHeldQuotes } from '@/routes/task-thread/diff-comments'
+import { ReplySelection, useReplyQuoteActions, type ReplyScope } from '@/routes/task-thread/reply-selection'
 import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary, type PlanUsageProvider } from '@open-mercato/cezar-api-client'
 
 import { useDismissStaleMerges, type DecideAction } from './manager-approval'
@@ -79,6 +82,9 @@ const HISTORY_SLACK_PX = 400
 const STOP_AFTER_SEND_GUARD_MS = 600
 
 /** What an empty draft offers on a phone, where typing `/` is slow (mobile spec, Composer). */
+
+/** Text selected in a reply's body (not its cards or meta line) can be quoted (#2554). */
+const REPLY_SCOPE: ReplyScope = { within: '[data-route="manager-chat"]', replies: '[data-slot="manager-assistant"] .thread-markdown' }
 
 /** Per-manager drafts for the session: switching chats must not eat what was typed. */
 const drafts = new Map<string, string>()
@@ -674,7 +680,22 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     if (questionOpen) trackManagerQuestionAnswered('typed')
     return sent
   }
-  const submit = (text: string, attachments: AttachmentEntry[]) => deliver(text, attachments, 'composer')
+  // Quoted passages of replies ride the next message as one review block, like a task's (#2554).
+  // A command (/stop, /check) is not a message: the quotes wait for the next one.
+  const quotes = useHeldQuotes(id)
+  const focusBox = useCallback(() => {
+    document.querySelector<HTMLTextAreaElement>('[data-route="manager-chat"] [data-slot="composer"] textarea')?.focus()
+  }, [])
+  const replyQuotes = useReplyQuoteActions({ held: quotes.all, addQuote: quotes.addQuote, focusComposer: focusBox })
+  const submit = (text: string, attachments: AttachmentEntry[]) => {
+    if (quotes.all.length === 0) return deliver(text, attachments, 'composer')
+    const command = attachments.length > 0 ? null : parseManagerCommand(text)
+    if (command) {
+      toast(`Comments kept — /${command.name} is a command, so they go with your next message.`)
+      return deliver(text, attachments, 'composer')
+    }
+    return quotes.submit((held) => deliver(messageWithReview(text, held), attachments, 'composer'))
+  }
 
   // A chip stays drawn after a tap, so a double tap must not spend a second turn.
   const sendChip = (prompt: string) => {
@@ -691,6 +712,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     <div className="flex min-h-0 min-w-0 flex-1">
     {/* `--kb` is the iOS lift; the shell's bottom safe-area row already sits under the keyboard. */}
     <div data-route="manager-chat" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col pb-[max(0px,calc(var(--kb,0px)-env(safe-area-inset-bottom)))]">
+      <ReplySelection scope={REPLY_SCOPE} onAddToChat={replyQuotes.onAddToChat} onComment={replyQuotes.onComment} canComment />
       {/* One row on a phone (spec, Phones); the sub line, Check now and the panel fold are desktop. */}
       <header className="flex items-center gap-3 border-b border-border bg-card px-3 py-2.5 max-md:box-content max-md:h-13 max-md:gap-1 max-md:px-1 max-md:py-0 max-md:pt-[env(safe-area-inset-top)] md:px-5">
         <BackToList />
@@ -872,7 +894,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
           ) : null}
         </div>
         {/* The user's own prompts (gear → Prompt buttons), plus the phone's Tasks chip; neither, no row and no room kept. */}
-        {(quickPrompts.length > 0 || (startedCount > 0 && !tasksTab)) && draft.trim() === '' && !asking ? (
+        {(quickPrompts.length > 0 || (startedCount > 0 && !tasksTab)) && draft.trim() === '' && quotes.all.length === 0 && !asking ? (
           // Scrolls sideways rather than wrapping: a narrow phone keeps one row above the composer.
           <div data-slot="manager-chips" className={cn('flex gap-1.5 overflow-x-auto pt-1 pb-2.5 [scrollbar-width:none]', quickPrompts.length === 0 && 'md:hidden')}>
             {startedCount > 0 && !tasksTab ? (
@@ -916,6 +938,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             drafts.set(id, text)
           }}
           onSubmit={submit}
+          draftItems={quotes.all.length > 0 ? <QuoteChips comments={quotes.all} onRemove={quotes.remove} /> : undefined}
+          allowEmptySubmit={quotes.all.length > 0}
           slashCommands={MANAGER_COMMANDS}
           placeholder={inactive ? `${manager.name} is inactive — write anyway; sending reactivates it` : `Message ${manager.name}, or / for commands`}
           {...(inactive ? { sendLabel: 'Reactivate and send', sendAriaLabel: 'Reactivate and send' } : {})}

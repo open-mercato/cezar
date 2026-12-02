@@ -17,7 +17,7 @@ Today it is off by construction. This spec proposes an opt-in **host-picker mode
 
 | # | Question | Default | Rationale |
 |---|---|---|---|
-| Q1 | Reverse the owner decision "Design Mode is always off on a hosted cockpit" (AGENTS.md § Zero config, 2026-10-17)? | Yes, but only behind an explicit `CEZ_DESIGN_MODE=hosted`. Unset or `=0` keeps today's hosted behaviour exactly. | Smallest widening that ships. The zero-config default stays the safe default. **⚠ NEEDS HUMAN CONFIRMATION**: it amends an owner-approved exception, which only the owner can ratify. |
+| Q1 | Should a hosted cockpit support opt-in Design Mode? | Owner-approved 2026-12-02 in PR #2555. Require both `CEZ_REMOTE=1` and `CEZ_DESIGN_MODE=hosted`, with the host supplying trusted parent origins. | Hosted Design Mode stays off by default. |
 | Q2 | New env var or a new value of the existing one? | New value `hosted` of `CEZ_DESIGN_MODE`. | One switch for one feature. `docs/reference.md` currently says "there is no `=1`"; `hosted` is not `1`, and the doc line changes with it. |
 | Q3 | Where do the picker's parent origins come from? | From the host: the route takes `parent` query parameters (1–4 http(s) origins). Cezar validates them and adds no configuration. The host contract requires `parent` to come from the host's own routing configuration (sandbox id plus configured domain), never from client-supplied headers. | Zero config: the ingress already knows every hostname the cockpit answers on (e.g. `cezar-<id>` and `4321-<id>`); cezar cannot discover them. In this mode the host is the trust root (it already decides what the browser sees). A cezar-side allowlist env was considered and rejected: it duplicates the host's knowledge as configuration. |
 | Q4 | Restrict `upstream` to a host pattern? | No pattern. Validate it as an http(s) origin with no credentials and no path, and refuse the cockpit's own origins plus loopback and link-local hosts. | Nothing is proxied in this mode. The route only prints a script, so a pattern would be configuration with no protected asset. A loopback upstream is meaningless on a hosted cockpit, so it is refused rather than reported. |
@@ -161,9 +161,8 @@ cached bundle; there the mirror route answers 409 and the toggle toasts.
 
 ## 📝 Risks & Impact Review
 
-- **Product direction (owner call):** this amends the AGENTS.md exception that keeps Design Mode
-  off on hosted cockpits. It stays opt-in and no default changes, which is why the spec is
-  draft-gated on owner ratification (Q1).
+- **Product direction:** the owner approved the opt-in hosted exception in Q1. The host becomes the
+  trust root for the picker's allowed parent origins, and hosted Design Mode stays off by default.
 - **New public surface:** one GET route and one optional health field, both additive per
   `BACKWARD_COMPATIBILITY.md` §2. Removing them later would be breaking, so add them to the protected list.
 - **Contract with hosts:** the path `/__cezar_design__/picker.js`, the tag attribute

@@ -820,6 +820,24 @@ export type CancelAutoResumeResponse = z.infer<typeof cancelAutoResumeResponseSc
 export const archiveFinishedResponseSchema = z.object({ archived: z.number() });
 export type ArchiveFinishedResponse = z.infer<typeof archiveFinishedResponseSchema>;
 
+/** `POST /runs/bulk-{cancel,archive,delete}` body: the selected task ids, deduplicated server-side. */
+export const bulkRunsInputSchema = z.object({
+  ids: z.array(z.string().min(1).max(200)).min(1).max(1000),
+});
+export type BulkRunsInput = z.infer<typeof bulkRunsInputSchema>;
+
+/** One id's outcome: `skipped` covers unknown ids and tasks the action does not apply to. */
+export const bulkRunResultSchema = z.object({
+  id: z.string(),
+  status: z.enum(['ok', 'skipped', 'error']),
+  reason: z.string().optional(),
+});
+export type BulkRunResult = z.infer<typeof bulkRunResultSchema>;
+
+/** `POST /runs/bulk-{cancel,archive,delete}` — one result per requested id, in request order. */
+export const bulkRunsResponseSchema = z.object({ results: z.array(bulkRunResultSchema) });
+export type BulkRunsResponse = z.infer<typeof bulkRunsResponseSchema>;
+
 /** `POST /runs/read-all` — how many unread finished runs the sweep marked read. */
 export const markAllReadResponseSchema = z.object({ read: z.number() });
 export type MarkAllReadResponse = z.infer<typeof markAllReadResponseSchema>;
