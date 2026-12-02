@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BotIcon, CheckIcon, MessageSquareIcon, SendIcon } from 'lucide-react'
+import { BotIcon, CheckIcon, ChevronRightIcon, ListTodoIcon, MessageSquareIcon, SendIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
@@ -14,7 +14,7 @@ import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
-import { goalPath } from './paths'
+import { goalPath, newViewTaskPath } from './paths'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
 export type GoalProposalCard = Action & { action: Extract<Action['action'], { type: 'goal-proposal' }> }
@@ -73,6 +73,41 @@ function OutcomeLine({ outcome, workspaceId }: { outcome: Outcome; workspaceId: 
         <Link to={goalPath(outcome.workspaceId ?? workspaceId, outcome.goalId)} className="underline decoration-foreground/30 underline-offset-2 hover:text-foreground">{outcome.text}</Link>
       ) : outcome.text}
     </p>
+  )
+}
+
+type Found = NonNullable<Extract<ManagerMessage, { kind: 'assistant' }>['found']>
+
+const FIND_ROW = 'flex w-full items-center gap-2.5 rounded-[10px] border border-border bg-card px-3 py-2 text-left hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-primary'
+
+/** "Where is…": its line and the goals and tasks it names, each opening its page (prototype `wcFindMsg`, #uc=palette). */
+export function FindReply({ text, found, workspaceId }: { text: string; found: Found; workspaceId: string }) {
+  return (
+    <div data-slot="wc-find" className="flex max-w-[640px] flex-col gap-2">
+      <p className="text-meta text-soft-foreground">Manager</p>
+      <p className="text-body">{text}</p>
+      {found.goals.length + found.tasks.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
+          {found.goals.map((goal) => (
+            <Link key={goal.id} to={goalPath(workspaceId, goal.id)} data-slot="wc-find-goal" className={FIND_ROW}>
+              <TargetIcon className="size-3.5 shrink-0 text-soft-foreground" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-ui font-[550]">{goal.title}{goal.done ? <span className="font-normal text-soft-foreground"> · done</span> : null}</span>
+              <ChevronRightIcon className="size-3.5 shrink-0 text-soft-foreground" aria-hidden="true" />
+            </Link>
+          ))}
+          {found.tasks.map((task) => (
+            <Link key={`${task.projectId}/${task.runId}`} to={newViewTaskPath(task.projectId, task.runId)} data-slot="wc-find-task" className={FIND_ROW}>
+              <ListTodoIcon className="size-3.5 shrink-0 text-soft-foreground" aria-hidden="true" />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-ui font-[550]">{task.title}</span>
+                <span className="truncate text-meta text-soft-foreground">in {task.goalTitle}</span>
+              </span>
+              <ChevronRightIcon className="size-3.5 shrink-0 text-soft-foreground" aria-hidden="true" />
+            </Link>
+          ))}
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -206,7 +241,9 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
             const outcomes = message.kind === 'user' ? outcomesOf(message, messages) : []
             return (
               <div key={message.id} className="flex flex-col gap-1">
-                <ManagerMessageRow message={message} origin={origin} onDecide={decide} />
+                {message.kind === 'assistant' && message.found
+                  ? <FindReply text={message.text.split('\n', 1)[0] ?? ''} found={message.found} workspaceId={workspace.id} />
+                  : <ManagerMessageRow message={message} origin={origin} onDecide={decide} />}
                 {outcomes.map((outcome, index) => <OutcomeLine key={index} outcome={outcome} workspaceId={workspace.id} />)}
               </div>
             )
