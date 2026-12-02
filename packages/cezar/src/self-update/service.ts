@@ -362,8 +362,8 @@ export class SelfUpdateService {
   }
 
   /**
-   * Restart into the already-active managed installation — no version choice, no download, no
-   * downgrade, so hosted cockpits and paired phones may call it too.
+   * Restart into the already-active managed installation, or into a pending "when idle" target that
+   * already passed `apply`'s checks — no version input, so hosted cockpits and paired phones may call it.
    */
   restartActive(opts: { whenIdle?: boolean } = {}): void {
     const { canSelfUpdate, reason } = this.capability();
