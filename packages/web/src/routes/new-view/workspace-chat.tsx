@@ -25,7 +25,7 @@ export const isGoalProposal = (message: ManagerMessage): message is GoalProposal
   message.kind === 'action' && message.action.type === 'goal-proposal'
 
 /** What became of something you said (WORKSPACE-CHAT.md "What each message shows"). */
-export type Outcome = { state: 'ask' } | { state: 'done' | 'failed'; text: string; goalId?: string }
+export type Outcome = { state: 'ask' } | { state: 'done' | 'failed'; text: string; goalId?: string; workspaceId?: string }
 
 /**
  * The quiet line under a user message: waiting on its proposal, what the pick did, or "Answered"
@@ -37,8 +37,10 @@ export function outcomeOf(message: Extract<ManagerMessage, { kind: 'user' }>, me
 
 const cardOutcome = (card: GoalProposalCard): Outcome => {
   if (card.status === 'pending' || card.status === 'running') return { state: 'ask' }
-  const goalId = card.action.resultGoalId ?? (card.status === 'rejected' ? card.action.goalId : undefined)
-  return { state: card.status === 'failed' ? 'failed' : 'done', text: card.result ?? 'Left it', ...(goalId ? { goalId } : {}) }
+  // A goal of another workspace left unpicked links nowhere; picked, it links there.
+  const goalId = card.action.resultGoalId ?? (card.status === 'rejected' && !card.action.workspaceId ? card.action.goalId : undefined)
+  const workspaceId = card.action.resultGoalId ? card.action.resultWorkspaceId : undefined
+  return { state: card.status === 'failed' ? 'failed' : 'done', text: card.result ?? 'Left it', ...(goalId ? { goalId, ...(workspaceId ? { workspaceId } : {}) } : {}) }
 }
 
 /** One outcome per request: a message with two requests shows what became of each (#uc=wcj-multi). */
@@ -68,7 +70,7 @@ function OutcomeLine({ outcome, workspaceId }: { outcome: Outcome; workspaceId: 
     <p data-slot="wc-outcome" data-state={outcome.state} className={cn('flex items-center justify-end gap-1.5 text-meta', outcome.state === 'failed' ? 'text-danger' : 'text-muted-foreground')}>
       <CheckIcon className="size-3" aria-hidden="true" />
       {outcome.goalId ? (
-        <Link to={goalPath(workspaceId, outcome.goalId)} className="underline decoration-foreground/30 underline-offset-2 hover:text-foreground">{outcome.text}</Link>
+        <Link to={goalPath(outcome.workspaceId ?? workspaceId, outcome.goalId)} className="underline decoration-foreground/30 underline-offset-2 hover:text-foreground">{outcome.text}</Link>
       ) : outcome.text}
     </p>
   )

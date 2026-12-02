@@ -138,3 +138,25 @@ describe('moving work from the chat (#uc=wcj-move)', () => {
     expect(planWorkspaceChatMessage(withTasks, 'Move the cart tasks somewhere else.')).toMatchObject({ kind: 'answer' });
   });
 });
+
+describe('work another workspace tracks (#uc=route, handoff)', () => {
+  const others = [{ workspaceId: 'docs', workspaceName: 'Docs', goals: [
+    { id: 'notes', title: 'Release notes for 2.15', purpose: 'Write up the payment SDK and the new checkout.', status: 'active' as const },
+    { id: 'old-notes', title: 'Release notes for 2.14 payment SDK', status: 'done' as const },
+  ] }];
+
+  it('passes it to the goal there, when no goal here takes it', () => {
+    expect(planWorkspaceChatMessage(goals, 'The release notes for 2.15 need the new payment SDK', others)).toEqual({
+      kind: 'propose', proposalKind: 'pass-to-workspace', goalId: 'notes', goalTitle: 'Release notes for 2.15', workspaceId: 'docs', workspaceName: 'Docs',
+      title: 'The release notes for 2.15 need the new payment SDK', reason: 'Docs already tracks that work.',
+    });
+    expect(planWorkspaceChat(goals, 'Bump vite in storefront, and the release notes for 2.15 need the new payment SDK.', others).map((entry) => entry.plan)).toMatchObject([
+      { proposalKind: 'quick-task', segment: 0 }, { proposalKind: 'pass-to-workspace', workspaceId: 'docs', segment: 1 },
+    ]);
+  });
+
+  it('a goal here wins; a weak match there is not enough', () => {
+    expect(planWorkspaceChatMessage(goals, 'Release notes for the checkout redesign', others)).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'checkout' });
+    expect(planWorkspaceChatMessage(goals, 'Plan the meetup notes', others)).toMatchObject({ proposalKind: 'new-goal' });
+  });
+});

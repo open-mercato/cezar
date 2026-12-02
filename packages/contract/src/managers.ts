@@ -551,14 +551,14 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     targetTitle: z.string().max(160).optional(),
   }),
   /**
-   * The workspace chat's proposal (WORKSPACE-CHAT.md, #uc=wc-chat, wcj-bug, wcj-idea, wcj-drop, wcj-shipped, wcj-follow, wcj-log, wcj-multi, wcj-move):
+   * The workspace chat's proposal (WORKSPACE-CHAT.md, #uc=wc-chat, wcj-bug, wcj-idea, wcj-drop, wcj-shipped, wcj-follow, wcj-log, wcj-multi, wcj-move, route, handoff):
    * where a message that starts or describes work goes, asked in the reply line. Written by cezar on the
    * user's message, never by the agent; nothing happens until the user picks (`proposalChoice`).
    */
   z.object({
     type: z.literal('goal-proposal'),
     /** The recommended move; the card offers its alternatives too. */
-    proposalKind: z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pass-to-goal', 'move-tasks']),
+    proposalKind: z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pass-to-goal', 'move-tasks', 'pass-to-workspace']),
     /** The user message it answers: its quiet outcome line sits under that message. */
     sourceMessageId: z.string().min(1).max(200).optional(),
     /** The goal it names (add, done, close), or the closest one (new goal, quick task). */
@@ -576,10 +576,15 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     segment: z.number().int().min(0).max(50).optional(),
     /** A move (#uc=wcj-move): the tasks it moves into `goalId`, and the goal each leaves. */
     tasks: z.array(z.object({ projectId: boundedId, runId: boundedId, title: z.string().max(200), fromGoalId: splitGoalId, fromGoalTitle: z.string().max(160) })).max(50).optional(),
+    /** `pass-to-workspace` (#uc=route, handoff): the other workspace whose goal `goalId` tracks the work. */
+    workspaceId: managerIdSchema.optional(),
+    workspaceName: z.string().max(200).optional(),
     /** Stamped on approval: the task it started and the goal it landed in. */
     projectId: boundedId.optional(),
     runId: boundedId.optional(),
     resultGoalId: splitGoalId.optional(),
+    /** Set when `resultGoalId` is in another workspace (a `pass-to-workspace` pick). */
+    resultWorkspaceId: managerIdSchema.optional(),
   }),
 ]);
 export type ManagerActionRequest = z.infer<typeof managerActionRequestSchema>;
@@ -792,7 +797,7 @@ export const managerSplitChoiceSchema = z.enum(['own-goal', 'move']);
 export type ManagerSplitChoice = z.infer<typeof managerSplitChoiceSchema>;
 
 /** A goal proposal's pick: `reject` is its "Keep it" / "Not now". */
-export const managerGoalProposalChoiceSchema = z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pause-goal', 'pass-to-goal', 'move-tasks']);
+export const managerGoalProposalChoiceSchema = z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pause-goal', 'pass-to-goal', 'move-tasks', 'pass-to-workspace']);
 export type ManagerGoalProposalChoice = z.infer<typeof managerGoalProposalChoiceSchema>;
 
 export const managerActionDecisionInputSchema = z.object({
