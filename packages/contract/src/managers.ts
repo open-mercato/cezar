@@ -572,6 +572,8 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     failure: z.string().max(200).optional(),
     /** A close: the goal's running tasks when it was proposed; "Close it" cancels them. */
     liveTasks: z.number().int().min(0).max(2000).optional(),
+    /** Which request of a message that held several (#uc=wcj-multi): each gets its own card and outcome. */
+    segment: z.number().int().min(0).max(50).optional(),
     /** Stamped on approval: the task it started and the goal it landed in. */
     projectId: boundedId.optional(),
     runId: boundedId.optional(),

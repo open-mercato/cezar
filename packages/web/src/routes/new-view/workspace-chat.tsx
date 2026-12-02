@@ -32,15 +32,27 @@ export type Outcome = { state: 'ask' } | { state: 'done' | 'failed'; text: strin
  * once the manager replied, linked to the goal it was about. Nothing while it is being read.
  */
 export function outcomeOf(message: Extract<ManagerMessage, { kind: 'user' }>, messages: readonly ManagerMessage[]): Outcome | undefined {
-  const card = messages.find((candidate): candidate is GoalProposalCard => isGoalProposal(candidate) && candidate.action.sourceMessageId === message.id)
-  if (card) {
-    if (card.status === 'pending' || card.status === 'running') return { state: 'ask' }
-    const goalId = card.action.resultGoalId ?? (card.status === 'rejected' ? card.action.goalId : undefined)
-    return { state: card.status === 'failed' ? 'failed' : 'done', text: card.result ?? 'Left it', ...(goalId ? { goalId } : {}) }
-  }
+  return outcomesOf(message, messages)[0]
+}
+
+const cardOutcome = (card: GoalProposalCard): Outcome => {
+  if (card.status === 'pending' || card.status === 'running') return { state: 'ask' }
+  const goalId = card.action.resultGoalId ?? (card.status === 'rejected' ? card.action.goalId : undefined)
+  return { state: card.status === 'failed' ? 'failed' : 'done', text: card.result ?? 'Left it', ...(goalId ? { goalId } : {}) }
+}
+
+/** One outcome per request: a message with two requests shows what became of each (#uc=wcj-multi). */
+export function outcomesOf(message: Extract<ManagerMessage, { kind: 'user' }>, messages: readonly ManagerMessage[]): Outcome[] {
+  const cards = messages
+    .filter((candidate): candidate is GoalProposalCard => isGoalProposal(candidate) && candidate.action.sourceMessageId === message.id)
+    .sort((a, b) => (a.action.segment ?? 0) - (b.action.segment ?? 0))
   const next = messages.find((candidate) => candidate.seq > message.seq && (candidate.kind === 'user' || candidate.kind === 'assistant'))
-  if (next?.kind !== 'assistant' || next.streaming) return undefined
-  return { state: 'done', text: 'Answered', ...(message.aboutGoalId ? { goalId: message.aboutGoalId } : {}) }
+  const answered = next?.kind === 'assistant' && !next.streaming
+    ? [{ state: 'done' as const, text: 'Answered', ...(message.aboutGoalId ? { goalId: message.aboutGoalId } : {}) }]
+    : []
+  if (cards.length === 0) return answered
+  // A question beside proposals is answered by the manager's turn; proposals alone are not.
+  return [...cards.map(cardOutcome), ...(message.aboutGoalId ? answered : [])]
 }
 
 function OutcomeLine({ outcome, workspaceId }: { outcome: Outcome; workspaceId: string }) {
@@ -189,11 +201,11 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
             <p className="py-8 text-center text-ui text-muted-foreground">Say what you need. I file it under a goal, start or close one, after you agree.</p>
           ) : null}
           {stream.map((message) => {
-            const outcome = message.kind === 'user' ? outcomeOf(message, messages) : undefined
+            const outcomes = message.kind === 'user' ? outcomesOf(message, messages) : []
             return (
               <div key={message.id} className="flex flex-col gap-1">
                 <ManagerMessageRow message={message} origin={origin} onDecide={decide} />
-                {outcome ? <OutcomeLine outcome={outcome} workspaceId={workspace.id} /> : null}
+                {outcomes.map((outcome, index) => <OutcomeLine key={index} outcome={outcome} workspaceId={workspace.id} />)}
               </div>
             )
           })}

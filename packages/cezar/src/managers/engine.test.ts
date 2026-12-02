@@ -2981,6 +2981,29 @@ describe('ManagerEngine', () => {
         expect(store.message(id, card.id)).toMatchObject({ status: 'done', result: 'Started as a quick task' });
       });
 
+      it('two requests in one message get a proposal each; a question beside them gets the turn alone (#uc=wcj-multi)', async () => {
+        const { engine, id, checkout, said } = await setup();
+        const message = said('Bump vite in storefront, and the coupon field on checkout rejects lowercase codes.');
+        const cards = actions(id).filter((card) => card.action.type === 'goal-proposal' && card.action.sourceMessageId === message.id);
+        expect(cards.map((card) => card.action)).toMatchObject([
+          { proposalKind: 'quick-task', title: 'Bump vite in storefront', text: 'Bump vite in storefront', segment: 0 },
+          { proposalKind: 'add-to-goal', goalId: checkout.id, text: 'the coupon field on checkout rejects lowercase codes', segment: 1 },
+        ]);
+        await settled(engine);
+        expect(backend.specs).toHaveLength(0);
+        // Picking one leaves the other open.
+        await engine.decide(id, cards[0]!.id, 'reject');
+        expect(store.message(id, cards[1]!.id)).toMatchObject({ status: 'pending' });
+
+        backend.scripts.push(say('Two tasks left.'));
+        const mixed = said('Bump vite in storefront. How is the checkout redesign going?');
+        expect(mixed).toMatchObject({ aboutGoalId: checkout.id });
+        expect(actions(id).filter((card) => card.action.type === 'goal-proposal' && card.action.sourceMessageId === mixed.id)).toHaveLength(1);
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+        expect(backend.specs[0]!.userPrompt).toMatch(/\[cez-manager:chat\]\nHow is the checkout redesign going\?$/);
+      });
+
       it('closing names its running tasks and cancels them through the run cancel route; pause and keep cancel nothing (#uc=wcj-drop)', async () => {
         const goals = new GoalsStore(() => {});
         const run = (id: string, status: string) => ({ id, title: `Offline ${id}`, status, workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0 }) as unknown as RunRecord;
