@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
@@ -76,6 +77,8 @@ import {
   type StepDraft,
 } from './workflow-draft'
 
+/** Radix Select forbids an empty item value: "no skill" / "no retry" ride this sentinel. */
+const NONE = '__none__'
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 function defaultWriteProject(
@@ -717,22 +720,21 @@ function WorkflowEditorView({
               className="font-mono"
             />
           </label>
-          <label className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-1.5">
             <span className="text-meta font-medium text-muted-foreground">Project</span>
-            <select
-              aria-label="Project"
-              value={projectId}
-              disabled={!isNew || saving || projects.length <= 1}
-              onChange={(event) => setProjectId(event.target.value)}
-              className="h-9 rounded-md border border-border bg-card px-2.5 text-ui text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60"
-            >
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-          </label>
+            <Select value={projectId} onValueChange={setProjectId} disabled={!isNew || saving || projects.length <= 1}>
+              <SelectTrigger aria-label="Project" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {projects.map((project) => (
+                  <SelectItem key={project.id} value={project.id}>
+                    {project.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </div>
 
         {/* Description */}
@@ -902,23 +904,23 @@ function WorkflowEditorView({
                     {skills.length > 0 || step.skill ? (
                       <div className="flex items-center gap-2">
                         <span className="text-meta text-muted-foreground">Skill (optional)</span>
-                        <select
-                          aria-label={`Step ${index + 1} skill`}
-                          value={step.skill}
-                          onChange={(event) => updateStep(index, { skill: event.target.value })}
-                          className="h-8 rounded-md border border-border bg-card px-2 text-meta text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                        >
-                          <option value="">None</option>
-                          {/* A step keeps a skill this list does not hold (not loaded yet, or found elsewhere). */}
-                          {step.skill && !skills.some((skill) => skill.name === step.skill) ? (
-                            <option value={step.skill}>/{step.skill}</option>
-                          ) : null}
-                          {skills.map((skill) => (
-                            <option key={skill.name} value={skill.name}>
-                              /{skill.name}
-                            </option>
-                          ))}
-                        </select>
+                        <Select value={step.skill || NONE} onValueChange={(next) => updateStep(index, { skill: next === NONE ? '' : next })}>
+                          <SelectTrigger size="sm" aria-label={`Step ${index + 1} skill`} className="text-meta">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value={NONE}>None</SelectItem>
+                            {/* A step keeps a skill this list does not hold (not loaded yet, or found elsewhere). */}
+                            {step.skill && !skills.some((skill) => skill.name === step.skill) ? (
+                              <SelectItem value={step.skill}>/{step.skill}</SelectItem>
+                            ) : null}
+                            {skills.map((skill) => (
+                              <SelectItem key={skill.name} value={skill.name}>
+                                /{skill.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </div>
                     ) : null}
                   </>
@@ -934,22 +936,22 @@ function WorkflowEditorView({
                     {index > 0 ? (
                       <div className="flex items-center gap-2">
                         <span className="text-meta text-muted-foreground">On failure, retry</span>
-                        <select
-                          aria-label={`Step ${index + 1} retry target`}
-                          value={step.retry}
-                          onChange={(event) => updateStep(index, { retry: event.target.value })}
-                          className="h-8 rounded-md border border-border bg-card px-2 text-meta text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                        >
-                          <option value="">Stop (no retry)</option>
-                          {steps.slice(0, index).map((prev, prevIdx) => {
-                            const prevId = draftStepId(prev, prevIdx)
-                            return (
-                              <option key={prevId} value={prevId}>
-                                {prev.name || prevId}
-                              </option>
-                            )
-                          })}
-                        </select>
+                        <Select value={step.retry || NONE} onValueChange={(next) => updateStep(index, { retry: next === NONE ? '' : next })}>
+                          <SelectTrigger size="sm" aria-label={`Step ${index + 1} retry target`} className="text-meta">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value={NONE}>Stop (no retry)</SelectItem>
+                            {steps.slice(0, index).map((prev, prevIdx) => {
+                              const prevId = draftStepId(prev, prevIdx)
+                              return (
+                                <SelectItem key={prevId} value={prevId}>
+                                  {prev.name || prevId}
+                                </SelectItem>
+                              )
+                            })}
+                          </SelectContent>
+                        </Select>
                       </div>
                     ) : null}
                   </div>
