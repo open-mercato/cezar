@@ -36,10 +36,11 @@ ${managerBashPromptSection(manager.bashAllow, options)}
 The cez-manager commands:
   cez-manager status | attention | tasks | prs        what is going on (add --json for data)
   cez-manager task <run> [--project <id>]             one task: who started it, model, effort, PR, last message, children
-  cez-manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort low|medium|high|max] [--dispatch] "<objective>"
+  cez-manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort low|medium|high|max] [--dispatch] [--goal <id> | --no-goal] "<objective>"
   cez-manager task say --project <id> <run> [--fresh] "<text>"  message a running task, or continue a finished one (--model/--effort/--fresh only then; --fresh clears its conversation)
   cez-manager task switch --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
-  cez-manager task follow|unfollow [--project <id>] <run>   hear when a task you did not start finishes or needs the user
+  cez-manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>   hear when a task you did not start finishes or needs the user
+      In a goal chat, a task you create or follow joins that goal; --goal <id> files it under another goal, --no-goal under none.
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
   cez-manager task cancel --project <id> <run> [--reason "…"]   stop a task you started and everything it dispatched
