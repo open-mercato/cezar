@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 
 import { goalQueryKeys, linkTaskToGoal, type GoalChecklist } from '@/api/goals'
 import { createWorkspaceTask } from '@/api/managers'
-import { useReferenceStatuses, useRunsIndex } from '@/api/queries'
+import { useRunsIndex } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -16,6 +16,7 @@ import type { ManagerSummary, ReferenceStatus } from '@open-mercato/cezar-api-cl
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
+import type { GoalTasksView } from './goal-tasks'
 
 export interface WhatsLeftItem {
   id: string
@@ -183,7 +184,7 @@ function emptyChecklist(current?: GoalChecklist): GoalChecklist {
 export function GoalWhatsLeftControl({
   manager,
   goal,
-  tasks,
+  view,
   mergeLinks,
   scope,
   phone,
@@ -192,7 +193,8 @@ export function GoalWhatsLeftControl({
 }: {
   manager: ManagerSummary
   goal: GoalSummary
-  tasks: readonly GoalTask[]
+  /** The page's one task source (`useGoalTasks`), shared with the rail. */
+  view: GoalTasksView
   mergeLinks?: ReadonlyMap<string, string>
   scope: GoalScope
   phone: boolean
@@ -206,24 +208,7 @@ export function GoalWhatsLeftControl({
   const queryClient = useQueryClient()
   const runsIndex = useRunsIndex()
 
-  const prRequests = useMemo(
-    () =>
-      tasks.flatMap((t) =>
-        t.prNumber !== undefined ? [{ projectId: t.projectId, kind: 'PR' as const, number: t.prNumber }] : [],
-      ),
-    [tasks],
-  )
-  const lookup = useReferenceStatuses(prRequests)
-  const prStatuses = useMemo(() => {
-    const map = new Map<string, ReferenceStatus>()
-    for (const t of tasks) {
-      if (t.prNumber === undefined) continue
-      const entry = lookup({ projectId: t.projectId, kind: 'PR', number: t.prNumber })
-      if (entry?.status) map.set(`${t.projectId}#${t.prNumber}`, entry.status)
-    }
-    return map
-  }, [tasks, lookup])
-
+  const { tasks, prStatuses } = view
   const items = useMemo(
     () => deriveWhatsLeftItems(goal, tasks, mergeLinks, scope, prStatuses),
     [goal, tasks, mergeLinks, scope, prStatuses],

@@ -55,6 +55,7 @@ import {
   questionCardPartlyReasked,
   questionCardSharedHeaders,
   MERGE_PROPOSALS_OFF_RESULT,
+  supersedingPrEnd,
 } from '@open-mercato/cezar-contract';
 import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
@@ -2303,12 +2304,14 @@ export class ManagerEngine {
   /** `replayed`: read from the run list, not seen live; a card asked after that end is about the ended run. */
   private endAsks(projectId: string, runId: string, run: RunRecord | undefined, replayed: boolean): void {
     if (this.disposed) return;
+    const prEnd = run ? supersedingPrEnd(run) : undefined;
     const end = !run ? 'was deleted' : run.archived ? 'was archived'
-      : run.status === 'done' ? 'finished' : run.status === 'review' ? 'finished, ready for review'
-        : run.status === 'cancelled' ? 'was cancelled' : undefined;
+      : prEnd ? `has its PR #${prEnd.number} ${prEnd.state}`
+        : run.status === 'done' ? 'finished' : run.status === 'review' ? 'finished, ready for review'
+          : run.status === 'cancelled' ? 'was cancelled' : undefined;
     if (!end) return;
     // Deleted, or an end without a stamp: unknown, so it counts as after the card.
-    const endedAt = run?.archived ? run.archivedAt : run?.finishedAt;
+    const endedAt = run?.archived ? run.archivedAt : prEnd ? run?.prEnded?.at : run?.finishedAt;
     const key = `${projectId}/${runId}`;
     for (const manager of this.deps.store.list()) {
       if (!connectedTo(manager, projectId)) continue;

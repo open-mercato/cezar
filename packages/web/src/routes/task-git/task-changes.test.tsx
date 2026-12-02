@@ -333,6 +333,23 @@ describe('the Changes tab route', () => {
     )
   })
 
+  it('shows a reclaimed worktree\'s kept-branch changes and says where they come from', async () => {
+    stubFetch({
+      'GET /api/v1/runs/r1/changes': () =>
+        jsonResponse({
+          files: [{ path: 'a.ts', status: 'modified', adds: 1, dels: 0, binary: false, patch: 'diff --git a/a.ts b/a.ts\n' }],
+          stat: { adds: 1, dels: 0, files: 1 },
+          fromBranch: 'cez/abc12345',
+        }),
+      'GET /api/v1/runs/r1': () => jsonResponse({ ...RUN, worktreeReclaimedAt: '2026-11-30T10:00:00.000Z' }),
+    })
+    renderChangesRoute()
+
+    await waitFor(() => expect(document.querySelector('[data-slot="reclaimed-branch-note"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="reclaimed-branch-note"]')?.textContent).toContain('kept branch cez/abc12345')
+    expect(screen.queryByText('No changes to show')).toBeNull()
+  })
+
   describe('image old sides', () => {
     const SHA = 'a'.repeat(40)
     const IMAGES: ChangesPayload = {

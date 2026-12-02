@@ -1908,7 +1908,7 @@ describe('ManagerEngine', () => {
         const id = await create(engine, 0);
         const ended = (runId: string, over: Partial<RunRecord> | undefined) =>
           engine.taskEnded('alpha', runId, over && ({ id: runId, title: 't', status: 'running', archived: false, ...over } as RunRecord));
-        for (const runId of ['done', 'review', 'cancelled', 'archived', 'deleted', 'failed']) persistCard(id, runId, ask(runId, { about: [{ task: `alpha/${runId}` }] }));
+        for (const runId of ['done', 'review', 'cancelled', 'archived', 'deleted', 'failed', 'merged']) persistCard(id, runId, ask(runId, { about: [{ task: `alpha/${runId}` }] }));
         persistCard(id, 'mention', ask('Mention'), { text: 'See [[task:alpha/done]]' });
         ended('done', { status: 'done' });
         ended('review', { status: 'review' });
@@ -1916,6 +1916,9 @@ describe('ManagerEngine', () => {
         ended('archived', { status: 'failed', archived: true });
         ended('deleted', undefined);
         ended('failed', { status: 'failed', idleClosedAt: new Date().toISOString() });
+        // A waiting task whose own PR merged after its wait began is done too (`supersedingPrEnd`).
+        ended('merged', { status: 'waiting', waitingSince: '2026-10-14T10:00:00.000Z', prEnded: { number: 17, state: 'merged', at: new Date().toISOString() } });
+        expect(byId(id, 'merged')?.askClosed).toMatchObject({ reason: 'expired', detail: 'Task has its PR #17 merged' });
         expect(byId(id, 'done')?.askClosed).toMatchObject({ reason: 'expired', detail: 'Task finished' });
         expect(byId(id, 'review')?.askClosed?.reason).toBe('expired');
         expect(byId(id, 'cancelled')?.askClosed).toMatchObject({ reason: 'expired', detail: 'Task was cancelled' });
