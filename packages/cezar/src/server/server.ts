@@ -9554,10 +9554,8 @@ export function createAppParts(deps: ServerDeps) {
     newViewActive = isNew;
     if (isNew) {
       const at = new Date().toISOString();
+      // No cronMinutes rewrite: watchTimerEnabled already skips the timer in the new view, and Classic keeps its cadence.
       for (const m of managerStore.list()) {
-        if (m.cronMinutes > 0) {
-          managerStore.update(m.id, (current) => ({ ...current, cronMinutes: 0, updatedAt: at }));
-        }
         attachWorkspaceRoutinesToGoals(managerStore, goalsStore, m.id, at);
         managerEngine.jobsChanged(m.id);
       }

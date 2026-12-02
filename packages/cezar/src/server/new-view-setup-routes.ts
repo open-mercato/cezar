@@ -106,6 +106,8 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
     now: () => now().getTime(),
   });
   let sorting = false;
+  // One apply at a time: a double submit or a retry must not create every goal twice.
+  let applying = false;
   let liveJob: SortJob | null = null;
   const listeners = new Set<(job: SortJob) => void>();
 
@@ -319,11 +321,21 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
         if (running) return c.json(running);
         return c.json({ error: 'a sort is already running' }, 409);
       }
+      // Claimed before the first await: two clicks or two tabs must not both start a sort.
+      sorting = true;
       const input = c.req.valid('json');
-      const { managers, configRoot, source } = await sortSource();
-      const { items } = collectItems(source);
-      const sd = sortDeps();
-      const ai = await sortAvailability(managers, configRoot, sd);
+      let managers: Awaited<ReturnType<typeof sortSource>>['managers'];
+      let items: ReturnType<typeof collectItems>['items'];
+      let ai: Awaited<ReturnType<typeof sortAvailability>>;
+      try {
+        const loaded = await sortSource();
+        managers = loaded.managers;
+        items = collectItems(loaded.source).items;
+        ai = await sortAvailability(managers, loaded.configRoot, sortDeps());
+      } catch (error) {
+        sorting = false;
+        throw error;
+      }
       const picked = (input.accountId ? ai.accounts.find((a) => a.id === input.accountId) : undefined)
         ?? (ai.selectedAccountId ? ai.accounts.find((a) => a.id === ai.selectedAccountId) : undefined);
       const job = initialSortJob(
@@ -332,8 +344,12 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
         picked ? { id: picked.id, label: picked.label, ...(picked.model ? { model: picked.model } : {}) } : undefined,
         now().toISOString(),
       );
-      sorting = true;
-      publishJob(job, true);
+      try {
+        publishJob(job, true);
+      } catch (error) {
+        sorting = false;
+        throw error;
+      }
       void executeSort(input)
         .catch((err) => {
           const reason = err instanceof Error ? err.message : String(err);
@@ -364,6 +380,7 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
       }
     })
     .put('/workspace/new-view/sort', jsonZodValidator(saveSortInputSchema), (c) => {
+      if (sorting || applying) return c.json({ error: 'the sort is busy' }, 409);
       const current = readProposal();
       if (!current) return c.json({ error: 'no sort to change' }, 404);
       const next = saveEdits(current, c.req.valid('json'), now().toISOString());
@@ -376,6 +393,7 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
       return c.json(next);
     })
     .delete('/workspace/new-view/sort', (c) => {
+      if (sorting || applying) return c.json({ error: 'the sort is busy' }, 409);
       try {
         dropProposal();
         dropSortJob();
@@ -387,9 +405,11 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
       return c.json(body);
     })
     .post('/workspace/new-view/sort/apply', jsonZodValidator(applySortInputSchema), async (c) => {
+      if (sorting || applying) return c.json({ error: 'the sort is busy' }, 409);
       const proposal = readProposal();
       if (!proposal) return c.json({ error: 'no sort to apply' }, 404);
       const { newWorkspaceId } = c.req.valid('json');
+      applying = true;
       try {
         // Read at apply time: pick up tasks made while sorting and older finished tasks.
         const { managers, projects, source } = await sortSource();
@@ -435,9 +455,6 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
         });
         const appliedAt = now().toISOString();
         for (const m of deps.managerStore.list()) {
-          if (m.cronMinutes > 0 && typeof deps.managerStore.update === 'function') {
-            deps.managerStore.update(m.id, (current) => ({ ...current, cronMinutes: 0, updatedAt: appliedAt }));
-          }
           if (typeof deps.managerStore.nextSeq === 'function' && typeof deps.managerStore.persistMessage === 'function') {
             attachWorkspaceRoutinesToGoals(deps.managerStore, deps.goalsStore, m.id, appliedAt);
           }
@@ -456,6 +473,8 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
         return c.json(body);
       } catch (error) {
         return unwritable(c, error);
+      } finally {
+        applying = false;
       }
     })
     .post('/workspace/new-view/setup/apply', jsonZodValidator(applySetupInputSchema), (c) => {
@@ -467,9 +486,6 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
         });
         const appliedAt = now().toISOString();
         for (const m of deps.managerStore.list()) {
-          if (m.cronMinutes > 0 && typeof deps.managerStore.update === 'function') {
-            deps.managerStore.update(m.id, (current) => ({ ...current, cronMinutes: 0, updatedAt: appliedAt }));
-          }
           if (typeof deps.managerStore.nextSeq === 'function' && typeof deps.managerStore.persistMessage === 'function') {
             attachWorkspaceRoutinesToGoals(deps.managerStore, deps.goalsStore, m.id, appliedAt);
           }

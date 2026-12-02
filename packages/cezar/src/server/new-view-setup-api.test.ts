@@ -207,5 +207,40 @@ describe('new view setup routes', () => {
       expect(failRes.status).toBe(200);
       await vi.waitFor(() => expect(notifySystem).toHaveBeenCalledWith('Preparing your new view stopped', expect.stringContaining('Account out of credits')));
     });
+
+    it('starts one sort for two concurrent starts and refuses edits while it runs', async () => {
+      let release: () => void = () => {};
+      let calls = 0;
+      askModel = async () => {
+        calls += 1;
+        await new Promise<void>((resolve) => { release = resolve; });
+        return JSON.stringify({ goals: [], assignments: [] });
+      };
+      const shared = app();
+      const [a, b] = await Promise.all([
+        shared.request('/workspace/new-view/sort/start', json('POST', { mode: 'ai', accountId: 'claude:default' })),
+        shared.request('/workspace/new-view/sort/start', json('POST', { mode: 'ai', accountId: 'claude:default' })),
+      ]);
+      // The loser answers the running job, or 409 while the winner is still loading it.
+      expect([a.status, b.status]).toContain(200);
+      expect((await shared.request('/workspace/new-view/sort', { method: 'DELETE' })).status).toBe(409);
+      await vi.waitFor(() => expect(calls).toBe(1));
+      release();
+      await vi.waitFor(() => expect(notifySystem).toHaveBeenCalled());
+      expect(calls).toBe(1);
+    });
+
+    it('applies a sort once when two applies race, and leaves the watch cadence alone', async () => {
+      const shared = app();
+      migrationProposalSchema.parse(await (await shared.request('/workspace/new-view/sort/propose', json('POST', { mode: 'project' }))).json());
+      const [a, b] = await Promise.all([
+        shared.request('/workspace/new-view/sort/apply', json('POST', {})),
+        shared.request('/workspace/new-view/sort/apply', json('POST', {})),
+      ]);
+      expect([a.status, b.status].sort()).toEqual([200, 409]);
+      const titles = goals.list('m1').map((g) => g.title);
+      expect(new Set(titles).size).toBe(titles.length);
+      expect(manager.cronMinutes).toBe(15);
+    });
   });
 });
