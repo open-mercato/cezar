@@ -339,7 +339,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
 
   const refreshGoals = () => queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
 
-  const confirm = async () => {
+  const confirmPreview = async () => {
     if (card?.state !== 'open') return
     const { spec, text: said } = card
     if (spec.kind === 'routine' && !card.armed) {
@@ -468,7 +468,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
           }}
           aria-label="Say what you want"
           placeholder="Say what you want: something to get done, something to do regularly, or a question"
-          className="block w-full resize-none border-0 bg-transparent px-4 pt-3 pb-1 text-[15px] leading-normal text-foreground outline-none placeholder:text-soft-foreground"
+          className="block w-full resize-none border-0 bg-transparent px-4 pt-3 pb-1 text-lead leading-normal text-foreground outline-none placeholder:text-soft-foreground"
         />
         <div className="flex items-center gap-2.5 px-2.5 pt-1.5 pb-2">
           <span className="flex min-w-0 items-center gap-1.5 text-meta text-soft-foreground">
@@ -514,7 +514,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
               routineGoalId={routineGoalId}
               onRoutineGoalChange={setRoutineGoalId}
               onKind={switchKind}
-              onConfirm={() => void confirm()}
+              onConfirm={() => void confirmPreview()}
               onAdjust={adjust}
               onDrop={() => setCard(null)}
               onChange={(spec) => setOpen({ spec })}

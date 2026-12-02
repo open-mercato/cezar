@@ -118,7 +118,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
           type="button"
           onClick={() => openCommandPalette()}
           data-slot="new-view-search"
-          className="flex h-8 w-full items-center gap-2 rounded-[9px] bg-foreground/5 px-2.5 text-[12.5px] text-soft-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="flex h-8 w-full items-center gap-2 rounded-[9px] bg-foreground/5 px-2.5 text-label text-soft-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <SearchIcon className="size-3.5" aria-hidden="true" />
           <span className="flex-1 text-left">Search everything</span>
@@ -127,7 +127,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
       </div>
       <nav aria-label="Workspaces" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2.5">
         <div className="flex items-center pt-2.5 pr-0.5 pb-1.5 pl-2">
-          <h2 className="flex-1 text-[11.5px] font-normal text-soft-foreground">Workspaces</h2>
+          <h2 className="flex-1 text-meta font-normal text-soft-foreground">Workspaces</h2>
           <IconTooltip label="New workspace" side="right">
             <Link to={NEW_VIEW_WELCOME} aria-label="New workspace" onClick={onNavigate} className="flex size-[22px] items-center justify-center rounded-md text-soft-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
               <PlusIcon className="size-3" aria-hidden="true" />
@@ -145,7 +145,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
               aria-expanded={closedOpen}
               onClick={() => setClosedOpen((open) => !open)}
               data-slot="closed-workspaces-toggle"
-              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px] text-soft-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-meta text-soft-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
             >
               {closedOpen ? <ChevronDownIcon className="size-3 shrink-0" aria-hidden="true" /> : <ChevronRightIcon className="size-3 shrink-0" aria-hidden="true" />}
               <span className="flex-1">Closed workspaces</span>
@@ -191,14 +191,14 @@ function WorkspaceRow({ workspace, current, pathname, dense, onNavigate }: { wor
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className="size-[22px]" sizes="22px" />
         <span className="min-w-0 flex-1">
           {/* Needs you = bold white, the open one = white, the rest muted (prototype review 6: no dots). */}
-          <span className={cn('block truncate text-[13.5px] leading-[1.25]', needsYou ? 'font-bold text-foreground' : cn('font-medium', current ? 'text-foreground' : 'text-muted-foreground'))}>
+          <span className={cn('block truncate text-ui leading-[1.25]', needsYou ? 'font-bold text-foreground' : cn('font-medium', current ? 'text-foreground' : 'text-muted-foreground'))}>
             {workspace.name}
             {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
           </span>
-          {description && !dense ? <span data-slot="ws-description" className="block truncate text-[12px] leading-[1.35] text-soft-foreground">{description}</span> : null}
+          {description && !dense ? <span data-slot="ws-description" className="block truncate text-label leading-[1.35] text-soft-foreground">{description}</span> : null}
         </span>
         {needsCount > 0 ? (
-          <span data-slot="ws-needs-count" aria-label={`${needsCount} waiting on you`} className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-[11px] leading-[18px] font-medium text-pending-strong tabular-nums">
+          <span data-slot="ws-needs-count" aria-label={`${needsCount} waiting on you`} className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-meta leading-[18px] font-medium text-pending-strong tabular-nums">
             {needsCount}
           </span>
         ) : null}

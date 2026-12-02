@@ -144,7 +144,7 @@
 .nvob .d-run{background:var(--violet)}
 .nvob .d-done{background:var(--success-strong)}
 .nvob .d-fail{background:var(--danger-strong)}
-.nvob .d-wait{background:var(--pending,#fbbf24)}
+.nvob .d-wait{background:var(--pending)}
 .nvob .d-off{background:transparent;box-shadow:inset 0 0 0 1.5px var(--soft-foreground)}
 .nvob.is-phone .frp.found{flex-wrap:nowrap}
 .nvob.is-phone .frp.found .frp-pick{flex-basis:auto}
