@@ -1,4 +1,4 @@
-import type { RunRecord, RunStatus, Runner } from '@open-mercato/cezar-api-client'
+import { supersedingPrEnd, type RunRecord, type RunStatus, type Runner } from '@open-mercato/cezar-api-client'
 import { cliTargetRunner } from '@/components/open-in-menu'
 import { isAwaitingAnswer, isIdleClosed } from '@/lib/attention'
 import type { GitAction } from '@/lib/git-actions'
@@ -272,8 +272,10 @@ export function primaryRunAction(
   const flags = runActionFlags(run)
   // A worktree operation owns the task until it is resolved (#1358): its card carries the actions.
   if (run.worktreeLifecycle?.activeOperationId) return null
-  if (run.status === 'waiting' || isAwaitingAnswer(run)) return { kind: 'answer' }
-  if (run.status === 'review' && !changesShowing) return { kind: 'review' }
+  // A stale wait on a task whose own PR merged or closed asks nothing (`supersedingPrEnd`).
+  const prEnded = supersedingPrEnd(run) !== undefined
+  if (!prEnded && (run.status === 'waiting' || isAwaitingAnswer(run))) return { kind: 'answer' }
+  if (!prEnded && run.status === 'review' && !changesShowing) return { kind: 'review' }
   if (git) return { kind: 'git', action: git }
   if (prUrl && /^https?:\/\//.test(prUrl)) return { kind: 'open-pr', url: prUrl }
   if (flags.cancel) return { kind: 'stop' }
