@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -205,6 +205,38 @@ describe('routine read model & goal projections', () => {
     });
     expect(unlinked.map((r) => r.id)).toEqual(['automation:p1:a2']);
     expect(unlinked[0]?.trigger.label).toBe('Every day at 02:00');
+  });
+
+  it('a poll every 15 minutes keeps its real run listed; repeat already-handled reads fold to one quiet entry', () => {
+    // seq 2 launched run-1; then 40 ticks, each a no-match plus the old per-tick duplicate of PR #16.
+    const lines = readFileSync(join(dataDir, 'automation-log.ndjson'), 'utf8').trim().split('\n');
+    let seq = 2;
+    for (let tick = 0; tick < 40; tick++) {
+      const ts = new Date(Date.parse('2026-12-01T11:46:00.000Z') + tick * 60_000).toISOString();
+      lines.push(JSON.stringify({ seq: ++seq, ts, automationId: 'a1', revision: 1, result: 'no-match', reason: 'Scheduled check completed.' }));
+      lines.push(JSON.stringify({ seq: ++seq, ts, automationId: 'a1', revision: 1, event: 'pull_request.review_requested', result: 'duplicate', reason: 'A durable receipt already exists for this automation and event.', githubNumber: 16, githubUrl: 'https://github.com/org/repo/pull/16' }));
+    }
+    lines.push(JSON.stringify({ seq: ++seq, ts: '2026-12-01T12:30:00.000Z', automationId: 'a1', revision: 1, result: 'skipped', reason: 'An earlier run is still queued.' }));
+    writeFileSync(join(dataDir, 'automation-log.ndjson'), `${lines.join('\n')}\n`, 'utf8');
+
+    const [routine] = buildWorkspaceRoutines({
+      manager: makeManager(),
+      goals: [],
+      messages: [],
+      projects: [{ projectId: 'p1', dataDir, runs: [makeRun()] }],
+      now: new Date('2026-12-01T13:00:00.000Z'),
+    }).filter((r) => r.id === 'automation:p1:a1');
+
+    // A skip without a task is quiet, in plain words.
+    expect(routine?.runs[0]).toMatchObject({ outcome: 'nothing', summary: 'Skipped: An earlier run is still queued.' });
+    const handled = routine?.runs.filter((run) => run.summary === 'Already handled') ?? [];
+    expect(handled).toHaveLength(1);
+    expect(handled[0]?.destination).toMatchObject({ kind: 'pr', number: 16 });
+    expect(JSON.stringify(routine?.runs)).not.toMatch(/durable receipt/i);
+    // The launched run stays listed behind the 20 newest quiet entries.
+    expect(routine?.runs.some((run) => run.destination.runId === 'run-1')).toBe(true);
+    // 41 no-match + 1 handled + 1 skip quiet; 1 did something.
+    expect(routine?.week).toMatchObject({ runs: 44, done: 1, nothing: 43, cancelled: 0 });
   });
 
   it('resolves effective merge proposals mode and task states for a goal', () => {

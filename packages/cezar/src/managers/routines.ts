@@ -205,6 +205,28 @@ function extractMessageRefs(text: string): RoutineRunRef[] {
   return refs;
 }
 
+/**
+ * The runs a routine lists: the newest few, plus older runs that did something or failed, so a
+ * routine polling every 15 minutes does not push its one real run out of the window.
+ */
+function listedRuns(runs: readonly RoutineRun[]): RoutineRun[] {
+  const notable = runs.filter((run) => run.outcome !== 'nothing').slice(0, MAX_RUNS_PER_ROUTINE);
+  const keep = new Set([...runs.slice(0, MAX_RUNS_PER_ROUTINE), ...notable]);
+  return runs.filter((run) => keep.has(run));
+}
+
+/** An already-handled item re-read on every poll is one entry, not one per tick (older logs). */
+function foldRepeatDuplicates(logs: readonly AutomationLogRecord[]): AutomationLogRecord[] {
+  const seen = new Set<string>();
+  return logs.filter((log) => {
+    if (log.result !== 'duplicate') return true;
+    const key = `${log.event ?? ''}|${log.githubNumber ?? ''}|${log.trackerKey ?? ''}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function tallyWeek(runs: readonly RoutineRun[], nowMs: number): RoutineWeekStats {
   const stats: RoutineWeekStats = {
     runs: 0,
@@ -274,10 +296,12 @@ function mapAutomationLogToRoutineRun(
 
   if (log.result === 'no-match' || log.result === 'duplicate') {
     outcome = 'nothing';
-    summary = log.reason ?? (log.result === 'duplicate' ? 'Already handled' : 'Nothing to do');
+    // Older logs say "A durable receipt already exists…": internal words, never shown.
+    summary = log.result === 'duplicate' ? 'Already handled' : log.reason ?? 'Nothing to do';
   } else if (log.result === 'skipped') {
-    outcome = 'cancelled';
-    summary = log.reason ?? 'Skipped';
+    // A skip started no task: a quiet check, not a cancelled run.
+    outcome = log.runId ? 'cancelled' : 'nothing';
+    summary = log.reason ? `Skipped: ${log.reason}` : 'Skipped';
   } else if (log.result === 'error' || log.result === 'failed' || log.result === 'rate-limited') {
     outcome = 'failed';
     summary = log.reason ?? (log.result === 'rate-limited' ? 'GitHub rate limit reached' : 'Failed');
@@ -478,7 +502,7 @@ export function buildWorkspaceRoutines(params: {
       reportMode: 'every',
       ...(nextRunAt !== undefined ? { nextRunAt } : {}),
       ...(job.lastRunAt !== undefined ? { lastRunAt: job.lastRunAt } : {}),
-      runs: allRuns.slice(0, MAX_RUNS_PER_ROUTINE),
+      runs: listedRuns(allRuns),
       week: tallyWeek(allRuns, nowMs),
     });
   }
@@ -507,7 +531,7 @@ export function buildWorkspaceRoutines(params: {
       const link = goalLinkByRoutineId.get(id);
       const goalId = link?.goalId ?? null;
       const state = snap.states[def.id];
-      const rawLogs = (logsByAuto.get(def.id) ?? []).slice().sort((a, b) => b.seq - a.seq);
+      const rawLogs = foldRepeatDuplicates((logsByAuto.get(def.id) ?? []).slice().sort((a, b) => b.seq - a.seq));
       const allRuns: RoutineRun[] = [];
       for (const log of rawLogs) {
         const mapped = mapAutomationLogToRoutineRun(
@@ -550,7 +574,7 @@ export function buildWorkspaceRoutines(params: {
         reportMode: automationReportMode(def, goalId !== null),
         ...(nextRunAt !== undefined ? { nextRunAt } : {}),
         ...(lastRunAt !== undefined ? { lastRunAt } : {}),
-        runs: allRuns.slice(0, MAX_RUNS_PER_ROUTINE),
+        runs: listedRuns(allRuns),
         week: tallyWeek(allRuns, nowMs),
       });
     }
