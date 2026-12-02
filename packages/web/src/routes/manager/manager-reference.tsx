@@ -7,6 +7,7 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { ResolveConflictsForPr } from '@/components/reference-conflict-action'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import {
+  hasReferenceMarker,
   inlineReferenceRequests,
   inlineReferenceText,
   parseInlineReferences,
@@ -67,9 +68,9 @@ export function ForgeReference({ kind, projectId, number, title, tight = false }
 }
 
 /** A `[[task:…]]` inside a sentence or a card: the task's title, a way into its thread. */
-export function TaskReference({ projectId, runId, origin, className }: { projectId: string; runId: string; origin: ManagerOrigin; className?: string }) {
+export function TaskReference({ projectId, runId, origin, className }: { projectId: string; runId: string; origin?: ManagerOrigin | undefined; className?: string }) {
   return (
-    <Link to={taskPath(projectId, runId)} state={{ manager: origin }} data-slot="manager-task-chip" className={cn(chipClass, 'inline-flex no-underline', className)}>
+    <Link to={taskPath(projectId, runId)} state={origin ? { manager: origin } : undefined} data-slot="manager-task-chip" className={cn(chipClass, 'inline-flex no-underline', className)}>
       <TaskChipLabel projectId={projectId} runId={runId} />
     </Link>
   )
@@ -78,9 +79,18 @@ export function TaskReference({ projectId, runId, origin, className }: { project
 /** The chat's connected projects, for card text a row draws outside the reply's own markdown. */
 export const ManagerProjectsContext = createContext<readonly ManagerReferenceProject[]>([])
 
+/** The projects a question's markers resolve against: the chat's connected ones, else every
+ *  registered project, so a task's card or a goal's reply line paints the same chips. */
+function useReferenceProjects(): { projects: readonly ManagerReferenceProject[]; bare: boolean } {
+  const connected = useContext(ManagerProjectsContext)
+  const registry = useProjects().data?.projects
+  // Outside a manager's chat only explicit markers are references: bare `#12`s stay words.
+  return useMemo(() => (connected.length > 0 ? { projects: connected, bare: true } : { projects: registry ?? [], bare: false }), [connected, registry])
+}
+
 /** Card text with its references as the chat's chips. They sit above whatever overlays the card
  *  (an option's button), so a click on one opens it rather than picking. */
-export function InlineReferences({ pieces, origin, tight = false }: { pieces: readonly InlineReference[]; origin: ManagerOrigin; tight?: boolean }) {
+export function InlineReferences({ pieces, origin, tight = false }: { pieces: readonly InlineReference[]; origin?: ManagerOrigin | undefined; tight?: boolean }) {
   return pieces.map((piece, index) => {
     if (piece.kind === 'text') return piece.text
     return (
@@ -95,10 +105,17 @@ export function InlineReferences({ pieces, origin, tight = false }: { pieces: re
   })
 }
 
-/** One plain text with chips (a proposal's reason), its own status lookup included. */
-export function ManagerReferenceText({ text, origin }: { text: string; origin: ManagerOrigin }) {
-  const projects = useContext(ManagerProjectsContext)
-  const pieces = useMemo(() => parseInlineReferences(text, projects), [text, projects])
+/** One plain text with chips (a proposal's reason, a question's line), its own status lookup included.
+ *  Without `origin` (a task's question) a task chip opens the thread with no manager to return to. */
+export function ManagerReferenceText({ text, origin }: { text: string; origin?: ManagerOrigin | undefined }) {
+  // Outside a manager's chat, a text with no marker has nothing to paint.
+  if (useContext(ManagerProjectsContext).length === 0 && !hasReferenceMarker(text)) return text
+  return <ReferenceText text={text} origin={origin} />
+}
+
+function ReferenceText({ text, origin }: { text: string; origin?: ManagerOrigin | undefined }) {
+  const { projects, bare } = useReferenceProjects()
+  const pieces = useMemo(() => parseInlineReferences(text, projects, undefined, bare), [text, projects, bare])
   return (
     <ReferenceStatusProvider requests={inlineReferenceRequests([pieces])}>
       <InlineReferences pieces={pieces} origin={origin} />
@@ -109,26 +126,32 @@ export function ManagerReferenceText({ text, origin }: { text: string; origin: M
 /** Every text a `CEZ:ASK` card shows, so its bare `#12`s resolve against one project. */
 function askTexts(ask: Pick<ManagerAsk, 'questions'>): string[] {
   return ask.questions.flatMap((question) => [
+    question.header,
     question.question,
     ...question.options.flatMap((option) => [option.label, ...(option.description ? [option.description] : [])]),
   ])
 }
 
-/** A manager's `CEZ:ASK` card paints PR, issue and task references as the chat's chips. */
-export function ManagerAskText({ ask, origin, children }: { ask: Pick<ManagerAsk, 'questions'>; origin: ManagerOrigin; children: ReactNode }) {
-  const projects = useContext(ManagerProjectsContext)
+/** A question card, a manager's or a task's, paints PR, issue and task references as the chat's chips. */
+export function ManagerAskText({ ask, origin, children }: { ask: Pick<ManagerAsk, 'questions'>; origin?: ManagerOrigin | undefined; children: ReactNode }) {
+  if (useContext(ManagerProjectsContext).length === 0 && !askTexts(ask).some(hasReferenceMarker)) return children
+  return <AskReferences ask={ask} origin={origin}>{children}</AskReferences>
+}
+
+function AskReferences({ ask, origin, children }: { ask: Pick<ManagerAsk, 'questions'>; origin?: ManagerOrigin | undefined; children: ReactNode }) {
+  const { projects, bare } = useReferenceProjects()
   const { renderer, requests } = useMemo(() => {
     const texts = askTexts(ask)
     const project = referenceProjectOf(texts, projects)
-    const parsed = new Map(texts.map((text) => [text, parseInlineReferences(text, projects, project)]))
-    const piecesOf = (text: string) => parsed.get(text) ?? parseInlineReferences(text, projects, project)
+    const parsed = new Map(texts.map((text) => [text, parseInlineReferences(text, projects, project, bare)]))
+    const piecesOf = (text: string) => parsed.get(text) ?? parseInlineReferences(text, projects, project, bare)
     const renderer: AskTextRenderer = {
       render: (text, where) => <InlineReferences pieces={piecesOf(text)} origin={origin} tight={where === 'option'} />,
       plain: inlineReferenceText,
       interactive: (text) => piecesOf(text).some((piece) => piece.kind !== 'text'),
     }
     return { renderer, requests: inlineReferenceRequests([...parsed.values()]) }
-  }, [ask, projects, origin])
+  }, [ask, projects, bare, origin])
   return (
     <AskTextContext.Provider value={renderer}>
       <ReferenceStatusProvider requests={requests}>{children}</ReferenceStatusProvider>

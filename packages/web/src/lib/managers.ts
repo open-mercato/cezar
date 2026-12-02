@@ -257,10 +257,12 @@ export function parseInlineReferences(
   text: string,
   projects: readonly ManagerReferenceProject[],
   project: string = referenceProjectOf([text], projects),
+  /** false: only `[[…]]` markers become chips; a task's own words (`alpha/12`, `#12`) stay as written. */
+  bare = true,
 ): InlineReference[] {
   const out: InlineReference[] = []
   const pushText = (value: string) => {
-    for (const piece of bareInline(value, project, projects)) {
+    for (const piece of bare ? bareInline(value, project, projects) : [{ kind: 'text' as const, text: value }]) {
       const last = out.at(-1)
       if (piece.kind === 'text' && last?.kind === 'text') last.text += piece.text
       else out.push(piece)
@@ -283,6 +285,11 @@ export function parseInlineReferences(
   }
   pushText(text.slice(at))
   return out
+}
+
+/** Whether a text carries a `[[task:…]]`, `[[pr:…]]` or `[[issue:…]]` marker. */
+export function hasReferenceMarker(text: string): boolean {
+  return new RegExp(TOKEN.source).test(text)
 }
 
 /** The words a card text reads as, every marker swapped for what its chip says (`#12`). */

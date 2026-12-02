@@ -31,7 +31,7 @@ import { isFailingRoutine, placeOf, placeTasks, useWorkspaceIndex, type TaskPlac
 /** `?ws=<id>`: Now narrowed to one workspace (prototype `nowScope`, "Only Delivery · all"). */
 export const NOW_SCOPE_PARAM = 'ws'
 
-interface NowEntry {
+export interface NowEntry {
   item: AttentionItem
   place: TaskPlace
 }
@@ -269,7 +269,7 @@ function PhoneRow({ slot, to, label, workspace, kicker, title, status, trailing,
   )
 }
 
-function PhoneAttentionRow({ entry }: { entry: NowEntry }) {
+export function PhoneAttentionRow({ entry }: { entry: NowEntry }) {
   const { item, place } = entry
   const who = item.managerId ? 'Workspace chat' : place.goal?.title ?? 'A task'
   const workspaceName = place.workspace?.name ?? item.managerName
@@ -280,9 +280,8 @@ function PhoneAttentionRow({ entry }: { entry: NowEntry }) {
       workspace={place.workspace}
       muted={item.settled !== undefined}
       kicker={<><b>{who}</b> {item.kind === 'failed' ? 'failed' : 'asks'}{workspaceName ? ` · ${workspaceName}` : ''}</>}
-      {...(item.managerId
-        ? { label: inlineReferenceText(item.title), title: <ManagerReferenceText text={item.title} origin={{ id: item.managerId, name: item.managerName ?? '' }} /> }
-        : { title: inlineReferenceText(item.title) })}
+      label={inlineReferenceText(item.title)}
+      title={<ManagerReferenceText text={item.title} origin={item.managerId ? { id: item.managerId, name: item.managerName ?? '' } : undefined} />}
       status={<>{item.settled ? item.settled.detail : PHONE_LABEL[item.kind]} · <RelativeAge at={item.since} /></>}
     />
   )
