@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { middleEllipsis, ReferenceChip, useCloseReferenceCard } from './reference-chip'
 import { REFERENCE_CONFLICT, REFERENCE_STATUS } from '@/lib/reference-status'
+import { workspaceQueryKeys } from '@/api/queries'
 
 beforeAll(() => {
   // Radix's tooltip arrow measures itself with a ResizeObserver; jsdom has none and never lays
@@ -381,5 +383,27 @@ describe('the chip card stays inside its box and the screen', () => {
     const cut = middleEllipsis('github.com/shopware/storefront-guard-plugin/pull/466', 30)
     expect(cut).toHaveLength(30)
     expect(cut.endsWith('pull/466')).toBe(true)
+  })
+})
+
+describe('ReferenceChip with only a project to go on', () => {
+  function withRegistry(ui: React.ReactElement) {
+    const client = new QueryClient()
+    client.setQueryData(workspaceQueryKeys.projects, { projects: [{ id: 'shop', repoUrl: 'https://github.com/acme/shop/' }] })
+    return <QueryClientProvider client={client}>{ui}</QueryClientProvider>
+  }
+
+  it('links a PR and an issue to the registered repository on GitHub', () => {
+    render(withRegistry(<>
+      <ReferenceChip reference={{ kind: 'PR', number: 12 }} taskTitle="t" projectId="shop" />
+      <ReferenceChip reference={{ kind: 'Issue', number: 7 }} taskTitle="t" projectId="shop" />
+    </>))
+    expect(document.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/acme/shop/pull/12')
+    expect(document.querySelector('[data-slot="issue-chip"]')?.getAttribute('href')).toBe('https://github.com/acme/shop/issues/7')
+  })
+
+  it('stays inert text for a project the registry does not know', () => {
+    const chip = chipOf(withRegistry(<ReferenceChip reference={{ kind: 'PR', number: 12 }} taskTitle="t" projectId="other" />))
+    expect(chip.tagName).toBe('SPAN')
   })
 })

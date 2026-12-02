@@ -1,11 +1,10 @@
 import { BotIcon, ChevronLeftIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { useAttention } from '@/api/attention'
-import { useProjects, useRunsIndex, useWorkspaceConfig } from '@/api/queries'
+import { useWorkspaceConfig } from '@/api/queries'
 import { BrandLockup } from '@/components/brand-mark'
-import { ReferenceTargetContext, type ReferenceTarget } from '@/components/reference-chip'
 import { useDesktopShell, SidebarFrame, useSidebarWidth } from '@/components/sidebar-frame'
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
 import { isCezarShell } from '@/lib/phone-app'
@@ -15,7 +14,7 @@ import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { NewViewSidebar, NewViewSidebarFooter, useWorkspaces } from './new-view-sidebar'
-import { NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, newViewTaskPath, rememberedWorkspace, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
+import { NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, rememberedWorkspace, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
 
 /** True when mounted inside `NewViewShell` (including shared routes like settings or workflow graph). */
 const InNewViewShellContext = createContext(false)
@@ -63,34 +62,6 @@ export function resolveSidebarMode(requested: NewViewSidebarMode | null, workspa
 }
 
 /**
- * Where a PR chip opens in the new view (prototype `openRef`): the changes of the task behind that
- * pull request, when the runs index knows one. On that task's own page the chip keeps opening
- * GitHub, so the changes view's header stays one step from the pull request.
- */
-export function prTargetFor(
-  runs: readonly { projectId: string; id: string; prNumber?: number | undefined }[],
-  bootProject: string | null,
-  pathname: string,
-): ReferenceTarget {
-  return ({ kind, number, projectId }) => {
-    if (kind !== 'PR') return null
-    const project = projectId ?? bootProject
-    const run = runs.find((candidate) => candidate.prNumber === number && (project === null || candidate.projectId === project))
-    if (!run) return null
-    const own = `/tasks/${encodeURIComponent(run.projectId)}/${encodeURIComponent(run.id)}`
-    if (pathname.includes(own)) return null
-    return newViewTaskPath(run.projectId, run.id, 'changes')
-  }
-}
-
-function usePrTarget(): ReferenceTarget {
-  const runs = useRunsIndex().data?.runs
-  const bootProject = useProjects().data?.bootProject ?? null
-  const { pathname } = useLocation()
-  return useMemo(() => prTargetFor(runs ?? [], bootProject, pathname), [runs, bootProject, pathname])
-}
-
-/**
  * The new view's frame (prototype `.app`): its own sidebar on desktop, the tab bar on a phone, and
  * one scrolling main region. It replaces Classic's `AppShell` on `/w` and `/ws` URLs only; the
  * banners, palettes and toasts above it are shared with Classic.
@@ -105,7 +76,6 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
   useEffect(() => rememberNewViewPage(pathname, search), [pathname, search])
   const workspaceId = workspaceIdOf(pathname)
   const [requested, setRequested] = useState<NewViewSidebarMode | null>(null)
-  const prTarget = usePrTarget()
   const { workspaces, loading } = useWorkspaces()
   // Settings supplies its own left rail, mobile drawer and Back bar — keep the outer frame chromeless
   // (as Classic's AppShell does) so there is never a double sidebar while still inside NewViewShell.
@@ -138,9 +108,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
           </div>
           <SidebarModeContext.Provider value={setRequested}>
             <NewViewPhoneContext.Provider value={phone}>
-              <ReferenceTargetContext.Provider value={prTarget}>
-                <main data-slot="main" className="row-start-2 min-h-0 overflow-y-auto overscroll-contain">{children}</main>
-              </ReferenceTargetContext.Provider>
+              <main data-slot="main" className="row-start-2 min-h-0 overflow-y-auto overscroll-contain">{children}</main>
             </NewViewPhoneContext.Provider>
           </SidebarModeContext.Provider>
           {bare && !phone ? (
