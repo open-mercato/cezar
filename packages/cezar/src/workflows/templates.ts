@@ -52,7 +52,7 @@ function builtIn(name: string, description: string, graph: WorkflowGraph): Workf
 
 export const IMPLEMENT_AND_VERIFY = builtIn(
   'implement-and-verify',
-  'Implement the task, run the tests, and loop a fixer on red (up to 3 rounds).',
+  'Implement the task, run the tests related to your change, and loop a fixer on red (up to 3 rounds).',
   {
     nodes: [
       { id: 'start', type: 'start' },
