@@ -13,7 +13,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { ScreenLoading } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
@@ -470,61 +470,45 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           {!done && otherActiveGoals.length > 0 ? (
             <>
               <DropdownMenuSeparator />
-              <div className="px-2 py-1.5">
-                <label className="mb-1 block text-label text-muted-foreground" htmlFor="goal-merge-select">
-                  Merge into
-                </label>
-                <select
-                  id="goal-merge-select"
-                  data-slot="goal-merge-select"
-                  aria-label="Merge into another goal"
-                  value=""
-                  onChange={(event) => {
-                    const target = otherActiveGoals.find((g) => g.id === event.target.value)
-                    if (target) {
-                      setMoreOpen(false)
-                      setMergeTarget(target)
-                    }
-                  }}
-                  className="h-8 w-full rounded-md border border-border bg-background px-2 text-ui text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                >
-                  <option value="">Another goal…</option>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger data-slot="goal-merge-select">Merge into</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent aria-label="Merge into another goal" className="max-w-[260px]">
                   {otherActiveGoals.map((other) => (
-                    <option key={other.id} value={other.id}>{other.title}</option>
+                    <DropdownMenuItem
+                      key={other.id}
+                      data-slot={`goal-merge-${other.id}`}
+                      onSelect={() => {
+                        setMoreOpen(false)
+                        setMergeTarget(other)
+                      }}
+                    >
+                      <span className="truncate">{other.title}</span>
+                    </DropdownMenuItem>
                   ))}
-                </select>
-              </div>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
             </>
           ) : null}
           {otherWorkspaces.length > 0 ? (
             <>
               <DropdownMenuSeparator />
-              <div className="px-2 py-1.5">
-                <label className="mb-1 block text-label text-muted-foreground" htmlFor="goal-move-workspace-select">
-                  Move to workspace
-                </label>
-                <select
-                  id="goal-move-workspace-select"
-                  data-slot="goal-move-workspace-select"
-                  aria-label="Move to another workspace"
-                  value=""
-                  onChange={(event) => {
-                    const target = otherWorkspaces.find((ws) => ws.id === event.target.value)
-                    if (target) {
-                      setMoreOpen(false)
-                      startMoveToWorkspace(target)
-                    }
-                  }}
-                  className="h-8 w-full rounded-md border border-border bg-background px-2 text-ui text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                >
-                  <option value="">Another workspace…</option>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger data-slot="goal-move-workspace-select">Move to workspace</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent aria-label="Move to another workspace" className="max-w-[260px]">
                   {otherWorkspaces.map((ws) => (
-                    <option key={ws.id} value={ws.id}>
-                      {ws.name}{ws.closed || ws.inactive ? ' (closed)' : ''}
-                    </option>
+                    <DropdownMenuItem
+                      key={ws.id}
+                      data-slot={`goal-move-workspace-${ws.id}`}
+                      onSelect={() => {
+                        setMoreOpen(false)
+                        startMoveToWorkspace(ws)
+                      }}
+                    >
+                      <span className="truncate">{ws.name}{ws.closed || ws.inactive ? ' (closed)' : ''}</span>
+                    </DropdownMenuItem>
                   ))}
-                </select>
-              </div>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
             </>
           ) : null}
         </DropdownMenuContent>

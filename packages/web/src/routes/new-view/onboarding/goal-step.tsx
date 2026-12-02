@@ -15,6 +15,8 @@ import {
 } from '@/api/queries'
 import { AddAccountDialog } from '@/components/add-account/add-account-dialog'
 import { AddProjectMenu } from '@/components/add-project-menu'
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { toast } from '@/components/ui/toaster'
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { cn } from '@/lib/utils'
 import type { ProjectListEntry, ProviderId, RepoSuggestion } from '@open-mercato/cezar-api-client'
@@ -68,6 +70,10 @@ interface AgentChoice {
 }
 
 /** Every signed-in agent with each of its accounts (prototype `acctOptions()`), default first. */
+// Action rows in the agent select; never a real choice value.
+const ADD_ACCOUNT = '__add'
+const MANAGE_AGENTS = '__manage'
+
 function useAgentChoices(): { choices: AgentChoice[]; fallback: string | undefined; capable: ProviderId[] } {
   const providers = useProviderStatus()
   const profiles = useAgentProfiles()
@@ -198,7 +204,9 @@ export function GoalStep({
         ...(outcome.length > 120 || outcome.includes('\n') ? { purpose: outcome } : {}),
       })
       // The request is the goal chat's first message, so its manager starts from the user's words.
-      await sendGoalMessage(manager.id, goal.id, { text: outcome }).catch(() => undefined)
+      await sendGoalMessage(manager.id, goal.id, { text: outcome }).catch(() => {
+        toast('The goal was made, but your request did not reach its chat. Send it again there.', { tone: 'danger' })
+      })
       // Started fresh: the first-visit review never offers to regroup this workspace's tasks.
       await markFresh.mutateAsync().catch(() => undefined)
       // Stays in flight: the step leaves on `onDone`, and a late Enter must not start a second one.
@@ -252,28 +260,34 @@ export function GoalStep({
         />
         <div className="frc-f">
           {choices.length > 0 ? (
-            <label className="fr-using" data-slot="fr-using">
+            <span className="fr-using" data-slot="fr-using">
               <BotIcon className="size-3.5" aria-hidden="true" />
-              <select
-                className="fr-agent"
-                aria-label="Agent and account"
+              <Select
                 value={agentValue}
-                data-slot="fr-agent"
-                onChange={(e) => {
-                  if (e.target.value === '__add') return setAdding(true)
-                  if (e.target.value === '__manage') return onAgents()
-                  setAgent(e.target.value)
+                onValueChange={(value) => {
+                  if (value === ADD_ACCOUNT) return setAdding(true)
+                  if (value === MANAGE_AGENTS) return onAgents()
+                  setAgent(value)
                 }}
               >
-                {choices.map((c) => (
-                  <option key={c.value} value={c.value}>{c.label}</option>
-                ))}
-                <optgroup label="──────────">
-                  {capable.length > 0 ? <option value="__add">Add an account…</option> : null}
-                  <option value="__manage">Manage agents…</option>
-                </optgroup>
-              </select>
-            </label>
+                <SelectTrigger
+                  size="sm"
+                  aria-label="Agent and account"
+                  data-slot="fr-agent"
+                  className="h-7 min-w-0 max-w-[240px] border-0 bg-transparent px-1 text-ui text-foreground shadow-none hover:bg-transparent focus-visible:ring-0"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {choices.map((c) => (
+                    <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
+                  ))}
+                  <SelectSeparator />
+                  {capable.length > 0 ? <SelectItem value={ADD_ACCOUNT}>Add an account…</SelectItem> : null}
+                  <SelectItem value={MANAGE_AGENTS}>Manage agents…</SelectItem>
+                </SelectContent>
+              </Select>
+            </span>
           ) : (
             <span className="fr-using" data-slot="fr-using">
               <BotIcon className="size-3.5" aria-hidden="true" />
@@ -393,6 +407,7 @@ function ProjectRow({
   const branches = useProjectBranches(on ? project.id : undefined)
   const head = branches.data?.head ?? project.branch
   const list = branches.data?.branches.length ? branches.data.branches : head ? [head] : []
+  const ready = !branches.isPending && list.length > 0
   return (
     <div className={cn('frp', on && 'on')} data-slot={`first-proj-${project.id}`}>
       <button type="button" className="frp-pick" role="checkbox" aria-checked={on} onClick={onToggle}>
@@ -404,19 +419,16 @@ function ProjectRow({
       </button>
       {on ? (
         <span className="frp-c">
-          <select
-            className="sel fr-br"
-            aria-label={`Branch of ${project.name}`}
-            value={branch ?? head ?? ''}
-            onChange={(e) => onBranch(e.target.value)}
-            disabled={branches.isPending || list.length === 0}
-          >
-            {branches.isPending ? <option value={branch ?? head ?? ''}>{branch ?? head ?? 'Loading…'}</option> : null}
-            {list.length === 0 && !branches.isPending ? <option value="">HEAD</option> : null}
-            {branches.isPending ? null : list.map((b) => (
-              <option key={b} value={b}>{b}{b === head ? ' · HEAD' : ''}</option>
-            ))}
-          </select>
+          <Select value={ready ? (branch ?? head) : undefined} onValueChange={onBranch} disabled={!ready}>
+            <SelectTrigger size="sm" aria-label={`Branch of ${project.name}`} data-slot={`first-branch-${project.id}`} className="max-w-[160px] font-mono text-label">
+              <SelectValue placeholder={branches.isPending ? (branch ?? head ?? 'Loading…') : 'HEAD'} />
+            </SelectTrigger>
+            <SelectContent>
+              {list.map((b) => (
+                <SelectItem key={b} value={b} className="font-mono">{b}{b === head ? ' · HEAD' : ''}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </span>
       ) : null}
     </div>

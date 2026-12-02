@@ -224,4 +224,30 @@ describe('PrepNewViewDialog & PrepBanner', () => {
     fireEvent.click(document.querySelector('[data-slot="prep-banner-retry"]')!)
     await waitFor(() => expect(document.querySelector('[data-slot="prep-err"]')).toBeTruthy())
   })
+  it('closes on Escape through the shared Dialog', async () => {
+    renderPrep()
+    openPrepModal()
+    await waitFor(() => expect(document.querySelector('[data-slot="prep-modal"]')).toBeTruthy())
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(document.querySelector('[data-slot="prep-modal"]')).toBeNull())
+  })
+
+  it('offers the by-project sort when a failed AI sort has no agent left to retry', async () => {
+    api.sort = {
+      data: {
+        ...api.sort.data!,
+        ai: { available: false, accounts: [] },
+        job: {
+          status: 'failed', readUpto: 0, readTotal: 42, parallel: 1, goals: [], recentTitles: [], notes: [],
+          failure: { reason: 'No agent signed in' },
+        },
+      },
+    }
+    renderPrep()
+    openPrepModal()
+    await waitFor(() => expect(document.querySelector('[data-slot="prep-err"]')).toBeTruthy())
+    expect((document.querySelector('[data-slot="prep-retry"]') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(document.querySelector('[data-slot="prep-manual"]')!)
+    expect(api.startSort).toHaveBeenCalledWith('project')
+  })
 })

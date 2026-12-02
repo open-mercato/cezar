@@ -12,6 +12,7 @@ import {
 } from '@/api/new-view-setup'
 import { useHealth } from '@/api/queries'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toaster'
 import { notificationSupport } from '@/lib/notifications'
 
@@ -226,15 +227,6 @@ export function PrepNewViewDialog() {
 
   useSortJobEvents(open && prep.status === 'running')
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, setOpen])
-
   if (!open) return null
 
   const data = prep.sort.data
@@ -247,11 +239,11 @@ export function PrepNewViewDialog() {
   const itemCount = data?.count ?? 0
   const goalCount = prep.proposal?.goals.filter((g) => g.itemIds.length > 0).length ?? prep.job?.goals.length ?? 0
 
-  const begin = async () => {
+  const begin = async (mode?: 'project') => {
     setError('')
     try {
       await startSort.mutateAsync(
-        canTryAi && effectiveAccountId ? { mode: 'ai', accountId: effectiveAccountId } : canTryAi ? 'ai' : 'project',
+        mode ?? (canTryAi && effectiveAccountId ? { mode: 'ai', accountId: effectiveAccountId } : canTryAi ? 'ai' : 'project'),
       )
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not start sorting. Try again.')
@@ -265,21 +257,15 @@ export function PrepNewViewDialog() {
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-12 md:pt-20"
-      onClick={() => setOpen(false)}
-      data-slot="prep-modal-scrim"
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Preparing your new view"
+    <Dialog open onOpenChange={setOpen}>
+      <DialogContent
+        showCloseButton={false}
+        aria-describedby={undefined}
         data-slot="prep-modal"
-        className="w-full max-w-[560px] overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
+        className="gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[560px]"
       >
         <div className="flex items-center gap-2 border-b border-border px-5 py-3.5">
-          <h3 className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">Preparing your new view</h3>
+          <DialogTitle className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">Preparing your new view</DialogTitle>
           {prep.status === 'running' ? (
             <Button
               type="button"
@@ -367,6 +353,9 @@ export function PrepNewViewDialog() {
                 <Button type="button" size="sm" onClick={() => void begin()} disabled={startSort.isPending || !canTryAi} data-slot="prep-retry">
                   {startSort.isPending ? 'Starting…' : 'Try again'}
                 </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => void begin('project')} disabled={startSort.isPending} data-slot="prep-manual">
+                  Sort them myself (by project)
+                </Button>
               </div>
             </div>
           ) : (
@@ -391,7 +380,7 @@ export function PrepNewViewDialog() {
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
