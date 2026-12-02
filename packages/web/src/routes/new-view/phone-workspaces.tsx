@@ -68,7 +68,7 @@ export function PhoneWorkspaces({ workspaces }: { workspaces: readonly ManagerSu
         </>
       }
     >
-      <ul className="-mx-0.5 flex flex-col gap-0.5">
+      <ul className="-mx-0.5 flex flex-col gap-1">
         {activeWorkspaces.map((workspace) => (
           <li key={workspace.id}>
             <WorkspaceRow
@@ -93,14 +93,14 @@ export function PhoneWorkspaces({ workspaces }: { workspaces: readonly ManagerSu
             aria-expanded={closedOpen}
             onClick={() => setClosedOpen((was) => !was)}
             data-slot="phone-closed-workspaces-toggle"
-            className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-soft-foreground hover:text-foreground"
+            className="flex min-h-12 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-soft-foreground hover:text-foreground"
           >
             {closedOpen ? <ChevronDownIcon className="size-4 shrink-0" aria-hidden="true" /> : <ChevronRightIcon className="size-4 shrink-0" aria-hidden="true" />}
             <span className="flex-1">Closed workspaces</span>
             <span className="font-mono text-meta tabular-nums">{closedWorkspaces.length}</span>
           </button>
           {closedOpen ? (
-            <ul className="-mx-0.5 mt-1 flex flex-col gap-0.5 opacity-80">
+            <ul className="-mx-0.5 mt-1 flex flex-col gap-1 opacity-80">
               {closedWorkspaces.map((workspace) => (
                 <li key={workspace.id}>
                   <WorkspaceRow
@@ -135,12 +135,12 @@ function WorkspaceRow({ workspace, workspaces, open, dense, onToggle }: { worksp
   const attention = workspace.closed ? null : managerAttention(workspace)
   const needsYou = attention === 'needs-you'
   const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
-  // 8fb7ba877: 52px rows (40px compact past the threshold), a second line only from the user's description.
+  // A second line only from the user's description; compact past the threshold drops it, never below a 48px tap.
   const description = workspaceDescription(workspace)
   const needsCount = workspaceNeedsCount(workspace)
   return (
     <div {...menu.press} data-slot="phone-workspace" data-open={open || undefined} data-closed={workspace.closed ? 'true' : undefined} data-dense={dense || undefined} className={cn('group/row flex items-center rounded-xl', open && 'bg-muted', menu.press.className)}>
-      <button type="button" onClick={onToggle} title={preview} aria-expanded={open} aria-controls={open ? phoneGoalsId(workspace.id) : undefined} className={cn('flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', dense ? 'min-h-10 py-1' : 'min-h-[52px] py-2')}>
+      <button type="button" onClick={onToggle} title={preview} aria-expanded={open} aria-controls={open ? phoneGoalsId(workspace.id) : undefined} className={cn('flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', phoneWorkspaceRowSize(dense))}>
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className={dense ? 'size-[26px]' : 'size-8'} sizes={dense ? '26px' : '32px'} />
         <span className="min-w-0 flex-1">
           <span className={cn('block truncate text-lead leading-tight', needsYou ? 'font-bold text-foreground' : open ? 'font-medium text-foreground' : 'font-medium text-muted-foreground')}>
@@ -158,7 +158,7 @@ function WorkspaceRow({ workspace, workspaces, open, dense, onToggle }: { worksp
       <Link to={workspacePath(workspace.id)} aria-label={`Open ${workspace.name}`} data-slot="phone-workspace-open" className="flex size-11 shrink-0 items-center justify-center rounded-md text-soft-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
         <MessageSquareIcon className="size-4" aria-hidden="true" />
       </Link>
-      <RowMenu label={`More for ${workspace.name}`} title={workspace.name} items={items} open={menu.open} onOpenChange={menu.setOpen} className="mr-1 size-9 text-soft-foreground" />
+      <RowMenu label={`More for ${workspace.name}`} title={workspace.name} items={items} open={menu.open} onOpenChange={menu.setOpen} className={PHONE_ROW_ACTION} />
       {dialog}
     </div>
   )
@@ -167,8 +167,11 @@ function WorkspaceRow({ workspace, workspaces, open, dense, onToggle }: { worksp
 const phoneGoalsId = (workspaceId: string) => `phone-goals-${workspaceId}`
 
 const GOAL_ROW = 'flex w-full items-start gap-3 border-b border-border px-1 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
-// 8fb7ba877: 44px goal rows, 36px once more than SIDEBAR_DENSE.rows.
-const goalRowSize = (dense: boolean) => (dense ? 'min-h-9 py-[7px]' : 'min-h-11 py-[11px]')
+// Finger-sized taps: 52px goal rows, 48px past SIDEBAR_DENSE.rows — never under 44px (the desktop sidebar keeps its own density).
+const goalRowSize = (dense: boolean) => (dense ? 'min-h-12 py-[14px]' : 'min-h-[52px] py-4')
+const phoneWorkspaceRowSize = (dense: boolean) => (dense ? 'min-h-12 py-1.5' : 'min-h-14 py-2')
+/** A row's trailing ⋯ / open: a 44px tap of its own, beside (never over) the row's link. */
+const PHONE_ROW_ACTION = 'size-11 text-soft-foreground'
 
 function OpenGoals({ workspaceId }: { workspaceId: string }) {
   const goals = useGoals(workspaceId).data?.goals
@@ -210,7 +213,7 @@ function PhoneGoalRow({ goal, workspaceId, dense, now }: { goal: GoalSummary; wo
         </span>
         <span className="shrink-0 text-label whitespace-nowrap text-soft-foreground tabular-nums">{goalRowTime(goal.updatedAt, now)}</span>
       </Link>
-      <RowMenu label={`More for ${goal.title}`} title={goal.title} items={goalMenuItems((path) => void navigate(path), workspaceId, goal.id)} open={menu.open} onOpenChange={menu.setOpen} className="text-soft-foreground" />
+      <RowMenu label={`More for ${goal.title}`} title={goal.title} items={goalMenuItems((path) => void navigate(path), workspaceId, goal.id)} open={menu.open} onOpenChange={menu.setOpen} className={PHONE_ROW_ACTION} />
     </div>
   )
 }
