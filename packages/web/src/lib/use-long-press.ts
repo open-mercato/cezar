@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react'
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react'
 
+import { isCezarShell, shellRequest } from '@/lib/phone-app'
+
 /**
  * Press-and-hold on a button that ALSO has a tap action (the composer's Dispatch toggle:
  * tap = on/off, hold = its settings). One hook so the two gestures cannot disagree about
@@ -15,6 +17,8 @@ import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react'
  *  - `contextmenu` (a right-click, or Android's long-press) is the same secondary action, with
  *    the native menu suppressed — a hold on a toggle must not pop the browser's copy/inspect
  *    menu over it;
+ *  - a scroll anywhere while the timer runs cancels it too (a list scrolled by momentum, or a
+ *    browser that scrolls without sending pointercancel);
  *  - the keyboard gets an explicit route to the secondary action, since it cannot hold:
  *    ArrowDown or Shift+Enter. Plain Enter/Space stay the button's native click.
  *
@@ -28,6 +32,10 @@ export interface LongPressOptions {
   delayMs?: number
   /** Pointer travel that cancels the hold, in px. */
   moveTolerance?: number
+  /** Only a touch or pen hold counts: a mouse has right-click (a row menu, not a toggle). */
+  touchOnly?: boolean
+  /** A short tick when the hold fires (`pressHaptic`). */
+  haptic?: boolean
 }
 
 export interface LongPressHandlers {
@@ -35,19 +43,33 @@ export interface LongPressHandlers {
   onPointerMove: (event: PointerEvent<HTMLElement>) => void
   onPointerUp: (event: PointerEvent<HTMLElement>) => void
   onPointerCancel: (event: PointerEvent<HTMLElement>) => void
+  onPointerLeave: (event: PointerEvent<HTMLElement>) => void
   onContextMenu: (event: MouseEvent<HTMLElement>) => void
   onClick: (event: MouseEvent<HTMLElement>) => void
+  /** Swallows the click a hold leaves behind before a child (a row's link) sees it. */
+  onClickCapture: (event: MouseEvent<HTMLElement>) => void
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void
 }
 
 export const LONG_PRESS_DELAY_MS = 450
 export const LONG_PRESS_MOVE_TOLERANCE_PX = 8
 
+/** No text selection or iOS link callout while a finger holds a pressable row. */
+export const PRESSABLE_CLASS = 'pointer-coarse:select-none [-webkit-touch-callout:none]'
+
+/** A short tick the moment a hold opens something: the native shells by `cezar://haptic`, Android Chrome by vibrate. */
+export function pressHaptic(): void {
+  if (isCezarShell()) shellRequest.open('cezar://haptic')
+  else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(10)
+}
+
 export function useLongPress({
   onLongPress,
   onClick,
   delayMs = LONG_PRESS_DELAY_MS,
   moveTolerance = LONG_PRESS_MOVE_TOLERANCE_PX,
+  touchOnly = false,
+  haptic = false,
 }: LongPressOptions): LongPressHandlers {
   const latest = useRef({ onLongPress, onClick })
   latest.current = { onLongPress, onClick }
@@ -58,11 +80,15 @@ export function useLongPress({
   // and the flag must not eat the next ordinary tap instead.
   const fired = useRef(false)
 
+  const stopScrollWatch = useRef<(() => void) | null>(null)
+
   const cancel = useCallback(() => {
     if (timer.current !== null) {
       clearTimeout(timer.current)
       timer.current = null
     }
+    stopScrollWatch.current?.()
+    stopScrollWatch.current = null
   }, [])
 
   useEffect(() => cancel, [cancel])
@@ -73,14 +99,23 @@ export function useLongPress({
       cancel()
       // Only the primary button holds; a right-button press reaches us as `contextmenu`.
       if (event.button !== 0) return
+      if (touchOnly && event.pointerType === 'mouse') return
       origin.current = { x: event.clientX ?? 0, y: event.clientY ?? 0 }
       timer.current = setTimeout(() => {
         timer.current = null
+        stopScrollWatch.current?.()
+        stopScrollWatch.current = null
         fired.current = true
+        if (haptic) pressHaptic()
         latest.current.onLongPress()
       }, delayMs)
+      // Capture: a scroll of any ancestor (the page's own scroller) does not bubble to window.
+      if (typeof window !== 'undefined') {
+        window.addEventListener('scroll', cancel, { capture: true, passive: true })
+        stopScrollWatch.current = () => window.removeEventListener('scroll', cancel, { capture: true })
+      }
     },
-    [cancel, delayMs],
+    [cancel, delayMs, haptic, touchOnly],
   )
 
   const onPointerMove = useCallback(
@@ -115,6 +150,14 @@ export function useLongPress({
     latest.current.onClick?.()
   }, [])
 
+  const onClickCapture = useCallback((event: MouseEvent<HTMLElement>) => {
+    if (!fired.current) return
+    fired.current = false
+    // Both: the router's handler never runs, and the anchor's native navigation is cancelled.
+    event.preventDefault()
+    event.stopPropagation()
+  }, [])
+
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
     if (event.key === 'ArrowDown' || (event.key === 'Enter' && event.shiftKey)) {
       event.preventDefault()
@@ -127,8 +170,10 @@ export function useLongPress({
     onPointerMove,
     onPointerUp: cancel,
     onPointerCancel: cancel,
+    onPointerLeave: cancel,
     onContextMenu,
     onClick: onClickHandler,
+    onClickCapture,
     onKeyDown,
   }
 }

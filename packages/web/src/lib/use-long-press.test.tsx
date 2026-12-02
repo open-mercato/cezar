@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
-import { useLongPress } from '@/lib/use-long-press'
+import { useLongPress, type LongPressOptions } from '@/lib/use-long-press'
 
 function Probe({ onLongPress, onClick }: { onLongPress: () => void; onClick: () => void }) {
   const handlers = useLongPress({ onLongPress, onClick })
@@ -105,5 +105,87 @@ describe('useLongPress', () => {
     expect(vi.getTimerCount()).toBe(0)
     act(() => vi.advanceTimersByTime(1_000))
     expect(onLongPress).not.toHaveBeenCalled()
+  })
+})
+
+/** A row: the handlers sit on a wrapper, the tap is the anchor inside it (the new view's rows). */
+function Row(props: Omit<LongPressOptions, 'onClick'> & { onNavigate: () => void }) {
+  const { onNavigate, ...options } = props
+  const handlers = useLongPress(options)
+  return (
+    <div data-testid="row" {...handlers}>
+      <a
+        href="#row"
+        onClick={(event) => {
+          if (event.defaultPrevented) return
+          event.preventDefault()
+          onNavigate()
+        }}
+      >
+        open
+      </a>
+    </div>
+  )
+}
+
+describe('useLongPress on a row', () => {
+  let onRowLongPress: Mock<() => void>
+  let onNavigate: Mock<() => void>
+  const link = () => screen.getByText('open')
+
+  beforeEach(() => {
+    cleanup()
+    onRowLongPress = vi.fn<() => void>()
+    onNavigate = vi.fn<() => void>()
+  })
+
+  it('a hold opens the menu and the click it leaves behind never reaches the link', () => {
+    render(<Row onLongPress={onRowLongPress} onNavigate={onNavigate} touchOnly />)
+    fireEvent.pointerDown(link(), { button: 0, pointerType: 'touch', clientX: 5, clientY: 5 })
+    act(() => vi.advanceTimersByTime(450))
+    expect(onRowLongPress).toHaveBeenCalledTimes(1)
+    fireEvent.pointerUp(link(), { pointerType: 'touch' })
+    const click = fireEvent.click(link())
+    expect(click).toBe(false) // the anchor's own navigation is cancelled too
+    expect(onNavigate).not.toHaveBeenCalled()
+
+    // A plain tap afterwards navigates.
+    fireEvent.pointerDown(link(), { button: 0, pointerType: 'touch' })
+    act(() => vi.advanceTimersByTime(100))
+    fireEvent.pointerUp(link(), { pointerType: 'touch' })
+    fireEvent.click(link())
+    expect(onNavigate).toHaveBeenCalledTimes(1)
+    expect(onRowLongPress).toHaveBeenCalledTimes(1)
+  })
+
+  it('a scroll while the finger is down cancels the hold', () => {
+    render(<Row onLongPress={onRowLongPress} onNavigate={onNavigate} touchOnly />)
+    fireEvent.pointerDown(link(), { button: 0, pointerType: 'touch' })
+    act(() => vi.advanceTimersByTime(200))
+    fireEvent.scroll(document.body)
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(onRowLongPress).not.toHaveBeenCalled()
+  })
+
+  it('touchOnly: a mouse hold is not a long-press, a right-click still opens the menu', () => {
+    render(<Row onLongPress={onRowLongPress} onNavigate={onNavigate} touchOnly />)
+    fireEvent.pointerDown(link(), { button: 0, pointerType: 'mouse' })
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(onRowLongPress).not.toHaveBeenCalled()
+    fireEvent.contextMenu(link())
+    expect(onRowLongPress).toHaveBeenCalledTimes(1)
+  })
+
+  it('haptic: vibrates once when the hold fires', () => {
+    const vibrate = vi.fn(() => true)
+    Object.defineProperty(navigator, 'vibrate', { value: vibrate, configurable: true })
+    try {
+      render(<Row onLongPress={onRowLongPress} onNavigate={onNavigate} touchOnly haptic />)
+      fireEvent.pointerDown(link(), { button: 0, pointerType: 'touch' })
+      act(() => vi.advanceTimersByTime(450))
+      expect(vibrate).toHaveBeenCalledTimes(1)
+    } finally {
+      Reflect.deleteProperty(navigator, 'vibrate')
+    }
   })
 })
