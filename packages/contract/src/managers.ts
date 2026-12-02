@@ -699,6 +699,12 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       runId: z.string(),
       outcome: z.enum(['success', 'failure']),
     }).optional(),
+    /** The workspace chat's "where is…" reply (#uc=palette), written by cezar with no model turn: the goals
+     *  and tasks it names, each linked; `text` is its line. Nothing is proposed. */
+    found: z.object({
+      goals: z.array(z.object({ id: splitGoalId, title: z.string().max(160), done: z.boolean() })).max(4),
+      tasks: z.array(z.object({ projectId: boundedId, runId: boundedId, title: z.string().max(200), goalId: splitGoalId, goalTitle: z.string().max(160) })).max(4),
+    }).optional(),
     /** Posted by the server when a task this manager follows settles or needs the user, with no
      *  model turn (`turn: 'watch'`, the card in `text`, so an older cockpit still renders it). */
     taskReport: z.object({

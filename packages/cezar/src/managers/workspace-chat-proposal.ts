@@ -28,7 +28,16 @@ export type WorkspaceChatPlan =
     workspaceName?: string;
   }
   /** A question, a rule or chat: the manager answers; `goalId` is the goal it was about. */
-  | { kind: 'answer'; goalId?: string };
+  | { kind: 'answer'; goalId?: string }
+  /** "Where is…": the goals and tasks it names, linked, and nothing proposed (prototype `wcFindReply`). */
+  | { kind: 'find'; text: string; goals: WorkspaceChatFound[]; tasks: WorkspaceChatMove[] };
+
+/** A goal a find lists. */
+export interface WorkspaceChatFound {
+  id: string;
+  title: string;
+  done: boolean;
+}
 
 /** A goal's task as the chat reads it: its title, and whether it still runs. */
 export interface WorkspaceChatTask {
@@ -80,6 +89,7 @@ const DONE = /\b(?:shipped|is done|are done|we['’]?re done|we are done|done wi
 /** "For search, try…", "also", "instead": a note for work a goal already does (prototype `WC_FOLLOW`). */
 const FOLLOW = /^(?:for|on|about)\s|\b(?:also|try|instead)\b/i;
 const MOVE = /^(?:move|reassign|shift)\b/i;
+const FIND = /^(?:where|find|show me|which goal|what goal|look for)\b/i;
 const SMALL_TASK = /^(?:fix|bump|rename|update|upgrade|remove|delete|add|revert|backport|rebase)\b/i;
 const CHATTER = /^(?:hi|hey|hello|thanks|thank you|ok|okay|sounds good|got it|cool|nice|great)[.!]*$/i;
 
@@ -178,6 +188,40 @@ export function moveSpec(goals: readonly GoalLike[], text: string): { target?: G
   return { ...(target ? { target } : {}), tasks: (loose.length > 0 ? loose : tasks).slice(0, 50) };
 }
 
+const word = (n: number) => numberWord(n).replace(/^./, (c) => c.toUpperCase());
+
+/** The find reply's line (prototype `wcFindMsg`, #uc=palette). */
+export function findText(query: string, goals: number, tasks: number): string {
+  const total = goals + tasks;
+  if (total === 0) return `No goal matches “${cut(query, 40)}”. Say it as work, and I will propose one.`;
+  if (total === 1) return 'This one:';
+  if (tasks === 0) return `${word(goals)} goals match:`;
+  if (goals === 0) return `${word(tasks)} tasks match:`;
+  return 'These match:';
+}
+
+/** Goals (done ones too) and loose tasks a find names: up to four of each. */
+function findHits(goals: readonly GoalLike[], text: string): { goals: WorkspaceChatFound[]; tasks: WorkspaceChatMove[] } {
+  const hits = goals
+    .filter((goal) => goal.title !== QUICK_TASKS_TITLE)
+    .map((goal) => ({ goal, score: goalScore(goal, text) }))
+    .filter((entry) => entry.score >= 1)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4)
+    .map(({ goal }) => ({ id: goal.id, title: goal.title, done: goal.status === 'done' }));
+  const words = topicWords(text);
+  const listed = new Set(hits.map((goal) => goal.id));
+  // A task whose goal is not listed already: "Where is the CartBadge rename?" finds the quick task.
+  const tasks = goals
+    .filter((goal) => !listed.has(goal.id))
+    .flatMap((goal) => (goal.tasks ?? []).map((task) => ({ task, goal, score: [...words].filter((w) => task.title.toLowerCase().includes(w)).length })))
+    .filter((entry) => entry.score >= 1)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4)
+    .map(({ task, goal }) => ({ projectId: task.projectId, runId: task.runId, title: task.title, fromGoalId: goal.id, fromGoalTitle: goal.title }));
+  return { goals: hits, tasks };
+}
+
 /** "Move two tasks to “Make search faster”?" (prototype `wcAskMove`). */
 export function moveQuestion(count: number, goalTitle: string): string {
   return `Move ${numberWord(count)} ${count === 1 ? 'task' : 'tasks'} to “${goalTitle}”?`;
@@ -217,11 +261,23 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
       ? { kind: 'propose', proposalKind: 'add-to-goal', goalId: owner.id, goalTitle: owner.title, title: investigate, failure, reason: `“${cut(failure, 60)}” failed, and that goal works on it.` }
       : { kind: 'propose', proposalKind: 'quick-task', title: investigate, failure, reason: 'No goal here covers it yet.' };
   }
+  if (FIND.test(text)) {
+    const found = findHits(goals, text);
+    return { kind: 'find', text: findText(text, found.goals.length, found.tasks.length), ...found };
+  }
   if (QUESTION.test(text) || /\?\s*$/.test(text) || RULE.test(text) || CONNECT_REPO.test(text) || ROUTINE.test(text)) return answer();
   if (MOVE.test(text)) {
     const move = moveSpec(goals, text);
-    // Which tasks or which goal it could not tell: the manager asks (prototype `wcAskMove`).
-    if (!move.target || move.tasks.length === 0) return answer();
+    // Which tasks or which goal it could not tell: it says so, with the goals closest (prototype `wcAskMove`).
+    if (!move.target || move.tasks.length === 0) {
+      const closest = move.target ? [{ id: move.target.id, title: move.target.title, done: false }] : findHits(goals, text).goals;
+      return {
+        kind: 'find',
+        text: move.tasks.length === 0 ? 'I could not tell which tasks you mean. Name a word from their titles.' : 'Which goal should they go to? These look closest.',
+        goals: closest,
+        tasks: [],
+      };
+    }
     return {
       kind: 'propose',
       proposalKind: 'move-tasks',
