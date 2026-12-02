@@ -1,4 +1,4 @@
-import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMergeIcon, PlugIcon, ZapIcon, type LucideIcon } from 'lucide-react'
+import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMergeIcon, ForwardIcon, PlugIcon, ZapIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -50,6 +50,7 @@ const SHEET_COPY: Record<string, { title: string; confirm: string; effect: strin
   'enable-automation': { title: 'Enable this automation?', confirm: 'Enable', effect: 'It starts launching tasks on its own. It is refused if the automation was edited after this proposal.' },
   'add-job': { title: 'Add this job?', confirm: 'Add job', effect: 'It runs unattended on this interval until you remove it.' },
   'connector-call': { title: 'Make this call?', confirm: 'Make call', effect: 'cezar makes exactly this call with these arguments, and nothing else.' },
+  handoff: { title: 'Hand this fix over?', confirm: 'Hand it over', effect: 'It starts there as a new goal with one task, linked back to this goal.' },
 }
 
 const UNKNOWN_ACTION_COPY = { title: 'Approve this action?', confirm: 'Approve', effect: 'This version of the cockpit cannot describe it.' }
@@ -66,6 +67,7 @@ function actionDetail(action: ManagerActionRequest): string | undefined {
     case 'enable-automation': return action.summary
     case 'connector-call': return JSON.stringify(action.args, null, 2)
     case 'merge-pr': return undefined
+    case 'handoff': return action.text
   }
 }
 
@@ -93,6 +95,7 @@ const CARD_TITLE: Record<string, string | undefined> = {
   'enable-automation': 'Enable automation',
   'add-job': 'Add job',
   'connector-call': 'Connector call',
+  handoff: 'Hand work to another workspace',
 }
 
 const CARD_ICON: Record<string, LucideIcon | undefined> = {
@@ -100,6 +103,7 @@ const CARD_ICON: Record<string, LucideIcon | undefined> = {
   'enable-automation': ZapIcon,
   'add-job': ClockIcon,
   'connector-call': PlugIcon,
+  handoff: ForwardIcon,
 }
 
 /** The card's pinned facts (design, Proposal 10): the PR as the tables' chip, the head sha with
@@ -145,6 +149,17 @@ function CardFacts({ action, projectName, origin }: { action: ManagerActionReque
   }
   // A goal's split suggestion; the new view answers it in the goal's chat (F1 #2600).
   if (action.type === 'split') return <Fact label="Goal">{action.targetTitle ? `${action.goalTitle ?? action.goalId} → ${action.targetTitle}` : action.goalTitle ?? action.goalId}</Fact>
+  // A goal manager's handoff (#uc=handoff); the new view asks it in the goal's reply line.
+  if (action.type === 'handoff') {
+    return (
+      <>
+        <Fact label="Goal">{action.goalTitle ?? action.goalId}</Fact>
+        <Fact label="Project">{projectName ?? action.projectId}</Fact>
+        <Fact label="Starts in">{action.workspaceName ?? action.workspaceId}</Fact>
+        <Fact label="The fix">{action.title}</Fact>
+      </>
+    )
+  }
   // The new view's workspace chat asks it in its reply line; approving here takes the recommended move.
   if (action.type === 'goal-proposal') {
     return (

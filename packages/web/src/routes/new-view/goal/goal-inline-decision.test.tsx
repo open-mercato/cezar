@@ -190,3 +190,39 @@ describe('the split suggestion in the reply line (split-inline, split-task)', ()
     expect(screen.queryByRole('button', { name: /^Move to/ })).toBeNull()
   })
 })
+
+describe('the handoff card in the reply line (#uc=handoff)', () => {
+  const handoff = {
+    id: 'h1',
+    seq: 2,
+    at: '2026-12-01T10:00:00.000Z',
+    kind: 'action',
+    action: { type: 'handoff', goalId: 'login', projectId: 'storefront', workspaceId: 'delivery', workspaceName: 'Delivery', title: 'Retry 451 answers in the mailer', text: 'A 451 drops the reset email.', evidence: { projectId: 'storefront', runId: 'repro' } },
+    reason: 'The fix is a retry in storefront’s mailer. Triage can only read storefront; Delivery can write there.',
+    status: 'pending',
+  } as unknown as Extract<Decision, { kind: 'action' }>
+
+  it('asks who fixes it, with the reason and what was found', () => {
+    renderLine(handoff)
+    expect(screen.getByText('Needs your call')).toBeTruthy()
+    expect(screen.getByText('Hand the fix to Delivery?')).toBeTruthy()
+    expect(screen.getByText(/Delivery can write there/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'See what I found' }).getAttribute('href')).toContain('/repro')
+    expect(screen.getByPlaceholderText('Or say what to do instead…')).toBeTruthy()
+  })
+
+  it('Hand it over approves, Not now rejects: the card only proposes', async () => {
+    const { onDecide } = renderLine(handoff)
+    expect(onDecide).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Hand it over' }))
+    expect(onDecide).toHaveBeenCalledWith('h1', 'approve')
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Not now' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+    expect(onDecide).toHaveBeenLastCalledWith('h1', 'reject')
+  })
+
+  it('leaves an “Asked you” marker where it was asked', () => {
+    render(<AskedLine decision={handoff} />)
+    expect(screen.getByText('Hand the fix to Delivery?')).toBeTruthy()
+  })
+})
