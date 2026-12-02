@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
-import { workspaceQueryKeys } from '@/api/queries'
+import { queryKeys, workspaceQueryKeys } from '@/api/queries'
 
 import { storedView, useSwitchView, useViewPreferenceSync } from './view-preference'
 
@@ -66,6 +66,17 @@ describe('useViewPreferenceSync', () => {
     })
     // TanStack Query notifies observers on a later tick.
     await waitFor(() => expect(localStorage.getItem('cez-view')).toBe('classic'))
+  })
+})
+
+describe('useViewPreferenceSync with managers off', () => {
+  it('reads a stored new view as classic, so links stay in Classic (CEZ_MANAGERS=0)', async () => {
+    const client = createQueryClient()
+    client.setQueryData(workspaceQueryKeys.uiState, { view: 'new' })
+    client.setQueryData(queryKeys.health, { capabilities: { managers: false } })
+    const { result } = renderHook(() => useViewPreferenceSync(), { wrapper: wrapper(client) })
+    expect(result.current).toBe('classic')
+    expect(localStorage.getItem('cez-view')).toBe('classic')
   })
 })
 
