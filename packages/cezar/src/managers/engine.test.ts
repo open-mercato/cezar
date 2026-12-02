@@ -3021,6 +3021,24 @@ describe('ManagerEngine', () => {
         expect(requests.some((request) => request.path.endsWith('/runs'))).toBe(false);
       });
 
+      it('work another workspace’s goal tracks is passed into that goal’s chat (#uc=route, handoff)', async () => {
+        const { goals, engine, id, proposalOf, said } = await setup();
+        const docs = await create(engine, 0);
+        const notes = goals.create(docs, { title: 'Release notes for 2.15', purpose: 'The payment SDK and the new checkout.' }, '2026-12-01T10:00:00.000Z');
+        const card = proposalOf(said('The release notes for 2.15 need the new payment SDK.').id)!;
+        expect(card).toMatchObject({ action: { proposalKind: 'pass-to-workspace', workspaceId: docs, goalId: notes.id, goalTitle: 'Release notes for 2.15' } });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(0);
+        backend.scripts.push(say('Noted.'));
+        await engine.decide(id, card.id, 'approve', {}, false, undefined, 'pass-to-workspace');
+        expect(goals.allMessages(docs, notes.id).find((message) => message.kind === 'user')).toMatchObject({ text: 'The release notes for 2.15 need the new payment SDK.' });
+        const name = store.get(docs)!.name;
+        expect(store.message(id, card.id)).toMatchObject({ status: 'done', result: `Passed to “Release notes for 2.15” in ${name}`, action: { resultGoalId: notes.id, resultWorkspaceId: docs } });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+        expect(backend.specs[0]!.env?.CEZ_MANAGER_ID).toBe(docs);
+      });
+
       it('closing names its running tasks and cancels them through the run cancel route; pause and keep cancel nothing (#uc=wcj-drop)', async () => {
         const goals = new GoalsStore(() => {});
         const run = (id: string, status: string) => ({ id, title: `Offline ${id}`, status, workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0 }) as unknown as RunRecord;

@@ -9,7 +9,7 @@ import { topicWords } from './split-check.ts';
 export type WorkspaceChatPlan =
   | {
     kind: 'propose';
-    proposalKind: 'add-to-goal' | 'new-goal' | 'quick-task' | 'complete-goal' | 'close-goal' | 'pass-to-goal' | 'move-tasks';
+    proposalKind: 'add-to-goal' | 'new-goal' | 'quick-task' | 'complete-goal' | 'close-goal' | 'pass-to-goal' | 'move-tasks' | 'pass-to-workspace';
     /** The goal it names, or the closest one for a new goal or quick task. */
     goalId?: string;
     goalTitle?: string;
@@ -23,6 +23,9 @@ export type WorkspaceChatPlan =
     segment?: number;
     /** A move: the tasks it moves into `goalId`, with the goal each leaves (#uc=wcj-move). */
     tasks?: WorkspaceChatMove[];
+    /** Another workspace whose goal (`goalId`) already tracks the work (#uc=route, handoff). */
+    workspaceId?: string;
+    workspaceName?: string;
   }
   /** A question, a rule or chat: the manager answers; `goalId` is the goal it was about. */
   | { kind: 'answer'; goalId?: string };
@@ -43,6 +46,13 @@ export interface WorkspaceChatMove {
   title: string;
   fromGoalId: string;
   fromGoalTitle: string;
+}
+
+/** Another workspace and its goals, for work this one does not track (prototype `wcOtherGoal`). */
+export interface WorkspaceChatOther {
+  workspaceId: string;
+  workspaceName: string;
+  goals: readonly WorkspaceChatGoal[];
 }
 
 /** A goal as the chat reads it; `tasks` are resolved from its task links when the caller has them. */
@@ -137,11 +147,11 @@ export function workspaceChatSegments(rawText: string): string[] {
 }
 
 /** One plan per request of the message, each numbered when there are several (#uc=wcj-multi). */
-export function planWorkspaceChat(goals: readonly GoalLike[], rawText: string): Array<{ text: string; plan: WorkspaceChatPlan }> {
+export function planWorkspaceChat(goals: readonly GoalLike[], rawText: string, others: readonly WorkspaceChatOther[] = []): Array<{ text: string; plan: WorkspaceChatPlan }> {
   const segments = workspaceChatSegments(rawText);
-  if (segments.length < 2) return [{ text: rawText.trim(), plan: planWorkspaceChatMessage(goals, rawText) }];
+  if (segments.length < 2) return [{ text: rawText.trim(), plan: planWorkspaceChatMessage(goals, rawText, others) }];
   return segments.map((segment, index) => {
-    const plan = planWorkspaceChatMessage(goals, segment);
+    const plan = planWorkspaceChatMessage(goals, segment, others);
     return { text: segment, plan: plan.kind === 'propose' ? { ...plan, segment: index } : plan };
   });
 }
@@ -173,7 +183,19 @@ export function moveQuestion(count: number, goalTitle: string): string {
   return `Move ${numberWord(count)} ${count === 1 ? 'task' : 'tasks'} to “${goalTitle}”?`;
 }
 
-export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: string): WorkspaceChatPlan {
+/** The other workspace's goal that clearly tracks it: three points or more, the best one (prototype `wcOtherGoal`). */
+function otherGoal(others: readonly WorkspaceChatOther[], text: string): { other: WorkspaceChatOther; goal: GoalLike } | undefined {
+  let best: { other: WorkspaceChatOther; goal: GoalLike; score: number } | undefined;
+  for (const other of others) {
+    for (const goal of candidates(other.goals)) {
+      const score = goalScore(goal, text);
+      if (score >= 3 && (!best || score > best.score)) best = { other, goal, score };
+    }
+  }
+  return best;
+}
+
+export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: string, others: readonly WorkspaceChatOther[] = []): WorkspaceChatPlan {
   const text = rawText.trim();
   const ranked = candidates(goals)
     .map((goal) => ({ goal, score: goalScore(goal, text) }))
@@ -226,6 +248,20 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
   }
   if (hit) {
     return { kind: 'propose', proposalKind: 'add-to-goal', goalId: hit.id, goalTitle: hit.title, title, reason: `It’s about what “${hit.title}” works on. A task starts there and you follow it in that goal.` };
+  }
+  // Work another workspace already tracks: pass it there (prototype `wcPlanOne` `other`).
+  const elsewhere = otherGoal(others, text);
+  if (elsewhere) {
+    return {
+      kind: 'propose',
+      proposalKind: 'pass-to-workspace',
+      goalId: elsewhere.goal.id,
+      goalTitle: elsewhere.goal.title,
+      workspaceId: elsewhere.other.workspaceId,
+      workspaceName: elsewhere.other.workspaceName,
+      title,
+      reason: `${elsewhere.other.workspaceName} already tracks that work.`,
+    };
   }
   const closest = near ? { goalId: near.id, goalTitle: near.title } : {};
   if (SMALL_TASK.test(text) && text.split(/\s+/).length <= 9) {
