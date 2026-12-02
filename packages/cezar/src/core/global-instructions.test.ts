@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FORMAT_BOUND_GLOBAL_HEADING, GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, instructSpec, readGlobalInstructions, withGlobalInstructions } from './global-instructions.ts';
+import { AntigravityRunner } from './antigravity-runner.ts';
 import { ClaudeCliRunner } from './claude-cli-runner.ts';
 import { CodexAppServerRunner } from './codex-app-server-runner.ts';
 import { createRunner } from './runner-factory.ts';
@@ -71,19 +72,22 @@ describe('global instructions for every model call', () => {
     expect(instructSpec({ userPrompt: 'x', cwd: '/' }, () => RULE).systemPrompt).toContain(RULE);
   });
 
-  // The shared place: every runner `createRunner` builds, `run` and `startSession` alike.
+  // The shared place: every runner `createRunner` builds, `run` and `startSession` (fresh and resumed) alike.
   it.each([
     ['claude', ClaudeCliRunner],
     ['codex', CodexAppServerRunner],
-  ] as const)('createRunner(%s) hands the runner a spec carrying them', async (backend, Runner) => {
+    ['antigravity', AntigravityRunner],
+  ] as const)('createRunner(%s) hands the runner a spec carrying them on run, start and resume', async (backend, Runner) => {
     writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, systemPrompt: RULE }));
     const run = vi.spyOn(Runner.prototype, 'run').mockResolvedValue({ text: '' } as never);
     const start = vi.spyOn(Runner.prototype, 'startSession').mockReturnValue({} as never);
     const runner = createRunner(backend);
     await runner.run({ systemPrompt: 'Name it.', userPrompt: 'x', cwd: tmpdir() }, () => undefined);
     runner.startSession({ userPrompt: 'x', cwd: tmpdir() }, () => undefined);
+    runner.startSession({ userPrompt: 'continue', cwd: tmpdir(), sessionId: 'ses-1', resume: true }, () => undefined);
     expect(run.mock.calls[0]![0].systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}\n\n---\n\nName it.`);
     expect(start.mock.calls[0]![0].systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}`);
+    expect(start.mock.calls[1]![0].systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}`);
     rmSync(workspaceConfigPath(), { force: true });
   });
 });

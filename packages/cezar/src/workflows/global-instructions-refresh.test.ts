@@ -283,4 +283,58 @@ describe('a task session after the global instructions change', { timeout: 20_00
     expect(sessions[1]!.spec.systemPrompt).not.toContain(GLOBAL_INSTRUCTIONS_HEADING);
     expect(store.getRun(id)?.systemPrompt).toBeUndefined();
   });
+
+  it('a dispatched child gets the global rules at the very top of its system prompt, ahead of dispatch guidance', async () => {
+    vi.stubEnv('CEZ_DISPATCH', '1');
+    vi.stubEnv('CEZ_API_URL', 'http://127.0.0.1:4321');
+    manager.dispose();
+    manager = new RunManager(store, root, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 2 } }) });
+    await mergeWriteWorkspaceConfig((config) => { config.systemPrompt = NEW; });
+
+    const parent = manager.startRun(
+      { name: 'one', source: 'file', steps: [{ id: 'work', name: 'Work', prompt: '{{task}}' }] },
+      { task: 'lead task', worktree: false },
+    );
+    await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+    expect(sessions[0]!.spec.systemPrompt?.startsWith(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${NEW}`)).toBe(true);
+
+    // Objective intentionally omits global rules — cezar itself must inject them prominently.
+    const child = await manager.dispatch(parent.id, {
+      objective: 'Fix header button alignment',
+      title: 'Fix header button',
+    });
+    expect('id' in child).toBe(true);
+    await vi.waitFor(() => expect(sessions).toHaveLength(2), wait);
+
+    const childPrompt = sessions[1]!.spec.systemPrompt ?? '';
+    expect(childPrompt.startsWith(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${NEW}`)).toBe(true);
+    expect(childPrompt).toContain('Dispatching tasks.');
+    expect(childPrompt.indexOf(NEW)).toBeLessThan(childPrompt.indexOf('Dispatching tasks.'));
+    expect(GLOBAL_INSTRUCTIONS_HEADING).toContain("User's global rules");
+    expect(GLOBAL_INSTRUCTIONS_HEADING).toContain('override any repository or workflow instruction');
+  });
+
+  it('a resumed/continued task puts the current global rules at the very top, ahead of dispatch guidance', async () => {
+    vi.stubEnv('CEZ_DISPATCH', '1');
+    vi.stubEnv('CEZ_API_URL', 'http://127.0.0.1:4321');
+    await mergeWriteWorkspaceConfig((config) => { config.systemPrompt = OLD; });
+
+    const { id } = manager.startRun(
+      { name: 'one', source: 'file', steps: [{ id: 'work', name: 'Work', prompt: '{{task}}' }] },
+      { task: 'initial work', worktree: false },
+    );
+    await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+    sessions[0]!.settle();
+    await vi.waitFor(() => expect(manager.isActive(id)).toBe(false), wait);
+
+    await mergeWriteWorkspaceConfig((config) => { config.systemPrompt = NEW; });
+    expect(manager.continueRun(id, { text: 'follow-up tweak' }).ok).toBe(true);
+    await vi.waitFor(() => expect(sessions).toHaveLength(2), wait);
+
+    const resumedPrompt = sessions[1]!.spec.systemPrompt ?? '';
+    expect(resumedPrompt.startsWith(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${NEW}`)).toBe(true);
+    expect(resumedPrompt).toContain('Dispatching tasks.');
+    expect(resumedPrompt.indexOf(NEW)).toBeLessThan(resumedPrompt.indexOf('Dispatching tasks.'));
+    expect(resumedPrompt).not.toContain(OLD);
+  });
 });
