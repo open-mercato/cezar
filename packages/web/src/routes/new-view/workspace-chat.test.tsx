@@ -110,6 +110,17 @@ describe('the workspace chat page', () => {
     await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'pass-to-goal' }))
   })
 
+  it('a pasted failure offers its goal, a quick task or Ignore it (#uc=wcj-log)', async () => {
+    const log = 'FAIL tests/cart.spec.ts › cart badge shows 0 after reload\n  Expected: 1\n  Received: 0'
+    renderChat([user('u1', 1, log), proposal(2, 'u1', { reason: '“cart badge shows 0 after reload” failed, and that goal works on it.', action: { type: 'goal-proposal', proposalKind: 'add-to-goal', sourceMessageId: 'u1', goalId: 'green', goalTitle: 'Keep main green', title: 'Investigate: cart badge shows 0 after reload', failure: 'cart badge shows 0 after reload' } })])
+    expect(screen.getByText('A failure')).toBeTruthy()
+    expect(screen.getByText('Add this failure to “Keep main green”?')).toBeTruthy()
+    const picks = screen.getAllByRole('button').filter((button) => button.dataset.slot === 'wc-proposal-pick').map((button) => button.textContent)
+    expect(picks).toEqual(['Add it to “Keep main green”', 'Investigate as a quick task', 'Ignore it'])
+    fireEvent.click(screen.getByRole('button', { name: 'Ignore it' }))
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'reject', undefined))
+  })
+
   it('with nothing open, the composer carries the hint and sends with propose', async () => {
     renderChat([user('u1', 1, 'Status?'), reply(2, 'All fine.')])
     expect(screen.getByText(WORKSPACE_CHAT_HINT)).toBeTruthy()

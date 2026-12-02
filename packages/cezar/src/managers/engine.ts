@@ -4198,6 +4198,7 @@ export class ManagerEngine {
       title: plan.title.slice(0, 160),
       text: text.slice(0, 20_000),
       ...(plan.liveTasks !== undefined ? { liveTasks: plan.liveTasks } : {}),
+      ...(plan.failure ? { failure: plan.failure.slice(0, 200) } : {}),
     };
     this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'action', action, reason: plan.reason, status: 'pending' }, true);
     this.emitChange(id);
@@ -4230,7 +4231,9 @@ export class ManagerEngine {
     const startIn = async (target: Goal, result: string): Promise<{ ok: boolean; result: string; action?: GoalProposalAction }> => {
       const projectId = target.projects?.[0] ?? (await this.sources(manager))[0]?.id;
       if (!projectId) return { ok: false, result: 'This workspace has no project to run a task in.' };
-      const created = await this.createTask(id, { projectId, task: said, title: action.title });
+      // A pasted failure is the task's evidence, not its instruction.
+      const task = action.failure ? `Investigate this failure and fix it:\n\n${said}` : said;
+      const created = await this.createTask(id, { projectId, task, title: action.title });
       if ('error' in created) return { ok: false, result: created.error };
       const started = { ...action, projectId, runId: created.runId };
       const linked = goals.linkTask(id, target.id, { projectId, runId: created.runId }, at);
