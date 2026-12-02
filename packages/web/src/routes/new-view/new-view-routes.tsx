@@ -1,4 +1,4 @@
-import { PlusIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
+import { MessageSquareIcon, PlusIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
 import { Link, Navigate, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router'
 
 import { CenteredState } from '@/components/centered-state'
@@ -24,7 +24,7 @@ import { PhoneMore } from './phone-more'
 import { PhoneWorkspaces } from './phone-workspaces'
 import { RoutinesPage } from './routines-page'
 import { ReferenceText } from './reference-text'
-import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspacePath, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
 import { WorkflowDetailPage } from './workflow-page'
 import { WorkspaceBrief } from './workspace-brief'
 import { WorkspaceChatRoute } from './workspace-chat'
@@ -172,6 +172,7 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
         leading={phone ? undefined : <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-[30px]" sizes="30px" />}
         actions={(
           <>
+            <WorkspaceChatButton workspace={workspace} />
             <WorkspaceMoreMenu workspace={workspace} workspaces={workspaces} />
             {settings}
           </>
@@ -189,6 +190,20 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
   if (page === 'new-goal') return <NewGoalRoute workspace={workspace} back={upToWorkspace} />
   return <RoutinesRoute workspace={workspace} back={upToWorkspace} />
+}
+
+/** The way into the workspace chat, left of ⋯ and settings, with a dot while it has unseen messages. */
+function WorkspaceChatButton({ workspace }: { workspace: ManagerSummary }) {
+  const unseen = workspace.unread > 0
+  return (
+    <Button asChild variant="ghost" size="sm" className="relative gap-1.5">
+      <Link to={workspaceChatPath(workspace.id)} data-slot="ws-chat-btn" aria-label={unseen ? 'Chat, new messages' : 'Chat'}>
+        <MessageSquareIcon aria-hidden="true" />
+        Chat
+        {unseen ? <span data-slot="ws-chat-unread" aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-violet" /> : null}
+      </Link>
+    </Button>
+  )
 }
 
 /** Hooks need a component of their own: `WorkspacePageBody` branches before this page renders. */
