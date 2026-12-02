@@ -1,9 +1,11 @@
-import { ChevronDownIcon, ChevronUpIcon, CopyIcon, ExternalLinkIcon, FolderIcon, HomeIcon, PlusIcon, RotateCwIcon, TargetIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronUpIcon, CopyIcon, ExternalLinkIcon, FolderIcon, HomeIcon, PlusIcon, RepeatIcon, RotateCwIcon, TargetIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
+import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
@@ -97,6 +99,28 @@ export function RoutineLine({ routine, actions }: { routine: Routine; actions: R
 
 const REPORT_ORDER: readonly RoutineReport[] = ['every', 'fail', 'silent']
 
+/** A small labelled Select over string choices (the cockpit's, not a native `<select>`). */
+export function PickSelect({ value, options, onChange, label, disabled, slot, className }: {
+  value: string
+  options: ReadonlyArray<{ value: string; label: string }>
+  onChange: (value: string) => void
+  label: string
+  disabled?: boolean
+  slot?: string
+  className?: string
+}) {
+  return (
+    <Select value={value} onValueChange={onChange} {...(disabled ? { disabled } : {})}>
+      <SelectTrigger size="sm" aria-label={label} {...(slot ? { 'data-slot': slot } : {})} className={className}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  )
+}
+
 export function ReportPicker({ routine, actions }: { routine: Routine; actions: RoutineActions }) {
   const change = async (report: RoutineReport) => {
     try {
@@ -107,19 +131,16 @@ export function ReportPicker({ routine, actions }: { routine: Routine; actions: 
     }
   }
   return (
-    <select
-      data-slot="routine-report"
-      aria-label={`How “${routine.title}” reports`}
+    <PickSelect
+      slot="routine-report"
+      label={`How “${routine.title}” reports`}
       value={routine.report}
       disabled={actions.busy}
-      // Above a row's link overlay, and its clicks stay off the row.
-      className="relative z-10 shrink-0 cursor-pointer rounded-md border border-transparent bg-transparent py-0 pr-1 text-meta text-foreground underline decoration-dotted underline-offset-2 hover:border-border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-      onClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => event.stopPropagation()}
-      onChange={(event) => void change(event.target.value as RoutineReport)}
-    >
-      {REPORT_ORDER.map((report) => <option key={report} value={report}>{REPORT_WORDS[report]}</option>)}
-    </select>
+      // Above a row's link overlay.
+      className="pointer-events-auto relative z-10 h-6 shrink-0 border-transparent bg-transparent px-1 text-meta text-foreground underline decoration-dotted underline-offset-2 shadow-none hover:border-border"
+      options={REPORT_ORDER.map((report) => ({ value: report, label: REPORT_WORDS[report] }))}
+      onChange={(next) => void change(next as RoutineReport)}
+    />
   )
 }
 
@@ -159,6 +180,18 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   }
 
   if (data.loading && data.routines.length === 0) return <ScreenLoading label="Loading routines…" />
+  if (data.error && data.routines.length === 0) {
+    return (
+      <CenteredState
+        icon={<RepeatIcon />}
+        tone="danger"
+        heading="h2"
+        title="Routines did not load"
+        subtitle={data.error.message}
+        action={<Button type="button" variant="outline" data-action="retry-routines" onClick={() => data.refetch?.()}>Try again</Button>}
+      />
+    )
+  }
 
   const needs = needItems(data.routines, attention, overlaps)
   return (
@@ -322,22 +355,12 @@ function GoalLine({
 
 function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: Routine; attention: Attention | null; actions: RoutineActions; phone: boolean; onOpen: () => void }) {
   const runs = routine.runs.slice(0, 14).reverse()
-  // A div, not a button: the row carries its own buttons (prototype `rtRow`, rt-row-acts).
+  // The open button stretches behind the row, so its report picker and buttons stay siblings, not nested.
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
-        event.preventDefault()
-        onOpen()
-      }}
-      data-slot="routine-row"
-      className="group/row flex w-full cursor-pointer items-start gap-2.5 border-t border-border px-1 py-2.5 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-    >
+    <div data-slot="routine-row" className="group/row relative flex w-full items-start gap-2.5 border-t border-border px-1 py-2.5 text-left hover:bg-muted">
+      <button type="button" onClick={onOpen} aria-label={`Open “${routine.title}”`} data-slot="routine-row-open" className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       <RoutineDot tone={stateDot(routine, attention)} />
-      <span className="min-w-0 flex-1">
+      <span className="pointer-events-none relative min-w-0 flex-1 [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
         <span className="block text-ui font-medium">
           {routine.title}
           {!routine.on && !routine.pending ? <span className="text-muted-foreground"> · paused</span> : null}
@@ -346,7 +369,7 @@ function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: R
         {attention ? <span className={cn('mt-0.5 inline-block text-xs', TONE_TEXT[attention.tone])}>{attention.short}</span> : null}
         <RowButtons routine={routine} actions={actions} phone={phone} onOpen={onOpen} />
       </span>
-      <span className="flex max-w-[42%] shrink-0 flex-col items-end gap-1">
+      <span className="pointer-events-none relative flex max-w-[42%] shrink-0 flex-col items-end gap-1">
         <RunStrip states={runs.map((run) => run.state)} titles={runs.map((run) => `${new Date(run.at).toLocaleString()} · ${run.text}`)} />
         <span className="text-right text-xs text-muted-foreground">{achievedLine(routine)}</span>
       </span>
