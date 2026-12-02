@@ -250,6 +250,13 @@ export function ChangesView({
         </p>
       ) : null}
 
+      {changes.data?.fromBranch ? (
+        <p data-slot="reclaimed-branch-note" className="border-b px-4 py-2 text-label text-muted-foreground md:px-6">
+          This task&apos;s worktree was reclaimed, so these are the changes committed on its kept branch{' '}
+          <code>{changes.data.fromBranch}</code>. Continue restores the worktree.
+        </p>
+      ) : null}
+
       {changes.isPending ? (
         <p data-slot="changes-loading" className="px-4 py-6 text-center text-label text-soft-foreground md:px-6">
           Loading changes…

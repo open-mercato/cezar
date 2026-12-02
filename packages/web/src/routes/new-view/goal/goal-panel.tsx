@@ -11,9 +11,13 @@ import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot
 import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
 import { taskStateText } from '@/lib/task-state'
 import type { GoalTask, TaskState } from './goal-data'
+import { GoalPrStatusesContext, goalPrKey } from './goal-tasks'
 
 const LIVE = new Set<TaskState>(['queued', 'in_progress', 'waiting_on_you'])
 const isLive = (task: GoalTask) => LIVE.has(task.taskState)
+/** Nothing left to do: a merged or closed PR's tasks land here, never under Code changes. */
+const FINISHED = new Set<TaskState>(['done', 'cancelled', 'closed_after_inactivity'])
+export const isFinishedState = (state: TaskState) => FINISHED.has(state)
 const isCode = (task: GoalTask) => task.prNumber !== undefined
 const newest = (a: GoalTask, b: GoalTask) => (a.lastActivityAt < b.lastActivityAt ? 1 : a.lastActivityAt > b.lastActivityAt ? -1 : 0)
 const hay = (task: GoalTask) => `${task.title} ${task.prNumber ? `#${task.prNumber}` : ''} ${task.branch ?? ''}`.toLowerCase()
@@ -130,8 +134,9 @@ export interface OpenTaskRef { projectId: string; runId: string }
 const isOpen = (task: GoalTask, open: OpenTaskRef | null | undefined) => open?.projectId === task.projectId && open.runId === task.runId
 
 function PrChip({ task }: { task: GoalTask }) {
+  const status = useContext(GoalPrStatusesContext).get(goalPrKey(task))
   if (task.prNumber === undefined) return null
-  return <ReferenceChip reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }} taskTitle={task.title} projectId={task.projectId} />
+  return <ReferenceChip reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }} taskTitle={task.title} projectId={task.projectId} {...(status ? { status } : {})} />
 }
 
 function TaskRow({ task, selected = false, mergeLink, nested = false }: { task: GoalTask; selected?: boolean; mergeLink?: string | undefined; nested?: boolean }) {
@@ -243,9 +248,9 @@ function PrGroupRow({
   )
 }
 
-function Section({ title, count, children, pinned = false }: { title: string; count: number; children: React.ReactNode; pinned?: boolean }) {
+function Section({ title, count, children, pinned = false, slot }: { title: string; count: number; children: React.ReactNode; pinned?: boolean; slot?: string }) {
   return (
-    <section data-slot={pinned ? 'goal-panel-code' : 'goal-panel-other'} className={cn('flex flex-col gap-0.5', pinned && 'rounded-xl bg-muted/50 p-1')}>
+    <section data-slot={slot ?? (pinned ? 'goal-panel-code' : 'goal-panel-other')} className={cn('flex flex-col gap-0.5', pinned && 'rounded-xl bg-muted/50 p-1')}>
       <h3 className="flex items-center gap-1.5 px-2 pt-1 pb-0.5 text-meta font-semibold text-muted-foreground">
         {title} <span className="font-normal tabular-nums">{count}</span>
       </h3>
@@ -256,9 +261,37 @@ function Section({ title, count, children, pinned = false }: { title: string; co
 
 const CODE_PANEL_LIMIT = 5
 
+/** A row of the panel's Done section: a finished pull request's group, or a finished task without one. */
+export type GoalRailDoneItem = { kind: 'group'; group: CodeChangeGroup } | { kind: 'task'; task: GoalTask }
+
+export interface GoalRailSections {
+  /** Pull requests still in play (live, waiting on you or failed), needing-you first. */
+  code: CodeChangeGroup[]
+  /** Tasks without a pull request still in play: live or failed. */
+  other: GoalTask[]
+  /** Finished work, newest first: merged or closed pull requests and finished tasks. */
+  done: GoalRailDoneItem[]
+}
+
+/** The rail's sections by real state: a merged or closed PR's group is Done, not a Code change. */
+export function goalRailSections(tasks: readonly GoalTask[], mergeLinks?: ReadonlyMap<string, string>): GoalRailSections {
+  const groups = groupCodeChanges(tasks, mergeLinks)
+  const lastOf = (item: GoalRailDoneItem) => (item.kind === 'group' ? item.group.lastActivityAt : item.task.lastActivityAt)
+  const done: GoalRailDoneItem[] = [
+    ...groups.filter((group) => isFinishedState(group.state)).map((group) => ({ kind: 'group' as const, group })),
+    ...tasks.filter((task) => !isCode(task) && isFinishedState(task.taskState)).map((task) => ({ kind: 'task' as const, task })),
+  ].sort((a, b) => (lastOf(a) < lastOf(b) ? 1 : lastOf(a) > lastOf(b) ? -1 : 0))
+  return {
+    code: groups.filter((group) => !isFinishedState(group.state)),
+    other: tasks.filter((task) => !isCode(task) && !isFinishedState(task.taskState)).sort(newest),
+    done,
+  }
+}
+
 /**
- * The goal's task panel (prototype `rail()`): code changes grouped by pull request (top 5, needing-you first,
- * with expandable "N tasks" fold and "Show all N"), then other tasks; "See all tasks" toggles the full list.
+ * The goal's task panel (prototype `rail()`): code changes still in play grouped by pull request (top 5,
+ * needing-you first, with expandable "N tasks" fold and "Show all N"), then other live tasks, then Done
+ * (merged or closed pull requests and finished tasks); "See all tasks" toggles the full list.
  */
 export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, className, routines, selected, mergeLinks }: {
   tasks: readonly GoalTask[]
@@ -278,18 +311,15 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
   const [expandedPrs, setExpandedPrs] = useState<ReadonlySet<string>>(() => new Set())
   const q = query.trim().toLowerCase()
   const match = (task: GoalTask) => !q || hay(task).includes(q)
-  const allCodeGroups = useMemo(() => groupCodeChanges(tasks, mergeLinks), [tasks, mergeLinks])
-  const filteredCodeGroups = useMemo(
-    () => (q ? groupCodeChanges(tasks.filter(match), mergeLinks) : allCodeGroups),
-    [q, tasks, mergeLinks, allCodeGroups],
-  )
+  const all = useMemo(() => goalRailSections(tasks, mergeLinks), [tasks, mergeLinks])
+  const shown = useMemo(() => (q ? goalRailSections(tasks.filter(match), mergeLinks) : all), [q, tasks, mergeLinks, all])
+  const allCodeGroups = all.code
+  const filteredCodeGroups = shown.code
   const shownCodeGroups = q ? filteredCodeGroups : filteredCodeGroups.slice(0, CODE_PANEL_LIMIT)
-  const other = tasks.filter((task) => !isCode(task))
-  const live = other.filter(isLive).sort(newest)
-  const finished = other.filter((task) => !isLive(task)).sort(newest)
-  // Hundreds of tasks: the panel keeps the live ones and the last three; See all tasks has the rest.
-  const many = other.length > 8 && !q
-  const otherShown = q ? other.filter(match).sort(newest) : [...live, ...(many ? finished.slice(0, 3) : finished)]
+  const otherShown = shown.other
+  // Hundreds of tasks: the panel keeps the live ones and the last three finished; See all tasks has the rest.
+  const many = all.other.length + all.done.length > 8 && !q
+  const doneShown = many ? shown.done.slice(0, 3) : shown.done
 
   const togglePr = (key: string) => {
     setExpandedPrs((prev) => {
@@ -342,10 +372,24 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
         </Section>
       ) : null}
       {otherShown.length ? (
-        <Section title={allCodeGroups.length > 0 ? 'Other tasks' : 'Tasks'} count={other.length}>
+        <Section title={allCodeGroups.length > 0 ? 'Other tasks' : 'Tasks'} count={q ? otherShown.length : all.other.length}>
           {otherShown.map((task) => <TaskRow key={`${task.projectId}/${task.runId}`} task={task} selected={isOpen(task, selected)} />)}
         </Section>
-      ) : q && !shownCodeGroups.length ? <p className="px-2 text-meta text-muted-foreground">No task matches.</p> : null}
+      ) : null}
+      {doneShown.length ? (
+        <Section title="Done" count={q ? shown.done.length : all.done.length} slot="goal-panel-done">
+          {doneShown.map((item) => item.kind === 'group' ? (
+            <PrGroupRow
+              key={item.group.key}
+              group={item.group}
+              selected={selected}
+              expanded={expandedPrs.has(item.group.key)}
+              onToggleExpand={() => togglePr(item.group.key)}
+            />
+          ) : <TaskRow key={`${item.task.projectId}/${item.task.runId}`} task={item.task} selected={isOpen(item.task, selected)} />)}
+        </Section>
+      ) : null}
+      {q && !shownCodeGroups.length && !otherShown.length && !doneShown.length ? <p className="px-2 text-meta text-muted-foreground">No task matches.</p> : null}
       {tasks.length ? (
         <button
           type="button"
