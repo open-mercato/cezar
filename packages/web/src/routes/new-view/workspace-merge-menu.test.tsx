@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { resetToasts, Toaster } from '@/components/ui/toaster'
 import { managerFixture } from '@/routes/manager/manager-fixtures'
@@ -20,12 +20,17 @@ const mocks = vi.hoisted(() => ({
     { id: 'g1', title: 'Update quickstart', status: 'active' },
     { id: 'g2', title: 'Launch v1 docs', status: 'done' },
   ],
+  routines: undefined as { routines: unknown[] } | undefined,
 }))
 
 vi.mock('@/api/goals', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useGoals: () => ({ data: { goals: mocks.goals } }),
+  useWorkspaceRoutines: (managerId: string | undefined) => ({ data: managerId ? mocks.routines : undefined }),
 }))
+
+// Radix Select scrolls its item into view; jsdom has none.
+beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 
 vi.mock('@/api/managers', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -37,6 +42,7 @@ afterEach(() => {
   cleanup()
   resetToasts()
   vi.clearAllMocks()
+  mocks.routines = undefined
 })
 
 describe('workspace-merge-menu helpers', () => {
@@ -128,8 +134,8 @@ describe('WorkspaceMoreMenu', () => {
     fireEvent.pointerDown(screen.getByRole('button', { name: 'More for Docs site' }), { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByText('Merge into another workspace…'))
 
-    const select = await screen.findByLabelText('Target workspace')
-    fireEvent.change(select, { target: { value: 'dl' } })
+    fireEvent.click(await screen.findByLabelText('Target workspace'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Delivery' }))
 
     expect(screen.getByText(/Its 2 goals \(1 active, 1 done\), 1 routine/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Merge' }))
@@ -138,5 +144,23 @@ describe('WorkspaceMoreMenu', () => {
     const undoBtn = await screen.findByRole('button', { name: 'Undo' })
     fireEvent.click(undoBtn)
     await waitFor(() => expect(mocks.undoMergeWorkspace).toHaveBeenCalledWith('tok-merge-1'))
+  })
+
+  it('counts the automations reporting here with its jobs as routines that move', async () => {
+    mocks.routines = { routines: [{ id: 'job:j1' }, { id: 'automation:docs:a1' }] }
+    const docs = managerFixture({ id: 'dk', name: 'Docs site', jobs: [{ id: 'j1', name: 'Link check', prompt: 'check', everyMinutes: 60, enabled: true }] })
+    const delivery = managerFixture({ id: 'dl', name: 'Delivery' })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/ws/dk']}>
+          <WorkspaceMoreMenu workspace={docs} workspaces={[delivery, docs]} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More for Docs site' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByText('Merge into another workspace…'))
+    fireEvent.click(await screen.findByLabelText('Target workspace'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Delivery' }))
+    expect(screen.getByText(/2 routines/)).toBeTruthy()
   })
 })
