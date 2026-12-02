@@ -27,6 +27,11 @@ describe('a publishing card without its drafts', () => {
     expect(publishesBlind(card)).toBe(true)
     expect(publishesBlind({ ...card, preview: { items: [{ body: 'x' }] } })).toBe(false)
     expect(publishesBlind({ questions: [{ header: 'Scope', question: 'Which scope?', options: [{ label: 'A' }, { label: 'B' }] }] })).toBe(false)
+    // Publishing words with no drafting task behind them: an ordinary decision, never blocked.
+    expect(publishesBlind({ questions: [{ header: 'Plan', question: 'Approve the plan and submit the form?', options: [{ label: 'Approve' }, { label: 'Keep the draft' }] }] })).toBe(false)
+    expect(publishesBlind({ about: [{ pr: 12 }], questions: [{ header: 'Merge', question: 'Approve the merge of PR 12?', options: [{ label: 'Approve' }, { label: 'Not yet' }] }] })).toBe(false)
+    expect(publishesBlind({ about: [{ task: 'p/r1' }], questions: [{ header: 'Plan', question: 'Approve the plan this task proposed?', options: [{ label: 'Approve' }, { label: 'No' }] }] })).toBe(false)
+    expect(publishesBlind({ about: [{ task: 'p/r1', ask: 'post' }, { pr: 466 }], questions: [{ header: 'POST', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Don’t' }] }] })).toBe(true)
     expect(draftingTask(card)).toEqual({ projectId: 'swagplatformsecurity', runId: '9e94fc3e-b5fe-44cc-9fcd-af8461fe3aad' })
     expect(draftingTask({ ...card, about: [{ task: 'p/r1' }] })).toEqual({ projectId: 'p', runId: 'r1' })
   })

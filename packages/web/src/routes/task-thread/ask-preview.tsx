@@ -44,12 +44,12 @@ export function AskPreview({ preview, kept, onToggle, disabled }: {
       ) : null}
       {links.length > 0 ? (
         <p data-slot="ask-preview-links" className="flex flex-wrap gap-x-3 gap-y-1">
-          {links.map((link) => link.external ? (
-            <a key={link.href} href={link.href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">
+          {links.map((link, index) => link.external ? (
+            <a key={index} href={link.href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">
               {link.label}<ExternalLinkIcon aria-hidden="true" className="size-3" />
             </a>
           ) : (
-            <Link key={link.href} to={link.href} className="font-medium text-foreground underline underline-offset-4">{link.label}</Link>
+            <Link key={index} to={link.href} className="font-medium text-foreground underline underline-offset-4">{link.label}</Link>
           ))}
         </p>
       ) : null}

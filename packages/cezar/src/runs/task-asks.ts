@@ -153,8 +153,16 @@ export function redactPreview(preview: QuestionPreview, redact: (text: string) =
     ...(preview.recommendation ? { recommendation: { ...preview.recommendation, reason: redact(preview.recommendation.reason) } } : {}),
     ...(preview.body ? { body: redact(preview.body) } : {}),
     ...(preview.items ? {
-      items: preview.items.map((item) => ({ ...item, body: redact(item.body), ...(item.hunk ? { hunk: redact(item.hunk) } : {}) })),
+      items: preview.items.map((item) => ({
+        ...item,
+        body: redact(item.body),
+        ...(item.hunk ? { hunk: redact(item.hunk) } : {}),
+        ...(item.file ? { file: redact(item.file) } : {}),
+      })),
     } : {}),
+    // A URL can carry a token (`https://user:token@…`) as easily as a body can.
+    ...(preview.prUrl ? { prUrl: redact(preview.prUrl) } : {}),
+    ...(preview.links ? { links: preview.links.map((link) => ({ label: redact(link.label), url: redact(link.url) })) } : {}),
   };
 }
 

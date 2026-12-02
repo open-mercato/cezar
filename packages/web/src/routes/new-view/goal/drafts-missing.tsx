@@ -10,9 +10,17 @@ import { continueExistingPrRun } from '../pr-task-reuse'
 const PUBLISH_WORDS = /\b(post|posted|posting|publish|submit|approve|request changes|review state|inline comments?|drafts?|pr body|release note)\b/i
 const TASK_MARKER = /\[\[task:([^/\]\s]+)\/([^\]\s]+)\]\]/
 
-/** A card that asks to publish something but carries no preview of it (cards asked before previews existed). */
-export function publishesBlind(ask: Pick<ManagerAsk, 'questions' | 'preview'>): boolean {
-  if (ask.preview) return false
+const PR_MARKER = /\[\[pr:[^\]\s]+\]\]/
+
+/**
+ * A card that asks to publish a task's drafts to a pull request (it names both the drafting task and
+ * the PR) but carries no preview of them. Without both there is nothing blind to post, so "Approve
+ * the plan this task proposed?" stays answerable.
+ */
+export function publishesBlind(ask: Pick<ManagerAsk, 'questions' | 'preview' | 'about'>): boolean {
+  if (ask.preview || !draftingTask(ask)) return false
+  const toPr = (ask.about ?? []).some((ref) => 'pr' in ref) || ask.questions.some((question) => PR_MARKER.test(`${question.header} ${question.question}`))
+  if (!toPr) return false
   return ask.questions.some((question) => PUBLISH_WORDS.test([question.header, question.question, ...question.options.flatMap((option) => [option.label, option.description ?? ''])].join(' ')))
 }
 
