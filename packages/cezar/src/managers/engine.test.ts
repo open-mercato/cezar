@@ -4,7 +4,7 @@ import { delimiter, join } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
-import { MERGE_PROPOSALS_OFF_RESULT, managerAccessOf, type GithubData, type ManagerAsk, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { MERGE_PROPOSALS_OFF_RESULT, formatPreviewKept, managerAccessOf, parsePreviewKept, type GithubData, type ManagerAsk, type ManagerMessage, type QuestionPreview } from '@open-mercato/cezar-contract';
 import type { AgentEvent, AgentRunner, AgentRunSpec, AgentSession, RunnerId } from '../core/agent-runner.ts';
 import { inRelayScope, runInRelayScope } from '../relay/scope.ts';
 import { buildClaudeArgs, ClaudeCliRunner } from '../core/claude-cli-runner.ts';
@@ -22,6 +22,8 @@ import type { RunRecord } from '../runs/store.ts';
 import { ManagerStore } from './store.ts';
 import { RestartGate } from '../workspace/restart-gate.ts';
 import { createManagerQuestionProvider } from './questions.ts';
+import { createQuestionInbox } from '../questions/inbox.ts';
+import { fakeProvider, taskItem } from '../questions/fake-provider.testkit.ts';
 import { goalsRoutinesRoutes } from '../server/goals-routes.ts';
 import { PR_4242_CARD, PR_4242_REPLY } from '../core/__fixtures__/ask-pr-4242.ts';
 import { STORED_SEQ_1003 } from './__fixtures__/stored-seq-1003.ts';
@@ -2359,6 +2361,89 @@ describe('ManagerEngine', () => {
         expect(read?.ask?.preview?.items).toEqual(preview.items);
         expect(byId(id, 'blind')?.ask?.preview).toBeUndefined();
         expect(backend.specs).toEqual([]);
+        expect(requests.some((request) => request.path.includes('/runs/r1'))).toBe(false);
+      });
+
+      const reviewWithTwoDrafts = {
+        ...reviewer,
+        graphState: { loops: {}, taken: [], outputs: { judge: { verdict: 'changes', summary: `${judge}\n\n### \`src/widget.ts:43\`\n> Check the saved count.` } } },
+      } satisfies RunRecord;
+
+      function partialApproval(recovered: QuestionPreview | undefined) {
+        expect(recovered).toMatchObject({ recoveredItems: true, report: 'alpha/r1' });
+        const [kept, skipped] = recovered!.items!;
+        const selection = formatPreviewKept(recovered!, [kept!.id!], 'approve')!;
+        const mapping = [
+          'Match these selected IDs to the exact recovered drafts from task "alpha/r1". Use the original text for any excerpt.',
+          `- ${kept!.id} → "src/widget.ts:42", body "Restore the saved widget before reading it."`,
+          'Verify generated IDs against the stored drafts before posting. The ID is draft- followed by the first 32 hex characters of SHA-256 of UTF-8 JSON.stringify([file ?? null, line ?? null, body, hunk ?? null]). A trailing repeat number distinguishes identical copies. Other IDs name items in the stored draft. If an ID cannot be matched exactly, ask for a fresh preview before posting. Include this mapping and the Post items line if you hand off the posting.',
+        ].join('\n');
+        return { answer: `Post 12: Post selected\n${mapping}\n${selection}`, mapping, selection, subset: { kept: [kept!.id], skipped: [skipped!.id], state: 'approve' } };
+      }
+
+      it.each(['workspace', 'goal'])('task say forwards a recovered partial approval from a stored %s card', async (thread) => {
+        const goalsStore = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore, projects: async () => [{ ...connected, runs: () => [reviewWithTwoDrafts] }] });
+        const id = await create(engine, 0);
+        const task = fakeProvider('r', [taskItem('alpha', 'r1', 'draft-request', { cardId: 'post' })]);
+        const inbox = createQuestionInbox({ task, manager: createManagerQuestionProvider(engine) });
+        const goal = thread === 'goal' ? goalsStore.create(id, { title: 'Ship the widget' }, new Date().toISOString()) : undefined;
+        const cardId = 'blind';
+        if (goal) {
+          goalsStore.persistMessage(id, goal.id, { id: cardId, seq: 1, at: new Date().toISOString(), kind: 'assistant', turn: 'chat', text: '', streaming: false, commands: [], ask: blind });
+        } else {
+          persistCard(id, cardId, blind);
+        }
+        const stored = goal ? goalsStore.message(id, goal.id, cardId) : byId(id, cardId);
+        if (stored?.kind !== 'assistant') throw new Error('test card missing');
+        expect(stored.ask?.preview).toBeUndefined();
+        const [read] = await engine.withStoredDrafts(id, [stored]);
+        const { answer, mapping, selection, subset } = partialApproval(read?.ask?.preview);
+
+        backend.scripts.push({ hold: true });
+        if (goal) {
+          expect(engine.sendGoalMessage(id, goal.id, answer, cardId)).toMatchObject({ kind: 'user', text: answer });
+        } else {
+          expect(await inbox.answer(`m:${id}:${cardId}`, answer)).toMatchObject({ ok: true });
+        }
+        await vi.waitFor(() => expect(backend.specs[0]?.userPrompt).toContain(answer));
+        await inbox.idle();
+        expect(task.calls).toEqual([]);
+
+        // A manager can follow the system prompt and copy only the selection line to task say.
+        const lead = 'Publish the selected findings.';
+        expect(await engine.taskMessage(id, { projectId: 'alpha', runId: 'r1', text: `${lead}\n${selection}` })).toMatchObject({ ok: true });
+        backend.open[0]?.finish();
+        await settled(engine);
+        inbox.dispose();
+        const deliveries = requests.filter((request) => request.path === '/api/v1/p/alpha/runs/r1/messages');
+        expect(deliveries).toHaveLength(1);
+        const { text } = deliveries[0]!.body as { text: string };
+        expect(parsePreviewKept(text)).toEqual(subset);
+        expect(text).toBe(`${lead}\n${mapping}\n${selection}`);
+      });
+
+      it('direct relay delivers the entire recovered partial approval once', async () => {
+        const run = { ...reviewWithTwoDrafts, asks: [{ ...taskWithCard.asks[0]!, preview: undefined }] };
+        const engine = makeEngine({ projects: async () => [{ ...connected, runs: () => [run] }] });
+        const id = await create(engine, 0);
+        persistCard(id, 'linked', { ...blind, about: [{ task: 'alpha/r1', ask: 'post' }] });
+        const task = fakeProvider('r', [taskItem('alpha', 'r1', 'draft-request', { cardId: 'post' })]);
+        const inbox = createQuestionInbox({ task, manager: createManagerQuestionProvider(engine) });
+        const stored = byId(id, 'linked');
+        if (!stored) throw new Error('test card missing');
+        const [read] = await engine.withStoredDrafts(id, [stored]);
+        const { answer, subset } = partialApproval(read?.ask?.preview);
+
+        backend.scripts.push(say('ok'));
+        engine.send(id, answer, [], 'linked');
+        await inbox.idle();
+        await settled(engine);
+        inbox.dispose();
+        const deliveries = task.calls.filter((call) => call.op === 'answer');
+        expect(deliveries).toEqual([{ op: 'answer', key: 'r:alpha:r1:draft-request', text: answer }]);
+        expect(parsePreviewKept(deliveries[0]!.text!)).toEqual(subset);
+        expect(backend.specs[0]?.userPrompt).toContain('do not pass it on with `cez-manager task say`');
         expect(requests.some((request) => request.path.includes('/runs/r1'))).toBe(false);
       });
 

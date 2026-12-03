@@ -11,6 +11,7 @@ import {
   runnerSupportsReasoningEffort,
   MANAGER_DEFAULT_CRON_MINUTES,
   MODEL_DISCOVERY_RUNNERS,
+  PREVIEW_KEPT_PREFIX,
   QUESTIONS_OLDER_DEFAULT_DAYS,
   type CreateManagerInput,
   type Manager,
@@ -124,7 +125,7 @@ import {
   MANAGER_BASH_FILTERS,
 } from './bash-policy.ts';
 import { classifyManagerFailure, failureCause, managerFailureMessage, retryPlan, type ManagerFailureKind } from './failure.ts';
-import { placeholderIn, placeholderRefusal, withForwarded } from './forward.ts';
+import { placeholderIn, placeholderRefusal, withForwarded, withRecoveredDraftMapping } from './forward.ts';
 import {
   canonicalJson,
   CONNECTOR_UNAVAILABLE,
@@ -4024,17 +4025,31 @@ export class ManagerEngine {
   }
 
   /** The text a task receives: the model's words, then the forwarded message. Placeholders refused. */
-  private composed(id: string, written: string | undefined, input: { fromMessage?: string; allowPlaceholder?: boolean }): { text: string; forward?: Forward } | ManagerRefusal {
+  private composed(id: string, written: string | undefined, input: { fromMessage?: string; allowPlaceholder?: boolean }, postingTask?: string): { text: string; forward?: Forward } | ManagerRefusal {
     const forward = input.fromMessage !== undefined ? this.forwardOf(id, input.fromMessage) : undefined;
     if (forward && 'error' in forward) return forward;
     // A forward brings the content itself, so only bare text can have lost it to a placeholder.
     const marker = forward || input.allowPlaceholder ? undefined : placeholderIn(written);
     if (marker) return { error: placeholderRefusal(marker), status: 400 };
-    const text = forward ? withForwarded(written, forward.text, forward.images.length) : written ?? '';
+    const combined = forward ? withForwarded(written, forward.text, forward.images.length) : written ?? '';
+    const text = postingTask && !forward ? this.restoreDraftMapping(id, combined, postingTask) : combined;
+    if (typeof text !== 'string') return text;
     if (text.length > FORWARD_TEXT_LIMIT) {
       return { error: `the text and the forwarded message come to ${text.length} characters; a task takes at most ${FORWARD_TEXT_LIMIT}. Shorten your part, or forward without one.`, status: 400 };
     }
     return { text, ...(forward ? { forward } : {}) };
+  }
+
+  private restoreDraftMapping(id: string, text: string, postingTask: string) {
+    const turn = this.runtimes.get(id)?.active;
+    if (!turn?.messageIds?.length || !text.includes(`${PREVIEW_KEPT_PREFIX} `)) return text;
+    const answers = turn.messageIds.flatMap((messageId) => {
+      const message = turn.goalId
+        ? this.deps.goalsStore?.message(id, turn.goalId, messageId)
+        : this.deps.store.message(id, messageId);
+      return message?.kind === 'user' ? [message.text] : [];
+    });
+    return withRecoveredDraftMapping(text, answers, postingTask);
   }
 
   /** `retry`: the task being retried — its pair ranks first while still allowed, and its model and effort stay only on its runner.
@@ -4343,7 +4358,7 @@ export class ManagerEngine {
     if (managerAccessOf(scope.manager, input.projectId) === 'read' && !scope.source?.runs().find((run) => run.id === input.runId)?.enforceReadOnly) {
       return { error: `${input.projectId} is read-only for this manager: it can only message read-only tasks`, status: 403 };
     }
-    const composed = this.composed(id, input.text, input);
+    const composed = this.composed(id, input.text, input, followKey(input.projectId, input.runId));
     if ('error' in composed) return composed;
     const { forward } = composed;
     const body = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
