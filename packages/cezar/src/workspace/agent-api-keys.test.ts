@@ -215,15 +215,20 @@ describe('API-key vault lifecycle', () => {
     expect((await keyVault.apiKeyAccountInfo(account())).state).toBe('no-credit');
   });
 
-  it.each(['sign-out', 'removal'] as const)('cannot restore a credential after %s while replacement is in flight', async (action) => {
+  it.each([
+    ['sign-out', 'connected'],
+    ['removal', 'connected'],
+    ['removal', 'missing'],
+  ] as const)('cannot restore a credential after %s while replacement is in flight from a %s record', async (action, state) => {
     await seed();
+    if (state === 'missing') await rm(recordFile());
     const response = deferred<Response>();
     const started = deferred<void>();
     vi.stubGlobal('fetch', vi.fn(() => {
       started.resolve();
       return response.promise;
     }));
-    const pending = keyVault.replaceApiKeyAccount(account(), { endpoint, key: replacement, allowInference: true });
+    const pending = keyVault.replaceApiKeyAccount(account(), { endpoint, key: replacement, model, allowInference: true });
     await started.promise;
     if (action === 'sign-out') await keyVault.signOutApiKeyAccount(account());
     else await keyVault.removeApiKeyAccount(account());
@@ -232,6 +237,35 @@ describe('API-key vault lifecycle', () => {
     const env: Record<string, string> = {};
     await keyVault.applyEndpointAuth(account(), env);
     expect(env).toEqual({ [ENDPOINT_STATE]: 'signed-out' });
+  });
+
+  it.each(['signed-out', 'missing', 'corrupt'] as const)('fences a reconnect on sign-out when the credential record is %s', async (state) => {
+    await seed();
+    if (state === 'signed-out') await keyVault.signOutApiKeyAccount(account());
+    if (state === 'missing') await rm(recordFile());
+    if (state === 'corrupt') await writeFile(recordFile(), '{malformed');
+
+    const response = deferred<Response>();
+    const started = deferred<void>();
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementationOnce(() => {
+      started.resolve();
+      return response.promise;
+    }).mockImplementation(async () => success()));
+    const input = { endpoint, key: replacement, model, allowInference: true };
+    const pending = keyVault.replaceApiKeyAccount(account(), input);
+    await started.promise;
+    await expect(keyVault.signOutApiKeyAccount(account())).resolves.toEqual({});
+    response.resolve(success());
+    await expect(pending).resolves.toBe('check-failed');
+    expect(await keyVault.apiKeyAccountInfo(account())).toEqual({
+      endpoint: state === 'signed-out' ? endpoint : '', models: state === 'signed-out' ? [model] : [], state: 'signed-out',
+    });
+    expect(parse(await readFile(join(path, 'config.toml'), 'utf8'))).toEqual({});
+
+    await expect(keyVault.replaceApiKeyAccount(account(), input)).resolves.toBeUndefined();
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(account(), env);
+    expect(env[ENDPOINT_KEY]).toBe(replacement);
   });
 
   it.each([
@@ -286,19 +320,23 @@ describe('API-key vault lifecycle', () => {
     await writeFile(file, (await readFile(file, 'utf8')).replace('model_provider = "cezar-endpoint"', 'model_provider = "custom"'));
     await writeFile(recordFile(), '{malformed');
     await expect(keyVault.signOutApiKeyAccount(account())).resolves.toEqual({});
-    await expect(record()).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await keyVault.apiKeyAccountInfo(account())).toEqual({ endpoint: '', models: [], state: 'signed-out' });
     expect(parse(await readFile(file, 'utf8'))).toEqual({
       model_provider: 'custom', model_providers: { custom: { name: 'Custom' } },
     });
   });
 
-  it('revokes a corrupt record even when config cleanup is unavailable', async () => {
+  it('retries Codex config cleanup after revoking a corrupt record with a warning', async () => {
     await seed();
     const file = join(path, 'config.toml');
     const before = await readFile(file, 'utf8');
     await writeFile(recordFile(), '{malformed');
     await expect(keyVault.signOutApiKeyAccount(account(), { cleanupConfig: false })).resolves.toHaveProperty('warning');
-    await expect(record()).rejects.toMatchObject({ code: 'ENOENT' });
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(account(), env);
+    expect(env).toEqual({ [ENDPOINT_STATE]: 'signed-out' });
     expect(await readFile(file, 'utf8')).toBe(before);
+    await expect(keyVault.signOutApiKeyAccount(account())).resolves.toEqual({});
+    expect(parse(await readFile(file, 'utf8'))).toEqual({});
   });
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { parse, stringify, type TomlTable } from 'smol-toml';
@@ -121,6 +121,13 @@ const namespace = 'agent-api-key';
 const vaultId = (account: Pick<AccountRef, 'provider' | 'id'>) => `${account.provider}:${account.id}`;
 const observationRevision = (record: KeyRecord) => record.observationRevision ?? record.revision;
 
+function signedOutRecord(previous?: KeyRecord): KeyRecord {
+  const revision = randomUUID();
+  if (!previous) return { endpoint: '', models: [], auth: 'bearer', revision, state: 'signed-out' };
+  const { ciphertext: _ciphertext, lastFour: _lastFour, observationRevision: _observationRevision, ...metadata } = previous;
+  return { ...metadata, revision, state: 'signed-out' };
+}
+
 export async function saveApiKeyAccount(
   account: KeyAccountRef,
   input: ApiKeyConnectionInput,
@@ -172,18 +179,25 @@ export async function replaceApiKeyAccount(
   account: KeyAccountRef, input: ApiKeyConnectionInput,
 ): Promise<ApiKeyProblem | undefined> {
   if (input.allowInference !== true) return 'probe-required';
-  const previous = await readRecord(account.provider, account.id);
-  const sameEndpoint = previous?.endpoint === apiKeyEndpoint(input.endpoint);
+  const previous = await withAccountLock(account, async (path) => {
+    const record = await readRecord(account.provider, account.id);
+    if (record) return record;
+    // Give even a missing or unreadable record a revision that sign-out or removal can supersede.
+    const signedOut = signedOutRecord();
+    await writeRecord(path, signedOut);
+    return signedOut;
+  });
+  const sameEndpoint = previous.endpoint === apiKeyEndpoint(input.endpoint);
   const model = await probeModel(account, input.model, sameEndpoint ? previous : undefined);
   const connection = { ...input, ...(model ? { model } : {}) };
   const checked = await checkApiKeyEndpoint(account.provider, connection, fetch, {
     inference: 'required',
-    ...(sameEndpoint && previous ? { preferredAuth: previous.auth } : {}),
+    ...(sameEndpoint ? { preferredAuth: previous.auth } : {}),
   });
   if ('problem' in checked) return checked.problem;
   return withAccountLock(account, async (path) => {
     const current = await readRecord(account.provider, account.id);
-    if (current?.revision !== previous?.revision) return 'check-failed';
+    if (current?.revision !== previous.revision) return 'check-failed';
     await writeAccountCredential(account, path, connection, checked);
   });
 }
@@ -228,19 +242,10 @@ export async function signOutApiKeyAccount(
 ): Promise<{ warning?: string }> {
   return withAccountLock(account, async (path) => {
     const previous = await readRecord(account.provider, account.id);
-    if (!previous) {
-      try {
-        await unlink(path);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-        throw error;
-      }
-    } else if (previous.ciphertext) {
-      const { ciphertext: _ciphertext, lastFour: _lastFour, observationRevision: _observationRevision, ...metadata } = previous;
-      await writeRecord(path, { ...metadata, revision: randomUUID(), state: 'signed-out' });
-    }
+    // Revoke and fence every earlier reconnect before touching the account's config.
+    await writeRecord(path, signedOutRecord(previous));
     try {
-      if (cleanupConfig && (previous || account.provider === 'codex')) {
+      if (cleanupConfig && (previous?.endpoint || account.provider === 'codex')) {
         await updateEndpointConfig(account, undefined, previous?.endpoint);
         return {};
       }
