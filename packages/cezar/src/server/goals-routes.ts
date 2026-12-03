@@ -2,8 +2,12 @@ import { Hono, type Context, type Next } from 'hono';
 import {
   type AttachmentEntry,
   type AttachmentInput,
+  addGoalChecklistItemInputSchema,
   completeGoalInputSchema,
   createGoalInputSchema,
+  goalChecklistItemParamSchema,
+  updateGoalChecklistItemInputSchema,
+  type GoalChecklistItemResponse,
   goalMemoryParamSchema,
   goalParamSchema,
   goalRoutineLinkParamSchema,
@@ -77,6 +81,7 @@ export interface GoalsRoutesDeps {
 
 const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
 const GOAL_NOT_FOUND = { error: 'goal not found' } as const;
+const ITEM_NOT_FOUND = { error: 'checklist item not found' } as const;
 
 function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<string, RunRecord>> {
   const map = new Map<string, Map<string, RunRecord>>();
@@ -425,6 +430,72 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const body: GoalResponse = {
           goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
         };
+        return c.json(body);
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(addGoalChecklistItemInputSchema),
+      async (c) => {
+        const { id, goalId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+        const input = c.req.valid('json');
+        const sources = await deps.projectSources(manager);
+        const runs = runsMapOf(sources);
+        if (input.task && !runs.get(input.task.projectId)?.has(input.task.runId)) {
+          return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
+        }
+        let fromMessageId: string | undefined;
+        if (input.fromMessageId !== undefined) {
+          const users = deps.goalsStore.allMessages(id, goalId).filter((message) => message.kind === 'user');
+          const found = input.fromMessageId === 'last' ? users.at(-1) : users.find((message) => message.id === input.fromMessageId);
+          if (!found) return c.json({ error: input.fromMessageId === 'last' ? 'this goal chat has no user message yet' : `no user message ${input.fromMessageId} in this goal's chat` }, 400);
+          fromMessageId = found.id;
+        }
+        const added = deps.goalsStore.addChecklistItem(id, goalId, { ...input, ...(fromMessageId ? { fromMessageId } : {}) }, iso());
+        if (!added) return c.json(GOAL_NOT_FOUND, 404);
+        if ('error' in added) return c.json({ error: added.error }, added.status);
+        const body: GoalChecklistItemResponse = { goal: summarizeGoal(manager, added.goal, deps.goalsStore, runs), item: added.item };
+        return c.json(body, 201);
+      },
+    )
+    .patch(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId',
+      paramZodValidator(goalChecklistItemParamSchema),
+      jsonZodValidator(updateGoalChecklistItemInputSchema),
+      async (c) => {
+        const { id, goalId, itemId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const input = c.req.valid('json');
+        const sources = await deps.projectSources(manager);
+        const runs = runsMapOf(sources);
+        if (input.task && !runs.get(input.task.projectId)?.has(input.task.runId)) {
+          return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
+        }
+        const updated = deps.goalsStore.updateChecklistItem(id, goalId, itemId, input, iso());
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        const goal = summarizeGoal(manager, updated.goal, deps.goalsStore, runs);
+        const body: GoalChecklistItemResponse = { goal, item: goal.checklist?.mine?.find((item) => item.id === itemId) ?? updated.item };
+        return c.json(body);
+      },
+    )
+    .delete(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId',
+      paramZodValidator(goalChecklistItemParamSchema),
+      async (c) => {
+        const { id, goalId, itemId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const updated = deps.goalsStore.removeChecklistItem(id, goalId, itemId, iso());
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)) };
         return c.json(body);
       },
     )

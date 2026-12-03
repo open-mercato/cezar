@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AutomationDefinition, Goal, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, resolveGoalTasks } from './routines.ts';
+import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, resolveGoalTasks, taskWorkLandedAt, withLandedChecklist } from './routines.ts';
 
 function makeManager(over: Partial<Manager> = {}): Manager {
   return {
@@ -267,5 +267,43 @@ describe('routine read model & goal projections', () => {
     expect(automationReportMode(def(), false)).toBe('silent');
     expect(automationReportMode(def({ managerId: 'm1', mode: 'none' }), true)).toBe('silent');
     expect(automationReportMode(def({ managerId: 'm1', mode: 'notify-on-failure' }), true)).toBe('failure');
+  });
+});
+
+describe('a checklist item ticks itself when its task lands', () => {
+  it('lands a PR-less task once it is done, and a task that opened a PR only when the PR merges', () => {
+    expect(taskWorkLandedAt(makeRun())).toBe('2026-12-01T09:40:00.000Z');
+    expect(taskWorkLandedAt(makeRun({ status: 'running' }))).toBeUndefined();
+    expect(taskWorkLandedAt(makeRun({ status: 'cancelled' }))).toBeUndefined();
+    const opened = { pullRequestUrl: 'https://github.com/o/r/pull/7' };
+    expect(taskWorkLandedAt(makeRun(opened))).toBeUndefined();
+    expect(taskWorkLandedAt(makeRun({ ...opened, prEnded: { number: 7, state: 'closed', at: '2026-12-01T10:00:00.000Z' } }))).toBeUndefined();
+    expect(taskWorkLandedAt(makeRun({ ...opened, prEnded: { number: 7, state: 'merged', at: '2026-12-01T10:00:00.000Z' } }))).toBe('2026-12-01T10:00:00.000Z');
+    // A task about someone's PR pushes that branch: done is landed.
+    expect(taskWorkLandedAt(makeRun({ prRefs: [{ number: 7, url: 'https://github.com/o/r/pull/7', origin: 'marker' }] } as Partial<RunRecord>))).toBe('2026-12-01T09:40:00.000Z');
+    expect(taskWorkLandedAt(makeRun({ status: 'waiting', landing: { status: 'landed', at: '2026-12-01T11:00:00.000Z' } } as Partial<RunRecord>))).toBe('2026-12-01T11:00:00.000Z');
+  });
+
+  it('ticks linked open items, leaves reopened and unlinked ones alone', () => {
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      checklist: {
+        mine: [
+          { id: 'item-a', title: 'Landed', done: false, task: { projectId: 'p1', runId: 'run-1' } },
+          { id: 'item-b', title: 'Reopened', done: false, reopened: true, task: { projectId: 'p1', runId: 'run-1' } },
+          { id: 'item-c', title: 'Running', done: false, task: { projectId: 'p1', runId: 'run-2' } },
+          { id: 'item-d', title: 'Unlinked', done: false },
+        ],
+      },
+    } satisfies Goal;
+    const runs = new Map([['p1', new Map([['run-1', makeRun()], ['run-2', makeRun({ id: 'run-2', status: 'running' })]])]]);
+    const mine = withLandedChecklist(goal, runs).checklist?.mine ?? [];
+    expect(mine.map((item) => [item.id, item.done, item.doneBy])).toEqual([
+      ['item-a', true, 'landed'],
+      ['item-b', false, undefined],
+      ['item-c', false, undefined],
+      ['item-d', false, undefined],
+    ]);
   });
 });

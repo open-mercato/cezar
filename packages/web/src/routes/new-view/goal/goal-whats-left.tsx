@@ -1,20 +1,26 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react'
+import { CheckIcon, ChevronDownIcon, MessageSquareIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys, linkTaskToGoal, type GoalChecklist } from '@/api/goals'
 import { createWorkspaceTask } from '@/api/managers'
 import { useRunsIndex } from '@/api/queries'
+import { TaskReferenceChip } from '@/components/reference-conflict-action'
+import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { toast } from '@/components/ui/toaster'
+import { taskState } from '@/lib/task-state'
+import { runTitle } from '@/lib/task-groups'
+import { taskReference } from '@/lib/tasks-table'
 import { cn } from '@/lib/utils'
-import type { ManagerSummary, ReferenceStatus } from '@open-mercato/cezar-api-client'
+import type { ManagerSummary, ReferenceStatus, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
-import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
+import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
+import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
 
@@ -27,6 +33,10 @@ export interface WhatsLeftItem {
   gap?: boolean
   gapId?: string
   mine?: boolean
+  /** A checklist item's linked task, a dispatched child included. */
+  task?: { projectId: string; runId: string }
+  /** The goal-chat message that raised it. */
+  fromMessageId?: string
 }
 
 const TERMINAL_OK = new Set(['done', 'cancelled', 'closed_after_inactivity'])
@@ -159,7 +169,10 @@ export function deriveWhatsLeftItems(
       id: mine.id,
       title: mine.title,
       done: mine.done,
+      ...(mine.doneBy === 'landed' ? { sub: 'Its task landed' } : {}),
       mine: true,
+      ...(mine.task ? { task: mine.task } : {}),
+      ...(mine.fromMessageId ? { fromMessageId: mine.fromMessageId } : {}),
     })
   }
 
@@ -205,6 +218,7 @@ export function GoalWhatsLeftControl({
   const [newItemText, setNewItemText] = useState('')
   const [startingGapId, setStartingGapId] = useState<string | null>(null)
   const updateGoal = useUpdateGoal(manager.id, goal.id)
+  const checklistItems = useGoalChecklistItems(manager.id, goal.id)
   const queryClient = useQueryClient()
   const runsIndex = useRunsIndex()
 
@@ -234,35 +248,38 @@ export function GoalWhatsLeftControl({
     )
   }
 
+  const failed = (cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not update checklist.', { tone: 'danger' })
+
+  // An item goes through its own route, so a manager's item added meanwhile is never overwritten.
   const toggleItem = (item: WhatsLeftItem) => {
-    const next = emptyChecklist(goal.checklist)
     if (item.mine) {
-      next.mine = (next.mine ?? []).map((m) => (m.id === item.id ? { ...m, done: !m.done } : m))
-    } else {
-      next.ticked = { ...(next.ticked ?? {}), [item.id]: !item.done }
+      checklistItems.update.mutate({ itemId: item.id, done: !item.done, by: 'user' }, { onError: failed })
+      return
     }
+    const next = emptyChecklist(goal.checklist)
+    next.ticked = { ...(next.ticked ?? {}), [item.id]: !item.done }
     persistChecklist(next)
   }
 
   const dismissItem = (item: WhatsLeftItem) => {
-    const next = emptyChecklist(goal.checklist)
     if (item.mine) {
-      next.mine = (next.mine ?? []).filter((m) => m.id !== item.id)
-    } else {
-      next.dismissed = { ...(next.dismissed ?? {}), [item.id]: true }
+      checklistItems.remove.mutate(item.id, { onError: failed })
+      return
     }
+    const next = emptyChecklist(goal.checklist)
+    next.dismissed = { ...(next.dismissed ?? {}), [item.id]: true }
     persistChecklist(next)
   }
 
   const addMine = () => {
     const title = newItemText.trim()
     if (!title) return
-    const next = emptyChecklist(goal.checklist)
-    const id = `mine:${Date.now().toString(36)}`
-    next.mine = [...(next.mine ?? []), { id, title, done: false }]
     setNewItemText('')
-    persistChecklist(next)
+    checklistItems.add.mutate({ title, addedBy: 'user' }, { onError: failed })
   }
+
+  const runFor = (task: WhatsLeftItem['task']) =>
+    task ? runsIndex.data?.runs.find((run) => run.projectId === task.projectId && run.id === task.runId) : undefined
 
   const startGapTask = async (item: WhatsLeftItem) => {
     if (!item.gapId || startingGapId) return
@@ -351,6 +368,8 @@ export function GoalWhatsLeftControl({
                 onStartGap={item.gap ? () => void startGapTask(item) : undefined}
                 startingGap={startingGapId === item.gapId}
                 onNavigate={() => setOpen(false)}
+                run={runFor(item.task)}
+                scope={scope}
               />
             ))}
           </div>
@@ -366,6 +385,8 @@ export function GoalWhatsLeftControl({
                 onToggle={() => toggleItem(item)}
                 onDismiss={() => dismissItem(item)}
                 onNavigate={() => setOpen(false)}
+                run={runFor(item.task)}
+                scope={scope}
               />
             ))}
           </div>
@@ -479,6 +500,8 @@ function ChecklistRow({
   onStartGap,
   startingGap = false,
   onNavigate,
+  run,
+  scope,
 }: {
   item: WhatsLeftItem
   onToggle: () => void
@@ -486,6 +509,9 @@ function ChecklistRow({
   onStartGap?: () => void
   startingGap?: boolean
   onNavigate: () => void
+  /** The linked task's row from the runs index, once it has loaded. */
+  run?: RunIndexEntry
+  scope?: GoalScope | null
 }) {
   return (
     <div
@@ -518,6 +544,22 @@ function ChecklistRow({
           <span className={cn('block text-ui text-foreground', item.done && 'line-through')}>{item.title}</span>
         )}
         {item.sub ? <span className="block text-label text-muted-foreground">{item.sub}</span> : null}
+        {item.task || item.fromMessageId ? (
+          <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1" data-slot="whats-left-item-links">
+            {item.task ? <LinkedTaskChip task={item.task} run={run} scope={scope} onNavigate={onNavigate} /> : null}
+            {item.fromMessageId && scope ? (
+              <Link
+                to={`${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`}
+                onClick={onNavigate}
+                data-slot="whats-left-item-message"
+                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-label text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:h-8"
+              >
+                <MessageSquareIcon className="size-3" aria-hidden="true" />
+                Raised in the chat
+              </Link>
+            ) : null}
+          </span>
+        ) : null}
         {onStartGap && !item.done ? (
           <Button
             type="button"
@@ -541,5 +583,31 @@ function ChecklistRow({
         <XIcon className="size-3" aria-hidden="true" />
       </button>
     </div>
+  )
+}
+
+/** The task an item waits on: its state and title, then its PR chip, as the task lists show it. */
+function LinkedTaskChip({ task, run, scope, onNavigate }: {
+  task: { projectId: string; runId: string }
+  run?: RunIndexEntry
+  scope?: GoalScope | null
+  onNavigate: () => void
+}) {
+  const href = scope ? goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId) : newViewTaskPath(task.projectId, task.runId)
+  const reference = run ? taskReference(run) : undefined
+  const title = run ? runTitle(run) : `Task ${task.runId.slice(0, 8)}`
+  return (
+    <>
+      <Link
+        to={href}
+        onClick={onNavigate}
+        data-slot="whats-left-item-task"
+        className="inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border px-1.5 text-label text-foreground hover:bg-muted pointer-coarse:h-8"
+      >
+        <TaskStateDot state={taskState(run ?? null)} decorative />
+        <span className="truncate">{title}</span>
+      </Link>
+      {run && reference ? <TaskReferenceChip run={run} reference={reference} projectId={run.projectId} compact className="shrink-0" /> : null}
+    </>
   )
 }

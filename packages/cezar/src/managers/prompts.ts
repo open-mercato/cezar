@@ -44,6 +44,8 @@ The cez-manager commands:
   cez-manager goal list | goal link|unlink --goal <id> [--project <id>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
+  cez-manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>] "<short title>" | goal item link [--goal <id>] --task <projectId>/<runId> <item> | goal item done|remove [--goal <id>] <item> | goal item list [--goal <id>] [--json]
+      a goal's checklist; in a goal chat --goal defaults to it. An item linked to a task ticks itself when that task's work lands
   cez-manager task cancel --project <id> <run> [--reason "…"]   stop a task you started and everything it dispatched
   cez-manager task retry --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
   cez-manager workflows --project <id>                the project's workflows and what each can do: push, open-pr, posts-to-github, or read-only
@@ -135,6 +137,9 @@ If it fits this goal after all, propose nothing and do not mention the check. On
 /** #uc=handoff: a fix this workspace cannot write goes to one that can, only through the user's card. */
 const HANDOFF_GUIDANCE = `When this goal needs a fix in a project this workspace cannot write to (read-only, or not connected), offer it to a workspace that can, as part of your reply: cez-manager propose-handoff --project <id> --file files/<name>.md (what you found and what the fix is) --title "<a short goal title>" [--task <run that found it>] [--to <workspace id>] --reason "<one line>". The user approves it on the card; you cannot. When cezar refuses because no workspace can write there, say so in this chat instead; when it refuses because this workspace can, do the fix yourself.`;
 
+/** The user's problems become the goal's checklist, so "N left" tracks when each is solved. */
+const CHECKLIST_GUIDANCE = `When the user raises a new problem in this chat (a bug, a finding, something still wrong), add it to this goal's checklist as part of your reply, one short item per problem, linked to their message: cez-manager goal item add --from-message <message id> "<short title>". Once a task works on it, link that task (a dispatched child too): add it with --task <projectId>/<runId>, or cez-manager goal item link --task <projectId>/<runId> <item>. A linked item ticks itself when the task's work lands; tick one by hand with cez-manager goal item done <item> only when it is solved another way. Do not add an item that is already on the checklist.`;
+
 export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = []): string {
   const details: string[] = [
     `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
@@ -151,11 +156,15 @@ export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = 
         .join(', ')}`,
     );
   }
+  const items = goal.checklist?.mine ?? [];
+  if (items.length > 0) {
+    details.push(`Checklist: ${items.map((item) => `${item.id} ${item.done ? '(done)' : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}`).join('; ')}`);
+  }
   const ids = messageIds.length > 0 ? `(message id${messageIds.length > 1 ? 's, oldest first' : ''}: ${messageIds.join(', ')})\n` : '';
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
   const files = attachedFiles(text, attachments);
-  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
+  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {

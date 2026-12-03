@@ -11,20 +11,26 @@ import { deriveWhatsLeftItems, GoalWhatsLeftControl } from './goal-whats-left'
 const mocks = vi.hoisted(() => ({
   updateGoal: vi.fn(),
   updateGoalAsync: vi.fn(),
+  addItem: vi.fn(),
+  updateItem: vi.fn(),
+  removeItem: vi.fn(),
+  runs: [] as unknown[],
 }))
 
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useUpdateGoal: () => ({ mutate: mocks.updateGoal, mutateAsync: mocks.updateGoalAsync, isPending: false }),
+  useGoalChecklistItems: () => ({ add: { mutate: mocks.addItem }, update: { mutate: mocks.updateItem }, remove: { mutate: mocks.removeItem } }),
 }))
 vi.mock('@/api/queries', () => ({
   useReferenceStatuses: () => () => ({ state: 'idle' }),
-  useRunsIndex: () => ({ data: { runs: [] } }),
+  useRunsIndex: () => ({ data: { runs: mocks.runs } }),
 }))
 
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  mocks.runs = []
 })
 
 const baseGoal = (over: Partial<GoalSummary> = {}): GoalSummary => ({
@@ -135,17 +141,40 @@ describe('GoalWhatsLeftControl', () => {
 
     fireEvent.change(document.querySelector('[data-slot="whats-left-add-input"]')!, { target: { value: 'Check metrics' } })
     fireEvent.click(document.querySelector('[data-slot="whats-left-add-btn"]')!)
-    expect(mocks.updateGoal).toHaveBeenCalledWith(
-      expect.objectContaining({
-        checklist: expect.objectContaining({
-          mine: [expect.objectContaining({ title: 'Check metrics', done: false })],
-        }),
-      }),
-      expect.anything(),
-    )
+    // Through the item route, so a manager's item added meanwhile is never overwritten.
+    expect(mocks.addItem).toHaveBeenCalledWith({ title: 'Check metrics', addedBy: 'user' }, expect.anything())
+    expect(mocks.updateGoal).not.toHaveBeenCalled()
 
     fireEvent.click(document.querySelector('[data-slot="whats-left-done-anyway"]')!)
     expect(onMarkDone).toHaveBeenCalledWith(['Failed: Fix checkout crash', 'Drop old feature flag'])
+  })
+
+  it('shows a manager-added item with its task chip and a way back to the message that raised it', () => {
+    mocks.runs = [{ id: 'child-1', projectId: 'shop', title: 'Fix the drafts card', task: 't', workflow: 'quick-task', status: 'running', createdAt: '2026-11-10T00:00:00.000Z', lastActivityAt: '2026-11-10T00:00:00.000Z' }]
+    const goal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'item-a', title: 'Drafts card blocks the view', done: false, task: { projectId: 'shop', runId: 'child-1' }, fromMessageId: 'msg 1', addedBy: 'manager' },
+          { id: 'item-b', title: 'Phone rows too small', done: true, doneBy: 'landed', task: { projectId: 'shop', runId: 'gone' } },
+        ],
+      },
+    })
+    renderControl({ goal, tasks: [] })
+    fireEvent.click(document.querySelector('[data-slot="goal-whats-left-trigger"]')!)
+    const row = document.querySelector('[data-slot="whats-left-item-item-a"]')!
+    const chip = row.querySelector('[data-slot="whats-left-item-task"]')!
+    expect(chip.textContent).toContain('Fix the drafts card')
+    expect(chip.getAttribute('href')).toMatch(/\/goals\/g1\/tasks\/shop\/child-1$/)
+    expect(row.querySelector('[data-slot="whats-left-item-message"]')!.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
+    const landed = document.querySelector('[data-slot="whats-left-item-item-b"]')!
+    expect(landed.textContent).toContain('Its task landed')
+    expect(landed.querySelector('[data-slot="whats-left-item-task"]')!.textContent).toContain('Task gone')
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Mark Drafts card blocks the view done' }))
+    expect(mocks.updateItem).toHaveBeenCalledWith({ itemId: 'item-a', done: true, by: 'user' }, expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Phone rows too small' }))
+    expect(mocks.removeItem).toHaveBeenCalledWith('item-b', expect.anything())
+    expect(mocks.updateGoal).not.toHaveBeenCalled()
   })
 
   it('renders a compact check icon button with count badge on phone', () => {
