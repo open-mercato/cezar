@@ -467,7 +467,7 @@ describe('ManagerMessageRow', () => {
     it('a relayed publishing card shows the drafts, and its answer carries the kept subset', async () => {
       const ask = {
         questions: [{ header: '466 POST', question: 'How should the re-review drafts go on [[pr:alpha/466]]?', options: [{ label: 'Comment only (recommended)' }, { label: 'Don’t post' }] }],
-        preview: { kind: 'review', summary: 'One bug, one nit.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Nit.', severity: 'nit' }] },
+        preview: { kind: 'review' as const, summary: 'One bug, one nit.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Nit.', severity: 'nit' }] },
       }
       renderMessage(assistantMessage(2, { text: 'Drafts ready.', ask }), vi.fn(), projects)
       const preview = document.querySelector('[data-slot="manager-ask"] [data-slot="ask-preview"]')!
