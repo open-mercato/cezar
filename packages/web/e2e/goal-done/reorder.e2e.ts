@@ -19,7 +19,7 @@ test('the left grip reorders TODO rows with mouse and keyboard', async ({ app, s
     const row = document.querySelector('[data-slot="whats-left-item-open"]')!
     const handle = row.querySelector('[data-slot="goal-checklist-order-handle"]')!
     const grip = handle.getBoundingClientRect()
-    const checkbox = row.querySelector('[role="checkbox"]')!.getBoundingClientRect()
+    const status = row.querySelector('[data-slot="checklist-item-status"]')!.getBoundingClientRect()
     const title = row.querySelector('[data-slot="checklist-item-expand"]')!.getBoundingClientRect()
     const chips = row.querySelector('[data-slot="goal-checklist-quick-chips"]')!.getBoundingClientRect()
     const next = document.querySelector('[data-slot="whats-left-item-copy"]')!.getBoundingClientRect()
@@ -28,7 +28,7 @@ test('the left grip reorders TODO rows with mouse and keyboard', async ({ app, s
     return {
       x, y, destinationY: next.y + next.height / 2,
       width: grip.width, height: grip.height,
-      beforeStatus: grip.right <= checkbox.left && checkbox.right <= title.left,
+      beforeStatus: grip.right <= status.left && status.right <= title.left,
       chipsAligned: Math.abs(chips.left - title.left) < 1,
       hittable: document.elementFromPoint(x, y) === handle,
     }
@@ -67,4 +67,35 @@ test('the left grip reorders TODO rows with mouse and keyboard', async ({ app, s
   await expect(screen.getByRole('button', first)).toHaveAttribute('aria-expanded', 'true')
   await expect(browser.locator('[data-slot="whats-left-item-open"] [data-slot="checklist-item-detail"]')).toBeVisible()
   await expect(screen.getByRole('button', 'Done (3)')).toBeVisible()
+})
+
+test('checklist status is read-only and the title still opens its preview', async ({ app, screen, browser }) => {
+  await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
+  await app.open('/ws/fixture/goals/checkout?reorder')
+  if (await browser.evaluate(() => innerWidth < 768)) await screen.getByRole('button', /^Tasks/).tap()
+
+  const checklist = screen.getByRole('region', /TODO Checklist/)
+  const indicator = checklist.getByRole('image', 'Open')
+  const title = checklist.getByRole('button', first)
+  const grip = checklist.getByRole('button', `Reorder ${first}`)
+  const writes = () => browser.evaluate(() => document.documentElement.dataset.goalWrites ?? '0')
+
+  await expect(checklist.getByRole('checkbox')).toHaveCount(0)
+  await expect(indicator).toBeVisible()
+  await expect(checklist.getByRole('image', 'Working')).toBeVisible()
+  await expect(checklist.getByRole('image', 'Awaiting you')).toBeVisible()
+  await app.screenshot('checklist-status')
+
+  await indicator.tap()
+  await expect(title).toHaveAttribute('aria-expanded', 'false')
+  expect(await writes()).toBe('0')
+  await grip.focus()
+  await browser.keyboard.press('Tab')
+  await expect(title).toBeFocused()
+  await browser.keyboard.press('Enter')
+  const preview = browser.locator('[data-slot="whats-left-item-open"] [data-slot="checklist-item-detail"]')
+  await expect(preview.getByRole('link', 'Check the rollout · Done')).toBeVisible()
+  await indicator.tap()
+  await expect(title).toHaveAttribute('aria-expanded', 'true')
+  expect(await writes()).toBe('0')
 })

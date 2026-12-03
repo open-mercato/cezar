@@ -57,19 +57,22 @@ const question = {
     preview: { kind: 'review', prUrl, body: 'The current change is ready for another look.' },
   },
 } satisfies ManagerMessage
-type Phase = 'empty' | 'draft' | 'posting' | 'posted'
+type Phase = 'empty' | 'draft' | 'posting' | 'unconfirmed' | 'posted'
 
 function fixture(phase: Phase): GoalDetailResponse {
   if (phase === 'empty') return { goal: baseGoal, tasks: [], routines: [], checklistPriorities: [] }
   const { decision, ...item } = draft
-  const routineItem: GoalRoutineItem = phase === 'draft' ? draft : phase === 'posting'
-    ? { ...item, state: 'working' }
-    : { ...item, state: 'done', resultUrl: `${prUrl}#pullrequestreview-17` }
+  const phaseItems = {
+    draft,
+    posting: { ...item, state: 'working' },
+    unconfirmed: { ...item, state: 'unconfirmed' },
+    posted: { ...item, state: 'done', resultUrl: `${prUrl}#pullrequestreview-17` },
+  } satisfies Record<Exclude<Phase, 'empty'>, GoalRoutineItem>
   return {
     goal: {
       ...baseGoal, taskCount: 2, waitingTaskCount: phase === 'draft' ? 1 : 0,
       checklist: { mine: [{ id: 'manual-1', title: manualTitle, done: false }] },
-      routineItems: [routineItem],
+      routineItems: [phaseItems[phase]],
     },
     tasks: [
       { ...historical, runId: draft.task.runId, title: reviewTitle, prNumber: 42, prUrl, lastActivityAt: '2026-12-01T11:00:00.000Z' },
@@ -89,7 +92,9 @@ test('recurring goals show the checklist, the prior task, and the verified revie
     if (!url.pathname.startsWith('/api/')) return route.continue()
     const detail = fixture(phase)
     const path = url.pathname.replace(/^\/api\/v1(?:\/p\/[^/]+)?/, '')
-    if (path === '/events' || path.endsWith('/stream')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' })
+    if (route.request.headers.accept?.includes('text/event-stream')) {
+      return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\n: fixture\n\n' })
+    }
     const responses: Record<string, unknown> = {
       '/health': health,
       '/projects': projects,
@@ -120,9 +125,11 @@ test('recurring goals show the checklist, the prior task, and the verified revie
   await openChecklist()
   await expect(browser.locator('[data-slot="goal-panel-toggle"]')).toContainText('2')
   await expect(screen.getByRole('button', manualTitle, { exact: true })).toBeVisible()
-  const check = screen.getByRole('checkbox', reviewTitle, { exact: true })
-  await expect(check).toHaveAttribute('aria-checked', 'false')
-  await expect(screen.getByText('Awaiting you', { exact: true })).toBeVisible()
+  const row = browser.locator(`[data-slot="whats-left-item-${draft.id}"]`)
+  const phaseText = browser.locator(`[data-slot="whats-left-item-${draft.id}"] [data-slot="goal-routine-item-state"]`)
+  await expect(row.getByRole('image', 'Awaiting you')).toBeVisible()
+  await expect(row.getByRole('checkbox')).toHaveCount(0)
+  await expect(phaseText).toContainText('Awaiting you')
   await expect(screen.getByRole('link', 'Open decision')).toHaveAttribute('href', `${goalPath}#decision-publish-drafts`)
   await expect(screen.getByText('Earlier review', { exact: true })).toBeVisible()
   await app.screenshot('routine-checklist-awaiting')
@@ -132,14 +139,20 @@ test('recurring goals show the checklist, the prior task, and the verified revie
 
   phase = 'posting'
   await openChecklist()
-  await expect(check).toHaveAttribute('aria-checked', 'false')
-  await expect(screen.getByText('Working', { exact: true })).toBeVisible()
+  await expect(row.getByRole('image', 'Working')).toBeVisible()
+  await expect(phaseText).toHaveText('Working')
+
+  phase = 'unconfirmed'
+  await openChecklist()
+  await expect(row.getByRole('image', 'Open')).toBeVisible()
+  await expect(phaseText).toHaveText('Outcome unconfirmed')
+  await expect(screen.getByRole('button', /Done \(\d+\)/)).toHaveCount(0)
 
   phase = 'posted'
   await openChecklist()
   await screen.getByRole('button', /Done \(1\)/).tap()
-  await expect(check).toHaveAttribute('aria-checked', 'true')
-  await screen.getByRole('button', reviewTitle, { exact: true }).tap()
-  await expect(screen.getByRole('link', 'View result')).toHaveAttribute('href', `${prUrl}#pullrequestreview-17`)
+  await expect(row.getByRole('image', 'Done')).toBeVisible()
+  await expect(row.getByRole('checkbox')).toHaveCount(0)
+  await expect(row.getByRole('link', 'View result')).toHaveAttribute('href', `${prUrl}#pullrequestreview-17`)
   await app.screenshot('routine-checklist-posted')
 })

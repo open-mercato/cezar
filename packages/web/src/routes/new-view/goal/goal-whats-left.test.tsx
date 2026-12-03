@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
   updateGoal: vi.fn(),
   updateGoalAsync: vi.fn(),
   addItem: vi.fn(),
-  updateItem: vi.fn(),
   removeItem: vi.fn(),
   runs: [] as unknown[],
   prStatus: {} as Record<string, string>,
@@ -21,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useUpdateGoal: () => ({ mutate: mocks.updateGoal, mutateAsync: mocks.updateGoalAsync, isPending: false }),
-  useGoalChecklistItems: () => ({ add: { mutate: mocks.addItem }, update: { mutate: mocks.updateItem }, remove: { mutate: mocks.removeItem } }),
+  useGoalChecklistItems: () => ({ add: { mutate: mocks.addItem }, remove: { mutate: mocks.removeItem } }),
 }))
 vi.mock('@/api/queries', () => ({
   useReferenceStatuses: () => (ref: { projectId: string; number: number }) =>

@@ -48,7 +48,7 @@ export function useGoalChecklistOrder<T extends OpenRow>(
   return { items, ids, move, pending: write.isPending, announcement, error: write.error }
 }
 
-/** Use for the open list only. renderRow puts the control alongside the row's checkbox or actions. */
+/** Use for the open list only. renderRow puts the control before the row's status. */
 export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, items, savedOrder, className, renderRow }: {
   managerId: string
   goalId: string

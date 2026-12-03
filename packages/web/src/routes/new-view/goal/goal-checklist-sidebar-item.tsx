@@ -1,10 +1,11 @@
-import { CheckIcon, XIcon } from 'lucide-react'
+import { XIcon } from 'lucide-react'
 import { useContext, useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
+import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import type { GoalRoutineItem } from '@open-mercato/cezar-api-client'
+import type { GoalRoutineItem, TaskState } from '@open-mercato/cezar-api-client'
 
 import { GoalTaskListOriginContext } from './goal-panel'
 import type { WhatsLeftItem } from './goal-whats-left'
@@ -18,11 +19,18 @@ const routineStateText: Record<GoalRoutineItem['state'], string> = {
   failed: 'Failed',
 }
 
-export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDismiss, detail, onStartGap, startingGap, chips, orderControl, highlighted }: {
+function checklistStatus(item: WhatsLeftItem): { state: TaskState; label: string } {
+  if (item.done) return { state: 'done', label: 'Done' }
+  const phase = item.routine?.state ?? item.work?.state ?? item.linkedTaskState
+  if (phase === 'working' || phase === 'in_progress') return { state: 'in_progress', label: 'Working' }
+  if (phase === 'awaiting-you' || phase === 'waiting' || phase === 'waiting_on_you') return { state: 'waiting_on_you', label: 'Awaiting you' }
+  return { state: 'queued', label: 'Open' }
+}
+
+export function ChecklistSidebarItem({ item, expanded, onExpand, onDismiss, detail, onStartGap, startingGap, chips, orderControl, highlighted }: {
   item: WhatsLeftItem
   expanded: boolean
   onExpand: () => void
-  onToggle: () => void
   onDismiss: () => void
   detail: ReactNode
   onStartGap?: (() => void) | undefined
@@ -33,6 +41,8 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
 }) {
   const taskOrigin = useContext(GoalTaskListOriginContext)
   const detailId = useId()
+  const statusId = useId()
+  const status = checklistStatus(item)
   return (
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} className={cn(
       'rounded-lg transition-colors duration-500 motion-reduce:transition-none',
@@ -42,26 +52,15 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
       <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg px-2 py-1.5 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
           {orderControl}
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={item.done}
-            aria-label={item.routine ? item.title : item.done ? `Mark ${item.title} not done` : `Mark ${item.title} done`}
-            disabled={Boolean(item.routine)}
-            onClick={onToggle}
-            className="group/check relative z-10 flex size-6 shrink-0 items-center justify-center rounded"
-          >
-            <span className={cn(
-              'flex size-4 items-center justify-center rounded border transition-colors',
-              item.done ? 'border-success-strong bg-success-strong text-background' : 'border-border bg-background group-hover/check:border-foreground/50',
-            )}>
-              {item.done ? <CheckIcon className="size-3" aria-hidden="true" /> : null}
-            </span>
-          </button>
+          <span data-slot="checklist-item-status" className="relative z-10 flex size-6 shrink-0 items-center justify-center">
+            <TaskStateDot state={status.state} label={status.label} className="size-3" />
+            <span id={statusId} hidden>{status.label}</span>
+          </span>
           <button
             type="button"
             aria-expanded={expanded}
             aria-controls={expanded ? detailId : undefined}
+            aria-describedby={statusId}
             data-slot="checklist-item-expand"
             onClick={onExpand}
             title={item.title}

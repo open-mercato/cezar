@@ -280,7 +280,9 @@ describe('GoalPage on a phone', () => {
     expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
     expect(screen.getAllByRole('region', { name: 'Done checklist items' })).toHaveLength(1)
     expect(screen.queryAllByRole('region', { name: /TODO Checklist/ })).toHaveLength(phone ? 0 : 1)
-    expect(screen.getByRole('checkbox', { name: 'Mark Verify the fix not done' })).toBeTruthy()
+    const doneRow = document.querySelector<HTMLElement>('[data-slot="whats-left-item-todo-1"]')!
+    expect(within(doneRow).getByRole('img', { name: 'Done' })).toBeTruthy()
+    expect(within(doneRow).queryByRole('checkbox')).toBeNull()
     expect(screen.queryByText('The task view')).toBeNull()
     expect(Boolean(document.querySelector('[data-slot="goal-panel"]'))).toBe(!phone)
     expect(screen.getByRole('button', { name: /^Tasks/ }).getAttribute('aria-pressed')).toBe(String(!phone))
