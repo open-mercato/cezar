@@ -350,8 +350,8 @@ describe('revising a publish card in the reply box', () => {
     fireEvent.click(screen.getByRole('button', { name: 'v1' }))
     expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: 'v2' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
-    await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', '466 POST: Post selected\nPost items: 1 · state: comment'))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 1 comment' }))
+    await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', '466 POST: Post selected\nPost items: 1 · state: comment · body: skip'))
   })
 
   it('revises a body-only card through its drafting task and delivers the explicit choice to that card', async () => {
@@ -360,7 +360,7 @@ describe('revising a publish card in the reply box', () => {
     const decision = { ...relayed, ask: { ...relayed.ask!, preview } }
     api.open = [taskCard('r:p:r1:q1', '2026-12-03T08:01:00.000Z', preview)]
     const { rerender, onAnswerAsk } = renderLine(decision)
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review body' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review summary' }))
     fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
     fireEvent.click(screen.getByRole('button', { name: 'Revise review body' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'What should change in the review body' }), { target: { value: 'Describe the fixes.' } })
@@ -379,9 +379,11 @@ describe('revising a publish card in the reply box', () => {
     api.open = [unrelated, taskCard('r:p:r1:q2', revisedAt, { ...preview, body: 'Checked the two fixes.' })]
     rerender()
     expect(screen.getByText('Checked the two fixes.')).toBeTruthy()
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review body' }).checked).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
-    await waitFor(() => expect(api.answer).toHaveBeenCalledExactlyOnceWith('r:p:r1:q2', '466 POST: Post selected\nPost items: none · state: approve · body: skip'))
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review summary' }).checked).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve, no comments' }))
+    const answer = '466 POST: Post selected\nPost items: none · state: approve · body: skip'
+    await waitFor(() => expect(api.answer).toHaveBeenCalledExactlyOnceWith('r:p:r1:q2', answer))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledExactlyOnceWith(decision, expect.stringContaining(answer)))
   })
 })
 
@@ -403,7 +405,7 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
 
   beforeEach(() => localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z'))
 
-  it('shows Post selected, the review state, Revise and Redo drafts, uncapped, with the footer sticky', () => {
+  it('shows the publish action, review state, Revise and Redo drafts, uncapped, with the footer sticky', () => {
     api.open = [reasked]
     const { view } = renderLine()
     expect(screen.getByText(/The drafts are here/)).toBeTruthy()
@@ -426,7 +428,7 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
     fireEvent.click(screen.getByRole('button', { name: /What would be posted/ }))
     expect(view.container.querySelector('[data-slot="ask-preview-fold-summary"]')?.textContent).toBe('5 comments · 2 important · 3 nits')
     expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(0)
-    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Comment with 5 comments' })).toBeTruthy()
   })
 
   it('renders the hunk as a coloured diff', async () => {

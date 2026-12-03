@@ -1,6 +1,11 @@
 import { formatPreviewKept, hasReviewDraftBody, type QuestionPreview, type QuestionReviewBodyChoice, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 
-export const hasPublishDrafts = (preview: QuestionPreview | undefined) => Boolean(preview?.items?.length) || hasReviewDraftBody(preview)
+/** Older cards used a recommended review state without setting the preview kind. */
+export function normalizeReviewPreview(preview: QuestionPreview | undefined): QuestionPreview | undefined {
+  return preview && preview.kind === undefined && preview.recommendation?.state ? { ...preview, kind: 'review' } : preview
+}
+
+export const hasPublishDrafts = (preview: QuestionPreview | undefined) => Boolean(preview?.items?.length) || hasReviewDraftBody(normalizeReviewPreview(preview))
 
 /** Match the answer to the drafts the user saw, even if the stored report has since changed. */
 export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet<string>, state?: QuestionReviewState, body?: QuestionReviewBodyChoice): string | undefined {

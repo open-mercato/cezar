@@ -262,4 +262,13 @@ describe('HANDOFF_INSTRUCTIONS — a publishing question shows its content', () 
     expect(paragraph).toContain('report its exact error and any pending review id');
     expect(paragraph).toContain('Do not retry with added text, publish individual comments as a fallback, or change the selected review state.');
   });
+
+  it('keeps discard, an empty APPROVE, and an invalid empty COMMENT or REQUEST_CHANGES distinct', () => {
+    expect(paragraph).toContain('"Discard review (post nothing)" button answers "Don’t post. Publish nothing; keep the drafts local."');
+    expect(paragraph).toContain('End without posting or creating a pending review.');
+    expect(paragraph).toContain('Honor the original option\'s meaning on older cards.');
+    expect(paragraph).toContain('"Post items: none · state: approve · body: skip" authorizes an APPROVE without a body or inline comments.');
+    expect(paragraph).toContain('send that exact body and only the selected inline comments to the direct endpoint with the chosen event');
+    expect(paragraph).toContain('If COMMENT or REQUEST_CHANGES has neither a nonempty selected body nor selected inline comments, ask for a new selection without making a GitHub write.');
+  });
 });

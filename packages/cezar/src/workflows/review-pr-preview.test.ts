@@ -10,5 +10,7 @@ describe('review-pr hands its drafts to a publishing question as the card previe
     expect(judge?.prompt).toContain('file, line, body, hunk and severity');
     expect(judge?.prompt).toContain('kind "review"');
     expect(judge?.prompt).toContain('preview.body for the exact top-level text');
+    expect(judge?.prompt).toContain('Discard (including the original no-post option on older cards) leaves all drafts local.');
+    expect(judge?.prompt).toContain('forward the original answer verbatim, including the selected items, body and state fields and any recovered-draft ID mapping');
   });
 });

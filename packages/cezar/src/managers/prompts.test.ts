@@ -95,6 +95,14 @@ describe('managerSystemPrompt and publishing questions', () => {
     expect(prompt).toContain('change only what was asked');
   });
 
+  it('distinguishes a discard from an empty approval and has the posting task honor the selection', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('including the original no-post option on an older card, authorizes no GitHub write');
+    expect(prompt).toContain('"Post items: none" with "· state: approve · body: skip" explicitly authorizes an empty APPROVE');
+    expect(prompt).toContain('The posting task sends only the selected content in the chosen state');
+    expect(prompt).toContain('uses a pending review submitted by its id with the chosen state');
+  });
+
   it('keeps separate cards together at the end, each on its own line', () => {
     expect(managerSystemPrompt(manager(''), [])).toContain('Separate cards (different ids or subjects) each take their own CEZ:ASK line, all together at the very end of the reply, with no text between or after them.');
   });

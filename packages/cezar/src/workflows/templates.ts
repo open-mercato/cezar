@@ -313,7 +313,9 @@ export const REVIEW_PR = builtIn(
           'and a draft review comment per finding, ready to paste. Write them in your final message — never post them. ' +
           'If you ask the user whether to post them, attach the drafts to that CEZ:ASK card as its "preview" ' +
           '(kind "review", summary, recommendation with the review state and why, one item per finding with file, line, body, hunk and severity). ' +
-          'Use preview.body for the exact top-level text if there is any. The user can choose the review body and inline comments independently.',
+          'Use preview.body for the exact top-level text if there is any. The user can choose the review state, body and inline comments independently. ' +
+          'Discard (including the original no-post option on older cards) leaves all drafts local. ' +
+          'If an authorized posting task handles a publish answer, forward the original answer verbatim, including the selected items, body and state fields and any recovered-draft ID mapping.',
       },
       { id: 'done', type: 'end', name: 'Reviewed', status: 'success' },
     ],
