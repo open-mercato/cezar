@@ -1,9 +1,8 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { PlusIcon, RepeatIcon, TargetIcon, XIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router'
+import { Navigate, useNavigate, useSearchParams } from 'react-router'
 
-import { createGoal, goalQueryKeys, linkRoutineToGoal, sendGoalMessage } from '@/api/goals'
+import { linkRoutineToGoal } from '@/api/goals'
 import { useUpdateManager } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { Button } from '@/components/ui/button'
@@ -12,6 +11,7 @@ import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
+import { GoalFirstMessageRecovery, useGoalFirstMessage } from './goal-first-message'
 import { goalPath, workspacePath } from './paths'
 import { INTERVALS, routineName } from './say-route'
 
@@ -26,10 +26,14 @@ interface JobDraft {
  * with `?title=&kind=&purpose=` filled in.
  */
 export function NewGoalPage({ workspace }: { workspace: ManagerSummary }) {
+  return <NewGoalForm key={workspace.id} workspace={workspace} />
+}
+
+function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
   const [params] = useSearchParams()
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
   const updateManager = useUpdateManager(workspace.id)
+  const firstMessage = useGoalFirstMessage(workspace.id, 'new-goal')
   const { data: projectList } = useProjects()
   const projects = useMemo(() => {
     const names = new Map((projectList?.projects ?? []).map((project) => [project.id, project.name]))
@@ -43,7 +47,7 @@ export function NewGoalPage({ workspace }: { workspace: ManagerSummary }) {
   const [picked, setPicked] = useState<string[]>([])
   const [jobs, setJobs] = useState<JobDraft[]>([])
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [deliveredGoalId, setDeliveredGoalId] = useState<string | null>(null)
   const said = params.get('purpose') ?? ''
 
   const allPicked = picked.length === 0
@@ -61,41 +65,54 @@ export function NewGoalPage({ workspace }: { workspace: ManagerSummary }) {
       return
     }
     const ready = jobs.filter((job) => job.prompt.trim())
-    setBusy(true)
     try {
       const purpose = [said, outcome.trim() ? `Done when: ${outcome.trim()}` : ''].filter(Boolean).join('\n\n')
-      const { goal } = await createGoal(workspace.id, {
-        title: goalTitle,
-        kind,
-        ...(purpose ? { purpose } : {}),
-        ...(allPicked ? {} : { projects: picked }),
-      })
-      // The goal exists now: a routine that fails is reported, never retried by a second Create.
-      if (ready.length) {
-        try {
-          const existing = workspace.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled }))
-          const before = new Set(existing.map((job) => job.id))
-          const added = ready.map((job) => ({ name: routineName(job.prompt), prompt: job.prompt.trim(), everyMinutes: job.everyMinutes, enabled: true }))
-          const manager = await updateManager.mutateAsync({ jobs: [...existing, ...added] })
-          let unlinked = 0
-          for (const job of manager.jobs.filter((candidate) => !before.has(candidate.id))) {
-            await linkRoutineToGoal(workspace.id, goal.id, { kind: 'manager-job', jobId: job.id }).catch(() => {
-              unlinked += 1
-            })
+      const delivered = await firstMessage.start({
+        input: {
+          title: goalTitle,
+          kind,
+          ...(purpose ? { purpose } : {}),
+          ...(allPicked ? {} : { projects: picked }),
+        },
+        text: said.trim() ? said : title,
+        afterCreate: async (goal) => {
+          if (!ready.length) return
+          try {
+            const existing = workspace.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled }))
+            const before = new Set(existing.map((job) => job.id))
+            const added = ready.map((job) => ({ name: routineName(job.prompt), prompt: job.prompt.trim(), everyMinutes: job.everyMinutes, enabled: true }))
+            const manager = await updateManager.mutateAsync({ jobs: [...existing, ...added] })
+            let unlinked = 0
+            for (const job of manager.jobs.filter((candidate) => !before.has(candidate.id))) {
+              await linkRoutineToGoal(workspace.id, goal.id, { kind: 'manager-job', jobId: job.id }).catch(() => {
+                unlinked += 1
+              })
+            }
+            if (unlinked) toast(`Created the goal and its routines, but ${unlinked === 1 ? 'one routine' : `${unlinked} routines`} could not be attached to it; they serve the workspace.`, { tone: 'danger' })
+          } catch (failure) {
+            const why = failure instanceof Error ? ` ${failure.message}` : ''
+            toast(`Created the goal, but its routines could not be added.${why}`, { tone: 'danger' })
           }
-          if (unlinked) toast(`Created the goal and its routines, but ${unlinked === 1 ? 'one routine' : `${unlinked} routines`} could not be attached to it; they serve the workspace.`, { tone: 'danger' })
-        } catch (failure) {
-          const why = failure instanceof Error ? ` ${failure.message}` : ''
-          toast(`Created the goal, but its routines could not be added.${why}`, { tone: 'danger' })
-        }
-      }
-      void sendGoalMessage(workspace.id, goal.id, { text: said || goalTitle }).catch(() => undefined)
-      await queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
-      navigate(goalPath(workspace.id, goal.id))
+        },
+      })
+      if (delivered) setDeliveredGoalId(delivered.goalId)
     } catch (failure) {
-      setBusy(false)
       toast(failure instanceof Error ? failure.message : 'Could not create the goal.', { tone: 'danger' })
     }
+  }
+
+  if (deliveredGoalId) return <Navigate to={goalPath(workspace.id, deliveredGoalId)} />
+  if (firstMessage.pending) {
+    return (
+      <GoalFirstMessageRecovery
+        message={firstMessage.pending}
+        busy={firstMessage.busy}
+        onRetry={async () => {
+          const delivered = await firstMessage.retry()
+          if (delivered) setDeliveredGoalId(delivered.goalId)
+        }}
+      />
+    )
   }
 
   const label = 'mb-1.5 mt-4 block text-meta font-semibold text-muted-foreground'
@@ -190,7 +207,7 @@ export function NewGoalPage({ workspace }: { workspace: ManagerSummary }) {
       </div>
 
       <div className="mt-6 flex items-center gap-2">
-        <Button onClick={() => void create()} disabled={busy} data-slot="ng-create">Create goal</Button>
+        <Button onClick={() => void create()} disabled={firstMessage.busy} data-slot="ng-create">Create goal</Button>
         <Button variant="ghost" onClick={() => navigate(workspacePath(workspace.id))}>Cancel</Button>
       </div>
     </div>
