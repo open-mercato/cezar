@@ -1,8 +1,16 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createLaunchScript, openInTerminal, refuseSpawnUnderTest, wslTerminalLaunchers } from './open-in-terminal.ts';
+
+const spawnMock = vi.hoisted(() => vi.fn<(
+  bin: string, args: string[], options: { env?: NodeJS.ProcessEnv },
+) => { once: () => void; unref: () => void }>());
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  spawn: spawnMock,
+}));
 
 describe('wslTerminalLaunchers (#361 WSL support)', () => {
   it('tries Windows Terminal first, re-entering the distro through wsl.exe', () => {
@@ -73,6 +81,34 @@ describe('launch-script cleanup (#785)', () => {
 });
 
 describe('openInTerminal env (spec 2026-07-29-agent-profiles)', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platform);
+    vi.unstubAllEnvs();
+    spawnMock.mockReset();
+  });
+
+  it.each([true, false])('strips endpoint credentials and preserves ordinary variables (managed Anthropic: %s)', async managed => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    vi.stubEnv('CEZ_ALLOW_TEST_SPAWN', '1');
+    vi.stubEnv('Cezar_Endpoint_Api_Key', 'fixture-key');
+    vi.stubEnv('CEZAR_ENDPOINT_URL', 'https://endpoint.example.invalid/v1');
+    vi.stubEnv('Cezar_Managed_Anthropic_Key', managed ? '1' : undefined);
+    vi.stubEnv('Anthropic_Auth_Token', 'fixture-anthropic-token');
+    vi.stubEnv('TERM', 'fixture-term');
+    spawnMock.mockReturnValue({ once: vi.fn(), unref: vi.fn() });
+
+    await expect(openInTerminal('C:\\work', ':')).resolves.toBe(true);
+    const [, , options] = spawnMock.mock.calls[0]!;
+    const env = options.env ?? process.env;
+    expect(env.TERM).toBe('fixture-term');
+    const keys = Object.keys(env).map(name => name.toUpperCase());
+    for (const key of ['CEZAR_ENDPOINT_API_KEY', 'CEZAR_ENDPOINT_URL', 'CEZAR_MANAGED_ANTHROPIC_KEY']) {
+      expect(keys).not.toContain(key);
+    }
+    expect(keys.includes('ANTHROPIC_AUTH_TOKEN')).toBe(!managed);
+  });
+
   it('refuses to launch anything when the account env cannot be embedded safely', async () => {
     // Fail CLOSED. Launching the bare command would open a terminal on a DIFFERENT account than
     // the user asked for, and nothing in the window would say so — worse than not opening one.

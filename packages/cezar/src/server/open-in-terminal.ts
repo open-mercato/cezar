@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
 import { shellQuote, withEnvPrefix } from '../core/shell-env.ts';
 import { isWsl, wslDistroName } from './wsl.ts';
 
@@ -181,7 +182,7 @@ function runDetached(bin: string, args: string[]): Promise<boolean> {
     refuseSpawnUnderTest(bin, args);
     let child;
     try {
-      child = spawn(bin, args, { stdio: 'ignore', detached: true });
+      child = spawn(bin, args, { stdio: 'ignore', detached: true, env: stripInheritedEndpointEnv(process.env) });
     } catch {
       resolve(false);
       return;
