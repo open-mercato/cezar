@@ -3,7 +3,7 @@ import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { useReferenceStatuses } from '@/api/queries'
 
-import type { GoalTask } from './goal-data'
+import type { GoalSummary, GoalTask } from './goal-data'
 
 /** `project#pr`, the key both the rail's groups and the header's checklist use. */
 export const goalPrKey = (task: Pick<GoalTask, 'projectId' | 'prNumber'>) => `${task.projectId}#${task.prNumber}`
@@ -48,6 +48,27 @@ export function useGoalTasks(tasks: readonly GoalTask[]): GoalTasksView {
     return map
   }, [tasks, lookup])
   return useMemo(() => ({ tasks: withForgeStates(tasks, prStatuses), prStatuses }), [tasks, prStatuses])
+}
+
+/** A checklist item's own task: a stored item's `task`, or a gap's started task. */
+export type ItemTaskRef = { projectId: string; runId: string }
+
+/** The refs of every item still on the checklist (dismissed ones are gone from it). */
+export function checklistTaskRefs(goal: Pick<GoalSummary, 'checklist'>): ItemTaskRef[] {
+  const dismissed = goal.checklist?.dismissed ?? {}
+  return [
+    ...(goal.checklist?.mine ?? []).flatMap((item) => (item.task && !dismissed[item.id] ? [item.task] : [])),
+    ...(goal.checklist?.gaps ?? []).flatMap((gap) => (gap.taskRef && !dismissed[`gap:${gap.id}`] ? [gap.taskRef] : [])),
+  ]
+}
+
+/**
+ * Whether a task belongs under a checklist item instead of the sidebar's "Other tasks": it is an item's
+ * task, works on an item, was reached only through one (`viaItem`), or an item's task dispatched it.
+ */
+export function isItemLinkedTask(task: GoalTask, refs: readonly ItemTaskRef[]): boolean {
+  if (task.viaItem || task.items?.length) return true
+  return refs.some((ref) => ref.projectId === task.projectId && (ref.runId === task.runId || ref.runId === task.leadRunId))
 }
 
 /** The forge statuses of the page's one task source, so every PR chip on the page says merged or closed. */

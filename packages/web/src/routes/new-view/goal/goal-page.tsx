@@ -50,7 +50,8 @@ import { GoalRoutines } from './goal-routines'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
 import { AskedLine, GoalReplyLine } from './goal-reply-line'
-import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
+import { GoalChecklistSection } from './goal-checklist-section'
+import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask, useGoalTasks } from './goal-tasks'
 import { GoalWhatsLeftControl } from './goal-whats-left'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 
@@ -274,7 +275,11 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const [moveWsTarget, setMoveWsTarget] = useState<{ workspace: ManagerSummary; missing: string[] } | null>(null)
   // null follows the default (open on desktop only when the goal has tasks); a toggle sets it.
   const [panelChoice, setPanelChoice] = useState<boolean | null>(() => readGoalPanelChoice(manager.id, goalId))
-  const panel = goalPanelOpen(panelChoice, phone, tasks.length)
+  // A one-off goal's checklist lives in the panel too: its items open it like tasks do.
+  const checklistCount = goal?.kind === 'ongoing' ? 0 : (goal?.checklist?.mine?.length ?? 0) + (goal?.checklist?.gaps?.length ?? 0)
+  const panel = goalPanelOpen(panelChoice, phone, tasks.length + checklistCount)
+  // The header's "N left" bumps it: the panel opens and its checklist takes focus.
+  const [checklistFocus, setChecklistFocus] = useState(0)
   const setPanel = (open: boolean) => {
     setPanelChoice(open)
     writeGoalPanelChoice(manager.id, goalId, open && tasks.length === 0)
@@ -416,6 +421,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     }
     openAllTasks('all')
   }
+  const showChecklist = () => {
+    if (phone && allTasks) setAllTasks(false)
+    setPanel(true)
+    setChecklistFocus((count) => count + 1)
+  }
+  const itemTaskRefs = checklistTaskRefs(goal)
   const KindIcon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
   const showPanel = panel && (!phone || !(allTasks && !openTask))
   const openMerge = decisions.find(isMergeDecision)
@@ -459,14 +470,13 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         </span>
       ) : (
         <GoalWhatsLeftControl
-          manager={manager}
           goal={goal}
           view={taskView}
           mergeLinks={mergeLinks}
-          scope={scope}
           phone={phone}
           markingDone={markDone.isPending}
           onMarkDone={doMarkDone}
+          onShowChecklist={showChecklist}
         />
       )}
       <Button
@@ -475,7 +485,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         aria-pressed={panel}
         aria-controls="goal-panel"
         data-slot="goal-panel-toggle"
-        title={`${panel ? 'Hide' : 'Show'} this goal’s tasks`}
+        title={`${panel ? 'Hide' : 'Show'} this goal’s ${goal.kind === 'ongoing' ? 'tasks' : 'checklist and tasks'}`}
         onClick={() => {
           if (phone && allTasks && !panel) setAllTasks(false)
           setPanel(!panel)
@@ -651,6 +661,21 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             routines={<GoalRoutines manager={manager} goalId={goalId} />}
             selected={openTask && taskRun ? { projectId: openTask.projectId, runId: taskRun } : null}
             mergeLinks={mergeLinks}
+            {...(goal.kind === 'ongoing' ? {} : {
+              checklist: (
+                <GoalChecklistSection
+                  manager={manager}
+                  goal={goal}
+                  view={taskView}
+                  mergeLinks={mergeLinks}
+                  scope={scope}
+                  focusNonce={checklistFocus}
+                  markingDone={markDone.isPending}
+                  {...(phone && !done ? { onMarkDone: doMarkDone } : {})}
+                />
+              ),
+              isItemLinked: (task: GoalTask) => isItemLinkedTask(task, itemTaskRefs),
+            })}
             className={phone ? 'flex-1' : 'w-80 shrink-0 border-l border-border'}
           />
         ) : null}

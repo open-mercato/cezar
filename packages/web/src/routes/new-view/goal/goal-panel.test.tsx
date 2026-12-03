@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TASK_STATE_META, type GoalTask } from './goal-data'
-import { GoalPrStatusesContext } from './goal-tasks'
+import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask } from './goal-tasks'
 import { AllTasksView, GoalPanel, GoalScopeContext, goalRailSections, groupCodeChanges, taskHref } from './goal-panel'
 
 afterEach(cleanup)
@@ -308,5 +308,42 @@ describe('the rail\'s checklist-item children', () => {
     const sections = goalRailSections([lead(), kid({ taskState: 'done' })])
     expect(sections.looseDone[0]?.tasks).toHaveLength(1)
     expect(sections.nested.size).toBe(0)
+  })
+})
+
+describe('the panel under a goal checklist', () => {
+  it('puts the checklist first and lists only the tasks no item covers, under Other tasks', () => {
+    const lead = task({ title: 'Item lead', taskState: 'in_progress', runId: 'lead' })
+    const child = task({ title: 'Dispatched child', taskState: 'in_progress', runId: 'kid', leadRunId: 'lead' })
+    const via = task({ title: 'Reached via item', taskState: 'in_progress', viaItem: true })
+    const worksOn = task({ title: 'Works on an item', taskState: 'in_progress', items: [{ id: 'i2', title: 'Badge' }] })
+    const loose = task({ title: 'Loose chore', taskState: 'in_progress' })
+    const refs = checklistTaskRefs({ checklist: { mine: [{ id: 'i1', title: 'Fix it', done: false, task: { projectId: 'alpha', runId: 'lead' } }] } })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <GoalPanel
+            tasks={[lead, child, via, worksOn, loose]}
+            allOpen={false}
+            onToggleAll={vi.fn()}
+            onHide={vi.fn()}
+            checklist={<section data-slot="goal-checklist">Checklist</section>}
+            isItemLinked={(entry) => isItemLinkedTask(entry, refs)}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const panel = document.querySelector('[data-slot="goal-panel"]')!
+    expect(panel.firstElementChild!.querySelector('[data-slot="goal-checklist"]')).toBeTruthy()
+    expect(panel.querySelector('[data-slot="goal-panel-tasks-head"]')!.textContent).toContain('Other tasks1')
+    expect([...panel.querySelectorAll('[data-slot="goal-panel-task"] a')].map((a) => a.textContent)).toEqual(['Loose chore'])
+    // The full list still has every task.
+    expect(panel.querySelector('[data-slot="goal-panel-all"]')).toBeTruthy()
+  })
+
+  it('a dismissed item no longer claims its task', () => {
+    const refs = checklistTaskRefs({ checklist: { dismissed: { i1: true }, mine: [{ id: 'i1', title: 'Fix it', done: false, task: { projectId: 'alpha', runId: 'lead' } }] } })
+    expect(isItemLinkedTask(task({ runId: 'lead' }), refs)).toBe(false)
   })
 })

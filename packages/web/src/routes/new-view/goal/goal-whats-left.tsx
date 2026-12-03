@@ -1,24 +1,15 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { ArrowUpRightIcon, CheckIcon, XIcon } from 'lucide-react'
+import { useMemo } from 'react'
 import { Link } from 'react-router'
 
-import { goalQueryKeys, linkTaskToGoal, type GoalChecklist } from '@/api/goals'
-import { createWorkspaceTask } from '@/api/managers'
-import { useReferenceStatuses, useRunsIndex } from '@/api/queries'
+import type { GoalChecklist } from '@/api/goals'
 import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { toast } from '@/components/ui/toaster'
-import { taskState } from '@/lib/task-state'
-import { runTitle } from '@/lib/task-groups'
 import { cn } from '@/lib/utils'
-import type { GoalItemWork, ManagerSummary, ReferenceStatus, TaskState } from '@open-mercato/cezar-api-client'
+import type { GoalItemWork, ReferenceStatus, TaskState } from '@open-mercato/cezar-api-client'
 
-import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
-import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
+import type { GoalSummary, GoalTask } from './goal-data'
 import { GoalItemTasks } from './goal-item-tasks'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
@@ -41,13 +32,13 @@ export interface WhatsLeftItem {
   doneBy?: 'user' | 'manager' | 'landed'
 }
 
-type ItemWorker = NonNullable<GoalItemWork['worker']>
-type ItemPr = NonNullable<GoalItemWork['prs']>[number]
+export type ItemWorker = NonNullable<GoalItemWork['worker']>
+export type ItemPr = NonNullable<GoalItemWork['prs']>[number]
 
 const LIVE_WORK = new Set<GoalItemWork['state']>(['queued', 'working', 'waiting', 'failed', 'finished'])
 
 /** Where an item stands from its linked task alone, for a server that sent no `itemWork`. */
-function fallbackWork(item: WhatsLeftItem, worker: ItemWorker | undefined): GoalItemWork {
+export function fallbackWork(item: WhatsLeftItem, worker: ItemWorker | undefined): GoalItemWork {
   if (item.done) return { state: 'done', ...(worker ? { worker } : {}) }
   if (!worker) return { state: 'none' }
   const byState: Partial<Record<TaskState, GoalItemWork['state']>> = {
@@ -272,7 +263,7 @@ export function deriveWhatsLeftItems(
 }
 
 /** A goal-level checklist patch; `mine` stays out, so the server keeps its stored items (their own routes write them). */
-function emptyChecklist(current?: GoalChecklist): GoalChecklist {
+export function emptyChecklist(current?: GoalChecklist): GoalChecklist {
   return {
     ...(current?.ticked ? { ticked: { ...current.ticked } } : {}),
     ...(current?.dismissed ? { dismissed: { ...current.dismissed } } : {}),
@@ -281,69 +272,35 @@ function emptyChecklist(current?: GoalChecklist): GoalChecklist {
 }
 
 /**
- * Header control for non-recurring open goals (prototype `leftControl` & `leftPopover`, #uc=left-prs / left-none / left-gap):
+ * Header control for non-recurring open goals: `Mark goal as done` (primary when nothing is left) and
+ * the open count, a shortcut to the checklist at the top of the goal sidebar (`GoalChecklistSection`).
  * - Recurring goals (`kind === 'ongoing'`) render only the plain `Mark goal as done` button (no checklist).
- * - Desktop: `Mark goal as done` (turns primary when 0 open items) + joined `N left` / `Nothing left` trigger.
- * - Phone: single `✓` icon button with count badge (or green check when nothing left) opening the same popover.
+ * - Phone: one `✓` icon button with the count badge, opening the goal sheet at the checklist.
  */
 export function GoalWhatsLeftControl({
-  manager,
   goal,
   view,
   mergeLinks,
-  scope,
   phone,
   markingDone,
   onMarkDone,
+  onShowChecklist,
 }: {
-  manager: ManagerSummary
   goal: GoalSummary
   /** The page's one task source (`useGoalTasks`), shared with the rail. */
   view: GoalTasksView
   mergeLinks?: ReadonlyMap<string, string>
-  scope: GoalScope
   phone: boolean
   markingDone: boolean
   onMarkDone: (openChecklistItems?: readonly string[]) => void
+  /** Opens the goal sidebar (the sheet on a phone) and focuses its checklist. */
+  onShowChecklist: () => void
 }) {
-  const [open, setOpen] = useState(false)
-  const [newItemText, setNewItemText] = useState('')
-  const [startingGapId, setStartingGapId] = useState<string | null>(null)
-  const updateGoal = useUpdateGoal(manager.id, goal.id)
-  const checklistItems = useGoalChecklistItems(manager.id, goal.id)
-  const queryClient = useQueryClient()
-  const runsIndex = useRunsIndex()
-
   const { tasks, prStatuses } = view
-  const derived = useMemo(
-    () => deriveWhatsLeftItems(goal, tasks, mergeLinks, scope, prStatuses),
-    [goal, tasks, mergeLinks, scope, prStatuses],
+  const openItems = useMemo(
+    () => deriveWhatsLeftItems(goal, tasks, mergeLinks, undefined, prStatuses).filter((item) => !item.done),
+    [goal, tasks, mergeLinks, prStatuses],
   )
-  // Every item gets a work line; an older server's goal (no `itemWork`) falls back to its linked task.
-  const items = useMemo(
-    () =>
-      derived.map((item) => {
-        if (!item.mine || item.work) return item
-        const run = item.task ? runsIndex.data?.runs.find((entry) => entry.projectId === item.task!.projectId && entry.id === item.task!.runId) : undefined
-        const goalTask = item.task ? tasks.find((entry) => entry.projectId === item.task!.projectId && entry.runId === item.task!.runId) : undefined
-        const worker: ItemWorker | undefined = item.task && (run || goalTask)
-          ? { ...item.task, title: run ? runTitle(run) : goalTask!.title, taskState: run ? taskState(run) : goalTask!.taskState }
-          : undefined
-        return { ...item, work: fallbackWork(item, worker) }
-      }),
-    [derived, runsIndex.data, tasks],
-  )
-  const prRequests = useMemo(
-    () => items.flatMap((item) => (item.work?.prs ?? []).map((pr) => ({ projectId: pr.projectId, kind: 'PR' as const, number: pr.number }))),
-    [items],
-  )
-  const prLookup = useReferenceStatuses(prRequests)
-  const links = useMemo(
-    () => deriveItemLinks(items.filter((item) => item.mine), (pr) => prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status),
-    [items, prLookup],
-  )
-  const openItems = items.filter((item) => !item.done)
-  const doneItems = items.filter((item) => item.done)
   const openCount = openItems.length
 
   // Recurring goals have no completion checklist — keep the simple Mark goal as done button.
@@ -356,237 +313,28 @@ export function GoalWhatsLeftControl({
     )
   }
 
-  const persistChecklist = (next: GoalChecklist) => {
-    updateGoal.mutate(
-      { checklist: next },
-      { onError: (cause) => toast(cause instanceof Error ? cause.message : 'Could not update checklist.', { tone: 'danger' }) },
-    )
-  }
-
-  const failed = (cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not update checklist.', { tone: 'danger' })
-
-  // An item goes through its own route, so a manager's item added meanwhile is never overwritten.
-  const toggleItem = (item: WhatsLeftItem) => {
-    if (item.mine) {
-      checklistItems.update.mutate({ itemId: item.id, done: !item.done, by: 'user' }, { onError: failed })
-      return
-    }
-    const next = emptyChecklist(goal.checklist)
-    next.ticked = { ...(next.ticked ?? {}), [item.id]: !item.done }
-    persistChecklist(next)
-  }
-
-  const dismissItem = (item: WhatsLeftItem) => {
-    if (item.mine) {
-      checklistItems.remove.mutate(item.id, { onError: failed })
-      return
-    }
-    const next = emptyChecklist(goal.checklist)
-    next.dismissed = { ...(next.dismissed ?? {}), [item.id]: true }
-    persistChecklist(next)
-  }
-
-  const addMine = () => {
-    const title = newItemText.trim()
-    if (!title) return
-    setNewItemText('')
-    checklistItems.add.mutate({ title, addedBy: 'user' }, { onError: failed })
-  }
-
-  const startGapTask = async (item: WhatsLeftItem) => {
-    if (!item.gapId || startingGapId) return
-    const projectId = goal.projects?.[0] ?? manager.connectedProjectIds[0]
-    if (!projectId) {
-      toast('Connect a project to this workspace to start a task.', { tone: 'danger' })
-      return
-    }
-    setStartingGapId(item.gapId)
-    try {
-      const promptText = `${item.title} (for goal: ${goal.title})`
-      const prTask = classifyNewViewPrTask('quick-task', item.title)
-      const existing = prTask
-        ? findExistingPrRun(runsIndex.data?.runs ?? [], projectId, prTask.prNumber, prTask.kind)
-        : undefined
-      let runId: string
-      let continued = false
-      if (prTask && existing) {
-        await continueExistingPrRun(projectId, existing.id, promptText)
-        runId = existing.id
-        continued = true
-      } else {
-        // The workspace's own task route: the task runs on the workspace's accounts, not the project default.
-        runId = (await createWorkspaceTask(manager.id, { projectId, workflow: 'quick-task', task: promptText })).runId
-      }
-      await linkTaskToGoal(manager.id, goal.id, { projectId, runId })
-      const next = emptyChecklist(goal.checklist)
-      const linkedAt = new Date().toISOString()
-      next.gaps = (next.gaps ?? []).map((g) =>
-        g.id === item.gapId ? { ...g, taskRef: { projectId, runId, linkedAt } } : g,
-      )
-      await updateGoal.mutateAsync({ checklist: next })
-      await queryClient.invalidateQueries({ queryKey: goalQueryKeys.detail(manager.id, goal.id), exact: true })
-      toast(continued ? `Continued existing ${prTask!.kind} task for PR #${prTask!.prNumber}.` : `Started a task for “${item.title}”.`)
-    } catch (cause) {
-      toast(cause instanceof Error ? cause.message : 'Could not start task.', { tone: 'danger' })
-    } finally {
-      setStartingGapId(null)
-    }
-  }
-
-  const popoverBody = (
-    <PopoverContent
-      align="end"
-      data-slot="goal-whats-left-popover"
-      aria-label="What’s left"
-      className="w-[340px] max-w-[calc(100vw-1.5rem)] p-0"
-    >
-      <div className="border-b border-border px-3.5 py-3">
-        {openCount === 0 ? (
-          <div className="flex flex-col gap-2">
-            <p className="text-ui text-foreground" data-slot="whats-left-empty">
-              <b className="font-semibold">Nothing left.</b> Everything this goal needs is done.
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              className="self-start"
-              disabled={markingDone}
-              data-slot="whats-left-mark-done"
-              onClick={() => {
-                setOpen(false)
-                onMarkDone()
-              }}
-            >
-              <CheckIcon className="size-3.5" aria-hidden="true" />
-              Mark goal as done
-            </Button>
-          </div>
-        ) : (
-          <p className="text-ui text-foreground" data-slot="whats-left-summary">
-            <b className="font-semibold">{openCount} {openCount === 1 ? 'thing' : 'things'} left</b> before “{goal.title}” is complete.
-          </p>
-        )}
-        {links.headerPrs.length > 0 || links.headerWorkers.length > 0 ? (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1 text-label text-muted-foreground" data-slot="whats-left-shared">
-            {links.headerPrs.length > 0 ? <span>Lands in</span> : null}
-            {links.headerPrs.map((pr) => (
-              <PrChip key={prKey(pr)} pr={pr} />
-            ))}
-            {links.headerWorkers.length > 0 ? <span>{links.headerPrs.length > 0 ? '· worked on in' : 'Worked on in'}</span> : null}
-            {links.headerWorkers.map((worker) => (
-              <WorkerChip key={`${worker.projectId}/${worker.runId}`} worker={worker} scope={scope} onNavigate={() => setOpen(false)} />
-            ))}
-          </div>
-        ) : null}
-      </div>
-
-      <div className="max-h-[min(440px,55vh)] overflow-y-auto px-2 py-2">
-        {openItems.length > 0 ? (
-          <div className="flex flex-col gap-0.5" data-slot="whats-left-open">
-            {openItems.map((item) => (
-              <ChecklistRow
-                key={item.id}
-                item={item}
-                onToggle={() => toggleItem(item)}
-                onDismiss={() => dismissItem(item)}
-                onStartGap={item.gap ? () => void startGapTask(item) : undefined}
-                startingGap={startingGapId === item.gapId}
-                onNavigate={() => setOpen(false)}
-                pr={links.rowPr.get(item.id)}
-                worker={links.rowWorker.get(item.id)}
-                scope={scope}
-                tasks={tasks}
-              />
-            ))}
-          </div>
-        ) : null}
-
-        {doneItems.length > 0 ? (
-          <div className={cn('flex flex-col gap-0.5', openItems.length > 0 && 'mt-2 border-t border-border pt-2')} data-slot="whats-left-done">
-            <p className="px-1.5 pb-0.5 text-label font-medium text-soft-foreground">Done</p>
-            {doneItems.map((item) => (
-              <ChecklistRow
-                key={item.id}
-                item={item}
-                onToggle={() => toggleItem(item)}
-                onDismiss={() => dismissItem(item)}
-                onNavigate={() => setOpen(false)}
-                pr={links.rowPr.get(item.id)}
-                worker={links.rowWorker.get(item.id)}
-                scope={scope}
-                tasks={tasks}
-              />
-            ))}
-          </div>
-        ) : null}
-      </div>
-
-      <form
-        className="flex items-center gap-1.5 border-t border-border px-3 py-2"
-        onSubmit={(event) => {
-          event.preventDefault()
-          addMine()
-        }}
-      >
-        <Input
-          value={newItemText}
-          onChange={(event) => setNewItemText(event.target.value)}
-          placeholder="Add your own item"
-          aria-label="Add your own checklist item"
-          data-slot="whats-left-add-input"
-          className="h-7 text-meta"
-        />
-        <Button type="submit" variant="ghost" size="sm" disabled={!newItemText.trim()} data-slot="whats-left-add-btn">
-          <PlusIcon className="size-3.5" aria-hidden="true" />
-          Add
-        </Button>
-      </form>
-
-      {openCount > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/40 px-3.5 py-2 text-meta text-muted-foreground">
-          <span>You can still mark it done; these stay listed in the goal.</span>
-          <button
-            type="button"
-            disabled={markingDone}
-            data-slot="whats-left-done-anyway"
-            onClick={() => {
-              setOpen(false)
-              onMarkDone(openItems.map((item) => item.title))
-            }}
-            className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
-          >
-            Mark done anyway
-          </button>
-        </div>
-      ) : null}
-    </PopoverContent>
-  )
-
   if (phone) {
     return (
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={openCount === 0 ? 'Nothing left · mark goal as done' : `${openCount} left before goal is done`}
-            data-slot="goal-whats-left-trigger"
-            className="relative"
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={openCount === 0 ? 'Nothing left · open the checklist' : `${openCount} left before goal is done · open the checklist`}
+        aria-controls="goal-checklist"
+        data-slot="goal-whats-left-trigger"
+        className="relative"
+        onClick={onShowChecklist}
+      >
+        <CheckIcon className={cn('size-4', openCount === 0 && 'text-success-strong')} aria-hidden="true" />
+        {openCount > 0 ? (
+          <span
+            aria-hidden="true"
+            className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-pending px-1 text-micro font-semibold text-background tabular-nums"
           >
-            <CheckIcon className={cn('size-4', openCount === 0 && 'text-success-strong')} aria-hidden="true" />
-            {openCount > 0 ? (
-              <span
-                aria-hidden="true"
-                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-pending px-1 text-micro font-semibold text-background tabular-nums"
-              >
-                {openCount}
-              </span>
-            ) : null}
-          </Button>
-        </PopoverTrigger>
-        {popoverBody}
-      </Popover>
+            {openCount}
+          </span>
+        ) : null}
+      </Button>
     )
   }
 
@@ -602,21 +350,18 @@ export function GoalWhatsLeftControl({
         <CheckIcon aria-hidden="true" />
         Mark goal as done
       </Button>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-slot="goal-whats-left-trigger"
-            className={cn('gap-1 px-2 text-meta', openCount === 0 ? 'text-success-strong' : 'text-muted-foreground')}
-          >
-            <span className="tabular-nums">{openCount === 0 ? 'Nothing left' : `${openCount} left`}</span>
-            <ChevronDownIcon className="size-3" aria-hidden="true" />
-          </Button>
-        </PopoverTrigger>
-        {popoverBody}
-      </Popover>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-controls="goal-checklist"
+        title="Show the checklist"
+        data-slot="goal-whats-left-trigger"
+        className={cn('px-2 text-meta', openCount === 0 ? 'text-success-strong' : 'text-muted-foreground')}
+        onClick={onShowChecklist}
+      >
+        <span className="tabular-nums">{openCount === 0 ? 'Nothing left' : `${openCount} left`}</span>
+      </Button>
     </div>
   )
 }
@@ -726,7 +471,7 @@ export function ChecklistRow({
 }
 
 /** The task doing an item's work: its state dot and title, opening it in the goal. */
-function WorkerChip({ worker, scope, onNavigate }: { worker: ItemWorker; scope?: GoalScope | null; onNavigate: () => void }) {
+export function WorkerChip({ worker, scope, onNavigate }: { worker: ItemWorker; scope?: GoalScope | null; onNavigate: () => void }) {
   const href = scope ? goalTaskPath(scope.workspaceId, scope.goalId, worker.projectId, worker.runId) : newViewTaskPath(worker.projectId, worker.runId)
   return (
     <Link
@@ -742,7 +487,7 @@ function WorkerChip({ worker, scope, onNavigate }: { worker: ItemWorker; scope?:
 }
 
 /** The PR an item's fix lands in. */
-function PrChip({ pr }: { pr: ItemPr }) {
+export function PrChip({ pr }: { pr: ItemPr }) {
   const label = `#${pr.number}`
   return pr.url ? (
     <a

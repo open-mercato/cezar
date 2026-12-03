@@ -383,8 +383,12 @@ function ItemGroups({ groups, selected, indented }: { groups: readonly RailItemG
  * needing-you first, with expandable "N tasks" fold and "Show all N"), then other live tasks, then Done
  * (merged or closed pull requests and finished tasks); "See all tasks" toggles the full list.
  */
-export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, className, routines, selected, mergeLinks }: {
+export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode, onHide, className, routines, selected, mergeLinks, checklist, isItemLinked }: {
   tasks: readonly GoalTask[]
+  /** The goal's checklist (`GoalChecklistSection`), first in the panel; absent for a recurring goal. */
+  checklist?: React.ReactNode
+  /** A task a checklist item shows: left out of the list below it. */
+  isItemLinked?: (task: GoalTask) => boolean
   /** The task open in the main column, marked in the list. */
   selected?: OpenTaskRef | null
   /** `project#pr` → where that pull request's open merge question sits in the chat. */
@@ -397,6 +401,8 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
   onHide: () => void
   className?: string
 }) {
+  // Under a checklist the list holds only what no item covers: "Other tasks".
+  const tasks = useMemo(() => (isItemLinked ? allTasks.filter((task) => !isItemLinked(task)) : allTasks), [allTasks, isItemLinked])
   const [query, setQuery] = useState('')
   const [expandedPrs, setExpandedPrs] = useState<ReadonlySet<string>>(() => new Set())
   const q = query.trim().toLowerCase()
@@ -427,15 +433,25 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
   }
 
   return (
-    <aside id="goal-panel" aria-label="Tasks of this goal" data-slot="goal-panel" className={cn('flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3', className)}>
-      <div className="flex items-center gap-1 px-1">
-        <b className="text-ui font-semibold">Tasks</b>
+    <aside id="goal-panel" aria-label={checklist ? 'Checklist and tasks of this goal' : 'Tasks of this goal'} data-slot="goal-panel" className={cn('flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3', className)}>
+      {checklist ? (
+        <div className="relative">
+          {checklist}
+          <Button variant="ghost" size="icon-sm" aria-label="Hide the goal panel" title="Hide" onClick={onHide} className="absolute top-0 right-0">
+            <XIcon aria-hidden="true" />
+          </Button>
+        </div>
+      ) : null}
+      <div data-slot="goal-panel-tasks-head" className={cn('flex items-center gap-1 px-1', checklist && 'border-t border-border pt-3')}>
+        <b className={cn(checklist ? 'text-meta font-semibold text-muted-foreground' : 'text-ui font-semibold')}>{checklist ? 'Other tasks' : 'Tasks'}</b>
         <span className="text-meta text-muted-foreground tabular-nums">{tasks.length}</span>
         <TaskStateLegendButton />
         <span className="flex-1" />
-        <Button variant="ghost" size="icon-sm" aria-label="Hide the task panel" title="Hide tasks" onClick={onHide}>
-          <XIcon aria-hidden="true" />
-        </Button>
+        {checklist ? null : (
+          <Button variant="ghost" size="icon-sm" aria-label="Hide the task panel" title="Hide tasks" onClick={onHide}>
+            <XIcon aria-hidden="true" />
+          </Button>
+        )}
       </div>
       {tasks.length > 3 ? (
         <label className="flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-meta focus-within:ring-[3px] focus-within:ring-ring/50">
@@ -443,7 +459,8 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a task or pull request" aria-label="Find a task or pull request" className="min-w-0 flex-1 bg-transparent outline-none" />
         </label>
       ) : null}
-      {tasks.length === 0 ? <p className="px-2 text-meta text-muted-foreground">No tasks yet. When this goal starts work, its tasks show here.</p> : null}
+      {allTasks.length === 0 ? <p className="px-2 text-meta text-muted-foreground">No tasks yet. When this goal starts work, its tasks show here.</p> : null}
+      {allTasks.length > 0 && tasks.length === 0 ? <p data-slot="goal-panel-all-linked" className="px-2 text-meta text-muted-foreground">Every task works on a checklist item.</p> : null}
       {shownCodeGroups.length ? (
         <Section title="Code changes" count={q ? filteredCodeGroups.length : allCodeGroups.length} pinned>
           {shownCodeGroups.map((group) => (
@@ -470,7 +487,7 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
         </Section>
       ) : null}
       {otherShown.length || shown.looseLive.length ? (
-        <Section title={allCodeGroups.length > 0 ? 'Other tasks' : 'Tasks'} count={otherCount(q ? shown : all)}>
+        <Section title={allCodeGroups.length > 0 && !checklist ? 'Other tasks' : 'Tasks'} count={otherCount(q ? shown : all)}>
           {otherShown.map((task) => (
             <div key={`${task.projectId}/${task.runId}`}>
               <TaskRow task={task} selected={isOpen(task, selected)} />
@@ -502,7 +519,7 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
         </Section>
       ) : null}
       {q && !shownCodeGroups.length && !otherShown.length && !doneShown.length && !shown.looseLive.length && !shown.looseDone.length ? <p className="px-2 text-meta text-muted-foreground">No task matches.</p> : null}
-      {tasks.length ? (
+      {allTasks.length ? (
         <button
           type="button"
           data-slot="goal-panel-all"
