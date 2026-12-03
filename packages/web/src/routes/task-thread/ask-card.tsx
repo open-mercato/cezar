@@ -288,7 +288,7 @@ function AskFormBody({
     const status = selected ? 'accepted' : 'dismissed'
     updateDecisions(new Map(itemIds.flatMap((id): [string, ReviewDraftDecision][] => {
       const decision = decisions.get(id)
-      return !decision || decision.status === 'pending' ? [] : [[id, { ...decision, status }]]
+      return decision ? [[id, { ...decision, status }]] : []
     })))
     updateSkipped(() => selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
   }
