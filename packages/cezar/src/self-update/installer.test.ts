@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,16 +23,21 @@ describe('installing into the managed layout', () => {
   });
   afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-  it.runIf(process.platform === 'win32')('passes literal update arguments through a batch-only npm.cmd on PATH', async () => {
-    const bin = join(home, 'npm fixture bin');
-    mkdirSync(bin);
-    const script = join(bin, 'npm fixture.cjs');
+  const writeNpmFixture = (dir: string) => {
+    const script = join(dir, 'npm fixture.cjs');
     writeFileSync(script, `
       console.log(JSON.stringify({
         args: process.argv.slice(2),
         hasManagedKey: process.env.CEZAR_ENDPOINT_API_KEY !== undefined,
       }));
     `);
+    return script;
+  };
+
+  it.runIf(process.platform === 'win32')('passes literal update arguments through a batch-only npm.cmd on PATH', async () => {
+    const bin = join(home, 'npm fixture bin');
+    mkdirSync(bin);
+    writeNpmFixture(bin);
     writeFileSync(join(bin, 'npm.cmd'), '@ECHO off\r\n"%CEZ_FIXTURE_NPM_NODE%" "%~dp0npm fixture.cjs" %*\r\n');
     const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
     vi.stubEnv(pathKey, bin);
@@ -41,6 +46,38 @@ describe('installing into the managed layout', () => {
     vi.stubEnv('npm_execpath', undefined);
     try {
       const args = ['install', '--prefix', join(home, 'A & B %PATH%!(^test)'), `${home}\\`, ''];
+      const lines: string[] = [];
+      await runNpm(args, home, (line) => lines.push(line));
+      expect(lines.map((line) => JSON.parse(line))).toEqual([{ args, hasManagedKey: false }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.runIf(process.platform === 'win32')('passes literal update arguments to a native-only npm.exe on PATH', async () => {
+    const bin = join(home, 'npm fixture bin');
+    mkdirSync(bin);
+    copyFileSync(process.execPath, join(bin, 'npm.exe'));
+    const script = writeNpmFixture(home);
+    const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+    vi.stubEnv(pathKey, bin);
+    vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-parent');
+    vi.stubEnv('npm_execpath', undefined);
+    try {
+      const args = ['install', '--prefix', join(home, 'A & B %PATH%!(^test)'), `${home}\\`, 'quoted "value"', ''];
+      const lines: string[] = [];
+      await runNpm([script, ...args], home, (line) => lines.push(line));
+      expect(lines.map((line) => JSON.parse(line))).toEqual([{ args, hasManagedKey: false }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('uses npm_execpath directly with a filtered environment', async () => {
+    vi.stubEnv('npm_execpath', writeNpmFixture(home));
+    vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-parent');
+    try {
+      const args = ['install', 'quoted "value"', ''];
       const lines: string[] = [];
       await runNpm(args, home, (line) => lines.push(line));
       expect(lines.map((line) => JSON.parse(line))).toEqual([{ args, hasManagedKey: false }]);

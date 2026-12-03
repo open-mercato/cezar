@@ -1,6 +1,7 @@
 import { execFile as rawExecFile, spawn as rawSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -176,6 +177,43 @@ describe('subprocess environment boundary', () => {
         CEZAR_NPM_ARG_0: 'install', CEZAR_NPM_ARG_1: '--prefix', CEZAR_NPM_ARG_2: 'D:\\A & B %PATH%!\\\\',
       },
     }));
+  });
+
+  it('uses native npm from PATH when no npm.cmd is on PATH', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'cez-npm-launch-'));
+    try {
+      const bin = join(cwd, 'native bin');
+      const batchBin = join(cwd, 'batch bin');
+      mkdirSync(bin);
+      mkdirSync(batchBin);
+      const native = join(bin, 'npm.exe');
+      writeFileSync(native, '');
+      writeFileSync(join(cwd, 'npm.cmd'), '');
+      writeFileSync(join(cwd, 'npm.exe'), '');
+      const options = {
+        cwd,
+        stdio: ['ignore', 'pipe', 'pipe'] satisfies ['ignore', 'pipe', 'pipe'],
+        env: { Path: `;"${bin}";${batchBin}`, CEZAR_ENDPOINT_API_KEY: 'fixture-parent' },
+      };
+      const args = ['install', '--prefix', 'D:\\A & B %PATH%!\\', ''];
+      const child = {} as ChildProcessWithoutNullStreams;
+      const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce(child);
+      expect(spawnWindowsNpm(args, options)).toBe(child);
+      expect(mock).toHaveBeenCalledExactlyOnceWith(native, args, expect.objectContaining({
+        cwd, shell: false, env: { Path: options.env.Path, NoDefaultCurrentDirectoryInExePath: '1' },
+      }));
+      expect(mock.mock.calls[0]?.[2].windowsVerbatimArguments).not.toBe(true);
+
+      // An earlier native executable must not shadow the batch wrapper.
+      writeFileSync(join(batchBin, 'npm.cmd'), '');
+      mock.mockClear().mockReturnValueOnce(child);
+      spawnWindowsNpm(args, options);
+      expect(mock).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\\cmd\.exe$/i), [
+        '/d', '/s', '/v:off', '/c', 'npm.cmd "%CEZAR_NPM_ARG_0%" "%CEZAR_NPM_ARG_1%" "%CEZAR_NPM_ARG_2%" ""',
+      ], expect.objectContaining({ shell: false, windowsVerbatimArguments: true }));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it('filters merged PTY overrides even when only the options carry the managed marker', () => {

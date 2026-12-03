@@ -25,8 +25,10 @@ import {
   type StdioNull,
   type StdioPipe,
 } from 'node:child_process';
-import { win32 } from 'node:path';
+import { statSync } from 'node:fs';
+import { resolve, win32 } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { PtyModule } from '../server/terminal/pty-module.ts';
 import { MANAGED_ANTHROPIC_MARKER, stripInheritedEndpointEnv } from './agent-env.ts';
@@ -206,11 +208,40 @@ export function windowsStartCommand(url: string): [string, Argv, ArgvOptions<Spa
   }];
 }
 
-/** Run the updater through npm.cmd, as a Windows user would. The caller supplies npm's flags,
- * package spec, and paths. Keep those values in quoted variables outside the command source. */
+function isFile(path: string): boolean {
+  try { return statSync(path).isFile(); } catch { return false; }
+}
+
+/** Use the first npm.exe on PATH only when there is no npm.cmd anywhere on PATH. */
+function windowsNativeNpm(env: NodeJS.ProcessEnv, cwd: string | URL = process.cwd()): string | undefined {
+  // Match Node's case-insensitive choice of PATH when the env contains multiple spellings.
+  const pathKey = Object.keys(env).sort().find((key) => key.toUpperCase() === 'PATH' && env[key] !== undefined);
+  const dirs = (pathKey ? env[pathKey] : undefined)?.split(';') ?? [];
+  const base = typeof cwd === 'string' ? cwd : fileURLToPath(cwd);
+  let native: string | undefined;
+  for (const entry of dirs) {
+    const dir = entry.replace(/^"(.*)"$/, '$1');
+    if (!dir) continue;
+    if (isFile(resolve(base, dir, 'npm.cmd'))) return undefined;
+    const exe = resolve(base, dir, 'npm.exe');
+    if (!native && isFile(exe)) native = exe;
+  }
+  return native;
+}
+
+/** Prefer npm.cmd and keep its arguments in quoted variables outside the command source. */
 export function spawnWindowsNpm(
   args: Argv, options: ArgvOptions<SpawnOptionsWithStdioTuple<StdioNull, StdioPipe, StdioPipe>>,
 ): ChildProcessByStdio<null, Readable, Readable> {
+  const env = options.env ?? process.env;
+  const native = windowsNativeNpm(env, options.cwd);
+  if (native) {
+    // The full PATH result avoids native executable lookup in the working directory.
+    return spawn(native, args, {
+      ...options, windowsVerbatimArguments: false, env: windowsCommandEnv(env, CMD_PATH_LOOKUP),
+    });
+  }
+
   const vars: Record<string, string> = { ...CMD_PATH_LOOKUP };
   const fields: string[] = [];
   for (const [index, arg] of args.entries()) {
@@ -225,7 +256,7 @@ export function spawnWindowsNpm(
     }
   }
   return spawn(windowsCmdPath(), [...CMD_FLAGS, `npm.cmd ${fields.join(' ')}`], {
-    ...options, ...CMD_VERBATIM, env: windowsCommandEnv(options.env ?? process.env, vars),
+    ...options, ...CMD_VERBATIM, env: windowsCommandEnv(env, vars),
   });
 }
 

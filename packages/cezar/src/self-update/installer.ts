@@ -206,7 +206,7 @@ export function npmFallbackCache(env: NodeJS.ProcessEnv = process.env): string {
 
 /**
  * Run npm the way the repo's scripts do: through `npm_execpath` under the current node when we
- * were started by npm, else the `npm` on PATH (`npm.cmd` on Windows). Output is
+ * were started by npm, else the `npm` on PATH (`npm.cmd` or `npm.exe` on Windows). Output is
  * streamed line by line to `onLog` so the cockpit can show progress.
  */
 export function runNpm(args: string[], cwd: string, onLog?: (line: string) => void): Promise<void> {
