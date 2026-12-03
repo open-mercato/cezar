@@ -2520,12 +2520,17 @@ describe('fetchRefStatuses', () => {
     let sent = '';
     const runGraphql = vi.fn(async (query: string) => {
       sent = query;
-      return reply({ r0: prNode(), r1: prNode({ state: 'MERGED' }), r2: issueNode({ state: 'CLOSED', stateReason: 'NOT_PLANNED' }) });
+      return reply({
+        r0: prNode({ title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' }),
+        r1: prNode({ state: 'MERGED' }),
+        r2: issueNode({ state: 'CLOSED', stateReason: 'NOT_PLANNED' }),
+      });
     });
     const { resolved: out } = await fetchRefStatuses(runGraphql, 'o', 'n', [7, 12, 3]);
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('issueOrPullRequest');
-    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable' });
+    expect(sent).toContain('... on PullRequest { title url state');
+    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
     expect(out[12]).toEqual({ kind: 'pr', status: 'merged' });
     expect(out[3]).toEqual({ kind: 'issue', status: 'not-planned' });
   });

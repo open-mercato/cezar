@@ -4,10 +4,46 @@
  * only once its commits reach the parent's branch (`fixedIn`), not when the child or the lead settles.
  */
 import { execFile } from 'node:child_process';
-import { deriveTaskState, type Goal, type GoalChecklistUserItem, type GoalItemChildTask, type GoalItemWork } from '@open-mercato/cezar-contract';
+import { deriveTaskState, goalChecklistOutcome, goalChecklistTitle, legacyGoalChecklistPrNumber, type Goal, type GoalChecklistUserItem, type GoalItemChildTask, type GoalItemWork } from '@open-mercato/cezar-contract';
+import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { goalItemRunPrs, goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs, type GoalRunsByProject } from './goal-prs.ts';
+import { goalItemRunPrs, goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs, type GoalRunPr, type GoalRunsByProject } from './goal-prs.ts';
+
+export function taskChecklistOutcome(run: RunRecord, number?: number): string | undefined {
+  return goalChecklistOutcome([run.titleSummary, run.title], number)
+    ?? goalChecklistOutcome([redactSecrets(run.task?.trimStart().split(/\r?\n/, 1)[0] ?? '', collectSecretValues())], number);
+}
+
+/** Generic automatic titles can use an owned PR; an inherited PR can cover unrelated child work. */
+export function automaticChecklistItemTitle(
+  goal: Goal,
+  item: Pick<GoalChecklistUserItem, 'title' | 'task'>,
+  runs: GoalRunsByProject,
+  context?: GoalPrContext,
+): string {
+  const number = legacyGoalChecklistPrNumber(item.title);
+  const supplied = goalChecklistOutcome([item.title], number);
+  if (number === undefined && supplied) return supplied;
+  if (item.task) {
+    const { projectId, runId } = item.task;
+    const run = runs.get(projectId)?.get(runId);
+    const pr = run && goalItemRunPrs(run, context?.get(projectId)).find((candidate) => number === undefined || candidate.number === number);
+    return goalChecklistTitle([pr?.title, run && taskChecklistOutcome(run, number ?? pr?.number), supplied, goal.title], number);
+  }
+  if (number === undefined) return goalChecklistTitle([goal.title]);
+  // An old unlinked item only has a number, which may exist in several of the goal's projects.
+  let match: { projectId: string; pr: GoalRunPr; run: RunRecord } | undefined;
+  for (const ref of goal.taskRefs) {
+    if (!runs.has(ref.projectId)) return goalChecklistTitle([supplied, goal.title], number);
+    const run = runs.get(ref.projectId)?.get(ref.runId);
+    const pr = run && ownedGoalPrs(run, context?.get(ref.projectId)).find((candidate) => candidate.number === number);
+    if (!run || !pr) continue;
+    if (match && (match.projectId !== ref.projectId || match.pr.url !== pr.url)) return goalChecklistTitle([supplied, goal.title], number);
+    if (!match || (!match.pr.title && pr.title)) match = { projectId: ref.projectId, pr, run };
+  }
+  return goalChecklistTitle([match?.pr.title, match && taskChecklistOutcome(match.run, number), supplied, goal.title], number);
+}
 
 /** A dispatched child with no PR of its own: its work lands through its parent's branch. */
 export function landsThroughParent(run: RunRecord, source?: GoalProjectPrs): boolean {

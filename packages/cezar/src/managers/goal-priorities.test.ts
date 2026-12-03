@@ -44,7 +44,7 @@ describe('goal priority context', () => {
     ]);
     const context = formatGoalChecklistContext(goal, priorities);
     expect(context).toContain('priority order, highest first');
-    expect(context).toContain('item-urgent (open) Fix the banner [[task:p/covered]]; pr:p#7 (open) Merge #7: Implement checkout [[task:p/pr]]; gap:acceptance (open) Confirm acceptance; task:p/task (open) Failed: Investigate retries');
+    expect(context).toContain('item-urgent (open) Fix the banner [[task:p/covered]]; pr:p#7 (open) Implement checkout [[task:p/pr]]; gap:acceptance (open) Confirm acceptance; task:p/task (open) Investigate retries');
     expect(context).toContain('item-landed (done, work landed)');
     expect(context).toContain('work the user requested');
     expect(reorderableGoalChecklistIds(goal, runsByProject)).toEqual(new Set([
@@ -68,10 +68,15 @@ describe('goal priority context', () => {
       ['open', run('open', 'Finished, PR still open', { status: 'done', pullRequestUrl: 'https://github.com/o/r/pull/10' })],
       ['closed', run('closed', 'Closed PR', { pullRequestUrl: 'https://github.com/o/r/pull/11' })],
     ])]]);
-    __seedRefStatusCacheForTests(root, [[10, { kind: 'pr', status: 'ready' }], [11, { kind: 'pr', status: 'closed' }]]);
+    __seedRefStatusCacheForTests(root, [
+      [10, { kind: 'pr', status: 'ready', title: 'fix: Recover checkout retries (#10)', url: 'https://github.com/o/r/pull/10' }],
+      [11, { kind: 'pr', status: 'closed' }],
+    ]);
     try {
       const source = { projectRoots: new Map([['p', root]]) };
-      expect(goalChecklistPriorities(goal, runsByProject, source).map((row) => row.id)).toEqual(['pr:p#10']);
+      expect(goalChecklistPriorities(goal, runsByProject, source)).toEqual([
+        expect.objectContaining({ id: 'pr:p#10', title: 'Recover checkout retries' }),
+      ]);
       expect(reorderableGoalChecklistIds(goal, runsByProject, source)).toEqual(new Set(['pr:p#10']));
     } finally {
       forgetRefStatus(root, 10);

@@ -14,7 +14,7 @@ const task = (over: Partial<GoalTask> = {}): GoalTask => {
     lastActivityAt: '2026-10-14T10:00:00.000Z', createdAt: '2026-10-14T09:00:00.000Z', ...over,
   }
 }
-const goal = { checklist: undefined } as Pick<GoalSummary, 'checklist'>
+const goal: Pick<GoalSummary, 'title'> = { title: 'Release the storefront' }
 
 describe('the goal page\'s one task source', () => {
   // The report: four merged PRs whose runs still wait on a stale question (not stamped yet).

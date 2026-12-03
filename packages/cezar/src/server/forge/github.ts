@@ -1732,6 +1732,8 @@ function reviewerKey(ref: z.infer<typeof reviewerRefSchema>): string | null {
 const ghRefStatusPrSchema = z
   .object({
     state: z.string(),
+    title: z.string().nullish(),
+    url: z.string().nullish(),
     /** When it merged or closed: Needs you settles an item only for a PR that ended after it began. */
     mergedAt: z.string().nullish(),
     closedAt: z.string().nullish(),
@@ -1852,7 +1854,7 @@ function refStatusQuery(numbers: number[]): string {
   const aliases = numbers
     .map(
       (n, i) =>
-        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { state mergedAt closedAt isDraft reviewDecision mergeable commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
+        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
     )
     .join('\n');
   return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n${aliases}\n  }\n}`;
@@ -2036,6 +2038,8 @@ export function deriveIssueReferenceStatus(issue: {
 export interface ResolvedReference {
   kind: 'pr' | 'issue';
   status: ReferenceStatus;
+  title?: string;
+  url?: string;
   /** Where this pull request stands on the OTHER axis, or absent when the question does not
    *  apply (an issue, a merged or closed PR). Deliberately not folded into `status`; see
    *  `mergeabilityOf`, and `conflicts` in the contract. `unknown` is kept as a value rather than
@@ -2100,6 +2104,7 @@ export async function fetchRefStatuses(
           const mergeability = mergeabilityOf(pr.state, pr.mergeable);
           out.resolved[number] = {
             kind: 'pr',
+            ...(pr.title && pr.url ? { title: pr.title, url: pr.url } : {}),
             status: derivePrReferenceStatus({
               state: pr.state,
               isDraft: pr.isDraft,
@@ -2239,13 +2244,17 @@ export function readCachedPrEnds(
 
 /** One already-read PR status and its observation time, for consumers with a second forge source. */
 export function readCachedPrStatus(repoRoot: string, number: number): {
-  status: ReferenceStatus; checkedAt: number; endedAt?: string;
+  status: ReferenceStatus; checkedAt: number; endedAt?: string; title?: string; url?: string;
 } | undefined {
   const hit = refStatusCache.get(refStatusKey(repoRoot, number));
   const resolved = hit?.resolved;
   const now = Date.now();
   if (!hit || resolved?.kind !== 'pr' || now - hit.at >= refStatusTtl(resolved, hit.unknownSince, now)) return undefined;
-  return { status: resolved.status, checkedAt: hit.at, ...(resolved.endedAt ? { endedAt: resolved.endedAt } : {}) };
+  return {
+    status: resolved.status, checkedAt: hit.at,
+    ...(resolved.endedAt ? { endedAt: resolved.endedAt } : {}),
+    ...(resolved.title && resolved.url ? { title: resolved.title, url: resolved.url } : {}),
+  };
 }
 
 /** The `#N` in a forge URL — `…/pull/774` → 774. Null when the tail is not a number, so a URL
@@ -2375,6 +2384,7 @@ function refStatusGraphql(repoRoot: string): GraphqlRunner {
 const branchPrNodeSchema = z.object({
   number: z.number().int().positive(),
   url: z.string(),
+  title: z.string().optional(),
   state: z.enum(['OPEN', 'MERGED', 'CLOSED']),
   isDraft: z.boolean(),
   headRefName: z.string(),
@@ -2388,6 +2398,7 @@ const branchPrPageSchema = z.object({ nodes: z.array(branchPrNodeSchema) });
 export interface GithubBranchPr {
   number: number;
   url: string;
+  title?: string;
   status: 'open' | 'draft' | 'merged' | 'closed';
   updatedAt: string;
   checkedAt: number;
@@ -2423,7 +2434,7 @@ export async function fetchBranchPrs(
   const out = new Map<string, GithubBranchPr[]>();
   for (let start = 0; start < branches.length; start += GH_REF_STATUS_MAX) {
     const chunk = branches.slice(start, start + GH_REF_STATUS_MAX);
-    const fields = 'number url state isDraft headRefName headRepository { nameWithOwner } updatedAt mergedAt closedAt';
+    const fields = 'number url title state isDraft headRefName headRepository { nameWithOwner } updatedAt mergedAt closedAt';
     const aliases = chunk.map((branch, i) => {
       const args = `first: 8, headRefName: ${JSON.stringify(branch)}, orderBy: {field: UPDATED_AT, direction: DESC}`;
       return `open${i}: pullRequests(${args}, states: [OPEN]) { nodes { ${fields} } }
@@ -2445,6 +2456,7 @@ export async function fetchBranchPrs(
           const endedAt = pr.mergedAt ?? pr.closedAt;
           return {
             number: pr.number, url: pr.url, updatedAt: pr.updatedAt, checkedAt,
+            ...(pr.title ? { title: pr.title } : {}),
             status: pr.state === 'OPEN' ? (pr.isDraft ? 'draft' : 'open') : pr.state === 'MERGED' ? 'merged' : 'closed',
             ...(endedAt ? { endedAt } : {}),
           };
