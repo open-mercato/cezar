@@ -2,16 +2,26 @@
  * Processes a task leaves running after it settles (#1411). Every agent is spawned with
  * `CEZ_TASK_ID` in its environment and every descendant inherits it — re-parented, `setsid`ed and
  * double-forked ones included — so the marker finds what a process-tree walk misses, and never a
- * user's own shell in the worktree. It also finds orphans of cezar versions that predate this.
+ * user's own shell in the worktree. Only processes tagged with this cezar's home, and started by
+ * this process or a dead one, are stopped (`ownedByThisInstance`): a second instance on copied
+ * task data must never kill the real one's agents.
  *
  * Linux reads `/proc/<pid>/environ`; macOS parses `ps -E`; anything else finds nothing. Every
  * failure degrades to "found nothing" — this must never affect a run.
  */
 
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { cezarHomeDir } from '../paths.ts';
 
 const MARKER = 'CEZ_TASK_ID';
+/** Which cezar home started the process: a second instance (a benchmark, a preview on copied
+ *  data) shares task ids with the real one, never its home. A hash, so `ps -E` parses it. */
+const HOME_TAG = 'CEZ_HOME_ID';
+/** The pid of the cezar process that started it: alive and not us means another cezar owns it. */
+const INSTANCE_TAG = 'CEZ_INSTANCE';
 const SCAN_BATCH = 64;
 
 export interface TaskProcess {
@@ -20,6 +30,42 @@ export interface TaskProcess {
   taskId: string;
   /** argv joined with spaces, capped — for the run's lifecycle note only. */
   command: string;
+  /** `CEZ_HOME_ID`; absent on a process an older cezar started. */
+  homeId?: string;
+  /** `CEZ_INSTANCE`: the starting cezar's pid. */
+  instancePid?: number;
+}
+
+/** This cezar's home tag: a short hash of its resolved `cezarHomeDir()`. */
+export function ownHomeId(env: NodeJS.ProcessEnv = process.env): string {
+  return createHash('sha256').update(resolve(cezarHomeDir(env))).digest('hex').slice(0, 16);
+}
+
+/** The tags every agent process gets beside `CEZ_TASK_ID`, so only its own cezar reaps it. */
+export function taskProcessTags(env: NodeJS.ProcessEnv = process.env): { CEZ_HOME_ID: string; CEZ_INSTANCE: string } {
+  return { CEZ_HOME_ID: ownHomeId(env), CEZ_INSTANCE: String(process.pid) };
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Is this process ours to stop? Same home, and started by this process or by one that is gone.
+ * Untagged (an older cezar) or a live other instance: never — a wrong guess kills a user's agent.
+ */
+export function ownedByThisInstance(
+  p: TaskProcess,
+  homeId: string = ownHomeId(),
+  alive: (pid: number) => boolean = pidAlive,
+): boolean {
+  if (p.homeId !== homeId || p.instancePid === undefined) return false;
+  return p.instancePid === process.pid || !alive(p.instancePid);
 }
 
 /** Off only for the exact value `0`, like every other `CEZ_*` kill switch. */
@@ -29,10 +75,24 @@ export function taskProcessReapEnabled(env: NodeJS.ProcessEnv = process.env): bo
 
 /** The `CEZ_TASK_ID` value in a NUL-separated `/proc/<pid>/environ` blob. */
 export function taskIdFromEnviron(environ: string): string | undefined {
+  return envValue(environ, MARKER);
+}
+
+function envValue(environ: string, key: string): string | undefined {
   for (const entry of environ.split('\0')) {
-    if (entry.startsWith(`${MARKER}=`)) return entry.slice(MARKER.length + 1) || undefined;
+    if (entry.startsWith(`${key}=`)) return entry.slice(key.length + 1) || undefined;
   }
   return undefined;
+}
+
+/** The home and instance tags of a process environment (`/proc` blob or `ps -E` text). */
+function tagsOf(get: (key: string) => string | undefined): Pick<TaskProcess, 'homeId' | 'instancePid'> {
+  const homeId = get(HOME_TAG);
+  const instancePid = Number(get(INSTANCE_TAG));
+  return {
+    ...(homeId ? { homeId } : {}),
+    ...(Number.isInteger(instancePid) && instancePid > 0 ? { instancePid } : {}),
+  };
 }
 
 /** The ppid field of `/proc/<pid>/stat`; the comm field may hold spaces and parens, so read after the LAST `)`. */
@@ -54,7 +114,8 @@ export function parsePsEnvOutput(text: string): { procs: TaskProcess[]; parents:
     const rest = match[3] ?? '';
     const marker = new RegExp(`(?:^|\\s)${MARKER}=(\\S+)`).exec(rest);
     if (!marker?.[1]) continue;
-    procs.push({ pid, taskId: marker[1], command: capCommand(rest.slice(0, marker.index)) });
+    const tags = tagsOf((key) => new RegExp(`(?:^|\\s)${key}=(\\S+)`).exec(rest)?.[1]);
+    procs.push({ pid, taskId: marker[1], command: capCommand(rest.slice(0, marker.index)), ...tags });
   }
   return { procs, parents };
 }
@@ -90,10 +151,11 @@ async function listLinux(): Promise<TaskProcess[]> {
       pids.slice(i, i + SCAN_BATCH).map(async (name) => {
         try {
           // Another user's environ is unreadable (EACCES) — exactly the processes that are not ours.
-          const taskId = taskIdFromEnviron(await readFile(`/proc/${name}/environ`, 'utf8'));
+          const environ = await readFile(`/proc/${name}/environ`, 'utf8');
+          const taskId = taskIdFromEnviron(environ);
           if (!taskId) return;
           const cmdline = await readFile(`/proc/${name}/cmdline`, 'utf8').catch(() => '');
-          found.push({ pid: Number(name), taskId, command: capCommand(cmdline.split('\0').join(' ')) });
+          found.push({ pid: Number(name), taskId, command: capCommand(cmdline.split('\0').join(' ')), ...tagsOf((key) => envValue(environ, key)) });
         } catch {
           // exited mid-scan, or not ours
         }
@@ -139,6 +201,8 @@ export interface ReapOptions {
   match: (taskId: string) => boolean;
   /** Re-asked before each signal; false aborts (the task became live again). */
   stillSettled?: (taskId: string) => boolean;
+  /** Is the process this cezar's to stop at all? Defaults to `ownedByThisInstance`. */
+  owns?: (p: TaskProcess) => boolean;
   /** SIGTERM → SIGKILL grace. */
   killGraceMs?: number;
   /** Injection seams for tests. */
@@ -160,8 +224,10 @@ export async function reapTaskProcesses(opts: ReapOptions): Promise<TaskProcess[
   const list = opts.list ?? listTaskProcesses;
   const kill = opts.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
   const settled = opts.stillSettled ?? (() => true);
+  const homeId = ownHomeId();
+  const owns = opts.owns ?? ((p: TaskProcess) => ownedByThisInstance(p, homeId));
   const pick = async (): Promise<TaskProcess[]> =>
-    (await list().catch(() => [] as TaskProcess[])).filter((p) => opts.match(p.taskId) && settled(p.taskId));
+    (await list().catch(() => [] as TaskProcess[])).filter((p) => opts.match(p.taskId) && settled(p.taskId) && owns(p));
   const signal = (procs: TaskProcess[], sig: NodeJS.Signals): TaskProcess[] =>
     procs.filter((p) => {
       try {

@@ -4,11 +4,14 @@ import { describe, expect, it } from 'vitest';
 import {
   describeReaped,
   listTaskProcesses,
+  ownedByThisInstance,
+  ownHomeId,
   parsePsEnvOutput,
   ppidFromStat,
   reapTaskProcesses,
   taskIdFromEnviron,
   taskProcessReapEnabled,
+  taskProcessTags,
   type TaskProcess,
 } from './task-processes.ts';
 
@@ -55,6 +58,36 @@ describe('task-processes parsers', () => {
     expect(parents.get(102)).toBe(101);
   });
 
+  it('reads the home and instance tags from macOS ps -E rows', () => {
+    const { procs } = parsePsEnvOutput('  101     1 claude CEZ_TASK_ID=run-1 CEZ_HOME_ID=abc123 CEZ_INSTANCE=4242 HOME=/h');
+    expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: 'claude', homeId: 'abc123', instancePid: 4242 }]);
+  });
+});
+
+describe('ownedByThisInstance', () => {
+  const home = 'h0me';
+  const proc = (over: Partial<TaskProcess>): TaskProcess => ({ pid: 10, taskId: 'a', command: 'claude', homeId: home, instancePid: 999_999, ...over });
+  const deadPids = () => false;
+  const livePids = () => true;
+
+  it('owns a same-home process whose cezar is gone (a restart) or is this process', () => {
+    expect(ownedByThisInstance(proc({}), home, deadPids)).toBe(true);
+    expect(ownedByThisInstance(proc({ instancePid: process.pid }), home, livePids)).toBe(true);
+  });
+
+  it('never owns another home, a live other cezar, or an untagged process', () => {
+    expect(ownedByThisInstance(proc({ homeId: 'other' }), home, deadPids)).toBe(false);
+    expect(ownedByThisInstance(proc({}), home, livePids)).toBe(false);
+    expect(ownedByThisInstance(proc({ homeId: undefined }), home, deadPids)).toBe(false);
+    expect(ownedByThisInstance(proc({ instancePid: undefined }), home, deadPids)).toBe(false);
+  });
+
+  it('derives the home tag from the resolved CEZ_HOME and tags with this pid', () => {
+    expect(ownHomeId({ CEZ_HOME: '/tmp/a' })).not.toBe(ownHomeId({ CEZ_HOME: '/tmp/b' }));
+    expect(ownHomeId({ CEZ_HOME: '/tmp/a/' })).toBe(ownHomeId({ CEZ_HOME: '/tmp/a' }));
+    expect(taskProcessTags({ CEZ_HOME: '/tmp/a' })).toEqual({ CEZ_HOME_ID: ownHomeId({ CEZ_HOME: '/tmp/a' }), CEZ_INSTANCE: String(process.pid) });
+  });
+
   it('is on unless CEZ_TASK_PROCESS_REAP is exactly 0', () => {
     expect(taskProcessReapEnabled({})).toBe(true);
     expect(taskProcessReapEnabled({ CEZ_TASK_PROCESS_REAP: '1' })).toBe(true);
@@ -69,10 +102,22 @@ describe('task-processes parsers', () => {
 });
 
 describe('reapTaskProcesses', () => {
+  const tags = { homeId: ownHomeId(), instancePid: process.pid };
   const procs: TaskProcess[] = [
-    { pid: 10, taskId: 'a', command: 'sleep' },
-    { pid: 11, taskId: 'b', command: 'sleep' },
+    { pid: 10, taskId: 'a', command: 'sleep', ...tags },
+    { pid: 11, taskId: 'b', command: 'sleep', ...tags },
   ];
+
+  it('signals nothing another cezar owns', async () => {
+    const sent: string[] = [];
+    const killed = await reapTaskProcesses({
+      match: () => true,
+      list: async () => procs.map((p) => ({ ...p, homeId: 'another-home' })),
+      kill: (pid, sig) => void sent.push(`${pid}:${sig}`),
+    });
+    expect(killed).toEqual([]);
+    expect(sent).toEqual([]);
+  });
 
   it('SIGTERMs matching processes, then SIGKILLs only the survivors', async () => {
     const sent: string[] = [];
@@ -122,7 +167,7 @@ describe.runIf(process.platform === 'linux')('reaping real processes (linux)', (
     const other = randomUUID();
     // `setsid` forks when it already leads a group, so the sleep's pid comes from the listing.
     const spawnSleep = (id: string): void =>
-      spawn('setsid', ['sleep', '100000'], { env: { ...process.env, CEZ_TASK_ID: id }, detached: true, stdio: 'ignore' }).unref();
+      spawn('setsid', ['sleep', '100000'], { env: { ...process.env, CEZ_TASK_ID: id, ...taskProcessTags() }, detached: true, stdio: 'ignore' }).unref();
     spawnSleep(taskId);
     spawnSleep(other);
     const pidOf = async (id: string): Promise<number | undefined> =>
