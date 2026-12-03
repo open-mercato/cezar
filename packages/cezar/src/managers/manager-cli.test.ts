@@ -144,10 +144,10 @@ describe('cez manager', () => {
     expect(await run('goal', 'list')).toBe(0);
     expect(logs.at(-1)).toBe('g1  active  Ship the new view  (0 tasks)');
     expect(await run('goal', 'link', '--goal', 'g1', 'ab12cd34')).toBe(0);
-    expect(calls.at(-1)).toEqual({ url: 'http://x/api/v1/workspace/managers/m1/goals/g1/tasks', method: 'POST', body: { projectId: 'alpha', runId: tasks[0]!.runId } });
+    expect(calls.at(-1)).toEqual({ url: 'http://x/api/v1/workspace/managers/m1/goal-task', method: 'POST', body: { goalId: 'g1', projectId: 'alpha', runId: tasks[0]!.runId } });
     expect(logs.at(-1)).toContain(`filed [[task:alpha/${tasks[0]!.runId}]] under goal “Ship the new view” (g1)`);
     expect(await run('goal', 'unlink', '--goal', 'g1', '--project', 'alpha', 'ab12cd34')).toBe(0);
-    expect(calls.at(-1)).toEqual({ url: `http://x/api/v1/workspace/managers/m1/goals/g1/tasks/alpha/${tasks[0]!.runId}`, method: 'DELETE' });
+    expect(calls.at(-1)).toEqual({ url: 'http://x/api/v1/workspace/managers/m1/goal-task', method: 'POST', body: { goalId: 'g1', projectId: 'alpha', runId: tasks[0]!.runId, unlink: true } });
     expect(await run('goal', 'link', '--goal', 'nope', 'ab12cd34')).toBe(1);
     expect(errors.at(-1)).toContain('no goal nope in this workspace. Its goals: g1 (Ship the new view)');
     expect(await run('goal', 'link', '--goal', 'g1', 'ffffffff')).toBe(1);
@@ -157,6 +157,41 @@ describe('cez manager', () => {
     const watch = harness({ CEZ_MANAGER_TURN: 'watch' }, {}, [], { fetch: fetcher });
     expect(await watch.run('goal', 'link', '--goal', 'g1', 'ab12cd34')).toBe(1);
     expect(watch.errors.at(-1)).toContain('read-only');
+  });
+
+  it('in a goal chat turn on the user\'s message, goal link|unlink keep that goal\'s task there without --approved', async () => {
+    const runId = 'ab12cd34-0000-4000-8000-000000000001';
+    const tasks = [{ runId, title: 'Shell', status: 'running', workflow: 'w', childCount: 0 }, { runId: 'ee000000-0000-4000-8000-000000000002', title: 'Other', status: 'running', workflow: 'w', childCount: 0 }];
+    const goals = [
+      { id: 'g1', title: 'Here', status: 'active', kind: 'once', taskCount: 1, taskRefs: [{ projectId: 'alpha', runId }] },
+      { id: 'g2', title: 'Elsewhere', status: 'active', kind: 'once', taskCount: 0, taskRefs: [] },
+    ];
+    const setup = (env: Record<string, string>) => {
+      const calls: Array<{ url: string; body?: unknown }> = [];
+      const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(url), ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
+        if (String(url).endsWith('/snapshot')) return Response.json({ ...snapshot, projects: [{ ...snapshot.projects[0], tasks }] });
+        if (String(url).endsWith('/goals')) return Response.json({ goals });
+        return Response.json({ goal: { id: 'g1', title: 'Here' }, linked: true });
+      }) as typeof fetch;
+      return { ...harness(env, {}, [], { fetch: fetcher }), posts: () => calls.filter((call) => call.url.endsWith('/goal-task')) };
+    };
+    const user = setup({ CEZ_GOAL_ID: 'g1', CEZ_TURN_TRIGGER: 'user' });
+    expect(await user.run('goal', 'link', '--goal', 'g2', 'ab12cd34')).toBe(1);
+    expect(user.errors.at(-1)).toContain('propose-split');
+    expect(await user.run('goal', 'unlink', '--goal', 'g1', 'ab12cd34')).toBe(1);
+    expect(user.posts()).toHaveLength(0);
+    expect(await user.run('goal', 'link', '--goal', 'g2', '--approved', 'card-1', 'ab12cd34')).toBe(0);
+    expect(user.posts().at(-1)?.body).toEqual({ goalId: 'g2', projectId: 'alpha', runId, approved: 'card-1' });
+    expect(await user.run('goal', 'unlink', '--goal', 'g1', '--approved', 'card-1', 'ab12cd34')).toBe(0);
+    // Into this goal, or a task that was never in it, is fine.
+    expect(await user.run('goal', 'link', '--goal', 'g1', 'ee000000')).toBe(0);
+    expect(await user.run('goal', 'link', '--goal', 'g2', 'ee000000')).toBe(0);
+    for (const trigger of ['followup', 'job']) {
+      const other = setup({ CEZ_GOAL_ID: 'g1', CEZ_TURN_TRIGGER: trigger });
+      expect(await other.run('goal', 'link', '--goal', 'g2', 'ab12cd34')).toBe(0);
+      expect(await other.run('goal', 'unlink', '--goal', 'g1', 'ab12cd34')).toBe(0);
+    }
   });
 
   it('goal item add, link, done, remove and list keep a goal\'s checklist, defaulting to the goal chat\'s goal', async () => {

@@ -7,7 +7,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalChecklistItemResponse, GoalChecklistUserItem, GoalListResponse, GoalResponse,ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import type { GoalChecklistItemResponse, GoalChecklistUserItem, GoalListResponse, GoalResponse,ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
 import { managerAccessOf, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
@@ -83,9 +83,10 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  in a goal chat: offers a fix in a project this workspace
                                                  cannot write to, to a workspace that can; nothing starts
                                                  there until the user approves the card
-  cez manager goal list | goal link|unlink --goal <id> [--project <id>] <run>
+  cez manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>
                                                  the workspace's goals; file an existing task under a
-                                                 goal (moving it from another) or take it out of one
+                                                 goal (moving it from another) or take it out of one;
+                                                 a task of the user's goal chat stays there unless approved
   cez manager goal item add|link|done|remove|list [--goal <id>] …
                                                  the goal's checklist: one item per problem the user
                                                  raises, linked to its task; ticks when the work lands
@@ -281,12 +282,16 @@ lands (the task finishes, and its own pull request, if it opened one, merges).
 Files an existing task under a goal, so it shows in that goal's Tasks. A task belongs to one goal:
 linking it here moves it out of any other goal of this workspace.
   --goal <id>        the goal (cez manager goal list)
-  --project <id>     the task's project; found from the snapshot when omitted`,
+  --project <id>     the task's project; found from the snapshot when omitted
+  --approved <id>    in a goal chat on the user's message, the approved split card or answered
+                     question that moves a task of this goal to another; refused without it`,
   'goal unlink': `cez manager goal unlink --goal <id> [--project <id>] <run>
 
 Takes a task out of a goal; the task itself is untouched.
   --goal <id>        the goal it is filed under
-  --project <id>     the task's project; found from the snapshot when omitted`,
+  --project <id>     the task's project; found from the snapshot when omitted
+  --approved <id>    in a goal chat on the user's message, the approved split card or answered
+                     question that takes a task out of this goal; refused without it`,
   rename: 'cez manager rename "<role>"\n\nA short role the user recognizes this manager by, e.g. "Coding Manager".',
   memory: `cez manager memory list | set | remove   (each takes --help)
 
@@ -335,6 +340,10 @@ function parse<O extends Options>(key: string, args: string[], options: O, allow
   }
 }
 
+/** The engine's refusal, word for word (`keepsUserWorkInGoal`). */
+const KEEP_IN_GOAL = 'this work came from the user\'s message in this goal, so it stays here: drop --goal/--no-goal. '
+  + 'If it belongs elsewhere, ask first with `cez-manager propose-split` (or a question card); once the user approves, pass --approved <that card\'s id>.';
+
 const GOAL_OPTIONS = { goal: { type: 'string' }, 'no-goal': { type: 'boolean' }, approved: { type: 'string' } } as const;
 
 /** `--goal`/`--no-goal`; neither leaves it to the engine: the goal chat the turn replies in.
@@ -344,8 +353,7 @@ function goalFiling(values: { goal?: unknown; 'no-goal'?: unknown; approved?: un
   const approved = typeof values.approved === 'string' && values.approved ? { approved: values.approved } : {};
   const moves = Boolean(values['no-goal']) || (typeof values.goal === 'string' && values.goal !== '' && values.goal !== env.CEZ_GOAL_ID);
   if (moves && env.CEZ_GOAL_ID && env.CEZ_TURN_TRIGGER === 'user' && !approved.approved) {
-    fail('this work came from the user\'s message in this goal, so it stays here: drop --goal/--no-goal. '
-      + 'If it belongs elsewhere, ask first with `cez-manager propose-split` (or a question card); once the user approves, pass --approved <that card\'s id>.');
+    fail(KEEP_IN_GOAL);
   }
   if (values['no-goal']) return { noGoal: true, ...approved };
   return typeof values.goal === 'string' && values.goal ? { goalId: values.goal, ...approved } : {};
@@ -775,9 +783,9 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'link' || sub === 'unlink') {
-          const { values, positionals } = parse(`goal ${sub}`, goalArgs, { goal: { type: 'string' }, project: { type: 'string' } }, true);
+          const { values, positionals } = parse(`goal ${sub}`, goalArgs, { goal: { type: 'string' }, project: { type: 'string' }, approved: { type: 'string' } }, true);
           const [run, ...extra] = positionals;
-          const usage = `usage: cez manager goal ${sub} --goal <id> [--project <id>] <run>`;
+          const usage = `usage: cez manager goal ${sub} --goal <id> [--project <id>] [--approved <card>] <run>`;
           if (!values.goal || !run || extra.length > 0) fail(usage);
           if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
           const list = await goals();
@@ -788,12 +796,16 @@ export async function runManagerCommand(
           const tasks = (await snapshot()).projects.find((project) => project.projectId === projectId)?.tasks ?? [];
           const matches = tasks.filter((task) => task.runId === run || task.runId.startsWith(run));
           const runId = matches.length === 1 ? matches[0]!.runId : run;
+          if (sub === 'link' && matches.length !== 1) fail(matches.length === 0 ? `no task ${run} in ${projectId}` : `${run} matches ${matches.length} tasks in ${projectId}: give more of its id`);
+          // A task of the user's goal chat stays there, as `task create` work does; the engine enforces it too.
+          const here = env.CEZ_TURN_TRIGGER === 'user' ? list.find((candidate) => candidate.id === env.CEZ_GOAL_ID) : undefined;
+          const inHere = here?.taskRefs.some((ref) => ref.projectId === projectId && ref.runId === runId) ?? false;
+          if (inHere && !values.approved && (sub === 'link' ? goal.id !== here!.id : goal.id === here!.id)) fail(KEEP_IN_GOAL);
+          const body = { goalId: goal.id, projectId, runId, ...(sub === 'unlink' ? { unlink: true } : {}), ...(values.approved ? { approved: values.approved } : {}) };
+          await call<ManagerGoalTaskResponse>('/goal-task', { method: 'POST', body });
           if (sub === 'link') {
-            if (matches.length !== 1) fail(matches.length === 0 ? `no task ${run} in ${projectId}` : `${run} matches ${matches.length} tasks in ${projectId}: give more of its id`);
-            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/tasks`, { method: 'POST', body: { projectId, runId } });
             io.log(`filed [[task:${projectId}/${runId}]] under goal “${goal.title}” (${goal.id}); it left any other goal it was in`);
           } else {
-            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/tasks/${encodeURIComponent(projectId)}/${encodeURIComponent(runId)}`, { method: 'DELETE' });
             io.log(`took ${runId} out of goal “${goal.title}” (${goal.id})`);
           }
           return 0;
