@@ -18,7 +18,7 @@ describe('goal priority context', () => {
       ['task', run('task', 'Investigate retries', { status: 'failed' })],
       ['merged', run('merged', 'Already merged', { pullRequestUrl: 'https://github.com/o/r/pull/9', prEnded: { number: 9, state: 'merged', at } })],
       ['covered', run('covered', 'Check the banner')],
-      ['fixed', run('fixed', 'Landing labels', { status: 'done' })],
+      ['fixed', run('fixed', 'Landing labels', { status: 'done', landing: {status: 'landed', at} })],
       ['finished-pr', run('finished-pr', 'Finished, PR status unresolved', { status: 'done', pullRequestUrl: 'https://github.com/o/r/pull/8' })],
     ])]]);
     const goal: Goal = {

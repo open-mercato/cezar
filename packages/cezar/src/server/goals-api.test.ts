@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { goalReviewReceiptResponseSchema, MANAGER_TURN_TOKEN_HEADER, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { goalDetailResponseSchema, goalListResponseSchema, goalReviewReceiptResponseSchema, MANAGER_TURN_TOKEN_HEADER, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { AgentRunner, AgentRunSpec } from '../core/agent-runner.ts';
 import { ManagerEngine } from '../managers/engine.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -672,8 +672,37 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((detail.body.goal as { itemWork: Record<string, unknown> }).itemWork[itemId]).toMatchObject({ state: 'working', worker: { runId: 'child-1', title: 'Fix the badge' } });
   });
 
+  it('returns the scoped routine queue and historical runs in both goal reads', async () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const prUrl = 'https://github.com/example/sample/pull/42';
+    const goal = goalsStore.create('m1', { title: 'Review requests', kind: 'ongoing' }, at);
+    goalsStore.linkRoutine('m1', goal.id, { kind: 'manager-job', jobId: 'j1' }, at);
+    goalsStore.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'p1', automationId: 'a1' }, at);
+    goalsStore.persistMessage('m1', goal.id, {
+      id: 'old-job', seq: 1, at, kind: 'assistant', turn: 'job', jobId: 'j1',
+      jobStartedTasks: [{ projectId: 'p1', runId: 'first' }], streaming: false, text: '', commands: [],
+    });
+    const first = {
+      id: 'first', title: 'Review PR 42: Agent sign-in', task: '', workflow: 'review-pr', status: 'done',
+      archived: false, steps: [], tokensUsed: 0, createdAt: at, startedByManager: { id: 'm1', name: 'Workspace' },
+      referencedPullRequestUrl: prUrl,
+    } satisfies RunRecord;
+    const second = {
+      ...first, id: 'second', status: 'queued', createdAt: '2026-12-01T11:00:00.000Z',
+      automation: { automationId: 'a1', automationRevision: 1, receiptId: 'launch', event: 'pull_request.review_requested', githubUrl: prUrl },
+    } satisfies RunRecord;
+    projectSources.mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs: [first, second] }]);
+    const list = goalListResponseSchema.parse((await jsonReq('/workspace/managers/m1/goals')).body);
+    const detail = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body);
+    expect(projectSources).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'm1' }), new Set(['p1']));
+    expect(list.goals[0]).toMatchObject({ taskCount: 2, routineItems: [{ state: 'queued', task: { runId: 'second' } }] });
+    expect(detail.goal.routineItems).toEqual(list.goals[0]?.routineItems);
+    expect(detail.tasks.map((task) => task.runId)).toEqual(['second', 'first']);
+    expect(detail.checklistPriorities).toEqual([expect.objectContaining({ title: first.title, done: false, task: { projectId: 'p1', runId: 'second' } })]);
+  });
+
   it('reads an item done once its linked task landed, until the user unticks it', async () => {
-    const runs = [{ id: 'fix', title: 'Fix drafts', task: 't', workflow: 'quick-task', status: 'done', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-12-01T09:00:00.000Z', finishedAt: '2026-12-01T09:30:00.000Z' }] as RunRecord[];
+    const runs = [{ id: 'fix', title: 'Fix drafts', task: 't', workflow: 'quick-task', status: 'done', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-12-01T09:00:00.000Z', finishedAt: '2026-12-01T09:30:00.000Z', landing: { status: 'landed', at: '2026-12-01T09:30:00.000Z' } }] as RunRecord[];
     app = goalsRoutinesRoutes({
       requireManagers: async (_c, next) => { await next(); },
       managerStore,

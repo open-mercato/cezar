@@ -34,7 +34,7 @@ import { uuidv7 } from '@/lib/sid'
 
 import { bounded } from './bounded'
 import { ApiError, cez, unwrap } from './client'
-import { applyGoalMessage, goalQueryKeys } from './goals'
+import { applyGoalChange, applyGoalMessage, goalQueryKeys } from './goals'
 import { cachedAt } from './query-persist'
 
 /**
@@ -478,6 +478,11 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     }
     if (jobMessage || (goalId && (message.kind === 'action' || (message.kind === 'assistant' && message.ask)))) {
       void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefWorkspace(managerId) })
+    }
+    if ((goalId && (message.kind === 'action' ||
+      (message.kind === 'assistant' && (message.ask || message.jobStartedTasks || message.automationReport)))) ||
+      (message.kind === 'assistant' && message.reviewPublishReceipt)) {
+      applyGoalChange(queryClient, JSON.stringify({ managerId }))
     }
     if (message.kind === 'assistant') {
       if (message.streaming) {

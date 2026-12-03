@@ -5,6 +5,7 @@ import {
   sortGoalChecklistItems,
   type Goal,
   type GoalChecklistPriorityItem,
+  type GoalRoutineItem,
   type GoalTaskEntry,
   type TaskState,
 } from '@open-mercato/cezar-contract';
@@ -17,6 +18,7 @@ interface GoalPrioritySource {
   tasks?: readonly GoalTaskEntry[];
   projectRoots?: ReadonlyMap<string, string>;
   prContext?: GoalPrContext;
+  routineItems?: readonly GoalRoutineItem[];
 }
 const taskKey = (task: { projectId: string; runId: string }) => `${task.projectId}/${task.runId}`;
 const openTaskStates = new Set<TaskState>(['waiting_on_you', 'in_progress', 'failed', 'queued']);
@@ -28,6 +30,7 @@ const isReview = (task: GoalTaskEntry) => /review/i.test(task.workflow) || revie
 function checklistRows(
   goal: Goal,
   tasks: readonly GoalTaskEntry[],
+  routineItems: readonly GoalRoutineItem[] = [],
 ): GoalChecklistPriorityItem[] {
   const ticked = goal.checklist?.ticked ?? {};
   const dismissed = goal.checklist?.dismissed ?? {};
@@ -36,7 +39,7 @@ function checklistRows(
   const covered = new Set(mine.flatMap((item) => item.task ? [taskKey(item.task)] : []));
   const groups = new Map<string, GoalTaskEntry[]>();
   for (const task of tasks) {
-    if (task.prNumber === undefined || task.viaItem) continue;
+    if (task.prNumber === undefined || task.viaItem || task.viaRoutine) continue;
     const id = `pr:${task.projectId}#${task.prNumber}`;
     const group = groups.get(id) ?? [];
     group.push(task);
@@ -57,7 +60,7 @@ function checklistRows(
     rows.push({ id, title, done, kind: 'pr', finalRole: 'merge', task: { projectId: main.projectId, runId: main.runId } });
   }
   for (const task of tasks) {
-    if (task.prNumber !== undefined || covered.has(taskKey(task)) || !openTaskStates.has(task.taskState)) continue;
+    if (task.viaRoutine || task.prNumber !== undefined || covered.has(taskKey(task)) || !openTaskStates.has(task.taskState)) continue;
     const id = `task:${taskKey(task)}`;
     const title = goalChecklistTitle([task.taskOutcome, task.title, goal.title]);
     const finalRole = goalChecklistFinalRole(task);
@@ -66,11 +69,13 @@ function checklistRows(
   for (const gap of goal.checklist?.gaps ?? []) {
     const id = `gap:${gap.id}`;
     const linked = gap.taskRef && byRun.get(taskKey(gap.taskRef));
-    const status = linked?.prStatus;
-    const done = linked?.taskState === 'done' || ((status === 'merged' || status === 'closed') && (linked?.taskState === 'failed' || linked?.taskState === 'waiting_on_you'));
+    const done = linked?.landed === true;
     rows.push({ id, title: gap.title, done: ticked[id] ?? done, kind: 'gap', ...(gap.taskRef ? { task: { projectId: gap.taskRef.projectId, runId: gap.taskRef.runId } } : {}) });
   }
-  return [...rows, ...mine].filter((row) => !dismissed[row.id]).map((row) => {
+  const routineRows: GoalChecklistPriorityItem[] = routineItems.map((item) => ({
+    id: item.id, title: item.title, done: item.state === 'done', task: item.task,
+  }));
+  return [...rows, ...mine, ...routineRows].filter((row) => !dismissed[row.id]).map((row) => {
     if (row.kind === 'pr' || row.kind === 'task') return row;
     const finalRole = goalChecklistFinalRole(row);
     return finalRole ? { ...row, finalRole } : row;
@@ -89,7 +94,7 @@ export function goalChecklistPriorities(
 ): GoalChecklistPriorityItem[] {
   const context = source.prContext ?? (source.projectRoots && cachedGoalPrContext(source.projectRoots));
   const shown = withLandedChecklist(goal, runs, context);
-  const rows = checklistRows(shown, source.tasks ?? resolveGoalTasks(shown, runs, context));
+  const rows = checklistRows(shown, source.tasks ?? resolveGoalTasks(shown, runs, context), source.routineItems);
   return [
     ...sortGoalChecklistItems(rows.filter((item) => !item.done), goal.checklistOrder),
     ...rows.filter((item) => item.done && item.kind === undefined),

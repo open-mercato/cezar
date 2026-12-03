@@ -175,10 +175,10 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
 })
 
 describe('GoalWhatsLeftControl', () => {
-  it('omits the checklist on recurring goals', () => {
+  it('shows the checklist on recurring goals', () => {
     renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [task({ taskState: 'in_progress' })] })
     expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeTruthy()
-    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toContain('1 left')
   })
 
   it('says "Nothing left" and marks the goal done cleanly', () => {

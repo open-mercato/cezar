@@ -63,7 +63,7 @@ import {
   MERGE_PROPOSALS_OFF_RESULT,
   supersedingPrEnd,
 } from '@open-mercato/cezar-contract';
-import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
+import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, GoalTaskRef, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
 import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
@@ -2708,9 +2708,9 @@ export class ManagerEngine {
   }
 
   /** Files the task under `goal`; a line for the agent when it could not. */
-  private fileUnderGoal(id: string, goal: Goal | undefined, projectId: string, runId: string): string | undefined {
+  private fileUnderGoal(id: string, goal: Goal | undefined, projectId: string, runId: string, job?: GoalTaskRef['job']): string | undefined {
     if (!goal || !this.deps.goalsStore) return undefined;
-    const linked = this.deps.goalsStore.linkTask(id, goal.id, { projectId, runId }, this.iso());
+    const linked = this.deps.goalsStore.linkTask(id, goal.id, { projectId, runId }, this.iso(), job);
     if (!linked) return `not filed under goal ${goal.id}: it is gone`;
     if ('error' in linked) return `not filed under goal “${goal.title}”: ${linked.error}`;
     return undefined;
@@ -4202,8 +4202,9 @@ export class ManagerEngine {
     const goal = fileInGoal ? this.taskGoal(id, input) : undefined;
     if (goal && 'error' in goal) return goal;
     /** Files the task under the turn's goal; the response names the goal, or why it was not filed. */
-    const filed = (runId: string, notice?: string): Pick<ManagerCreateTaskResponse, 'goal' | 'notice'> => {
-      const missed = this.fileUnderGoal(id, goal, input.projectId, runId);
+    const filed = (runId: string, notice?: string, requestedAt?: string): Pick<ManagerCreateTaskResponse, 'goal' | 'notice'> => {
+      const job = jobTurn?.jobId && jobTurn.goalId === goal?.id && requestedAt ? { id: jobTurn.jobId, requestedAt } : undefined;
+      const missed = this.fileUnderGoal(id, goal, input.projectId, runId, job);
       const said = [notice, missed].filter(Boolean).join('; ');
       return { ...(goal && !missed ? { goal: { id: goal.id, title: goal.title } } : {}), ...(said ? { notice: said } : {}) };
     };
@@ -4386,6 +4387,7 @@ export class ManagerEngine {
         ? findExistingPrTask(scope.source?.runs() ?? [], prTask.prNumber, prTask.kind, readOnly)
         : undefined;
       if (prTask && existing) {
+        const requestedAt = this.iso();
         const msgBody = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
         const runPath = `${prefix}/runs/${encodeURIComponent(existing.id)}`;
         const delivered = await this.forward(`${runPath}/messages`, { method: 'POST', body: msgBody });
@@ -4410,7 +4412,7 @@ export class ManagerEngine {
             projectId: input.projectId,
             runId: existing.id,
             ...(forward ? { forwarded: forward.forwarded } : {}),
-            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`),
+            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`, requestedAt),
           };
         }
       }
@@ -4458,7 +4460,7 @@ export class ManagerEngine {
       projectId: input.projectId,
       runId: run.id,
       ...(forward ? { forwarded: forward.forwarded } : {}),
-      ...filed(run.id, [dispatchIgnored && `dispatch ignored: ${input.projectId} runs tasks in place`, effortNote].filter(Boolean).join('; ') || undefined),
+      ...filed(run.id, [dispatchIgnored && `dispatch ignored: ${input.projectId} runs tasks in place`, effortNote].filter(Boolean).join('; ') || undefined, followedAt),
       agent: {
         runner: choice.chosen.runner,
         ...(choice.chosen.agentProfile !== undefined ? { agentProfile: choice.chosen.agentProfile } : {}),

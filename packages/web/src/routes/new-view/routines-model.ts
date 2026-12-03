@@ -353,10 +353,11 @@ const RESULT_WORDS = {
   'pr-merged': { label: 'PR', verb: 'merged' },
   'issue-fixed': { label: 'issue', verb: 'fixed' },
   'alert-handled': { label: 'alert', verb: 'handled' },
+  'review-posted': { label: 'review', verb: 'posted' },
 } as const
 
 export function resultSummary(results: readonly RoutineResult[]): string {
-  const counts = { 'pr-merged': 0, 'issue-fixed': 0, 'alert-handled': 0 }
+  const counts = { 'pr-merged': 0, 'issue-fixed': 0, 'alert-handled': 0, 'review-posted': 0 }
   for (const result of results) counts[result.kind]++
   return (Object.keys(counts) as Array<RoutineResult['kind']>).flatMap((kind) => {
     const count = counts[kind]

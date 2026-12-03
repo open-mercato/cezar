@@ -53,6 +53,8 @@ export const goalTaskRefSchema = z.object({
   projectId: boundedId,
   runId: boundedId,
   linkedAt: z.string(),
+  /** Latest successful create or continuation from a manager job serving this goal. */
+  job: z.object({ id: z.string().min(1).max(64), requestedAt: z.string() }).optional(),
 });
 export type GoalTaskRef = z.infer<typeof goalTaskRefSchema>;
 
@@ -245,6 +247,24 @@ export const goalItemWorkSchema = z.object({
 });
 export type GoalItemWork = z.infer<typeof goalItemWorkSchema>;
 
+export const goalRoutineItemSchema = z.object({
+  id: goalChecklistRowIdSchema,
+  title: z.string(),
+  task: goalChecklistItemTaskSchema,
+  state: z.enum(['queued', 'working', 'awaiting-you', 'unconfirmed', 'done', 'failed']),
+  subject: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('pr'), number: z.number().int().positive(), url: z.url({ protocol: /^https?$/ }).optional() }),
+    z.object({ kind: z.literal('issue'), label: z.string(), url: z.url({ protocol: /^https?$/ }).optional() }),
+  ]).optional(),
+  decision: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('goal-message'), messageId: z.string() }),
+    z.object({ kind: z.literal('task-question'), requestId: z.string() }),
+    z.object({ kind: z.literal('task-reply') }),
+  ]).optional(),
+  resultUrl: z.url({ protocol: /^https?$/ }).optional(),
+});
+export type GoalRoutineItem = z.infer<typeof goalRoutineItemSchema>;
+
 /** A goal plus derived counts and effective settings for lists and headers. */
 export const goalSummarySchema = goalSchema.extend({
   taskCount: z.number().int().min(0),
@@ -255,6 +275,8 @@ export const goalSummarySchema = goalSchema.extend({
   effectiveMergeProposals: mergeProposalsModeSchema,
   /** Per checklist item (`checklist.mine`), keyed by item id. */
   itemWork: z.record(z.string(), goalItemWorkSchema).optional(),
+  /** One checklist row per identified routine subject, backed by durable launch and result evidence. */
+  routineItems: z.array(goalRoutineItemSchema).optional(),
 });
 export type GoalSummary = z.infer<typeof goalSummarySchema>;
 
@@ -267,6 +289,8 @@ export const goalTaskEntrySchema = z.object({
   status: runStatusSchema,
   taskState: taskStateSchema,
   workflow: z.string(),
+  viaRoutine: z.literal(true).optional(),
+  landed: z.literal(true).optional(),
   branch: z.string().optional(),
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),

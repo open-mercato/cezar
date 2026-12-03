@@ -429,7 +429,7 @@ function ItemGroups({ groups, selected, indented }: { groups: readonly RailItemG
  */
 export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode, onHide, className, routines, selected, mergeLinks, checklist, isItemLinked, inert }: {
   tasks: readonly GoalTask[]
-  /** The goal's checklist (`GoalChecklistSection`), first in the panel; absent for a recurring goal. */
+  /** The goal's checklist (`GoalChecklistSection`), first in the panel. */
   checklist?: React.ReactNode
   /** A task a checklist item shows: left out of the list below it. */
   isItemLinked?: (task: GoalTask) => boolean
