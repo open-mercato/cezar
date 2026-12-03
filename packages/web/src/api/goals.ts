@@ -466,7 +466,11 @@ export function useGoalDetail(managerId: string | undefined, goalId: string | un
   return useQuery(goalDetailQuery(managerId, goalId))
 }
 
-export function useGoalMemory(managerId: string | undefined, goalId: string | undefined) {
+export function useGoalMemory(
+  managerId: string | undefined,
+  goalId: string | undefined,
+  options?: { staleTime: number },
+) {
   return useQuery({
     queryKey:
       managerId && goalId
@@ -474,6 +478,7 @@ export function useGoalMemory(managerId: string | undefined, goalId: string | un
         : ['workspace', 'managers', 'none', 'goals', 'none', 'memory'],
     queryFn: ({ signal }) => getGoalMemory(managerId!, goalId!, { signal }),
     enabled: Boolean(managerId && goalId),
+    ...options,
   })
 }
 
