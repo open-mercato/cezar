@@ -38,7 +38,14 @@ import {
   type PrivateMcpServer,
 } from '../core/private-mcp.ts';
 import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
-import { describeReaped, reapTaskProcesses, taskProcessReapEnabled, taskProcessTags } from '../core/task-processes.ts';
+import {
+  describeReaped,
+  primeInstanceTag,
+  reapTaskProcesses,
+  restartPredecessorPid,
+  taskProcessReapEnabled,
+  taskProcessTags,
+} from '../core/task-processes.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
@@ -2928,6 +2935,8 @@ export class RunManager {
    * Call once, before the server starts taking requests.
    */
   async recover(): Promise<void> {
+    // Before any agent spawns: its CEZ_INSTANCE_START tag needs this process's start token.
+    await primeInstanceTag();
     await this.lifecycle.reconcile();
     this.noteDeferredLostInRestart();
     const live = this.store
@@ -3384,6 +3393,8 @@ export class RunManager {
     const reaped = await reapTaskProcesses({
       match: (id) => ids.has(id),
       stillSettled: (id) => !this.active.has(id),
+      // The self-update predecessor is still exiting; an untagged orphan is an older cezar's agent.
+      ownership: { predecessorPid: restartPredecessorPid(), legacyTaskIds: liveIds },
     }).catch(() => []);
     for (const runId of ids) {
       const mine = reaped.filter((p) => p.taskId === runId);
@@ -3392,7 +3403,7 @@ export class RunManager {
         type: 'lifecycle',
         message: liveIds.has(runId)
           ? `stopped ${describeReaped(mine)} — left running by the previous cezar process; stopped before resuming so two sessions never share the worktree`
-          : `stopped ${describeReaped(mine)} — left running by a settled task (found at startup)`,
+          : `stopped ${describeReaped(mine)} — left running by a task that was not running (found at startup)`,
       });
     }
   }
