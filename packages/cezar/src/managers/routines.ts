@@ -474,15 +474,14 @@ export function buildWorkspaceRoutines(params: {
       };
     });
 
+    // Mirrors the engine's `jobDueAt`: a job that never ran is due now, unless a reactivation holds it back.
+    const every = job.everyMinutes * 60_000;
+    const activeSince = manager.activeSince ? Date.parse(manager.activeSince) || 0 : 0;
     const nextRunAt =
       job.enabled && !manager.inactive
-        ? new Date(
-            Math.max(
-              job.lastRunAt ? Date.parse(job.lastRunAt) || nowMs : nowMs,
-              manager.activeSince ? Date.parse(manager.activeSince) || 0 : 0,
-            ) +
-              job.everyMinutes * 60_000,
-          ).toISOString()
+        ? new Date(job.lastRunAt
+          ? Math.max(Date.parse(job.lastRunAt) || nowMs, activeSince) + every
+          : Math.max(nowMs, activeSince ? activeSince + every : 0)).toISOString()
         : undefined;
 
     routines.push({
