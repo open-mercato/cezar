@@ -318,7 +318,7 @@ describe('the question in the reply box', () => {
     expect(document.getElementById('decision-q1')).toBeTruthy()
 
     const sends = mocks.send.mock.calls.length
-    fireEvent.click(screen.getByRole('button', { name: 'Skip', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }))
     expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q2')
     fireEvent.click(screen.getByRole('button', { name: 'Previous question' }))
     expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q1')
