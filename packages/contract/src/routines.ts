@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { automationEventSchema, automationKindSchema } from './automations.ts';
 import { automationScheduleSchema } from './automation-schedule.ts';
 import { trackerAutomationEventSchema } from './tracker.ts';
-import { goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
+import { goalChecklistPriorityItemSchema, goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
 
 /**
  * Routine read model over existing manager jobs and project automations (no storage rewrite).
@@ -171,5 +171,6 @@ export const goalDetailResponseSchema = z.object({
   goal: goalSummarySchema,
   tasks: z.array(goalTaskEntrySchema),
   routines: z.array(routineSchema),
+  checklistPriorities: z.array(goalChecklistPriorityItemSchema).optional(),
 });
 export type GoalDetailResponse = z.infer<typeof goalDetailResponseSchema>;

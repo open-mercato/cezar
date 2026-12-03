@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
+  GOAL_CHECKLIST_ORDER_MAX,
   MANAGER_MEMORY_LIMITS,
   goalSchema,
   managerMessageSchema,
@@ -285,6 +286,40 @@ export class GoalsStore {
         return updated;
       }),
     );
+    return updated;
+  }
+
+  /** Replace the submitted open rows' ranks, retaining slots for rows omitted from the request. */
+  reorderChecklist(
+    managerId: string,
+    goalId: string,
+    order: readonly string[],
+    openIdsOf: (goal: Goal) => ReadonlySet<string>,
+    at: string,
+  ): Goal | 'done' | undefined {
+    let updated: Goal | 'done' | undefined;
+    this.mutate(managerId, (goals) => goals.map((goal) => {
+      if (goal.id !== goalId) return goal;
+      if (goal.status === 'done') {
+        updated = 'done';
+        return goal;
+      }
+      const open = openIdsOf(goal);
+      const requested = order.filter((id) => open.has(id));
+      if (requested.length < 2) {
+        updated = goal;
+        return goal;
+      }
+      const submitted = new Set(requested);
+      const ranked = [...new Set([...(goal.checklistOrder ?? []), ...requested])];
+      // Old derived ids can accumulate on a long-lived goal. Keep current open ranks if space runs out.
+      const excess = ranked.length - GOAL_CHECKLIST_ORDER_MAX;
+      const retired = excess > 0 ? new Set(ranked.filter((id) => !open.has(id)).slice(0, excess)) : undefined;
+      let index = 0;
+      const next = ranked.filter((id) => !retired?.has(id)).map((id) => submitted.has(id) ? requested[index++]! : id);
+      updated = { ...goal, checklistOrder: next, updatedAt: at };
+      return updated;
+    }));
     return updated;
   }
 

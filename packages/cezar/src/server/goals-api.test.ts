@@ -314,6 +314,69 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((await jsonReq(`${base}/${item.id}`, { method: 'DELETE' })).status).toBe(404);
   });
 
+  it('reorders the current mixed checklist without reviving or overwriting rows edited while reading projects', async () => {
+    const at = '2026-12-01T10:00:00Z';
+    const goal = goalsStore.create('m1', { title: 'Ship it' }, at);
+    const path = `/workspace/managers/m1/goals/${goal.id}`;
+    goalsStore.update('m1', goal.id, { checklist: { gaps: [{ id: 'release', title: 'Release notes' }] } }, at);
+    const first = goalsStore.addChecklistItem('m1', goal.id, { title: 'Check the release', addedBy: 'user' }, at);
+    const closing = goalsStore.addChecklistItem('m1', goal.id, { title: 'Update docs', addedBy: 'manager' }, at);
+    if (!first || 'error' in first || !closing || 'error' in closing) throw new Error('test items were not added');
+    const run = { workflow: 'quick-task', task: 't', status: 'running', archived: false, steps: [], tokensUsed: 0, createdAt: at } as const;
+    const runs: RunRecord[] = [
+      { ...run, steps: [], id: 'impl', title: 'Implement release', pullRequestUrl: 'https://github.com/o/r/pull/42' },
+      { ...run, steps: [], id: 'check', title: 'Check release' },
+    ];
+    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'impl' }, at);
+    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'check' }, at);
+    const sources = [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }];
+    projectSources.mockResolvedValue(sources);
+    expect((await jsonReq(path)).body).not.toHaveProperty('checklistPriorities');
+    projectSources.mockImplementationOnce(async () => {
+      goalsStore.addChecklistItem('m1', goal.id, { title: 'Concurrent addition' }, at);
+      goalsStore.updateChecklistItem('m1', goal.id, closing.item.id, { done: true, by: 'manager' }, at);
+      return sources;
+    });
+    const order = ['gap:release', first.item.id, 'task:p1/check', 'pr:p1#42'];
+    const reordered = await app.request(`${path}/checklist-order`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ order: [closing.item.id, ...order, 'gap:removed'] }),
+    });
+    expect(reordered.status).toBe(200);
+    expect(await reordered.json()).toMatchObject({ goal: { checklistOrder: order } });
+    const detail = await jsonReq(path);
+    expect(detail.body.checklistPriorities).toEqual([
+      expect.objectContaining({ id: 'gap:release', kind: 'gap' }),
+      expect.objectContaining({ id: first.item.id, addedBy: 'user' }),
+      expect.objectContaining({ id: 'task:p1/check', kind: 'task' }),
+      expect.objectContaining({ id: 'pr:p1#42', kind: 'pr' }),
+      expect.objectContaining({ title: 'Concurrent addition', done: false }),
+      expect.objectContaining({ id: closing.item.id, done: true, doneBy: 'manager' }),
+    ]);
+  });
+
+  it('refuses malformed orders, an ended manager turn, a watch that starts during resolution, and a done goal', async () => {
+    const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const path = `/workspace/managers/m1/goals/${goal.id}`;
+    const write = (order: string[], token?: string) => jsonReq(`${path}/checklist-order`, { method: 'PATCH', body: { order }, ...(token ? { token } : {}) });
+    const order = ['gap:a', 'gap:b'];
+    expect((await write(['gap:a', 'gap:a'])).status).toBe(400);
+    expect((await write(['gap:a'])).status).toBe(400);
+    expect((await write(['gap:a', 'x'.repeat(407)])).status).toBe(400);
+    goalWriteRefusal.mockReturnValueOnce({ error: 'the manager turn ended', status: 403 });
+    expect(await write(order, 'old-token')).toMatchObject({ status: 403 });
+    expect(goalWriteRefusal).toHaveBeenLastCalledWith('m1', 'old-token');
+    projectSources.mockImplementationOnce(async () => {
+      goalWriteRefusal.mockReturnValueOnce({ error: 'a watch check is running', status: 409 });
+      return [];
+    });
+    expect(await write(order)).toEqual({ status: 409, body: { error: 'a watch check is running' } });
+    expect(goalsStore.get('m1', goal.id)).not.toHaveProperty('checklistOrder');
+    expect((await jsonReq(`${path}/done`, { method: 'POST', body: {} })).status).toBe(200);
+    expect(await write(order)).toEqual({ status: 409, body: { error: 'a done goal has no open checklist to reorder' } });
+  });
+
   it('lets a task link items of its own goal to a child of its tree, and nothing else', async () => {
     const base = { workflow: 'quick-task', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-12-01T09:00:00.000Z' };
     const runs = [

@@ -124,6 +124,32 @@ export const goalChecklistSchema = z.object({
 });
 export type GoalChecklist = z.infer<typeof goalChecklistSchema>;
 
+// `task:` plus the two bounded project/run ids and their separator is the longest derived id.
+const goalChecklistRowIdSchema = z.string().min(1).max(406);
+export const GOAL_CHECKLIST_ORDER_MAX = 4096;
+const goalChecklistOrderSchema = z.array(goalChecklistRowIdSchema).max(GOAL_CHECKLIST_ORDER_MAX);
+
+/** `PATCH …/goals/:goalId/checklist-order`: the open row ids as ordered by the user. */
+export const reorderGoalChecklistInputSchema = z.strictObject({
+  order: goalChecklistOrderSchema.min(2).refine((ids) => new Set(ids).size === ids.length, 'Duplicate checklist row id'),
+});
+export type ReorderGoalChecklistInput = z.infer<typeof reorderGoalChecklistInputSchema>;
+
+/** The goal manager's read-only list uses the stored item shape and identifies derived rows. */
+export const goalChecklistPriorityItemSchema = goalChecklistUserItemSchema.extend({
+  id: goalChecklistRowIdSchema,
+  title: z.string(),
+  kind: z.enum(['pr', 'task', 'gap']).optional(),
+});
+export type GoalChecklistPriorityItem = z.infer<typeof goalChecklistPriorityItemSchema>;
+
+/** Rank only rows the caller actually has. Stable sort keeps the default order among unranked rows. */
+export function sortGoalChecklistItems<T extends { id: string }>(items: readonly T[], order?: readonly string[]): T[] {
+  if (!order?.length) return [...items];
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return [...items].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length));
+}
+
 /** An approved handoff (#uc=handoff): the goal and task it started in another workspace. */
 export const goalHandoffSchema = z.object({
   workspaceId: managerIdParam,
@@ -160,6 +186,8 @@ export const goalSchema = z.object({
   projects: z.array(boundedId).max(200).optional(),
   settings: goalSettingsSchema.optional(),
   checklist: goalChecklistSchema.optional(),
+  /** Ranks checklist row ids independently of the rows and their completion state. */
+  checklistOrder: goalChecklistOrderSchema.optional().catch(undefined),
   taskRefs: z.array(goalTaskRefSchema).max(2000),
   routineRefs: z.array(goalRoutineRefSchema).max(500),
   /** Fixes this goal handed to another workspace; shown as handed off until their task finishes. */
