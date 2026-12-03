@@ -58,8 +58,9 @@ export const TASK_MENU_GROUPS: readonly { id: TaskMenuGroup; heading: string }[]
   { id: 'task', heading: 'Task' },
 ]
 
-export function menuGroupOf(command: Pick<TaskCommand, 'id' | 'group' | 'hidden'>): TaskMenuGroup | null {
+export function menuGroupOf(command: Pick<TaskCommand, 'id' | 'group' | 'hidden'>, showNotes = false): TaskMenuGroup | null {
   if (command.hidden) return null
+  if (showNotes && command.id === 'view:notes') return 'actions'
   // The task itself — kept, archived, deleted — closes the menu, Delete last.
   if (command.id === 'archive' || command.id === 'delete') return 'task'
   // The takeover command lives with the actions: it is how a reader takes the task over.
@@ -76,10 +77,10 @@ export const PHONE_ONLY_MENU_COMMANDS: ReadonlySet<string> = new Set(['open:term
 
 /** `commands` as the ⋯ menu lists them: the three groups in order, each in the palette's order,
  *  empty groups dropped. */
-export function taskMenuGroups(commands: readonly TaskCommand[]): { id: TaskMenuGroup; heading: string; commands: TaskCommand[] }[] {
+export function taskMenuGroups(commands: readonly TaskCommand[], showNotes = false): { id: TaskMenuGroup; heading: string; commands: TaskCommand[] }[] {
   return TASK_MENU_GROUPS.map((group) => ({
     ...group,
-    commands: commands.filter((command) => menuGroupOf(command) === group.id),
+    commands: commands.filter((command) => menuGroupOf(command, showNotes) === group.id),
   })).filter((group) => group.commands.length > 0)
 }
 
@@ -136,6 +137,8 @@ export interface TaskCommandHandlers {
   gitAction: (id: GitActionId) => void
   openIn: (targetId: string) => void
   navigate: (to: string) => void
+  /** The New View task's existing Notes destination. Classic uses its scoped route. */
+  openNotes?: () => void
   openUrl: (url: string) => void
   copy: (text: string, what: string) => void
 }
@@ -151,6 +154,8 @@ export interface TaskCommandInput {
   /** Present only when `run` is the task on screen. */
   workspace: TaskWorkspaceBridge | null
   terminalAvailable: boolean
+  /** Whether Notes participates in positional tab shortcuts. */
+  notesTab?: boolean
   openChoices: readonly OpenInChoice[]
   /** The task's own PR, when it has one. */
   prUrl?: string
@@ -171,7 +176,7 @@ export function buildTaskCommands(input: TaskCommandInput, on: TaskCommandHandle
     ...openCommands(input, on),
     ...copyCommands(input, on),
   ]
-  const strip = stripEntries(stripViews(input.run, input.workspace, input.terminalAvailable))
+  const strip = stripEntries(stripViews(input.run, input.workspace, input.terminalAvailable), input.notesTab)
   return [...commands, ...tabCommands(strip, commands)]
 }
 
@@ -331,14 +336,14 @@ function gitCommands({ run, git, gitPending, prUrl }: TaskCommandInput, on: Task
 }
 
 /** On screen, views switch the workspace's columns; for another task they navigate to its route. */
-function viewCommands({ run, workspace, terminalAvailable }: TaskCommandInput, on: TaskCommandHandlers): TaskCommand[] {
+function viewCommands({ run, workspace, terminalAvailable, notesTab }: TaskCommandInput, on: TaskCommandHandlers): TaskCommand[] {
   const base = `/tasks/${run.id}`
   const views = stripViews(run, workspace, terminalAvailable)
   // A tab's number is its place on the row, Notes included (`stripTabs`).
-  const tabs = stripTabs(views)
+  const tabs = stripTabs(views, notesTab)
   const shortcutOf = (tab: ViewId | 'notes') => {
     const at = tabs.indexOf(tab)
-    return workspace && at < 9 ? { shortcut: String(at + 1) } : {}
+    return workspace && at >= 0 && at < 9 ? { shortcut: String(at + 1) } : {}
   }
   const commands: TaskCommand[] = views.map((view) => {
     const Icon = VIEW_ICONS[view]
@@ -361,7 +366,7 @@ function viewCommands({ run, workspace, terminalAvailable }: TaskCommandInput, o
     icon: icon(NotebookTextIcon),
     keywords: ['view', 'handoff'],
     ...shortcutOf('notes'),
-    perform: () => on.navigate(`${base}/notes`),
+    perform: on.openNotes ?? (() => on.navigate(`${base}/notes`)),
   })
   return commands
 }
