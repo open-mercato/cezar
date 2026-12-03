@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 
 import { TaskStateDot } from '@/components/task-state-dot'
-import { taskStateText } from '@/lib/task-state'
+import { taskStateMeta, taskStateText } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
@@ -29,6 +29,14 @@ function workerTask(worker: NonNullable<NonNullable<WhatsLeftItem['work']>['work
 }
 const keyOf = (task: { projectId: string; runId: string }) => `${task.projectId}/${task.runId}`
 
+/** The task the row points to, including the worker while it is still missing from the list. */
+export function directItemTask(item: WhatsLeftItem, tasks: readonly GoalTask[]): GoalTask | undefined {
+  const key = item.task ? keyOf(item.task) : item.id.startsWith('task:') ? item.id.slice('task:'.length) : undefined
+  if (!key) return undefined
+  const worker = item.work?.worker
+  return tasks.find((task) => keyOf(task) === key) ?? (worker && keyOf(worker) === key ? workerTask(worker) : undefined)
+}
+
 /**
  * The tasks doing an item's work, linked task first: its own task (or the PR's / gap's task), the
  * tasks that task dispatched (`itemWork.children`), and any goal task naming the item.
@@ -39,10 +47,7 @@ export function itemTasks(item: WhatsLeftItem, tasks: readonly GoalTask[]): Goal
   const add = (task: GoalTask | undefined) => {
     if (task && !out.has(keyOf(task))) out.set(keyOf(task), task)
   }
-  if (item.task) {
-    const worker = item.work?.worker
-    add(byKey.get(keyOf(item.task)) ?? (worker && keyOf(worker) === keyOf(item.task) ? workerTask(worker) : undefined))
-  }
+  if (item.task) add(directItemTask(item, tasks))
   if (item.id.startsWith('task:')) add(byKey.get(item.id.slice('task:'.length)))
   if (item.id.startsWith('pr:')) {
     const prKey = item.id.slice('pr:'.length)
@@ -53,8 +58,8 @@ export function itemTasks(item: WhatsLeftItem, tasks: readonly GoalTask[]): Goal
   return [...out.values()]
 }
 
-/** One task under an item: its state dot and short title, opening it in the goal. */
-function ItemTaskChip({ task, scope, onNavigate }: { task: GoalTask; scope?: GoalScope | null; onNavigate?: () => void }) {
+/** One task under an item, opening it in the goal. */
+export function ItemTaskChip({ task, scope, onNavigate, showState = false }: { task: GoalTask; scope?: GoalScope | null; onNavigate?: (() => void) | undefined; showState?: boolean }) {
   const href = scope ? goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId) : newViewTaskPath(task.projectId, task.runId)
   // The dot is decorative inside a link; its state word rides the link's name and tooltip.
   const label = `${task.title} · ${taskStateText(task.taskState)}`
@@ -64,11 +69,11 @@ function ItemTaskChip({ task, scope, onNavigate }: { task: GoalTask; scope?: Goa
       onClick={onNavigate}
       title={label}
       aria-label={label}
-      data-slot="goal-item-task"
+      data-slot={showState ? 'goal-checklist-task' : 'goal-item-task'}
       className="inline-flex h-5 max-w-[12rem] min-w-0 items-center gap-1 rounded border border-border bg-background px-1.5 text-label text-foreground hover:bg-muted pointer-coarse:h-7"
     >
       <TaskStateDot state={task.taskState} decorative />
-      <span className="truncate">{task.title}</span>
+      <span className="truncate">{showState ? taskStateMeta(task.taskState).label : task.title}</span>
     </Link>
   )
 }
