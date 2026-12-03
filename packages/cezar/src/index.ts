@@ -9,7 +9,7 @@ import { webhooksEnabled } from './webhooks/service.ts';
 import { allocateProjectSlug, listProjects, shouldRegisterProject } from './workspace/projects.ts';
 import { listServerInstances as webhookServerInstances } from './server-install/state.ts';
 import { parseArgs } from 'node:util';
-import { readLoginShellPath, spawn, spawnWindowsBrowser } from './core/process-launch.ts';
+import { readLoginShellPath, spawn, windowsStartCommand } from './core/process-launch.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1145,9 +1145,10 @@ function readOwnVersion(): string {
 
 function openUrl(url: string): void {
   try {
-    const child = process.platform === 'win32'
-      ? spawnWindowsBrowser(url)
-      : spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore', detached: true });
+    const [cmd, args, options] = process.platform === 'win32'
+      ? windowsStartCommand(url)
+      : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore', detached: true }] as const;
+    const child = spawn(cmd, args, options);
     // A missing opener (e.g. no `xdg-open` on a headless Linux VPS) surfaces
     // asynchronously as an 'error' event, NOT a synchronous throw — without a
     // listener Node promotes it to an unhandled error and hard-crashes the whole
