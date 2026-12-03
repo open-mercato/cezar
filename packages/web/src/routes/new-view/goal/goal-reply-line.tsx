@@ -3,6 +3,8 @@ import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-r
 import { useContext, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
+import { cn } from '@/lib/utils'
+
 import { useManagerChat } from '@/api/managers'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ReferenceChip } from '@/components/reference-chip'
@@ -14,11 +16,13 @@ import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import type { ManagerMessage } from '@open-mercato/cezar-api-client'
+import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalTask, SplitAnswer } from './goal-data'
-import { DraftsMissing, draftsCandidates, knownDrafts, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
+import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDrafts, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
+import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
@@ -283,6 +287,82 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
   )
 }
 
+function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question: Assistant) => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      disabled={busy}
+      data-slot="goal-ask-skip"
+      title="Close this question; the manager decides without you"
+      onClick={() => {
+        setBusy(true)
+        void onSkip(decision).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+      }}
+    >
+      Skip
+    </Button>
+  )
+}
+
+/**
+ * A card that carries its drafts. Revise sends notes to the task that drafted them (the manager when
+ * none is named), and the task's re-asked card with the new drafts takes this one's place in the
+ * reply box: answered there, it posts, and this card closes with that answer.
+ */
+function PreviewAsk({ decision, ask, ownerId, onAnswerAsk, onAskManager }: {
+  decision: Assistant
+  ask: NonNullable<Assistant['ask']>
+  ownerId: string
+  onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
+  onAskManager: (text: string) => Promise<unknown>
+}) {
+  const queryClient = useQueryClient()
+  const task = draftingTask(ask)
+  const versionKey = `${ownerId}:${ask.id ?? decision.id}`
+  const mark = useReviseMark(versionKey)
+  const open = useQuestions(Boolean(task)).data?.open
+  // The task's own card with the drafts (what a revise must re-ask on), and its newer copy once revised.
+  const taskCard = arrivedCard(open, task)
+  const reasked = mark && task ? arrivedCard(open, task, decision.at) : undefined
+  const publish = Boolean((reasked?.preview ?? ask.preview)?.items?.length)
+  const send = async (text: string) => {
+    try {
+      if (reasked && task) {
+        settleQuestion(queryClient, await answerQuestion(reasked.key, text))
+        await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+      } else {
+        await onAnswerAsk(decision, text)
+      }
+      return undefined
+    } catch (error) {
+      return errorText(error)
+    }
+  }
+  const revise = publish ? {
+    askId: reasked?.cardId ?? taskCard?.cardId ?? ask.id ?? decision.id,
+    send: (text: string) => (task ? continueExistingPrRun(task.projectId, task.runId, text) : onAskManager(text)),
+  } : undefined
+  const shown = reasked
+    ? { id: reasked.cardId ?? reasked.key, questions: reasked.questions, ...(reasked.preview ? { preview: reasked.preview } : {}) }
+    : { id: decision.id, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) }
+  return (
+    <ManagerAskText ask={reasked ?? ask}>
+      <AskForm
+        ask={shown}
+        ownerId={ownerId}
+        delivery={{ mode: 'live', isPending: false, send }}
+        asker="Your decision"
+        framed={false}
+        versionKey={versionKey}
+        revise={revise}
+        reviseTarget={task ? <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} /> : 'the manager'}
+      />
+    </ManagerAskText>
+  )
+}
+
 /**
  * The goal's reply line (prototype `responseArea`, restored 3 Dec): while a question or approval is
  * open, the reply box IS that question: its label and "1 of N", the pull request for a merge, the
@@ -313,6 +393,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   let buttons: ReactNode = null
   let send: (text: string) => Promise<unknown> = onSend
   let input: ReactNode = undefined
+  let skip: ReactNode = null
   if (decision.kind === 'assistant' && decision.ask) {
     const ask = decision.ask
     send = (text) => onAnswerAsk(decision, text)
@@ -321,17 +402,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} tasks={tasks} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} />
       input = null
     } else {
-      buttons = (
-        <ManagerAskText ask={ask}>
-          <AskForm
-            ask={{ id: decision.id, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) }}
-            ownerId={ownerId}
-            delivery={{ mode: 'live', isPending: false, send: async (text: string) => { try { await onAnswerAsk(decision, text); return undefined } catch (error) { return errorText(error) } } }}
-            asker="Your decision"
-            framed={false}
-          />
-        </ManagerAskText>
-      )
+      buttons = <PreviewAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} />
+      if (onSkipAsk) skip = <SkipAsk decision={decision} onSkip={onSkipAsk} />
     }
   } else if (decision.kind === 'action') {
     const action = decision.action
@@ -365,8 +437,10 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       buttons = <ApprovalButtons decision={decision} onDecide={onDecide} />
     }
   }
+  // A publishing card shows every draft: it may grow up to the top of the chat, which scrolls above it.
+  const publish = decision.kind === 'assistant' && Boolean(decision.ask?.preview?.items?.length)
   const body = (
-    <div data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} className="flex max-h-[60dvh] flex-col overflow-y-auto overscroll-contain rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
+    <div data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className={cn('flex min-h-0 flex-col overflow-y-auto overscroll-contain rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5', !publish && 'max-h-[60dvh]')}>
       <div className="mb-[3px] flex items-center justify-between gap-2.5">
         <p className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
         {/* Top right, a quiet way to the switch, never a one-click off (user, 2 Dec); a phone shortens it. */}
@@ -384,6 +458,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       {input === null ? buttons : (
         <>
           <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
+          {skip ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skip}</div> : null}
           <ReplyInput placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
         </>
       )}

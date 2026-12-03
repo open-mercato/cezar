@@ -81,6 +81,14 @@ describe('managerSystemPrompt and publishing questions', () => {
     expect(prompt).toContain('plus an optional "about" and "preview"');
     expect(prompt).toContain('cezar copies a relayed task card\'s "preview" onto yours');
     expect(prompt).toContain('"Post items: 1, 3 · skip: 2": only the kept items are posted');
+    expect(prompt).toContain('a trailing "· state: approve" (or comment, request-changes) is the review state the user picked');
+  });
+
+  it('answers a revise request with a new preview on the same card id, changing only what was asked', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('A message asking to revise the drafts of a card');
+    expect(prompt).toContain('ask again with CEZ:ASK on the SAME card id with the new "preview"');
+    expect(prompt).toContain('change only what was asked');
   });
 });
 

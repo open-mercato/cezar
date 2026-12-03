@@ -65,6 +65,14 @@ describe('the kept subset in the answer', () => {
     expect(parsePreviewKept(none!)).toEqual({ kept: [], skipped: ['1', 'nit-1', '3'] });
   });
 
+  it('carries the review state the user picked on the card', () => {
+    const line = formatPreviewKept(review, ['1', '3'], 'approve');
+    expect(line).toBe('Post items: 1, 3 · skip: nit-1 · state: approve');
+    expect(parsePreviewKept(`POST: Post selected\n${line}`)).toEqual({ kept: ['1', '3'], skipped: ['nit-1'], state: 'approve' });
+    expect(parsePreviewKept('Post items: 1, nit-1, 3 · state: request-changes')).toEqual({ kept: ['1', 'nit-1', '3'], skipped: [], state: 'request-changes' });
+    expect(parsePreviewKept('Post items: none · skip: 1, nit-1, 3 · state: approve')).toEqual({ kept: [], skipped: ['1', 'nit-1', '3'], state: 'approve' });
+  });
+
   it('says nothing for a preview without items, and reads nothing from an answer without the line', () => {
     expect(formatPreviewKept({ body: 'PR body' }, [])).toBeUndefined();
     expect(parsePreviewKept('POST: Don’t post')).toBeUndefined();

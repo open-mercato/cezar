@@ -1,10 +1,22 @@
-import { ChevronDownIcon, ExternalLinkIcon } from 'lucide-react'
-import { useId, useState } from 'react'
+import { ChevronDownIcon, ExternalLinkIcon, PencilIcon } from 'lucide-react'
+import { type ReactNode, useId, useState } from 'react'
 import { Link } from 'react-router'
 
 import { previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { taskPath } from '@/routes/manager/manager-session-card'
+
+import { REVISE_ALL, hasReviseNotes } from './publish-revise'
+
+/** Notes asking the drafting task to change single drafts (or all of them) before anything posts. */
+export interface PreviewRevise {
+  notes: Readonly<Record<string, string>>
+  onNote: (id: string, text: string) => void
+  onSend: () => void
+  sending: boolean
+}
 
 /**
  * What a publishing question would publish, shown before the user picks: the review's one-line
@@ -15,12 +27,16 @@ import { taskPath } from '@/routes/manager/manager-session-card'
  * `collapsible` (a phone): the drafts fold under the question behind "Show N drafts", the kept
  * count stays in sight, and the ticks live with the caller so folding never resets them.
  */
-export function AskPreview({ preview, kept, onToggle, disabled, collapsible = false }: {
+export function AskPreview({ preview, kept, onToggle, disabled, collapsible = false, revise, header }: {
   preview: QuestionPreview
   kept: ReadonlySet<string>
   onToggle: (id: string) => void
   disabled: boolean
   collapsible?: boolean
+  /** Revise single drafts or the whole set (a publishing card whose drafting task can be asked). */
+  revise?: PreviewRevise | undefined
+  /** Sits under the title: the "v1 · v2" switch, the Revising… line. */
+  header?: ReactNode
 }) {
   const [open, setOpen] = useState(false)
   const ids = previewItemIds(preview)
@@ -63,6 +79,7 @@ export function AskPreview({ preview, kept, onToggle, disabled, collapsible = fa
           <span data-slot="ask-preview-count">{keptCount === items.length ? `${items.length} ${items.length === 1 ? 'comment' : 'comments'}` : `${keptCount} of ${items.length} comments kept`}</span>
         ) : null}
       </p>
+      {header}
       {preview.summary ? <p data-slot="ask-preview-summary" className="break-words text-foreground">{preview.summary}</p> : null}
       {preview.recommendation ? (
         <p data-slot="ask-preview-recommendation" className="break-words text-muted-foreground">
@@ -87,23 +104,65 @@ export function AskPreview({ preview, kept, onToggle, disabled, collapsible = fa
       {items.length > 0 ? (
         <ol data-slot="ask-preview-items" className="flex flex-col gap-2">
           {items.map((item, index) => (
-            <PreviewItem key={ids[index]} id={ids[index]!} item={item} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} />
+            <PreviewItem key={ids[index]} id={ids[index]!} item={item} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} />
           ))}
         </ol>
       ) : null}
+      {revise && items.length > 0 ? <ReviseAll revise={revise} /> : null}
     </section>
   )
 }
 
 const STATE_LABEL = { comment: 'Comment', approve: 'Approve', 'request-changes': 'Request changes' } as const
 
-function PreviewItem({ id, item, kept, disabled, onToggle }: {
+/** A note field opened by its own quiet button; the text lives with the caller so a fold keeps it. */
+function ReviseNote({ id, revise, label, placeholder, slot }: { id: string; revise: PreviewRevise; label: string; placeholder: string; slot: string }) {
+  return (
+    <Textarea
+      rows={2}
+      data-slot={slot}
+      aria-label={label}
+      placeholder={placeholder}
+      value={revise.notes[id] ?? ''}
+      onChange={(event) => revise.onNote(id, event.target.value)}
+      className="min-h-14 text-label"
+    />
+  )
+}
+
+/** "Revise all", and the one Send that carries every note at once. */
+function ReviseAll({ revise }: { revise: PreviewRevise }) {
+  const [open, setOpen] = useState(() => (revise.notes[REVISE_ALL] ?? '') !== '')
+  const ready = hasReviseNotes(revise.notes)
+  const count = Object.entries(revise.notes).filter(([, note]) => note.trim() !== '').length
+  return (
+    <div data-slot="ask-preview-revise" className="flex flex-col gap-2">
+      {open ? <ReviseNote id={REVISE_ALL} revise={revise} slot="ask-preview-revise-all-note" label="A revision note for all drafts" placeholder="What should change across all drafts?" /> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {open ? null : (
+          <Button type="button" size="sm" variant="ghost" data-slot="ask-preview-revise-all" className="text-muted-foreground" onClick={() => setOpen(true)}>
+            <PencilIcon aria-hidden="true" />Revise all
+          </Button>
+        )}
+        {ready ? (
+          <Button type="button" size="sm" variant="outline" data-slot="ask-preview-revise-send" disabled={revise.sending} onClick={revise.onSend}>
+            {revise.sending ? 'Sending…' : `Ask for a revision${count > 1 ? ` (${count} notes)` : ''}`}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
   id: string
   item: NonNullable<QuestionPreview['items']>[number]
   kept: boolean
   disabled: boolean
   onToggle: (id: string) => void
+  revise?: PreviewRevise | undefined
 }) {
+  const [revising, setRevising] = useState(() => (revise?.notes[id] ?? '') !== '')
   const label = useId()
   const where = item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : undefined
   return (
@@ -123,6 +182,18 @@ function PreviewItem({ id, item, kept, disabled, onToggle }: {
         </label>
         {where ? <code id={label} data-slot="ask-preview-where" className="min-w-0 break-all text-micro">{where}</code> : <span id={label} className="sr-only">Item {id}</span>}
         {item.severity ? <span data-slot="ask-preview-severity" className="rounded-full bg-muted px-2 py-px text-micro font-semibold text-foreground">{item.severity}</span> : null}
+        {revise ? (
+          <button
+            type="button"
+            data-slot="ask-preview-revise-item"
+            aria-expanded={revising}
+            aria-label={`Revise item ${id}`}
+            onClick={() => setRevising((value) => !value)}
+            className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-micro font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+          >
+            <PencilIcon aria-hidden="true" className="size-3" />Revise
+          </button>
+        ) : null}
       </div>
       <p data-slot="ask-preview-text" className={cn('break-words whitespace-pre-wrap text-foreground', !kept && 'line-through')}>{item.body}</p>
       {item.hunk ? (
@@ -131,6 +202,7 @@ function PreviewItem({ id, item, kept, disabled, onToggle }: {
           <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted px-2 py-1.5 text-micro">{item.hunk}</pre>
         </details>
       ) : null}
+      {revise && revising ? <ReviseNote id={id} revise={revise} slot="ask-preview-revise-note" label={`What should change in item ${id}`} placeholder="What should change in this comment?" /> : null}
     </li>
   )
 }
