@@ -33,14 +33,35 @@ export interface BackendCheck {
  * runners that are present, and shows the hints for the rest.
  */
 export function detectEnvironment(): Promise<BackendCheck[]> {
-  // Concurrent callers share one round: at boot the banner and health's pre-warm ask together.
-  inFlight ??= probeAll().finally(() => {
-    inFlight = undefined;
-  });
-  return inFlight;
+  return environmentRound.get();
 }
 
-let inFlight: Promise<BackendCheck[]> | undefined;
+/** After an agent install or update: the next caller starts a fresh round instead of joining one
+ *  that began before the CLI changed. */
+export function invalidateEnvironment(): void {
+  environmentRound.invalidate();
+}
+
+/** Concurrent callers share one in-flight `probe` (at boot the banner and health's pre-warm ask
+ *  together); `invalidate` detaches it so later callers start their own. */
+export function sharedRound<T>(probe: () => Promise<T>): { get(): Promise<T>; invalidate(): void } {
+  let inFlight: Promise<T> | undefined;
+  return {
+    get() {
+      if (inFlight) return inFlight;
+      const round: Promise<T> = probe().finally(() => {
+        if (inFlight === round) inFlight = undefined;
+      });
+      inFlight = round;
+      return round;
+    },
+    invalidate() {
+      inFlight = undefined;
+    },
+  };
+}
+
+const environmentRound = sharedRound(() => probeAll());
 
 function probeAll(): Promise<BackendCheck[]> {
   return Promise.all([
