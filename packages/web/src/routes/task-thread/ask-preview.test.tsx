@@ -191,6 +191,41 @@ describe('on a phone a publishing card is the same card', () => {
   })
 })
 
+describe('a draft header on a phone', () => {
+  const LONG = 'src/Fixes/SEC2024a1b2/AuthContextCompilerPass.php'
+  const header = () => section().querySelector('[data-slot="ask-preview-item-header"]') as HTMLElement
+
+  it('is one row: Post, the middle-truncated path with the full one in its title, severity, an icon Revise', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', media: query, addEventListener: () => {}, removeEventListener: () => {} }))
+    mount({ ...PREVIEW, items: [{ file: LONG, line: 39, body: 'x', severity: 'important' }] }, { askId: 'review-466', send: vi.fn(async () => undefined) })
+    expect(header().className).toContain('flex-nowrap')
+    expect(header().className).not.toContain('flex-wrap ')
+    const where = header().querySelector('[data-slot="ask-preview-where"]') as HTMLElement
+    expect(where.dataset.truncate).toBe('middle')
+    expect(where.title).toBe(`${LONG}:39`)
+    expect(where.textContent).toBe(`${LONG}:39`)
+    // The first segment stays; the rest truncates from its start, so the file name's end and :line show.
+    expect(where.querySelector('[data-slot="ask-preview-where-head"]')?.textContent).toBe('src/')
+    const tail = where.querySelector('[data-slot="ask-preview-where-tail"]') as HTMLElement
+    expect(tail.textContent).toBe('Fixes/SEC2024a1b2/AuthContextCompilerPass.php:39')
+    expect(tail.className).toContain('truncate')
+    expect(tail.className).toContain('[direction:rtl]')
+    const revise = within(header()).getByRole('button', { name: 'Revise item 1' })
+    expect(revise.textContent).toBe('')
+    expect(revise.className).toContain('size-7')
+    expect(revise.className).toContain('before:size-11')
+  })
+
+  it('stays the wrapping row with a worded Revise on a desktop', () => {
+    mount({ ...PREVIEW, items: [{ file: LONG, line: 39, body: 'x', severity: 'important' }] }, { askId: 'review-466', send: vi.fn(async () => undefined) })
+    expect(header().className).toContain('flex-wrap')
+    const where = header().querySelector('[data-slot="ask-preview-where"]') as HTMLElement
+    expect(where.dataset.truncate).toBeUndefined()
+    expect(where.className).toContain('break-all')
+    expect(within(header()).getByRole('button', { name: 'Revise item 1' }).textContent).toBe('Revise')
+  })
+})
+
 describe('a bare hunk', () => {
   it('gets an @@ header at the item line so every row renders', () => {
     expect(hunkFile('-a\n+b\n c', 'x.ts', 12)).toEqual({ path: 'x.ts', status: 'modified', adds: 1, dels: 1, patch: '@@ -12,2 +12,2 @@\n-a\n+b\n c' })

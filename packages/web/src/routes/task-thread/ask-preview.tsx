@@ -6,6 +6,7 @@ import { previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-cl
 import { Diff, type DiffFileChange } from '@/components/diff'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { taskPath } from '@/routes/manager/manager-session-card'
 
@@ -196,11 +197,12 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
 }) {
   const [revising, setRevising] = useState(() => (revise?.notes[id] ?? '') !== '')
   const label = useId()
+  const phone = useMediaQuery(PHONE_QUERY)
   const where = item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : undefined
   return (
     <li data-slot="ask-preview-item" data-item={id} data-kept={kept} className={cn('flex flex-col gap-1 rounded border border-border px-2.5 py-2', !kept && 'opacity-60')}>
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="inline-flex items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
+      <div data-slot="ask-preview-item-header" className={cn('flex items-center gap-2', phone ? 'flex-nowrap' : 'flex-wrap')}>
+        <label className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
           <input
             type="checkbox"
             checked={kept}
@@ -212,9 +214,26 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
           />
           {kept ? 'Post' : 'Skip'}
         </label>
-        {where ? <code id={label} data-slot="ask-preview-where" className="min-w-0 break-all text-micro">{where}</code> : <span id={label} className="sr-only">Item {id}</span>}
-        {item.severity ? <span data-slot="ask-preview-severity" className="rounded-full bg-muted px-2 py-px text-micro font-semibold text-foreground">{item.severity}</span> : null}
-        {revise ? (
+        {where && phone ? (
+          <PhoneWhere id={label} where={where} />
+        ) : where ? (
+          <code id={label} data-slot="ask-preview-where" className="min-w-0 break-all text-micro">{where}</code>
+        ) : <span id={label} className="sr-only">Item {id}</span>}
+        {item.severity ? <span data-slot="ask-preview-severity" className="shrink-0 rounded-full bg-muted px-2 py-px text-micro font-semibold text-foreground">{item.severity}</span> : null}
+        {revise && phone ? (
+          // A 28px icon with a 44px hit area (the ::before), so one header row still fits a phone.
+          <button
+            type="button"
+            data-slot="ask-preview-revise-item"
+            aria-expanded={revising}
+            aria-label={`Revise item ${id}`}
+            title="Revise"
+            onClick={() => setRevising((value) => !value)}
+            className="relative ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded border border-border text-muted-foreground outline-none before:absolute before:top-1/2 before:left-1/2 before:size-11 before:-translate-x-1/2 before:-translate-y-1/2 before:content-[''] hover:text-foreground aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            <PencilIcon aria-hidden="true" className="size-3.5" />
+          </button>
+        ) : revise ? (
           <button
             type="button"
             data-slot="ask-preview-revise-item"
@@ -236,6 +255,22 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
       ) : null}
       {revise && revising ? <ReviseNote id={id} revise={revise} slot="ask-preview-revise-note" label={`What should change in item ${id}`} placeholder="What should change in this comment?" /> : null}
     </li>
+  )
+}
+
+/**
+ * `src/…ContextCompilerPass.php:39` on one phone line: the first segment stays, the rest gives way
+ * from its start so the file name's end and `:line` always show. The whole path rides the title.
+ */
+function PhoneWhere({ id, where }: { id: string; where: string }) {
+  const cut = where.indexOf('/') + 1
+  const head = cut > 0 && cut < where.length ? where.slice(0, cut) : ''
+  return (
+    <code id={id} data-slot="ask-preview-where" data-truncate="middle" title={where} aria-label={where} className="flex min-w-0 flex-1 text-micro whitespace-nowrap">
+      {head ? <span data-slot="ask-preview-where-head" className="shrink-0">{head}</span> : null}
+      {/* rtl clips the START with the ellipsis; the ltr isolate keeps the path's own order. */}
+      <span data-slot="ask-preview-where-tail" className="min-w-0 truncate [direction:rtl]"><bdi dir="ltr">{where.slice(head.length)}</bdi></span>
+    </code>
   )
 }
 
