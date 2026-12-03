@@ -410,6 +410,11 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
   // Hundreds of tasks: the panel keeps the live ones and the last three finished; See all tasks has the rest.
   const many = all.other.length + all.done.length + railItemTaskCount(all.looseLive) + railItemTaskCount(all.looseDone) > 8 && !q
   const doneShown = many ? shown.done.slice(0, 3) : shown.done
+  // A section counts its rows and the item children nested under them; Code changes counts pull requests.
+  const kidCount = (sections: GoalRailSections, rows: readonly GoalTask[]) => railItemTaskCount(nestedUnder(sections.nested, rows))
+  const otherCount = (sections: GoalRailSections) => sections.other.length + kidCount(sections, sections.other) + railItemTaskCount(sections.looseLive)
+  const doneCount = (sections: GoalRailSections) =>
+    sections.done.length + kidCount(sections, sections.done.flatMap((item) => (item.kind === 'group' ? item.group.tasks : [item.task]))) + railItemTaskCount(sections.looseDone)
   const kidsOf = (rows: readonly GoalTask[]) => <ItemGroups groups={nestedUnder(shown.nested, rows)} selected={selected} indented />
 
   const togglePr = (key: string) => {
@@ -465,7 +470,7 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
         </Section>
       ) : null}
       {otherShown.length || shown.looseLive.length ? (
-        <Section title={allCodeGroups.length > 0 ? 'Other tasks' : 'Tasks'} count={q ? otherShown.length + railItemTaskCount(shown.looseLive) : all.other.length + railItemTaskCount(all.looseLive)}>
+        <Section title={allCodeGroups.length > 0 ? 'Other tasks' : 'Tasks'} count={otherCount(q ? shown : all)}>
           {otherShown.map((task) => (
             <div key={`${task.projectId}/${task.runId}`}>
               <TaskRow task={task} selected={isOpen(task, selected)} />
@@ -476,7 +481,7 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
         </Section>
       ) : null}
       {doneShown.length || shown.looseDone.length ? (
-        <Section title="Done" count={q ? shown.done.length + railItemTaskCount(shown.looseDone) : all.done.length + railItemTaskCount(all.looseDone)} slot="goal-panel-done">
+        <Section title="Done" count={doneCount(q ? shown : all)} slot="goal-panel-done">
           {doneShown.map((item) => item.kind === 'group' ? (
             <PrGroupRow
               key={item.group.key}

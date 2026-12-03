@@ -282,6 +282,12 @@ describe('the rail\'s checklist-item children', () => {
     expect(titles('goal-panel-code')).toEqual(['Lead'])
   })
 
+  it('counts nested children in their lead\'s section', () => {
+    renderPanel([task({ runId: 'lead', title: 'Lead', taskState: 'in_progress' }), kid({ title: 'One' }), kid({ title: 'Two', items: [{ id: 'b', title: 'Other item' }] })])
+    expect(document.querySelector('[data-slot="goal-panel-other"] h3')?.textContent).toBe('Tasks 3')
+    expect(itemTasks('goal-panel-other').sort()).toEqual(['One', 'Two'])
+  })
+
   it('a child with no lead row in the rail stands under its item title', () => {
     renderPanel([kid({ title: 'Orphan', leadRunId: undefined })])
     expect(document.querySelector('[data-slot="goal-panel-item-loose"]')?.textContent).toContain('Fix the header')
