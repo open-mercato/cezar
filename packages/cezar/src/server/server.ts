@@ -252,7 +252,7 @@ import {
 import { planChain, slugify } from '../planner.ts';
 import { discoverSkills } from '../skills.ts';
 import { SkillsUpdateConflictError, SkillsUpdateCoordinator, SkillsUpdateService, type SkillsUpdateState } from '../skills-update.ts';
-import { selfUpdateApplyRequestSchema, selfUpdateChannelRequestSchema, selfUpdateDevelopmentQuerySchema } from '@open-mercato/cezar-contract';
+import { selfUpdateApplyRequestSchema, selfUpdateChannelRequestSchema, selfUpdateDevelopmentQuerySchema, selfUpdateRestartRequestSchema } from '@open-mercato/cezar-contract';
 import { SelfUpdateBusyError, SelfUpdateService } from '../self-update/service.ts';
 import { BUILD_HEADER, readWebBuildId } from './build-identity.ts';
 import { StarCountReader } from './star-count.ts';
@@ -4089,6 +4089,18 @@ export function createAppParts(deps: ServerDeps) {
       try {
         if (c.req.valid('json').whenIdle) selfUpdate.scheduleWhenIdle(target);
         else selfUpdate.apply(target);
+      } catch (error) {
+        if (error instanceof SelfUpdateBusyError) return c.json({ error: error.message }, 409);
+        return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+      }
+      return c.json(await selfUpdate.status());
+    })
+
+    // Plain restart of the already-active managed install: no version input, so no downgrade
+    // path — safe for paired phones over the relay and managed hosted cockpits alike.
+    .post('/workspace/self-update/restart', jsonZodValidator(selfUpdateRestartRequestSchema, { message: 'body must be { whenIdle? }' }), async (c) => {
+      try {
+        selfUpdate.restartActive({ whenIdle: c.req.valid('json').whenIdle });
       } catch (error) {
         if (error instanceof SelfUpdateBusyError) return c.json({ error: error.message }, 409);
         return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
