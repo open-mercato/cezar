@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { goalKindSchema, linkGoalRoutineInputSchema } from './goals.ts';
+import { managerIdParamSchema } from './managers.ts';
 import { taskStateSchema } from './task-state.ts';
 
 /**
@@ -129,6 +130,11 @@ export const setupResultResponseSchema = z.object({
   skipped: z.number().int().min(0),
 });
 export type SetupResultResponse = z.infer<typeof setupResultResponseSchema>;
+
+/** A first-run workspace may complete setup only while it is the sole workspace. */
+export const setupFreshQuerySchema = z.object({
+  managerId: managerIdParamSchema.shape.id.optional(),
+});
 
 /** `GET /workspace/new-view/setup/branches/:projectId` — the first run's branch select. */
 export const setupBranchesParamSchema = z.object({ projectId: boundedId });

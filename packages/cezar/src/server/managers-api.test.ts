@@ -124,6 +124,21 @@ describe('the managers routes', () => {
     expect((await request(`${BASE}/missing/check`, { method: 'POST' })).status).toBe(404);
   });
 
+  it('creates with explicit workspace preferences and honors the existing notification mute', async () => {
+    const base = { name: 'Releases', instructions: 'Ship reliably', projects: 'all', cronMinutes: 0 };
+    const { id } = await createManager({ ...base, autonomy: 'ask', notifyMode: 'off' });
+    const workspace = await request(`${BASE}/${id}`);
+    expect(await workspace.json()).toMatchObject({ ...base, autonomy: 'ask', notifyMode: 'off', notify: false });
+    const bad = await request(BASE, { method: 'POST', body: { ...base, autonomy: 'custom', notifyMode: 'later' } });
+    expect(bad.status).toBe(400);
+
+    const { id: legacyId } = await createManager(base);
+    const legacy = await (await request(`${BASE}/${legacyId}`)).json() as object;
+    expect(legacy).not.toHaveProperty('notify');
+    expect(legacy).not.toHaveProperty('autonomy');
+    expect(legacy).not.toHaveProperty('notifyMode');
+  });
+
   it('writes memory only with its writer named, and lists it (spec 2026-11-21 § 2.1)', async () => {
     const { id } = await createManager();
     expect((await request(`${BASE}/${id}/memory/full-prs`, { method: 'PUT', body: { kind: 'feedback', text: 'Open full PRs' } })).status).toBe(400);

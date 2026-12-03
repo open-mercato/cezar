@@ -62,8 +62,8 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-const input = () => screen.getByLabelText('Describe one outcome') as HTMLTextAreaElement
-const startButton = () => document.querySelector('[data-slot="first-go"]') as HTMLButtonElement
+const input = () => screen.getByRole('textbox', { name: 'First goal' })
+const startButton = () => screen.getByRole('button', { name: 'Create workspace' })
 
 function renderStep() {
   const onDone = vi.fn()
@@ -90,12 +90,51 @@ describe('GoalStep', () => {
     const { onDone } = renderStep()
     fireEvent.keyDown(input(), { key: 'Enter' })
     fireEvent.keyDown(input(), { key: 'Enter' })
-    fireEvent.click(startButton())
+    fireEvent.submit(input().closest('form')!)
     expect(api.createManager).toHaveBeenCalledTimes(1)
     await act(async () => manager.resolve({ id: 'm1', name: 'shop' }))
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
     expect(api.createGoal).toHaveBeenCalledTimes(1)
-    expect(api.createManager.mock.calls[0]?.[0]).toMatchObject({ name: 'shop', projects: ['shop'], projectAccess: { shop: 'write' } })
+    expect(api.createManager.mock.calls[0]?.[0]).toMatchObject({
+      name: 'shop', instructions: '', projects: ['shop'], projectAccess: { shop: 'write' }, cronMinutes: 0,
+      autonomy: 'routine', notifyMode: 'decisions',
+    })
+  })
+
+  it('creates the workspace with the chosen settings before sending the first goal turn', async () => {
+    api.createManager.mockResolvedValue({ id: 'm1', name: 'Releases' })
+    const { onDone } = renderStep()
+    fireEvent.change(screen.getByRole('textbox', { name: /workspace name/i }), { target: { value: ' Releases ' } })
+    fireEvent.change(screen.getByRole('textbox', { name: /purpose/i }), { target: { value: ' Help ship safely ' } })
+    fireEvent.change(input(), { target: { value: 'Keep checkout green.\nWatch the current branch.' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'Ask me first' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Off' }))
+    fireEvent.click(startButton())
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+
+    expect(api.createManager).toHaveBeenCalledWith({
+      name: 'Releases', instructions: 'Help ship safely', projects: ['shop'], projectAccess: { shop: 'write' },
+      autonomy: 'ask', notifyMode: 'off', cronMinutes: 0,
+    })
+    expect(api.createGoal).toHaveBeenCalledWith('m1', {
+      title: 'Keep checkout green', purpose: 'Keep checkout green.\nWatch the current branch.', kind: 'ongoing', projects: ['shop'],
+    })
+    expect(api.sendGoalMessage).toHaveBeenCalledWith('m1', 'g1', { text: 'Keep checkout green.\nWatch the current branch.' })
+    expect(api.createManager.mock.invocationCallOrder[0]).toBeLessThan(api.sendGoalMessage.mock.invocationCallOrder[0]!)
+    expect(api.markFresh).toHaveBeenCalledWith('m1')
+  })
+
+  it('focuses an incomplete field and writes nothing', () => {
+    render(<GoalStep onAgents={vi.fn()} onGithub={vi.fn()} onDone={vi.fn()} />)
+    fireEvent.click(startButton())
+    expect(screen.getByRole('alert').textContent).toBe('Describe the goal in a few words first.')
+    expect(document.activeElement).toBe(input())
+    fireEvent.change(input(), { target: { value: 'Ship checkout' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'shop' }))
+    fireEvent.click(startButton())
+    expect(screen.getByRole('alert').textContent).toBe('Pick at least one project.')
+    expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Projects' }))
+    expect(api.createManager).not.toHaveBeenCalled()
   })
 
   it('a retry after the goal failed reuses the workspace it already made', async () => {
@@ -136,10 +175,15 @@ describe('GoalStep retry', () => {
     renderStep()
     fireEvent.click(startButton())
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
+    fireEvent.change(screen.getByRole('textbox', { name: /workspace name/i }), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'Everything' }))
     fireEvent.click(startButton())
     await waitFor(() => expect(api.updateManager).toHaveBeenCalledTimes(1))
     expect(api.updateManager.mock.calls[0]?.[0]).toBe('m1')
-    expect(api.updateManager.mock.calls[0]?.[1]).toMatchObject({ name: 'shop', projects: ['shop'], projectAccess: { shop: 'write' }, projectBranches: {} })
+    expect(api.updateManager.mock.calls[0]?.[1]).toMatchObject({
+      name: 'Renamed', projects: ['shop'], projectAccess: { shop: 'write' }, projectBranches: {},
+      notify: true, notifyMode: 'everything',
+    })
     expect(api.invalidate).toHaveBeenCalledWith({ queryKey: ['workspace', 'managers'] })
   })
 })

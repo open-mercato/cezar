@@ -1,4 +1,4 @@
-import { ArrowUpIcon, BotIcon, CheckIcon, FolderIcon } from 'lucide-react'
+import { BotIcon, CheckIcon, FolderIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useMemo, useRef, useState } from 'react'
 
@@ -19,7 +19,7 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { toast } from '@/components/ui/toaster'
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { cn } from '@/lib/utils'
-import type { ProjectListEntry, ProviderId, RepoSuggestion } from '@open-mercato/cezar-api-client'
+import type { CreateManagerInput, ProjectListEntry, ProviderId, RepoSuggestion, WorkspaceAutonomy, WorkspaceNotifyMode } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { Spinner } from './frame'
@@ -58,7 +58,8 @@ function kindOf(text: string): 'once' | 'ongoing' {
 }
 
 function goalTitle(text: string): string {
-  const line = text.trim().split('\n')[0]!.replace(/[.!]+$/, '')
+  const firstLine = text.trim().split('\n')[0]!.trimEnd()
+  const line = firstLine.replace(/[.!]+$/, '').trimEnd() || firstLine
   return line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line
 }
 
@@ -99,22 +100,31 @@ function useAgentChoices(): { choices: AgentChoice[]; fallback: string | undefin
   }, [providers.data, profiles.data])
 }
 
-/**
- * Step 3 (prototype `firstRun()`): the chat-like box with the agent select inside, every project in
- * one list (tick, Read or Write, branch with HEAD first), what this computer has that is not added
- * yet, Add project (folder, GitHub clone, new), and the workspace's name. Start makes the workspace
- * and its first goal.
- */
+const AUTONOMY = {
+  ask: 'Ask me first',
+  routine: 'Handle routine work',
+  all: 'Handle all it may',
+} satisfies Record<WorkspaceAutonomy, string>
+
+const NOTIFICATIONS = {
+  decisions: 'Decisions only',
+  everything: 'Everything',
+  off: 'Off',
+} satisfies Record<WorkspaceNotifyMode, string>
+
+/** The last onboarding step also serves New workspace from the sidebar and phone workspace list. */
 export function GoalStep({
   note,
   onAgents,
   onGithub,
   onDone,
+  onCancel,
 }: {
   note?: string | undefined
   onAgents: () => void
   onGithub: () => void
   onDone: (result: FirstRunResult) => void
+  onCancel?: (() => void) | undefined
 }) {
   const phone = useNewViewPhone()
   const projects = useProjects()
@@ -132,31 +142,46 @@ export function GoalStep({
   const [agent, setAgent] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState<string | null>(null)
-  const [renaming, setRenaming] = useState(false)
+  const [purpose, setPurpose] = useState('')
+  const [autonomy, setAutonomy] = useState<WorkspaceAutonomy>('routine')
+  const [notifyMode, setNotifyMode] = useState<WorkspaceNotifyMode>('decisions')
   const [error, setError] = useState('')
+  const [invalid, setInvalid] = useState<'goal' | 'projects' | null>(null)
   const [busy, setBusy] = useState(false)
   const [allFound, setAllFound] = useState(false)
   const [registering, setRegistering] = useState<string | null>(null)
+  const goalInput = useRef<HTMLTextAreaElement>(null)
+  const projectGroup = useRef<HTMLDivElement>(null)
   // A double Enter must not make two workspaces, and a retry after a failed goal reuses the one made.
   const inFlight = useRef(false)
-  const madeManager = useRef<{ id: string; name: string } | null>(null)
+  const madeManager = useRef<string | null>(null)
 
   // Default: the project cezar was started in (prototype: storefront ticked).
-  const chosen = picked ?? (projects.data ? usable.filter((p) => p.id === projects.data!.bootProject).map((p) => p.id) : [])
-  const chosenProjects = usable.filter((p) => chosen.includes(p.id))
+  const chosenProjects = usable.filter((p) => picked ? picked.includes(p.id) : p.id === projects.data?.bootProject)
+  const chosen = chosenProjects.map((p) => p.id)
   const auto = workspaceNameFor(chosenProjects)
-  const workspaceName = (name ?? auto.name).trim() || auto.name
+  const defaultName = auto.name.slice(0, 80)
+  const workspaceName = name?.trim() || defaultName
   const agentValue = agent && choices.some((c) => c.value === agent) ? agent : fallback
   const agentChoice = choices.find((c) => c.value === agentValue)
   const found = (suggestions.data?.repos ?? []).filter((repo) => !repo.projectId && !usable.some((p) => p.root === repo.path))
   const shownFound = allFound ? found : found.slice(0, 4)
   const githubMissing = owners.data !== undefined && !owners.data.available
 
-  const tick = (id: string) => setPicked((current) => {
-    const base = current ?? chosen
-    return base.includes(id) ? base : [...base, id]
-  })
-  const toggle = (id: string) => setPicked(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id])
+  const tick = (id: string) => {
+    setInvalid(null)
+    setPicked((current) => {
+      const base = current ?? chosen
+      return base.includes(id) ? base : [...base, id]
+    })
+  }
+  const toggle = (id: string) => {
+    setInvalid(null)
+    setPicked((current) => {
+      const base = current ?? chosen
+      return base.includes(id) ? base.filter((x) => x !== id) : [...base, id]
+    })
+  }
   const addFound = (repo: RepoSuggestion) => {
     setRegistering(repo.path)
     register.mutate(repo.path, {
@@ -167,38 +192,49 @@ export function GoalStep({
   }
 
   async function start() {
-    if (inFlight.current) return
+    if (inFlight.current || registering !== null) return
     const outcome = text.trim()
-    if (!outcome) return setError('Describe the goal in a few words first.')
-    if (chosen.length === 0) return setError('Pick at least one project.')
+    setInvalid(null)
     setError('')
+    const title = goalTitle(outcome)
+    if (!title) {
+      setInvalid('goal')
+      goalInput.current?.focus()
+      return
+    }
+    if (chosen.length === 0) {
+      setInvalid('projects')
+      projectGroup.current?.focus()
+      return
+    }
     inFlight.current = true
     setBusy(true)
     try {
       const branches = Object.fromEntries(chosen.flatMap((id) => (branch[id] ? [[id, branch[id]!]] : [])))
       const settings = {
-        name: workspaceName.slice(0, 80),
+        name: workspaceName,
+        instructions: purpose.trim(),
         projects: chosen,
-        // Write is the new view's default; read-only is only a workspace settings switch.
-        projectAccess: Object.fromEntries(chosen.map((id) => [id, 'write' as const])),
+        projectAccess: Object.fromEntries(chosen.map((id) => [id, 'write'] as const)),
+        autonomy,
+        notifyMode,
         // The pick is both the workspace's own agent and the one its tasks run on.
         ...(agentChoice ? { runner: agentChoice.provider, taskRunner: agentChoice.provider, ...(agentChoice.profileId ? { agentProfile: agentChoice.profileId } : {}) } : {}),
-      }
+      } satisfies CreateManagerInput
       // A retry reuses the workspace the failed attempt made, brought up to what the form says now.
       const manager = madeManager.current
-        ? await updateManager(madeManager.current.id, { ...settings, projectBranches: branches }).finally(
+        ? await updateManager(madeManager.current, { ...settings, projectBranches: branches, notify: notifyMode !== 'off' }).finally(
             () => void queryClient.invalidateQueries({ queryKey: managerKeys.list }),
           )
         : await createManager.mutateAsync({
             ...settings,
-            instructions: '',
             // Workspaces in the new view wake on events only, never on the 15-minute check timer.
             cronMinutes: 0,
             ...(Object.keys(branches).length ? { projectBranches: branches } : {}),
           })
-      madeManager.current = { id: manager.id, name: manager.name }
+      madeManager.current = manager.id
       const { goal } = await createGoal(manager.id, {
-        title: goalTitle(outcome),
+        title,
         kind: kindOf(outcome),
         projects: chosen,
         ...(outcome.length > 120 || outcome.includes('\n') ? { purpose: outcome } : {}),
@@ -208,7 +244,7 @@ export function GoalStep({
         toast('The goal was made, but your request did not reach its chat. Send it again there.', { tone: 'danger' })
       })
       // Started fresh: the first-visit review never offers to regroup this workspace's tasks.
-      await markFresh.mutateAsync().catch(() => undefined)
+      await markFresh.mutateAsync(manager.id).catch(() => undefined)
       // Stays in flight: the step leaves on `onDone`, and a late Enter must not start a second one.
       madeManager.current = null
       onDone({
@@ -237,156 +273,191 @@ export function GoalStep({
 
   return (
     <>
-      <h2>What should cezar work on first?</h2>
-      <p className="lead">It becomes your first goal, with a chat of its own.</p>
+      <h2>New workspace</h2>
       {note ? <p className="fr-note">{note}</p> : null}
-      <div className="frc" data-slot="first-box">
-        <textarea
-          data-slot="first-input"
-          aria-label="Describe one outcome"
-          rows={phone ? 4 : 5}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value)
-            if (error) setError('')
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              void start()
-            }
-          }}
-          placeholder="Describe one outcome. For example: Ship the checkout redesign, reviewed and merged"
-        />
-        <div className="frc-f">
-          {choices.length > 0 ? (
-            <span className="fr-using" data-slot="fr-using">
-              <BotIcon className="size-3.5" aria-hidden="true" />
-              <Select
-                value={agentValue}
-                onValueChange={(value) => {
-                  if (value === ADD_ACCOUNT) return setAdding(true)
-                  if (value === MANAGE_AGENTS) return onAgents()
-                  setAgent(value)
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label="Agent and account"
-                  data-slot="fr-agent"
-                  className="h-7 min-w-0 max-w-[240px] border-0 bg-transparent px-1 text-ui text-foreground shadow-none hover:bg-transparent focus-visible:ring-0"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {choices.map((c) => (
-                    <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
-                  ))}
-                  <SelectSeparator />
-                  {capable.length > 0 ? <SelectItem value={ADD_ACCOUNT}>Add an account…</SelectItem> : null}
-                  <SelectItem value={MANAGE_AGENTS}>Manage agents…</SelectItem>
-                </SelectContent>
-              </Select>
-            </span>
-          ) : (
-            <span className="fr-using" data-slot="fr-using">
-              <BotIcon className="size-3.5" aria-hidden="true" />
-              <span>No agent signed in</span>
-              <button type="button" className="linkbtn" style={{ padding: '0 6px' }} onClick={onAgents}>Sign in</button>
-            </span>
-          )}
-          <span className="grow" />
-          <span className="soft small frc-k">Enter to start · Shift+Enter for a new line</span>
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => void start()} disabled={busy} data-slot="first-go" aria-label="Start">
-            {busy ? <Spinner /> : null}
-            {busy ? 'Starting…' : 'Start'}
-            {busy ? null : <ArrowUpIcon className="size-3.5" aria-hidden="true" />}
-          </button>
-        </div>
-      </div>
-
-      <p className="fr-l">
-        Projects <span className="cnt">{chosen.length} picked</span>
-      </p>
-      <div className="frps" role="group" aria-label="Projects">
-        {usable.length === 0 && found.length === 0 ? (
-          <div className="frp">
-            <span className="soft small" style={{ padding: '8px 0' }} data-slot="first-no-projects">
-              {suggestions.isPending ? 'Looking for repositories on this computer…' : 'No projects yet. Open a folder, clone one from GitHub, or start a new one.'}
-            </span>
+      <form className="fr-form" onSubmit={(event) => { event.preventDefault(); void start() }} aria-busy={busy}>
+        <fieldset className="fr-fields" disabled={busy}>
+          <div className="fr-identity">
+            <div className="fr-field">
+              <label htmlFor="first-name">Workspace name</label>
+              <input id="first-name" className="inp" value={name ?? defaultName} maxLength={80}
+                aria-describedby={name === null && auto.why ? 'first-name-hint' : undefined}
+                autoComplete="off" placeholder={defaultName} onChange={(event) => setName(event.target.value)} />
+              {name === null && auto.why ? <small id="first-name-hint" className="soft">Suggested {auto.why}</small> : null}
+            </div>
+            <label className="fr-field">
+              <span>Purpose <span className="soft">· optional</span></span>
+              <input className="inp" value={purpose} maxLength={20_000}
+                placeholder="e.g. Get releases out the door" onChange={(event) => setPurpose(event.target.value)} />
+            </label>
           </div>
-        ) : null}
-        {usable.map((project) => (
-          <ProjectRow
-            key={project.id}
-            project={project}
-            on={chosen.includes(project.id)}
-            branch={branch[project.id]}
-            onToggle={() => toggle(project.id)}
-            onBranch={(value) => setBranch({ ...branch, [project.id]: value })}
-          />
-        ))}
-        {found.length > 0 ? (
-          <>
-            <div className="frp-h" data-slot="first-found">Found on this computer</div>
-            {shownFound.map((repo) => (
-              <div key={repo.path} className="frp found">
-                <button type="button" className="frp-pick" role="checkbox" aria-checked={false} onClick={() => addFound(repo)} disabled={registering !== null}>
-                  <span className="cbx">{registering === repo.path ? <Spinner /> : null}</span>
-                  <span className="mono">{repo.name}</span>
-                  <span className="soft small mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{repo.path.replace(/\/[^/]+$/, '')}</span>
-                </button>
-                <span className="frp-c">
-                  <button type="button" className="tbtn" onClick={() => addFound(repo)} disabled={registering !== null}>Add</button>
+          <label className="fr-label" htmlFor="first-goal">First goal</label>
+          <div className="frc" data-slot="first-box">
+            <textarea
+              ref={goalInput}
+              id="first-goal"
+              data-slot="first-input"
+              aria-invalid={invalid === 'goal' || undefined}
+              aria-describedby={invalid === 'goal' ? 'first-goal-error' : undefined}
+              rows={phone ? 3 : 2}
+              maxLength={2000}
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value)
+                setInvalid(null)
+                setError('')
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  void start()
+                }
+              }}
+              placeholder="e.g. Ship the checkout redesign, reviewed and merged"
+            />
+            <div className="frc-f">
+              {choices.length > 0 ? (
+                <span className="fr-using" data-slot="fr-using">
+                  <BotIcon className="size-3.5" aria-hidden="true" />
+                  <Select
+                    value={agentValue}
+                    onValueChange={(value) => {
+                      if (value === ADD_ACCOUNT) return setAdding(true)
+                      if (value === MANAGE_AGENTS) return onAgents()
+                      setAgent(value)
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      aria-label="Agent and account"
+                      data-slot="fr-agent"
+                      className="h-7 min-w-0 max-w-[240px] border-0 bg-transparent px-1 text-ui text-foreground shadow-none hover:bg-transparent focus-visible:ring-0"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {choices.map((c) => (
+                        <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
+                      ))}
+                      <SelectSeparator />
+                      {capable.length > 0 ? <SelectItem value={ADD_ACCOUNT}>Add an account…</SelectItem> : null}
+                      <SelectItem value={MANAGE_AGENTS}>Manage agents…</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </span>
+              ) : (
+                <span className="fr-using" data-slot="fr-using">
+                  <BotIcon className="size-3.5" aria-hidden="true" />
+                  <span>No agent signed in</span>
+                  <button type="button" className="linkbtn" style={{ padding: '0 6px' }} onClick={onAgents}>Sign in</button>
+                </span>
+              )}
+              <span className="soft small frc-k">Enter to create · Shift+Enter for a new line</span>
+            </div>
+          </div>
+          {invalid === 'goal' ? <p className="err" role="alert" id="first-goal-error">Describe the goal in a few words first.</p> : null}
+
+          <p className="fr-l">
+            Projects <span className="cnt">{chosen.length} picked</span>
+          </p>
+          <div className="frps" ref={projectGroup} tabIndex={-1} role="group" aria-label="Projects"
+            aria-describedby={invalid === 'projects' ? 'first-projects-error' : undefined}>
+            {usable.length === 0 && found.length === 0 ? (
+              <div className="frp">
+                <span className="soft small" style={{ padding: '8px 0' }} data-slot="first-no-projects">
+                  {suggestions.isPending ? 'Looking for repositories on this computer…' : 'No projects yet. Open a folder, clone one from GitHub, or start a new one.'}
                 </span>
               </div>
-            ))}
-            {found.length > shownFound.length ? (
-              <div className="frp">
-                <button type="button" className="tbtn" onClick={() => setAllFound(true)}>Show {found.length - shownFound.length} more</button>
-              </div>
             ) : null}
-          </>
-        ) : null}
-        <div className="frp add">
-          <AddProjectMenu className="tbtn h-auto px-0 font-normal" onAdded={tick} />
-          {githubMissing ? (
-            <button type="button" className="tbtn" onClick={onGithub} data-slot="first-connect-github">
-              <FolderIcon className="size-3" aria-hidden="true" />
-              Connect GitHub to clone
-            </button>
-          ) : null}
-          <span className="grow" />
-        </div>
-      </div>
-
-      {chosen.length > 0 ? (
-        <p className="fr-name" data-slot="first-ws-name">
-          <span className="soft">Workspace</span>
-          {renaming ? (
-            <>
-              <input
-                autoFocus
-                className="inp"
-                aria-label="Workspace name"
-                value={name ?? auto.name}
-                onChange={(e) => setName(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') setRenaming(false) }}
+            {usable.map((project) => (
+              <ProjectRow
+                key={project.id}
+                project={project}
+                on={chosen.includes(project.id)}
+                branch={branch[project.id]}
+                onToggle={() => toggle(project.id)}
+                onBranch={(value) => setBranch({ ...branch, [project.id]: value })}
               />
-              <button type="button" className="tbtn" onClick={() => setRenaming(false)}>Done</button>
-            </>
-          ) : (
-            <>
-              <b>{workspaceName}</b>
-              <span className="soft">· {name ? 'your name' : auto.why}</span>
-              <button type="button" className="linkbtn" onClick={() => setRenaming(true)} data-slot="first-rename">Rename</button>
-            </>
-          )}
-        </p>
-      ) : null}
-      {error ? <p className="err" role="alert">{error}</p> : null}
+            ))}
+            {found.length > 0 ? (
+              <>
+                <div className="frp-h" data-slot="first-found">Found on this computer</div>
+                {shownFound.map((repo) => (
+                  <div key={repo.path} className="frp found">
+                    <button type="button" className="frp-pick" role="checkbox" aria-checked={false} onClick={() => addFound(repo)} disabled={registering !== null}>
+                      <span className="cbx">{registering === repo.path ? <Spinner /> : null}</span>
+                      <span className="mono">{repo.name}</span>
+                      <span className="soft small mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{repo.path.replace(/\/[^/]+$/, '')}</span>
+                    </button>
+                    <span className="frp-c">
+                      <button type="button" className="tbtn" onClick={() => addFound(repo)} disabled={registering !== null}>Add</button>
+                    </span>
+                  </div>
+                ))}
+                {found.length > shownFound.length ? (
+                  <div className="frp">
+                    <button type="button" className="tbtn" onClick={() => setAllFound(true)}>Show {found.length - shownFound.length} more</button>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+            <div className="frp add">
+              <AddProjectMenu className="tbtn h-auto px-0 font-normal" onAdded={tick} />
+              {githubMissing ? (
+                <button type="button" className="tbtn" onClick={onGithub} data-slot="first-connect-github">
+                  <FolderIcon className="size-3" aria-hidden="true" />
+                  Connect GitHub to clone
+                </button>
+              ) : null}
+              <span className="grow" />
+            </div>
+          </div>
+
+          {invalid === 'projects' ? <p className="err" role="alert" id="first-projects-error">Pick at least one project.</p> : null}
+          <div className="fr-preferences">
+            <Preference label="How much its goals do alone" name="autonomy" options={AUTONOMY} value={autonomy} onChange={setAutonomy} />
+            <Preference label="Notify me" name="notifications" options={NOTIFICATIONS} value={notifyMode} onChange={setNotifyMode} />
+          </div>
+          {error ? <p className="err" role="alert">{error}</p> : null}
+          <div className="fr-actions">
+            {onCancel ? <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button> : null}
+            <button type="submit" className="btn btn-primary" disabled={registering !== null} data-slot="first-go">
+              {busy ? <Spinner /> : null}
+              {busy ? 'Creating…' : 'Create workspace'}
+            </button>
+          </div>
+        </fieldset>
+      </form>
       {adding ? <AddAccountDialog open onOpenChange={(open) => !open && setAdding(false)} providers={capable} /> : null}
     </>
+  )
+}
+
+function Preference<Value extends string>({
+  label,
+  name,
+  options,
+  value,
+  onChange,
+}: {
+  label: string
+  name: string
+  options: Record<Value, string>
+  value: Value
+  onChange: (choice: Value) => void
+}) {
+  return (
+    <fieldset className="fr-choice">
+      <legend className="fr-label">{label}</legend>
+      <div className="fr-options">
+        {(Object.keys(options) as Value[]).map((choice) => (
+          <label key={choice}>
+            <input type="radio" name={name} checked={value === choice} onChange={() => onChange(choice)} />
+            <span>{options[choice]}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
   )
 }
 

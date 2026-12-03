@@ -72,7 +72,7 @@ export function useApplySetup() {
 
 /** The first run started a workspace from nothing, so the first-visit review is not offered afterwards. */
 export function useMarkSetupFresh() {
-  return useSetupMutation(async (_: void) => unwrap(await setup().fresh.$post(), `${PATH}/fresh`))
+  return useSetupMutation(async (managerId: string) => unwrap(await setup().fresh.$post({ query: { managerId } }), `${PATH}/fresh`))
 }
 
 export function useUndoSetup() {

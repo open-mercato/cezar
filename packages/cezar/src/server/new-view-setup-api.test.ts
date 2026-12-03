@@ -17,12 +17,13 @@ describe('new view setup routes', () => {
   let prevHome: string | undefined;
   let goals: GoalsStore;
   let manager: Manager;
+  let extraManager: Manager | undefined;
   let managersOn: boolean;
   const setAutomationEnabled = vi.fn(async () => true);
   const notifySystem = vi.fn();
 
   const managerStore = {
-    list: () => [manager],
+    list: () => extraManager ? [manager, extraManager] : [manager],
     get: (id: string) => (id === manager.id ? manager : undefined),
     messages: () => [],
     dir: (id: string) => join(home, 'managers', id),
@@ -55,6 +56,7 @@ describe('new view setup routes', () => {
     managersOn = true;
     runs = [];
     askModel = undefined;
+    extraManager = undefined;
     setAutomationEnabled.mockClear();
     notifySystem.mockClear();
     manager = {
@@ -127,6 +129,25 @@ describe('new view setup routes', () => {
     expect(undone.status).toBe('pending');
   });
 
+  it('fresh verifies the first-run workspace and keeps a previous setup review', async () => {
+    const route = app();
+    const fresh = '/workspace/new-view/setup/fresh';
+    expect((await route.request(`${fresh}?managerId=BAD`, { method: 'POST' })).status).toBe(400);
+    expect((await route.request(`${fresh}?managerId=missing`, { method: 'POST' })).status).toBe(409);
+    extraManager = { ...manager, id: 'm2' };
+    expect((await route.request(`${fresh}?managerId=m2`, { method: 'POST' })).status).toBe(409);
+    extraManager = undefined;
+
+    const applied = await route.request('/workspace/new-view/setup/apply', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ workspaces: [] }),
+    });
+    expect(applied.status).toBe(200);
+    expect((await route.request(`${fresh}?managerId=m1`, { method: 'POST' })).status).toBe(409);
+    expect(await (await route.request('/workspace/new-view/setup')).json()).toMatchObject({ status: 'applied' });
+  });
+
   describe('migration sort', () => {
     const json = (method: string, body: unknown) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const prevDry = process.env.CEZ_DRY_RUN;
@@ -148,6 +169,8 @@ describe('new view setup routes', () => {
       const res = await app().request('/workspace/new-view/sort/propose', json('POST', { mode: 'ai' }));
       const proposal = migrationProposalSchema.parse(await res.json());
       expect(proposal).toMatchObject({ source: 'project', fallback: 'no-answer' });
+      expect((await app().request('/workspace/new-view/setup/fresh?managerId=m1', { method: 'POST' })).status).toBe(409);
+      expect(existsSync(proposalPath())).toBe(true);
       const manual = migrationProposalSchema.parse(await (await app().request('/workspace/new-view/sort/propose', json('POST', { mode: 'project' }))).json());
       expect(manual.fallback).toBe('no-answer');
     });

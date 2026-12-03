@@ -9,6 +9,7 @@ import {
   proposeSortInputSchema,
   saveSortInputSchema,
   setupBranchesParamSchema,
+  setupFreshQuerySchema,
   type ApplySortResponse,
   type DropSortResponse,
   type Manager,
@@ -40,12 +41,12 @@ import {
   type AskModel,
 } from '../managers/migration-sort.ts';
 import { createSortSession, sortAvailability, type SortModelDeps } from '../managers/migration-sort-model.ts';
-import { applySetup, planSetup, markSetupFresh, recordSortApplied, undoSetup, type SetupProject } from '../managers/new-view-setup.ts';
+import { applySetup, planSetup, markSetupFresh, readSetupRecord, recordSortApplied, undoSetup, type SetupProject } from '../managers/new-view-setup.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
 import type { ManagerStore } from '../managers/store.ts';
 import { readMemory } from '../managers/memory.ts';
 import { resumePausedRoutines, type RoutineToggleDeps } from './goals-routes.ts';
-import { jsonZodValidator, paramZodValidator } from './validators.ts';
+import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
 const run = promisify(execFile);
 
@@ -502,10 +503,17 @@ export function newViewSetupRoutes(deps: NewViewSetupDeps) {
       if (!root) return c.json({ error: 'project not found' }, 404);
       return c.json(await branchesOf(root));
     })
-    .post('/workspace/new-view/setup/fresh', (c) => {
+    .post('/workspace/new-view/setup/fresh', queryZodValidator(setupFreshQuerySchema), (c) => {
+      const { managerId } = c.req.valid('query');
       try {
+        const managers = deps.managerStore.list();
+        if (managerId !== undefined && (managers.length !== 1 || managers[0]?.id !== managerId)) {
+          return c.json({ error: 'only the first workspace can complete first-run setup' }, 409);
+        }
+        if (sorting || applying || readProposal() || readSetupRecord().status === 'applied') {
+          return c.json({ error: 'a setup review already exists' }, 409);
+        }
         const body: SetupResultResponse = markSetupFresh(now());
-        dropProposal();
         return c.json(body);
       } catch (error) {
         return unwritable(c, error);
