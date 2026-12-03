@@ -374,6 +374,7 @@ import {
   repoIndexContains,
 } from './git-changes.ts';
 import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
+import { DEFAULT_RESPONSE_STYLE } from '../core/global-instructions.ts';
 import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
 import { readConfigFile, statConfigPath, writeConfigFile } from '../agent-config/files.ts';
@@ -4159,6 +4160,7 @@ export function createAppParts(deps: ServerDeps) {
     effectiveSkillsAutoUpdate: effectiveSkillsAutoUpdate(config),
     orgSkillsRepos: config.orgSkillsRepos ?? [],
     systemPrompt: config.systemPrompt ?? null,
+    responseStyle: config.responseStyle ?? DEFAULT_RESPONSE_STYLE,
     composerDefaults: {
       autonomous: config.composerDefaults.autonomous ?? null,
       worktree: config.composerDefaults.worktree ?? null,
@@ -4227,7 +4229,7 @@ export function createAppParts(deps: ServerDeps) {
 
     .put('/workspace/config', jsonZodValidator(() => setWorkspaceConfigInputSchema), async (c) => {
       const parsed = { data: c.req.valid('json') };
-      const { browseRoot, projectsDir, skillsAutoUpdate, orgSkillsRepos, systemPrompt, composerDefaults, resources, agentDefaults, branding } = parsed.data;
+      const { browseRoot, projectsDir, skillsAutoUpdate, orgSkillsRepos, systemPrompt, responseStyle, composerDefaults, resources, agentDefaults, branding } = parsed.data;
       // The browse containment reads `browseRoot`, so a phone could otherwise move its own boundary.
       if (inRelayScope() && (browseRoot !== undefined || projectsDir !== undefined)) {
         return c.json({ error: 'browseRoot and projectsDir are set from the computer' }, 403);
@@ -4285,6 +4287,7 @@ export function createAppParts(deps: ServerDeps) {
           }
           if (systemPrompt === null || systemPrompt === '') delete config.systemPrompt;
           else if (systemPrompt !== undefined) config.systemPrompt = systemPrompt;
+          if (responseStyle !== undefined) config.responseStyle = responseStyle;
           if (composerDefaults?.autonomous === null) delete config.composerDefaults.autonomous;
           else if (composerDefaults?.autonomous !== undefined) {
             config.composerDefaults.autonomous = composerDefaults.autonomous;

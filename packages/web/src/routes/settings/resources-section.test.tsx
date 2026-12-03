@@ -35,6 +35,7 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
     effectiveSkillsAutoUpdate: true,
     orgSkillsRepos: [],
     systemPrompt: null,
+    responseStyle: 'short',
     composerDefaults: {
       autonomous: null,
       worktree: null,

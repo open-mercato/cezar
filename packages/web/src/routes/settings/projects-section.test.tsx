@@ -113,6 +113,7 @@ function serve(answers: Answers = {}) {
     effectiveSkillsAutoUpdate: true,
     orgSkillsRepos: [],
     systemPrompt: null,
+    responseStyle: 'short',
     composerDefaults: {
       autonomous: null,
       worktree: null,
