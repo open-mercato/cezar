@@ -71,9 +71,9 @@ const entryLine = ({ key, kind, text }: ManagerMemoryEntry): string => `- ${text
 const memoryLines = (entries: ManagerMemoryEntry[]): string => entries.map(entryLine).join('\n');
 
 /** The system prompt's block; empty when there is nothing to remember. */
-export function renderMemory(entries: ManagerMemoryEntry[]): string {
+export function renderMemory(entries: ManagerMemoryEntry[], heading = 'What the user asked you to remember (your memory; keep it current with `cez-manager memory`):'): string {
   if (entries.length === 0) return '';
-  return `What the user asked you to remember (your memory; keep it current with \`cez-manager memory\`):\n${memoryLines(entries)}`;
+  return `${heading}\n${memoryLines(entries)}`;
 }
 
 /** UTF-8 bytes of the joined rule lines, excluding fixed prompt headings. */
@@ -99,6 +99,17 @@ export function memoryResponse(file: MemoryFile): ManagerMemoryResponse {
     entries: file.entries, limits, usedBytes: memoryBytes(file.entries),
     ...(file.overflow && exceeds(file.entries, file.overflow) ? { full: true as const } : {}),
   };
+}
+
+/** A refused write may still update the same store's compaction state. */
+export function persistMemoryResult(dir: string, result: MemoryFile | MemoryRefusal): ManagerMemoryResponse | Omit<MemoryRefusal, 'file'> {
+  if ('error' in result) {
+    const { file, ...refusal } = result;
+    if (file) writeMemory(dir, file);
+    return refusal;
+  }
+  writeMemory(dir, result);
+  return memoryResponse(result);
 }
 
 /** Match wording conservatively. Source labels and memory keys suffice to review a match. */
@@ -143,6 +154,10 @@ export function setMemoryEntry(
   source: ManagerMemoryEntry['source'],
   sources: readonly MemoryInstructionSource[] = [],
 ): MemoryFile | MemoryRefusal {
+  const pending = file.pendingOverflow;
+  if (input.retryToken !== undefined && (source !== 'manager' || pending?.key !== key || pending.token !== input.retryToken)) {
+    return { error: 'The compaction token does not match this memory store and key. Run cez-manager memory compact in the same scope.', status: 409 };
+  }
   const previous = file.entries.find((other) => other.key === key);
   const why = input.why === undefined ? previous?.why : input.why.trim();
   const entry: ManagerMemoryEntry = {
@@ -167,8 +182,7 @@ export function setMemoryEntry(
       ...(review.longest.length ? [`Longest rules: ${review.longest.map(({ key, bytes }) => `${key} (${bytes} bytes)`).join(', ')}.`] : []),
     ];
     if (source !== 'manager') return { error: [...details, 'Shorten or remove a rule and try again.'].join('\n'), status: 409 };
-    const pending = file.pendingOverflow;
-    if (pending?.key === key && pending.token === input.retryToken) {
+    if (input.retryToken !== undefined) {
       details.push('The retry still exceeds capacity. Shorten or delete a rule in Memory in manager settings.');
       return { error: details.join('\n'), status: 409, file: { ...file, overflow: { key, bytes: lineBytes(entry) } } };
     }

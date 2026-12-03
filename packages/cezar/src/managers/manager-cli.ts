@@ -98,7 +98,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager goal propose-completion (--evidence "…" | --file <path>)
                                                  show the evidence and ask the user to mark this goal done
   cez manager rename "<role>"                    a short role the user recognizes it by
-  cez manager memory list [--why] [--json] | show <key> | compact | set | remove
+  cez manager memory list|show|compact|set|remove [--goal <id> | --workspace] …
                                                  read or edit the rules the manager remembers
 
   Every command and subcommand takes --help.`;
@@ -316,20 +316,21 @@ Takes a task out of a goal; the task itself is untouched.
   --approved <id>    in a goal chat on the user's message, the approved split card or answered
                      question that takes a task out of this goal; refused without it`,
   rename: 'cez manager rename "<role>"\n\nA short role the user recognizes this manager by, e.g. "Coding Manager".',
-  memory: `cez manager memory list | show | compact | set | remove   (each takes --help)
+  memory: `cez manager memory list|show|compact|set|remove [--goal <id> | --workspace] …   (each takes --help)
 
-Carry the user's preferences, feedback on how you work, standing decisions and pointers to ongoing
-work into every new session. Keep task output and transcripts in chat or tasks. The rules have a
-budget of ${MANAGER_MEMORY_LIMITS.entries} entries and ${MANAGER_MEMORY_LIMITS.bytes} bytes. Read stored why notes with show or list --why.`,
-  'memory list': 'cez manager memory list [--why] [--json]\n\nList the stored rules. Add --why to include the full notes in text or JSON.',
-  'memory show': 'cez manager memory show <key>\n\nShow one rule and its full why note when present.',
-  'memory compact': 'cez manager memory compact [--json]\n\nReview the current rules, likely duplicates and longest candidates without making any changes.',
-  'memory set': `cez manager memory set <key> --kind preference|feedback|decision|pointer [--why "…"] [--after-compact <token>] "<text>"
+Goal threads default to their goal. Elsewhere the default is workspace memory. Use --goal <id>
+to select another goal in this workspace, or --workspace for cross-goal preferences.
+Each store has a budget of ${MANAGER_MEMORY_LIMITS.entries} rules and ${MANAGER_MEMORY_LIMITS.bytes} bytes. Read stored why notes with show or list --why.`,
+  'memory list': 'cez manager memory list [--why] [--json] [--goal <id> | --workspace]\n\nList the stored rules. Add --why to include the full notes in text or JSON.',
+  'memory show': 'cez manager memory show <key> [--goal <id> | --workspace]\n\nShow one rule and its full why note when present.',
+  'memory compact': 'cez manager memory compact [--json] [--goal <id> | --workspace]\n\nReview the current rules, likely duplicates and longest candidates without making any changes.',
+  'memory set': `cez manager memory set <key> --kind preference|feedback|decision|pointer [--goal <id> | --workspace] [--why "…"] [--after-compact <token>] "<text>"
 
 Saves one entry; the same key replaces it. <key> is lowercase-with-dashes, e.g. full-prs-not-drafts.
 Text up to ${MANAGER_MEMORY_LIMITS.text} characters. Optional why notes have their own ${MANAGER_MEMORY_LIMITS.why}-character limit and are available
-on request. Use --why "" to clear the note. Run memory compact after a budget refusal and use its --after-compact token when retrying the same key.`,
-  'memory remove': 'cez manager memory remove <key>\n\nDrops an entry that no longer holds.',
+on request. Use --why "" to clear the note. After a budget refusal, run memory compact in the
+same scope and use its --after-compact token when retrying the same key.`,
+  'memory remove': 'cez manager memory remove <key> [--goal <id> | --workspace]\n\nDrops an entry that no longer holds.',
   history: `cez manager history [--since 2h|1d|<iso>] [--grep <text>] [--limit <n>]
 
 Earlier messages of this chat, oldest first, ${HISTORY_CHARS} characters at most.
@@ -408,6 +409,16 @@ const KEEP_IN_GOAL = 'this work came from the user\'s message in this goal, so i
   + 'If it belongs elsewhere, ask first with `cez-manager propose-split` (or a question card); once the user approves, pass --approved <that card\'s id>.';
 
 const GOAL_OPTIONS = { goal: { type: 'string' }, 'no-goal': { type: 'boolean' }, approved: { type: 'string' } } as const;
+const MEMORY_SCOPE_OPTIONS = { goal: { type: 'string', multiple: true }, workspace: { type: 'boolean' } } as const;
+
+function memoryScopePath(values: { goal?: string[]; workspace?: boolean }, env: ManagerCliEnv): string {
+  if (values.workspace && values.goal !== undefined) fail('--goal and --workspace: pick one');
+  if ((values.goal?.length ?? 0) > 1) fail('pass --goal once');
+  const named = values.goal?.[0];
+  if (named !== undefined && !named.trim()) fail('--goal needs a goal id');
+  const goalId = values.workspace ? undefined : named ?? env.CEZ_GOAL_ID;
+  return goalId ? `/goals/${encodeURIComponent(goalId)}/memory` : '/memory';
+}
 
 /** `--goal`/`--no-goal`; neither leaves it to the engine: the goal chat the turn replies in.
  *  Work from the user's message in a goal chat stays there without `--approved` (the engine enforces it too).
@@ -1118,8 +1129,8 @@ export async function runManagerCommand(
       case 'memory': {
         const [sub, ...memoryArgs] = rest;
         if (sub === 'list') {
-          const { values } = parse('memory list', memoryArgs, { json: { type: 'boolean' }, why: { type: 'boolean' } });
-          const memory = await call<ManagerMemoryResponse>('/memory');
+          const { values } = parse('memory list', memoryArgs, { ...MEMORY_SCOPE_OPTIONS, json: { type: 'boolean' }, why: { type: 'boolean' } });
+          const memory = await call<ManagerMemoryResponse>(memoryScopePath(values, env));
           const entries = values.why ? memory.entries : memory.entries.map(({ why, ...entry }) => entry);
           if (values.json) printJson({ ...memory, entries });
           else if (entries.length === 0) io.log('Memory is empty.');
@@ -1127,17 +1138,17 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'show') {
-          const { positionals: [key, ...extra] } = parse('memory show', memoryArgs, {}, true);
-          if (!key || extra.length > 0) fail('usage: cez manager memory show <key>');
-          const memory = await call<ManagerMemoryResponse>('/memory');
+          const { values, positionals: [key, ...extra] } = parse('memory show', memoryArgs, MEMORY_SCOPE_OPTIONS, true);
+          if (!key || extra.length > 0) fail('usage: cez manager memory show <key> [--goal <id> | --workspace]');
+          const memory = await call<ManagerMemoryResponse>(memoryScopePath(values, env));
           const entry = memory.entries.find((candidate) => candidate.key === key);
           if (!entry) fail(`no memory "${key}"`);
           io.log(memoryEntryLine(entry));
           return 0;
         }
         if (sub === 'compact') {
-          const { values } = parse('memory compact', memoryArgs, { json: { type: 'boolean' } });
-          const review = await call<ManagerMemoryCompaction>('/memory/compact');
+          const { values } = parse('memory compact', memoryArgs, { ...MEMORY_SCOPE_OPTIONS, json: { type: 'boolean' } });
+          const review = await call<ManagerMemoryCompaction>(`${memoryScopePath(values, env)}/compact`);
           if (values.json) {
             printJson(review);
             return 0;
@@ -1154,14 +1165,15 @@ export async function runManagerCommand(
         }
         if (sub === 'set') {
           const { values, positionals } = parse('memory set', memoryArgs, {
+            ...MEMORY_SCOPE_OPTIONS,
             kind: { type: 'string' }, why: { type: 'string' }, 'after-compact': { type: 'string' },
           }, true);
           const [key, ...words] = positionals;
           const text = words.join(' ').trim();
           const kind = managerMemoryKindSchema.safeParse(values.kind);
-          if (!key || !text || !kind.success) fail('usage: cez manager memory set <key> --kind preference|feedback|decision|pointer [--why "…"] [--after-compact <token>] "<text>"');
+          if (!key || !text || !kind.success) fail('usage: cez manager memory set <key> --kind preference|feedback|decision|pointer [--goal <id> | --workspace] [--why "…"] [--after-compact <token>] "<text>"');
           if (!managerMemoryKeySchema.safeParse(key).success) fail(`'${key}' is not a key: use lowercase letters, digits and dashes, e.g. full-prs-not-drafts`);
-          const memory = await call<ManagerMemoryResponse>(`/memory/${encodeURIComponent(key)}`, {
+          const memory = await call<ManagerMemoryResponse>(`${memoryScopePath(values, env)}/${encodeURIComponent(key)}`, {
             method: 'PUT',
             body: {
               kind: kind.data, text, source: 'manager',
@@ -1173,9 +1185,10 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'remove') {
-          if (!memoryArgs[0]) fail('usage: cez manager memory remove <key>');
-          await call(`/memory/${encodeURIComponent(memoryArgs[0])}`, { method: 'DELETE' });
-          io.log(`forgot ${memoryArgs[0]}`);
+          const { values, positionals: [key, ...extra] } = parse('memory remove', memoryArgs, MEMORY_SCOPE_OPTIONS, true);
+          if (!key || extra.length > 0) fail('usage: cez manager memory remove <key> [--goal <id> | --workspace]');
+          await call(`${memoryScopePath(values, env)}/${encodeURIComponent(key)}`, { method: 'DELETE' });
+          io.log(`forgot ${key}`);
           return 0;
         }
         fail(sub === undefined

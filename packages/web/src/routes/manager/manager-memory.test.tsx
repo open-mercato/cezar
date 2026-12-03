@@ -97,4 +97,33 @@ describe('MemoryDialog (spec 2026-11-21-manager-short-sessions-and-memory § 2.1
     await waitFor(() => expect(calls.at(-1)?.method).toBe('DELETE'))
     expect(await screen.findByText(/Nothing yet/)).toBeTruthy()
   })
+
+  it('switches the pruning list between independent workspace and goal stores', async () => {
+    const workspace = managerFixture({})
+    const base = `/api/v1/workspace/managers/${workspace.id}`
+    const goal = { id: 'samples', title: 'Update samples', status: 'done' }
+    const goalEntry = { ...entry, key: 'sample', text: 'Use amber markers', why: 'Fixture reason' }
+    const fetchMemory = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === `${base}/goals`) return Response.json({ goals: [goal] })
+      if (url === `${base}/memory`) return Response.json(memory())
+      if (url === `${base}/goals/samples/memory`) return Response.json({ ...memory([goalEntry]), full: true })
+      if (url === `${base}/goals/samples/memory/sample` && init?.method === 'DELETE') return Response.json(memory([]))
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMemory)
+    renderDialog()
+    await screen.findByText(entry.text)
+    const picker = await screen.findByRole('combobox', { name: 'Memory scope' })
+    fireEvent.change(picker, { target: { value: 'samples' } })
+    await screen.findByText('Use amber markers')
+    expect(screen.getByText('Goal memory full')).toBeTruthy()
+    expect(screen.getByText(/Archived memory/)).toBeTruthy()
+    expect(screen.queryByText(entry.text)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete sample' }))
+    await waitFor(() => expect(fetchMemory).toHaveBeenCalledWith(`${base}/goals/samples/memory/sample`, expect.objectContaining({ method: 'DELETE' })))
+    await screen.findByText(/Nothing yet/)
+    fireEvent.change(picker, { target: { value: '' } })
+    await screen.findByText(entry.text)
+    expect(screen.queryByText('Goal memory full')).toBeNull()
+  })
 })

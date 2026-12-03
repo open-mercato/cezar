@@ -53,6 +53,7 @@ import { diskFullAgentErrorText } from '../disk-space.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
 import { createRunner } from '../core/runner-factory.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
 import { isRunnerId, REASONING_EFFORT_UNSUPPORTED_ERROR, runnerSupportsReasoningEffort, type RunnerId } from '../core/agent-runner.ts';
 import { modelConflictsWithRunner, pinSurvivesRunnerSwitch } from '../core/model-presets.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
@@ -1778,6 +1779,7 @@ export class RunManager {
    */
   private readonly unitParents = new Set<string>();
   private readonly pendingJobs = new Map<string, { workflow: WorkflowDef; input: StartRunInput }>();
+  private goalMemoryStore?: GoalsStore;
   /** The creation-time namer's branch answer per queued run (spec
    *  2026-10-11-branch-naming-instructions) — `execute` awaits it, bounded, before the fork. */
   private readonly pendingBranchNames = new Map<string, Promise<string | undefined>>();
@@ -3964,7 +3966,7 @@ export class RunManager {
       // The tree directory lines are composed against the id the run is ABOUT to get: `startRun`
       // mints it, so the envelope is finished below once it exists.
       task: childTaskEnvelope(input, { id: parentId, branch: parent.branch }, ['{{TREE_PATHS}}']),
-      ...(parent.startedByManager ? { startedByManager: parent.startedByManager } : {}),
+      ...(parent.startedByManager ? { startedByManager: { id: parent.startedByManager.id, name: parent.startedByManager.name } } : {}),
       // Never the project's policy: that could move the child to an account outside the manager's list.
       ...(parent.startedByManager && parent.fallbackPolicy?.source === 'manager'
         ? { inheritedFallbackPolicy: childFallbackPolicy(parent.fallbackPolicy, childRunner ?? 'claude', childModel) } : {}),
@@ -9989,8 +9991,13 @@ export class RunManager {
     this.beginUsageInvocation(runId, state, step.id);
     if (state.cancelled) return 'cancelled';
     const planUsage = this.planUsageTracker(runId, stepProfile.planUsageAccount);
-    const launch = (launchSessionId: string, resume: boolean, prompt: string): AgentSession =>
-      runner.startSession(
+    const launch = (launchSessionId: string, resume: boolean, prompt: string): AgentSession => {
+      // Resolve the launch goal here so a queued task sees the current rules and lifecycle.
+      const owner = this.store.getRun(runId)?.startedByManager;
+      const goalMemory = owner?.goal
+        ? (this.goalMemoryStore ??= new GoalsStore()).renderActiveMemory(owner.id, owner.goal.id, owner.goal.createdAt)
+        : '';
+      return runner.startSession(
         {
           // User's global rules FIRST at the top of the system prompt, then the skill body,
           // then the dispatch prompt (spec 2026-09-10-dispatch — how a task dispatches,
@@ -10009,7 +10016,7 @@ export class RunManager {
               ? HANDOFF_INSTRUCTIONS
               : HANDOFF_ONLY_INSTRUCTIONS,
           ),
-          userPrompt: [stepProfile.trackerContext, prompt].filter(Boolean).join('\n\n'),
+          userPrompt: [stepProfile.trackerContext, prompt, goalMemory].filter(Boolean).join('\n\n'),
           images,
           cwd: state.cwd,
           ...stepTools,
@@ -10061,6 +10068,7 @@ export class RunManager {
           canAskPermission: () => this.canAskPermission(state),
         },
       );
+    };
     const attach = (started: AgentSession, resume: boolean): AgentSession => {
       state.session = resume ? resumeGuard.track(started) : started;
       state.sessionEverOpened = true;

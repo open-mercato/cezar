@@ -81,4 +81,88 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await app.screenshot(`memory-pruned-${size}`)
     expect((await put('new-rule', proposed, undefined, compact.retry.token)).status).toBe(200)
   })
+
+  test(`scoped goal memory at ${size}`, async ({ app, browser, screen }) => {
+    const prefix = '/api/v1/workspace/managers'
+    const request = (path: string, method = 'GET', body?: unknown) => fetch(new URL(path, app.baseUrl), {
+      method,
+      signal: AbortSignal.timeout(5_000),
+      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    })
+    const health = await (await request('/api/v1/health')).json()
+    expect(realpathSync(health.repoRoot)).toBe(realpathSync(process.env.CEZ_MEMORY_QA_REPO!))
+    const created = await request(prefix, 'POST', { name: 'Example guides', instructions: '', projects: 'all', cronMinutes: 0 })
+    expect(created.status).toBe(201)
+    const { id } = await created.json() as { id: string }
+    const workspace = `${prefix}/${id}`
+    const makeGoal = async (title: string) => {
+      const response = await request(`${workspace}/goals`, 'POST', { title })
+      expect(response.status).toBe(201)
+      const { goal } = await response.json() as { goal: { id: string } }
+      return goal.id
+    }
+    const goal = await makeGoal('Update map samples')
+    const sibling = await makeGoal('Archive chart samples')
+    const goalApi = `${workspace}/goals/${goal}`
+    const siblingApi = `${workspace}/goals/${sibling}`
+    const put = (scope: string, key: string, text: string, why?: string, retryToken?: string) =>
+      request(`${scope}/memory/${key}`, 'PUT', { kind: 'preference', text, source: 'manager', why, retryToken })
+    const rule = 'Use amber markers.'
+    const reason = 'The sample legend needs a distinct marker.'
+    expect((await put(workspace, 'date', 'Use UTC dates.')).status).toBe(200)
+    expect((await put(siblingApi, 'chart', 'Show archived chart labels.')).status).toBe(200)
+    expect((await request(`${siblingApi}/done`, 'POST', {})).status).toBe(200)
+    expect((await put(goalApi, 'marker', rule, reason)).status).toBe(200)
+    for (let i = 0; i < 39; i++) {
+      expect((await put(goalApi, `sample-${i}`, `Check map example ${i}.`)).status).toBe(200)
+    }
+    expect((await put(goalApi, 'legend', 'Use a short legend.')).status).toBe(409)
+    const review = await (await request(`${goalApi}/memory/compact`)).json()
+    expect(review.retry.key).toBe('legend')
+    expect((await put(goalApi, 'legend', 'Use a short legend.', undefined, review.retry.token)).status).toBe(409)
+
+    await browser.setViewport(viewport)
+    await app.open(`/ws/${id}/settings#memory`)
+    await screen.getByRole('button', 'Open shared memory').click()
+    const settings = screen.getByRole('dialog', 'Memory')
+    await expect(settings.getByText('Use UTC dates.')).toBeVisible()
+    await expect(settings.getByText('Goal memory full')).toHaveCount(0)
+    const scope = settings.getByRole('combobox', 'Memory scope')
+    await scope.selectOption({ value: goal })
+    await expect(settings.getByText(rule)).toBeVisible()
+    await expect(settings.getByText('Goal memory full')).toBeVisible()
+    await expect(settings.getByText('Use UTC dates.')).toHaveCount(0)
+    await scope.selectOption({ value: sibling })
+    await expect(settings.getByText('Show archived chart labels.')).toBeVisible()
+    await expect(settings.getByText(/Archived memory/)).toBeVisible()
+    await expect(settings.getByText('Goal memory full')).toHaveCount(0)
+    await settings.getByRole('button', 'Close').click()
+
+    await app.open(`/ws/${id}/goals/${goal}`)
+    await screen.getByRole('button', 'More for this goal').click()
+    await screen.getByRole('menuitem', 'Memory').click()
+    const memory = screen.getByRole('dialog', 'Goal memory')
+    await expect(memory.getByText(rule)).toBeVisible()
+    await expect(memory.getByText('Goal memory full')).toBeVisible()
+    await expect(memory.getByText(/40 of 40 entries/)).toBeVisible()
+    await expect(memory.getByText(reason)).not.toBeVisible()
+    await memory.getByText('Why', { exact: true }).click()
+    await expect(memory.getByText(reason)).toBeVisible()
+    await memory.getByRole('button', 'Edit marker').click()
+    await expect(memory.getByLabel('Why (optional)')).toHaveValue(reason)
+    await memory.getByLabel('What to remember').fill('Use orange markers.')
+    await memory.getByRole('button', 'Save').click()
+    await expect(memory.getByText('Use orange markers.')).toBeVisible()
+    await memory.getByRole('button', 'Delete marker').click()
+    await expect(memory.getByText('Use orange markers.')).toHaveCount(0)
+    await expect(memory.getByText('Goal memory full')).toHaveCount(0)
+    const fits = await browser.evaluate(() => {
+      const dialog = document.querySelector('[data-slot="manager-memory"]')!
+      const bounds = dialog.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight && dialog.scrollWidth <= dialog.clientWidth
+    })
+    expect(fits).toBe(true)
+    await app.screenshot(`goal-memory-pruned-${size}`)
+    expect((await put(goalApi, 'legend', 'Use a short legend.', undefined, review.retry.token)).status).toBe(200)
+  })
 }

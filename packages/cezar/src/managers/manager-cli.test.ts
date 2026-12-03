@@ -904,7 +904,7 @@ describe('memory and history (spec 2026-11-21-manager-short-sessions-and-memory)
     expect(calls.at(-1)).toMatchObject({ method: 'DELETE' });
   });
 
-  it('reviews workspace memory read-only in a goal turn and attaches the compact token to a retry', async () => {
+  it('reviews goal memory read-only in a goal turn and attaches the compact token to a retry', async () => {
     const token = '30fdda6a-4c38-40c3-9dd7-c4d76d1a947e';
     const review = {
       ...memory,
@@ -919,13 +919,40 @@ describe('memory and history (spec 2026-11-21-manager-short-sessions-and-memory)
     expect(logs.join('\n')).toContain('Likely duplicates with goal checklist: full-prs');
     expect(logs.join('\n')).toContain(`--after-compact ${token}`);
     expect(logs.join('\n')).not.toContain(why);
-    expect(fetch).toHaveBeenLastCalledWith('http://x/api/v1/workspace/managers/m1/memory/compact', {
+    expect(fetch).toHaveBeenLastCalledWith('http://x/api/v1/workspace/managers/m1/goals/goal-a/memory/compact', {
       method: 'GET', headers: { [MANAGER_TURN_TOKEN_HEADER]: 'turn-token' },
     });
     expect(await run('memory', 'set', 'another-rule', '--kind', 'feedback', '--after-compact', token, 'Use UTC dates')).toBe(0);
-    expect(fetch).toHaveBeenLastCalledWith('http://x/api/v1/workspace/managers/m1/memory/another-rule', expect.objectContaining({
+    expect(fetch).toHaveBeenLastCalledWith('http://x/api/v1/workspace/managers/m1/goals/goal-a/memory/another-rule', expect.objectContaining({
       method: 'PUT', body: JSON.stringify({ kind: 'feedback', text: 'Use UTC dates', source: 'manager', retryToken: token }),
     }));
+  });
+
+  it.each([
+    { args: ['list'], suffix: '', method: 'GET' },
+    { args: ['show', 'full-prs'], suffix: '', method: 'GET' },
+    { args: ['set', 'full-prs', '--kind', 'feedback', 'Use sortable dates'], suffix: '/full-prs', method: 'PUT' },
+    { args: ['remove', 'full-prs'], suffix: '/full-prs', method: 'DELETE' },
+    { args: ['compact', '--json'], suffix: '/compact', method: 'GET' },
+  ])('selects and validates one memory scope for $args', async ({ args, suffix, method }) => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const { run, errors } = harness({ CEZ_GOAL_ID: 'goal-a' }, {}, [], { fetch: fetchFor(calls) });
+    const base = 'http://x/api/v1/workspace/managers/m1';
+    for (const [flags, path] of [
+      [[], '/goals/goal-a'],
+      [['--goal', 'goal-b'], '/goals/goal-b'],
+      [['--workspace'], ''],
+    ] as const) {
+      expect(await run('memory', ...args, ...flags)).toBe(0);
+      expect(calls.at(-1)).toMatchObject({ method, url: `${base}${path}/memory${suffix}` });
+    }
+    expect(await run('memory', ...args, '--workspace', '--goal', 'goal-b')).toBe(1);
+    expect(errors.at(-1)).toContain('--goal and --workspace');
+    expect(await run('memory', ...args, '--goal=')).toBe(1);
+    expect(errors.at(-1)).toContain('--goal needs a goal id');
+    expect(await run('memory', ...args, '--goal', 'goal-a', '--goal', 'goal-b')).toBe(1);
+    expect(errors.at(-1)).toContain('pass --goal once');
+    expect(calls).toHaveLength(3);
   });
 
   it('refuses a bad key or kind, and any write during a watch', async () => {

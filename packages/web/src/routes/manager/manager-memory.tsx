@@ -4,11 +4,13 @@ import {
   MANAGER_MEMORY_LIMITS,
   managerMemoryKeySchema,
   managerMemoryKindSchema,
+  type GoalSummary,
   type ManagerMemoryKind,
   type ManagerMemoryResponse,
   type ManagerSummary,
   type PutManagerMemoryInput,
 } from '@open-mercato/cezar-api-client'
+import { useGoalMemory, useGoalMemoryWrite, useGoals } from '@/api/goals'
 import { useManagerMemory, useManagerMemoryWrite } from '@/api/managers'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -91,11 +93,12 @@ function EntryForm({ draft, onChange, onCancel, onSave, saving, taken = [] }: {
   )
 }
 
-export function MemoryRules({ data, loading, error, saving, onWrite }: {
+export function MemoryRules({ data, loading, error, saving, onWrite, goal = false }: {
   data?: ManagerMemoryResponse
   loading: boolean
   error?: Error | null
   saving: boolean
+  goal?: boolean
   onWrite: (change: { key: string; input?: PutManagerMemoryInput }) => Promise<ManagerMemoryResponse>
 }) {
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -121,13 +124,13 @@ export function MemoryRules({ data, loading, error, saving, onWrite }: {
       {error ? <p role="alert" className="text-sm text-danger">{errorMessage(error)}</p> : null}
       {data?.full ? (
         <div role="status" className="rounded-md border bg-muted/40 px-3 py-2 text-sm">
-          <p className="font-medium">Manager memory full</p>
+          <p className="font-medium">{goal ? 'Goal memory full' : 'Manager memory full'}</p>
           <p className="text-muted-foreground">Shorten or delete a rule to make room.</p>
         </div>
       ) : null}
       {data ? (
         <div className="flex flex-col gap-1">
-          <p data-slot="manager-memory-budget" className="text-xs text-muted-foreground">
+          <p data-slot="manager-memory-budget" aria-live="polite" className="text-xs text-muted-foreground">
             {data.entries.length} of {data.limits.entries} entries · {data.usedBytes} of {data.limits.bytes} bytes
           </p>
           <div className="h-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
@@ -180,14 +183,29 @@ export function MemoryRules({ data, loading, error, saving, onWrite }: {
   )
 }
 
-export function MemoryDialog({ manager, open, onOpenChange, onCloseAutoFocus }: {
+function WorkspaceMemoryRules({ managerId, open }: { managerId: string; open: boolean }) {
+  const query = useManagerMemory(managerId, open, { staleTime: 0 })
+  const write = useManagerMemoryWrite(managerId)
+  return <MemoryRules data={query.data} loading={query.isPending} error={query.error} saving={write.isPending} onWrite={write.mutateAsync} />
+}
+
+function GoalMemoryRules({ managerId, goalId, open }: { managerId: string; goalId: string; open: boolean }) {
+  const query = useGoalMemory(managerId, open ? goalId : undefined, { staleTime: 0 })
+  const write = useGoalMemoryWrite(managerId, goalId)
+  return <MemoryRules goal data={query.data} loading={query.isPending} error={query.error} saving={write.isPending} onWrite={write.mutateAsync} />
+}
+
+export function MemoryDialog({ manager, goal, open, onOpenChange, onCloseAutoFocus }: {
   manager: ManagerSummary
+  goal?: Pick<GoalSummary, 'id' | 'title' | 'status'>
   open: boolean
   onOpenChange: (open: boolean) => void
   onCloseAutoFocus?: (event: Event) => void
 }) {
-  const query = useManagerMemory(manager.id, open, { staleTime: 0 })
-  const write = useManagerMemoryWrite(manager.id)
+  const [pickedGoal, setPickedGoal] = useState('')
+  const goalsQuery = useGoals(open && !goal ? manager.id : undefined)
+  const availableGoals = goalsQuery.data?.goals ?? []
+  const selection = goal ?? availableGoals.find(({ id }) => id === pickedGoal)
   const titleRef = useRef<HTMLHeadingElement>(null)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -201,10 +219,36 @@ export function MemoryDialog({ manager, open, onOpenChange, onCloseAutoFocus }: 
         {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
       >
         <DialogHeader className="pr-6 text-left">
-          <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">Memory</DialogTitle>
-          <DialogDescription>Rules {manager.name} carries into every new session.</DialogDescription>
+          <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">{goal ? 'Goal memory' : 'Memory'}</DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            {selection
+              ? selection.status === 'done'
+                ? `Archived memory for ${selection.title}. Reopen the goal to use these rules again.`
+                : `Rules for ${selection.title}.`
+              : `Rules shared across ${manager.name}.`}
+          </DialogDescription>
+          {!goal && availableGoals.length > 0 ? (
+            <label className="flex min-w-0 flex-col gap-1 text-xs font-medium">
+              Memory scope
+              <select
+                className="h-8 w-full truncate rounded-md border bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring"
+                value={selection?.id ?? ''}
+                onChange={(event) => setPickedGoal(event.target.value)}
+              >
+                <option value="">Workspace</option>
+                <optgroup label="Goals">
+                  {availableGoals.map(({ id, title, status }) => (
+                    <option key={id} value={id}>{title}{status === 'done' ? ' (done)' : ''}</option>
+                  ))}
+                </optgroup>
+              </select>
+            </label>
+          ) : null}
+          {!goal && goalsQuery.isError ? <p role="alert" className="text-xs text-danger">Goals unavailable.</p> : null}
         </DialogHeader>
-        <MemoryRules key={manager.id} data={query.data} loading={query.isPending} error={query.error} saving={write.isPending} onWrite={write.mutateAsync} />
+        {selection
+          ? <GoalMemoryRules key={`${manager.id}/${selection.id}`} managerId={manager.id} goalId={selection.id} open={open} />
+          : <WorkspaceMemoryRules key={manager.id} managerId={manager.id} open={open} />}
       </DialogContent>
     </Dialog>
   )

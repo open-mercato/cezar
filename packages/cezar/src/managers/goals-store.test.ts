@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { routineIdOf, sortGoalChecklistItems } from '@open-mercato/cezar-contract';
 import { GoalsStore } from './goals-store.ts';
+import { memoryResponse, readMemory, setMemoryEntry, writeMemory } from './memory.ts';
 
 describe('GoalsStore', () => {
   let home: string;
@@ -179,6 +180,68 @@ describe('GoalsStore', () => {
     expect(page.hasMore).toBe(true);
     expect(page.messages).toHaveLength(1);
     expect(page.messages[0]?.id).toBe(m1.id);
+  });
+
+  it('persists independent compaction refusals and retry tokens without touching existing rules', () => {
+    const at = '2026-12-01T10:00:00Z';
+    const a = store.create('m1', { title: 'Alpha guide' }, at);
+    const b = store.create('m1', { title: 'Beta guide' }, at);
+    const workspace = join(home, 'managers', 'm1');
+    const input = { kind: 'decision', source: 'manager', text: 'Write a glossary' } as const;
+    for (let i = 0; i < 40; i++) {
+      expect(store.setMemory('m1', a.id, `rule-${i}`, { ...input, text: `Update example ${i}`, why: '理'.repeat(600) }, at)).not.toHaveProperty('error');
+    }
+    expect(store.memory('m1', a.id)).toMatchObject({ limits: { entries: 40, bytes: 6144 }, usedBytes: 1579 });
+    const other = setMemoryEntry({ entries: [] }, 'same', input, at, 'user');
+    if ('error' in other) throw new Error(other.error);
+    writeMemory(workspace, other);
+    expect(store.setMemory('m1', b.id, 'same', input, at)).not.toHaveProperty('error');
+    expect(store.setMemory('m1', a.id, 'same', input, at)).toMatchObject({ status: 409 });
+    const restored = new GoalsStore(() => {});
+    const compact = restored.compactMemory('m1', a.id, [{ label: 'goal checklist', text: 'Update example 7' }]);
+    expect(compact).toMatchObject({ retry: { key: 'same' }, duplicates: [{ source: 'goal checklist', keys: ['rule-7'] }] });
+    expect(compact.entries[0]).not.toHaveProperty('why');
+    const retryToken = compact.retry!.token;
+    const retry = { ...input, retryToken };
+    expect(restored.compactMemory('m1', b.id)).not.toHaveProperty('retry');
+    expect(restored.setMemory('m1', b.id, 'same', retry, at)).toMatchObject({ status: 409 });
+    expect(setMemoryEntry(other, 'same', retry, at, 'manager')).toMatchObject({ status: 409 });
+    expect(restored.setMemory('m1', a.id, 'same', retry, at)).toMatchObject({ status: 409 });
+    expect(restored.memory('m1', a.id)).toMatchObject({ full: true, entries: expect.arrayContaining([expect.objectContaining({ why: '理'.repeat(600) })]) });
+    expect(restored.memory('m1', b.id)).not.toHaveProperty('full');
+    expect(memoryResponse(readMemory(workspace)!)).toEqual(memoryResponse(other));
+    expect(restored.removeMemory('m1', a.id, 'rule-0')).not.toHaveProperty('full');
+    expect(restored.setMemory('m1', a.id, 'same', retry, at)).not.toHaveProperty('error');
+    expect(restored.compactMemory('m1', a.id)).not.toHaveProperty('retry');
+  });
+
+  it('archives goal rules in place, restoring instruction text when explicitly reopened', () => {
+    const at = '2026-12-01T10:00:00Z';
+    const goal = store.create('m1', { title: 'Map testing notes' }, at);
+    const rule = { kind: 'decision', source: 'user', text: 'Use orange markers', why: 'Fixture reason' } as const;
+    store.setMemory('m1', goal.id, 'markers', rule, at);
+    expect(store.renderActiveMemory('m1', goal.id)).toBe('Goal memory:\n- Use orange markers [decision: markers]');
+    expect(store.renderActiveMemory('other', goal.id)).toBe('');
+    store.setLifecycle('m1', goal.id, 'done', at);
+    expect(store.renderActiveMemory('m1', goal.id)).toBe('');
+    expect(store.memory('m1', goal.id).entries).toEqual([expect.objectContaining(rule)]);
+    store.setLifecycle('m1', goal.id, 'active', at);
+    expect(store.renderActiveMemory('m1', goal.id)).toContain(rule.text);
+  });
+
+  it('uses the full 6,144-byte rule budget for each goal, independent of why notes and sibling use', () => {
+    const at = '2026-12-01T10:00:00Z';
+    const a = store.create('m1', { title: 'Alpha guide' }, at);
+    const b = store.create('m1', { title: 'Beta guide' }, at);
+    const save = (goalId: string, key: string, text: string) => store.setMemory('m1', goalId, key, {
+      kind: 'feedback', source: 'user', text, why: '理'.repeat(600),
+    }, at);
+    for (let i = 0; i < 9; i++) expect(save(a.id, `k${i}`, `${i}${'界'.repeat(199)}`)).not.toHaveProperty('error');
+    const last = `9${'界'.repeat(194)}`;
+    expect(save(a.id, 'k9', last)).toMatchObject({ usedBytes: 6144 });
+    expect(save(a.id, 'k9', last + 'x')).toMatchObject({ status: 409 });
+    expect(save(b.id, 'k9', last + 'x')).not.toHaveProperty('error');
+    expect(store.memory('m1', a.id).entries.at(-1)).toMatchObject({ text: last, why: '理'.repeat(600) });
   });
 
   it('preserves unknown fields from newer versions on round-trip', () => {
