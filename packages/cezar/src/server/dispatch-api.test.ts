@@ -74,7 +74,7 @@ describe('the dispatch routes', () => {
     expect(calls).toEqual([]);
   });
 
-  it.each(['--tag', '--model'] as const)('refuses a credential in %s before writing the tag registry', async (flag) => {
+  it.each(['--tag', '--model', '--account'] as const)('refuses a credential in %s before writing the tag registry', async (flag) => {
     const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
     const key = 'synthetic-parent-tag-key';
     store.registerManagedRunSecret(parent.id, key);
@@ -83,12 +83,27 @@ describe('the dispatch routes', () => {
       objective: 'continue the work',
       tags: [{ name: 'otherwise valid' }, ...(flag === '--tag' ? [{ name: key }] : [])],
       ...(flag === '--model' ? { model: key } : {}),
+      ...(flag === '--account' ? { account: key } : {}),
     }));
     expect(res.status).toBe(409);
     const error = await res.text();
     expect(error).toContain(flag);
     expect(error).not.toContain(key);
     expect(await loadTaskTags()).toEqual(before);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['literal', 'escaped'] as const)('refuses a %s credential spanning JSON tokens in a control string', async (encoding) => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+    const key = 'fixture":"synthetic-value';
+    store.registerManagedRunSecret(parent.id, key);
+    const control = JSON.stringify({ fixture: 'synthetic-value' });
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/dispatch`, json({
+      objective: 'continue the work',
+      allowed_tools: [encoding === 'literal' ? control : JSON.stringify(control)],
+    }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'dispatch received a credential in --tools' });
     expect(calls).toEqual([]);
   });
 

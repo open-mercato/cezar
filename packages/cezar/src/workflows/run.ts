@@ -3992,7 +3992,7 @@ export class RunManager {
       this.store.appendEvent(parentId, { type: 'note', stepId: this.active.get(parentId)?.currentStepId, message, ...(tone ? { tone } : {}) });
 
     const publish = (value: string) => this.store.redactRunText(parentId, value);
-    const credentialRefusal = dispatchCredentialRefusal(input, publish);
+    const credentialRefusal = dispatchCredentialRefusal(input, this.store.publicationForRun(parentId));
     if (credentialRefusal) {
       note(credentialRefusal, 'danger');
       return { refused: credentialRefusal };

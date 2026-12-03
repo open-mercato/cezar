@@ -5696,7 +5696,7 @@ export function createAppParts(deps: ServerDeps) {
       const input = c.req.valid('json');
       const publication = store.publicationForRun(parentId);
       const publish = (value: string) => publication?.redactText(value) ?? value;
-      const credentialRefusal = dispatchCredentialRefusal(input, publish);
+      const credentialRefusal = dispatchCredentialRefusal(input, publication);
       if (credentialRefusal) return c.json({ error: credentialRefusal }, 409);
 
       // An explicit account is checked like POST /runs checks one (#1497): unknown = refusal.
@@ -5712,7 +5712,7 @@ export function createAppParts(deps: ServerDeps) {
         if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
         try {
           tags = (await resolveTagRefs(input.tags, c.get('project').root, undefined, (resolved) => {
-            const refusal = dispatchCredentialRefusal({ tags: resolved }, publish);
+            const refusal = dispatchCredentialRefusal({ tags: resolved }, publication);
             if (refusal) throw new TaskTagError(409, refusal);
           })).tags;
         } catch (error) {

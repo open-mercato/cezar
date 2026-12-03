@@ -234,6 +234,16 @@ export class CredentialPublication {
     this.#values = [...new Set([...this.#ambient, ...this.#managed])];
   }
 
+  /** Check an opaque control value without treating JSON syntax as display formatting. */
+  containsCredential(text: string): boolean {
+    const values = this.values;
+    const includePatterns = this.#ambientEnabled?.() !== false;
+    for (let candidate: string | undefined = text; candidate !== undefined; candidate = decodeJsonEscapes(candidate)?.text) {
+      if (!secretRedactionSpans(candidate, values, 0, undefined, includePatterns).next().done) return true;
+    }
+    return false;
+  }
+
   *spans(text: string, coveredPrefix = 0): Generator<Span> {
     const decoded = decodeJsonEscapes(text);
     for (const span of secretRedactionSpans(text, this.values, coveredPrefix, decoded, this.#ambientEnabled?.() !== false)) {

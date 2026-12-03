@@ -14,7 +14,7 @@ import {
   type DispatchReport,
   type RunDispatch,
 } from '@open-mercato/cezar-contract';
-import { REDACTED } from '../core/secret-redaction.ts';
+import { REDACTED, type CredentialPublication } from '../core/secret-redaction.ts';
 import type { RunRecord } from '../runs/store.ts';
 
 /**
@@ -100,9 +100,10 @@ export function usd(amount: number): string {
 /** Replacing these values could change permissions, model selection or tag identity. */
 export function dispatchCredentialRefusal(
   input: Pick<DispatchInput, 'allowed_tools' | 'model' | 'account' | 'tags'>,
-  publish: (value: string) => string,
+  publication: CredentialPublication | undefined,
 ): string | undefined {
-  const contains = (value: string | undefined) => value !== undefined && publish(value) !== value;
+  if (!publication) return undefined;
+  const contains = (value: string | undefined) => value !== undefined && publication.containsCredential(value);
   if (input.allowed_tools?.some(contains)) return 'dispatch received a credential in --tools';
   if (contains(input.model)) return 'dispatch received a credential in --model';
   if (contains(input.account)) return 'dispatch received a credential in --account';
