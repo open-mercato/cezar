@@ -55,7 +55,7 @@ function mount(preview: QuestionPreview | undefined, revise?: { askId: string; s
 
 const section = () => document.querySelector('[data-slot="ask-preview"]') as HTMLElement
 
-it('confirms only the selected GitHub threads on a review with no new drafts', async () => {
+it('posts only the selected GitHub threads directly from the labeled review button', async () => {
   const headSha = 'a'.repeat(40)
   const makeThread = (id: string, body: string) => ({
     id, path: 'src/checkout.ts', line: 42, originalLine: 30, side: 'RIGHT', outdated: false, resolved: false, canResolve: true,
@@ -72,18 +72,20 @@ it('confirms only the selected GitHub threads on a review with no new drafts', a
   expect((second as HTMLInputElement).checked).toBe(false)
   fireEvent.click(first!)
   fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Approve, no comments · resolve 1 thread' }))
-  const dialog = within(screen.getByRole('alertdialog'))
-  expect(dialog.getByText('Check the timeout.')).toBeTruthy()
-  expect(dialog.queryByText('Check the result.')).toBeNull()
-  expect(send).not.toHaveBeenCalled()
-  fireEvent.click(dialog.getByRole('button', { name: 'Go back' }))
   expect(send).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Approve, no comments · resolve 1 thread' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Post review and resolve selected threads' }))
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  const posting = screen.getByRole('button', { name: 'Posting…' })
+  expect((posting as HTMLButtonElement).disabled).toBe(true)
+  const selected = within(screen.getByRole('region', { name: 'Threads to resolve after posting' }))
+  expect(selected.getByText('Check the timeout.')).toBeTruthy()
+  expect(selected.queryByText('Check the result.')).toBeNull()
+  expect(send).toHaveBeenCalledOnce()
   const answer = send.mock.calls[0]![0]
   expect(parsePreviewKept(answer)).toMatchObject({ kept: [], state: 'approve', body: 'skip' })
   expect(parseReviewThreadSelection(answer)).toEqual({ report: PREVIEW.report, prUrl: PREVIEW.prUrl, headSha, ids: ['PRRT_first'] })
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Posting…' })).toBeNull())
 })
 
 describe('a publishing question shows what it would post', () => {

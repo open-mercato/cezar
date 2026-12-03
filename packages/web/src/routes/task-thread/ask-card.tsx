@@ -5,7 +5,6 @@ import { type ReactNode, useContext, useEffect, useId, useRef, useState } from '
 import { REVIEW_CHAT_REQUIRED, hasReviewDraftBody, isReviewPreview, parseQuestionKey, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { deriveAttention } from '@/lib/attention'
@@ -440,17 +439,20 @@ function AskFormBody({
     </p>
   ) : null
   const [publishError, setPublishError] = useState<string>()
-  const [confirmThreads, setConfirmThreads] = useState<string>()
+  const [posting, setPosting] = useState(false)
   const selection = preview && publish ? formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits, earlier.selection) : undefined
   const postText = selection ? `${questions[0]!.header}: Post selected\n${selection}` : undefined
   const post = () => {
-    if (older || !postText) return
+    if (older || posting || !postText) return
     if (postText.length > 100_000) {
       setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
       return
     }
     setPublishError(undefined)
-    void answer(postText).then((error) => { if (error) setPublishError(error) })
+    if (review) setPosting(true)
+    void answer(postText)
+      .then((error) => { if (error) setPublishError(error) })
+      .finally(() => { if (review) setPosting(false) })
   }
   const reviewRefusal = review ? reviewPublishRefusal : undefined
   const fixed = publish && preview && !reviewRefusal ? (
@@ -463,11 +465,9 @@ function AskFormBody({
       body={review ? reviewBody && bodyKept : Boolean(preview.body?.trim())}
       total={itemIds.length}
       threadCount={earlier.selected.length}
-      disabled={delivery.isPending || blocked || Boolean(older)}
-      onPost={() => {
-        if (earlier.selection) setConfirmThreads(postText)
-        else post()
-      }}
+      disabled={posting || delivery.isPending || blocked || Boolean(older)}
+      posting={posting}
+      onPost={post}
       onDecline={() => void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
     />
   ) : undefined
@@ -588,27 +588,9 @@ function AskFormBody({
       {/* A publishing card: the question, then every draft, then its actions in a footer that stays
           in sight however long the drafts run. A phone answers any other card first, drafts folded under. */}
       {publish ? <div className="mt-3">{previewBlock}</div> : null}
-      <AlertDialog open={confirmThreads !== undefined} onOpenChange={(open) => { if (!open) setConfirmThreads(undefined) }}>
-        <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" onCloseAutoFocus={(event) => {
-          event.preventDefault()
-          card.current?.querySelector<HTMLElement>('[data-slot="ask-post-selected"]')?.focus()
-        }}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Confirm review and thread resolutions</AlertDialogTitle>
-            <AlertDialogDescription>
-              {REVIEW_STATES.find((entry) => entry.value === state)?.label}{earlier.selection ? ` on PR #${earlier.selection.prUrl.split('/').at(-1)}` : ''}
-              {' · '}{kept.size} {kept.size === 1 ? 'comment' : 'comments'}{' · '}{reviewBody && bodyKept ? 'Include review summary' : 'Skip review summary'}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {confirmThreads === postText && earlier.selection ? <SelectedReviewThreads threads={earlier.selected} /> : <p role="status">The selection changed. Go back and review it again.</p>}
-          <AlertDialogFooter>
-            <AlertDialogCancel>Go back</AlertDialogCancel>
-            <AlertDialogAction disabled={delivery.isPending || blocked || Boolean(older) || !earlier.selection || confirmThreads !== postText} onClick={post}>
-              Post review and resolve selected threads
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {review && !older && !reviewRefusal && earlier.selected.length > 0 ? (
+        <div className="mt-3"><SelectedReviewThreads threads={earlier.selected} /></div>
+      ) : null}
       {publish ? (
         <div
           data-slot="ask-publish-footer"
@@ -802,7 +784,7 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
   { value: 'request-changes', label: 'Request changes' },
 ]
 
-function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, onPost, onDecline }: {
+function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline }: {
   review: boolean
   reviewState: boolean
   state: QuestionReviewState
@@ -813,6 +795,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
   total: number
   threadCount: number
   disabled: boolean
+  posting: boolean
   onPost: () => void
   onDecline: () => void
 }) {
@@ -834,6 +817,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       size="sm"
       data-slot="ask-post-selected"
       disabled={disabled || !postable}
+      aria-busy={posting || undefined}
       aria-describedby={review && !postable ? hintId : undefined}
       className={cn(
         'pointer-coarse:min-h-11 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
@@ -841,7 +825,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       )}
       onClick={onPost}
     >
-      {review ? `${postLabel}${threadCount ? ` · resolve ${threadCount} ${threadCount === 1 ? 'thread' : 'threads'}` : ''}` : 'Post selected'}
+      {posting ? 'Posting…' : review ? `${postLabel}${threadCount ? ` · resolve ${threadCount} ${threadCount === 1 ? 'thread' : 'threads'}` : ''}` : 'Post selected'}
     </Button>
   )
   const decline = (
