@@ -140,7 +140,8 @@ const HANDOFF_GUIDANCE = `When this goal needs a fix in a project this workspace
 /** The user's problems become the goal's checklist, so "N left" tracks when each is solved. */
 const CHECKLIST_GUIDANCE = `When the user raises a new problem in this chat (a bug, a finding, something still wrong), add it to this goal's checklist as part of your reply, one short item per problem, linked to their message: cez-manager goal item add --from-message <message id> "<short title>". Once a task works on it, link that task (a dispatched child too): add it with --task <projectId>/<runId>, or cez-manager goal item link --task <projectId>/<runId> <item>. A linked item ticks itself when the task's work lands; tick one by hand with cez-manager goal item done <item> only when it is solved another way. Do not add an item that is already on the checklist.`;
 
-export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = []): string {
+/** `goal` should come through `withLandedChecklist`, so an item whose task landed reads done. */
+export function goalChatPrompt(goal: Goal,text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = []): string {
   const details: string[] = [
     `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
   ];
@@ -158,7 +159,7 @@ export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = 
   }
   const items = goal.checklist?.mine ?? [];
   if (items.length > 0) {
-    details.push(`Checklist: ${items.map((item) => `${item.id} ${item.done ? '(done)' : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}`).join('; ')}`);
+    details.push(`Checklist: ${items.map((item) => `${item.id} ${item.done ? (item.doneBy === 'landed' ? '(done, work landed)' : '(done)') : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}`).join('; ')}`);
   }
   const ids = messageIds.length > 0 ? `(message id${messageIds.length > 1 ? 's, oldest first' : ''}: ${messageIds.join(', ')})\n` : '';
   // Before the marker: the mock reads the user's words from it, and the user did not write this.

@@ -1536,6 +1536,18 @@ describe('ManagerEngine', () => {
       expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', follow: false })).toEqual({ projectId: 'alpha', runId: 'theirs', following: false });
       expect(refs(goal.id)).toEqual(['alpha/theirs']);
     });
+
+    it('the goal chat prompt reads an item done once its linked task landed, as the item list does', async () => {
+      const { goals, runs, engine, id, goal } = await setup();
+      runs.push({ ...runRecord('landed'), status: 'done', finishedAt: at } as RunRecord);
+      const added = goals.addChecklistItem(id, goal.id, { title: 'Drafts card', task: { projectId: 'alpha', runId: 'landed' } }, at);
+      const open = goals.addChecklistItem(id, goal.id, { title: 'Phone row', task: { projectId: 'alpha', runId: 'theirs' } }, at);
+      if (!added || 'error' in added || !open || 'error' in open) throw new Error('item not added');
+      backend.scripts.push(say('ok'));
+      engine.sendGoalMessage(id, goal.id, 'Where are we?');
+      await settled(engine);
+      expect(backend.specs[0]?.userPrompt).toContain(`${added.item.id} (done, work landed) Drafts card [[task:alpha/landed]]; ${open.item.id} (open) Phone row`);
+    });
   });
 
   describe('forwarding a user message', () => {
