@@ -9,7 +9,7 @@ import { webhooksEnabled } from './webhooks/service.ts';
 import { allocateProjectSlug, listProjects, shouldRegisterProject } from './workspace/projects.ts';
 import { listServerInstances as webhookServerInstances } from './server-install/state.ts';
 import { parseArgs } from 'node:util';
-import { spawn, execFileSync } from './core/process-launch.ts';
+import { readLoginShellPath, spawn, spawnWindowsBrowser } from './core/process-launch.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -938,7 +938,7 @@ async function runCommand(
  */
 function augmentPathFromLoginShell(): void {
   try {
-    const out = execFileSync('bash', ['-lc', 'printf %s "$PATH"'], { timeout: 5000, encoding: 'utf8' });
+    const out = readLoginShellPath();
     const loginPath = out.split('\n').map((s) => s.trim()).filter(Boolean).pop() ?? '';
     if (!loginPath) return;
     const seen = new Set<string>();
@@ -1144,11 +1144,10 @@ function readOwnVersion(): string {
 }
 
 function openUrl(url: string): void {
-  const cmd =
-    process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
   try {
-    const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
+    const child = process.platform === 'win32'
+      ? spawnWindowsBrowser(url)
+      : spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore', detached: true });
     // A missing opener (e.g. no `xdg-open` on a headless Linux VPS) surfaces
     // asynchronously as an 'error' event, NOT a synchronous throw — without a
     // listener Node promotes it to an unhandled error and hard-crashes the whole
