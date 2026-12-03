@@ -3,24 +3,35 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::path::Path;
+#[cfg(any(windows, test))]
+use std::process::ExitStatus;
+use std::process::{Child, Command, Output, Stdio};
 
 #[cfg(target_os = "macos")]
 use crate::provider_handoff::{ClaudeAuth, ProviderAuth};
 
-pub(crate) use std::process::Command as ChildCommand;
-
 const MANAGED_ANTHROPIC: &str = "CEZAR_MANAGED_ANTHROPIC_KEY";
 type Environment = [(OsString, OsString)];
 
-fn endpoint_filter(env: &Environment, replace_anthropic_auth: bool) -> impl Fn(&OsStr) -> bool {
-    let marker = env
-        .iter()
-        .find(|(name, _)| name == MANAGED_ANTHROPIC)
-        .or_else(|| {
-            env.iter()
-                .find(|(name, _)| name.to_string_lossy().to_uppercase() == MANAGED_ANTHROPIC)
-        });
-    let managed_anthropic = replace_anthropic_auth || marker.is_some_and(|(_, value)| value == "1");
+fn managed_anthropic(env: &Environment) -> bool {
+    let marked = env.iter().any(|(name, value)| {
+        name.to_string_lossy().to_uppercase() == MANAGED_ANTHROPIC && value == "1"
+    });
+    let lookup = |key| {
+        env.iter()
+            .rev()
+            .find(|(name, _)| name.to_string_lossy().to_uppercase() == key)
+            .map(|(_, value)| value)
+            .filter(|value| !value.is_empty())
+    };
+    marked
+        || (lookup("CEZAR_ENDPOINT_ACCOUNT").is_some()
+            && lookup("CEZAR_ENDPOINT_URL")
+                .is_some_and(|url| Some(url) == lookup("ANTHROPIC_BASE_URL")))
+}
+
+fn endpoint_filter(managed_anthropic: bool) -> impl Fn(&OsStr) -> bool {
     move |name| {
         let name = name.to_string_lossy().to_uppercase();
         name.starts_with("CEZAR_ENDPOINT_")
@@ -34,25 +45,109 @@ fn endpoint_filter(env: &Environment, replace_anthropic_auth: bool) -> impl Fn(&
 }
 
 pub(crate) fn command(program: impl AsRef<OsStr>) -> ChildCommand {
-    command_with_env(program, &std::env::vars_os().collect::<Vec<_>>())
+    ChildCommand(Command::new(program))
 }
 
-fn command_with_env(program: impl AsRef<OsStr>, env: &Environment) -> ChildCommand {
-    let mut command = ChildCommand::new(program);
-    let is_endpoint_var = endpoint_filter(env, false);
-    for (name, _) in env {
+/// Keep the raw builder private so env overrides can be checked at the point of launch.
+pub(crate) struct ChildCommand(Command);
+
+impl ChildCommand {
+    pub(crate) fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
+        self.0.arg(arg);
+        self
+    }
+
+    pub(crate) fn args(&mut self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> &mut Self {
+        self.0.args(args);
+        self
+    }
+
+    pub(crate) fn env(&mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> &mut Self {
+        self.0.env(name, value);
+        self
+    }
+
+    pub(crate) fn env_remove(&mut self, name: impl AsRef<OsStr>) -> &mut Self {
+        self.0.env_remove(name);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn get_envs(&self) -> impl Iterator<Item = (&OsStr, Option<&OsStr>)> {
+        self.0.get_envs()
+    }
+
+    pub(crate) fn current_dir(&mut self, path: impl AsRef<Path>) -> &mut Self {
+        self.0.current_dir(path);
+        self
+    }
+
+    pub(crate) fn stdin(&mut self, io: Stdio) -> &mut Self {
+        self.0.stdin(io);
+        self
+    }
+
+    pub(crate) fn stdout(&mut self, io: Stdio) -> &mut Self {
+        self.0.stdout(io);
+        self
+    }
+
+    pub(crate) fn stderr(&mut self, io: Stdio) -> &mut Self {
+        self.0.stderr(io);
+        self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn process_group(&mut self, group: i32) {
+        use std::os::unix::process::CommandExt;
+        self.0.process_group(group);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn creation_flags(&mut self, flags: u32) {
+        use std::os::windows::process::CommandExt;
+        self.0.creation_flags(flags);
+    }
+
+    pub(crate) fn spawn(&mut self) -> io::Result<Child> {
+        self.safe_command().spawn()
+    }
+
+    pub(crate) fn output(&mut self) -> io::Result<Output> {
+        self.safe_command().output()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn status(&mut self) -> io::Result<ExitStatus> {
+        self.safe_command().status()
+    }
+
+    fn safe_command(&mut self) -> &mut Command {
+        strip_command_env(&mut self.0, std::env::vars_os().collect());
+        &mut self.0
+    }
+}
+
+fn strip_command_env(command: &mut Command, inherited: Vec<(OsString, OsString)>) {
+    let overrides = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+        .collect::<Vec<_>>();
+    let already_managed = managed_anthropic(&inherited) || managed_anthropic(&overrides);
+    let env = inherited.into_iter().chain(overrides).collect::<Vec<_>>();
+    let is_endpoint_var = endpoint_filter(already_managed || managed_anthropic(&env));
+    for (name, _) in &env {
         if is_endpoint_var(name) {
             command.env_remove(name);
         }
     }
-    command
 }
 
 /// Tauri's updater, relaunch and webview helpers inherit the process environment.
 /// Give Tauri the filtered environment before it can start any of them.
 pub(crate) fn prepare_tauri_environment() -> io::Result<()> {
     let env = std::env::vars_os().collect::<Vec<_>>();
-    let is_endpoint_var = endpoint_filter(&env, false);
+    let is_endpoint_var = endpoint_filter(managed_anthropic(&env));
     if !env.iter().any(|(name, _)| is_endpoint_var(name)) {
         return Ok(());
     }
@@ -63,11 +158,11 @@ pub(crate) fn prepare_tauri_environment() -> io::Result<()> {
 
         // Re-exec in place rather than mutating the process environment on Unix.
         let mut args = std::env::args_os();
-        let mut command = command_with_env(std::env::current_exe()?, &env);
+        let mut command = command(std::env::current_exe()?);
         if let Some(argv0) = args.next() {
-            command.arg0(argv0);
+            command.0.arg0(argv0);
         }
-        Err(command.args(args).exec())
+        Err(command.args(args).safe_command().exec())
     }
 
     #[cfg(windows)]
@@ -85,7 +180,9 @@ pub(crate) fn prepare_tauri_environment() -> io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn native_env(env: &Environment, auth: Option<ProviderAuth>) -> io::Result<Vec<std::ffi::CString>> {
-    let is_endpoint_var = endpoint_filter(env, matches!(auth, Some(ProviderAuth::Claude { .. })));
+    let is_endpoint_var = endpoint_filter(
+        managed_anthropic(env) || matches!(auth, Some(ProviderAuth::Claude { .. })),
+    );
     let provider_env = match auth {
         Some(ProviderAuth::Claude {
             auth,
@@ -202,7 +299,7 @@ fn exec_native(program: &OsStr, args: &[OsString], auth: Option<ProviderAuth>) -
 pub(crate) fn exec_disclaimed(program: &OsStr, args: &[OsString]) -> io::Error {
     use std::os::unix::process::CommandExt;
 
-    command(program).args(args).exec()
+    command(program).args(args).safe_command().exec()
 }
 
 #[cfg(windows)]
@@ -236,8 +333,9 @@ mod tests {
     #[test]
     fn command_removes_the_managed_environment_before_launch() {
         for marker in [None, Some("0"), Some("1")] {
-            let mut command = command_with_env("synthetic-program", &fixture(marker));
+            let mut command = Command::new("synthetic-program");
             command.args(["a b", ""]);
+            strip_command_env(&mut command, fixture(marker));
             assert_eq!(command.get_program(), OsStr::new("synthetic-program"));
             assert!(command.get_args().eq(["a b", ""].map(OsStr::new)));
 
@@ -267,6 +365,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn launch_combines_inherited_metadata_and_filters_builder_overrides() {
+        let endpoint = "https://example.invalid";
+        let inherited = vec![
+            ("CEZAR_ENDPOINT_ACCOUNT".into(), "fixture".into()),
+            ("CEZAR_ENDPOINT_URL".into(), endpoint.into()),
+        ];
+        let mut child = command("synthetic-program");
+        child
+            .env("ANTHROPIC_BASE_URL", endpoint)
+            .env("ANTHROPIC_AUTH_TOKEN", "synthetic-token")
+            .env("CEZAR_ENDPOINT_API_KEY", "synthetic-key")
+            .env("ORDINARY_FIXTURE", "preserved");
+        strip_command_env(&mut child.0, inherited);
+        for (name, value) in child.0.get_envs() {
+            if name == "ORDINARY_FIXTURE" {
+                assert_eq!(value, Some(OsStr::new("preserved")));
+            } else {
+                assert!(value.is_none());
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn native_exec_environment_preserves_unmanaged_values() {
@@ -278,7 +399,7 @@ mod tests {
                 OsString::from_vec(b"CEZAR_ENDPOINT_\xff".to_vec()),
                 "synthetic".into(),
             ));
-            env.push(("CEZAR_ENDPOıNT_ACCOUNT".into(), "synthetic".into()));
+            env.push(("CEZAR_ENDPOıNT_REVISION".into(), "synthetic".into()));
             env.push(("RAW".into(), OsString::from_vec(b"a=\xff".to_vec())));
 
             let entries = native_env(&env, None).unwrap();

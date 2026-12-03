@@ -1495,7 +1495,6 @@ fn spawn_sidecar(
     // cockpit's tree, never this shell, which then shows what happened.
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
     // cezar starts agents through this binary so macOS privacy prompts name the agent, not the
@@ -1566,7 +1565,6 @@ fn tool_command(program: &str, args: &[&str]) -> ChildCommand {
 fn hide_console(command: &mut ChildCommand) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
