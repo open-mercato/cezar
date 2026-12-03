@@ -85,6 +85,7 @@ import {
   type CockpitRuntimeRecord,
 } from './runtime/cockpit-runtime.ts';
 import { handoffMarkerLine, handoffProject } from './runtime/cockpit-handoff.ts';
+import { bootMark, bootTimingLine } from './boot-timing.ts';
 
 const HELP = `cezar — local cockpit for AI agent tasks in your repo
 
@@ -367,6 +368,7 @@ async function serveCommand(
   bindHost?: string,
   previewUrl?: string,
 ): Promise<void> {
+  bootMark('modules');
   // A failing request or task must not take the whole cockpit down, and must leave a trace.
   installCrashLogging({ report: (reason) => reportError(reason, { source: 'process', handler: 'unhandledRejection' }) });
   const runtimeId = newRuntimeId();
@@ -445,6 +447,7 @@ async function serveCommand(
     );
   }
 
+  bootMark('singleton');
   const bootProjectId = await initServeWorkspace(repoRoot);
   // Lets a second cezar on this machine see which worktree this one runs from (worktree-in-use.ts).
   await registerRunningInstance();
@@ -454,6 +457,7 @@ async function serveCommand(
   // cache hook's first call; PUT /api/workspace/config (step 2.7) re-fires it.
   const semaphore = new WorkspaceSemaphore();
   await semaphore.refresh();
+  bootMark('workspace');
   // keepLive + recover() (#367): runs that were queued/running/waiting when
   // the previous process exited are re-queued or resumed instead of failed.
   const store = openStore(repoRoot, { keepLive: true });
@@ -462,6 +466,7 @@ async function serveCommand(
     projectId: bootProjectId,
     hosted: () => !resolveCapabilities(process.env, bindHost).localHandoff,
   });
+  bootMark('store');
   let httpServer: ReturnType<typeof startServer> | null = null;
   let stopping = false;
   // Owned lifecycle scripts drain first; then the store and telemetry flush as before.
@@ -510,9 +515,13 @@ async function serveCommand(
   });
   registerDailyInventory(collectFeatureInventory);
   startDailyPing();
+  bootMark('telemetry');
 
-  const checks = await detectEnvironment();
+  // Agent CLI `--version` probes run beside the rest of the boot, never in front of the listen:
+  // health's pre-warm shares this same round, and the banner prints it when it lands.
+  const checks = detectEnvironment();
   const repo = await getRepoInfo(repoRoot);
+  bootMark('repo-info');
 
   // Task files whose task is gone (spec 2026-11-19-worktree-disk-usage); never blocks boot.
   setImmediate(() => {
@@ -522,24 +531,6 @@ async function serveCommand(
       if (count > 0) console.log(`  removed ${count} leftover task file set(s) of deleted tasks`);
     } catch { /* best effort */ }
   });
-  // Startup reconcile (spec 006): sweep worktrees whose run no longer exists.
-  if (repo) {
-    const orphans = await pruneOrphans(repoRoot, new Set(store.listRuns().map((r) => r.id)), id => manager.lifecycle.allowOrphanPrune(id)).catch(
-      () => [] as string[],
-    );
-    if (orphans.length > 0) {
-      console.log(`  cleaned ${orphans.length} orphaned worktree(s): ${orphans.map((id) => id.slice(0, 8)).join(', ')}`);
-    }
-    // Count-based worktree retention (#483): reclaim finished worktrees beyond
-    // the keep-limit (directory only — `cez/<id8>` branch kept, so recoverable).
-    // Best-effort; never blocks boot.
-    const reclaimed = await enforceWorktreeRetention(repoRoot, store, {lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id)});
-    // Archived-task deletion may ask `gh` per task: queued off the boot path, with the rest of a pass.
-    manager.scheduleRetention();
-    if (reclaimed.length > 0) {
-      console.log(`  reclaimed ${reclaimed.length} old worktree(s), branch kept: ${reclaimed.map((id) => id.slice(0, 8)).join(', ')}`);
-    }
-  }
 
   let webhookPort = preferredPort;
   const webhooks = webhooksEnabled() ? new WebhookCoordinator({
@@ -562,6 +553,7 @@ async function serveCommand(
     providerRuntimeAuth,
   );
   if (recovered > 0) console.log(`  recovered ${recovered} run(s) from the previous session`);
+  bootMark('recover');
 
   webhooks?.ready(repoRoot);
 
@@ -611,7 +603,9 @@ async function serveCommand(
       'runs.total': runs.length,
     };
   });
+  bootMark('self-update');
   const port = await pickStartupPort(preferredPort, process.env.CEZ_REMOTE === '1', bindHost);
+  bootMark('port');
   webhookPort = port;
   // SECURITY: cezar executes agents. A non-loopback bind exposes that box to
   // whatever can reach the interface, and cezar itself has NO auth — it is only
@@ -653,7 +647,12 @@ async function serveCommand(
     webhooks,
     selfUpdate,
   }, port);
+  bootMark('server-init');
   httpServer.once('listening', () => {
+    bootMark('listening');
+    console.log(`  ${bootTimingLine()}`);
+    // Off the boot path: the cockpit answers first, the disk sweeps follow (they read git per worktree).
+    if (repo) setImmediate(() => void reconcileWorktrees(repoRoot, store, manager));
     const publication = cockpitLease
       ? publishCockpitRuntime(cockpitLease, { runtimeId, port, bindHost, version })
       : Promise.resolve();
@@ -673,7 +672,7 @@ async function serveCommand(
 
   console.log(`\n  cezar v${version} — ${repoRoot}`);
   console.log(`  ${repo ? `branch ${repo.branch}` : 'not a git repository (tasks run in place, one at a time; repo view is empty)'}`);
-  for (const check of checks) {
+  for (const check of await checks) {
     const mark = check.available ? '✓' : '✗';
     const detail = check.available ? (check.version ?? 'ok') : (check.hint ?? 'missing');
     console.log(`  ${mark} ${check.name.padEnd(6)} ${detail}`);
@@ -738,6 +737,30 @@ async function serveCommand(
   if (openBrowser) {
     const healthy = await waitForHealth(`${url}/api/v1/health`, 5_000);
     if (healthy) openUrl(launchUrl);
+  }
+}
+
+/**
+ * Startup reconcile (spec 006, #483), run once the server listens: sweep worktrees whose run no
+ * longer exists, then reclaim finished ones past retention. Best effort; a run created meanwhile
+ * is in the store, so it is never an orphan.
+ */
+async function reconcileWorktrees(repoRoot: string, store: RunStore, manager: RunManager): Promise<void> {
+  const orphans = await pruneOrphans(
+    repoRoot,
+    new Set(store.listRuns().map((r) => r.id)),
+    async (id) => !store.getRun(id) && await manager.lifecycle.allowOrphanPrune(id),
+  ).catch(() => [] as string[]);
+  if (orphans.length > 0) {
+    console.log(`  cleaned ${orphans.length} orphaned worktree(s): ${orphans.map((id) => id.slice(0, 8)).join(', ')}`);
+  }
+  // Directory only — the `cez/<id8>` branch is kept, so a reclaimed task is recoverable.
+  const reclaimed = await enforceWorktreeRetention(repoRoot, store, { lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id) })
+    .catch(() => [] as string[]);
+  // Archived-task deletion may ask `gh` per task: queued off the boot path, with the rest of a pass.
+  manager.scheduleRetention();
+  if (reclaimed.length > 0) {
+    console.log(`  reclaimed ${reclaimed.length} old worktree(s), branch kept: ${reclaimed.map((id) => id.slice(0, 8)).join(', ')}`);
   }
 }
 

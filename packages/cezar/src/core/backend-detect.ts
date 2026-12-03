@@ -32,7 +32,17 @@ export interface BackendCheck {
  * least one agent CLI — the GUI degrades gracefully, only offers the
  * runners that are present, and shows the hints for the rest.
  */
-export async function detectEnvironment(): Promise<BackendCheck[]> {
+export function detectEnvironment(): Promise<BackendCheck[]> {
+  // Concurrent callers share one round: at boot the banner and health's pre-warm ask together.
+  inFlight ??= probeAll().finally(() => {
+    inFlight = undefined;
+  });
+  return inFlight;
+}
+
+let inFlight: Promise<BackendCheck[]> | undefined;
+
+function probeAll(): Promise<BackendCheck[]> {
   return Promise.all([
     probeClaude(),
     probeCodex(),
