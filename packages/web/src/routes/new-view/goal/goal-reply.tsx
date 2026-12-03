@@ -58,7 +58,8 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
   }
   const ownSuperseded = supersededAskIds(goalMessages)
   const own = goalMessages.filter((message): message is Decision => pendingAction(message) || (openAsk(message) && !ownSuperseded.has(message.id)))
-  const ownIds = new Set(own.map((decision) => decision.id))
+  const ownIds = new Set([...own.map((decision) => decision.id), ...goalMessages.flatMap((message) =>
+    message.kind === 'assistant' && message.reviewPublishReceipt ? [message.id] : [])])
   const open = [...own, ...all.filter(mine).filter((decision) => !ownIds.has(decision.id))]
   // The drafts a blind card's Show drafts asked for take its slot, not the end of the stack (#2616).
   const asked = [...goalMessages, ...all].filter((message): message is Assistant =>

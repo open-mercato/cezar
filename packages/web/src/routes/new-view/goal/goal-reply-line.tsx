@@ -6,6 +6,7 @@ import { Link } from 'react-router'
 import { cn } from '@/lib/utils'
 
 import { useManagerChat } from '@/api/managers'
+import { updateGoalReviewReceipt } from '@/api/goals'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { readChatDraft, useChatDraft } from '@/components/composer/held-draft'
@@ -18,7 +19,7 @@ import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
-import type { ManagerMessage, QuestionItem, QuestionPreview } from '@open-mercato/cezar-api-client'
+import { reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -333,6 +334,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
   onAskManager: (text: string) => Promise<unknown>
 }) {
   const queryClient = useQueryClient()
+  const scope = useContext(GoalScopeContext)
   // Keyed by the decision, never by the shown card: a revision from any source is its next version.
   const versionKey = `${ownerId}:${decision.ask?.id ?? decision.id}`
   const mark = useReviseMark(versionKey)
@@ -345,7 +347,11 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
   const preview = shown.preview
   const send = async (text: string) => {
     try {
-      if (via && task) {
+      if (scope && preview?.kind === 'review' && reviewPublishChoice(text)) {
+        await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, {
+          operation: 'submit', answer: text, ...(via ? { taskQuestionKey: via.key } : {}),
+        })
+      } else if (via && task) {
         settleQuestion(queryClient, await answerQuestion(via.key, text))
         await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       } else {

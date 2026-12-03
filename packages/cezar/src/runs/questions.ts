@@ -275,6 +275,10 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       const { ctx, runId, requestId } = found;
       const blocked = await deps.providerBlocked?.(ctx, found.run);
       if (blocked) return { ok: false, status: 409, error: blocked };
+      // Another cockpit surface may answer while the provider gate is resolving.
+      const currentAsk = ctx.store.getRun(runId)?.asks?.find((ask) => ask.requestId === requestId);
+      if (!currentAsk) return notFound;
+      if (currentAsk.closed) return alreadyClosed;
       const content = [{ type: 'text' as const, text }];
       // The composer's ladder (live session → between sessions), then the Continue an awaiting-answer run needs.
       const delivered = ctx.manager.sendMessage(runId, content, { askRequestId: requestId })

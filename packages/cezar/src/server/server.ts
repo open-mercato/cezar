@@ -6,7 +6,7 @@ import { listServerInstances } from '../server-install/state.ts';
 import { resolveDeferredReset, deferredHoldUntil } from '../automations/deferred-reset.ts';
 import { deferredStartOptions, previewDeferredStart, digest, validateDeferredBinding } from '../automations/deferred-start.ts';
 import { deferredOptionsInputSchema, deferredPreviewInputSchema, deferredCreateInputSchema, deferredMutationQuerySchema } from '@open-mercato/cezar-contract';
-import { answerQuestionInputSchema, messageInputSchema, questionKeyParamSchema } from '@open-mercato/cezar-contract';
+import { answerQuestionInputSchema, messageInputSchema, parseQuestionKey, questionKeyParamSchema } from '@open-mercato/cezar-contract';
 import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type GitStatusResponse } from '@open-mercato/cezar-contract';
 import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } from '../attention/list.ts';
 import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
@@ -76,6 +76,8 @@ import { readColdRuns, type ManagerProjectSource } from '../managers/snapshot.ts
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
+import { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
+import { verifyPublishedReview } from './forge/review-publish-result.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
@@ -10197,8 +10199,65 @@ export function createAppParts(deps: ServerDeps) {
     return !('error' in result);
   };
 
+  const reviewTaskQuestions = deps.questionProviders?.task ?? taskQuestions;
+  const reviewReceipts = createReviewPublishReceipts({
+    goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
+    workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
+    decorate: async (id, message) => (await managerEngine.withStoredDrafts(id, [message]))[0] ?? message,
+    taskQuestions: async (id) => {
+      const projects = managerStore.get(id)?.projects;
+      return (await reviewTaskQuestions.list()).filter((item) => item.source.kind === 'task' && (projects === 'all' || projects?.includes(item.source.projectId)));
+    },
+    nextSeq: ({ managerId, goalId }) => goalsStore.nextSeq(managerId, goalId),
+    persist: ({ managerId, goalId }, message) => {
+      const saved = goalsStore.persistMessage(managerId, goalId, message);
+      workspaceEvents.emit('manager-message', { managerId, goalId, message: saved });
+      return saved;
+    },
+    closeWorkspace: ({ managerId, messageId }) => {
+      managerEngine.closeAsk(managerId, messageId, { reason: 'answered', at: new Date().toISOString() });
+    },
+    closeTask: (key) => reviewTaskQuestions.close(key, { reason: 'answered', at: new Date().toISOString() }),
+    deliver: async ({ managerId, goalId, messageId }, receipt, answer, instructions) => {
+      if (receipt.taskQuestionKey) {
+        const outcome = await reviewTaskQuestions.answer(receipt.taskQuestionKey, `${instructions}\n\n${answer}`);
+        if (outcome.ok) return;
+        // A closed or disappeared question may have been answered on another surface.
+        if (outcome.status === 404 || outcome.error === 'question already closed') throw new Error(outcome.error);
+        return { refused: outcome.error };
+      }
+      if (managerStore.get(managerId)?.inactive) return { refused: MANAGER_INACTIVE };
+      if (receipt.workspace) {
+        if (!managerEngine.send(managerId, answer, [], messageId, { reviewResultInstruction: instructions })) return { refused: 'Workspace not found.' };
+        return;
+      }
+      const sent = managerEngine.sendGoalMessage(managerId, goalId, answer, undefined, [], instructions);
+      if ('error' in sent && !('kind' in sent)) return { refused: sent.error };
+    },
+    evidence: async ({ managerId, goalId }, receipt) => {
+      if (receipt.taskQuestionKey) {
+        const task = parseQuestionKey(receipt.taskQuestionKey);
+        if (task?.kind !== 'task') return {};
+        const source = (await workspaceProjectSources()).find((project) => project.id === task.projectId && project.available);
+        const run = source?.runs().find((row) => row.id === task.runId);
+        if (!source || !run) return {};
+        const filepath = join(source.dataDir ?? join(source.root, '.ai', 'cezar'), 'runs', `${run.id}.ndjson`);
+        const { events } = await readEventsTail(filepath, { afterSeq: 0, maxBytes: 512 * 1024 });
+        const text = events.flatMap((event) => event.ts >= receipt.startedAt && event.type === 'text' && typeof event.text === 'string' ? [event.text] : []).join('\n');
+        const ended = run.lastActivityAt && run.lastActivityAt >= receipt.startedAt
+          && ['failed', 'cancelled', 'review', 'done'].includes(run.status)
+          && Date.now() - Date.parse(run.lastActivityAt) >= 5_000;
+        return { text, ...(ended ? { error: run.error ?? 'The posting task ended before its review was confirmed.' } : {}) };
+      }
+      const messages = receipt.workspace ? managerStore.messages(managerId) : goalsStore.allMessages(managerId, goalId);
+      return { text: messages.flatMap((message) => message.kind === 'assistant' && !message.streaming && message.at >= receipt.startedAt ? [message.text] : []).join('\n') };
+    },
+    verify: verifyPublishedReview,
+  });
   const goalsRoutes = goalsRoutinesRoutes({
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
+    reviewReceipts,
+    isManagerAgent: (c) => managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER)),
     requireManagers,
     managerStore,
     goalsStore,

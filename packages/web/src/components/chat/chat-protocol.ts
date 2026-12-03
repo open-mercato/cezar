@@ -1,10 +1,10 @@
 // Display only. The workflow and manager engines still interpret the original assistant text.
-const CONTROL_LINE = /^(?:CEZ:(?:ASK-CLOSE[ \t]+\S{1,64}(?:[ \t]+.*)?|(?:PR|ISSUE)=\d+|TITLE=.*\S)|MANAGER:(?:IMPORTANT(?:[ \t:].*)?|QUIET)|(?:PR_NUMBER|ISSUE_NUMBER)=\d+|PR_URL=\S*\/pull\/\d+)$/
+const CONTROL_LINE = /^(?:CEZ:(?:ASK-CLOSE[ \t]+\S{1,64}(?:[ \t]+.*)?|REVIEW-(?:RESULT|ERROR)[ \t]+[a-f\d-]{36}[ \t]+.+|(?:PR|ISSUE)=\d+|TITLE=.*\S)|MANAGER:(?:IMPORTANT(?:[ \t:].*)?|QUIET)|(?:PR_NUMBER|ISSUE_NUMBER)=\d+|PR_URL=\S*\/pull\/\d+)$/
 const TURN_END = /^CEZ:(?:DONE|MONITORING|VERDICT[ \t:=]+[A-Za-z0-9][A-Za-z0-9_-]*)$/
 const TRAILING_ASK_CONTROL = /^(?:CEZ:(?:DONE|MONITORING|ASK-CLOSE[ \t]+\S.*))$/
 const ASK_PREFIX = /^CEZ:ASK[ \t]+/
 const INLINE_END_MARKERS = ['CEZ:ASK', 'CEZ:DONE', 'CEZ:MONITORING', 'CEZ:VERDICT']
-const LINE_MARKERS = [...INLINE_END_MARKERS, 'CEZ:ASK-CLOSE', 'CEZ:PR=', 'CEZ:ISSUE=', 'CEZ:TITLE=', 'MANAGER:IMPORTANT', 'MANAGER:QUIET']
+const LINE_MARKERS = [...INLINE_END_MARKERS, 'CEZ:ASK-CLOSE', 'CEZ:REVIEW-RESULT', 'CEZ:REVIEW-ERROR', 'CEZ:PR=', 'CEZ:ISSUE=', 'CEZ:TITLE=', 'MANAGER:IMPORTANT', 'MANAGER:QUIET']
 
 const TOKENS = /^ {0,3}(?<fence>`{3,}(?=[^`\n]*$)|~{3,})|(?<![\\`])(?<ticks>`+)|CEZ:|MANAGER:|^(?:PR_(?:NUMBER|URL)=|ISSUE_NUMBER=)/gm
 const INLINE_SPAN = /(`+)(?!`)(?:(?!\n(?:[ \t]*\r?\n| {0,3}(?:`{3,}(?=[^`\n]*$)|~{3,})))[\s\S])*?(?<!`)\1(?!`)/my

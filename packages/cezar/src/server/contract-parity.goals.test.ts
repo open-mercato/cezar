@@ -10,6 +10,8 @@ import type {
   goalLifecycleResponseSchema,
   goalListResponseSchema,
   goalMessageResponseSchema,
+  goalReviewReceiptInputSchema,
+  goalReviewReceiptResponseSchema,
   goalResponseSchema,
   linkGoalRoutineInputSchema,
   linkGoalTaskInputSchema,
@@ -70,6 +72,7 @@ describe('src/contract/goals.ts and routines.ts match the goals & routines route
     Assert<Mutual<z.infer<typeof managerMemoryResponseSchema>, InferResponseType<OneGoal['memory'][':key']['$delete'], 200>>>,
     Assert<Mutual<z.infer<typeof managerMessagesResponseSchema>, InferResponseType<OneGoal['messages']['$get'], 200>>>,
     Assert<Mutual<z.infer<typeof goalMessageResponseSchema>, InferResponseType<OneGoal['messages']['$post'], 201>>>,
+    Assert<Mutual<z.infer<typeof goalReviewReceiptResponseSchema>, InferResponseType<OneGoal['review-receipts'][':messageId']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof routinesResponseSchema>, InferResponseType<OneManager['routines']['$get'], 200>>>,
 
     Assert<Mutual<z.input<typeof createGoalInputSchema>, Body<InferRequestType<Goals['$post']>>>>,
@@ -85,6 +88,7 @@ describe('src/contract/goals.ts and routines.ts match the goals & routines route
     Assert<Mutual<z.input<typeof linkGoalRoutineInputSchema>, Body<InferRequestType<OneGoal['routines']['$post']>>>>,
     Assert<Mutual<z.input<typeof putManagerMemoryInputSchema>, Body<InferRequestType<OneGoal['memory'][':key']['$put']>>>>,
     Assert<Mutual<z.input<typeof sendGoalMessageInputSchema>, Body<InferRequestType<OneGoal['messages']['$post']>>>>,
+    Assert<Mutual<z.input<typeof goalReviewReceiptInputSchema>, Body<InferRequestType<OneGoal['review-receipts'][':messageId']['$post']>>>>,
   ];
 
   it('is enforced by tsc, not at runtime', () => {
