@@ -41,4 +41,4 @@ throws the selection away.
 
 ### Phase 1: Toggle on row click in selection mode
 
-- [ ] 1.1 Row and card click toggle selection in selection mode
+- [x] 1.1 Row and card click toggle selection in selection mode — 52e90e8ef
