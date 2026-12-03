@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
 import { randomInt } from 'node:crypto';
 import { isRunnerId } from '../core/agent-runner.ts';
 import { AGENT_RECIPES } from '../core/agent-install.ts';

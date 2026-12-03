@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';

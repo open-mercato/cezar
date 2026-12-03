@@ -16,6 +16,7 @@ import { clearProjectProbeCache, listProjects, registerProject } from '../worksp
 import { apiRequest } from './loopback-request.testkit.ts';
 import { resolveProfileEnvForRoot } from '../workspace/agent-profiles.ts';
 import { buildChildEnv } from '../core/agent-env.ts';
+import { managedClaudeLaunchAuth } from '../core/process-launch.ts';
 import { apiKeySession } from '../core/api-key-session.ts';
 import { managerAccountLimit } from '../managers/account-limit.ts';
 import { PROFILE_CAPABLE_PROVIDERS } from '../core/agent-profiles.ts';
@@ -219,7 +220,8 @@ describe('agent profiles API', () => {
       const vaultFile = join(home, 'agent-credentials', `codex-${profile.id}.json`);
       expect(readFileSync(vaultFile, 'utf8')).not.toContain(key);
       const { env } = await resolveProfileEnvForRoot(repoRoot, 'codex', profile.id);
-      expect(buildChildEnv({ backend: 'codex', extraEnv: env }).CEZAR_ENDPOINT_API_KEY).toBe(key);
+      expect(env.CEZAR_ENDPOINT_API_KEY).toBe(key);
+      expect(buildChildEnv({ backend: 'codex', extraEnv: env }).CEZAR_ENDPOINT_API_KEY).toBeUndefined();
       expect(buildChildEnv({ backend: 'codex', source: { CEZ_AGENT_ENV_FULL: '1', ...env } }).CEZAR_ENDPOINT_API_KEY).toBeUndefined();
       expect((await resolveProfileEnvForRoot(repoRoot, 'claude')).env).toEqual({});
       const replaceRoute = `/api/v1/workspace/agent-profiles/${profile.id}/api-key`;
@@ -297,8 +299,8 @@ describe('agent profiles API', () => {
       expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: path, ANTHROPIC_API_KEY: key, ANTHROPIC_AUTH_TOKEN: '' });
       expect(JSON.parse(readFileSync(join(path, 'settings.json'), 'utf8'))).toEqual({ env: { ANTHROPIC_BASE_URL: 'https://gateway.example.test' } });
       const child = buildChildEnv({ backend: 'claude', extraEnv: env });
-      expect(child.ANTHROPIC_API_KEY).toBe(key);
-      expect(buildChildEnv({ backend: 'claude', source: child }).ANTHROPIC_API_KEY).toBeUndefined();
+      expect(child.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(managedClaudeLaunchAuth(env)).toEqual({ provider: 'claude', auth: 'x-api-key', key, baseUrl: 'https://gateway.example.test' });
     });
 
     it.each(['malformed config', 'missing folder'])('revokes the key despite a %s', async (failure) => {

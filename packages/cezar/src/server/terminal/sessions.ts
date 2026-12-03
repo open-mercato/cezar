@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { stripInheritedEndpointEnv } from '../../core/agent-env.ts';
+import { spawnPty } from '../../core/process-launch.ts';
 import { SCAN_OVERLAP, type DetectedUrls } from './detected-urls.ts';
 import { foregroundCommand, hasForeground, type ProcessRow } from './foreground.ts';
 import { descendantGroups, readProcessTreeSync, type TreeRow } from './process-tree.ts';
@@ -188,7 +189,7 @@ export class TerminalSessions {
     }
     let child: PtyProcess;
     try {
-      child = pty.module.spawn(shell, input.command === undefined ? [] : commandArgs(shell, input.command), {
+      child = spawnPty(pty.module, shell, input.command === undefined ? [] : commandArgs(shell, input.command), {
         name: 'xterm-256color',
         cols,
         rows,

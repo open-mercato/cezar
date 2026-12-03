@@ -1,5 +1,6 @@
 import { unwrapJsonErrorEnvelope } from './agent-errors.ts';
 import { CodexToolPolicyError } from './codex-tool-policy.ts';
+import { ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
 import { compileCodexRestrictedPolicy, type CodexRestrictedPolicy } from './codex-restricted-policy.ts';
 import { prepareRestrictedCodexHome, type RestrictedCodexHome } from './codex-restricted-home.ts';
 import { CodexReadBroker, codexReadTool } from './codex-restricted-tools.ts';
@@ -87,7 +88,7 @@ const EXITED_STDOUT_GRACE_MS = 1_000;
  */
 export function codexThreadOverrides(
   spec: Pick<AgentRunSpec, 'model' | 'cwd' | 'env' | 'enforceReadOnly'>,
-  mcpConfig: Record<string, unknown> | undefined,
+  sessionConfig: Record<string, unknown> | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, unknown> {
   const sandboxed = env.CEZ_CODEX_NETWORK === '0';
@@ -95,8 +96,8 @@ export function codexThreadOverrides(
   // Private MCP servers (spec 2026-10-07-private-project-mcp) ride in as per-server dotted
   // config overrides, so the user's own [mcp_servers] table is extended, never replaced.
   const config = artifacts
-    ? { ...mcpConfig, 'sandbox_workspace_write.writable_roots': [artifacts] }
-    : mcpConfig;
+    ? { ...sessionConfig, 'sandbox_workspace_write.writable_roots': [artifacts] }
+    : sessionConfig;
   return {
     model: spec.model,
     cwd: spec.cwd,
@@ -104,6 +105,25 @@ export function codexThreadOverrides(
     approvalPolicy: 'never',
     config,
   };
+}
+
+function configTable(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Codex config response');
+  return value as Record<string, unknown>;
+}
+
+function managedShellOverrides(response: Record<string, unknown>): Record<string, unknown> {
+  const shellPolicy = configTable(response.config).shell_environment_policy;
+  const policy = shellPolicy === undefined ? {} : configTable(shellPolicy);
+  // Extend the effective representation. Setting legacy exclude on top of named
+  // filters would erase them. Legacy arrays replace lower arrays as a whole.
+  if (policy.filters !== undefined) {
+    configTable(policy.filters);
+    return { [`shell_environment_policy.filters.${ENDPOINT_KEY}`]: 'exclude' };
+  }
+  const exclude = policy.exclude ?? [];
+  if (!Array.isArray(exclude) || !exclude.every((entry) => typeof entry === 'string')) throw new Error('Invalid Codex exclusions');
+  return { 'shell_environment_policy.exclude': [...new Set([...exclude, ENDPOINT_KEY])] };
 }
 
 export class CodexAppServerRunner implements AgentRunner {
@@ -538,7 +558,12 @@ class CodexSession implements AgentSession {
       } finally { if (timer) clearTimeout(timer); }
     } else {
       await identity;
-      const overrides = codexThreadOverrides(this.spec, this.privateMcpConfig());
+      const mcpConfig = this.privateMcpConfig();
+      const config = this.spec.env?.[ENDPOINT_URL] && this.spec.env[ENDPOINT_KEY]
+        ? { ...mcpConfig, ...await this.readManagedShellPolicy() }
+        : mcpConfig;
+      if (!this.stdinOpen) throw new Error('codex: startup was interrupted');
+      const overrides = codexThreadOverrides(this.spec, config);
       if (this.spec.resume && this.spec.sessionId) {
         ({ threadId: this.threadId, model } = await this.resumeThread(this.spec.sessionId, clean(overrides)));
       } else {
@@ -560,6 +585,23 @@ class CodexSession implements AgentSession {
     this.enforcementActive = !!this.restrictedHome;
     if (this.restrictedHome) this.emit({ type: 'note', message: 'codex: isolated read-only enforcement active; native execution disabled, reads handled by cezar' });
     await this.startOrSteerTurn(prependSystemPrompt(this.spec.systemPrompt, this.spec.userPrompt));
+  }
+
+  private async readManagedShellPolicy(): Promise<Record<string, unknown>> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const response = await Promise.race([
+        this.rpc.request('config/read', { cwd: this.spec.cwd }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Codex shell policy read timed out')), 15_000);
+        }),
+      ]);
+      return managedShellOverrides(response);
+    } catch {
+      throw new Error('Codex could not protect the managed API key from native shell tools. Update Codex and check its shell environment config.');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async bootstrapRestricted(identity: Record<string, unknown>): Promise<string | undefined> {

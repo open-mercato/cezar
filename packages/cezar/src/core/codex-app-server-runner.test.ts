@@ -12,6 +12,7 @@ import { KILL_GRACE_MS } from './claude-cli-runner.js';
 import { CodexAppServerRunner, codexThreadOverrides, userInputAnswers } from './codex-app-server-runner.js';
 import { recordOwnSignal, resetOwnSignalsForTests } from './process-signals.ts';
 import { RunStore } from '../runs/store.ts';
+import { ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
 
 const MOCK_BIN = fileURLToPath(
   new URL('./__fixtures__/codex/mock-codex-app-server.mjs', import.meta.url),
@@ -540,6 +541,64 @@ describe('Codex instruction App Server mapping', () => {
     } finally {
       session.interrupt();
       await session.result.catch(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('managed Codex shell environment', () => {
+  it.each([
+    {
+      label: 'legacy shell filters on start', methods: ['thread/start'],
+      policy: { exclude: ['PRIVATE_FIXTURE'], include_only: ['*'] },
+      expected: { 'shell_environment_policy.exclude': ['PRIVATE_FIXTURE', ENDPOINT_KEY] },
+    },
+    {
+      label: 'named filters on resume and fork', methods: ['thread/resume', 'thread/fork'],
+      policy: { filters: { PRIVATE_FIXTURE: 'exclude', PATH: 'include' } },
+      expected: { [`shell_environment_policy.filters.${ENDPOINT_KEY}`]: 'exclude' },
+    },
+  ])('preserves $label and excludes the managed variable', async ({ methods, policy, expected }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-codex-shell-policy-'));
+    const file = join(dir, 'requests.ndjson');
+    try {
+      const resume = methods.includes('thread/resume');
+      await new CodexAppServerRunner({ bin: MOCK_BIN, resumeLockRetryMs: [] }).run({
+        userPrompt: 'Use the account environment', cwd: dir,
+        ...(resume ? { resume: true, sessionId: 'th_saved' } : {}),
+        env: {
+          [ENDPOINT_URL]: 'https://codex.fixture.invalid/v1',
+          [ENDPOINT_KEY]: 'fixture-selected',
+          CEZ_MOCK_CODEX_REQUESTS_FILE: file,
+          MOCK_CODEX_SHELL_CONFIG: JSON.stringify({ shell_environment_policy: policy }),
+          ...(resume ? { MOCK_CODEX_RESUME_LOCKED: 'always' } : {}),
+        },
+      });
+      const requests = requestsFrom(file);
+      expect(requests.map(({ method }) => method)).toEqual([
+        'initialize', 'initialized', 'config/read', ...methods, 'turn/start',
+      ]);
+      for (const method of methods) expect(paramsFor(requests, method).config).toEqual(expected);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to open a thread when the managed shell policy cannot be read', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-codex-shell-policy-'));
+    const file = join(dir, 'requests.ndjson');
+    try {
+      await expect(new CodexAppServerRunner({ bin: MOCK_BIN }).run({
+        userPrompt: 'Use the account environment', cwd: dir,
+        env: {
+          [ENDPOINT_URL]: 'https://codex.fixture.invalid/v1',
+          [ENDPOINT_KEY]: 'fixture-selected',
+          CEZ_MOCK_CODEX_REQUESTS_FILE: file,
+          MOCK_CODEX_SHELL_CONFIG: 'null',
+        },
+      })).rejects.toThrow('could not protect the managed API key from native shell tools');
+      expect(requestsFrom(file).some(({ method }) => method === 'thread/start')).toBe(false);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

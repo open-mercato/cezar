@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { BranchTracking, LogEntry, RepoSync } from '@open-mercato/cezar-contract';

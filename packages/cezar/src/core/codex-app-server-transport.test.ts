@@ -65,6 +65,34 @@ describe('Codex app-server transport', () => {
     }
   });
 
+  it('grants the selected key to the provider launch only', () => {
+    vi.stubEnv('CEZ_DISCLAIM_EXEC', undefined);
+    vi.stubEnv(ENDPOINT_KEY, 'fixture-inherited');
+    spawnMock.mockReturnValue(fakeChild().child);
+    const endpoint = 'https://codex.example.invalid/v1';
+    const cwd = process.cwd();
+    spawnCodexAppServer('codex-fixture', cwd, {
+      [ENDPOINT_URL]: endpoint,
+      [ENDPOINT_KEY]: 'fixture-selected',
+      CODEX_HOME: '/fixture/codex',
+      CEZ_TASK_ID: 'ordinary-task',
+    });
+    const [, args, options] = spawnMock.mock.calls[0]!;
+    const flags = args.flatMap((arg, index) => arg === '-c' ? [args[index + 1]!] : []);
+    expect(parse(flags.join('\n'))).toMatchObject({
+      model_providers: { 'cezar-endpoint': { base_url: endpoint, env_key: ENDPOINT_KEY } },
+    });
+    expect(options.env).toMatchObject({ [ENDPOINT_KEY]: 'fixture-selected', CODEX_HOME: '/fixture/codex', CEZ_TASK_ID: 'ordinary-task' });
+    expect(options.env).not.toHaveProperty(ENDPOINT_URL);
+    expect(args.join(' ')).not.toContain('fixture-selected');
+    expect(args).not.toContain('--strict-config');
+
+    spawnCodexAppServer('codex-fixture', cwd, { [ENDPOINT_KEY]: 'fixture-unbound' });
+    const [, plainArgs, plainOptions] = spawnMock.mock.calls[1]!;
+    expect(plainArgs).toEqual(['app-server']);
+    expect(plainOptions.env).not.toHaveProperty(ENDPOINT_KEY);
+  });
+
   it.skipIf(process.platform === 'win32')('pins the restricted Codex endpoint across a post-preflight config replacement', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'cez-endpoint-transport-'));
     vi.stubEnv('CEZ_DISCLAIM_EXEC', undefined);
@@ -75,6 +103,8 @@ describe('Codex app-server transport', () => {
       const replacementEndpoint = 'https://second.example.invalid/v1';
       const firstEnv = { [ENDPOINT_URL]: originalEndpoint, [ENDPOINT_KEY]: 'fixture-first' };
       const first = prepareRestrictedCodexHome({ cwd, env: firstEnv }, host);
+      expect(first.env).not.toHaveProperty(ENDPOINT_KEY);
+      expect(first.toolEnv).not.toHaveProperty(ENDPOINT_KEY);
       spawnCodexAppServer('codex-fixture', cwd, firstEnv, first.env);
 
       const [, args, options] = spawnMock.mock.calls[0]!;

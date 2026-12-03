@@ -1,4 +1,4 @@
-import { CODEX_ENDPOINT_PROVIDER, codexEndpointConfig, ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
+import { CODEX_ENDPOINT_PROVIDER, codexEndpointConfig, ENDPOINT_URL } from './api-key-endpoint.ts';
 import { createHash } from 'node:crypto';
 import { constants, openSync, closeSync, fstatSync, ftruncateSync, fchmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -78,7 +78,7 @@ export function prepareRestrictedCodexHome(
   hostEnv: NodeJS.ProcessEnv = process.env,
 ): RestrictedCodexHome {
   if (existsSync('/etc/codex') && readdirSync('/etc/codex').length) throw new CodexToolPolicyError('system Codex policies cannot be isolated');
-  const inherited = { ...stripInheritedEndpointEnv(hostEnv), ...spec.env };
+  const inherited = stripInheritedEndpointEnv(hostEnv, spec.env);
   const dry = hostEnv.CEZ_DRY_RUN === '1';
   const originalHome = inherited.HOME || homedir();
   const nativeHome = dry ? join(cezarHomeDir(hostEnv), 'codex-restricted-dry-source') : resolve(inherited.CODEX_HOME || join(originalHome, '.codex'));
@@ -104,7 +104,7 @@ export function prepareRestrictedCodexHome(
   const endpoint = spec.env?.[ENDPOINT_URL];
   const endpointProvider = endpoint ? codexEndpointConfig(endpoint) : undefined;
   const model = endpointProvider
-    ? { config: { model_provider: CODEX_ENDPOINT_PROVIDER, model_providers: { [CODEX_ENDPOINT_PROVIDER]: endpointProvider } }, authEnv: [ENDPOINT_KEY] }
+    ? { config: { model_provider: CODEX_ENDPOINT_PROVIDER, model_providers: { [CODEX_ENDPOINT_PROVIDER]: endpointProvider } }, authEnv: [] }
     : restrictedCodexModelConfig(text);
   const config: Record<string, unknown> = {
     ...model.config,

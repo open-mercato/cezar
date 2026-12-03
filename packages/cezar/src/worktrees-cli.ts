@@ -7,7 +7,7 @@
  * index writes merge under the store's own lock, and with no manager, `running`/`queued` and a
  * `waiting` run with a parked session count as live by status.
  */
-import { execFile } from 'node:child_process';
+import { execFile } from './core/process-launch.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';

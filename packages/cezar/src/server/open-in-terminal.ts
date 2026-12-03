@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
@@ -204,7 +204,7 @@ export function createLaunchScript(
  * (`openTerminal` / `openFile` / `openApp` on `ServerDeps`) instead of reaching the real one.
  *
  * `CEZ_ALLOW_TEST_SPAWN=1` is the deliberate exception, for a file that has replaced
- * `node:child_process` with a mock: nothing reaches a real process there, and asserting the argv a
+ * Node's subprocess API with a mock: nothing reaches a real process there, and asserting the argv a
  * launcher WOULD pass is exactly how the Windows launcher-safety cases (#469, BatBadBut) are
  * pinned. Set it around those tests, never process-wide.
  *

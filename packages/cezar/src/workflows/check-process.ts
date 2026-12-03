@@ -8,7 +8,8 @@
  * Windows has no process group; `detached` there would open a console window instead.
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { hasSignallablePid } from '../core/child-kill-guard.ts';
 
 const CHECK_GROUPS = process.platform !== 'win32';
