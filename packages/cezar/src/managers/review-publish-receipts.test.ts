@@ -41,7 +41,11 @@ function fixture() {
   const deliver = vi.fn<NonNullable<ReviewPublishDeps['deliver']>>(async () => undefined);
   const evidence = vi.fn<NonNullable<ReviewPublishDeps['evidence']>>(async () => ({}));
   const verify = vi.fn<NonNullable<ReviewPublishDeps['verify']>>(async () => undefined);
-  const closeTask = vi.fn<ReviewPublishDeps['closeTask']>(async () => undefined);
+  const closeTask = vi.fn<ReviewPublishDeps['closeTask']>(async (key) => {
+    const item = (await deps.taskQuestions(scope.managerId)).find((candidate) => candidate.key === key);
+    return item ? { ok: true, item: { ...item, closed: { reason: 'answered', at: asked.at } } }
+      : { ok: false, status: 404, error: 'Question not found' };
+  });
   const deps: ReviewPublishDeps = {
     goalMessage: () => managerMessageSchema.parse(JSON.parse(disk)),
     workspaceMessage: () => undefined,
@@ -194,7 +198,7 @@ describe('review publish receipt', () => {
     const publish = vi.fn(async () => ({ error: 'Synthetic lost response', retryable: false }));
     const reconcile = vi.fn<NonNullable<ReviewPublishDeps['reconcile']>>(async () => undefined);
     const service = createReviewPublishReceipts({ ...deps, publish, reconcile });
-    const first = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval, preview }));
+    const first = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval, preview }, async () => undefined));
     if (first.status !== 'posting') throw new Error('Expected posting');
     await vi.waitFor(() => expect(deps.goalMessage(scope)).toMatchObject({ reviewPublishReceipt: { status: 'failed' } }));
     expect(closeTask).not.toHaveBeenCalled();
@@ -206,6 +210,45 @@ describe('review publish receipt', () => {
     expect(checked).toMatchObject({ status: 'posted', threads: { resolved: ['PRRT_one'], unconfirmed: [] } });
     expect(closeTask).toHaveBeenCalledTimes(1);
     expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['provider refusal', 'thrown error'] as const)('retries exact ask settlement after a %s without reposting', async (failure) => {
+    const { deps, closeTask } = fixture();
+    const [original] = await deps.taskQuestions(scope.managerId);
+    const successor = { ...original!, key: 'r:widget:run:successor', cardId: 'ask' };
+    const submittedAt = '2026-12-03T10:01:07.000Z';
+    const publish = vi.fn(async () => ({ reviewUrl, submittedAt }));
+    if (failure === 'provider refusal') closeTask.mockResolvedValueOnce({ ok: false, status: 409, error: 'Project temporarily unavailable' });
+    else closeTask.mockRejectedValueOnce(new Error('Synthetic close error'));
+    const posting = createReviewPublishReceipts({ ...deps, publish });
+    const first = receiptFrom(await posting.mutate(scope, { operation: 'submit', answer: approval, preview: asked.ask!.preview! }, async () => undefined));
+    if (first.status !== 'posting') throw new Error('Expected posting');
+    await vi.waitFor(() => {
+      expect(deps.goalMessage(scope)).toMatchObject({ reviewPublishReceipt: { status: 'posted', reviewUrl } });
+      expect(closeTask).toHaveBeenCalledExactlyOnceWith(taskKey);
+    });
+    deps.taskQuestions = async () => [successor, original!];
+    const reloaded = createReviewPublishReceipts({ ...deps, publish });
+    const check = { operation: 'check', attemptId: first.attemptId } as const;
+    expect(receiptFrom(await reloaded.mutate(scope, check))).toMatchObject({ status: 'posted', reviewUrl, submittedAt, taskQuestionSettled: true });
+    await reloaded.mutate(scope, check);
+    expect(closeTask.mock.calls).toEqual([[taskKey], [taskKey]]);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
+  it('binds a legacy selection named none and its edit to the saved preview', async () => {
+    const { deps, deliver } = fixture();
+    const preview = { ...asked.ask!.preview!, items: [
+      { id: 'none', body: 'Legacy comment' }, { id: 'second', body: 'Skipped comment' },
+    ] };
+    deps.decorate = async (_id, message) => ({ ...message, ask: { ...message.ask!, preview } });
+    deps.taskQuestions = async () => [{ key: taskKey, source: { kind: 'task', projectId: 'widget', runId: 'run', title: 'Review', status: 'waiting' },
+      cardId: 'ask', askedAt: asked.at, questions: asked.ask!.questions, preview, older: false }];
+    const service = createReviewPublishReceipts(deps);
+    const answer = 'Publish: Post selected\nReview draft edits: [{"id":"none","body":"Exact edit."}]\nPost items: none · skip: second · state: approve · body: skip';
+    const sent = receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview }));
+    expect(sent).toMatchObject({ status: 'posting', action: 'approve', commentCount: 1, includesBody: false });
+    expect(deliver).toHaveBeenCalledWith(scope, sent, answer, expect.any(String));
   });
 
   it('verifies a specific submitted review on the selected PR and rejects stale or pending reviews', async () => {

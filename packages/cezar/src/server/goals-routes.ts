@@ -78,6 +78,7 @@ import { openAsk } from '../managers/questions.ts';
 import type { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { MessageReceipts } from './message-receipts.ts';
+import type { createReviewApproval } from './review-approval.ts';
 import type { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
@@ -96,7 +97,7 @@ export interface GoalsRoutesDeps {
   withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
   reviewReceipts?: ReturnType<typeof createReviewPublishReceipts>;
   isManagerAgent?: (c: Context) => boolean;
-  reviewApproval?: { open(c: Context): void; permits(c: Context): boolean };
+  reviewApproval?: ReturnType<typeof createReviewApproval>;
   /** Notify manager scheduler/UI after a manager's jobs were paused or resumed. */
   onManagerJobsChanged?: (managerId: string) => void;
   /** Wake the workspace manager with the goal as context and stream its reply into the goal's thread. */
@@ -894,13 +895,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(goalReviewReceiptInputSchema),
       async (c) => {
         const { id, goalId, messageId } = c.req.valid('param');
-        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c) || !deps.reviewApproval?.permits(c)) {
+        const authorize = deps.reviewApproval?.authority(c);
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c) || !authorize) {
           return c.json({ error: 'Open the review in the cockpit to approve it or check its status.' }, 403);
         }
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         if (!deps.reviewReceipts) return c.json({ error: 'Review publishing is unavailable.' }, 409);
-        const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, c.req.valid('json'));
+        const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, c.req.valid('json'), authorize);
         if ('error' in result) return c.json({ error: result.error }, result.status);
         const body: GoalReviewReceiptResponse = result;
         return c.json(body, 200);

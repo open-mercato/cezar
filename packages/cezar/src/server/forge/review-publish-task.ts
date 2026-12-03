@@ -12,7 +12,7 @@ import { reviewPublishDir } from '../../runs/store.ts';
 import { parsePrUrls } from '../../workflows/pr-checkout.ts';
 import type { ApprovedReview, ReviewPostingOutcome } from '../../managers/review-publish-receipts.ts';
 import { fetchGithubReviewThreads, reviewThreadTarget } from './github-review-threads.ts';
-import { verifyPublishedReview } from './review-publish-result.ts';
+import { readPublishedReview } from './review-publish-result.ts';
 
 type ForgeRequest = (host: string, method: 'GET' | 'POST', endpoint: string, body?: object) => Promise<string>;
 type Receipt = ApprovedReview['receipt'];
@@ -90,8 +90,8 @@ function forgeRequest(host: string, method: 'GET' | 'POST', endpoint: string, bo
   });
 }
 
-function selectedDraft({ receipt, answer, preview }: ApprovedReview) {
-  const choice = reviewPublishChoice(answer);
+export function selectedReviewDraft({ receipt, answer, preview }: ApprovedReview) {
+  const choice = reviewPublishChoice(answer, preview);
   if (!choice || choice.action === 'discard' || choice.action !== receipt.action) throw new Error('The saved review choice is invalid.');
   const ids = previewItemIds(preview);
   const kept = new Set(choice.selection.kept);
@@ -156,7 +156,7 @@ export async function resolveReviewPublishTarget(task: ReviewTask, number: numbe
  * resolutions can reach the forge. The drafting workflow never receives a write capability. */
 export function createReviewPublishTask(request: ForgeRequest = forgeRequest, threads = fetchGithubReviewThreads) {
   const verify = (receipt: Receipt, url: string) =>
-    verifyPublishedReview(receipt, url, (host, endpoint) => request(host, 'GET', endpoint), receipt.headSha);
+    readPublishedReview(receipt, url, (host, endpoint) => request(host, 'GET', endpoint), receipt.headSha);
   async function resolvedThreads(receipt: Receipt, ids: string[]): Promise<string[]> {
     const target = githubReviewPrRef(receipt.prUrl);
     const head = receipt.headSha?.toLowerCase();
@@ -176,14 +176,14 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
     const journal = await readJournal(path);
     if (journal?.attemptId !== receipt.attemptId) return undefined;
     const url = reviewLink(receipt, journal);
-    const reviewUrl = url && await verify(receipt, url).catch(() => undefined);
-    if (!reviewUrl) return undefined;
+    const verified = url && await verify(receipt, url).catch(() => undefined);
+    if (!verified) return undefined;
     if (journal.threads?.unconfirmed.length) {
       const confirmed = await resolvedThreads(receipt, journal.threads.unconfirmed).catch(() => []);
       journal.threads.resolved.push(...confirmed);
       journal.threads.unconfirmed = journal.threads.unconfirmed.filter((id) => !confirmed.includes(id));
     }
-    return { reviewUrl, ...(journal.threads ? { threads: journal.threads } : {}) };
+    return { ...verified, ...(journal.threads ? { threads: journal.threads } : {}) };
   }
 
   return {
@@ -202,14 +202,17 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
         || selection.headSha.toLowerCase() !== headSha.toLowerCase()))) {
         return fail('The selected threads do not match the reviewed pull request and commit.');
       }
-      let payload: ReturnType<typeof selectedDraft>;
-      try {
-        payload = selectedDraft(approved);
+      async function preflight() {
         const live = pullRequest.safeParse(JSON.parse(await request(target.host, 'GET', endpoint)));
         if (!live.success || githubReviewPrRef(live.data.html_url)?.url.toLowerCase() !== target.url.toLowerCase()
           || live.data.head.sha.toLowerCase() !== headSha.toLowerCase()) {
-          return fail('The pull request is closed or its head changed. Refresh the review drafts.');
+          throw new Error('The pull request is closed or its head changed. Refresh the review drafts.');
         }
+        if (!(await stillApproved().catch(() => false))) throw new Error('The exact review approval is no longer active.');
+      }
+      let payload: ReturnType<typeof selectedReviewDraft>;
+      try {
+        payload = selectedReviewDraft(approved);
         if (selection) {
           const earlier = await threads(task.root, task.run, target.url);
           if (!eligibleThreads(earlier, target.url, selection.headSha, selection.ids)) return fail('The selected threads could not be verified.');
@@ -218,7 +221,6 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
         return fail(error instanceof Error ? error.message : 'The approved review could not be prepared.');
       }
 
-      if (!(await stillApproved().catch(() => false))) return fail('The linked review question changed before posting.');
       const path = journalPath(task, receipt);
       const journal: Journal = {
         attemptId: receipt.attemptId,
@@ -236,9 +238,11 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
       }
       const save = () => writeJournal(path, journal);
 
-      if (!(await stillApproved().catch(() => false))) {
-        await rm(path, { force: true });
-        return fail('The linked review question changed before posting.');
+      try {
+        await preflight();
+      } catch (error) {
+        const released = await rm(path, { force: true }).then(() => true, () => false);
+        return fail(error instanceof Error ? error.message : 'The approved target could not be verified.', released);
       }
       const event = EVENTS[receipt.action];
       const bodyless = !payload.body && event !== 'APPROVE';
@@ -253,6 +257,7 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
         if (bodyless) {
           journal.pendingId = created.id;
           await save();
+          await preflight();
           const submitted = forgeReview.parse(JSON.parse(await request(target.host, 'POST', `${reviewEndpoint}/${created.id}/events`, { event })));
           if (submitted.id !== created.id) return fail('The submitted review ID differed from the pending review.', false, created.id);
           journal.reviewId = submitted.id;
@@ -274,8 +279,8 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
       // ID can still be checked in this attempt, even if persisting it failed.
       const saved = await save().then(() => true, () => false);
       const url = reviewLink(receipt, journal);
-      const reviewUrl = url && await verify(receipt, url).catch(() => undefined);
-      if (!reviewUrl) {
+      const verified = url && await verify(receipt, url).catch(() => undefined);
+      if (!verified) {
         const id = journal.reviewId ?? journal.pendingId;
         return fail(`GitHub has not confirmed review ${id}. Check its status before posting again.`, false, id);
       }
@@ -287,13 +292,14 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
           await save().catch(() => undefined);
         };
         try {
-          const earlier = await threads(task.root, task.run, target.url);
-          if (!eligibleThreads(earlier, target.url, selection.headSha, selection.ids) || !earlier.available) throw new Error('The selected threads changed.');
           for (const id of selection.ids) {
+            const earlier = await threads(task.root, task.run, target.url);
+            if (!eligibleThreads(earlier, target.url, selection.headSha, [id]) || !earlier.available) throw new Error('The selected thread changed.');
             if (earlier.threads.find((thread) => thread.id === id)?.resolved) {
               await markResolved(id);
               continue;
             }
+            await preflight();
             const response = z.object({ data: z.object({ resolveReviewThread: z.object({
               thread: z.object({ id: z.literal(id), isResolved: z.literal(true) }),
             }) }) }).safeParse(JSON.parse(await request(target.host, 'POST', 'graphql', {
@@ -307,7 +313,7 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
           // A lost response leaves that exact thread unconfirmed. Reconcile never resolves again.
         }
       }
-      return { reviewUrl, ...(journal.threads ? { threads: journal.threads } : {}) };
+      return { ...verified, ...(journal.threads ? { threads: journal.threads } : {}) };
     },
   };
 }

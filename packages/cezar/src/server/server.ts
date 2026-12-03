@@ -85,6 +85,7 @@ import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { createReviewApproval } from './review-approval.ts';
+import type { NativeReviewConfirmation } from './review-native-confirmation.ts';
 import { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { createReviewPublishTask, resolveReviewPublishTarget } from './forge/review-publish-task.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
@@ -603,6 +604,8 @@ export interface ServerDeps {
   /** Test seam: the Questions inbox's providers (spec 2026-11-17-questions-inbox); default the real ones. */
   questionProviders?: { task?: QuestionProvider; manager?: QuestionProvider };
   reviewPublishTask?: ReturnType<typeof createReviewPublishTask>;
+  /** Synthetic native review confirmation for isolated fixtures. */
+  confirmNativeReview?: NativeReviewConfirmation;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-overrides.json`. */
   attentionOverrides?: AttentionOverrideStore;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-pr-ends.json`. */
@@ -1977,7 +1980,7 @@ export function createAppParts(deps: ServerDeps) {
     const host = c.req.header('host');
     return Boolean(authorityOfHost(host)) && authorityOfOrigin(url) === authorityOfHost(host)
       || (isLoopbackHostHeader(hostnameOfOrigin(url) ?? '') && isLoopbackHostHeader(hostnameOfHost(host)));
-  });
+  }, isHostedMode, deps.confirmNativeReview, deps.confirmNativeReview !== undefined || process.platform === 'darwin');
 
   app.use('/api/*', async (c, next) => {
     const hostName = hostnameOfHost(c.req.header('host'));
@@ -10119,11 +10122,12 @@ export function createAppParts(deps: ServerDeps) {
     })
     .post('/workspace/managers/:id/review-receipts/:messageId', paramZodValidator(managerReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
       const { id, messageId } = c.req.valid('param');
-      if (!reviewApproval.permits(c)) {
+      const authorize = reviewApproval.authority(c);
+      if (!authorize) {
         return c.json({ error: 'Open the review in the cockpit to approve it or check its status.' }, 403);
       }
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
-      const result = await reviewReceipts.mutate({ managerId: id, messageId }, c.req.valid('json'));
+      const result = await reviewReceipts.mutate({ managerId: id, messageId }, c.req.valid('json'), authorize);
       if ('error' in result) return c.json({ error: result.error }, result.status);
       const body: GoalReviewReceiptResponse = result;
       return c.json(body, 200);
@@ -10326,17 +10330,25 @@ export function createAppParts(deps: ServerDeps) {
       const target = await resolveReviewPublishTarget(task, prNumber, prUrl);
       return 'error' in target ? { error: target.error } : { prUrl: target.target.url, headSha: target.headSha };
     },
-    publish: async ({ managerId }, approval) => {
+    publish: async ({ managerId }, approval, exactApproval) => {
       const { receipt } = approval;
       const task = await reviewTask(managerId, receipt.report);
       if (!task) return { error: 'The exact review task is unavailable or its project is read-only.', retryable: true };
       const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
       const stillApproved = async () => {
+        if (!exactApproval()) return false;
         const current = await reviewTask(managerId, receipt.report);
-        if (!current || current.run.archived || reviewRunPrPin(current.run)?.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return false;
-        return receipt.taskQuestionKey === undefined
-          || (key?.kind === 'task' && `${key.projectId}/${key.runId}` === receipt.report
-            && current.run.asks?.some((ask) => ask.requestId === key.requestId && !ask.closed) === true);
+        if (!current || current.run.archived) return false;
+        const target = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
+        if ('error' in target || target.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return false;
+        // Re-read after the target checks so a closure during their awaits withdraws authority.
+        const latest = await reviewTask(managerId, receipt.report);
+        const pin = latest && reviewRunPrPin(latest.run);
+        return exactApproval() && !!latest && !latest.run.archived && pin?.number === receipt.prNumber
+          && pin.headSha.toLowerCase() === receipt.headSha?.toLowerCase()
+          && (receipt.taskQuestionKey === undefined
+            || (key?.kind === 'task' && `${key.projectId}/${key.runId}` === receipt.report
+              && latest.run.asks?.some((ask) => ask.requestId === key.requestId && !ask.closed) === true));
       };
       return reviewPostingTask.run(task, approval, stillApproved);
     },

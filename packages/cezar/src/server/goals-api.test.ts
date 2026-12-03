@@ -108,7 +108,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         return true;
       },
       goalWriteRefusal,
-      reviewApproval: { open: () => undefined, permits: () => relayDeviceId() !== undefined },
+      reviewApproval: { open: () => undefined, authority: () => relayDeviceId() ? async () => undefined : undefined },
       reviewReceipts: createReviewPublishReceipts({
         goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
         workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
@@ -117,7 +117,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         nextSeq: ({ managerId, goalId }) => goalsStore.nextSeq(managerId, goalId),
         persist: ({ managerId, goalId }, message) => goalsStore.persistMessage(managerId, goalId!, message),
         closeWorkspace: () => undefined,
-        closeTask: async () => undefined,
+        closeTask: async () => ({ ok: false, status: 404, error: 'Question not found' }),
         deliver: deliverReview,
         evidence: reviewEvidence,
         verify: async (_receipt, url) => url,

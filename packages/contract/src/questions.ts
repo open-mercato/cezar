@@ -113,7 +113,16 @@ export type ReviewPublishThreads = z.infer<typeof reviewPublishThreadsSchema>;
 export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('discarded'), prNumber: z.number().int().positive().optional(), workspace: z.literal(true).optional() }),
   z.object({ ...reviewPublishBase, status: z.literal('posting') }),
-  z.object({ ...reviewPublishBase, status: z.literal('posted'), reviewUrl: previewUrlSchema, threads: reviewPublishThreadsSchema.optional() }),
+  z.object({
+    ...reviewPublishBase,
+    status: z.literal('posted'),
+    reviewUrl: previewUrlSchema,
+    /** Verified by reading this exact review back from the forge. Absent on older receipts. */
+    submittedAt: z.iso.datetime({ offset: true }).optional(),
+    /** Settlement of the exact linked question is independent of forge publication. */
+    taskQuestionSettled: z.literal(true).optional(),
+    threads: reviewPublishThreadsSchema.optional(),
+  }),
   z.object({
     ...reviewPublishBase,
     status: z.literal('failed'),
@@ -146,13 +155,13 @@ export function parseReviewDraftEdits(answer: string) {
 
 
 /** Match the explicit review controls. Revisions and free-form replies keep their normal path. */
-export function reviewPublishChoice(answer: string) {
+export function reviewPublishChoice(answer: string, preview?: PreviewItemsShape) {
   const first = answer.split('\n', 1)[0] ?? '';
   if (first.endsWith(`: ${REVIEW_DISCARD_ANSWER}`)) {
     return answer === first ? { action: 'discard' as const } : undefined;
   }
   if (!first.endsWith(': Post selected') || answer.split('\n').filter((line) => line.startsWith(PREVIEW_KEPT_PREFIX)).length !== 1) return undefined;
-  const selection = parsePreviewKept(answer);
+  const selection = parsePreviewKept(answer, preview);
   return selection?.state ? { action: selection.state, selection } : undefined;
 }
 
@@ -212,7 +221,7 @@ export function previewItemIds(preview: PreviewItemsShape): string[] {
 }
 
 export const PREVIEW_KEPT_PREFIX = 'Post items:';
-const PREVIEW_KEPT_RE = /^Post items: (none|[A-Za-z0-9._, -]+?)(?: · skip: ([A-Za-z0-9._, -]+?))?(?: · state: (comment|approve|request-changes))?(?: · body: (keep|skip))?$/m;
+const PREVIEW_KEPT_RE = /^Post items: ("none"|none|[A-Za-z0-9._, -]+?)(?: · skip: ([A-Za-z0-9._, -]+?))?(?: · state: (comment|approve|request-changes))?(?: · body: (keep|skip))?$/m;
 export type QuestionReviewBodyChoice = 'keep' | 'skip';
 
 /**
@@ -227,17 +236,30 @@ export function formatPreviewKept(preview: PreviewItemsShape, kept: Iterable<str
   const keep = new Set(kept);
   const posted = ids.filter((id) => keep.has(id));
   const skipped = ids.filter((id) => !keep.has(id));
-  return `${PREVIEW_KEPT_PREFIX} ${posted.length > 0 ? posted.join(', ') : 'none'}${skipped.length > 0 ? ` · skip: ${skipped.join(', ')}` : ''}${state ? ` · state: ${state}` : ''}${bodyChoice ? ` · body: ${bodyChoice}` : ''}`;
+  const selection = preview.kind === 'review' && posted.length === 1 && posted[0] === 'none' ? '"none"' : posted.join(', ') || 'none';
+  return `${PREVIEW_KEPT_PREFIX} ${selection}${skipped.length > 0 ? ` · skip: ${skipped.join(', ')}` : ''}${state ? ` · state: ${state}` : ''}${bodyChoice ? ` · body: ${bodyChoice}` : ''}`;
 }
 
 /** Read the kept subset (and the picked review state) back from an answer, or undefined without a `Post items:` line. */
-export function parsePreviewKept(answer: string): { kept: string[]; skipped: string[]; state?: QuestionReviewState; body?: QuestionReviewBodyChoice } | undefined {
+export function parsePreviewKept(answer: string, preview?: PreviewItemsShape): { kept: string[]; skipped: string[]; state?: QuestionReviewState; body?: QuestionReviewBodyChoice } | undefined {
   const match = PREVIEW_KEPT_RE.exec(answer);
   if (!match) return undefined;
   const list = (value: string | undefined) => (value ?? '').split(',').map((id) => id.trim()).filter(Boolean);
   const state = match[3] as QuestionReviewState | undefined;
   const body = match[4] as QuestionReviewBodyChoice | undefined;
-  return { kept: match[1] === 'none' ? [] : list(match[1]), skipped: list(match[2]), ...(state ? { state } : {}), ...(body ? { body } : {}) };
+  const skipped = list(match[2]);
+  let kept = match[1] === '"none"' ? ['none'] : match[1] === 'none' ? [] : list(match[1]);
+  // Older cards used "none" for both forms. Their skipped IDs contain the full complement.
+  if (match[1] === 'none' && preview) {
+    const ids = previewItemIds(preview);
+    if (ids.includes('none') && !skipped.includes('none')) {
+      const expected = ids.filter((id) => id !== 'none');
+      if (skipped.length !== expected.length || expected.some((id) => !skipped.includes(id))) return undefined;
+      kept = ['none'];
+    }
+  }
+  if (kept.some((id) => skipped.includes(id))) return undefined;
+  return { kept, skipped, ...(state ? { state } : {}), ...(body ? { body } : {}) };
 }
 
 export const questionOptionSchema = z.object({ label: z.string(), description: z.string().optional() });

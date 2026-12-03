@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GithubReviewThreads } from '@open-mercato/cezar-contract';
+import { formatPreviewKept, parsePreviewKept, type GithubReviewThreads } from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../../managers/review-publish-receipts.ts';
 import { reviewPublishDir, RunStore } from '../../runs/store.ts';
 import { createReviewPublishTask, resolveReviewPublishTarget } from './review-publish-task.ts';
@@ -95,7 +95,7 @@ function fixture() {
 describe('user-approved review posting action', () => {
   it('uses the exact edited draft, pending ID and approved thread, with independent readback', async () => {
     const { task, authorized, posting, posts, request } = fixture();
-    await expect(posting.run(task, approval, authorized)).resolves.toEqual({ reviewUrl, threads: { resolved: [threadId], unconfirmed: [] } });
+    await expect(posting.run(task, approval, authorized)).resolves.toEqual({ reviewUrl, submittedAt: startedAt, threads: { resolved: [threadId], unconfirmed: [] } });
     expect(posts()).toEqual([
       ['github.com', 'POST', `${endpoint}/reviews`, {
         commit_id: head, comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact edited body.' }],
@@ -106,8 +106,8 @@ describe('user-approved review posting action', () => {
     expect(request.mock.calls.findIndex(([, method, path]) => method === 'GET' && path.endsWith('/reviews/88')))
       .toBeLessThan(request.mock.calls.findIndex(([, , path]) => path === 'graphql'));
     const restarted = createReviewPublishTask(request);
-    await expect(restarted.reconcile(task, approval.receipt)).resolves.toEqual({ reviewUrl, threads: { resolved: [threadId], unconfirmed: [] } });
-    await expect(posting.run(task, approval, authorized)).resolves.toEqual({ reviewUrl, threads: { resolved: [threadId], unconfirmed: [] } });
+    await expect(restarted.reconcile(task, approval.receipt)).resolves.toEqual({ reviewUrl, submittedAt: startedAt, threads: { resolved: [threadId], unconfirmed: [] } });
+    await expect(posting.run(task, approval, authorized)).resolves.toEqual({ reviewUrl, submittedAt: startedAt, threads: { resolved: [threadId], unconfirmed: [] } });
     expect(posts()).toHaveLength(3);
   });
 
@@ -126,7 +126,7 @@ describe('user-approved review posting action', () => {
     await expect(posting.run(task, concurrent, authorized)).resolves.toMatchObject({ retryable: false });
     expect(posts()).toHaveLength(2);
     confirmed();
-    await expect(posting.reconcile(task, approval.receipt)).resolves.toEqual({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
+    await expect(posting.reconcile(task, approval.receipt)).resolves.toEqual({ reviewUrl, submittedAt: startedAt, threads: { resolved: [], unconfirmed: [threadId] } });
     await expect(posting.reconcile(task, concurrent.receipt)).resolves.toBeUndefined();
   });
 
@@ -140,7 +140,7 @@ describe('user-approved review posting action', () => {
       }
       return fallback(...args);
     });
-    expect(await posting.run(task, approval, authorized)).toEqual({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
+    expect(await posting.run(task, approval, authorized)).toEqual({ reviewUrl, submittedAt: startedAt, threads: { resolved: [], unconfirmed: [threadId] } });
     confirmThread('b'.repeat(40));
     expect(await posting.reconcile(task, approval.receipt)).toMatchObject({ threads: { resolved: [], unconfirmed: [threadId] } });
     confirmThread(head);
@@ -184,6 +184,66 @@ describe('user-approved review posting action', () => {
     await expect(posting.reconcile(task, { ...approval.receipt, status: 'failed', error: 'Synthetic response loss', retryable: false, forgeReviewId: 88 }))
       .resolves.toMatchObject({ reviewUrl });
     expect(posts()).toHaveLength(2);
+  });
+
+  it.each(['withdrawn', 'head moved'] as const)('checks the exact approval and target after pending creation (%s)', async (change) => {
+    const { task, authorized, posting, posts, request, confirmed } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'POST' && args[2] === `${endpoint}/reviews` && change === 'withdrawn') authorized.mockResolvedValue(false);
+      if (args[1] === 'GET' && args[2] === endpoint && change === 'head moved' && posts().length) {
+        return Promise.resolve(JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: 'b'.repeat(40) } }));
+      }
+      return fallback(...args);
+    });
+    expect(await posting.run(task, approval, authorized)).toMatchObject({ retryable: false, forgeReviewId: 88, error: expect.stringContaining('Pending review 88') });
+    expect(posts().map(([, , path]) => path)).toEqual([`${endpoint}/reviews`]);
+    expect(await posting.reconcile(task, approval.receipt)).toBeUndefined();
+    confirmed();
+    expect(await posting.reconcile(task, approval.receipt)).toMatchObject({ reviewUrl, submittedAt: startedAt });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it.each(['withdrawn', 'head moved'] as const)('rechecks authority and target before each selected thread write (%s)', async (change) => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const another = 'PRRT_unselected';
+    const selected = { ...approval, answer: approval.answer.replace(JSON.stringify([threadId]), JSON.stringify([threadId, another])) };
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[2] === 'graphql' && (args[3] as { variables: { id: string } }).variables.id === threadId && change === 'withdrawn') {
+        authorized.mockResolvedValue(false);
+      }
+      if (args[1] === 'GET' && args[2] === endpoint && change === 'head moved' && posts().length === 3) {
+        return Promise.resolve(JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: 'b'.repeat(40) } }));
+      }
+      return fallback(...args);
+    });
+    expect(await posting.run(task, selected, authorized)).toMatchObject({
+      reviewUrl, threads: { resolved: [threadId], unconfirmed: [another] },
+    });
+    expect(posts()).toHaveLength(3);
+  });
+
+  it.each(['legacy', 'quoted'] as const)('posts an exact selected comment with ID none (%s)', async (wire) => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const preview = { ...approval.preview, items: [
+      { id: 'none', file: 'sample.ts', line: 9, side: 'LEFT' as const, body: 'Original legacy draft.' },
+      ...approval.preview.items!.slice(1),
+    ] };
+    const selection = formatPreviewKept(preview, ['none'], 'approve', 'skip')!;
+    const answer = `Publish: Post selected\nReview draft edits: [{"id":"none","body":"Edited legacy draft."}]\n${wire === 'legacy' ? selection.replace('"none"', 'none') : selection}`;
+    const chosen = { receipt: { ...approval.receipt, action: 'approve' as const }, preview, answer };
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => args[2] === `${endpoint}/reviews/88`
+      ? Promise.resolve(JSON.stringify({ id: 88, state: 'APPROVED', submitted_at: startedAt, commit_id: head, html_url: reviewUrl }))
+      : fallback(...args));
+    expect(await posting.run(task, chosen, authorized)).toMatchObject({ reviewUrl });
+    expect(posts()[0]?.[3]).toEqual({
+      commit_id: head, event: 'APPROVE', comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Edited legacy draft.' }],
+    });
+    expect(selection).toContain('Post items: "none"');
+    const empty = formatPreviewKept(preview, [], 'approve', 'skip')!;
+    expect(parsePreviewKept(empty, preview)?.kept).toEqual([]);
   });
 
   it('refuses another repository, reviewed head or thread ID before any write', async () => {

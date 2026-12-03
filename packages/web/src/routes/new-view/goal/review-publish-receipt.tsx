@@ -82,6 +82,10 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
           ) : null}
         </details>
       ) : null}
+      {receipt.status === 'posted' && receipt.taskQuestionKey && !receipt.taskQuestionSettled ? (
+        <Button size="sm" variant="outline" type="button" disabled={busy}
+          onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check linked question closure</Button>
+      ) : null}
       {receipt.status === 'failed' ? (
         <>
           <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => void operation({
