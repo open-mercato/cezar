@@ -8,18 +8,24 @@ export function useCompactNavigation(ref: RefObject<HTMLElement | null>): boolea
   useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
-    const measure = () => {
-      const width = element.getBoundingClientRect().width
+    const update = (width: number) => {
       setCompact((width > 0 ? width : window.innerWidth) < DESKTOP_NAV_MIN_WIDTH)
     }
-    measure()
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
-    observer?.observe(element)
-    window.addEventListener('resize', measure)
-    return () => {
-      observer?.disconnect()
-      window.removeEventListener('resize', measure)
+    const measure = () => update(element.getBoundingClientRect().width)
+    if (typeof ResizeObserver !== 'undefined') {
+      // The initial observation arrives with layout. Reading the rect in the mount effect
+      // would force layout of the whole new shell before the browser can paint it.
+      const observer = new ResizeObserver(([entry]) => {
+        const width = entry?.borderBoxSize?.[0]?.inlineSize
+        if (width === undefined) measure()
+        else update(width)
+      })
+      observer.observe(element, { box: 'border-box' })
+      return () => observer.disconnect()
     }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
   }, [ref])
   return compact
 }

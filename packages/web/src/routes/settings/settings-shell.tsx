@@ -11,6 +11,7 @@ import type { Capabilities, ProjectListEntry } from '@open-mercato/cezar-api-cli
 
 import { useHealth, useProjects, useStarCount, useWorkspaceConfig } from '@/api/queries'
 import { BrandLockup } from '@/components/brand-mark'
+import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
 import { SidebarDrawer, SidebarFrame, useSidebarWidth } from '@/components/sidebar-frame'
 import { SidebarStatusLine } from '@/components/sidebar-status-line'
 import { StatusDot } from '@/components/status-dot'
@@ -761,7 +762,9 @@ export function SettingsSectionRoute({
       capabilities={capabilities}
       routeName={scope === 'global' ? `settings-global-${section.id}` : `settings-${section.id}`}
     >
-      <Body />
+      <React.Suspense fallback={<LoadingState label="Loading settings…"><SettingsSkeleton /></LoadingState>}>
+        <Body />
+      </React.Suspense>
     </SettingsFrame>
   )
 }

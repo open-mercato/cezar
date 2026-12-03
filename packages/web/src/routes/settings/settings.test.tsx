@@ -408,7 +408,7 @@ describe('the settings rail', () => {
     expect(nav().querySelector('[data-section="appearance"]')?.className).not.toContain('h-11')
 
     fireEvent.click(drawer.querySelector('[data-section="behaviour"]')!)
-    expect(currentPathname()).toBe('/settings/global/behaviour')
+    await waitFor(() => expect(currentPathname()).toBe('/settings/global/behaviour'))
     await waitFor(() => expect(document.querySelector('[data-slot="settings-mobile-drawer"]')).toBeNull())
   })
 
@@ -569,7 +569,7 @@ describe('the settings rail', () => {
 
 describe('merged pages keep their old links', () => {
   for (const [old, to, hash] of MERGED) {
-    it(`/settings/global/${old} lands on /settings/global/${to}#${hash}, query kept`, () => {
+    it(`/settings/global/${old} lands on /settings/global/${to}#${hash}, query kept`, async () => {
       renderAt(`/settings/global/${old}?x=1`, { projects: REGISTRY })
       expect(currentPathname()).toBe(`/settings/global/${to}`)
       expect(screen.getByTestId('location').getAttribute('data-search')).toBe('?x=1')
@@ -577,7 +577,7 @@ describe('merged pages keep their old links', () => {
       expect(document.querySelector(`[data-route="settings-global-${to}"]`)).not.toBeNull()
       // The card the old page became is on the new page, under that very id — Manager only on
       // a server with managers, which this seed is not.
-      if (hash !== 'manager') expect(document.getElementById(hash)).not.toBeNull()
+      if (hash !== 'manager') await waitFor(() => expect(document.getElementById(hash)).not.toBeNull())
     })
   }
 

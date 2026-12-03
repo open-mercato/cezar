@@ -13,14 +13,16 @@ export const newViewRunKeys = {
   references: ['workspace', 'new-view-runs', 'reference'] as const,
 }
 
+export const nowRunsQuery = {
+  queryKey: newViewRunKeys.now,
+  queryFn: async ({ signal }: { signal: AbortSignal }) => unwrap(
+    await cez.api.v1.workspace['new-view']['now-runs'].$get({}, { init: { signal } }),
+    '/workspace/new-view/now-runs',
+  ),
+}
+
 export function useNowRuns() {
-  return useQuery({
-    queryKey: newViewRunKeys.now,
-    queryFn: async ({ signal }) => unwrap(
-      await cez.api.v1.workspace['new-view']['now-runs'].$get({}, { init: { signal } }),
-      '/workspace/new-view/now-runs',
-    ),
-  })
+  return useQuery(nowRunsQuery)
 }
 
 export function useBriefRuns(id: string, since: string) {
