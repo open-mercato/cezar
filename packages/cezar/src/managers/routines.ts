@@ -35,6 +35,7 @@ import type { RunRecord } from '../runs/store.ts';
 import { automaticChecklistItemTitle, goalItemWork, taskChecklistOutcome } from './goal-items.ts';
 import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
+import { openGoalDecisions, projectGoalAttention } from './goal-attention.ts';
 
 /**
  * Routine read model over existing manager jobs and project automations (no storage rewrite).
@@ -823,7 +824,8 @@ export function summarizeGoal(
   let waitingTaskCount = 0;
   // An item's task counts once it exists; the goal's own links count as before.
   let taskCount = goal.taskRefs.length;
-  for (const ref of goalRunRefs(goal)) {
+  const refs = goalRunRefs(goal);
+  for (const ref of refs) {
     const run = runsByProject.get(ref.projectId)?.get(ref.runId);
     if (!run) continue;
     if (ref.viaItem) taskCount += 1;
@@ -831,6 +833,10 @@ export function summarizeGoal(
     if (state === 'queued' || state === 'in_progress') activeTaskCount += 1;
     else if (state === 'waiting_on_you') waitingTaskCount += 1;
   }
+  const mergeStyle = effectiveMergeProposals(manager, goal);
+  const attention = goal.status === 'done' ? undefined : projectGoalAttention(
+    goal, refs, runsByProject, context, manager.inactive ? [] : openGoalDecisions(goalsStore.allMessages(manager.id, goal.id), mergeStyle),
+  );
   const landed = withLandedChecklist(goal, runsByProject, context);
   const itemWork = goalItemWork(landed, runsByProject, context);
   return {
@@ -839,8 +845,9 @@ export function summarizeGoal(
     taskCount,
     activeTaskCount,
     waitingTaskCount,
+    ...(attention ? { attention } : {}),
     routineCount: goal.routineRefs.length,
     memoryCount: goalsStore.memoryCount(manager.id, goal.id),
-    effectiveMergeProposals: effectiveMergeProposals(manager, goal),
+    effectiveMergeProposals: mergeStyle,
   };
 }

@@ -55,6 +55,7 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals, type ShellGoal } from './goals-source'
+import { GoalUnreadDot } from './goal-attention-dot'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
@@ -220,7 +221,7 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
 
 function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: ManagerSummary; pathname: string; onNavigate?: (() => void) | undefined }) {
   const workspaceId = workspace.id
-  const { goals } = useWorkspaceGoals(workspaceId)
+  const { goals } = useWorkspaceGoals(workspaceId, true)
   const routines = useRoutinesNavCount(workspace)
   const onRoutines = pathname === routinesPath(workspaceId)
   const currentGoal = goalIdOf(pathname)
@@ -245,17 +246,21 @@ export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: {
   const navigate = useNavigate()
   return (
     <div {...menu.press} className={cn('group/row relative', menu.press.className)}>
-      <Link
-        to={to}
-        onClick={onNavigate}
-        aria-current={current ? 'page' : undefined}
-        title={`${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`}
-        data-slot="new-view-goal"
-        className={cn(SUB_ROW, subRowSize(dense).row, current && 'bg-muted', goal.needsYou ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
-      >
-        <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
-        <span className="min-w-0 flex-1 truncate">{goal.title}</span>
-      </Link>
+      <IconTooltip label={goal.attentionReason ?? `${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`} side="right">
+        <Link
+          to={to}
+          onClick={onNavigate}
+          aria-current={current ? 'page' : undefined}
+          data-slot="new-view-goal"
+          className={cn(SUB_ROW, subRowSize(dense).row, 'pr-8', current && 'bg-muted', goal.attentionReason ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
+        >
+          <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate">{goal.title}</span>
+            {goal.unread ? <GoalUnreadDot /> : null}
+          </span>
+        </Link>
+      </IconTooltip>
       <RowMenu
         label={`More for ${goal.title}`}
         title={goal.title}

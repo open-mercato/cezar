@@ -8,6 +8,7 @@ import {
   workspaceNotifyModeSchema,
 } from './managers.ts';
 import { referenceStatusSchema } from './github.ts';
+import { goalAttentionSchema } from './goal-attention.ts';
 import { attachmentListSchema, runStatusSchema } from './runs.ts';
 import { taskStateSchema } from './task-state.ts';
 
@@ -250,6 +251,7 @@ export const goalSummarySchema = goalSchema.extend({
   taskCount: z.number().int().min(0),
   activeTaskCount: z.number().int().min(0),
   waitingTaskCount: z.number().int().min(0),
+  attention: goalAttentionSchema.optional(),
   routineCount: z.number().int().min(0),
   memoryCount: z.number().int().min(0),
   effectiveMergeProposals: mergeProposalsModeSchema,

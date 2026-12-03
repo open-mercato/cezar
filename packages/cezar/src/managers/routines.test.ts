@@ -500,7 +500,7 @@ describe('a goal\'s tasks include the children its checklist items link', () => 
 
   it('counts the same tasks the rail shows', () => {
     const manager = { id: 'm1' } as Manager;
-    const goalsStore = { memoryCount: () => 0 } as unknown as Parameters<typeof summarizeGoal>[2];
+    const goalsStore = { memoryCount: () => 0, allMessages: () => [] } as unknown as Parameters<typeof summarizeGoal>[2];
     expect(summarizeGoal(manager, goal, goalsStore, runs)).toMatchObject({ taskCount: 3, activeTaskCount: 1 });
   });
 });

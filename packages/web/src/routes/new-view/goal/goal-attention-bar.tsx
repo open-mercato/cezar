@@ -1,0 +1,46 @@
+import { ArrowUpRightIcon, ChevronDownIcon } from 'lucide-react'
+import { Link } from 'react-router'
+
+import { useGoals } from '@/api/goals'
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+
+import { useWorkspaceGoalActions, type GoalAction } from '../goal-attention'
+
+const ACTION_TEXT = { question: 'Open question', approval: 'Open approval', failure: 'Open failed task', merge: 'Open pull request' }
+
+function actionLink(action: GoalAction, concise: boolean) {
+  const label = `${ACTION_TEXT[action.kind]} ${action.title}`
+  const text = concise ? ACTION_TEXT[action.kind] : action.title
+  const props = { 'aria-label': label }
+  return action.kind === 'merge'
+    ? <a {...props} href={action.href} target="_blank" rel="noreferrer">{text}<ArrowUpRightIcon aria-hidden="true" className="size-3" /></a>
+    : <Link {...props} to={action.href}>{text}</Link>
+}
+
+/** A short route to each action. The existing goal reply and task pages handle the action itself. */
+export function GoalAttentionBar({ workspaceId, goalId }: { workspaceId: string; goalId: string }) {
+  const goals = useGoals(workspaceId).data?.goals
+  const [first, ...more] = useWorkspaceGoalActions(workspaceId, goals).get(goalId) ?? []
+  if (!first) return null
+  return (
+    <section aria-label="Goal attention" data-slot="goal-attention" className="shrink-0 border-b border-border bg-muted/40">
+      <div className="mx-auto flex min-h-11 w-full max-w-[860px] items-center gap-2 px-3 text-ui md:px-6">
+        <p className="min-w-0 flex-1 truncate font-medium">{first.title}</p>
+        <Button asChild size="sm" variant="outline" className="shrink-0 pointer-coarse:min-h-11">{actionLink(first, true)}</Button>
+        {more.length > 0 ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="sm" variant="ghost" className="shrink-0 pointer-coarse:min-h-11" aria-label={`${more.length} more ${more.length === 1 ? 'action' : 'actions'}`}>
+                +{more.length}<ChevronDownIcon aria-hidden="true" className="size-3" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="max-w-[min(22rem,calc(100vw-1rem))]">
+              {more.map((action) => <DropdownMenuItem key={action.href} asChild>{actionLink(action, false)}</DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+      </div>
+    </section>
+  )
+}

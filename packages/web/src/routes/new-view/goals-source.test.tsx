@@ -21,10 +21,18 @@ function render(workspaceId: string | null, goals?: unknown[]) {
   const client = createQueryClient()
   if (goals && workspaceId) client.setQueryData(goalQueryKeys.list(workspaceId), { goals })
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  return renderHook(() => useWorkspaceGoals(workspaceId), { wrapper }).result.current
+  return renderHook(() => useWorkspaceGoals(workspaceId, true), { wrapper }).result.current
 }
 
 describe('useWorkspaceGoals', () => {
+  it('keeps verdict-only waits quiet while showing unread finished work', () => {
+    const result = render('m1', [{
+      id: 'release', title: 'Release notes', kind: 'once', status: 'active', waitingTaskCount: 1,
+      attention: { unread: true, tasks: [{ projectId: 'stamps', runId: 'review-verdict' }], pullRequests: [], decisions: [] },
+    }])
+    expect(result.goals[0]).toMatchObject({ attentionReason: null, unread: true })
+  })
+
   it('maps the data layer goal list to the shell rows', () => {
     const result = render('m1', [
       { id: 'g1', title: 'Ship it', kind: 'once', status: 'active', waitingTaskCount: 0 },
@@ -33,8 +41,8 @@ describe('useWorkspaceGoals', () => {
     expect(result).toEqual({
       available: true,
       goals: [
-        { id: 'g1', title: 'Ship it', kind: 'one-off', done: false, needsYou: false },
-        { id: 'g2', title: 'Keep deps fresh', kind: 'recurring', done: true, needsYou: true },
+        { id: 'g1', title: 'Ship it', kind: 'one-off', done: false, attentionReason: null, unread: false },
+        { id: 'g2', title: 'Keep deps fresh', kind: 'recurring', done: true, attentionReason: null, unread: false },
       ],
     })
   })

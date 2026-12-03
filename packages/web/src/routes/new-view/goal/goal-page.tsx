@@ -31,6 +31,7 @@ import type { AttachmentEntry, DecideGoalCompletionInput, ManagerMessage, Manage
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { backLabel, goalPath, goalTaskPath, NEW_VIEW_HOME, type TaskFrom } from '../paths'
 import { GoalTaskView } from './goal-task-view'
+import { GoalAttentionBar } from './goal-attention-bar'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
 import {
@@ -746,6 +747,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             ) : activeList ? null : (
               <>
                 {!done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
+                {!done ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} /> : null}
                 <GoalChat box={transcript} manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !hold.held ? replying?.id : undefined} held={!done && hold.held} />
               </>
             )}
