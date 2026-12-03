@@ -507,12 +507,15 @@ export function applyGoalChange(client: QueryClient, data: string): void {
  * task panel, dots and counts follow without waiting for a poll.
  */
 export function noteGoalTaskChanged(client: QueryClient, projectId: string, runId: string): void {
-  const names = (refs: readonly { projectId: string; runId: string }[]) => refs.some((ref) => ref.projectId === projectId && ref.runId === runId)
+  const same = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && ref.runId === runId
+  // A checklist item's task (a dispatched child included) need not be in taskRefs; it ticks when that task lands.
+  const names = (goal: Pick<GoalSummary, 'taskRefs' | 'checklist'>) =>
+    goal.taskRefs.some(same) || (goal.checklist?.mine?.some((item) => same(item.task)) ?? false)
   const keys: QueryKey[] = []
   for (const [key, data] of client.getQueriesData<GoalDetailResponse | GoalListResponse>({ queryKey: ['workspace', 'managers'] })) {
     if (key[3] !== 'goals' || !data) continue
-    if (key.length === 5 && 'goal' in data && names(data.goal.taskRefs)) keys.push(key, goalQueryKeys.list(String(key[2])))
-    if (key.length === 4 && 'goals' in data && data.goals.some((goal) => names(goal.taskRefs))) keys.push(key)
+    if (key.length === 5 && 'goal' in data && names(data.goal)) keys.push(key, goalQueryKeys.list(String(key[2])))
+    if (key.length === 4 && 'goals' in data && data.goals.some(names)) keys.push(key)
   }
   if (keys.length > 0) scheduleGoalRefresh(client, keys)
 }
