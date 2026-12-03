@@ -3574,7 +3574,9 @@ describe('ManagerEngine', () => {
           const id = await managerWith(engine, roles);
           const created = await engine.createTask(id, { projectId: 'alpha', task: 'Fix it' });
           expect(created).toMatchObject({ agent: { agentProfile: 'second', reason: expect.stringMatching(/^main: claude second login had 0 running/) } });
-          expect(requests.at(-1)?.body).toMatchObject({ agentProfile: 'second', managerAgent: { routed: true } });
+          expect(requests.at(-1)?.body).toMatchObject({ agentProfile: 'second', managerAgent: { routed: true, modelExplicit: false } });
+          await engine.createTask(id, { projectId: 'alpha', task: 'Fix it with a model', model: 'opus' });
+          expect(requests.at(-1)?.body).toMatchObject({ model: 'opus', managerAgent: { routed: true, modelExplicit: true } });
         });
 
         it('Backup only once every Main is out of limits (the default), or also busy when set', async () => {
