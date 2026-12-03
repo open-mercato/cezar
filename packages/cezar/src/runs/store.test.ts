@@ -688,6 +688,31 @@ describe('RunStore — secret redaction before persistence (#427)', () => {
     expect(live).toEqual([{ runId: run.id, event: expect.objectContaining({ item: expect.objectContaining(expected.item) }) }]);
   });
 
+  it('preserves protocol fields and discriminants on disk and live with overlapping short keys', () => {
+    delete process.env.CEZ_REDACT_SECRETS;
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    store.registerRunSecrets(run.id, ['type', 'text', 'tool', 'input', 'kind', 'end_turn']);
+    const live: unknown[] = [];
+    store.on('event', ({ event }) => live.push(event));
+    const input = { entries: [{ type: 'text', 'kind-input': 'tool' }] };
+    const safeInput = { entries: [{ '[REDACTED]': '[REDACTED]', '[REDACTED]-[REDACTED]': '[REDACTED]' }] };
+    const call = { type: 'tool-call', id: 'a', tool: 'Bash', input };
+    const item = { kind: 'tool', id: 'a', toolKind: 'execute', name: 'Bash', status: 'running', input };
+    const delta = { type: 'item.delta', itemId: 'a', field: 'text', delta: 'input' };
+    const end = { type: 'session.ended', reason: 'end_turn' };
+    store.appendEvent(run.id, call);
+    store.appendEvent(run.id, { type: 'item.started', item });
+    store.emitEphemeral(run.id, delta);
+    store.appendEvent(run.id, end);
+
+    const safeCall = { ...call, input: safeInput };
+    const safeItem = { type: 'item.started', item: { ...item, input: safeInput } };
+    expect(live).toMatchObject([safeCall, safeItem, { ...delta, delta: '[REDACTED]' }, end]);
+    expect(eventsFile(dataDir, run.id).trim().split('\n').map(line => JSON.parse(line)))
+      .toMatchObject([safeCall, safeItem, end]);
+  });
+
   it('scrubs a token shape even when it never lived in cezar’s env', () => {
     delete process.env.CEZ_REDACT_SECRETS;
     const store = RunStore.open(dataDir);

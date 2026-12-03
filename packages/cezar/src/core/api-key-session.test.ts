@@ -78,7 +78,7 @@ describe('API key session output', () => {
     expect(events).toEqual([{ type: 'text', text: 'committed [REDACTED]' }]);
   });
 
-  it('only drains joined text when the session ends', () => {
+  it('holds an unresolved joined tail through all lifecycle frames until settlement', async () => {
     const { wrapper, emit, delta, chunks } = session(key, true);
     const prefix = key.slice(0, 7);
     delta(`ordinary ${prefix}`);
@@ -86,6 +86,8 @@ describe('API key session output', () => {
     wrapper.onEvent({ type: 'turn-end' });
     expect(chunks()).toBe('ordinary ');
     emit({ type: 'session.ended', reason: 'end_turn' });
+    expect(chunks()).toBe('ordinary ');
+    await wrapper.settle(Promise.resolve(result));
     expect(chunks()).toBe(`ordinary ${prefix}`);
   });
 
@@ -145,12 +147,12 @@ describe('API key session output', () => {
     expect(ui.at(-1)).toEqual({ type: 'item.delta', itemId: 'a', field: 'text', delta: ' is ordinary' });
   });
 
-  it('drains before the v1 turn boundary when the v2 boundary is absent', () => {
+  it('drains reasoning before the v1 turn boundary when the v2 boundary is absent', () => {
     const { wrapper, delta, received } = session();
     const prefix = key.slice(0, 7);
-    delta(prefix);
+    delta(prefix, 'a', 'reasoning');
     wrapper.onEvent({ type: 'turn-end' });
-    expect(received.slice(-2)).toEqual([{ type: 'item.delta', itemId: 'a', field: 'text', delta: prefix }, { type: 'turn-end' }]);
+    expect(received.slice(-2)).toEqual([{ type: 'item.delta', itemId: 'a', field: 'reasoning', delta: prefix }, { type: 'turn-end' }]);
   });
 
   it('releases mismatched prefixes and drains a terminal tail only once', async () => {
@@ -164,7 +166,7 @@ describe('API key session output', () => {
     emit(ended);
     wrapper.onEvent({ type: 'done' });
     await wrapper.settle(Promise.resolve(result));
-    expect(received.slice(-3)).toEqual([{ type: 'item.delta', itemId: 'a', field: 'text', delta: prefix }, ended, { type: 'done' }]);
+    expect(received.slice(-3)).toEqual([ended, { type: 'done' }, { type: 'item.delta', itemId: 'a', field: 'text', delta: prefix }]);
   });
 
   it('still masks a recognizable token shape in an unfinished key at turn end', () => {
@@ -186,6 +188,49 @@ describe('API key session output', () => {
     expect(chunks('tool', 'output')).toBe(prefix);
     expect(ui.filter((event) => event.type === 'item.delta' && event.field === 'text').map((event) => event.delta))
       .toEqual(['before ', '[REDACTED]']);
+  });
+
+  it.each([
+    { type: 'done' },
+    { type: 'turn-end' },
+    { type: 'turn.completed', turnId: 't', stopReason: 'end_turn' },
+    { type: 'session.ended', reason: 'end_turn' },
+  ] as const)('holds a prefix at $type until the result confirms it', async (boundary) => {
+    const { wrapper, emit, delta, chunks, received } = session();
+    const prefix = key.slice(0, -1);
+    delta(`before ${prefix}`);
+    if (boundary.type === 'done' || boundary.type === 'turn-end') wrapper.onEvent(boundary);
+    else emit(boundary);
+    expect(received.at(-1)).toEqual(boundary);
+    await expect(wrapper.settle(Promise.resolve({ ...result, text: `before ${key} after` })))
+      .resolves.toEqual({ ...result, text: 'before [REDACTED] after' });
+
+    expect(chunks()).toBe('before [REDACTED]');
+    expect(JSON.stringify(received)).not.toContain(prefix);
+  });
+
+  it.each([false, true])('preserves a safe suffix after an unrelated full key (joined draft: %s)', async (joined) => {
+    const { wrapper, delta, chunks } = session(key, joined);
+    const prefix = key.slice(0, 7);
+    const item = joined ? 'b' : 'a';
+    const separator = joined ? '\n' : ' ';
+    delta(`${key} earlier.`);
+    delta(' Ordinary ', item);
+    delta(prefix, item);
+    await expect(wrapper.settle(Promise.resolve({ ...result, text: `${key} earlier.${separator}Ordinary ${prefix}` })))
+      .resolves.toEqual({ ...result, text: `[REDACTED] earlier.${separator}Ordinary ${prefix}` });
+
+    expect(chunks('a') + (joined ? chunks('b') : '')).toBe(`[REDACTED] earlier. Ordinary ${prefix}`);
+  });
+
+  it('uses the completed item position when an unrelated full key follows an ordinary prefix', () => {
+    const { delta, emit, chunks } = session();
+    const prefix = key.slice(0, 7);
+    delta('Ordinary ');
+    delta(prefix);
+    emit({ type: 'item.completed', item: { id: 'a', kind: 'message', role: 'assistant', text: `Ordinary ${prefix}. Then ${key}.` } });
+
+    expect(chunks()).toBe(`Ordinary ${prefix}`);
   });
 
   it('drains safe prefixes on success without a terminal frame', async () => {
@@ -249,6 +294,28 @@ describe('API key session output', () => {
       { type: 'tool-call', id: 'tool', tool: 'Bash', input: { value: '[REDACTED]' } },
       { type: 'usage-status', status: { contextTokens: 7 } },
     ]);
+  });
+
+  it.each(['type', 'text', 'input', 'tool', 'field', 'end_turn'])('preserves protocol fields and result shape with short key %s', async (secret) => {
+    const { wrapper, emit, delta, events, ui } = session(secret);
+    const input = { entries: [{ [secret]: secret }] };
+    const safeInput = { entries: [{ '[REDACTED]': '[REDACTED]' }] };
+    const call = { type: 'tool-call', id: 'a', tool: 'Bash', input } as const;
+    const item = { kind: 'tool', id: 'a', name: 'Bash', toolKind: 'execute', title: 'Run', status: 'running' } as const;
+    wrapper.onEvent({ type: 'text', text: secret });
+    wrapper.onEvent(call);
+    emit({ type: 'item.started', item: { ...item, input } });
+    delta(secret);
+    emit({ type: 'turn.completed', turnId: 't', stopReason: 'end_turn', usage: { input: 1, output: 1, total: 2 } });
+
+    expect(events).toEqual([{ type: 'text', text: '[REDACTED]' }, { ...call, input: safeInput }]);
+    expect(ui).toEqual([
+      { type: 'item.started', item: { ...item, input: safeInput } },
+      { type: 'item.delta', itemId: 'a', field: 'text', delta: '[REDACTED]' },
+      { type: 'turn.completed', turnId: 't', stopReason: 'end_turn', usage: { input: 1, output: 1, total: 2 } },
+    ]);
+    await expect(wrapper.settle(Promise.resolve({ ...result, text: secret, toolCalls: [{ id: 'a', name: 'Bash', input }] })))
+      .resolves.toEqual({ ...result, text: '[REDACTED]', toolCalls: [{ id: 'a', name: 'Bash', input: safeInput }] });
   });
 
   it('leaves other accounts and sessions without a v2 callback on their existing paths', () => {

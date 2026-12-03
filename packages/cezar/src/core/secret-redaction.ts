@@ -16,6 +16,8 @@
  * Zero-config: redaction is on by default; `CEZ_REDACT_SECRETS=0` opts out.
  */
 
+import type { AgentRunResult } from './agent-runner.ts';
+
 export const REDACTED = '[REDACTED]';
 
 /**
@@ -138,22 +140,64 @@ export function redactSecrets(text: string, secretValues: readonly string[]): st
 
 /** Deep-copy `value`, redacting string leaves and object property names. */
 export function redactDeep<T>(value: T, secretValues: readonly string[]): T {
+  return redactValue(value, secretValues, 'opaque') as T;
+}
+
+type FieldRules = { readonly [name: string]: FieldRules | 'literal' | 'opaque' };
+
+function redactValue(value: unknown, secretValues: readonly string[], rule?: FieldRules | 'literal' | 'opaque'): unknown {
+  if (rule === 'literal') return value;
   if (typeof value === 'string') {
-    return redactSecrets(value, secretValues) as unknown as T;
+    return redactSecrets(value, secretValues);
   }
   if (Array.isArray(value)) {
-    return value.map((v) => redactDeep(v, secretValues)) as unknown as T;
+    return value.map((entry) => redactValue(entry, secretValues, rule));
   }
   if (value && typeof value === 'object') {
     const out = new Map<string, unknown>();
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      const name = redactSecrets(k, secretValues);
+    for (const [key, entry] of Object.entries(value)) {
+      const name = rule === 'opaque' ? redactSecrets(key, secretValues) : key;
       // Give original names priority, then keep the first redacted name on collision.
-      if (name !== k && (Object.hasOwn(value, name) || out.has(name))) continue;
-      out.set(name, redactDeep(v, secretValues));
+      if (name !== key && (Object.hasOwn(value, name) || out.has(name))) continue;
+      const child = rule === 'opaque' ? rule : rule && Object.hasOwn(rule, key) ? rule[key] : undefined;
+      out.set(name, redactValue(entry, secretValues, child));
     }
     // fromEntries creates own data properties, including for __proto__.
-    return Object.fromEntries(out) as T;
+    return Object.fromEntries(out);
   }
   return value;
+}
+
+// Protocol envelopes have fixed field names. These paths additionally identify
+// protocol literals and the opaque inputs whose names come from the agent.
+const itemRules = { item: { kind: 'literal', role: 'literal', phase: 'literal', toolKind: 'literal', status: 'literal', input: 'opaque' } } as const;
+const eventRules: Readonly<Record<string, FieldRules>> = {
+  'tool-call': { input: 'opaque' },
+  'turn-end': { reason: 'literal' },
+  'session.started': { backend: 'literal' },
+  'session.ended': { reason: 'literal' },
+  'turn.completed': { stopReason: 'literal' },
+  'item.started': itemRules,
+  'item.updated': itemRules,
+  'item.completed': itemRules,
+  'item.delta': { field: 'literal' },
+  'plan.updated': { entries: { status: 'literal', priority: 'literal' } },
+  'permission.requested': { options: { kind: 'literal' } },
+  'ask.requested': { source: 'literal' },
+  'ask.closed': { reason: 'literal' },
+  'step-start': { kind: 'literal' },
+  'step-end': { status: 'literal' },
+  'account-reconnected': { provider: 'literal' },
+  'provider-auth-required': { provider: 'literal' },
+  lifecycle: { tone: 'literal' },
+  note: { tone: 'literal' },
+};
+
+export function redactAgentEvent<T extends { type: string }>(event: T, secretValues: readonly string[]): T {
+  const fields = Object.hasOwn(eventRules, event.type) ? eventRules[event.type] : undefined;
+  return redactValue(event, secretValues, { type: 'literal', ts: 'literal', ...fields }) as T;
+}
+
+export function redactAgentResult(result: AgentRunResult, secretValues: readonly string[]): AgentRunResult {
+  return redactValue(result, secretValues, { toolCalls: { input: 'opaque' } }) as AgentRunResult;
 }
