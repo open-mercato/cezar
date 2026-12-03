@@ -7,41 +7,21 @@ import { execFile } from 'node:child_process';
 import { deriveTaskState, type Goal, type GoalChecklistUserItem, type GoalItemChildTask, type GoalItemWork } from '@open-mercato/cezar-contract';
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
-
-type RunsByProject = ReadonlyMap<string, ReadonlyMap<string, RunRecord>>;
-
-/** The run opened (or declared) a pull request of its own. */
-function hasOwnPr(run: RunRecord): boolean {
-  return Boolean(run.pullRequestUrl || run.prRefs?.length);
-}
+import { goalItemRunPrs, goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs, type GoalRunsByProject } from './goal-prs.ts';
 
 /** A dispatched child with no PR of its own: its work lands through its parent's branch. */
-export function landsThroughParent(run: RunRecord): boolean {
-  return Boolean(run.dispatch?.parentRunId) && !hasOwnPr(run);
-}
-
-const PR_ORIGIN_RANK = { created: 0, marker: 1, legacy: 2, derived: 3 } as const;
-
-/** The run's pull requests, best first, without the one its record says closed unmerged. */
-function prsOf(projectId: string, run: RunRecord): NonNullable<GoalItemWork['prs']> {
-  const refs = [...(run.prRefs ?? [])].sort((a, b) => PR_ORIGIN_RANK[a.origin] - PR_ORIGIN_RANK[b.origin]);
-  const out = refs
-    .filter((ref) => !(run.prEnded?.state === 'closed' && run.prEnded.number === ref.number))
-    .map((ref) => ({ projectId, number: ref.number, ...(ref.url ? { url: ref.url } : {}) }));
-  if (out.length === 0 && run.pullRequestUrl) {
-    const number = Number(/\/pull\/(\d+)/.exec(run.pullRequestUrl)?.[1]);
-    if (number > 0 && !(run.prEnded?.state === 'closed' && run.prEnded.number === number)) out.push({ projectId, number, url: run.pullRequestUrl });
-  }
-  return out.slice(0, 8);
+export function landsThroughParent(run: RunRecord, source?: GoalProjectPrs): boolean {
+  return Boolean(run.dispatch?.parentRunId) && !ownedGoalPrs(run, source).length;
 }
 
 /** The pull requests an item's work lands in: the task's own, else the nearest dispatch ancestor's. */
-function landingPrs(projectId: string, run: RunRecord, runs: ReadonlyMap<string, RunRecord> | undefined): GoalItemWork['prs'] {
+function landingPrs(projectId: string, run: RunRecord, runs: ReadonlyMap<string, RunRecord> | undefined, context?: GoalPrContext): GoalItemWork['prs'] {
   let current: RunRecord | undefined = run;
   for (let depth = 0; current && depth < 8; depth += 1) {
-    if (hasOwnPr(current)) {
-      const prs = prsOf(projectId, current);
-      return prs.length > 0 ? prs : undefined;
+    const prs = goalItemRunPrs(current, context?.get(projectId));
+    if (prs.length) {
+      return prs.filter((pr) => pr.status !== 'closed').slice(0, 8)
+        .map(({ number, url }) => ({ projectId, number, ...(url ? { url } : {}) }));
     }
     const parentId: string | undefined = current.dispatch?.parentRunId;
     current = parentId ? runs?.get(parentId) : undefined;
@@ -97,14 +77,17 @@ function dispatchedChildren(projectId: string, runId: string, index: ReadonlyMap
 /** Where one item's own work stands. */
 export function itemWorkOf(
   item: GoalChecklistUserItem,
-  runsByProject: RunsByProject,
+  runsByProject: GoalRunsByProject,
+  context?: GoalPrContext,
   childrenOf: (projectId: string) => ReadonlyMap<string, RunRecord[]> = (projectId) => childIndex(runsByProject.get(projectId) ?? new Map()),
 ): GoalItemWork {
   const run = item.task ? runsByProject.get(item.task.projectId)?.get(item.task.runId) : undefined;
   const base: GoalItemWork = { state: 'none' };
+  const source = item.task && context?.get(item.task.projectId);
+  const taskState = run ? goalRunTaskState(run, goalTaskPr(run, source)) : 'done';
   if (run && item.task) {
-    base.worker = { projectId: item.task.projectId, runId: run.id, title: run.titleSummary ?? run.title, taskState: deriveTaskState(run) };
-    const prs = landingPrs(item.task.projectId, run, runsByProject.get(item.task.projectId));
+    base.worker = { projectId: item.task.projectId, runId: run.id, title: run.titleSummary ?? run.title, taskState };
+    const prs = landingPrs(item.task.projectId, run, runsByProject.get(item.task.projectId), context);
     if (prs) base.prs = prs;
     const children = dispatchedChildren(item.task.projectId, run.id, childrenOf(item.task.projectId));
     if (children.length > 0) base.children = children;
@@ -112,7 +95,7 @@ export function itemWorkOf(
   if (item.fixedIn) return { ...base, state: 'fixed', ...(item.fixedIn.sha ? { sha: item.fixedIn.sha } : {}) };
   if (item.done) return { ...base, state: 'done' };
   if (!run) return base;
-  switch (deriveTaskState(run)) {
+  switch (taskState) {
     case 'queued':
       return { ...base, state: 'queued' };
     case 'in_progress':
@@ -121,15 +104,16 @@ export function itemWorkOf(
       return { ...base, state: 'waiting' };
     case 'failed':
       return { ...base, state: 'failed' };
-    case 'done':
-      // A child that finished but whose commits have not reached its parent yet.
-      return { ...base, state: landsThroughParent(run) ? 'finished' : 'done' };
+    case 'done': {
+      const owned = ownedGoalPrs(run, source)[0];
+      return { ...base, state: landsThroughParent(run, source) || (owned && owned.status !== 'merged') ? 'finished' : 'done' };
+    }
     default:
       return base;
   }
 }
 
-export function goalItemWork(goal: Goal, runsByProject: RunsByProject): Record<string, GoalItemWork> | undefined {
+export function goalItemWork(goal: Goal, runsByProject: GoalRunsByProject, context?: GoalPrContext): Record<string, GoalItemWork> | undefined {
   const mine = goal.checklist?.mine;
   if (!mine?.length) return undefined;
   // One parent→children index per project, built only for projects an item links.
@@ -139,7 +123,7 @@ export function goalItemWork(goal: Goal, runsByProject: RunsByProject): Record<s
     if (!index) indexes.set(projectId, (index = childIndex(runsByProject.get(projectId) ?? new Map())));
     return index;
   };
-  return Object.fromEntries(mine.map((item) => [item.id, itemWorkOf(item, runsByProject, childrenOf)]));
+  return Object.fromEntries(mine.map((item) => [item.id, itemWorkOf(item, runsByProject, context, childrenOf)]));
 }
 
 // ---- did a child's commits reach its parent's branch? ------------------------------------------
@@ -208,21 +192,25 @@ export function clearChildLandedCache(): void {
  */
 export async function detectFixedItems(
   goal: Goal,
-  runsByProject: RunsByProject,
+  runsByProject: GoalRunsByProject,
   cwdOf: (projectId: string) => string | undefined,
   git: GitRunner = runGit,
+  context?: GoalPrContext,
 ): Promise<Array<{ itemId: string; runId: string; sha?: string }>> {
   const found: Array<{ itemId: string; runId: string; sha?: string }> = [];
   for (const item of goal.checklist?.mine ?? []) {
     if (!item.task || item.fixedIn || item.reopened) continue;
     const runs = runsByProject.get(item.task.projectId);
     const run = runs?.get(item.task.runId);
-    if (!run || !landsThroughParent(run) || !run.branch) continue;
-    if (deriveTaskState(run) !== 'done') continue;
+    const source = context?.get(item.task.projectId);
+    if (!run || !landsThroughParent(run, source)) continue;
+    const branch = goalRunBranch(run, source);
+    if (!branch || deriveTaskState(run) !== 'done') continue;
     const parent = run.dispatch?.parentRunId ? runs?.get(run.dispatch.parentRunId) : undefined;
     const cwd = cwdOf(item.task.projectId);
-    if (!parent?.branch || !cwd) continue;
-    const result = await childLandedInParent(cwd, run.branch, parent.branch, git);
+    const parentBranch = parent && goalRunBranch(parent, source);
+    if (!parentBranch || !cwd) continue;
+    const result = await childLandedInParent(cwd, branch, parentBranch, git);
     if (result.landed) found.push({ itemId: item.id, runId: run.id, ...(result.sha ? { sha: result.sha } : {}) });
   }
   return found;

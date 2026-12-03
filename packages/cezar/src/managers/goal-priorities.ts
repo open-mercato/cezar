@@ -3,18 +3,17 @@ import {
   type Goal,
   type GoalChecklistPriorityItem,
   type GoalTaskEntry,
-  type ManagerMessage,
   type TaskState,
 } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { readCachedRefStatuses } from '../server/forge/github.ts';
+import { cachedGoalPrContext, type GoalPrContext } from './goal-prs.ts';
 import { resolveGoalTasks, withLandedChecklist } from './routines.ts';
 
 type RunsByProject = ReadonlyMap<string, ReadonlyMap<string, RunRecord>>;
 interface GoalPrioritySource {
   tasks?: readonly GoalTaskEntry[];
   projectRoots?: ReadonlyMap<string, string>;
-  messages?: readonly ManagerMessage[];
+  prContext?: GoalPrContext;
 }
 const taskKey = (task: { projectId: string; runId: string }) => `${task.projectId}/${task.runId}`;
 const openTaskStates = new Set<TaskState>(['waiting_on_you', 'in_progress', 'failed', 'queued']);
@@ -26,24 +25,12 @@ const isReview = (task: GoalTaskEntry) => /review/i.test(task.workflow) || revie
 function checklistRows(
   goal: Goal,
   tasks: readonly GoalTaskEntry[],
-  runs: RunsByProject,
-  source: GoalPrioritySource,
-  acceptingBrowserOrder = false,
 ): GoalChecklistPriorityItem[] {
   const ticked = goal.checklist?.ticked ?? {};
   const dismissed = goal.checklist?.dismissed ?? {};
   const mine = goal.checklist?.mine ?? [];
   const byRun = new Map(tasks.map((task) => [taskKey(task), task]));
   const covered = new Set(mine.flatMap((item) => item.task ? [taskKey(item.task)] : []));
-  const pendingMerges = new Set(source.messages?.flatMap((message) =>
-    message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr'
-      ? [`pr:${message.action.projectId}#${message.action.number}`]
-      : [],
-  ));
-  const cachedPrStatus = (task: GoalTaskEntry) => {
-    const root = source.projectRoots?.get(task.projectId);
-    return root && task.prNumber !== undefined ? readCachedRefStatuses(root, [task.prNumber]).prs[task.prNumber] : undefined;
-  };
   const groups = new Map<string, GoalTaskEntry[]>();
   for (const task of tasks) {
     if (task.prNumber === undefined || task.viaItem) continue;
@@ -59,15 +46,10 @@ function checklistRows(
       ?? group.find((task) => !isReview(task))
       ?? group.find((task) => task.taskState === 'waiting_on_you')
       ?? group[0]!;
-    const prEnd = group.map((task) => runs.get(task.projectId)?.get(task.runId)?.prEnded)
-      .find((end) => end?.number === main.prNumber)?.state;
-    const status = cachedPrStatus(main) ?? prEnd;
+    const status = group.some((task) => task.prStatus === 'merged') ? 'merged' : group.find((task) => task.prStatus)?.prStatus;
     if (status === 'closed') continue;
-    // The cockpit may have live forge status showing a PR open after its local tasks finished.
-    const derivedDone = status === 'merged' || (
-      status === undefined && !pendingMerges.has(id) && group.every((task) => !openTaskStates.has(task.taskState))
-    );
-    const done = ticked[id] ?? (status === 'merged' || (!acceptingBrowserOrder && derivedDone));
+    const derivedDone = status === 'merged';
+    const done = ticked[id] ?? derivedDone;
     const title = main.title.replace(new RegExp(`^#?${main.prNumber}\\s*[:\\-–—]?\\s*`), '').trim() || main.title;
     rows.push({ id, title: `${derivedDone ? '' : 'Merge '}#${main.prNumber}: ${title}`, done, kind: 'pr', task: { projectId: main.projectId, runId: main.runId } });
   }
@@ -79,7 +61,7 @@ function checklistRows(
   for (const gap of goal.checklist?.gaps ?? []) {
     const id = `gap:${gap.id}`;
     const linked = gap.taskRef && byRun.get(taskKey(gap.taskRef));
-    const status = linked && cachedPrStatus(linked);
+    const status = linked?.prStatus;
     const done = linked?.taskState === 'done' || ((status === 'merged' || status === 'closed') && (linked?.taskState === 'failed' || linked?.taskState === 'waiting_on_you'));
     rows.push({ id, title: gap.title, done: ticked[id] ?? done, kind: 'gap', ...(gap.taskRef ? { task: { projectId: gap.taskRef.projectId, runId: gap.taskRef.runId } } : {}) });
   }
@@ -88,8 +70,9 @@ function checklistRows(
 
 /** Validate against current membership and completion. Browser rank writes carry no status changes. */
 export function reorderableGoalChecklistIds(goal: Goal, runs: RunsByProject, source: GoalPrioritySource = {}): ReadonlySet<string> {
-  const shown = withLandedChecklist(goal, runs);
-  return new Set(checklistRows(shown, resolveGoalTasks(shown, runs), runs, source, true).filter((row) => !row.done).map((row) => row.id));
+  const context = source.prContext ?? (source.projectRoots && cachedGoalPrContext(source.projectRoots));
+  const shown = withLandedChecklist(goal, runs, context);
+  return new Set(checklistRows(shown, resolveGoalTasks(shown, runs, context)).filter((row) => !row.done).map((row) => row.id));
 }
 
 export function goalChecklistPriorities(
@@ -97,8 +80,9 @@ export function goalChecklistPriorities(
   runs: RunsByProject,
   source: GoalPrioritySource = {},
 ): GoalChecklistPriorityItem[] {
-  const shown = withLandedChecklist(goal, runs);
-  const rows = checklistRows(shown, source.tasks ?? resolveGoalTasks(shown, runs), runs, source);
+  const context = source.prContext ?? (source.projectRoots && cachedGoalPrContext(source.projectRoots));
+  const shown = withLandedChecklist(goal, runs, context);
+  const rows = checklistRows(shown, source.tasks ?? resolveGoalTasks(shown, runs, context));
   return [
     ...sortGoalChecklistItems(rows.filter((item) => !item.done), goal.checklistOrder),
     ...rows.filter((item) => item.done && item.kind === undefined),

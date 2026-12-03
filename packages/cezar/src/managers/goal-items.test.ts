@@ -68,6 +68,12 @@ describe('itemWorkOf: an item reads its own work', () => {
     expect(itemWorkOf(item('b', 'w'), runs).prs).toEqual([{ projectId: 'p1', number: 2616, url: 'https://github.com/o/r/pull/2616' }]);
   });
 
+  it('inherits the parent PR when the child only referenced an unrelated PR', () => {
+    const finished = child('ref-only', { status: 'done', prNumber: 2711, markerRefs: { pr: 2711 } });
+    const tree = new Map([['p1', new Map([['lead', lead], [finished.id, finished]])]]);
+    expect(itemWorkOf(item('a', finished.id), tree)).toMatchObject({ state: 'finished', prs: [{ projectId: 'p1', number: 2616 }] });
+  });
+
   it("lists the linked task's dispatched children, grandchildren included, oldest first; none for a leaf", () => {
     const tree = new Map([
       [

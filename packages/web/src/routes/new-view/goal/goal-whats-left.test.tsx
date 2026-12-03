@@ -115,18 +115,28 @@ describe('deriveWhatsLeftItems', () => {
   })
 
   it('titles PR rows by their merge work even when the only task is a review', () => {
-    const review = task({ prNumber: 2641, title: 'Review PR #2641 and send the draft', workflow: 'review' })
-    expect(deriveWhatsLeftItems(baseGoal(), [review], undefined, null, new Map([['shop#2641', 'review-required']]))[0])
-      .toMatchObject({ title: 'Merge PR 2641', done: false, task: { projectId: 'shop', runId: 'r1' } })
-    expect(deriveWhatsLeftItems(baseGoal(), [review], undefined, null, new Map([['shop#2641', 'merged']]))[0])
-      .toMatchObject({ title: 'Merged PR 2641', done: true })
-    expect(deriveWhatsLeftItems(baseGoal(), [review])[0]).toMatchObject({ title: 'PR 2641', done: true })
+    const review = task({ prNumber: 2616, title: 'Review PR #2616 and send the draft', workflow: 'review' })
+    const key = 'shop#2616'
+    const links = new Map([[key, '/goal#merge']])
+    expect(deriveWhatsLeftItems(baseGoal(), [review], links, null, new Map([[key, 'draft']]))[0])
+      .toMatchObject({ title: 'Merge PR 2616', sub: 'Draft pull request', done: false, task: { projectId: 'shop', runId: 'r1' } })
+    expect(deriveWhatsLeftItems(baseGoal(), [review], links, null, new Map([[key, 'merged']]))[0])
+      .toMatchObject({ title: 'Merged PR 2616', sub: 'Merged', done: true, href: '/w/tasks/shop/r1/changes' })
+    expect(deriveWhatsLeftItems(baseGoal({ checklist: { ticked: { [`pr:${key}`]: false } } }), [review], links, null, new Map([[key, 'merged']]))[0]?.done).toBe(false)
+  })
+
+  it('keeps a finished reviewer’s merge item open when forge status is unresolved', () => {
+    const review = task({ prNumber: 2616, title: 'Review PR #2616', workflow: 'review' })
+    expect(deriveWhatsLeftItems(baseGoal(), [review])[0])
+      .toMatchObject({ title: 'Merge PR 2616', sub: 'Pull request status unavailable', done: false })
+    expect(deriveWhatsLeftItems(baseGoal({ checklist: { ticked: { 'pr:shop#2616': true } } }), [review])[0]?.done).toBe(true)
   })
 })
 
 describe('deriveWhatsLeftItems: closed pull requests', () => {
   it('drops a PR closed unmerged instead of listing it', () => {
-    const items = deriveWhatsLeftItems(baseGoal(), [task({ runId: 'r1', prNumber: 2597, taskState: 'in_progress' })], undefined, null, new Map([['shop#2597', 'closed']]))
+    const review = task({ prNumber: 2616, workflow: 'review', prStatus: 'closed' })
+    const items = deriveWhatsLeftItems(baseGoal(), [review], new Map([['shop#2616', '/goal#merge']]))
     expect(items).toEqual([])
   })
 })

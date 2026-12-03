@@ -240,11 +240,11 @@ export interface WorktreeInfo {
 
 /** Parse `git worktree list --porcelain` without assuming paths contain no spaces. */
 async function registeredWorktrees(repoRoot: string): Promise<RegisteredWorktree[]> {
-  const res = await git(repoRoot, ['worktree', 'list', '--porcelain']);
+  const res = await git(repoRoot, ['worktree', 'list', '--porcelain', '-z'], { timeout: 5_000 });
   if (!res.ok) return [];
   const worktrees: RegisteredWorktree[] = [];
   let current: RegisteredWorktree | undefined;
-  for (const line of res.stdout.split('\n')) {
+  for (const line of res.stdout.split('\0')) {
     if (line.startsWith('worktree ')) {
       if (current) worktrees.push(current);
       current = { path: line.slice('worktree '.length) };
@@ -259,6 +259,22 @@ async function registeredWorktrees(repoRoot: string): Promise<RegisteredWorktree
   }
   if (current) worktrees.push(current);
   return worktrees;
+}
+
+/** Branches as checked out now, including when a task switched away from its original branch. */
+export async function checkedOutWorktreeBranches(repoRoot: string, paths: Iterable<string>): Promise<Map<string, string>> {
+  const branches = new Map<string, string>();
+  for (const wt of await registeredWorktrees(repoRoot)) {
+    if (!wt.prunable && wt.branch?.startsWith('refs/heads/')) {
+      branches.set(canonicalPath(wt.path), wt.branch.slice('refs/heads/'.length));
+    }
+  }
+  const found = new Map<string, string>();
+  for (const path of paths) {
+    const branch = branches.get(canonicalPath(path));
+    if (branch) found.set(path, branch);
+  }
+  return found;
 }
 
 /**

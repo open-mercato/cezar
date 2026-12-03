@@ -50,4 +50,16 @@ describe('the goal page\'s one task source', () => {
     expect(left.map((item) => item.id)).toEqual(['pr:shop#12'])
     expect(goalRailSections(view).code.map((group) => group.prNumber)).toEqual([12])
   })
+
+  it('keeps a finished review’s open PR under Code changes and uses stored merge evidence while loading', () => {
+    const review = task({ prNumber: 2616, workflow: 'review', taskState: 'done', prStatus: 'draft' })
+    const links = new Map([['shop#2616', '/goal#merge']])
+    const draft = withForgeStates([review], new Map())
+    expect(deriveWhatsLeftItems(goal, draft, links)[0]).toMatchObject({ done: false, sub: 'Draft pull request' })
+    expect(goalRailSections(draft).code.map((group) => group.prNumber)).toEqual([2616])
+    const merged = withForgeStates([review], new Map([['shop#2616', 'merged']]))
+    expect(deriveWhatsLeftItems(goal, merged, links)[0]).toMatchObject({ done: true, sub: 'Merged' })
+    expect(goalRailSections(merged, links).done[0]).toMatchObject({ kind: 'group', group: { prNumber: 2616 } })
+    expect(deriveWhatsLeftItems(goal, merged, links, null, new Map([['shop#2616', 'draft']]))[0]?.done).toBe(true)
+  })
 })

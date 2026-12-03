@@ -12,7 +12,7 @@ import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
 import { RowMenu, useRowMenu, type RowMenuItem } from '../row-menu'
 import { taskStateText } from '@/lib/task-state'
 import type { GoalTask, TaskState } from './goal-data'
-import { GoalPrStatusesContext, goalPrKey } from './goal-tasks'
+import { GoalPrStatusesContext, goalPrKey, isEndedGoalPr } from './goal-tasks'
 
 const LIVE = new Set<TaskState>(['queued', 'in_progress', 'waiting_on_you'])
 const isLive = (task: GoalTask) => LIVE.has(task.taskState)
@@ -36,6 +36,7 @@ export interface CodeChangeGroup {
   projectId: string
   prNumber: number
   prUrl?: string
+  prStatus?: GoalTask['prStatus']
   /** Tasks folded into this pull request, newest first. */
   tasks: GoalTask[]
   /** Representative implementing task (or newest task if all are review/fix). */
@@ -65,6 +66,7 @@ const GROUP_RANK: Record<TaskState, number> = {
 export function groupCodeChanges(
   tasks: readonly GoalTask[],
   mergeLinks?: ReadonlyMap<string, string>,
+  prStatuses?: ReadonlyMap<string, NonNullable<GoalTask['prStatus']>>,
 ): CodeChangeGroup[] {
   const byKey = new Map<string, GoalTask[]>()
   for (const task of tasks) {
@@ -78,7 +80,11 @@ export function groupCodeChanges(
   for (const [key, bucket] of byKey) {
     const sorted = [...bucket].sort(newest)
     const first = sorted[0]!
-    const mergeLink = mergeLinks?.get(key)
+    const prStatus = sorted.some((task) => task.prStatus === 'merged')
+      ? 'merged'
+      : prStatuses?.get(key) ?? sorted.find((task) => task.prStatus)?.prStatus
+    const ended = isEndedGoalPr(prStatus)
+    const mergeLink = ended ? undefined : mergeLinks?.get(key)
     const states = sorted.map((t) => t.taskState)
     const state: TaskState =
       mergeLink || states.includes('waiting_on_you')
@@ -101,6 +107,7 @@ export function groupCodeChanges(
       projectId: first.projectId,
       prNumber: first.prNumber!,
       ...(prUrl ? { prUrl } : {}),
+      ...(prStatus ? { prStatus } : {}),
       tasks: sorted,
       main,
       title: main.title,
@@ -337,12 +344,13 @@ export const railItemTaskCount = (groups: readonly RailItemGroup[]) => groups.re
 export function goalRailSections(tasks: readonly GoalTask[], mergeLinks?: ReadonlyMap<string, string>): GoalRailSections {
   const own = tasks.filter((task) => !task.viaItem)
   const groups = groupCodeChanges(own, mergeLinks)
+  const isFinishedGroup = (group: CodeChangeGroup) => group.prStatus ? isEndedGoalPr(group.prStatus) : isFinishedState(group.state)
   const lastOf = (item: GoalRailDoneItem) => (item.kind === 'group' ? item.group.lastActivityAt : item.task.lastActivityAt)
   const done: GoalRailDoneItem[] = [
-    ...groups.filter((group) => isFinishedState(group.state)).map((group) => ({ kind: 'group' as const, group })),
+    ...groups.filter(isFinishedGroup).map((group) => ({ kind: 'group' as const, group })),
     ...own.filter((task) => !isCode(task) && isFinishedState(task.taskState)).map((task) => ({ kind: 'task' as const, task })),
   ].sort((a, b) => (lastOf(a) < lastOf(b) ? 1 : lastOf(a) > lastOf(b) ? -1 : 0))
-  const code = groups.filter((group) => !isFinishedState(group.state))
+  const code = groups.filter((group) => !isFinishedGroup(group))
   const other = own.filter((task) => !isCode(task) && !isFinishedState(task.taskState)).sort(newest)
   const liveRows = new Set([...code.flatMap((group) => group.tasks), ...other].map(taskKey))
   const doneRows = new Set(done.flatMap((item) => (item.kind === 'group' ? item.group.tasks : [item.task])).map(taskKey))

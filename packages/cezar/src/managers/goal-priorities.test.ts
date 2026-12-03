@@ -40,7 +40,7 @@ describe('goal priority context', () => {
 
     const priorities = goalChecklistPriorities(goal, runsByProject);
     expect(priorities.map(({ id }) => id)).toEqual([
-      'item-urgent', 'pr:p#7', 'gap:acceptance', 'task:p/task', 'item-later', 'item-new', 'item-landed',
+      'item-urgent', 'pr:p#7', 'gap:acceptance', 'task:p/task', 'item-later', 'pr:p#8', 'item-new', 'item-landed',
     ]);
     const context = formatGoalChecklistContext(goal, priorities);
     expect(context).toContain('priority order, highest first');

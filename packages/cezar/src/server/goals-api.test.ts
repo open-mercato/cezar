@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,12 @@ import { GoalsStore } from '../managers/goals-store.ts';
 import { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { goalsRoutinesRoutes, type GoalsRoutesDeps } from './goals-routes.ts';
+import { fetchGithubBranchPrs } from './forge/github.ts';
+
+vi.mock('./forge/github.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./forge/github.ts')>(),
+  fetchGithubBranchPrs: vi.fn(async () => new Map()),
+}));
 
 describe('goalsRoutinesRoutes HTTP API', () => {
   let home: string;
@@ -99,9 +106,62 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   });
 
   afterEach(() => {
+    vi.mocked(fetchGithubBranchPrs).mockReset();
     if (prevHome === undefined) delete process.env.CEZ_HOME;
     else process.env.CEZ_HOME = prevHome;
     rmSync(home, { recursive: true, force: true });
+  });
+
+  it('resolves a checklist lead against its actual worktree head before stale refs or child PRs', async () => {
+    const root = mkdtempSync(join(home, 'repo-'));
+    const worktreePath = join(root, '.ai', 'cezar', 'worktrees', 'lead');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, timeout: 5000, stdio: 'ignore' });
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'Initial');
+    git('worktree', 'add', '-qb', 'cez/new-view', worktreePath);
+    const at = '2026-12-01T10:00:00Z';
+    const run = { workflow: 'quick-task', task: 't', status: 'done' as const, archived: false, steps: [], tokensUsed: 0, createdAt: at };
+    const pr = (number: number) => `https://github.com/o/r/pull/${number}`;
+    const runs: RunRecord[] = [
+      { ...run, id: 'lead', title: 'Implement new view', branch: 'cez/old', worktreePath, prNumber: 2610, markerRefs: { pr: 2610 },
+        referencedPullRequestUrl: pr(2610), prRefs: [{ number: 2610, origin: 'marker', url: pr(2610), at }],
+        prEnded: { number: 2610, state: 'merged', at } },
+      { ...run, id: 'child', title: 'Child with its own PR', pullRequestUrl: pr(2617), dispatch: { rootRunId: 'lead', parentRunId: 'lead' } as RunRecord['dispatch'] },
+      { ...run, id: 'review', title: 'Review PR #2616', workflow: 'review', prNumber: 2616 },
+    ];
+    projectSources.mockResolvedValue([{ projectId: 'p1', dataDir: join(root, '.ai', 'cezar'), runs }]);
+    const checkedAt = Date.now();
+    vi.mocked(fetchGithubBranchPrs).mockResolvedValue(new Map([['cez/new-view', [
+      { number: 2589, url: pr(2589), status: 'open', updatedAt: '2026-12-01T10:00:00Z', checkedAt },
+      { number: 2616, url: pr(2616), status: 'draft', updatedAt: '2026-12-01T11:00:00Z', checkedAt },
+      { number: 2590, url: pr(2590), status: 'merged', updatedAt: '2026-12-02T10:00:00Z', endedAt: at, checkedAt },
+    ]]]));
+    const goal = goalsStore.create('m1', { title: 'New view' }, at);
+    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'lead' }, at);
+    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'review' }, at);
+    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Ship the view', task: { projectId: 'p1', runId: 'lead' } }, at);
+    if (!added || 'error' in added) throw new Error('test item was not added');
+
+    const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
+    expect(detail).toMatchObject({ status: 200, body: {
+      goal: {
+        checklist: { mine: [{ id: added.item.id, done: false }] },
+        itemWork: { [added.item.id]: { state: 'finished', prs: [2616, 2589, 2590].map((number) => ({ projectId: 'p1', number, url: pr(number) })) } },
+      },
+      tasks: expect.arrayContaining([
+        expect.objectContaining({ runId: 'lead', branch: 'cez/new-view', prNumber: 2616, prUrl: pr(2616), prStatus: 'draft' }),
+        expect.objectContaining({ runId: 'review', prNumber: 2616, taskState: 'done' }),
+      ]),
+    } });
+    expect(fetchGithubBranchPrs).toHaveBeenCalledTimes(1);
+    expect(fetchGithubBranchPrs).toHaveBeenCalledWith(expect.any(String), ['cez/new-view']);
+
+    vi.mocked(fetchGithubBranchPrs).mockResolvedValue(new Map([['cez/new-view', [
+      { number: 2616, url: pr(2616), status: 'merged', updatedAt: at, checkedAt, endedAt: at },
+    ]]]));
+    expect((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body.goal).toMatchObject({
+      checklist: { mine: [{ id: added.item.id, done: true, doneBy: 'landed' }] },
+    });
   });
 
   it('a task whose own PR merged after its wait began is done in the goal detail and out of the needs-you count', async () => {

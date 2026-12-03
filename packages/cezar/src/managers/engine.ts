@@ -152,7 +152,8 @@ import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoa
 import { isReviewRun, type WorkPr } from './existing-work.ts';
 import { ExistingWorkChat } from './existing-work-chat.ts';
 import { goalChecklistPriorities } from './goal-priorities.ts';
-import { effectiveMergeProposals, withLandedChecklist } from './routines.ts';
+import { loadGoalPrContext } from './goal-prs.ts';
+import { effectiveMergeProposals, goalRunRefs, withLandedChecklist } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import { askWithTaskDrafts, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
@@ -1596,16 +1597,11 @@ export class ManagerEngine {
     if (!goal.checklistOrder && !goal.checklist?.mine?.some((item) => item.task && !item.done && !item.reopened)) return { goal };
     const sources = await this.sources(manager).catch(() => []);
     const runs = new Map(sources.map((source) => [source.id, new Map(source.runs().map((run) => [run.id, run]))] as const));
-    const shown = withLandedChecklist(goal, runs);
+    const roots = new Map(sources.map((source) => [source.id, source.root]));
+    const prContext = await loadGoalPrContext(roots, runs, goalRunRefs(goal));
+    const shown = withLandedChecklist(goal, runs, prContext);
     if (!goal.checklistOrder) return { goal: shown };
-    const messages = effectiveMergeProposals(manager, goal) === 'off' ? [] : [
-      ...this.deps.store.messages(manager.id),
-      ...(this.deps.goalsStore?.allMessages(manager.id, goal.id) ?? []),
-    ];
-    const priorities = goalChecklistPriorities(goal, runs, {
-      projectRoots: new Map(sources.map((source) => [source.id, source.root])),
-      messages,
-    });
+    const priorities = goalChecklistPriorities(shown, runs, { prContext });
     return { goal: shown, priorities };
   }
 

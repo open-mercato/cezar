@@ -30,6 +30,7 @@ import {
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { goalItemWork, landsThroughParent } from './goal-items.ts';
+import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 
 /**
@@ -636,6 +637,7 @@ function leadRunIdOf(run: RunRecord, runs: ReadonlyMap<string, RunRecord> | unde
 export function resolveGoalTasks(
   goal: Goal,
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
+  context?: GoalPrContext,
 ): GoalTaskEntry[] {
   const entries: GoalTaskEntry[] = [];
   const itemsOf = new Map<string, Array<{ id: string; title: string }>>();
@@ -654,7 +656,9 @@ export function resolveGoalTasks(
     const runs = runsByProject.get(ref.projectId);
     const run = runs?.get(ref.runId);
     if (!run) continue;
-    const pr = prInfoOfRun(run);
+    const source = context?.get(ref.projectId);
+    const pr = goalTaskPr(run, source);
+    const branch = goalRunBranch(run, source);
     const items = itemsOf.get(`${ref.projectId}/${ref.runId}`);
     const leadRunId = ref.viaItem ? leadRunIdOf(run, runs, ownByProject.get(ref.projectId) ?? new Set()) : undefined;
     entries.push({
@@ -663,11 +667,12 @@ export function resolveGoalTasks(
       linkedAt: ref.linkedAt,
       title: run.titleSummary ?? run.title,
       status: run.status,
-      taskState: deriveTaskState(run),
+      taskState: goalRunTaskState(run, pr),
       workflow: run.workflow,
-      ...(run.branch !== undefined ? { branch: run.branch } : {}),
-      ...(pr.number !== undefined ? { prNumber: pr.number } : {}),
-      ...(pr.url !== undefined ? { prUrl: pr.url } : {}),
+      ...(branch !== undefined ? { branch } : {}),
+      ...(pr ? { prNumber: pr.number } : {}),
+      ...(pr?.url !== undefined ? { prUrl: pr.url } : {}),
+      ...(pr?.status !== undefined ? { prStatus: pr.status } : {}),
       lastActivityAt: lastActivityAt(run),
       createdAt: run.createdAt,
       ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
@@ -687,8 +692,11 @@ export function resolveGoalTasks(
  * settled done without opening a PR of its own (a task on an existing PR pushes that PR's branch).
  * A task that opened a PR lands only when that PR merges.
  */
-export function taskWorkLandedAt(run: RunRecord): string | undefined {
-  if (run.prEnded?.state === 'merged') return run.prEnded.at;
+export function taskWorkLandedAt(run: RunRecord, source?: GoalProjectPrs): string | undefined {
+  const owned = ownedGoalPrs(run, source)[0];
+  if (owned) return owned.status === 'merged' ? owned.endedAt : undefined;
+  const pr = goalTaskPr(run, source);
+  if (run.prEnded?.state === 'merged' && (!pr || (pr.number === run.prEnded.number && pr.status === 'merged'))) return run.prEnded.at;
   if (run.landing?.status === 'landed') return run.landing.at;
   if (deriveTaskState(run) !== 'done') return undefined;
   if (run.pullRequestUrl || run.prRefs?.some((ref) => ref.origin === 'created')) return undefined;
@@ -699,6 +707,7 @@ export function taskWorkLandedAt(run: RunRecord): string | undefined {
 export function withLandedChecklist(
   goal: Goal,
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
+  context?: GoalPrContext,
 ): Goal {
   const mine = goal.checklist?.mine;
   if (!mine?.some((item) => (item.task || item.fixedIn) && !item.done && !item.reopened)) return goal;
@@ -712,7 +721,8 @@ export function withLandedChecklist(
     if (!item.task) return item;
     const run = runsByProject.get(item.task.projectId)?.get(item.task.runId);
     // A dispatched child lands through its parent's branch (`fixedIn`), never by settling.
-    const at = run && !landsThroughParent(run) ? taskWorkLandedAt(run) : undefined;
+    const source = context?.get(item.task.projectId);
+    const at = run && !landsThroughParent(run, source) ? taskWorkLandedAt(run, source) : undefined;
     if (!at) return item;
     changed = true;
     return { ...item, done: true, doneAt: at, doneBy: 'landed' as const };
@@ -725,6 +735,7 @@ export function summarizeGoal(
   goal: Goal,
   goalsStore: GoalsStore,
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
+  context?: GoalPrContext,
 ): GoalSummary {
   let activeTaskCount = 0;
   let waitingTaskCount = 0;
@@ -734,12 +745,12 @@ export function summarizeGoal(
     const run = runsByProject.get(ref.projectId)?.get(ref.runId);
     if (!run) continue;
     if (ref.viaItem) taskCount += 1;
-    const state = deriveTaskState(run);
+    const state = goalRunTaskState(run, goalTaskPr(run, context?.get(ref.projectId)));
     if (state === 'queued' || state === 'in_progress') activeTaskCount += 1;
     else if (state === 'waiting_on_you') waitingTaskCount += 1;
   }
-  const landed = withLandedChecklist(goal, runsByProject);
-  const itemWork = goalItemWork(landed, runsByProject);
+  const landed = withLandedChecklist(goal, runsByProject, context);
+  const itemWork = goalItemWork(landed, runsByProject, context);
   return {
     ...landed,
     ...(itemWork ? { itemWork } : {}),
