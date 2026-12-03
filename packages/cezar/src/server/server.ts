@@ -60,6 +60,7 @@ import {
   runsListQuerySchema,
   managerAttachmentParamSchema,
   sendManagerMessageInputSchema,
+  type ManagerSendResponse,
   updateManagerInputSchema,
   managerActivityInputSchema,
   mergeWorkspaceInputSchema,
@@ -476,7 +477,7 @@ import {
   withResolvedClaudeBin,
 } from './open-in-app.ts';
 import { createDraftPr, type DraftPrOutcome } from './pr.ts';
-import { findBranchPr, peekPrHeadSha, resolvePrTarget } from './forge/github.ts';
+import { fetchPrRoutingInfo, findBranchPr, peekPrHeadSha, resolvePrTarget } from './forge/github.ts';
 import {
   DEFAULT_TELEMETRY_URL,
   TELEMETRY_POLICY_VERSION,
@@ -1191,7 +1192,7 @@ const messageSchema = messageInputSchema;
 // Run ids are unique across projects, so one workspace-wide receipt book serves every mount.
 const messageReceipts = new MessageReceipts<MessageResponse>();
 const continueReceipts = new MessageReceipts<ContinueResponse>();
-const managerSendReceipts = new MessageReceipts<{ ok: true; attachments: number }>();
+const managerSendReceipts = new MessageReceipts<ManagerSendResponse>();
 
 // PATCH semantics are load-bearing here: an omitted field keeps its current value.
 // In particular, the cockpit edits text without re-uploading existing attachments.
@@ -9559,6 +9560,7 @@ export function createAppParts(deps: ServerDeps) {
       list: (root) => fetchGithub(root, false, 30),
       refStatus: (root, prs) => fetchGithubRefStatus(root, { prs: prs.slice(0, GH_REF_STATUS_MAX), issues: [] }),
     },
+    workPullRequest: fetchPrRoutingInfo,
     defaultRunner: async () => (await loadConfig(bootRoot)).defaultRunner,
     accountError: async (runner, agentProfile) => {
       const account = await resolveWorkspaceProfile(runner, agentProfile);
@@ -9913,14 +9915,14 @@ export function createAppParts(deps: ServerDeps) {
       return c.json({ ...page, messages: await managerEngine.withStoredDrafts(id, page.messages) });
     })
     .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), async (c) => {
-      const { text, images, askId, idempotencyKey, reactivate, propose } = c.req.valid('json');
+      const { text, images, askId, idempotencyKey, reactivate, propose, routeOnly } = c.req.valid('json');
       const { id } = c.req.valid('param');
       // A message is a model turn: an inactive manager takes one only once the user confirmed reactivating it.
-      if (managerStore.get(id)?.inactive && reactivate !== true) return c.json({ error: MANAGER_INACTIVE }, 409);
+      if (!routeOnly && managerStore.get(id)?.inactive && reactivate !== true) return c.json({ error: MANAGER_INACTIVE }, 409);
       // Claimed before the uploads are read: a landed send consumed them, so its resend would 400.
       const receipt = idempotencyKey ? await managerSendReceipts.claim(`${id}:${idempotencyKey}`) : undefined;
       if (receipt && 'prior' in receipt) return c.json(receipt.prior);
-      let answered: { ok: true; attachments: number } | undefined;
+      let answered: ManagerSendResponse | undefined;
       try {
         const attachments = readAttachments(images ?? []);
         if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
@@ -9930,10 +9932,10 @@ export function createAppParts(deps: ServerDeps) {
           if (card && !openAsk(card)) return c.json({ error: 'question already closed' }, 409);
         }
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
-        // The chat's proposals read the goals' tasks (titles, which still run): resolved before the send.
-        const chatGoals = propose === true ? await managerEngine.workspaceChatGoals(id) : undefined;
-        if (!managerEngine.send(id, text, attachments, askId, { propose: propose === true, ...(chatGoals ? { goals: chatGoals } : {}) })) return c.json(MANAGER_NOT_FOUND, 404);
-        return c.json((answered = { ok: true as const, attachments: attachments.length }));
+        const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
+        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent });
+        if (routed && 'status' in routed) return c.json({ error: routed.error }, routed.status);
+        return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}) }));
       } finally {
         if (receipt) receipt.settle(answered);
       }
@@ -10060,7 +10062,7 @@ export function createAppParts(deps: ServerDeps) {
     managerStore,
     goalsStore,
     reorg: workspaceReorg,
-    sendGoalMessage: (managerId, goalId, text, askId, attachments) => managerEngine.sendGoalMessage(managerId, goalId, text, askId, attachments),
+    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent),
     readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
     projectSources: async (manager) => {

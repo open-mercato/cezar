@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -16,9 +16,6 @@ const api = vi.hoisted(() => ({
   getManagers: vi.fn(),
   updateManager: vi.fn(),
   sendManagerMessage: vi.fn(),
-  classifyNewViewPrTask: vi.fn(),
-  findExistingPrRun: vi.fn(),
-  continueExistingPrRun: vi.fn(),
 }))
 
 vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: [] } }) }))
@@ -43,12 +40,6 @@ vi.mock('@/api/managers', () => ({
 vi.mock('@/api/new-view-setup', () => ({ useSetupPlan: () => ({ data: undefined }) }))
 vi.mock('@/api/queries', () => ({
   useProjects: () => ({ data: { projects: [{ id: 'shop', name: 'Shop' }] } }),
-  useRunsIndex: () => ({ data: { runs: [] } }),
-}))
-vi.mock('./pr-task-reuse', () => ({
-  classifyNewViewPrTask: api.classifyNewViewPrTask,
-  findExistingPrRun: api.findExistingPrRun,
-  continueExistingPrRun: api.continueExistingPrRun,
 }))
 vi.mock('./seen-at', () => ({ useSeenAt: () => [null, vi.fn()] }))
 vi.mock('./workspace-hint', () => ({ WorkspaceHint: () => null }))
@@ -74,9 +65,9 @@ function renderBrief(ws = workspace()) {
 }
 
 /** Say `text`, then pick the preview's kind. */
-function say(text: string, kind?: 'Goal' | 'Routine' | 'One-off task') {
+async function say(text: string, kind?: 'Goal' | 'Routine' | 'One-off task') {
   fireEvent.change(screen.getByLabelText('Say what you want'), { target: { value: text } })
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
   if (kind) fireEvent.click(screen.getByRole('radio', { name: kind }))
 }
 const yes = () => document.querySelector<HTMLButtonElement>('[data-slot="ws-say-yes"]')
@@ -85,6 +76,7 @@ const done = () => document.querySelector('[data-slot="ws-say-done"]')?.textCont
 beforeEach(() => {
   api.goals = { data: { goals: [] }, isError: false, refetch: vi.fn() }
   api.routines = undefined
+  api.sendManagerMessage.mockResolvedValue({ ok: true, attachments: 0, routing: null })
 })
 afterEach(() => {
   cleanup()
@@ -119,7 +111,7 @@ describe('the say line’s create flows', () => {
     api.createGoal.mockResolvedValue({ goal: { id: 'g1', title: 'Faster checkout' } })
     api.sendGoalMessage.mockResolvedValue({})
     renderBrief()
-    say('make checkout faster', 'Goal')
+    await say('make checkout faster', 'Goal')
     fireEvent.click(yes()!)
     await waitFor(() => expect(done()).toContain('Started the goal “Faster checkout”'))
     expect(api.createGoal).toHaveBeenCalledWith('ws', expect.objectContaining({ purpose: 'make checkout faster' }))
@@ -132,7 +124,7 @@ describe('the say line’s create flows', () => {
     api.createGoal.mockResolvedValue({ goal: { id: 'g2', title: 'Check deps' } })
     api.linkRoutineToGoal.mockResolvedValue({})
     renderBrief()
-    say('check deps every day', 'Routine')
+    await say('check deps every day', 'Routine')
     fireEvent.click(yes()!)
     expect(api.updateManager).not.toHaveBeenCalled()
     fireEvent.click(yes()!)
@@ -148,7 +140,7 @@ describe('the say line’s create flows', () => {
     api.updateManager.mockResolvedValue({ jobs: [job('old'), job('new')] })
     api.linkRoutineToGoal.mockResolvedValue({})
     renderBrief()
-    say('check dependency health every day', 'Routine')
+    await say('check dependency health every day', 'Routine')
     fireEvent.click(yes()!)
     fireEvent.click(yes()!)
     await waitFor(() => expect(done()).toContain('to “Dependency health”'))
@@ -156,15 +148,42 @@ describe('the say line’s create flows', () => {
     expect(api.linkRoutineToGoal).toHaveBeenCalledWith('ws', 'deps', { kind: 'manager-job', jobId: 'new' })
   })
 
-  it('continues the existing task for a PR instead of starting another', async () => {
-    api.classifyNewViewPrTask.mockReturnValue({ kind: 'review', prNumber: 12 })
-    api.findExistingPrRun.mockReturnValue({ id: 'run-12' })
-    api.continueExistingPrRun.mockResolvedValue(undefined)
+  it('opens the routed task directly without a one-off preview', async () => {
+    api.sendManagerMessage.mockResolvedValueOnce({ routing: {
+      kind: 'assistant',
+      text: 'Sent to Repair checkout in Safer checkout\n\n[[task:shop/run-12]]',
+      sourceTasks: [{ projectId: 'shop', runId: 'run-12' }],
+    } })
     renderBrief()
-    say('review PR #12', 'One-off task')
-    fireEvent.click(yes()!)
-    await waitFor(() => expect(done()).toContain('Continued the existing review task for PR #12.'))
-    expect(api.continueExistingPrRun).toHaveBeenCalledWith('shop', 'run-12', 'review PR #12')
+    await say('fix conflict in 2641')
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('ws', 'fix conflict in 2641', undefined, undefined, { routeOnly: true })
+    expect(done()).toContain('Sent to Repair checkout in Safer checkout')
+    expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toContain('run-12')
+    expect(yes()).toBeNull()
+    expect(api.createWorkspaceTask).not.toHaveBeenCalled()
+  })
+
+  it('sends an ownerless PR choice back to the routing card', async () => {
+    api.sendManagerMessage.mockResolvedValueOnce({ routing: {
+      id: 'routing-card',
+      kind: 'assistant',
+      text: 'PR #2641 has no owning task. Start new work in a goal?',
+      ask: { questions: [{
+        header: 'Work',
+        question: 'PR #2641 has no owning task. Start new work in a goal?',
+        options: [{ label: '1. Start in Safer checkout' }, { label: 'Leave it' }],
+      }] },
+    } }).mockResolvedValueOnce({ routing: {
+      kind: 'assistant',
+      text: 'Started a quick task in Safer checkout',
+      sourceTasks: [{ projectId: 'shop', runId: 'run-12' }],
+    } })
+    renderBrief()
+    await say('fix conflict in 2641')
+    expect(api.sendManagerMessage).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: '1. Start in Safer checkout' }))
+    await waitFor(() => expect(done()).toContain('Started a quick task in Safer checkout'))
+    expect(api.sendManagerMessage).toHaveBeenLastCalledWith('ws', 'Work: 1. Start in Safer checkout', undefined, 'routing-card')
     expect(api.createWorkspaceTask).not.toHaveBeenCalled()
   })
 
@@ -173,7 +192,7 @@ describe('the say line’s create flows', () => {
     api.createGoal.mockResolvedValue({ goal: { id: 'quick', title: 'Quick tasks' } })
     api.linkTaskToGoal.mockResolvedValue({})
     renderBrief()
-    say('bump the lockfile', 'One-off task')
+    await say('bump the lockfile', 'One-off task')
     fireEvent.click(yes()!)
     await waitFor(() => expect(done()).toContain('filed under Quick tasks'))
     expect(api.createWorkspaceTask).toHaveBeenCalledWith('ws', { projectId: 'shop', workflow: 'quick-task', task: 'bump the lockfile' })
@@ -185,7 +204,7 @@ describe('the say line’s create flows', () => {
     api.createWorkspaceTask.mockResolvedValue({ runId: 'r1' })
     api.linkTaskToGoal.mockResolvedValue({})
     renderBrief()
-    say('bump the lockfile', 'One-off task')
+    await say('bump the lockfile', 'One-off task')
     fireEvent.click(yes()!)
     await waitFor(() => expect(done()).toContain('filed under Quick tasks'))
     expect(api.createGoal).not.toHaveBeenCalled()
@@ -195,7 +214,7 @@ describe('the say line’s create flows', () => {
     api.createWorkspaceTask.mockResolvedValue({ runId: 'r1' })
     api.createGoal.mockRejectedValue(new Error('goals down'))
     renderBrief()
-    say('bump the lockfile', 'One-off task')
+    await say('bump the lockfile', 'One-off task')
     fireEvent.click(yes()!)
     await waitFor(() => expect(done()).toContain('It could not be filed under Quick tasks.'))
     expect(yes()).toBeNull()
@@ -208,7 +227,7 @@ describe('the say line’s create flows', () => {
     api.createGoal.mockResolvedValue({ goal: { id: 'quick', title: 'Quick tasks' } })
     api.linkTaskToGoal.mockResolvedValue({})
     renderBrief()
-    say('bump the lockfile', 'One-off task')
+    await say('bump the lockfile', 'One-off task')
     fireEvent.click(yes()!)
     await waitFor(() => expect(yes()!.disabled).toBe(true))
     fireEvent.click(yes()!)
@@ -220,7 +239,7 @@ describe('the say line’s create flows', () => {
   it('a failure before anything started keeps the preview for a retry', async () => {
     api.createWorkspaceTask.mockRejectedValue(new Error('no slot'))
     renderBrief()
-    say('bump the lockfile', 'One-off task')
+    await say('bump the lockfile', 'One-off task')
     fireEvent.click(yes()!)
     await waitFor(() => expect(yes()!.disabled).toBe(false))
     expect(done()).toBe('')

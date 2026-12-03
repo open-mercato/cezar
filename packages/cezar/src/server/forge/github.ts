@@ -3659,6 +3659,35 @@ export async function fetchPrMergeState(
 const prHeadCache = new Map<string, { at: number; sha: string | null }>();
 const PR_HEAD_CACHE_MS = 30_000;
 
+const routingPrSchema = z.object({
+  headRefName: z.string().min(1),
+  state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
+});
+
+/** The chat's explicit PR lookup does not need the merge panel's checks or branch rules. */
+export async function fetchPrRoutingInfo(repoRoot: string, number: number): Promise<{
+  headRef?: string; state: 'open' | 'closed' | 'merged';
+} | undefined> {
+  if (process.env.CEZ_DRY_RUN === '1') {
+    return mockGithub().prs.some((pr) => pr.number === number) ? { state: 'open' } : undefined;
+  }
+  const cached = mergeStateCache.get(`${repoRoot}:${number}`);
+  if (cached?.value.available && Date.now() - cached.at < MERGE_CACHE_MS) {
+    const { headRef, state } = cached.value.mergeState;
+    return { headRef, state };
+  }
+  const remote = parseRemote((await getRepoInfo(repoRoot))?.remote ?? '');
+  if (!remote || !isGithubHost(remote.host)) return undefined;
+  try {
+    const repo = `${remote.host}/${remote.owner}/${remote.repo}`;
+    const result = await gh(repoRoot, ['pr', 'view', String(number), '--repo', repo, '--json', 'headRefName,state'], 5000);
+    const pr = routingPrSchema.parse(JSON.parse(result));
+    return { headRef: pr.headRefName, state: pr.state === 'OPEN' ? 'open' : pr.state === 'CLOSED' ? 'closed' : 'merged' };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * A pull request's current head sha, for "is this impact report stale?" (spec
  * 2026-10-22-html-artifacts-and-impact Q10). The merge box's fresh answer when there is one, else

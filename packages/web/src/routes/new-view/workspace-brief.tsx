@@ -7,7 +7,7 @@ import { useAttention } from '@/api/attention'
 import { createGoal, getGoalDetail, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, sendGoalMessage, useGoals, useWorkspaceRoutines, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
 import { createWorkspaceTask, getManagers, sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
 import { useSetupPlan } from '@/api/new-view-setup'
-import { useProjects, useRunsIndex } from '@/api/queries'
+import { useProjects } from '@/api/queries'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -15,11 +15,11 @@ import { toast } from '@/components/ui/toaster'
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { cn } from '@/lib/utils'
 import { Markdown } from '@/routes/task-thread/markdown'
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import { AskForm } from '@/routes/task-thread/ask-card'
+import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { openClosedWorkspacesSection } from './new-view-sidebar'
 import { doneGoalsPath, goalPath, newGoalPath, newViewTaskPath, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
-import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from './pr-task-reuse'
 import { INTERVALS, sayKind, saySuggestions, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
 import { useSeenAt } from './seen-at'
 import { WorkspaceHint } from './workspace-hint'
@@ -38,7 +38,7 @@ export function WorkspaceBrief({ workspace }: { workspace: ManagerSummary }) {
   return (
     <div data-slot="workspace-brief" className="flex flex-col gap-0.5">
       <StatusLines workspace={workspace} />
-      <SayLine workspace={workspace} projects={projects} />
+      <SayLine key={workspace.id} workspace={workspace} projects={projects} />
       <SettingsRow workspace={workspace} />
     </div>
   )
@@ -265,6 +265,7 @@ type Card =
   | { state: 'open'; text: string; spec: SaySpec; armed?: boolean; adjusting?: boolean; busy?: boolean }
   | { state: 'done'; text: string; result: string; open?: { to: string; label: string } }
   | { state: 'asked'; text: string; askedAt: number; floor: number | null }
+  | { state: 'routing'; text: string; reply: Extract<ManagerMessage, { kind: 'assistant' }> }
 
 const KINDS: { kind: SayKind; label: string; icon: ReactNode }[] = [
   { kind: 'goal', label: 'Goal', icon: <TargetIcon className="size-3" aria-hidden="true" /> },
@@ -308,12 +309,12 @@ function findFittingGoalForSay(goals: readonly GoalSummary[], name: string, prom
 function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects: readonly SayProject[] }) {
   const [text, setText] = useState('')
   const [card, setCard] = useState<Card | null>(null)
+  const [routing, setRouting] = useState(false)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [routineGoalId, setRoutineGoalId] = useState<string>(NEW_RECURRING_GOAL)
   const updateManager = useUpdateManager(workspace.id)
   const goals = useGoals(workspace.id).data?.goals
-  const runsIndex = useRunsIndex()
   // Loaded before a question is asked, so its reply is told apart from the chat's history.
   const chat = useManagerChat(workspace.id)
 
@@ -321,7 +322,8 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
     const floor = chat.isSuccess ? (chat.messages.at(-1)?.seq ?? -1) : null
     setCard({ state: 'asked', text: said, askedAt: Date.now(), floor })
     try {
-      await sendManagerMessage(workspace.id, said, undefined, undefined, workspace.inactive ? { reactivate: true } : undefined)
+      const result = await sendManagerMessage(workspace.id, said, undefined, undefined, workspace.inactive ? { reactivate: true } : undefined)
+      if (result.routing?.kind === 'assistant') showRouted(said, result.routing)
     } catch (error) {
       setCard(null)
       setText(said)
@@ -329,19 +331,56 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
     }
   }
 
-  const submit = () => {
+  const showRouted = (said: string, reply: Extract<ManagerMessage, { kind: 'assistant' }>) => {
+    const task = reply.sourceTasks?.[0]
+    if (task && !reply.ask) {
+      setCard({ state: 'done', text: said, result: reply.text.split('\n', 1)[0] ?? '', open: { to: newViewTaskPath(task.projectId, task.runId), label: 'Open task' } })
+    } else {
+      setCard({ state: 'routing', text: said, reply })
+    }
+  }
+
+  const submit = async () => {
     const said = text.trim()
-    if (!said) return
+    if (!said || routing) return
     setText('')
     const kind = sayKind(said)
     if (kind === 'ask') void ask(said)
     else {
+      setRouting(true)
+      try {
+        const result = await sendManagerMessage(workspace.id, said, undefined, undefined, { routeOnly: true })
+        if (result.routing?.kind === 'assistant') {
+          showRouted(said, result.routing)
+          return
+        }
+      } catch (error) {
+        setText((draft) => draft || said)
+        toast(error instanceof Error ? error.message : 'Could not send it to the workspace.', { tone: 'danger' })
+        return
+      } finally {
+        setRouting(false)
+      }
       const nextSpec = saySpec(said, kind, projects)
       if (nextSpec.kind === 'routine') {
         const fit = findFittingGoalForSay(goals ?? [], nextSpec.routine.name, nextSpec.routine.prompt)
         setRoutineGoalId(fit?.id ?? NEW_RECURRING_GOAL)
       }
       setCard({ state: 'open', text: said, spec: nextSpec })
+    }
+  }
+
+  const answerRouting = async (choice: string) => {
+    if (card?.state !== 'routing' || routing) return 'This question is being answered.'
+    setRouting(true)
+    try {
+      const result = await sendManagerMessage(workspace.id, choice, undefined, card.reply.id)
+      if (result.routing?.kind === 'assistant') showRouted(card.text, result.routing)
+      return undefined
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Could not send your choice.'
+    } finally {
+      setRouting(false)
     }
   }
 
@@ -394,21 +433,6 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
       } else if (spec.kind === 'task') {
         const projectId = spec.task.projectId
         if (!projectId) throw new Error('This workspace has no project to run a task in.')
-        const prTask = classifyNewViewPrTask(spec.task.workflow, said)
-        const existing = prTask
-          ? findExistingPrRun(runsIndex.data?.runs ?? [], projectId, prTask.prNumber, prTask.kind)
-          : undefined
-        if (prTask && existing) {
-          await continueExistingPrRun(projectId, existing.id, said)
-          await refreshGoals()
-          setCard({
-            state: 'done',
-            text: said,
-            result: `Continued the existing ${prTask.kind} task for PR #${prTask.prNumber}.`,
-            open: { to: newViewTaskPath(projectId, existing.id), label: 'Open' },
-          })
-          return
-        }
         // The workspace's own task route: the task runs on the workspace's accounts, not the project default.
         const created = await createWorkspaceTask(workspace.id, { projectId, workflow: spec.task.workflow, task: said })
         const run = { id: created.runId }
@@ -476,7 +500,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault()
-              submit()
+              void submit()
             }
           }}
           aria-label="Say what you want"
@@ -486,13 +510,13 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
         <div className="flex items-center gap-2.5 px-2.5 pt-1.5 pb-2">
           <span className="flex min-w-0 items-center gap-1.5 text-meta text-soft-foreground">
             <SparklesIcon className="size-3 shrink-0" aria-hidden="true" />
-            <span className="truncate">A goal, a routine or a task comes back as a preview you confirm.</span>
+            <span className="truncate">{routing ? 'Checking where this goes…' : 'Existing tasks get your instruction directly. New work comes back as a preview.'}</span>
           </span>
           <span className="flex-1" />
           <Button asChild variant="ghost" size="sm">
             <Link to={newGoalPath(workspace.id)} data-slot="ws-new-goal" className="whitespace-nowrap">New goal page</Link>
           </Button>
-          <Button size="icon-sm" aria-label="Send" onClick={submit} disabled={!text.trim()}>
+          <Button size="icon-sm" aria-label="Send" onClick={() => void submit()} disabled={!text.trim() || routing}>
             <SendIcon aria-hidden="true" />
           </Button>
         </div>
@@ -543,6 +567,17 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
                 </Link>
               ) : null}
             </div>
+          ) : card.state === 'routing' ? (
+            card.reply.ask ? (
+              <AskForm
+                key={card.reply.id}
+                ask={{ id: card.reply.id, questions: card.reply.ask.questions }}
+                ownerId={workspace.id}
+                delivery={{ mode: 'live', isPending: routing, send: answerRouting }}
+                asker={workspace.name}
+                composerBelow={false}
+              />
+            ) : <p className="rounded-xl border border-border bg-card px-3 py-2 text-ui">{card.reply.text}</p>
           ) : (
             <AskReply key={card.askedAt} workspaceId={workspace.id} text={card.text} floor={card.floor} />
           )}
