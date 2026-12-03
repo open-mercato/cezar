@@ -303,19 +303,19 @@ export function projectGoalRoutineWork(
     const latest = receipts.find(({ at }) => !newestDraft || after(at, newestDraft))?.receipt;
     const posted = latest && verifiedPost(latest, match, subject);
     const semiAuto = Boolean(latest || asks.some((ask) => ask.preview?.kind === 'review') || goalAsks.some((message) => message.ask?.preview?.kind === 'review'));
-    const postedResult = posted && run.routineResults?.find((entry) =>
-      entry.kind === 'review-posted' && entry.url === posted && after(entry.at, requestedAt));
+    const postedResult = posted ? run.routineResults?.find((entry) =>
+      entry.kind === 'review-posted' && entry.url === posted && after(entry.at, requestedAt)) : undefined;
     const doneAt = latest?.status === 'posted' ? latest.submittedAt ?? postedResult?.at : undefined;
     const outcome: VerifiedOutcome | undefined = posted
       ? { resultUrl: posted, ...(doneAt ? { doneAt } : {}) }
       : verifiedOutcome(match, subject, review, semiAuto, runs, context);
 
-    const chatDecision = goalAsks.findLast((message) => openAsk(message)) ?? approvals.findLast((message) =>
+    const chatDecision = goalAsks.filter(openAsk).at(-1) ?? approvals.filter((message) =>
       message.kind === 'action' && after(message.at, requestedAt) &&
       message.action.type === 'merge-pr' && message.action.projectId === ref.projectId &&
-      subject?.kind === 'pr' && message.action.number === subject.number);
-    const taskAsk = asks.findLast((ask) => !ask.closed &&
-      (!latest || latest.status === 'discarded' || after(ask.askedAt, latest.startedAt)));
+      subject?.kind === 'pr' && message.action.number === subject.number).at(-1);
+    const taskAsk = asks.filter((ask) => !ask.closed &&
+      (!latest || latest.status === 'discarded' || after(ask.askedAt, latest.startedAt))).at(-1);
     const taskState = deriveTaskState(run);
     const decision: Decision | undefined = chatDecision ? { kind: 'goal-message', messageId: chatDecision.id }
       : taskAsk ? { kind: 'task-question', requestId: taskAsk.requestId }

@@ -247,7 +247,10 @@ async function main() {
   });
   const api = serve({ fetch: app.fetch, hostname: host, port: 0 });
   if (!api.listening) await once(api, 'listening');
-  disposers.push(() => { api.closeAllConnections(); api.close(); });
+  disposers.push(() => {
+    if ('closeAllConnections' in api) api.closeAllConnections();
+    api.close();
+  });
   const backend = `http://${host}:${(api.address() as AddressInfo).port}`;
   function request(path: string, body?: unknown, headers: Record<string, string> = {}) {
     return forward(new URL(path, backend), {
@@ -269,7 +272,10 @@ async function main() {
     const buildDir = join(dir, 'preview');
     await build({ ...quiet, build: { outDir: buildDir, emptyOutDir: true } });
     const preview = await servePreview({ ...quiet, build: { outDir: buildDir }, preview: { host, port: 0 } });
-    disposers.push(() => { preview.httpServer.closeAllConnections(); preview.httpServer.close(); });
+    disposers.push(() => {
+      if ('closeAllConnections' in preview.httpServer) preview.httpServer.closeAllConnections();
+      preview.httpServer.close();
+    });
     origin = `http://${host}:${(preview.httpServer.address() as AddressInfo).port}`;
   }
   const staticOrigin = new URL(origin).origin;
@@ -315,7 +321,10 @@ async function main() {
     },
   });
   if (!proxy.listening) await once(proxy, 'listening');
-  disposers.push(() => { proxy.closeAllConnections(); proxy.close(); });
+  disposers.push(() => {
+    if ('closeAllConnections' in proxy) proxy.closeAllConnections();
+    proxy.close();
+  });
   const front = `http://${host}:${(proxy.address() as AddressInfo).port}`;
   const executablePath = process.env.REVIEW_QA_CHROMIUM;
   const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });

@@ -14,7 +14,7 @@ const approval = [
   'Post items: first · skip: second · state: request-changes · body: skip',
 ].join('\n');
 const discard = 'Publish: Don’t post. Publish nothing; keep the drafts local.';
-const asked: ManagerMessage = {
+const asked: Extract<ManagerMessage, { kind: 'assistant' }> = {
   id: scope.messageId,
   kind: 'assistant',
   seq: 4,

@@ -51,10 +51,13 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await browser.reload()
     await open.click()
     await expect(dialog.getByText('Manager memory full')).toBeVisible()
-    expect(await browser.evaluate(() => document.querySelector<HTMLDetailsElement>('[data-slot="manager-memory"] details')?.open)).toBe(false)
+    expect(await browser.evaluate(() => document.querySelector<HTMLDetailsElement>('[data-slot="manager-memory"] details')?.open ?? null)).toBe(false)
     await dialog.getByText('Why', { exact: true }).click()
     await expect(dialog.getByText(why)).toBeVisible()
-    await browser.evaluate(() => document.querySelector('[data-slot="manager-memory-entry"]')?.scrollIntoView({ block: 'start' }))
+    await browser.evaluate(() => {
+      document.querySelector('[data-slot="manager-memory-entry"]')?.scrollIntoView({ block: 'start' })
+      return null
+    })
     const fits = await browser.evaluate(() => {
       const dialog = document.querySelector('[data-slot="manager-memory"]')!
       const rect = dialog.getBoundingClientRect()

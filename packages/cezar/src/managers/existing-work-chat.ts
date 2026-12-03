@@ -117,7 +117,7 @@ export class ExistingWorkChat {
         return { error: 'That goal is no longer available for this follow-up.', status: 403 };
       }
       const sent = this.deps.deliverGoal({ workspaceId, goalId }, text, attachments);
-      return 'error' in sent ? sent : { workspaceId, goalId, goalTitle: goal.title, workspaceName: workspace.name };
+      return 'kind' in sent ? { workspaceId, goalId, goalTitle: goal.title, workspaceName: workspace.name } : sent;
     }
     const { projectId, runId } = target;
     const source = origin && (await this.deps.sources(origin)).find((candidate) => candidate.available && candidate.id === projectId);

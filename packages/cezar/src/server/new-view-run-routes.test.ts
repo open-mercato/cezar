@@ -49,7 +49,7 @@ function setup() {
   });
   const jobResult = (jobName: string, seq: number, error?: string): ManagerMessage => ({
     kind: 'assistant', id: String(seq), at, seq, text: error ?? 'Passed',
-    turn: 'job', jobName, streaming: false, ...(error ? { error } : {}),
+    turn: 'job', jobName, streaming: false, commands: [], ...(error ? { error } : {}),
   });
   const goal = goalSchema.parse({
     id: 'goal', managerId: manager.id, title: 'Ship the change', kind: 'once', status: 'active', createdAt: at, updatedAt: at,

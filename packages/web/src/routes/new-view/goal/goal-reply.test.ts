@@ -94,6 +94,7 @@ describe('selectGoalDecisions', () => {
       startedAt: '2026-11-30T10:01:00Z', prNumber: 12, commentCount: 4, includesBody: true,
     }
     const question = ask(1, [{ pr: 12 }], { askAnswer: 'Post selected', reviewPublishReceipt: posting })
+    if (question.kind !== 'assistant') throw new Error('Expected an assistant question')
     const later = ask(2, undefined)
     expect(selectGoalDecisions(tasks, [question, later], [], 'card').map((m) => m.id)).toEqual(['m1', 'm2'])
     const posted = { ...question, reviewPublishReceipt: { ...posting, status: 'posted' as const, reviewUrl: 'https://github.com/acme/widget/pull/12#pullrequestreview-1' } }

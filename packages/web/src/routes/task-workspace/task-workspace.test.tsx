@@ -221,7 +221,7 @@ describe('the finished task header on Changes', () => {
       header.queryByRole('button', { name: 'Full view' }),
       header.queryByRole('button', { name: /^(Collapse|Expand) header$/ }),
       header.queryByRole('button', { name: 'Open PR' }),
-      header.queryByRole('button', { name: 'Continue', exact: true }),
+      header.queryByRole('button', { name: /^Continue$/ }),
       header.queryByRole('button', { name: 'Workflow: Continue, step 2 of 2' }),
       header.queryByRole('link', { name: 'Notes' }),
     ]
@@ -236,13 +236,13 @@ describe('the finished task header on Changes', () => {
     if (!newView) return
     fireEvent.pointerDown(more)
     let menu = within(await screen.findByRole('menu'))
-    fireEvent.click(menu.getByRole('menuitem', { name: 'Continue', exact: true }))
+    fireEvent.click(menu.getByRole('menuitem', { name: /^Continue$/ }))
     await waitFor(() => expect(activeCard()).toBe('Chat'))
     expect(columnViews()).toContain('session')
 
     fireEvent.pointerDown(more)
     menu = within(await screen.findByRole('menu'))
-    fireEvent.click(menu.getByRole('menuitem', { name: 'Notes', exact: true }))
+    fireEvent.click(menu.getByRole('menuitem', { name: /^Notes$/ }))
     expect(await screen.findByText('Synthetic handoff notes')).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Notes' })).toBeNull()
     expect(localStorage.getItem('cez:run-header-collapsed')).toBe('1')

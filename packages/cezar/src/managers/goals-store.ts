@@ -869,10 +869,10 @@ export class GoalsStore {
   }
 
   pendingCompletion(managerId: string, goalId: string): Extract<ManagerMessage, { kind: 'action' }> | undefined {
-    return this.allMessages(managerId, goalId).findLast(
+    return this.allMessages(managerId, goalId).filter(
       (message): message is Extract<ManagerMessage, { kind: 'action' }> =>
         message.kind === 'action' && message.action.type === 'complete-goal' && message.status === 'pending',
-    );
+    ).at(-1);
   }
 
   messages(

@@ -23,7 +23,8 @@ describe('goal completion proposal', () => {
 
   const startSession: AgentRunner['startSession'] = (runSpec) => {
     spec = runSpec;
-    const { promise: result, resolve } = Promise.withResolvers<AgentRunResult>();
+    let resolve!: (value: AgentRunResult) => void;
+    const result = new Promise<AgentRunResult>((settle) => { resolve = settle; });
     const end = () => resolve(completedTurn);
     return { result, end, interrupt: end, sendMessage: () => false, open: true };
   };

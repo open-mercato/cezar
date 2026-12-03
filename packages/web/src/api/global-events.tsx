@@ -857,7 +857,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           // for. Dropping those events left the global Tasks page entirely poll-driven: a title
           // the namer had rewritten stayed stale until the next tick, and the tick does not run
           // in a background tab, so coming back to one showed yesterday's rows until a reload.
-          runsIndexRefresher.onEvent(parsed.event, parsed.project)
+          runsIndexRefresher.onEvent(parsed.event, parsed.project ?? undefined)
           if (parsed.event.type === 'run' || parsed.event.type === 'run-deleted') {
             // Goal task details and relayed cards span projects too.
             if (parsed.project) noteGoalTaskChanged(queryClient, parsed.project, parsed.event.type === 'run-deleted' ? parsed.event.id : parsed.event.run.id)

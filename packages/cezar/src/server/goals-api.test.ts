@@ -252,7 +252,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         expect.objectContaining({ runId: 'review', prNumber: 2616, taskState: 'done' }),
       ]),
     } });
-    expect(detail.body.tasks.find((task: { runId: string }) => task.runId === 'review')).not.toHaveProperty('prBase');
+    expect(goalDetailResponseSchema.parse(detail.body).tasks.find((task) => task.runId === 'review')).not.toHaveProperty('prBase');
     expect(fetchGithubBranchPrs).toHaveBeenCalledTimes(1);
     expect(fetchGithubBranchPrs).toHaveBeenCalledWith(expect.any(String), ['cez/new-view']);
 

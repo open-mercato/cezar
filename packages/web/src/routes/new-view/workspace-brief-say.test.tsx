@@ -81,7 +81,7 @@ async function send(text: string) {
 }
 
 const receipt = () => document.querySelector('[data-slot="ws-say-done"]')?.textContent
-const open = () => screen.getByRole('link', { name: 'Open', exact: true }).getAttribute('href')
+const open = () => screen.getByRole('link', { name: /^Open$/ }).getAttribute('href')
 
 beforeEach(() => {
   vi.useFakeTimers()

@@ -22,10 +22,10 @@ type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
 export type Decision = Action | Assistant
 
 const isMerge = (message: Decision): message is Action => message.kind === 'action' && message.action.type === 'merge-pr'
-const openAsk = (message: ManagerMessage): message is Assistant =>
-  message.kind === 'assistant' && message.ask !== undefined && message.askAnswer === undefined && (message.askClosed === undefined || heldForDrafts(message))
-const heldReview = (message: ManagerMessage): message is Assistant =>
-  message.kind === 'assistant' && message.reviewPublishReceipt !== undefined && message.reviewPublishAdvanced !== true
+const openAsk = (message: Assistant): boolean =>
+  message.ask !== undefined && message.askAnswer === undefined && (message.askClosed === undefined || heldForDrafts(message))
+const heldReview = (message: Assistant): boolean =>
+  message.reviewPublishReceipt !== undefined && message.reviewPublishAdvanced !== true
 const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action' && message.status === 'pending'
 
 /** A later card with a preview, about the same drafting task: the re-ask the blind card asked for. */
@@ -57,7 +57,7 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
       if (message.action.type === 'split' || message.action.type === 'handoff') return message.action.goalId === goalId
       return message.action.type === 'merge-pr' && prs.has(`${message.action.projectId}#${message.action.number}`)
     }
-    if (!heldReview(message) && (!openAsk(message) || superseded.has(message.id))) return false
+    if (message.kind !== 'assistant' || !heldReview(message) && (!openAsk(message) || superseded.has(message.id))) return false
     if (message.reviewPublishReceipt || isReviewPreview(message.ask?.preview) || (message.ask && publishesBlind(message.ask))) {
       return reviewCardMatchesGoal(message, tasks)
     }
@@ -66,7 +66,7 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
   const ownSuperseded = supersededAskIds(goalMessages)
   const own = goalMessages.filter((message): message is Decision => {
     if (message.kind === 'assistant' && message.reviewPublishReceipt?.workspace && !reviewCardMatchesGoal(message, tasks)) return false
-    return pendingAction(message) || heldReview(message) || (openAsk(message) && !ownSuperseded.has(message.id))
+    return pendingAction(message) || (message.kind === 'assistant' && (heldReview(message) || (openAsk(message) && !ownSuperseded.has(message.id))))
   })
   const ownIds = new Set([...own.map((decision) => decision.id), ...goalMessages.flatMap((message) =>
     message.kind === 'assistant' && message.reviewPublishReceipt ? [message.id] : [])])

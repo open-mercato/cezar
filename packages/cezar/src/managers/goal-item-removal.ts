@@ -137,7 +137,7 @@ export class GoalItemRemovals {
       const goal = this.goals.get(managerId, goalId);
       if (!goal) return { error: 'Goal not found.', status: 404 };
       const prior = this.goals.allMessages(managerId, goalId).filter(requestMessage)
-        .findLast((message) => message.checklistRemoval.itemId === itemId);
+        .filter((message) => message.checklistRemoval.itemId === itemId).at(-1);
       const previous = prior && readRequest(prior, managerId, goalId);
       if (previous?.status === 'pending' || previous?.status === 'completed') return previous;
       const item = readItem(goal, itemId, input, this.goals, previous?.status === 'failed');

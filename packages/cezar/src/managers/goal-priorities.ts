@@ -75,7 +75,8 @@ function checklistRows(
   const routineRows: GoalChecklistPriorityItem[] = routineItems.map((item) => ({
     id: item.id, title: item.title, done: item.state === 'done', task: item.task,
   }));
-  return [...rows, ...mine, ...routineRows].filter((row) => !dismissed[row.id]).map((row) => {
+  const allRows: GoalChecklistPriorityItem[] = [...rows, ...mine, ...routineRows];
+  return allRows.filter((row) => !dismissed[row.id]).map((row) => {
     if (row.kind === 'pr' || row.kind === 'task') return row;
     const finalRole = goalChecklistFinalRole(row);
     return finalRole ? { ...row, finalRole } : row;

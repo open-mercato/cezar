@@ -172,6 +172,14 @@ function CardFacts({ action, projectName, origin }: { action: ManagerActionReque
       </>
     )
   }
+  if (action.type === 'complete-goal') {
+    return (
+      <>
+        <Fact label="Goal">{action.goalTitle}</Fact>
+        <Fact label="Evidence">{action.evidence}</Fact>
+      </>
+    )
+  }
   return (
     <>
       <Fact label="Project">{projectName ?? action.projectId}</Fact>

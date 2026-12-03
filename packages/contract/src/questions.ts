@@ -405,7 +405,7 @@ export function questionCardSharedHeaders(newer: QuestionCardShape, older: Quest
 /** Follow only the run's persisted replacement chain to the selected, still-open request. */
 export function reviewAskIsSuccessor(asks: readonly Pick<TaskAskRecord, 'requestId' | 'cardId' | 'askedAt' | 'closed'>[], linked: string, selected: string, linkedAt: string): boolean {
   const directlyNamed = asks.find((ask) => ask.requestId === linked);
-  const initial = directlyNamed ?? asks.findLast((ask) => ask.cardId === linked && Date.parse(ask.askedAt) <= Date.parse(linkedAt));
+  const initial = directlyNamed ?? asks.filter((ask) => ask.cardId === linked && Date.parse(ask.askedAt) <= Date.parse(linkedAt)).at(-1);
   if (!initial) return false;
   let index = asks.indexOf(initial);
   while (index >= 0 && index < asks.length) {

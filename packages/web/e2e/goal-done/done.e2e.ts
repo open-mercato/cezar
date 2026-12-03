@@ -30,7 +30,7 @@ test('Done shares task rows and restores chat through both kinds of Back, its to
   const restored = async () => {
     await expect(browser).toHaveURL(goal)
     await expect(transcript).toBeVisible()
-    await expect.poll(() => browser.evaluate((selector) => document.querySelector(selector)?.scrollTop, transcriptSelector)).toBe(originalScroll)
+    await expect.poll(() => browser.evaluate((selector) => document.querySelector(selector)?.scrollTop ?? null, transcriptSelector)).toBe(originalScroll)
   }
 
   await openDone()

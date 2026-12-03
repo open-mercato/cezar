@@ -105,9 +105,9 @@ describe('goal attention projection', () => {
       relay('old-id', 'paper/press', 'old-stock'),
       relay('just-waiting', 'paper/verdict', 'press-stock'),
     ];
-    const merge: ManagerMessage = {
+    const merge = {
       kind: 'action', id: 'merge', seq: 2, at, status: 'pending', action: { type: 'merge-pr', number: 16, projectId: 'paper' },
-    };
+    } satisfies ManagerMessage;
     const workspaceMessages: ManagerMessage[] = [
       relay('linked', 'paper/press', 'press-stock'),
       { ...merge, id: 'other-project', action: { ...merge.action, projectId: 'stone' } },

@@ -29,10 +29,11 @@ export function useReviewThreads(preview: QuestionPreview | undefined, editing?:
     retry: false,
   })
   const data = enabled ? query.data : undefined
-  const mismatched = data?.available && prUrl && data.prUrl.toLowerCase() !== prUrl.toLowerCase()
-  const current = data?.available && !mismatched && !query.isError ? data : undefined
-  const key = data?.available && !mismatched && report
-    ? JSON.stringify([report, data.prUrl.toLowerCase(), data.headSha.toLowerCase()])
+  const available = data?.available === true ? data : undefined
+  const mismatched = available && prUrl && available.prUrl.toLowerCase() !== prUrl.toLowerCase()
+  const current = !mismatched && !query.isError ? available : undefined
+  const key = available && !mismatched && report
+    ? JSON.stringify([report, available.prUrl.toLowerCase(), available.headSha.toLowerCase()])
     : undefined
   const rememberedIds = useSyncExternalStore(subscribe, () => key ? choices.get(key) ?? emptyIds : emptyIds, () => emptyIds)
   const selectedIds = localIds ?? rememberedIds

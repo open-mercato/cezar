@@ -198,7 +198,7 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
     const verified = url && await verify(receipt, url).catch(() => undefined);
     if (!verified) return undefined;
     if (journal.threads?.unconfirmed.length) {
-      const confirmed = await resolvedThreads(receipt, journal.threads.unconfirmed).catch(() => []);
+      const confirmed: string[] = await resolvedThreads(receipt, journal.threads.unconfirmed).catch((): string[] => []);
       journal.threads.resolved.push(...confirmed);
       journal.threads.unconfirmed = journal.threads.unconfirmed.filter((id) => !confirmed.includes(id));
     }

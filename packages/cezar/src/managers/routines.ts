@@ -869,7 +869,9 @@ export function summarizeGoal(
   const mergeStyle = effectiveMergeProposals(manager, goal);
   const attention = goal.status === 'done' ? undefined : projectGoalAttention(
     goal, refs, runsByProject, context, manager.inactive ? [] : openGoalDecisions(goalsStore.allMessages(manager.id, goal.id), mergeStyle),
-    routine, workspaceDecisions && !manager.inactive ? { decisions: workspaceDecisions, mergeStyle, projects: manager.projects } : undefined,
+    routine, workspaceDecisions && !manager.inactive
+      ? { decisions: workspaceDecisions, mergeStyle, projects: manager.projects === 'all' ? [] : manager.projects }
+      : undefined,
   );
   const landed = withLandedChecklist(goal, runsByProject, context);
   const itemWork = goalItemWork(landed, runsByProject, context);

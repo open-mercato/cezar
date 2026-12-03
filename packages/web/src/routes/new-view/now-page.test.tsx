@@ -122,7 +122,7 @@ describe('NowPage', () => {
 
   it.each([false, true])('keeps attention visible without workspaces (settled %s)', (settled) => {
     state.confirmedEmpty = true
-    state.attention = { data: { items: [item({ title: 'Review a task', settled })] } }
+    state.attention = { data: { items: [item({ title: 'Review a task', ...(settled ? { settled: { why: 'quiet', detail: 'Settled' } } : {}) })] } }
     renderNow()
     expect(screen.getByText('Review a task')).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'New workspace' })).toBeNull()

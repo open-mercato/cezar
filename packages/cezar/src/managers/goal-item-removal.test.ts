@@ -112,7 +112,7 @@ describe('goal checklist removal intake and scoped manager turn', () => {
         post(`${base}/${goal.id}/items/${encodeURIComponent(itemId)}/removal`, body, token),
       complete: (requestId: string, token?: string, goalId = goal.id) =>
         post(`${base}/${goalId}/complete-item-removal`, { requestId }, token),
-      detail: () => app.request(`${base}/${goal.id}`).then((response) => response.json()),
+      detail: async () => (await app.request(`${base}/${goal.id}`)).json(),
       users: (): Array<Extract<ManagerMessage, { kind: 'user' }>> =>
         goals.allMessages(id, goal.id).filter((message) => message.kind === 'user'),
     };

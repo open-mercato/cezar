@@ -560,7 +560,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
               // An explicit reply stays in this goal rather than going through work routing.
               const sent = await deps.sendGoalMessage?.(id, goalId, input.remaining, actionId);
               if (!sent) return c.json({ error: 'Goal chat is unavailable.' }, 409);
-              if ('error' in sent) return c.json({ error: sent.error }, sent.status);
+              if (!('kind' in sent) && 'error' in sent) return c.json({ error: sent.error }, sent.status);
             }
             deps.settleGoalCompletion(id, goalId, proposal, 'rejected', 'Kept open');
           } finally {
@@ -986,8 +986,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const page = deps.goalsStore.messages(id, goalId, query);
         const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)).map((message) => [message.id, message]));
         // Keep the actionable card in the live thread even after its original row ages out of the page.
-        const pending = query.before === undefined ? [...read.values()].findLast((message) =>
-          message.kind === 'action' && message.action.type === 'complete-goal' && message.status === 'pending') : undefined;
+        const pending = query.before === undefined ? [...read.values()].filter((message) =>
+          message.kind === 'action' && message.action.type === 'complete-goal' && message.status === 'pending').at(-1) : undefined;
         if (pending && !page.messages.some((message) => message.id === pending.id)) page.messages.unshift(pending);
         const messages = await Promise.all(page.messages.map(async (row) => {
           const message = read.get(row.id) ?? row;

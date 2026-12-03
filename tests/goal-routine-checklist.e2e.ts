@@ -108,7 +108,7 @@ test('recurring goals show the checklist, the prior task, and the verified revie
       '/telemetry/consent': { enabled: false, asked: true, state: 'disabled', policyVersion: 1 },
       '/github/ref-status': { prs: {}, issues: {} },
     }
-    await route.fulfill({ json: responses[path] ?? {} })
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(responses[path] ?? {}) })
   })
 
   const openChecklist = async () => {
