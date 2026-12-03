@@ -9,7 +9,7 @@ import {
 } from 'lucide-react'
 import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useNavigationType, useParams } from 'react-router'
+import { useLocation, useNavigationType, useParams } from 'react-router'
 
 import { ManagerBackLink } from '@/routes/manager/manager-back-link'
 import { ApiError } from '@/api/client'
@@ -36,6 +36,7 @@ import { publishTaskWorkspace, takeQueuedFileOpen, withdrawTaskWorkspace, type T
 import { isEditableTarget } from '@/lib/use-command-shortcut'
 import { cn } from '@/lib/utils'
 import { rememberViewState } from '@/lib/view-memory'
+import { isNewViewPathname } from '@/routes/new-view/paths'
 
 import { GitTabLoading } from '../task-git/git-tab-loading'
 import { BrowserView } from '../task-preview/browser-view'
@@ -265,7 +266,8 @@ function WorkspaceView({
 
   // The numbered tabs — views with Notes among them (`strip.ts`) — and, while ⌘ is held on its own, each
   // tab's number (spec 2026-10-17-task-palette). Saved layouts are not numbered.
-  const strip = useMemo(() => stripEntries(fixedViews), [fixedViews])
+  const notesTab = !isNewViewPathname(useLocation().pathname)
+  const strip = useMemo(() => stripEntries(fixedViews, notesTab), [fixedViews, notesTab])
   const { hints: keyHints, show: keysHeld } = useStripKeyHints(strip)
   const navigate = useNavigate()
 
@@ -412,7 +414,7 @@ function WorkspaceView({
         onApplySaved={applySaved}
         onSaveCurrent={canSaveLayout ? saveCurrentLayout : undefined}
         onDeleteSaved={deleteSavedLayout}
-        notesHref={`/tasks/${run.id}/notes`}
+        notesHref={notesTab ? `/tasks/${run.id}/notes` : undefined}
         onViewDragStart={startViewDrag}
         onViewDragEnd={endViewDrag}
         onOpenBeside={openViewBeside}
@@ -443,6 +445,7 @@ function WorkspaceView({
       canSaveLayout,
       saveCurrentLayout,
       deleteSavedLayout,
+      notesTab,
       run.id,
       startViewDrag,
       endViewDrag,
@@ -490,11 +493,11 @@ function WorkspaceView({
   // is the number the tab wears. `[` `]` still step through every card, layouts included.
   const numbered = useMemo(
     () => [
-      ...stripTabs(fixedViews).map((tab) =>
+      ...stripTabs(fixedViews, notesTab).map((tab) =>
         tab === 'notes' ? () => navigate(`/tasks/${run.id}/notes`) : () => openDeepLink(tab),
       ),
     ],
-    [fixedViews, openDeepLink, navigate, run.id],
+    [fixedViews, notesTab, openDeepLink, navigate, run.id],
   )
   const keys = useRef({ stripOrder, numbered, toggleMaximized, terminalAllowed, toggleDrawer })
   keys.current = { stripOrder, numbered, toggleMaximized, terminalAllowed, toggleDrawer }

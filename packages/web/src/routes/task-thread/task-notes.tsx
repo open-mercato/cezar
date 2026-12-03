@@ -1,10 +1,11 @@
 import { useMemo } from 'react'
 import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
-import { useParams } from 'react-router'
+import { useLocation, useParams } from 'react-router'
 
 import { useHealth, useRun, useRunArtifacts, useRunHandoff } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { useNavigate } from '@/lib/project-router'
+import { isNewViewPathname } from '@/routes/new-view/paths'
 
 import { GitTabLoadError, GitTabLoading } from '../task-git/git-tab-loading'
 import { LayoutCards } from '../task-workspace/layout-cards'
@@ -42,6 +43,7 @@ export function TaskNotesRoute() {
  *  here navigates to that view's deep link; there are no layouts to switch on this page. */
 function NotesHeader({ run }: { run: ApiRun }) {
   const navigate = useNavigate()
+  const notesTab = !isNewViewPathname(useLocation().pathname)
   const terminal = useHealth().data?.capabilities?.terminal === true
   const fixedViews = useMemo(
     () => FIXED_VIEW_ORDER.filter((view) => (view !== 'graph' || hasWorkflowGraph(run)) && (view !== 'terminal' || terminal)),
@@ -49,7 +51,7 @@ function NotesHeader({ run }: { run: ApiRun }) {
   )
   // Same numbering as the workspace's row (`strip.ts`). ⌘N works here too — the palette's `tab:N`
   // navigates to the view's page.
-  const strip = useMemo(() => stripEntries(fixedViews), [fixedViews])
+  const strip = useMemo(() => stripEntries(fixedViews, notesTab), [fixedViews, notesTab])
   const { hints, show } = useStripKeyHints(strip)
   const assetCount = useRunArtifacts(run.id).data?.artifacts?.length ?? 0
   const changedFiles = useChangesCount(run)
@@ -64,7 +66,7 @@ function NotesHeader({ run }: { run: ApiRun }) {
         onSelectFixed={(view) => navigate(`/tasks/${run.id}/${VIEW_PATHS[view]}`)}
         onSelect={noop}
         onClose={noop}
-        notesHref={`/tasks/${run.id}/notes`}
+        notesHref={notesTab ? `/tasks/${run.id}/notes` : undefined}
         notesActive
         showLayouts={false}
         badges={
@@ -74,7 +76,7 @@ function NotesHeader({ run }: { run: ApiRun }) {
         }
       />
     ),
-    [fixedViews, navigate, run.id, hints, show, assetCount, changedFiles],
+    [fixedViews, navigate, run.id, notesTab, hints, show, assetCount, changedFiles],
   )
   return <RunHeader run={run} tab="notes" tabs={tabs} wide />
 }
