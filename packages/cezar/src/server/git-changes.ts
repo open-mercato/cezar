@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs';
 import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
 import { CEZAR_DATA_EXCLUDE } from '../data-gitignore.ts';
 import { resolveTaskDiffBase, type RepointedHead } from '../git-diff-base.ts';
 import { isSafeGitRef } from '../git-refs.ts';
@@ -41,7 +42,7 @@ function git(cwd: string, args: string[], env?: Record<string, string>): Promise
         cwd,
         maxBuffer: 32 * 1024 * 1024,
         encoding: 'utf8',
-        ...(env ? { env: { ...process.env, ...env } } : {}),
+        env: stripInheritedEndpointEnv(process.env, env),
       },
       (err, stdout, stderr) => resolvePromise({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
     );
@@ -637,9 +638,13 @@ export async function readImageAtRev(dir: string, rev: string, path: string): Pr
     return { kind: 'refused', error: `file too large to serve raw (${bytes} bytes): ${path}` };
   }
   return new Promise((resolvePromise) => {
-    execFile('git', ['cat-file', 'blob', object], { cwd: dir, encoding: 'buffer', maxBuffer: FILE_CONTENT_CAP + 1 }, (err, stdout) => {
-      resolvePromise(err ? { kind: 'refused', error: `not found at ${rev.slice(0, 8)}: ${path}` } : { kind: 'ok', bytes: stdout, mime });
-    });
+    execFile(
+      'git', ['cat-file', 'blob', object],
+      { cwd: dir, encoding: 'buffer', maxBuffer: FILE_CONTENT_CAP + 1, env: stripInheritedEndpointEnv() },
+      (err, stdout) => {
+        resolvePromise(err ? { kind: 'refused', error: `not found at ${rev.slice(0, 8)}: ${path}` } : { kind: 'ok', bytes: stdout, mime });
+      },
+    );
   });
 }
 

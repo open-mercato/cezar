@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createWorktree } from './git-worktree.ts';
+import { createWorktree, worktreeSizeBytes } from './git-worktree.ts';
 
 const execFileMock = vi.hoisted(() => vi.fn<(
   bin: string,
@@ -52,4 +52,18 @@ it.each([false, true])('filters managed credentials during worktree add (reattac
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+it('filters managed credentials from the worktree disk usage probe', async () => {
+  vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-key');
+  vi.stubEnv('CEZAR_MANAGED_ANTHROPIC_KEY', '1');
+  vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'fixture-token');
+  execFileMock.mockImplementation((_bin, _args, _options, callback) => callback(null, '4 fixture\n', ''));
+
+  await expect(worktreeSizeBytes('/fixture/worktree')).resolves.toBe(4096);
+  const [bin, , options] = execFileMock.mock.calls[0]!;
+  expect(bin).toBe('du');
+  const env = options.env ?? process.env;
+  expect(env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
+  expect(env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
 });

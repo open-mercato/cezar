@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLaunchScript, openInTerminal, refuseSpawnUnderTest, wslTerminalLaunchers } from './open-in-terminal.ts';
 
 const spawnMock = vi.hoisted(() => vi.fn<(
-  bin: string, args: string[], options: { env?: NodeJS.ProcessEnv },
-) => { once: () => void; unref: () => void }>());
+  bin: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string },
+) => { once: (event: string, listener: () => void) => void; unref: () => void }>());
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: spawnMock,
@@ -109,6 +109,84 @@ describe('openInTerminal env (spec 2026-07-29-agent-profiles)', () => {
     expect(keys.includes('ANTHROPIC_AUTH_TOKEN')).toBe(!managed);
   });
 
+  it('pins the Windows system launchers and limits command resolution to absolute paths', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    vi.stubEnv('CEZ_ALLOW_TEST_SPAWN', '1');
+    vi.stubEnv('SystemRoot', 'D:\\Windows');
+    vi.stubEnv('ComSpec', 'C:\\fixture\\unexpected.exe');
+    vi.stubEnv('PATHEXT', '.CMD');
+    vi.stubEnv('PATH', 'relative;;C:\\Program Files\\Fixture;C:drive-relative;\\root-relative');
+    vi.stubEnv('NODE_OPTIONS', 'fixture-options');
+    vi.stubEnv('CEZAR_TERMINAL_HANDOFF_COMMAND', 'fixture-ambient-command');
+    spawnMock.mockReturnValueOnce({ once: (_event, error) => error(), unref: vi.fn() });
+    spawnMock.mockReturnValueOnce({ once: vi.fn(), unref: vi.fn() });
+
+    await expect(openInTerminal('C:\\Program Files (x86)\\work', 'claude', { CLAUDE_CONFIG_DIR: 'C:\\profile' })).resolves.toBe(true);
+
+    const [terminal, console] = spawnMock.mock.calls;
+    const command = 'set "CLAUDE_CONFIG_DIR=C:\\profile" && claude';
+    const cmd = 'D:\\Windows\\System32\\cmd.exe';
+    const shellArgs = [cmd, '/d', '/v:off', '/K', '%CEZAR_TERMINAL_HANDOFF_COMMAND%'];
+    expect(terminal?.slice(0, 2)).toEqual([
+      'wt.exe', ['-d', 'C:\\Program Files (x86)\\work', ...shellArgs],
+    ]);
+    expect(console?.slice(0, 2)).toEqual([
+      'D:\\Windows\\System32\\conhost.exe', shellArgs,
+    ]);
+    expect(terminal?.[2].cwd).toBe('D:\\Windows\\System32');
+    expect(console?.[2].cwd).toBe('C:\\Program Files (x86)\\work');
+    for (const [, , { env }] of spawnMock.mock.calls) {
+      expect(env).toMatchObject({
+        PATH: 'D:\\Windows\\System32;C:\\Program Files\\Fixture',
+        ComSpec: cmd,
+        PATHEXT: '.COM;.EXE;.BAT;.CMD',
+        NoDefaultCurrentDirectoryInExePath: '1',
+        CEZAR_TERMINAL_HANDOFF_COMMAND: `set "CEZAR_TERMINAL_HANDOFF_COMMAND=" & ${command}`,
+      });
+      expect(env).not.toHaveProperty('NODE_OPTIONS');
+    }
+  });
+
+  it('uses the macOS system osascript independently of PATH', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+    vi.stubEnv('CEZ_ALLOW_TEST_SPAWN', '1');
+    vi.stubEnv('PATH', '/fixture/bin');
+    vi.stubEnv('DYLD_INSERT_LIBRARIES', '/fixture/loader.dylib');
+    spawnMock.mockReturnValue({ once: vi.fn(), unref: vi.fn() });
+
+    await expect(openInTerminal("/tmp/user's work", 'claude')).resolves.toBe(true);
+    expect(spawnMock.mock.calls[0]![0]).toBe('/usr/bin/osascript');
+    expect(spawnMock.mock.calls[0]![2].env).not.toHaveProperty('DYLD_INSERT_LIBRARIES');
+  });
+
+  it('keeps WSL interop and absolute PATH entries without shell startup variables', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    vi.stubEnv('CEZ_ALLOW_TEST_SPAWN', '1');
+    vi.stubEnv('PATH', 'relative::/fixture/bin:/mnt/c/Windows/System32');
+    vi.stubEnv('WSL_DISTRO_NAME', 'Debian');
+    vi.stubEnv('WSL_INTEROP', '/run/WSL/fixture_interop');
+    vi.stubEnv('WSLENV', 'CEZAR_ENDPOINT_API_KEY/u');
+    vi.stubEnv('BASH_ENV', '/fixture/shell-startup');
+    vi.stubEnv('LD_PRELOAD', '/fixture/loader.so');
+    spawnMock.mockReturnValue({ once: vi.fn(), unref: vi.fn() });
+
+    try {
+      await expect(openInTerminal('/tmp/work', 'claude')).resolves.toBe(true);
+      const [bin, args, { env }] = spawnMock.mock.calls[0]!;
+      expect(bin).toBe('wt.exe');
+      expect(args.slice(0, -1)).toEqual(['wsl.exe', '-d', 'Debian', '--']);
+      expect(readFileSync(args.at(-1)!, 'utf8')).toContain('claude\nexec bash');
+      expect(env).toMatchObject({
+        PATH: '/fixture/bin:/mnt/c/Windows/System32',
+        WSL_INTEROP: '/run/WSL/fixture_interop',
+      });
+      for (const name of ['WSLENV', 'BASH_ENV', 'LD_PRELOAD']) expect(env).not.toHaveProperty(name);
+    } finally {
+      const script = spawnMock.mock.calls[0]?.[1].at(-1);
+      if (script) rmSync(dirname(script), { recursive: true, force: true });
+    }
+  });
+
   it('refuses to launch anything when the account env cannot be embedded safely', async () => {
     // Fail CLOSED. Launching the bare command would open a terminal on a DIFFERENT account than
     // the user asked for, and nothing in the window would say so — worse than not opening one.
@@ -123,9 +201,9 @@ describe('openInTerminal env (spec 2026-07-29-agent-profiles)', () => {
 
 /**
  * CodeQL alert #18 — the native win32 branch hands `cwd` to `cmd /c start`, and libuv leaves a
- * space-free argument unquoted, so a worktree path carrying `&` would run a second command.
- * Both cases stay spawn-free: the refusal returns before any launcher, and a clean path is proven
- * to REACH the launcher by the #820 guard throwing.
+ * space-free argument unquoted, so a worktree path carrying `&` used to reach a shell. The path
+ * guard remains in place. The refusal returns before a launcher, and the #820 guard confirms
+ * that a clean path reaches the launcher.
  */
 describe('openInTerminal on win32 (BatBadBut, alert #18)', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;

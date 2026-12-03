@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 
+import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
 import type { RunnerId } from '../core/agent-runner.ts';
 import { claudeShellCommand, isExecutable } from '../core/claude-bin.ts';
 import { isShellEmbeddable, quoteExecutable } from '../core/shell-env.ts';
@@ -154,7 +155,7 @@ const AGENT_CLIS: Array<{ runner: RunnerId; label: string; icon: string; bin: st
 ];
 
 /**
- * Rewrite a CLI-handoff command so it names the claude binary by PATH when detection found one
+ * Rewrite a CLI-handoff command so it names the Claude binary by absolute path when detection found one
  * off this process's PATH.
  *
  * Detection and launch run in DIFFERENT environments, and only detection sees the resolution:
@@ -176,10 +177,13 @@ export function withResolvedClaudeBin(
   if (runner !== 'claude' || resolved === null) return command;
   // `command` is `claude` or `claude --resume <id>` (`resumeCommand`); leave anything else alone.
   if (command !== 'claude' && !command.startsWith('claude ')) return command;
+  // Discovery checks relative overrides against the cockpit's cwd. Pin that same path before
+  // the opened shell changes to the task cwd and interprets the command.
+  const executable = (platform === 'win32' ? win32 : posix).resolve(resolved);
   // A path this shell cannot be given without mangling (see `quoteExecutable`'s win32 caveat):
   // keep the bare `claude`, which still works wherever the opened terminal finds one itself.
-  if (!isShellEmbeddable(resolved, platform)) return command;
-  return quoteExecutable(resolved, platform) + command.slice('claude'.length);
+  if (!isShellEmbeddable(executable, platform)) return command;
+  return quoteExecutable(executable, platform) + command.slice('claude'.length);
 }
 
 /** The runner behind a `cli:<runner>` open target, or null when the id isn't a CLI handoff. */
@@ -293,7 +297,7 @@ function runDetached(bin: string, args: string[]): Promise<boolean> {
     refuseSpawnUnderTest(bin, args);
     let child;
     try {
-      child = spawn(bin, args, { stdio: 'ignore', detached: true });
+      child = spawn(bin, args, { stdio: 'ignore', detached: true, env: stripInheritedEndpointEnv() });
     } catch {
       resolve(false);
       return;
