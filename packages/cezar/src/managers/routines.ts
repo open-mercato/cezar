@@ -29,6 +29,7 @@ import {
 } from '../automations/types.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
+import { goalItemWork, landsThroughParent } from './goal-items.ts';
 import type { GoalsStore } from './goals-store.ts';
 
 /**
@@ -642,12 +643,18 @@ export function withLandedChecklist(
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
 ): Goal {
   const mine = goal.checklist?.mine;
-  if (!mine?.some((item) => item.task && !item.done && !item.reopened)) return goal;
+  if (!mine?.some((item) => (item.task || item.fixedIn) && !item.done && !item.reopened)) return goal;
   let changed = false;
   const next = mine.map((item) => {
-    if (!item.task || item.done || item.reopened) return item;
+    if (item.done || item.reopened) return item;
+    if (item.fixedIn) {
+      changed = true;
+      return { ...item, done: true, doneAt: item.fixedIn.at, doneBy: 'landed' as const };
+    }
+    if (!item.task) return item;
     const run = runsByProject.get(item.task.projectId)?.get(item.task.runId);
-    const at = run ? taskWorkLandedAt(run) : undefined;
+    // A dispatched child lands through its parent's branch (`fixedIn`), never by settling.
+    const at = run && !landsThroughParent(run) ? taskWorkLandedAt(run) : undefined;
     if (!at) return item;
     changed = true;
     return { ...item, done: true, doneAt: at, doneBy: 'landed' as const };
@@ -670,8 +677,11 @@ export function summarizeGoal(
     if (state === 'queued' || state === 'in_progress') activeTaskCount += 1;
     else if (state === 'waiting_on_you') waitingTaskCount += 1;
   }
+  const landed = withLandedChecklist(goal, runsByProject);
+  const itemWork = goalItemWork(landed, runsByProject);
   return {
-    ...withLandedChecklist(goal, runsByProject),
+    ...landed,
+    ...(itemWork ? { itemWork } : {}),
     taskCount: goal.taskRefs.length,
     activeTaskCount,
     waitingTaskCount,

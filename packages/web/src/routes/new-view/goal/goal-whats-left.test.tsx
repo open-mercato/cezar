@@ -7,7 +7,7 @@ import { applyGoalChange, goalQueryKeys } from '@/api/goals'
 import { managerFixture } from '@/routes/manager/manager-fixtures'
 
 import type { GoalSummary, GoalTask } from './goal-data'
-import { deriveWhatsLeftItems, GoalWhatsLeftControl } from './goal-whats-left'
+import { deriveItemLinks, deriveWhatsLeftItems, GoalWhatsLeftControl, itemStatusText } from './goal-whats-left'
 
 const mocks = vi.hoisted(() => ({
   updateGoal: vi.fn(),
@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   updateItem: vi.fn(),
   removeItem: vi.fn(),
   runs: [] as unknown[],
+  prStatus: {} as Record<string, string>,
 }))
 
 vi.mock('./goal-data', async (importOriginal) => ({
@@ -24,7 +25,8 @@ vi.mock('./goal-data', async (importOriginal) => ({
   useGoalChecklistItems: () => ({ add: { mutate: mocks.addItem }, update: { mutate: mocks.updateItem }, remove: { mutate: mocks.removeItem } }),
 }))
 vi.mock('@/api/queries', () => ({
-  useReferenceStatuses: () => () => ({ state: 'idle' }),
+  useReferenceStatuses: () => (ref: { projectId: string; number: number }) =>
+    mocks.prStatus[`${ref.projectId}#${ref.number}`] ? { state: 'ready', status: mocks.prStatus[`${ref.projectId}#${ref.number}`] } : { state: 'idle' },
   useRunsIndex: () => ({ data: { runs: mocks.runs } }),
 }))
 
@@ -32,6 +34,7 @@ afterEach(() => {
   cleanup()
   vi.clearAllMocks()
   mocks.runs = []
+  mocks.prStatus = {}
 })
 
 const baseGoal = (over: Partial<GoalSummary> = {}): GoalSummary => ({
@@ -164,13 +167,18 @@ describe('GoalWhatsLeftControl', () => {
     renderControl({ goal, tasks: [task({ runId: 'r9', title: 'Fix the badge', taskState: 'in_progress' })] })
     fireEvent.click(document.querySelector('[data-slot="goal-whats-left-trigger"]')!)
     const row = document.querySelector('[data-slot="whats-left-item-item-a"]')!
+    expect(row.querySelector('[data-slot="whats-left-item-status-text"]')!.textContent).toBe('Being worked on')
     const chip = row.querySelector('[data-slot="whats-left-item-task"]')!
     expect(chip.textContent).toContain('Fix the drafts card')
     expect(chip.getAttribute('href')).toMatch(/\/goals\/g1\/tasks\/shop\/child-1$/)
-    expect(row.querySelector('[data-slot="whats-left-item-message"]')!.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
+    // A quiet text link back to the message, not a chip.
+    const message = row.querySelector('[data-slot="whats-left-item-message"]')!
+    expect(message.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
+    expect(message.textContent).toBe('Raised in the chat')
+    expect(message.querySelector('svg')).toBeNull()
     const landed = document.querySelector('[data-slot="whats-left-item-item-b"]')!
-    expect(landed.textContent).toContain('Its task landed')
-    expect(landed.querySelector('[data-slot="whats-left-item-task"]')!.textContent).toContain('Task gone')
+    expect(landed.textContent).toContain('Done · its work landed')
+    expect(landed.querySelector('[data-slot="whats-left-item-task"]')).toBeNull()
     // Not in the runs index yet: the goal's own task names it.
     expect(document.querySelector('[data-slot="whats-left-item-item-c"] [data-slot="whats-left-item-task"]')!.textContent).toContain('Fix the badge')
     // That task has no row of its own beside the item.
@@ -181,6 +189,68 @@ describe('GoalWhatsLeftControl', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss Phone rows too small' }))
     expect(mocks.removeItem).toHaveBeenCalledWith('item-b', expect.anything())
     expect(mocks.updateGoal).not.toHaveBeenCalled()
+  })
+
+  it('gives each item one line about its own work and shows a shared PR and lead once, in the header', () => {
+    // Every item hangs off one lead whose first PR was closed unmerged (#2597) and whose live one is #2616.
+    mocks.prStatus = { 'shop#2597': 'closed', 'shop#2616': 'draft' }
+    const prs = [
+      { projectId: 'shop', number: 2597, url: 'https://github.com/o/r/pull/2597' },
+      { projectId: 'shop', number: 2616, url: 'https://github.com/o/r/pull/2616' },
+    ]
+    const lead = { projectId: 'shop', runId: 'lead', title: 'New view lead shell and preview branch', taskState: 'in_progress' as const }
+    const goal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'i-queued', title: 'Run a routine now', done: false, task: { projectId: 'shop', runId: 'c1' }, fromMessageId: 'm1' },
+          { id: 'i-working', title: 'Keep tasks in the goal', done: false, task: { projectId: 'shop', runId: 'lead' } },
+          { id: 'i-also-lead', title: 'Goal checklist useful', done: false, task: { projectId: 'shop', runId: 'lead' } },
+          { id: 'i-fixed', title: 'Phone rows too small', done: true, doneBy: 'landed', task: { projectId: 'shop', runId: 'c2' } },
+          { id: 'i-none', title: 'Check metrics', done: false },
+        ],
+      },
+      itemWork: {
+        'i-queued': { state: 'queued', worker: { projectId: 'shop', runId: 'c1', title: 'Run now child', taskState: 'queued' }, prs },
+        'i-working': { state: 'working', worker: lead, prs },
+        'i-also-lead': { state: 'working', worker: lead, prs },
+        'i-fixed': { state: 'fixed', sha: 'abc1234def567', worker: { projectId: 'shop', runId: 'c2', title: 'Phone child', taskState: 'done' }, prs },
+        'i-none': { state: 'none' },
+      },
+    })
+    renderControl({ goal, tasks: [] })
+    fireEvent.click(document.querySelector('[data-slot="goal-whats-left-trigger"]')!)
+    const line = (id: string) => document.querySelector(`[data-slot="whats-left-item-${id}"] [data-slot="whats-left-item-status-text"]`)?.textContent
+    expect(line('i-queued')).toBe('Queued')
+    expect(line('i-working')).toBe('Being worked on')
+    expect(line('i-fixed')).toBe('Fixed in abc1234')
+    expect(line('i-none')).toBe('Not started')
+
+    const header = document.querySelector('[data-slot="whats-left-shared"]')!
+    expect(header.textContent).toContain('Lands in')
+    expect([...header.querySelectorAll('[data-slot="whats-left-item-pr"]')].map((el) => el.textContent)).toEqual(['#2616'])
+    expect(header.querySelector('[data-slot="whats-left-item-task"]')!.textContent).toContain('New view lead shell')
+    const rows = document.querySelector('[data-slot="whats-left-open"]')!
+    // No row repeats the PR or the lead; the closed PR shows nowhere; no "+N".
+    expect(rows.querySelectorAll('[data-slot="whats-left-item-pr"]')).toHaveLength(0)
+    expect(rows.textContent).not.toContain('New view lead shell')
+    expect(document.body.textContent).not.toContain('#2597')
+    expect(document.body.textContent).not.toMatch(/\+\d/)
+    // The queued child's own chip stays on its row.
+    expect(document.querySelector('[data-slot="whats-left-item-i-queued"] [data-slot="whats-left-item-task"]')!.textContent).toContain('Run now child')
+  })
+
+  it('keeps a PR only one item lands in on that row', () => {
+    const links = deriveItemLinks(
+      [
+        { id: 'a', work: { state: 'working', prs: [{ projectId: 'p', number: 1 }] } },
+        { id: 'b', work: { state: 'working', prs: [{ projectId: 'p', number: 2 }, { projectId: 'p', number: 3 }] } },
+      ],
+      (pr) => (pr.number === 2 ? 'closed' : undefined),
+    )
+    expect(links.headerPrs).toEqual([])
+    expect(links.rowPr.get('a')?.number).toBe(1)
+    expect(links.rowPr.get('b')?.number).toBe(3)
+    expect(itemStatusText({ state: 'finished' }, { done: false })).toBe('Finished · not merged yet')
   })
 
   it('renders a compact check icon button with count badge on phone', () => {

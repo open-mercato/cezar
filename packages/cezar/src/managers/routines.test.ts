@@ -307,3 +307,28 @@ describe('a checklist item ticks itself when its task lands', () => {
     ]);
   });
 });
+
+describe('a child-linked item follows the child, not the lead', () => {
+  it('does not tick when the lead or the child settles, ticks once the child is fixed in its parent', () => {
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      checklist: {
+        mine: [
+          { id: 'child-running', title: 'Running child', done: false, task: { projectId: 'p1', runId: 'c1' } },
+          { id: 'child-done', title: 'Finished child', done: false, task: { projectId: 'p1', runId: 'c2' } },
+          { id: 'child-fixed', title: 'Merged child', done: false, task: { projectId: 'p1', runId: 'c2' }, fixedIn: { sha: 'abc1234', at: '2026-12-01T12:00:00.000Z' } },
+        ],
+      },
+    } satisfies Goal;
+    const tree = { rootRunId: 'lead', parentRunId: 'lead' };
+    const runs = new Map([['p1', new Map([
+      ['lead', makeRun({ id: 'lead' })],
+      ['c1', makeRun({ id: 'c1', status: 'running', dispatch: tree } as Partial<RunRecord>)],
+      ['c2', makeRun({ id: 'c2', dispatch: tree } as Partial<RunRecord>)],
+    ])]]);
+    const mine = withLandedChecklist(goal, runs).checklist!.mine!;
+    expect(mine.map((item) => [item.id, item.done])).toEqual([['child-running', false], ['child-done', false], ['child-fixed', true]]);
+    expect(mine[2]).toMatchObject({ doneBy: 'landed', doneAt: '2026-12-01T12:00:00.000Z' });
+  });
+});
