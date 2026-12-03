@@ -21,6 +21,14 @@ describe('API-key endpoint validation', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, false])('does not fall back to billable enrollment when consent is %s', async (allowInference) => {
+    const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 404 }));
+    const consent = allowInference === undefined ? {} : { allowInference };
+    await expect(checkApiKeyEndpoint('codex', { ...input, model, ...consent }, send))
+      .resolves.toEqual({ problem: 'probe-required' });
+    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${endpoint}/models`, undefined]]);
+  });
+
   it.each([
     { data: [{ id: model }] },
     { output: [] },
@@ -66,7 +74,7 @@ describe('API-key endpoint validation', () => {
     const send = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(new Response(null, { status: 402 }));
-    await expect(checkApiKeyEndpoint('codex', { ...input, model, saveWithoutCredit: true }, send))
+    await expect(checkApiKeyEndpoint('codex', { ...input, model, allowInference: true, saveWithoutCredit: true }, send))
       .resolves.toMatchObject({ state: 'no-credit', models: [model] });
   });
 });

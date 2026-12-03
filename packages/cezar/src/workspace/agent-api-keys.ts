@@ -11,6 +11,8 @@ import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from '../paths.ts';
 
 const recordSchema = apiKeyAccountSchema.extend({
   revision: z.uuid(),
+  // A verified recovery fences older checks and launches without changing the ciphertext binding.
+  observationRevision: z.uuid().optional(),
   auth: z.enum(['bearer', 'x-api-key']),
   ciphertext: z.string().optional(),
   probeModel: z.string().optional(),
@@ -117,6 +119,7 @@ const vault = async () => new (await import('./secrets.ts')).SecretStore();
 const writeRecord = async (path: string, value: unknown) => (await import('./config.ts')).atomicWriteJson(path, value);
 const namespace = 'agent-api-key';
 const vaultId = (account: Pick<AccountRef, 'provider' | 'id'>) => `${account.provider}:${account.id}`;
+const observationRevision = (record: KeyRecord) => record.observationRevision ?? record.revision;
 
 export async function saveApiKeyAccount(
   account: KeyAccountRef,
@@ -150,10 +153,8 @@ async function writeAccountCredential(account: KeyAccountRef, path: string, inpu
   }
 }
 
-async function probeModel(account: KeyAccountRef, selected: string | undefined, configured: string | undefined, previous: KeyRecord | undefined) {
+async function probeModel(account: KeyAccountRef, selected: string | undefined, previous: KeyRecord | undefined) {
   if (selected) return selected;
-  const managerModel = apiKeyModelIdSchema.safeParse(configured);
-  if (managerModel.success) return managerModel.data;
   const profileModel = await readFile(accountConfigPath(account), 'utf8').then((text) => {
     const config = account.provider === 'claude' ? configObject.parse(JSON.parse(text)) : parse(text);
     return apiKeyModelIdSchema.safeParse(config.model).data;
@@ -168,12 +169,12 @@ function mergeModels(existing: string[], checked: string[]): string[] {
 }
 
 export async function replaceApiKeyAccount(
-  account: KeyAccountRef, input: ApiKeyConnectionInput, configuredModel?: string,
+  account: KeyAccountRef, input: ApiKeyConnectionInput,
 ): Promise<ApiKeyProblem | undefined> {
   if (input.allowInference !== true) return 'probe-required';
   const previous = await readRecord(account.provider, account.id);
   const sameEndpoint = previous?.endpoint === apiKeyEndpoint(input.endpoint);
-  const model = await probeModel(account, input.model, configuredModel, sameEndpoint ? previous : undefined);
+  const model = await probeModel(account, input.model, sameEndpoint ? previous : undefined);
   const connection = { ...input, ...(model ? { model } : {}) };
   const checked = await checkApiKeyEndpoint(account.provider, connection, fetch, {
     inference: 'required',
@@ -183,8 +184,7 @@ export async function replaceApiKeyAccount(
   return withAccountLock(account, async (path) => {
     const current = await readRecord(account.provider, account.id);
     if (current?.revision !== previous?.revision) return 'check-failed';
-    const models = sameEndpoint && current ? mergeModels(current.models, checked.models) : checked.models;
-    await writeAccountCredential(account, path, connection, { ...checked, models });
+    await writeAccountCredential(account, path, connection, checked);
   });
 }
 
@@ -194,19 +194,19 @@ async function decrypt(account: Pick<AccountRef, 'provider' | 'id'>, record: Key
 }
 
 export async function recheckApiKeyAccount(
-  account: KeyAccountRef, input?: ApiKeyRecheckInput, configuredModel?: string,
+  account: KeyAccountRef, input?: ApiKeyRecheckInput,
 ): Promise<ApiKeyProblem | undefined> {
   const previous = await readRecord(account.provider, account.id);
   if (!previous?.ciphertext) return input ? 'invalid-key' : undefined;
   if (!input && previous.state !== 'connected') return previous.state === 'no-credit' ? 'no-credit' : 'invalid-key';
   const key = await decrypt(account, previous);
-  const model = input && await probeModel(account, input.model, configuredModel, previous);
+  const model = input && await probeModel(account, input.model, previous);
   const checked = key ? await checkApiKeyEndpoint(account.provider, {
     endpoint: previous.endpoint, key, allowInference: input?.allowInference === true, ...(model ? { model } : {}),
   }, fetch, { preferredAuth: previous.auth, inference: input ? 'required' : 'disabled' }) : { problem: 'invalid-key' as const };
   return withAccountLock(account, async (path) => {
     const current = await readRecord(account.provider, account.id);
-    if (!current || current.revision !== previous.revision || current.state !== previous.state) return 'check-failed';
+    if (!current || observationRevision(current) !== observationRevision(previous) || current.state !== previous.state) return 'check-failed';
     if ('problem' in checked) {
       if (current.state === 'connected') {
         if (checked.problem === 'invalid-key') await writeRecord(path, { ...current, state: 'key-rejected' });
@@ -215,7 +215,11 @@ export async function recheckApiKeyAccount(
       return checked.problem;
     }
     const models = input ? mergeModels(current.models, checked.models) : checked.models.length ? checked.models : current.models;
-    await writeRecord(path, { ...current, auth: checked.auth, state: checked.state, models, ...(model ? { probeModel: model } : {}) });
+    await writeRecord(path, {
+      ...current, auth: checked.auth, state: checked.state, models,
+      ...(input ? { observationRevision: randomUUID() } : {}),
+      ...(model ? { probeModel: model } : {}),
+    });
   });
 }
 
@@ -227,19 +231,17 @@ export async function signOutApiKeyAccount(
     if (!previous) {
       try {
         await unlink(path);
-        return { warning: signOutWarning };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
         throw error;
       }
-    }
-    if (previous.ciphertext) {
-      const { ciphertext: _ciphertext, lastFour: _lastFour, ...metadata } = previous;
+    } else if (previous.ciphertext) {
+      const { ciphertext: _ciphertext, lastFour: _lastFour, observationRevision: _observationRevision, ...metadata } = previous;
       await writeRecord(path, { ...metadata, revision: randomUUID(), state: 'signed-out' });
     }
     try {
-      if (cleanupConfig) {
-        await updateEndpointConfig(account, undefined, previous.endpoint);
+      if (cleanupConfig && (previous || account.provider === 'codex')) {
+        await updateEndpointConfig(account, undefined, previous?.endpoint);
         return {};
       }
     } catch {
@@ -258,7 +260,7 @@ export async function recordApiKeyFailure(
 ): Promise<void> {
   await withAccountLock(account, async (path) => {
     const record = await readRecord(account.provider, account.id);
-    if (!record || record.revision !== revision || record.state === state || record.state === 'no-credit') return;
+    if (!record?.ciphertext || observationRevision(record) !== revision || record.state === state || record.state === 'no-credit') return;
     await writeRecord(path, { ...record, state });
   });
 }
@@ -279,7 +281,7 @@ export async function applyEndpointAuth(account: AccountRef, env: Record<string,
     return;
   }
   env[ENDPOINT_ACCOUNT] = account.id;
-  env[ENDPOINT_REVISION] = record.revision;
+  env[ENDPOINT_REVISION] = observationRevision(record);
   env[ENDPOINT_URL] = record.endpoint;
   if (account.provider === 'claude') {
     env.ANTHROPIC_BASE_URL = record.endpoint;

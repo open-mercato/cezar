@@ -566,8 +566,10 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
   const probed = useAgentAccountStatus(routeId, account.status === undefined)
   const status = account.status ?? probed.data?.status
   const apiKey = account.apiKey
-  const keyCheckLabel = apiKey?.state === 'no-credit' ? 'Check credit'
+  const heldKeyCheckLabel = apiKey?.state === 'no-credit' ? 'Check credit'
     : apiKey?.state === 'key-rejected' ? 'Check API key' : undefined
+  const inferenceRequired = apiKey?.state === 'connected' && recheck.data?.inferenceRequired === true
+  const keyCheckLabel = heldKeyCheckLabel ?? (inferenceRequired ? 'Check with a model' : undefined)
   const keyLabel = apiKey && ({
     connected: 'Signed in · API key',
     'no-credit': 'No credit',
@@ -627,10 +629,12 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
               {status.hint}
             </p>
           ) : null}
+          {inferenceRequired ? (
+            <p role="status" className="mt-1 text-label text-muted-foreground">The endpoint does not provide a model list.</p>
+          ) : null}
         </div>
 
-        {/* The collapsed row is a READING surface. Connect and Check again are the two
-            exceptions, deliberately: they are how an account becomes usable at all. */}
+        {/* Keep sign-in and connection checks available without expanding account details. */}
         <div className="flex shrink-0 items-center gap-2">
           {/* No Connect for a CLI that is not installed: the login it opens cannot run, and the
               server only answers its install hint (telemetry 23976d8d) — the row shows that. */}
@@ -669,9 +673,7 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
               Connect
             </Button>
           ) : null}
-          {keyCheckLabel ? (
-            <Button type="button" variant="ghost" size="sm" onClick={() => setShowKeyCheck(true)}>{keyCheckLabel}</Button>
-          ) : apiKey?.state !== 'signed-out' ? <Button
+          {!heldKeyCheckLabel && apiKey?.state !== 'signed-out' ? <Button
             type="button"
             variant="ghost"
             size="sm"
@@ -688,6 +690,9 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
           >
             {account.provider === 'cursor' ? (recheck.isPending ? 'Verifying…' : 'Verify connection') : 'Check again'}
           </Button> : null}
+          {keyCheckLabel ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => setShowKeyCheck(true)}>{keyCheckLabel}</Button>
+          ) : null}
           {/* Identity is opt-in: nothing is requested until this is pressed, so an email is absent
               from the page rather than merely unrendered. */}
           <Button

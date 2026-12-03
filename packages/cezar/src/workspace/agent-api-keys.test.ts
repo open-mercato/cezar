@@ -41,7 +41,8 @@ describe('API-key vault lifecycle', () => {
   });
 
   const account = (provider: 'claude' | 'codex' = 'codex') => ({ provider, id: 'work', path });
-  const record = (provider = 'codex') => readFile(join(home, 'agent-credentials', `${provider}-work.json`), 'utf8');
+  const recordFile = (provider = 'codex') => join(home, 'agent-credentials', `${provider}-work.json`);
+  const record = (provider = 'codex') => readFile(recordFile(provider), 'utf8');
   const seed = async (provider: 'claude' | 'codex' = 'codex') => {
     const address = provider === 'claude' ? 'https://gateway.example.test' : endpoint;
     await keyVault.saveApiKeyAccount(account(provider), { endpoint: address, key }, { ...created, endpoint: address, models: [model] });
@@ -102,15 +103,18 @@ describe('API-key vault lifecycle', () => {
     expect(await readFile(join(path, 'config.toml'), 'utf8')).toBe(beforeConfig);
   });
 
-  it('uses the configured profile model for replacement and keeps advertised models', async () => {
+  it.each([endpoint, 'https://other.example.test/v1'])('keeps only the model verified under the replacement key for %s', async (address) => {
     await seed();
     await writeFile(join(path, 'config.toml'), 'model = "profile/preferred-model"\n');
     const send = vi.fn<typeof fetch>().mockImplementation(async () => success());
     vi.stubGlobal('fetch', send);
-    const input = { endpoint, key: replacement, allowInference: true };
+    const input = { endpoint: address, key: replacement, allowInference: true };
     await expect(keyVault.replaceApiKeyAccount(account(), input)).resolves.toBeUndefined();
+    expect(send).toHaveBeenCalledExactlyOnceWith(`${address}/responses`, expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: `Bearer ${replacement}` }),
+    }));
     expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toMatchObject({ model: 'profile/preferred-model' });
-    expect((await keyVault.apiKeyAccountInfo(account())).models).toEqual(['profile/preferred-model', model]);
+    expect(await keyVault.apiKeyAccountInfo(account())).toMatchObject({ endpoint: address, models: ['profile/preferred-model'] });
     const env: Record<string, string> = {};
     await keyVault.applyEndpointAuth(account(), env);
     expect(env[ENDPOINT_KEY]).toBe(replacement);
@@ -131,11 +135,67 @@ describe('API-key vault lifecycle', () => {
       await expect(keyVault.recheckApiKeyAccount(account(), input)).resolves.toBe(problem);
       expect(await record()).toBe(before);
     }
-    await expect(keyVault.recheckApiKeyAccount(account(), input, 'manager/configured-model')).resolves.toBeUndefined();
+    await expect(keyVault.recheckApiKeyAccount(account(), input)).resolves.toBeUndefined();
     expect(JSON.parse(String(send.mock.calls[3]?.[1]?.body))).toMatchObject({ model: input.model });
     const env: Record<string, string> = {};
     await keyVault.applyEndpointAuth(account(), env);
     expect(env[ENDPOINT_KEY]).toBe(key);
+    expect((await keyVault.apiKeyAccountInfo(account())).state).toBe('connected');
+  });
+
+  it('asks for a model when the account has several candidates and no stored default', async () => {
+    await keyVault.saveApiKeyAccount(account(), { endpoint, key }, { ...created, models: [model, 'vendor/other-model'] });
+    const send = vi.fn<typeof fetch>().mockImplementation(async () => success());
+    vi.stubGlobal('fetch', send);
+    await expect(keyVault.recheckApiKeyAccount(account(), { allowInference: true })).resolves.toBe('model-required');
+    await expect(keyVault.replaceApiKeyAccount(account(), { endpoint, key: replacement, allowInference: true })).resolves.toBe('model-required');
+    expect(send).not.toHaveBeenCalled();
+    await expect(keyVault.recheckApiKeyAccount(account(), { allowInference: true, model })).resolves.toBeUndefined();
+    expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toMatchObject({ model });
+  });
+
+  it('reports an unavailable model list without changing a connected account or running inference', async () => {
+    await seed();
+    const before = await record();
+    const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', send);
+    await expect(keyVault.recheckApiKeyAccount(account())).resolves.toBe('no-models');
+    expect(await record()).toBe(before);
+    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${endpoint}/models`, undefined]]);
+  });
+
+  it('ignores a failure from before recovery and records a failure from a later launch', async () => {
+    const oldRevision = await hold();
+    const { ciphertext } = JSON.parse(await record());
+    vi.stubGlobal('fetch', vi.fn(async () => success()));
+    await expect(keyVault.recheckApiKeyAccount(account(), { allowInference: true })).resolves.toBeUndefined();
+    await keyVault.recordApiKeyFailure(account(), oldRevision, 'no-credit');
+    expect((await keyVault.apiKeyAccountInfo(account())).state).toBe('connected');
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(account(), env);
+    expect(env[ENDPOINT_REVISION]).not.toBe(oldRevision);
+    expect(env[ENDPOINT_KEY]).toBe(key);
+    expect(JSON.parse(await record())).toMatchObject({ ciphertext });
+    await keyVault.recordApiKeyFailure(account(), env[ENDPOINT_REVISION]!, 'key-rejected');
+    expect((await keyVault.apiKeyAccountInfo(account())).state).toBe('key-rejected');
+    await keyVault.signOutApiKeyAccount(account());
+    await keyVault.recordApiKeyFailure(account(), env[ENDPOINT_REVISION]!, 'no-credit');
+    expect((await keyVault.apiKeyAccountInfo(account())).state).toBe('signed-out');
+  });
+
+  it('discards a late failed catalog check after a paid check succeeds', async () => {
+    await seed();
+    const response = deferred<Response>();
+    const started = deferred<void>();
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementationOnce(() => {
+      started.resolve();
+      return response.promise;
+    }).mockImplementation(async () => success()));
+    const pending = keyVault.recheckApiKeyAccount(account());
+    await started.promise;
+    await expect(keyVault.recheckApiKeyAccount(account(), { allowInference: true })).resolves.toBeUndefined();
+    response.resolve(new Response(null, { status: 402 }));
+    await expect(pending).resolves.toBe('check-failed');
     expect((await keyVault.apiKeyAccountInfo(account())).state).toBe('connected');
   });
 
@@ -217,5 +277,28 @@ describe('API-key vault lifecycle', () => {
     expect(parse(await readFile(file, 'utf8'))).toEqual({
       model: 'chosen/model', model_providers: { custom: { name: 'Custom', base_url: 'https://other.example.test' } },
     });
+  });
+
+  it('removes Codex managed endpoint settings after revoking a corrupt record', async () => {
+    const file = join(path, 'config.toml');
+    await writeFile(file, 'model_provider = "custom"\n[model_providers.custom]\nname = "Custom"\n');
+    await seed();
+    await writeFile(file, (await readFile(file, 'utf8')).replace('model_provider = "cezar-endpoint"', 'model_provider = "custom"'));
+    await writeFile(recordFile(), '{malformed');
+    await expect(keyVault.signOutApiKeyAccount(account())).resolves.toEqual({});
+    await expect(record()).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(parse(await readFile(file, 'utf8'))).toEqual({
+      model_provider: 'custom', model_providers: { custom: { name: 'Custom' } },
+    });
+  });
+
+  it('revokes a corrupt record even when config cleanup is unavailable', async () => {
+    await seed();
+    const file = join(path, 'config.toml');
+    const before = await readFile(file, 'utf8');
+    await writeFile(recordFile(), '{malformed');
+    await expect(keyVault.signOutApiKeyAccount(account(), { cleanupConfig: false })).resolves.toHaveProperty('warning');
+    await expect(record()).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(file, 'utf8')).toBe(before);
   });
 });
