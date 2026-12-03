@@ -6221,7 +6221,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const outcome = await manager.startNow(id);
       if (outcome === 'not-queued') return c.json({ error: 'run is not queued' }, 409);
-      if (outcome === 'held') return c.json({ error: 'the agent account is held by a usage limit' }, 409);
+      if (outcome === 'held') return c.json({ error: 'the agent account is on hold' }, 409);
       return c.json({ started: true as const });
     })
 
