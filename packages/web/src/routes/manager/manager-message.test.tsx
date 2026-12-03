@@ -56,6 +56,24 @@ describe('ManagerMessageRow', () => {
     expect(document.querySelector('[data-slot="manager-assistant"]')?.textContent).toContain('Ready.')
   })
 
+  it('draws a card the server recovered from an old reply as closed, above the live one, with no source row', () => {
+    const live = { id: 'pr-466-rereview-post', questions: [{ header: '466 post', question: 'Post the 5 drafts?', options: [{ label: 'Post all 5' }, { label: "Don't post" }] }] }
+    const recovered = { id: 'pr-5700-final-post', about: [{ pr: 5700 }], questions: [{ header: '5700 post', question: 'Approve 5700 with which inline comments?', options: [{ label: 'Approve with A, B, C' }, { label: "Don't post" }] }] }
+    renderMessage(assistantMessage(1003, {
+      text: 'The re-review recommends approving.',
+      ask: live,
+      stackedAsks: [{ ask: recovered, closed: { reason: 'expired', at: '2026-12-03T08:23:12.915Z', detail: 'Asked in an older reply that never showed it as a card.' } }],
+    }))
+    expect(document.querySelector('[data-slot="manager-ask-source"]')).toBeNull()
+    const stacked = document.querySelector('[data-slot="manager-stacked-ask"] [data-slot="ask-closed"]')!
+    expect(stacked.textContent).toContain('5700 post')
+    expect(stacked.textContent).toContain('never showed it as a card')
+    expect(document.querySelector('[data-slot="manager-stacked-ask"] button')).toBeNull()
+    const cards = [...document.querySelectorAll('[data-slot="manager-stacked-ask"], [data-slot="manager-ask"]')]
+    expect(cards.map((card) => card.getAttribute('data-slot'))).toEqual(['manager-stacked-ask', 'manager-ask'])
+    expect(screen.getByRole('button', { name: /Post all 5/ })).toBeTruthy()
+  })
+
   it('puts the user in a bubble, verbatim', () => {
     renderMessage(userMessage(1, '**not markdown**'))
     expect(screen.getByText('**not markdown**')).toBeTruthy()
