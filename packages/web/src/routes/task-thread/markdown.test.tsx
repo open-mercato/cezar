@@ -45,6 +45,8 @@ describe('Markdown', () => {
       expect(container.querySelector('[data-local-only-link]')?.getAttribute('title')).toContain(
         'local filesystem',
       )
+      expect(container.querySelector('[data-local-only-link]')?.getAttribute('title')).toContain('gitignored')
+      expect(container.querySelector('[data-local-only-link]')?.getAttribute('title')).not.toContain("task's Files tab.")
     })
 
     it.each(['temp/report.txt', './temp/report.txt', '../report.txt', 'README.md', '~/report.txt'])('explains relative file link %s without a blocked badge or navigation', (destination) => {
@@ -52,6 +54,8 @@ describe('Markdown', () => {
       expect(container.textContent).toBe('Open report')
       expect(container.querySelector('a, button')).toBeNull()
       expect(container.querySelector('[data-local-only-link]')?.getAttribute('title')).toContain(destination)
+      expect(container.querySelector('[data-local-only-link]')?.getAttribute('title')).toContain('gitignored')
+      expect(container.querySelector('[data-local-only-link]')?.getAttribute('title')).not.toContain("Open it from the task's Files tab")
       expect(container.querySelector('[data-streamdown="strong"]')).not.toBeNull()
     })
 
