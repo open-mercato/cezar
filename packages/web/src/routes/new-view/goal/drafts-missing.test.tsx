@@ -99,11 +99,13 @@ describe('knownDrafts', () => {
   const blindCard = { id: 'post-466', about: [{ task: 'p/r1' }, { pr: 466 }], questions: [{ header: '466 POST', question: 'Post them?', options: [{ label: 'Post' }, { label: "Don't post" }] }] }
   const preview = (summary: string) => ({ summary })
 
-  it('finds an open card’s drafts by card id or drafting task, the closest match first', () => {
+  it('finds the drafting task’s open drafts, preferring the matching card id', () => {
     const byTask = { questions: [], task: { projectId: 'p', runId: 'r1' }, preview: preview('by task'), open: true }
-    const byId = { questions: [], cardId: 'post-466', preview: preview('by id'), open: true }
+    const byId = { ...byTask, cardId: 'post-466', preview: preview('by id') }
     expect(knownDrafts(blindCard, [byTask])).toEqual(preview('by task'))
     expect(knownDrafts(blindCard, [byId, byTask])).toEqual(preview('by id'))
+    expect(knownDrafts(blindCard, [{ ...byId, task: { projectId: 'other', runId: 'r1' } }, byTask])).toEqual(preview('by task'))
+    expect(knownDrafts(blindCard, [{ ...byId, task: undefined }])).toBeUndefined()
   })
 
   it('never borrows drafts that only share the pull request, or from a closed or answered card', () => {

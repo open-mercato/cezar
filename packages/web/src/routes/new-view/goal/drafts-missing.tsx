@@ -60,10 +60,8 @@ export type DraftsCandidate = Pick<ManagerAsk, 'questions' | 'about' | 'preview'
 const sameTask = (a: TaskRef | undefined, b: TaskRef | undefined) => Boolean(a && b && a.projectId === b.projectId && a.runId === b.runId)
 
 /**
- * The drafts of a blind card when cezar already holds them (#2616): the newest OPEN candidate with a
- * preview on the same card id or from the same drafting task. Show drafts then needs no round trip.
- * A card that only names the same PR, or one already answered or closed, may hold other drafts than
- * the ones the manager would post, so it is never borrowed.
+ * The newest open preview from the drafting task, preferring the matching card id (#2616).
+ * A reusable card id alone does not identify a task.
  */
 export function knownDrafts(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[]): QuestionPreview | undefined {
   return knownDraftsCard(ask, candidates)?.preview
@@ -75,10 +73,11 @@ export function knownDraftsCard(ask: Pick<ManagerAsk, 'id' | 'questions' | 'abou
   let best: { candidate: DraftsCandidate & { preview: QuestionPreview }; rank: number } | undefined
   candidates.forEach((candidate) => {
     if (!candidate.preview || candidate.open !== true) return
-    const rank = ask.id && candidate.cardId === ask.id ? 3
-      : sameTask(task, candidate.task ?? draftingTask(candidate)) ? 2 : 0
+    const source = candidate.task ?? draftingTask(candidate)
+    if (!sameTask(task, source)) return
+    const rank = ask.id && candidate.cardId === ask.id ? 3 : 2
     // Ties go to the later candidate: lists are oldest first.
-    if (rank >= 2 && (!best || rank >= best.rank)) best = { candidate: { ...candidate, preview: candidate.preview }, rank }
+    if (!best || rank >= best.rank) best = { candidate: { ...candidate, preview: candidate.preview }, rank }
   })
   if (!best) return undefined
   const { candidate } = best
