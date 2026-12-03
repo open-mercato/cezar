@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import type { ComponentProps, ReactNode } from 'react'
+import { Link, MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { actionMessage, managerFixture } from '@/routes/manager/manager-fixtures'
@@ -11,6 +11,7 @@ import type { Decision } from './goal-reply'
 
 const mocks = vi.hoisted(() => ({
   phone: true,
+  doneChecklist: false,
   updateGoal: vi.fn(),
   mergeGoal: vi.fn(),
   moveTask: vi.fn(),
@@ -63,8 +64,9 @@ vi.mock('./goal-reply', () => ({
   ),
   isMergeDecision: () => false, useGoalDecisions: () => ({ decisions: mocks.decisions, merges: [] }) }))
 vi.mock('./goal-task-view', () => ({
-  GoalTaskView: ({ otherGoals, onMoveToGoal }: { otherGoals?: Array<{ id: string; title: string }>; onMoveToGoal?: (id: string) => void }) => (
+  GoalTaskView: ({ backTo, backText = 'Back to the goal’s chat', otherGoals, onMoveToGoal }: ComponentProps<typeof import('./goal-task-view').GoalTaskView>) => (
     <div>
+      <Link to={backTo}>{backText}</Link>
       <p>The task view</p>
       {otherGoals?.length ? (
         <div data-slot="goal-task-move">
@@ -74,6 +76,17 @@ vi.mock('./goal-task-view', () => ({
     </div>
   ),
 }))
+vi.mock('./goal-checklist-section', async (importOriginal) => {
+  const { GoalChecklistSection } = await importOriginal<typeof import('./goal-checklist-section')>()
+  return {
+    GoalChecklistSection: (props: ComponentProps<typeof GoalChecklistSection> & { mode?: 'sidebar' | 'done'; onShowDone?: () => void }) => {
+      if (!mocks.doneChecklist) return <GoalChecklistSection {...props} />
+      return props.mode === 'done'
+        ? <Link to="/ws/ws/goals/g1/tasks/alpha/r1">Task for the completed item</Link>
+        : <button type="button" onClick={props.onShowDone}>Done (1)</button>
+    },
+  }
+})
 vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions: () => ({ reactivate: vi.fn(), dialog: null }) }))
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
@@ -82,6 +95,7 @@ import { GoalPage, MergeWaitsNote, useAnswered } from './goal-page'
 
 afterEach(() => {
   mocks.phone = true
+  mocks.doneChecklist = false
   mocks.decisions = []
   forgetWorkspaceDrafts('ws')
   localStorage.clear()
@@ -194,6 +208,77 @@ describe('GoalPage on a phone', () => {
     // Back inside AllTasksView returns to the goal's chat.
     fireEvent.click(screen.getByRole('button', { name: 'Back to the chat' }))
     expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+  })
+
+  it.each([false, true])('opens the Done checklist from an open task and Back returns to the chat (phone: %s)', (phone) => {
+    mocks.phone = phone
+    mocks.doneChecklist = true
+    const page = <GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/alpha/r1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
+            <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('The task view')).toBeTruthy()
+
+    if (phone) fireEvent.click(screen.getByRole('button', { name: /^Tasks/ }))
+    expect(document.querySelector('[data-slot="goal-panel"]')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Done (1)' }))
+
+    expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Task for the completed item' })).toBeTruthy()
+    expect(screen.queryByText('The task view')).toBeNull()
+    expect(Boolean(document.querySelector('[data-slot="goal-panel"]'))).toBe(!phone)
+    expect(screen.getByRole('button', { name: /^Tasks/ }).getAttribute('aria-pressed')).toBe(String(!phone))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the chat' }))
+    expect(screen.queryByRole('heading', { name: 'Done checklist items' })).toBeNull()
+    expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+    expect(Boolean(document.querySelector('[data-slot="goal-panel"]'))).toBe(!phone)
+  })
+
+  it('switches between All tasks and Done, and clears Done when the goal title or a task opens', () => {
+    mocks.phone = false
+    mocks.doneChecklist = true
+    const page = <GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
+            <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const allTasks = screen.getByRole('button', { name: 'See all tasks' })
+    const done = screen.getByRole('button', { name: 'Done (1)' })
+
+    fireEvent.click(allTasks)
+    expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeTruthy()
+    fireEvent.click(done)
+    expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeNull()
+    fireEvent.click(allTasks)
+    expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Done checklist items' })).toBeNull()
+
+    fireEvent.click(done)
+    fireEvent.click(screen.getByRole('link', { name: 'Ship it' }))
+    expect(screen.queryByRole('heading', { name: 'Done checklist items' })).toBeNull()
+    expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+
+    fireEvent.click(done)
+    fireEvent.click(screen.getByRole('link', { name: 'Task for the completed item' }))
+    expect(screen.getByText('The task view')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Done checklist items' })).toBeNull()
+    fireEvent.click(screen.getByRole('link', { name: 'Back to the goal’s chat' }))
     expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
   })
 

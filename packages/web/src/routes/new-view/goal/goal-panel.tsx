@@ -1,5 +1,5 @@
 import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, GitMergeIcon, ListChecksIcon, MessageSquareIcon, SearchIcon, XIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { ReferenceChip } from '@/components/reference-chip'
@@ -541,6 +541,29 @@ export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode
 export type AllTasksFilter = 'all' | 'code' | 'live' | 'failed'
 const PAGE = 40
 
+export function GoalListView({ slot, heading, actions, onClose, children }: {
+  slot: string
+  heading: ReactNode
+  actions?: ReactNode
+  onClose: () => void
+  children: ReactNode
+}) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div data-slot={slot} className="mx-auto flex w-full max-w-[860px] flex-col gap-3 px-4 py-4 md:px-6">
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="ghost" size="icon-sm" aria-label="Back to the chat" title="Back to the chat" onClick={onClose}>
+            <ArrowLeftIcon aria-hidden="true" />
+          </Button>
+          <div className="min-w-0 flex-1">{heading}</div>
+          {actions}
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
 function dayOf(iso: string, now = new Date()): string {
   const date = new Date(iso)
   const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
@@ -631,24 +654,26 @@ export function AllTasksView({
 
   let lastDay = ''
   return (
-    <div data-slot="goal-all-tasks" className="mx-auto flex w-full max-w-[860px] flex-col gap-3 px-4 py-4 md:px-6">
-      <div className="flex flex-wrap items-center gap-3">
-        <Button variant="ghost" size="icon-sm" aria-label="Back to the chat" title="Back to the chat" onClick={onClose}>
-          <ArrowLeftIcon aria-hidden="true" />
-        </Button>
-        <div className="min-w-0 flex-1">
+    <GoalListView
+      slot="goal-all-tasks"
+      onClose={onClose}
+      heading={(
+        <>
           <p className="flex items-center gap-1 text-ui">
             <b className="font-semibold">{all.length} tasks</b>
             <TaskStateLegendButton />
             <span className="text-muted-foreground">· everything this goal ran, for the record</span>
           </p>
           {since ? <p className="text-meta text-muted-foreground">Since {dayOf(since)}</p> : null}
-        </div>
+        </>
+      )}
+      actions={(
         <label className="flex w-64 items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-meta focus-within:ring-[3px] focus-within:ring-ring/50 max-md:w-full">
           <SearchIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a task or pull request" aria-label="Find a task or pull request" className="min-w-0 flex-1 bg-transparent outline-none" />
         </label>
-      </div>
+      )}
+    >
       <div role="group" aria-label="Filter tasks" className="flex flex-wrap gap-1 border-b border-border">
         {([['all', 'All'], ['code', 'Code changes'], ['live', 'Running'], ['failed', 'Failed']] as const)
           .filter(([key]) => key === 'all' || key === filter || counts[key] > 0)
@@ -736,6 +761,6 @@ export function AllTasksView({
           </Button>
         ) : null}
       </div>
-    </div>
+    </GoalListView>
   )
 }
