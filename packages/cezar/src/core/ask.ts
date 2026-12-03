@@ -344,7 +344,7 @@ function normalizeAskRequest(value: unknown, clipped: string[] = []): unknown {
   // An invalid id or about is dropped, never the card: they only help close it later.
   if (questionCardIdSchema.safeParse(value.id).success) request.id = value.id;
   if (questionAboutSchema.safeParse(value.about).success) request.about = value.about;
-  // A malformed preview is salvaged field by field, never the card: `"body":""` once cost PR 5700 its drafts.
+  // A malformed preview is salvaged field by field, never the card: `"body":""` once cost PR 4242 its drafts.
   const preview = salvagePreview(value.preview);
   if (preview) request.preview = preview;
   if (!hasOwn(value, 'questions')) return request;
@@ -611,7 +611,7 @@ function ownLineCard(text: string): { card: string; after: string } | undefined 
 }
 
 /**
- * Every card a turn ends on, oldest first, and the text without them (PR 5700: a manager reply
+ * Every card a turn ends on, oldest first, and the text without them (PR 4242: a manager reply
  * carried two `CEZ:ASK` lines; only the last became a card and the first stayed raw JSON). Each
  * result is read like `stripAskMarker` reads its one: a valid card leaves only its clipped question
  * texts, a refused one its prose, and a payload that is not JSON at all stays as written, for the

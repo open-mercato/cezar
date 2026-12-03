@@ -11,7 +11,7 @@ export function shownAskIds(messages: readonly ManagerMessage[]): Set<string> {
 }
 
 /**
- * A reply stored before stacked `CEZ:ASK` lines were split (ef864d840, PR 5700) still carries the
+ * A reply stored before stacked `CEZ:ASK` lines were split (PR #2616) still carries the
  * earlier lines in its text. Read with today's parser: each valid one leaves the text and rides as a
  * closed, read-only card, unless a card with its id is already shown. Display only; never persisted.
  */

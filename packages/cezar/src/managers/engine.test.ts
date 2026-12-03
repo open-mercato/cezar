@@ -22,7 +22,7 @@ import type { RunRecord } from '../runs/store.ts';
 import { ManagerStore } from './store.ts';
 import { RestartGate } from '../workspace/restart-gate.ts';
 import { createManagerQuestionProvider } from './questions.ts';
-import { PR_5700_CARD, PR_5700_REPLY } from '../core/__fixtures__/ask-pr-5700.ts';
+import { PR_4242_CARD, PR_4242_REPLY } from '../core/__fixtures__/ask-pr-4242.ts';
 import { STORED_SEQ_1003 } from './__fixtures__/stored-seq-1003.ts';
 
 interface Script {
@@ -1943,31 +1943,31 @@ describe('ManagerEngine', () => {
       expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
     });
 
-    it('PR 5700: two stacked CEZ:ASK lines become two cards, the first with its review preview, no raw JSON', async () => {
+    it('PR 4242: two stacked CEZ:ASK lines become two cards, the first with its review preview, no raw JSON', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
-      backend.scripts.push(say(PR_5700_REPLY));
+      backend.scripts.push(say(PR_4242_REPLY));
       engine.send(id, 'hi');
       await settled(engine);
       const [reply, second] = assistants(id);
-      expect(reply?.text).toBe('The re-review of [[pr:shop/5700]] recommends approving.');
-      expect(reply?.ask?.id).toBe('pr-5700-final-post');
+      expect(reply?.text).toBe('The re-review of [[pr:shop/4242]] recommends approving.');
+      expect(reply?.ask?.id).toBe('pr-4242-final-post');
       expect(reply?.ask?.preview?.items).toHaveLength(3);
-      expect(reply?.ask?.preview?.recommendation).toEqual(PR_5700_CARD.preview.recommendation);
+      expect(reply?.ask?.preview?.recommendation).toEqual(PR_4242_CARD.preview.recommendation);
       expect(second?.text).toBe('');
       expect(second?.ask?.id).toBe('pr-466-rereview-post');
       expect(second!.seq).toBeGreaterThan(reply!.seq);
       expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
     });
 
-    it('a reply stored before the split (seq 1003) reads back with its 5700 card recovered, the file untouched', async () => {
+    it('a reply stored before the split (seq 1003) reads back with its 4242 card recovered, the file untouched', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
       store.persistMessage(id, STORED_SEQ_1003);
       const [read] = engine.messages(id, {}).messages;
       expect(read).toMatchObject({ kind: 'assistant', ask: { id: 'pr-466-rereview-post' } });
       expect(read?.kind === 'assistant' && read.text.includes('CEZ:ASK')).toBe(false);
-      expect(read?.kind === 'assistant' && read.stackedAsks?.map((card) => card.ask.id)).toEqual(['pr-5700-final-post']);
+      expect(read?.kind === 'assistant' && read.stackedAsks?.map((card) => card.ask.id)).toEqual(['pr-4242-final-post']);
       // Display only: the log keeps what was written.
       expect(store.message(id, STORED_SEQ_1003.id)).toEqual(STORED_SEQ_1003);
     });

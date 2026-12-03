@@ -15,14 +15,14 @@ describe('a reply stored with a stacked CEZ:ASK line (seq 1003)', () => {
     expect(results[0]!.kind).toBe('valid');
   });
 
-  it('reads as prose plus a closed, read-only 5700 card above the 466 one', () => {
+  it('reads as prose plus a closed, read-only 4242 card above the 466 one', () => {
     const read = withStackedAsks(stored, shownAskIds([stored])) as Assistant;
     expect(read.text).not.toContain('CEZ:ASK');
     expect(read.text.endsWith('The 466 posting question has its full preview attached again.')).toBe(true);
     expect(read.stackedAsks).toHaveLength(1);
     const [card] = read.stackedAsks!;
-    expect(card!.ask.id).toBe('pr-5700-final-post');
-    expect(card!.ask.questions[0]!.header).toBe('5700 post');
+    expect(card!.ask.id).toBe('pr-4242-final-post');
+    expect(card!.ask.questions[0]!.header).toBe('4242 post');
     // `"body":""` is salvaged away; the three drafts stay.
     expect(card!.ask.preview?.items).toHaveLength(3);
     expect(card!.closed.reason).toBe('expired');
@@ -33,7 +33,7 @@ describe('a reply stored with a stacked CEZ:ASK line (seq 1003)', () => {
   });
 
   it('shows no second card when the chat already shows one with that id', () => {
-    const later: Assistant = { ...stored, id: 'later', seq: 1010, text: 'again', ask: { ...stored.ask!, id: 'pr-5700-final-post' } };
+    const later: Assistant = { ...stored, id: 'later', seq: 1010, text: 'again', ask: { ...stored.ask!, id: 'pr-4242-final-post' } };
     const [read] = withStackedAsksAll([stored, later]) as Assistant[];
     expect(read!.text).not.toContain('CEZ:ASK');
     expect(read!.stackedAsks).toBeUndefined();
