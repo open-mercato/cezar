@@ -1023,6 +1023,22 @@ export function setArchiveReclaimDelayForTests(ms: number): void { ARCHIVE_RECLA
 /** Shared empty holds for the common "nothing is held" pump — avoids allocating per sweep. */
 const NO_HOLDS: AccountHolds = { deadline: new Set(), inFlight: new Set() };
 
+async function loadApiKeyHolds(accounts: AgentAccountStore): Promise<ReadonlyMap<string, ApiKeyHold>> {
+  const states = await Promise.all(accounts.accounts.filter((account) => account.apiKeyAccount).map(async (account) => {
+    const state = await apiKeyAccountState(account);
+    return [candidateKey({ provider: account.provider, profileId: account.id }), state] as const;
+  }));
+  const holds = new Map<string, ApiKeyHold>();
+  for (const [key, state] of states) {
+    if (state !== 'connected') holds.set(key, state);
+  }
+  return holds;
+}
+
+function blocksStartNow(wait: ManagerQueueWait | undefined): boolean {
+  return wait !== undefined && wait.kind !== 'account-busy';
+}
+
 function waitingForManagerResume(wait: ManagerQueueWait | undefined, holds: AccountHolds): boolean {
   return wait?.kind === 'account-resume'
     && wait.accounts.some((key) => holds.inFlight.has(key))
@@ -1862,8 +1878,8 @@ export class RunManager {
    *  otherwise hand them straight back and the rescue would undo itself in a millisecond. */
   private readonly forceStarted = new Set<string>();
 
-  /** Queued runs the user asked to start now (`startNow`): they skip the parallel caps, never
-   *  the usage-limit hold. Retired at dequeue and when the run leaves the queue any other way. */
+  /** Queued runs the user asked to start now (`startNow`): they skip capacity limits. Retired at
+   *  dequeue, on an account hold, and when the run leaves the queue any other way. */
   private readonly startNowRequested = new Set<string>();
 
   /** The workspace-wide parallel-cap semaphore + cached resource config
@@ -2803,14 +2819,14 @@ export class RunManager {
         const startable = (id: string): boolean => {
           const queued = this.store.getRun(id);
           if (queued && this.heldForRestart(queued)) return false;
-          // "Start now" bypasses the Manager's capacity wait but still honors usage holds.
           const routeWait = routedWaits?.get(id);
-          if (routeWait?.kind === 'account-resume') {
+          const usageHeld = queued && anyHold && accountHeldFor(queued, holds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(id)?.workflow);
+          if (blocksStartNow(routeWait) || usageHeld) {
+            // A hold discovered after "Start now" also retires the override. Recovery uses normal capacity.
             this.startNowRequested.delete(id);
             return false;
           }
           if (routeWait && !this.startNowRequested.has(id)) return false;
-          if (queued && anyHold && accountHeldFor(queued, holds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(id)?.workflow)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
           if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
           return capacity();
@@ -5053,7 +5069,7 @@ export class RunManager {
    */
   private managerRoute(
     run: RunRecord, holds: AccountHolds, accounts: AgentAccountStore,
-    load: ReadonlyMap<string, number> = new Map(), endpointHolds: ReadonlyMap<string, ApiKeyHold> = new Map(),
+    load: ReadonlyMap<string, number>, endpointHolds: ReadonlyMap<string, ApiKeyHold>,
   ): { kind: 'stay'; key?: string } | { kind: 'wait'; reason: ManagerQueueWait }
     | ({ kind: 'move'; key: string; from: string; ownAvailable: boolean; reason: ManagerQueueWait } & AgentHandoff) {
     const policy = run.fallbackPolicy as AgentFallbackPolicy | undefined;
@@ -5116,19 +5132,11 @@ export class RunManager {
       return waiting;
     }
     const accounts = this.accountStore ?? defaultAgentAccountStore();
-    const endpointAccounts = accounts.accounts.filter((account) => account.apiKeyAccount);
     const modelsLocked = agentModelsLocked(this.repoRoot);
-    const [endpointStates, projectConfig] = await Promise.all([
-      Promise.all(endpointAccounts.map(async (account) => {
-        const state = await apiKeyAccountState(account);
-        return [candidateKey({ provider: account.provider, profileId: account.id }), state] as const;
-      })),
+    const [endpointHolds, projectConfig] = await Promise.all([
+      loadApiKeyHolds(accounts),
       modelsLocked ? undefined : loadConfig(this.repoRoot),
     ]);
-    const endpointHolds = new Map<string, ApiKeyHold>();
-    for (const [key, state] of endpointStates) {
-      if (state !== 'connected') endpointHolds.set(key, state);
-    }
     if (this.disposed) return waiting;
     const previousWaits = this.managerQueueWaits;
     this.managerQueueWaits = waiting;
@@ -5521,28 +5529,32 @@ export class RunManager {
   }
 
   /**
-   * Start a queued run now, over the workspace and project `maxParallel` caps — the queued
-   * placeholder's "Start now". The run still waits out a usage-limit hold on its account (starting
-   * into a closed window only fails it), so a held run is refused rather than marked to jump the
-   * cap later, when nobody is looking.
+   * Start a queued run over the workspace, project and Manager capacity limits — the queued
+   * placeholder's "Start now". Account holds still apply, including before the first routing sweep.
    */
   async startNow(runId: string): Promise<'started' | 'not-queued' | 'held'> {
     if (!this.queue.includes(runId)) return 'not-queued';
+    const managerRouted = this.store.getRun(runId)?.fallbackPolicy?.routed;
     const holds = this.semaphore.accountHolds();
-    if (holds.deadline.size > 0 || holds.inFlight.size > 0) {
-      const { defaultRunner } = await loadConfig(this.repoRoot);
-      await this.refreshAccounts();
+    if (managerRouted || holds.deadline.size > 0 || holds.inFlight.size > 0) {
+      const [{ defaultRunner }] = await Promise.all([loadConfig(this.repoRoot), this.refreshAccounts()]);
+      const accounts = this.accountStore ?? defaultAgentAccountStore();
+      const endpointHolds = managerRouted ? await loadApiKeyHolds(accounts) : undefined;
+      // The run may have started or been cancelled while reading account state.
+      if (!this.queue.includes(runId)) return 'not-queued';
       const latestHolds = this.semaphore.accountHolds();
       const run = this.store.getRun(runId);
       if (run) {
-        if (accountHeldFor(run, latestHolds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(runId)?.workflow)) return 'held';
-        // The first queue sweep may still be running. Recompute the usage-hold decision now.
-        const route = this.managerRoute(run, latestHolds, this.accountStore ?? defaultAgentAccountStore());
-        if (route.kind === 'wait' && route.reason.kind === 'account-resume') return 'held';
+        const usageHeld = accountHeldFor(run, latestHolds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(runId)?.workflow);
+        const route = !usageHeld && endpointHolds
+          ? this.managerRoute(run, latestHolds, accounts, this.semaphore.accountLoad(), endpointHolds)
+          : undefined;
+        if (usageHeld || (route?.kind === 'wait' && blocksStartNow(route.reason))) {
+          this.startNowRequested.delete(runId);
+          return 'held';
+        }
       }
     }
-    // The config read above awaited — the run may have started or been cancelled meanwhile.
-    if (!this.queue.includes(runId)) return 'not-queued';
     this.startNowRequested.add(runId);
     void this.pump();
     return 'started';
