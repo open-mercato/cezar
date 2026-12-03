@@ -137,8 +137,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
 
     await manager().recover();
 
-    // Only the first mask: the 120-char note may cut what follows on Linux, where argv[0] is node's real path.
-    expect(lifecycle(settled)).toContainEqual(expect.stringContaining('SYNTH_TOKEN=[redacted]'));
+    expect(lifecycle(settled)).toContainEqual(expect.stringContaining('SYNTH_TOKEN=[redacted] --api-key [redacted]'));
     const events = readFileSync(join(dataRoot, '.ai/cezar/runs', `${settled}.ndjson`), 'utf8');
     expect(events).not.toContain('sk-synthetic-argv-456');
     expect(events).not.toContain('sk-synthetic-argv-789');
