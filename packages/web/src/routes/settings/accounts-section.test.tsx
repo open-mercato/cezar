@@ -71,7 +71,7 @@ function serve(
     targets?: unknown
     status?: unknown
     connect?: { status: number; body: unknown }
-    apiKey?: { replaceProblem?: string; signOutWarning?: string }
+    apiKey?: { replaceProblem?: string; signOutWarning?: string; inferenceRequired?: boolean }
     cursorModels?: { source: 'live' | 'cache' | 'unavailable'; stale: boolean; models: Array<{ id: string; label: string; description: string }> }
   } = {},
 ) {
@@ -157,7 +157,10 @@ function serve(
       }
       if (url.includes('/agent-profiles/') && url.includes('/status') && method === 'GET') {
         statusReads.push(url)
-        return json({ status: options.status ?? { provider: 'claude', status: 'connected' } })
+        return json({
+          status: options.status ?? { provider: 'claude', status: 'connected' },
+          ...(url.endsWith('recheck=1') && options.apiKey?.inferenceRequired ? { inferenceRequired: true } : {}),
+        })
       }
       if (url === '/api/v1/providers/login' && method === 'POST') {
         return json({ sessionId: 's1', provider: body?.provider, profileId: body?.profileId, method: 'browser', phase: 'starting' })
@@ -411,6 +414,35 @@ describe('API-key account checks', () => {
       { allowInference: true, model: 'manager/chosen-model' },
     ])
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps an inference-only account connected and offers a separately confirmed paid check', async () => {
+    serve(gateway('connected'), {
+      status: { provider: 'codex', status: 'connected' },
+      apiKey: { inferenceRequired: true },
+    })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+    const paidCheck = await screen.findByRole('button', { name: 'Check with a model' })
+    expect(screen.getByText('Signed in · API key')).toBeTruthy()
+    expect(screen.getByText('The endpoint does not provide a model list.')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(paidCheck)
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/may bill .* 16 output tokens/)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(requests.some((r) => r.url.endsWith('/api-key/recheck'))).toBe(false)
+
+    fireEvent.click(paidCheck)
+    const confirmed = within(await screen.findByRole('dialog'))
+    fireEvent.change(confirmed.getByLabelText('Model ID'), { target: { value: 'vendor/model-a' } })
+    fireEvent.click(confirmed.getByRole('button', { name: 'Run billable check' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(statusReads).toEqual(['/api/v1/workspace/agent-profiles/gateway/status?refresh=1&recheck=1'])
+    expect(requests.filter((r) => r.method === 'POST' && r.url.endsWith('/api-key/recheck')).map((r) => r.body)).toEqual([
+      { allowInference: true, model: 'vendor/model-a' },
+    ])
+    expect(screen.getByText('Signed in · API key')).toBeTruthy()
   })
 
   it('shows signed-out state and the config warning when credential revocation succeeds', async () => {

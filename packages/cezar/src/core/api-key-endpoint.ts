@@ -112,7 +112,10 @@ export async function checkApiKeyEndpoint(
     }
     return undefined;
   };
-  const infer = async (model: string): Promise<EndpointCheck> => {
+  const infer = async (): Promise<EndpointCheck> => {
+    if (input.allowInference !== true) return { problem: 'probe-required' };
+    const model = input.model;
+    if (!model) return { problem: 'model-required' };
     const checked = claude
       ? await attempt('messages', { model, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] })
       : await attempt('responses', { model, max_output_tokens: 16, input: 'Hi', store: false });
@@ -132,11 +135,7 @@ export async function checkApiKeyEndpoint(
       : { problem: 'model-check-failed' };
   };
   try {
-    if (options.inference === 'required') {
-      if (input.allowInference !== true) return { problem: 'probe-required' };
-      if (!input.model) return { problem: 'model-required' };
-      return await infer(input.model);
-    }
+    if (options.inference === 'required') return await infer();
     const listed = await attempt('models');
     if (!listed) return { problem: 'invalid-key' };
     const { response, auth } = listed;
@@ -156,7 +155,7 @@ export async function checkApiKeyEndpoint(
     void response.body?.cancel().catch(() => undefined);
     if (!withoutModels.has(response.status)) return { problem: response.status < 400 ? 'invalid-url' : 'check-failed' };
     if (!input.model || options.inference === 'disabled') return { problem: 'no-models' };
-    return await infer(input.model);
+    return await infer();
   } catch {
     return { problem: 'unreachable' };
   }
