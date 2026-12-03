@@ -24,3 +24,27 @@ export const designProxyResponseSchema = z.object({
   origin: z.string(),
 });
 export type DesignProxyResponse = z.infer<typeof designProxyResponseSchema>;
+
+/**
+ * One http(s) origin in canonical form: lowercase scheme and host[:port], with no path, query,
+ * fragment or credentials. A regex, not `new URL`: this package has no DOM or Node lib.
+ */
+const originString = z
+  .string()
+  .max(512)
+  .regex(
+    /^https?:\/\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::[1-9][0-9]{0,4})?$/,
+    'must be an http(s) origin without a path',
+  );
+
+/**
+ * `GET /api/v1/preview/picker.js` — the Design Mode picker for a hosted cockpit (spec
+ * `.ai/specs/2026-11-28-hosted-design-mode.md`). The host's ingress calls it server-side and serves
+ * the body on the app's own origin. `upstream` is the app's public origin; `parent` repeats, 1–4
+ * cockpit origins the picker will talk to and obey. A single `parent` arrives as a string.
+ */
+export const pickerScriptQuerySchema = z.object({
+  upstream: originString,
+  parent: z.preprocess((v) => (typeof v === 'string' ? [v] : v), z.array(originString).min(1).max(4)),
+});
+export type PickerScriptQuery = z.infer<typeof pickerScriptQuerySchema>;

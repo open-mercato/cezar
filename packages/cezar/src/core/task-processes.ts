@@ -91,6 +91,8 @@ export interface RestartPredecessor {
  * ownership, and its start token fences later probes against a reused pid. The parent exits 300 ms
  * after spawning us (restart.ts), often before the module graph has loaded: an orphan adopted by
  * pid 1 whose marker pid is free takes that as the handoff, with no start token left to fence.
+ * Under the desktop supervisor (`CEZ_SUPERVISOR_PID` is our parent) the marker names the sidecar
+ * it reaped before relaunching us, so a free marker pid is the same verified handoff.
  */
 export async function takeRestartPredecessor(
   env: NodeJS.ProcessEnv = process.env,
@@ -99,7 +101,9 @@ export async function takeRestartPredecessor(
   const pid = Number(env.CEZ_RESTARTED_FROM);
   delete env.CEZ_RESTARTED_FROM;
   if (process.platform !== 'linux' && process.platform !== 'darwin') return undefined;
-  if (!Number.isInteger(pid) || pid <= 1 || (pid !== parentPid && parentPid !== 1)) return undefined;
+  const supervisor = Number(env.CEZ_SUPERVISOR_PID);
+  const adopted = parentPid === 1 || (Number.isInteger(supervisor) && supervisor > 1 && parentPid === supervisor);
+  if (!Number.isInteger(pid) || pid <= 1 || (pid !== parentPid && !adopted)) return undefined;
   const starts = await processStarts([pid]).catch(() => undefined);
   if (!starts) return undefined;
   const start = starts.get(pid);
@@ -111,9 +115,20 @@ export async function takeRestartPredecessor(
   return start === undefined ? { pid, start: '' } : undefined;
 }
 
+let handoff: Promise<RestartPredecessor | undefined> | undefined;
+
+/** index.ts only: the one handoff this process took, shared by every project's recovery. */
+export function setRestartHandoff(predecessor: Promise<RestartPredecessor | undefined>): void {
+  handoff = predecessor;
+}
+
+export function restartHandoff(): Promise<RestartPredecessor | undefined> {
+  return handoff ?? Promise.resolve(undefined);
+}
+
 export interface OwnershipOptions {
   homeId?: string;
-  /** Boot project only: verified parent that restarted cezar with the same project arguments. */
+  /** Recovery only: the verified cezar this process replaced (`takeRestartPredecessor`). */
   predecessor?: RestartPredecessor;
   /**
    * Boot only: live task ids whose UNTAGGED processes (a cezar older than the tags) may be stopped
@@ -247,8 +262,60 @@ export function parsePsEnvOutput(text: string): { procs: TaskProcess[]; parents:
   return { procs, parents };
 }
 
-function capCommand(command: string): string {
-  const trimmed = command.trim();
+// Bounded quantifiers and a capped input (`capCommand`): a long argv must not backtrack quadratically.
+const SECRET_NAME = '[\\w.-]{0,64}(?:key|token|secret|passw(?:or)?d|pwd|credential|auth|cookie|session)[\\w.-]{0,64}';
+/** Where a name starts: argv spaces, shell separators, quotes, or a query string's `?`/`&`. */
+const NAME_START = `(^|[\\s;&|?'"])`;
+/** A quoted value whole (it may hold spaces), else an unquoted run; a lone quote still opens one. */
+const VALUE = `("[^"]{0,1024}"|'[^']{0,1024}'|['"]?[^\\s;&|'"]{1,1024})`;
+/** Keep the value's quotes so the note still reads as the shell line it came from. */
+const masked = (value: string): string => {
+  const quote = /^["']/.exec(value)?.[0] ?? '';
+  return `${quote}[redacted]${quote && value.length > 1 && value.endsWith(quote) ? quote : ''}`;
+};
+/** `NAME=value` whose name looks secret: an argv may carry one itself. */
+const SECRET_ASSIGNMENT = new RegExp(`${NAME_START}(-{0,2}${SECRET_NAME})=${VALUE}`, 'gi');
+/** `--name value`: the secret word must END the flag, and `--no-…` is a switch, so `--author Bot`,
+ *  `--session-store redis` and the positional after `--no-auth` stay readable. */
+const SECRET_FLAG = new RegExp(
+  `${NAME_START}(?!--?no-)(--?[\\w.-]{0,64}(?:key|token|secret|passw(?:or)?d|pwd|credential|auth|cookie))\\s{1,8}(?!-)${VALUE}`,
+  'gi',
+);
+/** `Authorization: Bearer …` / `Cookie: a=1; b=2` header values (`curl -H …`). */
+const SECRET_AUTH_HEADER = /\b((?:proxy-)?authorization)\s{0,8}:\s{0,8}(?:(bearer|basic|token|digest)\s{1,8})?[^\s'"]{1,1024}/gi;
+/** Each further pair must be `name=value`, so shell text after a `;` is not swallowed. */
+const SECRET_COOKIE_HEADER = /\b((?:set-)?cookie)\s{0,8}:\s{0,8}[^\s;'"]{1,1024}(?:;\s{0,4}[^\s;'"=]{1,256}=[^\s;'"]{0,1024}){0,32}/gi;
+/** Any other header whose name looks secret (`X-Api-Key: …`); the two above keep their own rule. */
+const SECRET_HEADER = new RegExp(
+  `(?<![\\w.-])(?!(?:proxy-)?authorization\\b|(?:set-)?cookie\\b)(${SECRET_NAME})\\s{0,8}:\\s{0,8}${VALUE}`,
+  'gi',
+);
+/** `scheme://user:password@host`. */
+const SECRET_URL_USERINFO = /\b([a-z][\w+.-]{0,31}:\/\/)[^\s/@:'"]{1,256}:[^\s/@'"]{1,256}@/gi;
+/** `curl -u user:password` / `--user user:password`. */
+const SECRET_USER_FLAG = /(^|\s)(-u|--user)\s{1,8}([^\s:'"-][^\s:'"]{0,255}):[^\s'"]{1,1024}/g;
+
+/**
+ * Mask common secret-looking forms in a command line before it is noted anywhere. A best-effort
+ * safety net on top of the argv-only listing, not a guarantee that no secret can pass.
+ */
+export function redactCommand(command: string): string {
+  return command
+    .replace(SECRET_ASSIGNMENT, (_m, start: string, name: string, value: string) => `${start}${name}=${masked(value)}`)
+    .replace(SECRET_FLAG, (_m, start: string, name: string, value: string) => `${start}${name} ${masked(value)}`)
+    .replace(SECRET_AUTH_HEADER, (_m, name: string, scheme?: string) => `${name}: ${scheme ? `${scheme} ` : ''}[redacted]`)
+    .replace(SECRET_COOKIE_HEADER, '$1: [redacted]')
+    .replace(SECRET_HEADER, '$1: [redacted]')
+    .replace(SECRET_URL_USERINFO, '$1[redacted]@')
+    .replace(SECRET_USER_FLAG, '$1$2 $3:[redacted]');
+}
+
+/** How much of a command line is ever handed to `redactCommand`: the rest cannot reach a note. */
+export const MAX_REDACT_INPUT = 4096;
+
+/** The command as noted in a timeline: capped input, masked, then cut to 120 characters. */
+export function capCommand(command: string, redact: (input: string) => string = redactCommand): string {
+  const trimmed = redact(command.trim().slice(0, MAX_REDACT_INPUT));
   return trimmed.length > 120 ? `${trimmed.slice(0, 119)}…` : trimmed;
 }
 
@@ -311,23 +378,51 @@ async function listLinux(): Promise<TaskProcess[]> {
 
 function darwinPs(args: string[]): Promise<string> {
   return new Promise((resolve) => {
-    execFile('/bin/ps', args, { maxBuffer: 64 * 1024 * 1024, timeout: 5_000 }, (err, stdout) => {
+    // A pinned locale and zone keep `lstart` comparable between the two listings.
+    const env = { ...process.env, LC_ALL: 'C', TZ: 'UTC' };
+    execFile('/bin/ps', args, { env, maxBuffer: 64 * 1024 * 1024, timeout: 5_000 }, (err, stdout) => {
       resolve(err ? '' : stdout);
     });
   });
 }
 
+const LSTART = String.raw`\w{3}\s+\w{3}\s+\d{1,2}\s+\d\d:\d\d:\d\d\s+\d{4}`;
+
+/** Drop the `lstart` column that follows `lead` numeric columns of a `ps` listing, keyed by pid. */
+export function splitPsStarts(text: string, lead: number): { text: string; starts: Map<number, string> } {
+  const row = new RegExp(String.raw`^(\s*(\d+)\s+${String.raw`\d+\s+`.repeat(lead - 1)})(${LSTART}) (.*)$`);
+  const starts = new Map<number, string>();
+  const lines = text.split('\n').map((line) => {
+    const match = row.exec(line);
+    if (!match) return line;
+    starts.set(Number(match[2]), match[3]!.replace(/\s+/g, ' '));
+    return `${match[1]}${match[4]}`;
+  });
+  return { text: lines.join('\n'), starts };
+}
+
+/** Argv-only commands from `ps -axww -o pid=,lstart=,command=`, kept only for the process the
+ *  environment listing saw: a pid reused between the two snapshots has another start. */
+export function fencedDarwinCommands(envStarts: Map<number, string>, argvListing: string): Map<number, string> {
+  const { text, starts } = splitPsStarts(argvListing, 1);
+  const commands = new Map<number, string>();
+  for (const line of text.split('\n')) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    const pid = Number(match?.[1]);
+    const start = starts.get(pid);
+    if (match?.[2] && start !== undefined && start === envStarts.get(pid)) commands.set(pid, capCommand(match[2]));
+  }
+  return commands;
+}
+
 async function listDarwin(): Promise<TaskProcess[]> {
-  const { procs, parents } = parsePsEnvOutput(await darwinPs(['-axwwE', '-o', 'pid=,ppid=,command=']));
+  const listing = splitPsStarts(await darwinPs(['-axwwE', '-o', 'pid=,ppid=,lstart=,command=']), 2);
+  const { procs, parents } = parsePsEnvOutput(listing.text);
   const excluded = excludedPids((pid) => parents.get(pid));
   const found = procs.filter(({ pid }) => !excluded.has(pid));
   if (found.length === 0) return found;
   // The environment listing has no reliable argv boundary. Only argv-only output can reach a note.
-  const commands = new Map<number, string>();
-  for (const line of (await darwinPs(['-axww', '-o', 'pid=,command='])).split('\n')) {
-    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (match?.[2]) commands.set(Number(match[1]), capCommand(match[2]));
-  }
+  const commands = fencedDarwinCommands(listing.starts, await darwinPs(['-axww', '-o', 'pid=,lstart=,command=']));
   return found.map((p) => ({ ...p, command: commands.get(p.pid) ?? '' }));
 }
 
