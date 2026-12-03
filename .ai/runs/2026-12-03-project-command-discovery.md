@@ -59,14 +59,14 @@ right runner for each — and the cockpit never shows an `npm` default it did no
 
 ### Phase 1: Server discovery map
 
-- [ ] 1.1 Ecosystem map module with parsers per ecosystem + unit tests
-- [ ] 1.2 Package-manager-aware JS scripts and lockfile-only install command
+- [x] 1.1 Ecosystem map module with parsers per ecosystem + unit tests — 42c17b583
+- [x] 1.2 Package-manager-aware JS scripts and lockfile-only install command — 42c17b583
 
 ### Phase 2: Contract and cockpit
 
-- [ ] 2.1 Additive start flag in the contract; server marks start commands
-- [ ] 2.2 Preview suggestion by start flag; neutral placeholders; tests
+- [x] 2.1 Additive start flag in the contract; server marks start commands — 28ffc4548
+- [x] 2.2 Preview suggestion by start flag; neutral placeholders; tests — 28ffc4548
 
 ### Phase 3: Docs
 
-- [ ] 3.1 Document the ecosystem map on the terminal-discovery page
+- [x] 3.1 Document the ecosystem map on the terminal-discovery page — ea3d64f3c
