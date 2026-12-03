@@ -940,11 +940,11 @@ describe('automatic agent fallback', () => {
     };
 
     it.each([
-      { held: 'held-configured', modelExplicit: false, configured: 'opus', expected: 'opus' },
-      { held: 'held-explicit', modelExplicit: true, configured: 'opus', expected: 'haiku' },
-      { held: 'held-unconfigured', modelExplicit: false, configured: undefined, expected: undefined },
+      { held: 'held-configured', modelExplicit: false, configured: 'opus', expected: 'opus', effort: 'high' as const },
+      { held: 'held-explicit', modelExplicit: true, configured: 'opus', expected: 'haiku', effort: undefined },
+      { held: 'held-unconfigured', modelExplicit: false, configured: undefined, expected: undefined, effort: undefined },
     ])('skips held API-key accounts and selects the destination model ($modelExplicit, $configured)', async ({
-      held, modelExplicit, configured, expected,
+      held, modelExplicit, configured, expected, effort,
     }) => {
       registerAccounts([held, 'second']);
       await mergeWriteAgentAccounts((accounts) => {
@@ -964,6 +964,7 @@ describe('automatic agent fallback', () => {
       manager = new RunManager(store, repoRoot, { semaphore: fullQueue(1) });
       const queued = manager.startRun(workflow, {
         task: 'do the queued task', worktree: false, runner: 'claude', agentProfile: 'default', model: 'sonnet', startedByManager,
+        reasoningEffort: effort,
         managerAgent: {
           note: 'chosen', routed: true, modelExplicit,
           fallback: [{ provider: 'claude', profileId: 'second', ...(configured ? { model: 'haiku' } : {}) }],
@@ -971,6 +972,7 @@ describe('automatic agent fallback', () => {
       });
       await until(() => store.getRun(queued.id)?.agentProfile === 'second', 'the available backup to be chosen');
       expect(store.getRun(queued.id)?.model).toBe(expected);
+      expect(store.getRun(queued.id)?.reasoningEffort).toBe(effort);
     }, 40_000);
 
     it('can route to a different runner when the initial model came from settings', async () => {

@@ -5074,10 +5074,12 @@ export class RunManager {
         continue;
       }
       const from = runAccountKey(run, run.runner ?? 'claude', this.askingAccounts());
+      const modelsLocked = agentModelsLocked(this.repoRoot);
       const moved = this.switchAgent(id, {
         runner: route.runner,
         agentProfile: route.agentProfile,
-        model: agentModelsLocked(this.repoRoot) ? undefined : route.model ?? '',
+        model: modelsLocked ? undefined : route.model ?? '',
+        reasoningEffort: modelsLocked ? undefined : run.reasoningEffort,
         changedBy: 'manager routing',
       });
       if ('error' in moved) {
