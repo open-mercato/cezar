@@ -3,8 +3,6 @@ import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-r
 import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { cn } from '@/lib/utils'
-
 import { useManagerChat } from '@/api/managers'
 import { updateGoalReviewReceipt } from '@/api/goals'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
@@ -316,8 +314,8 @@ type ShownCard = { id?: string | undefined; key?: string; cardId?: string | unde
 /**
  * EVERY publishing card in the reply box: the decision's own drafts, drafts cezar already holds from
  * another card, or the drafting task's re-asked card. One component, so Post selected, the review
- * state, Revise and Redo drafts, v1 · v2 and the full-height drafts reach all three. Revise goes to
- * the task that drafted them (the manager when none is named); its re-asked card with the new drafts
+ * state, Revise, Redo drafts and v1 · v2 reach all three. Revise goes to the task that drafted them
+ * (the manager when none is named); its re-asked card with the new drafts
  * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
 function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAnswerAsk, onAskManager }: {
@@ -471,12 +469,10 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       buttons = <ApprovalButtons decision={decision} onDecide={onDecide} />
     }
   }
-  // A publishing card shows every draft, its own or borrowed: it may grow over the whole chat (the
-  // stream gives way) and its actions stay in a sticky footer; any other card keeps the 60dvh cap.
   const publish = decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview)
   const body = (
-    <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className={cn('flex min-h-0 flex-col overflow-y-auto overscroll-contain rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5', !publish && 'max-h-[60dvh] has-[[data-publish-card]]:max-h-none')}>
-      <div className="mb-[3px] flex items-center justify-between gap-2.5">
+    <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className="flex max-h-[60dvh] min-h-0 flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
+      <div className="flex shrink-0 items-center justify-between gap-2.5 px-3.5 pt-[13px] pb-[3px]">
         <div className="flex min-w-0 items-center gap-1">
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
           {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
@@ -489,17 +485,25 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
           </Link>
         ) : null}
       </div>
-      {sub}
-      {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
-      {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
-      {evidence ? <p className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</p> : null}
-      {input === null ? buttons : (
-        <>
-          <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
-          {skip ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skip}</div> : null}
-          <ReplyInput draftKey={draftKey} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
-        </>
-      )}
+      {/* In this bounded pane, the publish footer scrolls with the drafts so it cannot cover a focused control. */}
+      <section
+        data-slot="goal-reply-content"
+        aria-label="Decision details"
+        tabIndex={0}
+        className="min-h-0 overflow-y-auto overscroll-contain px-3.5 pb-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static"
+      >
+        {sub}
+        {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
+        {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
+        {evidence ? <p className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</p> : null}
+        {input === null ? buttons : (
+          <>
+            <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
+            {skip ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skip}</div> : null}
+            <ReplyInput draftKey={draftKey} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
+          </>
+        )}
+      </section>
     </div>
   )
   return decision.kind === 'action' && decision.action.type === 'merge-pr'

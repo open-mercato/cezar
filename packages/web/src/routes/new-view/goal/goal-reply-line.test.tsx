@@ -325,12 +325,11 @@ describe('revising a publish card in the reply box', () => {
     askedAt, older: false, questions: [{ header: '466 POST', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }] }], preview,
   })
 
-  it('grows to show every draft, sends the notes to the drafting task, and the revised card replaces it in place with v1 reachable', async () => {
+  it('sends the notes to the drafting task and replaces the card in place with v1 reachable', async () => {
     api.open = [taskCard('r:p:r1:q1', '2026-12-03T07:00:00.000Z', drafts)]
     const { view, rerender } = renderLine(relayed)
     const box = view.container.querySelector('[data-slot="goal-reply"]') as HTMLElement
     expect(box.dataset.publish).toBe('true')
-    expect(box.className).not.toContain('max-h-[60dvh]')
     expect(screen.getByRole('button', { name: 'Skip' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Revise item 2' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 2' }), { target: { value: 'Drop it.' } })
@@ -405,16 +404,13 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
 
   beforeEach(() => localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z'))
 
-  it('shows the publish action, review state, Revise and Redo drafts, uncapped, with the footer sticky', () => {
+  it('shows the publish action, review state, Revise and Redo drafts in the decision region', () => {
     api.open = [reasked]
     const { view } = renderLine()
     expect(screen.getByText(/The drafts are here/)).toBeTruthy()
-    const box = view.container.querySelector('[data-slot="goal-reply"]') as HTMLElement
-    // The cap gives way to any publish card inside, own or borrowed.
-    expect(box.className).toContain('has-[[data-publish-card]]:max-h-none')
     expect((view.container.querySelector('[data-slot="ask-card"]') as HTMLElement).dataset.publishCard).toBe('true')
-    const footer = view.container.querySelector('[data-slot="ask-publish-footer"]') as HTMLElement
-    expect(footer.className).toContain('sticky')
+    const region = screen.getByRole('region', { name: 'Decision details' })
+    const footer = region.querySelector('[data-slot="ask-publish-footer"]') as HTMLElement
     expect(footer.querySelector('[data-slot="ask-post-selected"]')).not.toBeNull()
     expect(footer.querySelector('[role="radiogroup"][aria-label="Review state"]')).not.toBeNull()
     expect(screen.getAllByRole('button', { name: /^Revise item / })).toHaveLength(5)
