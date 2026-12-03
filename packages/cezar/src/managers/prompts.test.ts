@@ -83,6 +83,7 @@ describe('managerSystemPrompt and publishing questions', () => {
     expect(prompt).toContain('"Post items: 1, 3 · skip: 2": only the kept items are posted');
     expect(prompt).toContain('give every item a short "id" or none of them, never only some');
     expect(prompt).toContain('a trailing "· state: approve" (or comment, request-changes) is the review state the user picked');
+    expect(prompt).toContain('`cez-manager task say --from-message <id>` to send the original answer with its ID mapping');
   });
 
   it('answers a revise request with a new preview on the same card id, changing only what was asked', () => {

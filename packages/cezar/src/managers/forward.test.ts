@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FORWARD_CLOSE, FORWARD_OPEN, placeholderIn, withForwarded } from './forward.ts';
+import { FORWARD_CLOSE, FORWARD_OPEN, placeholderIn, withForwarded, withRecoveredDraftMapping } from './forward.ts';
 
 describe('placeholderIn', () => {
   it.each([
@@ -42,5 +42,26 @@ describe('withForwarded', () => {
 
   it('works with no objective and says when files ride along', () => {
     expect(withForwarded(undefined, '', 2)).toBe(`${FORWARD_OPEN}\n(The user's 2 attachments are attached to this message.)\n${FORWARD_CLOSE}`);
+  });
+});
+
+describe('withRecoveredDraftMapping', () => {
+  const task = 'alpha/r1';
+  const selection = 'Post items: restore · skip: check · state: request-changes';
+  const approval = (body: string) => `Post: Post selected\nMatch these selected IDs to the exact recovered drafts from task "${task}". Use the original text for any excerpt.\n- restore → "src/widget.ts:42", body "${body}"\n${selection}`;
+
+  it('keeps already-complete and task-authored answers verbatim', () => {
+    const complete = approval('Restore the value.');
+    expect(withRecoveredDraftMapping(complete, [complete], task)).toBe(complete);
+    const authored = 'Post: Post selected\nPost items: 1, restore · skip: 2 · state: approve';
+    expect(withRecoveredDraftMapping(authored, [authored], task)).toBe(authored);
+  });
+
+  it('only restores a matching selection for its source task', () => {
+    const complete = approval('Restore the value.');
+    const differentState = selection.replace('request-changes', 'comment');
+    expect(withRecoveredDraftMapping(selection, [complete], 'alpha/r2')).toBe(selection);
+    expect(withRecoveredDraftMapping(differentState, [complete], task)).toBe(differentState);
+    expect(withRecoveredDraftMapping(selection, [complete, approval('Keep the cached value.')], task)).toMatchObject({ status: 409 });
   });
 });

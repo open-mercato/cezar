@@ -1,3 +1,5 @@
+import { PREVIEW_KEPT_PREFIX } from '@open-mercato/cezar-contract';
+
 /**
  * Forwarding a user's chat message into a task, and the guard against an objective that holds a
  * placeholder where that content belongs (spec 2026-10-31-managers § Forwarding). Claude Code
@@ -13,6 +15,28 @@ export function withForwarded(objective: string | undefined, text: string, attac
   const lead = objective?.trim() ?? '';
   const files = attachments > 0 ? `${text ? '\n\n' : ''}(The user's ${attachments === 1 ? 'attachment is' : `${attachments} attachments are`} attached to this message.)` : '';
   return `${lead ? `${lead}\n\n` : ''}${FORWARD_OPEN}\n${text}${files}\n${FORWARD_CLOSE}`;
+}
+
+/** A copied selection line needs the mapping from the same answer and posting task. */
+export function withRecoveredDraftMapping(text: string, answers: readonly string[], task: string): string | { error: string; status: 409 } {
+  const lines = text.split('\n');
+  const index = lines.findIndex((line) => line.startsWith(`${PREVIEW_KEPT_PREFIX} `));
+  if (index < 0) return text;
+  const selection = `\n${lines[index]}`;
+  // Match the source heading emitted by the review card, including its task-marker escaping.
+  const report = JSON.stringify(task).replaceAll('[[', '\\u005b[');
+  const heading = `\nMatch these selected IDs to the exact recovered drafts from task ${report}. `;
+  const recovered = new Set<string>();
+  for (const answer of answers) {
+    const start = answer.indexOf(heading);
+    if (start >= 0 && answer.endsWith(selection)) recovered.add(answer.slice(start + 1));
+  }
+  if ([...recovered].some((approval) => text.includes(approval))) return text;
+  if (recovered.size > 1) return { error: 'Multiple approvals match this draft selection. Use --from-message with the approval you are forwarding.', status: 409 };
+  const [approval] = recovered;
+  if (!approval) return text;
+  lines[index] = approval;
+  return lines.join('\n');
 }
 
 const PLACEHOLDERS: RegExp[] = [
