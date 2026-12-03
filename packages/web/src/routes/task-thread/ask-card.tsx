@@ -280,6 +280,8 @@ export function AskForm({
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [reviseSending, setReviseSending] = useState(false)
   const [reviseError, setReviseError] = useState<string | undefined>(undefined)
+  // Bumped once notes are sent: the note fields close with them.
+  const [reviseRound, setReviseRound] = useState(0)
   const sendRevise = () => {
     if (!revise || !ask.preview || !fingerprint) return
     setReviseSending(true)
@@ -288,6 +290,7 @@ export function AskForm({
       .then(() => {
         writeReviseMark(key, { at: new Date().toISOString(), from: fingerprint })
         setNotes({})
+        setReviseRound((round) => round + 1)
       })
       .catch((error: unknown) => setReviseError(error instanceof Error ? error.message : String(error)))
       .finally(() => setReviseSending(false))
@@ -323,6 +326,7 @@ export function AskForm({
     : ask.preview
       ? (
         <AskPreview
+          key={reviseRound}
           preview={ask.preview}
           kept={kept}
           onToggle={toggleKept}

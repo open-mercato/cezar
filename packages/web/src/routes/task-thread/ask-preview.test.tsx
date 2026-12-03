@@ -226,6 +226,7 @@ describe('revising the drafts', () => {
     expect(text).toContain('- All items: Shorter, please.')
     expect(text).toContain('Change only what these notes ask')
     expect(await screen.findByText('Revising…')).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: 'What should change in item 2' })).toBeNull()
     // Nothing else is locked.
     expect((screen.getByRole('button', { name: 'Post selected' }) as HTMLButtonElement).disabled).toBe(false)
     cleanup()
