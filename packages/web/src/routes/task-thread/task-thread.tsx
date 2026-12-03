@@ -9,6 +9,7 @@ import { ApiError } from '@/api/client'
 import {
   useEditQueuedMessage,
   useMarkRunSeen,
+  useAcknowledgeRunAttention,
   usePatchRun,
   useRemoveQueuedMessage,
   useRun,
@@ -28,7 +29,7 @@ import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { useKeyboardInsetVar } from '@/lib/keyboard-inset'
-import { budgetStop, isAwaitingAnswer, isIdleClosed } from '@/lib/attention'
+import { budgetStop, canAcknowledgeWait, isAcknowledgedWait, isAwaitingAnswer, isIdleClosed } from '@/lib/attention'
 import { isUnread } from '@/lib/read-state'
 import { taskIssueUrl, taskPrUrl } from '@/lib/tasks-table'
 import { isHttpUrl } from '@/lib/utils'
@@ -146,6 +147,18 @@ export function TaskThreadRoute() {
     // unchanged must still re-run the receipt once the suppression above has been lifted.
     id,
   ])
+  // Opening an informational wait acknowledges it (#690). One mutation per wait epoch: the guard
+  // ref keys on the epoch, and the record updates with the stamp so `canAcknowledgeWait` flips.
+  const { mutate: acknowledgeAttention } = useAcknowledgeRunAttention()
+  const acknowledged = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const data = run.data
+    if (!data || !canAcknowledgeWait(data)) return
+    const epoch = `${data.id}:${data.waitingSince ?? ''}`
+    if (acknowledged.current === epoch) return
+    acknowledged.current = epoch
+    acknowledgeAttention(data.id)
+  }, [acknowledgeAttention, run.data?.id, run.data?.status, run.data?.waitingSince, run.data?.attentionAcknowledgedAt, run.data?.attentionRequest, run.data?.parked, run.data?.activity])
   // The two feeds can drift: a record update lost on the workspace stream leaves the thread
   // showing Working… over a "run finished" transcript. The transcript is live here, so it
   // arbitrates — a session end with no session after it refetches a record still claiming one.
@@ -584,7 +597,7 @@ export function ThreadView({
         ) : !lifecycleGate && run.status === 'waiting' ? (
           <div data-slot="paused-hint" className={HINT_ROW}>
             <StatusDot tone="pending" pulse />
-            <span className={HINT_TEXT}>The agent is paused, waiting for your reply</span>
+            <span className={HINT_TEXT}>{isAcknowledgedWait(run) ? 'The agent is idle. Reply any time to continue' : 'The agent is paused, waiting for your reply'}</span>
             {/* The other answer to "your turn": not replying at all. It sits beside the hint
                 because that is the moment the choice is made — reply below, or end it here. */}
             <span aria-hidden="true" className="max-sm:hidden">·</span>

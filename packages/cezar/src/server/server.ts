@@ -5729,6 +5729,16 @@ export function createAppParts(deps: ServerDeps) {
       return run ? c.json(run) : c.json({ error: 'not found' }, 404);
     })
 
+    // Opening an informational `waiting` turn acknowledges it (#690): seen, not closed. A question,
+    // park or budget stop is not informational and answers 409.
+    .post('/runs/:id/acknowledge-attention', (c) => {
+      const result = c.get('project').store.acknowledgeAttention(c.req.param('id'));
+      if ('run' in result) return c.json(result.run);
+      return result.error === 'not-found'
+        ? c.json({ error: 'not found' }, 404)
+        : c.json({ error: 'this task is not waiting on an informational turn' }, 409);
+    })
+
     .post('/runs/:id/unread', (c) => {
       // The mark-unread twin (#775) — bodyless like its read counterpart: clearing the
       // receipt is the whole action, so there is nothing to say about it. Sits under

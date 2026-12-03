@@ -5,6 +5,7 @@ import type { StatusDotTone } from '@/components/status-dot'
 import {
   ATTENTION_RANK,
   budgetStop,
+  canAcknowledgeWait,
   closingStepId,
   deriveAttention,
   isIdleClosed,
@@ -375,5 +376,42 @@ describe('parked on an expired login (spec 2026-11-18-inline-account-reconnect)'
     expect(signInAccountKey(parked)).toBe('claude:work')
     expect(signInAccountKey({ ...parked, status: 'running' })).toBeUndefined()
     expect(signInAccountKey(run({ status: 'waiting' }))).toBeUndefined()
+  })
+})
+
+describe('acknowledged informational wait (#690)', () => {
+  const waiting = (over: Partial<RunRecord> = {}) =>
+    run({ status: 'waiting', waitingSince: '2026-07-14T10:00:00.000Z', ...over })
+  const acked = { attentionAcknowledgedAt: '2026-07-14T10:05:00.000Z' }
+
+  it('an unacknowledged wait still needs you', () => {
+    expect(deriveAttention(waiting()).bucket).toBe('waiting')
+    expect(isNeedsYouStatus(waiting())).toBe(true)
+  })
+
+  it('an acknowledged wait is neutral, not a notification, and out of Needs you', () => {
+    const r = waiting(acked)
+    expect(deriveAttention(r)).toMatchObject({ bucket: 'none', tone: 'neutral', pulse: false })
+    expect(wantsAttention(r)).toBe(false)
+    expect(isNeedsYouStatus(r)).toBe(false)
+  })
+
+  it('a stamp older than the current wait is stale, so a new turn asks again', () => {
+    expect(isNeedsYouStatus(waiting({ ...acked, waitingSince: '2026-07-14T11:00:00.000Z' }))).toBe(true)
+  })
+
+  it('a question or a budget stop keeps its signal even with a stamp', () => {
+    const request = { requestId: 'q', questions: [] } as unknown as RunRecord['attentionRequest']
+    expect(deriveAttention(waiting({ ...acked, attentionRequest: request })).bucket).toBe('waiting')
+    expect(isNeedsYouStatus(waiting({ ...acked, attentionRequest: request }))).toBe(true)
+    const over = waiting({ ...acked, costUsd: 3, dispatch: { overBudget: true, budgetUsd: 2 } as RunRecord['dispatch'] })
+    expect(deriveAttention(over).label).toBe('budget reached')
+  })
+
+  it('canAcknowledgeWait is true once per wait and never for questions', () => {
+    expect(canAcknowledgeWait(waiting())).toBe(true)
+    expect(canAcknowledgeWait(waiting(acked))).toBe(false)
+    expect(canAcknowledgeWait(run({ status: 'running' }))).toBe(false)
+    expect(canAcknowledgeWait(waiting({ attentionRequest: { requestId: 'q', questions: [] } as unknown as RunRecord['attentionRequest'] }))).toBe(false)
   })
 })

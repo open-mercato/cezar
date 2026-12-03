@@ -3,6 +3,7 @@ import type { ProviderId, RunRecord } from '@open-mercato/cezar-api-client'
 import {
   budgetStop,
   deriveAttention,
+  isAcknowledgedWait,
   isAwaitingAnswer,
   isIdleClosed,
   signInAccountKey,
@@ -84,6 +85,7 @@ export function needsYouReason(run: RunRecord): NeedsYouReason | undefined {
   if (run.worktreeLifecycle?.needsAttention) return 'lifecycle'
   if (isAwaitingAnswer(run)) return 'question'
   if (run.status === 'review') return 'review'
+  if (isAcknowledgedWait(run)) return undefined
   if (run.status === 'waiting') return budgetStop(run) ? 'budget' : 'waiting'
   // A scheduled resume asks for nothing; an idle close is an outcome (#690), not a gate.
   if (run.status === 'failed' && !run.autoResumeAt && !isIdleClosed(run)) return 'failed'

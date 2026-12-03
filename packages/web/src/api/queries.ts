@@ -100,6 +100,7 @@ import {
   applySkillsUpdate,
   getWorktrees,
   editQueuedMessage,
+  acknowledgeRunAttention,
   markRunSeen,
   markRunUnseen,
   patchRun,
@@ -2252,6 +2253,24 @@ export function useMarkRunSeen() {
       queryClient.setQueryData<RunRecord>(queryKeys.runs.detail(updated.id), (current) =>
         current ? stampReceipt(current) : updated,
       )
+      invalidateRunsIndex(queryClient)
+    },
+  })
+}
+
+/**
+ * Acknowledge an informational wait (#690): `POST /api/runs/:id/acknowledge-attention`. Takes only
+ * the stamp out of the answer for the same stale-snapshot reason as `useMarkRunSeen`.
+ */
+export function useAcknowledgeRunAttention() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => acknowledgeRunAttention(id),
+    onSuccess: (updated) => {
+      const stamp = (run: RunRecord): RunRecord =>
+        run.id === updated.id ? { ...run, attentionAcknowledgedAt: updated.attentionAcknowledgedAt } : run
+      queryClient.setQueryData<RunRecord[]>(queryKeys.runs.list(), (list) => list?.map(stamp))
+      queryClient.setQueryData<RunRecord>(queryKeys.runs.detail(updated.id), (current) => (current ? stamp(current) : updated))
       invalidateRunsIndex(queryClient)
     },
   })

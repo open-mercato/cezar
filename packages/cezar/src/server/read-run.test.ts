@@ -118,3 +118,55 @@ describe('read receipts (#unread-done-items)', () => {
     });
   });
 });
+
+describe('acknowledge-attention (#690)', () => {
+  let repoRoot: string;
+  let store: RunStore;
+  let app: Hono;
+
+  beforeEach(() => {
+    repoRoot = mkdtempSync(join(tmpdir(), 'cez-ack-'));
+    store = RunStore.open(join(repoRoot, '.ai/cezar'));
+    app = createApp({ repoRoot, store, manager: {} as unknown as RunManager, version: '0.0.0-test' });
+  });
+  afterEach(() => {
+    store.flush();
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  const post = (id: string) => apiRequest(app, `/api/v1/runs/${id}/acknowledge-attention`, { method: 'POST' });
+  const waiting = (patch: Partial<RunRecord> = {}): string => {
+    const run = store.createRun({ title: 't', workflow: 'quick-task', task: 't', steps: [] });
+    store.updateRun(run.id, { status: 'waiting', ...patch });
+    return run.id;
+  };
+
+  it('stamps an informational wait, persists it and keeps it waiting', async () => {
+    const id = waiting();
+    const res = await post(id);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as RunRecord;
+    expect(body.status).toBe('waiting');
+    expect(body.attentionAcknowledgedAt).toBeDefined();
+    expect(store.getRun(id)?.attentionAcknowledgedAt).toBe(body.attentionAcknowledgedAt);
+    // idempotent: a second open does not re-stamp
+    expect(((await (await post(id)).json()) as RunRecord).attentionAcknowledgedAt).toBe(body.attentionAcknowledgedAt);
+  });
+
+  it('404s an unknown id and 409s a run that is not an informational wait', async () => {
+    expect((await post('nope')).status).toBe(404);
+    const running = store.createRun({ title: 't', workflow: 'quick-task', task: 't', steps: [] });
+    expect((await post(running.id)).status).toBe(409);
+    expect((await post(waiting({ askParked: true }))).status).toBe(409);
+    expect((await post(waiting({ parked: { kind: 'auth', provider: 'claude', profileId: 'p' } as never }))).status).toBe(409);
+  });
+
+  it('is retired when the wait ends and does not survive a new wait epoch', async () => {
+    const id = waiting();
+    await post(id);
+    store.updateRun(id, { status: 'running' });
+    expect(store.getRun(id)?.attentionAcknowledgedAt).toBeUndefined();
+    store.updateRun(id, { status: 'waiting' });
+    expect(store.getRun(id)?.attentionAcknowledgedAt).toBeUndefined();
+  });
+});
