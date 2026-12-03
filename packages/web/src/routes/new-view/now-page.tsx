@@ -1,7 +1,7 @@
 import type { AttentionItem, ManagerSummary, ProviderId, RunIndexEntry } from '@open-mercato/cezar-api-client'
 import { CheckIcon, ChevronRightIcon, FilterIcon, InboxIcon, RepeatIcon } from 'lucide-react'
 import * as React from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import { useAttention } from '@/api/attention'
 import { useRunsIndex } from '@/api/queries'
@@ -19,17 +19,15 @@ import { ActiveAgentInfo } from '@/routes/manager/manager-agent-chain'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AttentionRow } from '@/routes/now/now-attention'
-import { itemHref } from '@/routes/now/now-attention-model'
 import { ProbablyDoneGroup, SwipeRow } from '@/routes/now/now-triage'
 import { isHidden, itemTarget, shortLabel } from '@/routes/now/now-triage-model'
 import { useNeedsYouActions } from '@/routes/now/use-needs-you-actions'
 
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
-import { NEW_VIEW_NOW, newViewFromClassic, routinesPath, workspaceSettingsPath } from './paths'
+import { NowDecisionRow } from './now-decision-row'
+import { NOW_SCOPE_PARAM, isNowManagerDecision, nowDecisionFocusKey, nowItemHref } from './now-decision-target'
+import { routinesPath, workspaceSettingsPath } from './paths'
 import { isFailingRoutine, placeOf, placeTasks, useWorkspaceIndex, type TaskPlace } from './workspace-index'
-
-/** `?ws=<id>`: Now narrowed to one workspace (prototype `nowScope`, "Only Delivery · all"). */
-export const NOW_SCOPE_PARAM = 'ws'
 
 export interface NowEntry {
   item: AttentionItem
@@ -41,25 +39,16 @@ export interface NowEntry {
  * workspace. Sign-ins and backup accounts first (they block everything behind them), then the
  * attention list's questions, merges and failed tasks, then routines whose last run failed.
  */
-/**
- * Now's rows name Classic's targets (`itemHref`); here they open the new view's counterpart. A
- * workspace chat item with no card of its own is answered right here, on Now for that workspace.
- */
-export function newViewHref(classic: string): string {
-  const url = new URL(classic, 'http://x')
-  const chat = /^\/manager\/([^/]+)$/.exec(url.pathname)
-  if (chat?.[1] && chat[1] !== 'approvals' && chat[1] !== 'new') return `${NEW_VIEW_NOW}?ws=${chat[1]}`
-  return newViewFromClassic(url.pathname, null, url.search, url.hash) ?? classic
-}
-
 export function NowPage() {
   const [search, setSearch] = useSearchParams()
+  const location = useLocation()
   const index = useWorkspaceIndex({ routines: true })
   const attention = useAttention()
   const runsIndex = useRunsIndex()
   const { attentionActions, triage, pendingQuestions, referenceProjects, stopDialog } = useNeedsYouActions()
   const phone = useNewViewPhone()
   const scopeId = search.get(NOW_SCOPE_PARAM) ?? undefined
+  const focusKey = nowDecisionFocusKey(location.hash)
   const scope = index.workspaces.find((workspace) => workspace.id === scopeId)
   const setScope = (id: string | undefined) => {
     const next = new URLSearchParams(search)
@@ -88,6 +77,15 @@ export function NowPage() {
   const shown = entries.filter((entry) => inScope(entry.place.workspace))
   const live = shown.filter((entry) => !entry.item.settled)
   const settled = shown.filter((entry) => entry.item.settled)
+  const renderAttention = (entry: NowEntry, hint = false) => {
+    const { item } = entry
+    const row = phone
+      ? <SwipeRow key={item.key} grip={false} target={itemTarget(item)} actions={triage} hint={hint}><PhoneAttentionRow entry={entry} /></SwipeRow>
+      : <AttentionRow key={item.key} item={item} href={nowItemHref(item)} actions={attentionActions} triage={triage} source={sourceOf(entry)} hint={hint} />
+    return isNowManagerDecision(item)
+      ? <NowDecisionRow key={item.key} itemKey={item.key} focusNavigation={scopeId === item.managerId && focusKey === item.key ? location.key : null}>{row}</NowDecisionRow>
+      : row
+  }
   const signIns = signInGroups(runs ?? [], places).filter((group) => group.workspaces.some(inScope) || (!scope && group.workspaces.length === 0))
   const onBackup = index.workspaces.filter((workspace) => workspace.activeAgent && inScope(workspace))
   const failing = index.workspaces
@@ -144,13 +142,7 @@ export function NowPage() {
             </ul>
           ) : null}
           {onBackup.map((workspace) => <BackupRow key={workspace.id} workspace={workspace} phone={phone} />)}
-          {live.map((entry, position) => phone ? (
-            <SwipeRow grip={false} key={entry.item.key} target={itemTarget(entry.item)} actions={triage} hint={position === 0}>
-              <PhoneAttentionRow entry={entry} />
-            </SwipeRow>
-          ) : (
-            <AttentionRow key={entry.item.key} item={entry.item} href={newViewHref(itemHref(entry.item))} actions={attentionActions} triage={triage} source={sourceOf(entry)} hint={position === 0} />
-          ))}
+          {live.map((entry, position) => renderAttention(entry, position === 0))}
           {failing.map(({ workspace, routine }) => phone ? (
             <PhoneRow
               key={`${workspace.id}:${routine.id}`}
@@ -188,10 +180,12 @@ export function NowPage() {
               {scope ? `${scope.name} keeps working; anything that needs you lands here.` : 'Your workspaces keep working; anything that needs you lands here.'}
             </p>
           ) : null}
-          <ProbablyDoneGroup count={settled.length} onDismissAll={() => triage.dismissAll(settled.map((entry) => itemTarget(entry.item, shortLabel(entry.item.title))))}>
-            {settled.map((entry) => phone
-              ? <SwipeRow grip={false} key={entry.item.key} target={itemTarget(entry.item)} actions={triage}><PhoneAttentionRow entry={entry} /></SwipeRow>
-              : <AttentionRow key={entry.item.key} item={entry.item} href={newViewHref(itemHref(entry.item))} actions={attentionActions} triage={triage} source={sourceOf(entry)} />)}
+          <ProbablyDoneGroup
+            count={settled.length}
+            reveal={settled.some(({ item }) => item.key === focusKey && item.managerId === scopeId) ? location.key : undefined}
+            onDismissAll={() => triage.dismissAll(settled.map((entry) => itemTarget(entry.item, shortLabel(entry.item.title))))}
+          >
+            {settled.map((entry) => renderAttention(entry))}
           </ProbablyDoneGroup>
         </div>
       </LiveNowProvider>
@@ -276,7 +270,7 @@ export function PhoneAttentionRow({ entry }: { entry: NowEntry }) {
   return (
     <PhoneRow
       slot="now-attention-row"
-      to={newViewHref(itemHref(item))}
+      to={nowItemHref(item)}
       workspace={place.workspace}
       muted={item.settled !== undefined}
       kicker={<><b>{who}</b> {item.kind === 'failed' ? 'failed' : 'asks'}{workspaceName ? ` · ${workspaceName}` : ''}</>}

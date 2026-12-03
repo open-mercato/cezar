@@ -214,8 +214,16 @@ export function SettledReason({ settled }: { settled: AttentionSettled }) {
 }
 
 /** The collapsed group under Needs you: listed, never counted, one click from gone. */
-export function ProbablyDoneGroup({ count, onDismissAll, children }: { count: number; onDismissAll: () => void; children: React.ReactNode }) {
-  const [open, setOpen] = React.useState(false)
+export function ProbablyDoneGroup({ count, onDismissAll, children, reveal }: {
+  count: number
+  onDismissAll: () => void
+  children: React.ReactNode
+  reveal?: string | undefined
+}) {
+  const [open, setOpen] = React.useState(reveal !== undefined)
+  React.useEffect(() => {
+    if (reveal !== undefined) setOpen(true)
+  }, [reveal])
   if (count === 0) return null
   return (
     <Collapsible open={open} onOpenChange={setOpen} data-slot="now-probably-done" className="mt-1.5 rounded-[10px] border border-dashed border-border">
