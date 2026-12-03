@@ -1,0 +1,103 @@
+import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type RefObject, type TouchEvent } from 'react'
+
+/**
+ * Which question of the stack the reply line shows. Prev/next wrap at the ends; moving on keeps a
+ * question in the stack, answering it removes it and the one after it slides into its place.
+ */
+export function useQuestionCursor<T extends { id: string }>(items: readonly T[], resetKey?: string) {
+  const [at, setAt] = useState<{ id: string | undefined; index: number }>({ id: undefined, index: 0 })
+  const [key, setKey] = useState(resetKey)
+  let cursor = at
+  if (key !== resetKey) {
+    cursor = { id: undefined, index: 0 }
+    setKey(resetKey)
+    setAt(cursor)
+  }
+  const found = cursor.id === undefined ? -1 : items.findIndex((item) => item.id === cursor.id)
+  // Gone (answered): the next one takes its place; past the end, back to the first.
+  const index = items.length === 0 ? 0 : found >= 0 ? found : cursor.index < items.length ? cursor.index : 0
+  const current = items[index]
+  const go = (step: 1 | -1) => {
+    if (items.length < 2) return
+    const next = (index + step + items.length) % items.length
+    setAt({ id: items[next]?.id, index: next })
+  }
+  return { current, index, prev: () => go(-1), next: () => go(1) }
+}
+
+const TEXT_INPUT = /^(?:text|search|email|url|tel|password|number|)$/
+/** Arrow keys that already mean something where focus is: text, pickers, menus, tabs. */
+function arrowsTaken(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true
+  if (target instanceof HTMLInputElement && (TEXT_INPUT.test(target.type) || target.type === 'range' || target.type === 'radio')) return true
+  return target.closest('[role=radiogroup],[role=radio],[role=listbox],[role=menu],[role=menubar],[role=tablist],[role=slider],[role=grid],[role=tree],[role=combobox],[role=dialog]') !== null
+}
+
+/**
+ * ArrowLeft/ArrowRight move through the stack, only while nothing is typed in the reply line and
+ * focus is not in a text field (or anything else the arrows already drive).
+ */
+export function useQuestionKeys(box: RefObject<HTMLElement | null>, enabled: boolean, prev: () => void, next: () => void) {
+  const latest = useRef({ prev, next })
+  latest.current = { prev, next }
+  useEffect(() => {
+    if (!enabled) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (arrowsTaken(event.target)) return
+      const typed = [...(box.current?.querySelectorAll('textarea, input[type=text], input:not([type])') ?? [])]
+        .some((field) => (field as HTMLTextAreaElement | HTMLInputElement).value.trim() !== '')
+      if (typed) return
+      event.preventDefault()
+      if (event.key === 'ArrowLeft') latest.current.prev()
+      else latest.current.next()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [box, enabled])
+}
+
+const SWIPE_PX = 56
+
+/** A horizontal swipe on the reply line (phone): left is the next question, right the previous. */
+export function useQuestionSwipe(enabled: boolean, prev: () => void, next: () => void) {
+  const start = useRef<{ x: number; y: number } | null>(null)
+  if (!enabled) return {}
+  return {
+    onTouchStart: (event: TouchEvent) => {
+      const touch = event.touches[0]
+      // A text field keeps its own swipes (selection, caret).
+      start.current = touch && event.touches.length === 1 && !arrowsTaken(event.target) ? { x: touch.clientX, y: touch.clientY } : null
+    },
+    onTouchEnd: (event: TouchEvent) => {
+      const from = start.current
+      start.current = null
+      const touch = event.changedTouches[0]
+      if (!from || !touch) return
+      const dx = touch.clientX - from.x
+      const dy = touch.clientY - from.y
+      if (Math.abs(dx) < SWIPE_PX || Math.abs(dx) < Math.abs(dy) * 1.5) return
+      if (dx < 0) next()
+      else prev()
+    },
+  }
+}
+
+const ARROW = 'inline-flex size-5 shrink-0 items-center justify-center rounded text-soft-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-8'
+
+/** The quiet ‹ › beside "N of M". */
+export function QuestionNav({ onPrev, onNext }: { onPrev: () => void; onNext: () => void }) {
+  return (
+    <span data-slot="question-nav" className="inline-flex shrink-0 items-center">
+      <button type="button" data-slot="question-prev" aria-label="Previous question" title="Previous question (←)" className={ARROW} onClick={onPrev}>
+        <ChevronLeftIcon aria-hidden="true" className="size-3.5" />
+      </button>
+      <button type="button" data-slot="question-next" aria-label="Next question" title="Next question (→)" className={ARROW} onClick={onNext}>
+        <ChevronRightIcon aria-hidden="true" className="size-3.5" />
+      </button>
+    </span>
+  )
+}

@@ -15,6 +15,7 @@ import type { DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import type { AttachmentEntry, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
+import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
 import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
 import { goalPath, newViewTaskPath } from './paths'
 
@@ -114,15 +115,30 @@ export function FindReply({ text, found, workspaceId }: { text: string; found: F
 }
 
 /** The reply line while a proposal is open (prototype `responseArea`): its question, why, and the picks. */
-function ProposalReplyLine({ card, onPick, onSend }: { card: GoalProposalCard; onPick: (pick: GoalProposalPick) => Promise<unknown>; onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown> }) {
+function ProposalReplyLine({ card, position, total, onPrev, onNext, onPick, onSend }: {
+  card: GoalProposalCard
+  position: number
+  total: number
+  onPrev: () => void
+  onNext: () => void
+  onPick: (pick: GoalProposalPick) => Promise<unknown>
+  onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
+}) {
   const [busy, setBusy] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  const canMove = total > 1
+  useQuestionKeys(box, canMove, onPrev, onNext)
+  const swipe = useQuestionSwipe(canMove, onPrev, onNext)
   const pick = (choice: GoalProposalPick) => {
     setBusy(true)
     void onPick(choice).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
   }
   return (
-    <div data-slot="wc-proposal" data-kind={card.action.proposalKind} className="flex flex-col rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
-      <p className="mb-[3px] text-label text-soft-foreground">{goalProposalLabel(card.action)}</p>
+    <div ref={box} {...swipe} data-slot="wc-proposal" data-kind={card.action.proposalKind} className="flex flex-col rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
+      <div className="mb-[3px] flex min-w-0 items-center gap-1">
+        <p data-slot="wc-proposal-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{goalProposalLabel(card.action)}{canMove ? ` · ${position} of ${total}` : ''}</p>
+        {canMove ? <QuestionNav onPrev={onPrev} onNext={onNext} /> : null}
+      </div>
       <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{goalProposalQuestion(card.action)}</p>
       {card.reason ? <p className="mb-[7px] text-ui leading-normal text-muted-foreground max-md:text-ui">{card.reason}</p> : null}
       <div className="mb-2.5 flex flex-wrap items-center gap-2">
@@ -181,14 +197,16 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const { messages, isLoading } = useManagerChat(workspace.id)
   const box = useRef<HTMLDivElement>(null)
   const origin = useMemo(() => ({ id: workspace.id, name: workspace.name }), [workspace.id, workspace.name])
-  // One question at a time in the reply line: the oldest open proposal.
-  const open = messages.find((message): message is GoalProposalCard => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running'))
+  // One question at a time in the reply line, oldest first; ‹ › move through the open ones.
+  const proposals = useMemo(() => messages.filter((message): message is GoalProposalCard => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running')), [messages])
+  const cursor = useQuestionCursor(proposals, workspace.id)
+  const open = cursor.current
   // A settled proposal is told by its outcome line; an open one sits in the reply line.
   const stream = useMemo(() => messages.filter((message) => !isGoalProposal(message)), [messages])
   // Your unsent words keep the reply box: a proposal waits behind them until it is empty (user, 3 Dec).
-  const chat = useChatComposer(chatDraftKey.workspace(workspace.id), open?.id)
+  const chat = useChatComposer(chatDraftKey.workspace(workspace.id), proposals[0]?.id)
   const { hold } = chat
-  const waiting = messages.filter((message) => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running')).length
+  const waiting = proposals.length
 
   const refresh = useCallback(() => Promise.allSettled([
     refreshManagerChat(queryClient, workspace.id),
@@ -240,7 +258,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
       <div className="mx-auto w-full max-w-[860px] px-4 pt-2 pb-4 md:px-6" data-slot="wc-reply">
         {open && !hold.held ? (
           <>
-            <ProposalReplyLine key={open.id} card={open} onPick={pick(open)} onSend={send} />
+            <ProposalReplyLine key={open.id} card={open} position={cursor.index + 1} total={proposals.length} onPrev={cursor.prev} onNext={cursor.next} onPick={pick(open)} onSend={send} />
             {hold.peeking ? <BackToDraft onBack={hold.back} /> : null}
           </>
         ) : (

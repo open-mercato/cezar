@@ -110,6 +110,21 @@ describe('the workspace chat page', () => {
     await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'quick-task' }))
   })
 
+  it('question-nav-workspace: ‹ › and ←/→ move through open proposals; an answered one leaves the stack', () => {
+    const second = proposal(3, 'u1', { action: { type: 'goal-proposal', proposalKind: 'quick-task', sourceMessageId: 'u1', title: 'Bump the widget lib' } })
+    const chat = renderChat([user('u1', 1, 'Two things.'), proposal(2, 'u1'), second])
+    const label = () => document.querySelector('[data-slot="wc-proposal-label"]')?.textContent
+    expect(label()).toBe('Where this goes · 1 of 2')
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
+    expect(label()).toBe('Where this goes · 2 of 2')
+    fireEvent.keyDown(document.body, { key: 'ArrowRight' })
+    expect(label()).toBe('Where this goes · 1 of 2')
+    fireEvent.click(screen.getByRole('button', { name: 'Previous question' }))
+    chat.rerenderWith([user('u1', 1, 'Two things.'), proposal(2, 'u1'), { ...second, status: 'done', result: 'Started as a quick task' } as ManagerMessage])
+    expect(label()).toBe('Where this goes')
+    expect(screen.queryByRole('button', { name: 'Next question' })).toBeNull()
+  })
+
   it('“Keep it open” rejects a done proposal (#uc=wcj-shipped)', async () => {
     renderChat([user('u1', 1, 'Checkout shipped.'), proposal(2, 'u1', { action: { type: 'goal-proposal', proposalKind: 'complete-goal', sourceMessageId: 'u1', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'Ship the checkout redesign' } })])
     expect(screen.getByText('Mark “Ship the checkout redesign” as done?')).toBeTruthy()

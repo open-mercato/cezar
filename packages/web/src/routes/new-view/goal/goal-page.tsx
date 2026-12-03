@@ -51,6 +51,7 @@ import { GoalRoutines } from './goal-routines'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
 import { AskedLine, GoalReplyLine } from './goal-reply-line'
+import { useQuestionCursor } from './question-nav'
 import { GoalChecklistSection } from './goal-checklist-section'
 import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask, useGoalTasks } from './goal-tasks'
 import { GoalWhatsLeftControl } from './goal-whats-left'
@@ -302,6 +303,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const shown = compact ? decisions.filter((decision) => !isMergeDecision(decision)) : decisions
   // Your unsent words keep the reply box: a question waits behind them until it is empty (user, 3 Dec).
   const chat = useChatComposer(chatDraftKey.goal(manager.id, goalId), shown[0]?.id)
+  // The question in the reply line: ‹ › move through the stack, an answer drops it (#2616).
+  const cursor = useQuestionCursor(shown, goalId)
+  const replying = cursor.current
   const { hold } = chat
 
   if (detail.isPending) return <ScreenLoading label="Loading goal…" />
@@ -626,7 +630,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 <AllTasksView tasks={tasks} initialFilter={allTasksFilter} mergeLinks={mergeLinks} onClose={() => setAllTasks(false)} />
               </div>
             ) : (
-              <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !hold.held ? shown[0]?.id : undefined} held={!done && hold.held} />
+              <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !hold.held ? replying?.id : undefined} held={!done && hold.held} />
             )}
             {openMerge && (openTask || allTasks) ? (
               <div className="mx-auto w-full max-w-[860px] px-3 pt-2 md:px-6">
@@ -636,19 +640,21 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             {/* An open task has its own composer: writing there reaches the task (scenario `goalchat`). */}
             <div className={cn('mx-auto flex min-h-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
               <GoalHandoffs goal={goal} />
-              {!done && shown[0] && !hold.held ? (
+              {!done && replying && !hold.held ? (
                 <GoalReplyLine
-                  key={shown[0].id}
-                  decision={shown[0]}
-                  position={answered + 1}
+                  key={replying.id}
+                  decision={replying}
+                  position={answered + cursor.index + 1}
                   total={answered + shown.length}
+                  onPrev={cursor.prev}
+                  onNext={cursor.next}
                   tasks={tasks}
                   ownerId={manager.id}
                   onDecide={decide}
                   onAnswerSplit={answerSplit}
                   onAnswerAsk={answerAsk}
                   onSkipAsk={skipAsk}
-                  onSend={(text) => sendToGoal(text, shown[0])}
+                  onSend={(text) => sendToGoal(text, replying)}
                 />
               ) : (
                 <GoalReplyBox

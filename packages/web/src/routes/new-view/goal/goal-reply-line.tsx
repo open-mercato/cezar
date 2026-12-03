@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
-import { useContext, useMemo, useState, type ReactNode } from 'react'
+import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { cn } from '@/lib/utils'
@@ -24,6 +24,7 @@ import type { GoalTask, SplitAnswer } from './goal-data'
 import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDraftsCard, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
 import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
+import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
@@ -372,10 +373,13 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
-export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend }: {
+export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext }: {
   decision: Decision
   position: number
   total: number
+  /** Move through the open questions (‹ ›, ←/→, a swipe); moving on keeps this one open. */
+  onPrev?: (() => void) | undefined
+  onNext?: (() => void) | undefined
   tasks: readonly GoalTask[]
   /** The workspace whose question this is: the options form keeps its picks under it. */
   ownerId: string
@@ -390,6 +394,12 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
 }) {
   const scope = useContext(GoalScopeContext)
   const label = `${replyLabel(decision)}${total > 1 ? ` · ${position} of ${total}` : ''}`
+  const box = useRef<HTMLDivElement>(null)
+  const canMove = Boolean(onPrev && onNext) && total > 1
+  const prev = () => onPrev?.()
+  const next = () => onNext?.()
+  useQuestionKeys(box, canMove, prev, next)
+  const swipe = useQuestionSwipe(canMove, prev, next)
   let sub: ReactNode = null
   let question: ReactNode = null
   let evidence: ReactNode = null
@@ -444,9 +454,12 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   // stream gives way) and its actions stay in a sticky footer; any other card keeps the 60dvh cap.
   const publish = decision.kind === 'assistant' && Boolean(decision.ask?.preview?.items?.length)
   const body = (
-    <div data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className={cn('flex min-h-0 flex-col overflow-y-auto overscroll-contain rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5', !publish && 'max-h-[60dvh] has-[[data-publish-card]]:max-h-none')}>
+    <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className={cn('flex min-h-0 flex-col overflow-y-auto overscroll-contain rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5', !publish && 'max-h-[60dvh] has-[[data-publish-card]]:max-h-none')}>
       <div className="mb-[3px] flex items-center justify-between gap-2.5">
-        <p className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
+        <div className="flex min-w-0 items-center gap-1">
+          <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
+          {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
+        </div>
         {/* Top right, a quiet way to the switch, never a one-click off (user, 2 Dec); a phone shortens it. */}
         {scope && decision.kind === 'action' && decision.action.type === 'merge-pr' ? (
           <Link to={`${workspaceSettingsPath(scope.workspaceId)}#merges`} aria-label="Stop proposing merges…" title="Stop proposing merges: workspace settings › Propose merges" data-slot="goal-reply-merge-settings" className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label font-normal text-soft-foreground underline-offset-2 hover:text-foreground hover:underline">
