@@ -1,35 +1,18 @@
 import { MessageCircleQuestionIcon, PencilLineIcon } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+
+import type { AttachmentEntry } from '@open-mercato/cezar-api-client'
+
+import { chatDraftKey, readChatAttachments, readChatDraft, writeChatAttachments, writeChatDraft } from '@/lib/chat-drafts'
+
+import type { PendingAttachment } from './composer-attachments'
 
 /**
- * A chat's unsent reply, kept per chat in this browser, and the questions it holds back (user,
- * 3 Dec): while the reply box has text, an incoming question never takes its place; it waits
- * behind a quiet hint until the box is empty (sent or cleared), or the hint opens it early.
+ * A chat's unsent reply and the questions it holds back (user, 3 Dec): while the reply box has text
+ * or attachments, or its message is still on the way, an incoming question never takes its place; it
+ * waits behind a quiet hint until the box is empty (sent or cleared), or the hint opens it early.
  */
-const PREFIX = 'cez-chat-draft:'
-
-export const chatDraftKey = {
-  goal: (workspaceId: string, goalId: string) => `goal:${workspaceId}:${goalId}`,
-  workspace: (workspaceId: string) => `workspace:${workspaceId}`,
-  manager: (managerId: string) => `manager:${managerId}`,
-}
-
-export function readChatDraft(key: string): string {
-  try {
-    return localStorage.getItem(PREFIX + key) ?? ''
-  } catch {
-    return ''
-  }
-}
-
-export function writeChatDraft(key: string, text: string): void {
-  try {
-    if (text === '') localStorage.removeItem(PREFIX + key)
-    else localStorage.setItem(PREFIX + key, text)
-  } catch {
-    // Private mode or a full disk: the draft lasts as long as the page.
-  }
-}
+export { chatDraftKey, readChatDraft, writeChatDraft }
 
 /** The draft for one chat: restored on mount and on a chat switch, written on every edit, empty once sent. */
 export function useChatDraft(key: string): [string, (text: string) => void] {
@@ -44,14 +27,53 @@ export function useChatDraft(key: string): [string, (text: string) => void] {
   return [current.text, setText]
 }
 
+/** The same for the chat's attachments, held for the tab only. */
+function useChatAttachments(key: string): [PendingAttachment[], (images: PendingAttachment[]) => void] {
+  const [state, setState] = useState(() => ({ key, images: readChatAttachments(key) }))
+  const current = state.key === key ? state : { key, images: readChatAttachments(key) }
+  if (current !== state) setState(current)
+  const setImages = useCallback((images: PendingAttachment[]) => {
+    writeChatAttachments(key, images)
+    setState({ key, images })
+  }, [key])
+  return [current.images, setImages]
+}
+
+/** How long an emptied box keeps holding: a select-all and delete mid-edit must not swap the question in. */
+export const HOLD_RELEASE_MS = 1500
+
+/** What the reply box holds: its text, how many attachments, and whether its message is still sending. */
+export interface DraftPresence { text: string; attachments?: number; sending?: boolean }
+
 /**
  * Whether the open question waits behind the draft. `peekId` is the question the hint opened early:
- * it shows despite the draft, and once it closes the draft comes back in its place.
+ * it shows despite the draft, and once it closes the draft comes back in its place. A box emptied by
+ * hand lets go only after `HOLD_RELEASE_MS`; one emptied by a send holds until the send settles.
  */
-export function useHeldQuestions(draft: string, questionId: string | undefined) {
+export function useHeldQuestions(draft: string | DraftPresence, questionId: string | undefined) {
+  const presence = typeof draft === 'string' ? { text: draft } : draft
+  const typed = presence.text.trim() !== '' || (presence.attachments ?? 0) > 0
+  const sending = presence.sending === true
   const [peekId, setPeekId] = useState<string | undefined>(undefined)
-  const held = questionId !== undefined && draft.trim() !== '' && peekId !== questionId
-  const peeking = questionId !== undefined && peekId === questionId && draft.trim() !== ''
+  const [seen, setSeen] = useState({ typed, sending, lingerUntil: 0 })
+  let current = seen
+  if (seen.typed !== typed || seen.sending !== sending) {
+    // Emptied by hand (not by a send that just settled): keep holding a moment.
+    const byHand = seen.typed && !typed && !sending && !seen.sending
+    current = { typed, sending, lingerUntil: byHand ? Date.now() + HOLD_RELEASE_MS : typed || sending ? 0 : seen.lingerUntil }
+    setSeen(current)
+  }
+  const [, wake] = useState(0)
+  const lingerUntil = current.lingerUntil
+  useEffect(() => {
+    const left = lingerUntil - Date.now()
+    if (left <= 0) return
+    const timer = setTimeout(() => wake((tick) => tick + 1), left)
+    return () => clearTimeout(timer)
+  }, [lingerUntil])
+  const present = typed || sending || lingerUntil > Date.now()
+  const held = questionId !== undefined && present && peekId !== questionId
+  const peeking = questionId !== undefined && peekId === questionId && (typed || sending)
   return {
     held,
     peeking,
@@ -59,6 +81,36 @@ export function useHeldQuestions(draft: string, questionId: string | undefined) 
     back: () => setPeekId(undefined),
   }
 }
+
+/**
+ * Everything a chat's reply box keeps per chat: its text and attachments, whether its message is
+ * still sending, and the questions held behind them. Spread `composer` onto the Composer and key it on
+ * `key`: a send that fails after a chat switch then restores into the chat it came from.
+ */
+export function useChatComposer(key: string, questionId: string | undefined) {
+  const [text, setText] = useChatDraft(key)
+  const [images, setImages] = useChatAttachments(key)
+  const [sendingKeys, setSendingKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const hold = useHeldQuestions({ text, attachments: images.length, sending: sendingKeys.has(key) }, questionId)
+  const track = useCallback((send: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>) =>
+    (body: string, attachments: AttachmentEntry[]) => {
+      setSendingKeys((prev) => new Set(prev).add(key))
+      return send(body, attachments).finally(() => setSendingKeys((prev) => {
+        const next = new Set(prev)
+        next.delete(key)
+        return next
+      }))
+    }, [key])
+  return {
+    key,
+    hold,
+    track,
+    composer: { value: text, onValueChange: setText, images, onImagesChange: setImages },
+  }
+}
+
+/** What a chat's Composer is bound to: its text and attachments, per chat. */
+export type ChatComposerBinding = ReturnType<typeof useChatComposer>['composer']
 
 const HINT = 'inline-flex items-center gap-1.5 self-start rounded px-1 text-meta text-soft-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11'
 

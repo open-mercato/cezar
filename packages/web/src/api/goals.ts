@@ -42,6 +42,8 @@ import {
 } from '@open-mercato/cezar-api-client'
 import { useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query'
 
+import { forgetGoalDrafts } from '@/lib/chat-drafts'
+
 import { cez, unwrap } from './client'
 
 export {
@@ -131,10 +133,13 @@ export async function updateGoal(
 }
 
 export async function deleteGoal(managerId: string, goalId: string): Promise<{ ok: true }> {
-  return unwrap(
+  const deleted = unwrap(
     await managers()[':id'].goals[':goalId'].$delete({ param: goalParam(managerId, goalId) }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}`),
   )
+  // Its unsent reply goes with it.
+  forgetGoalDrafts(managerId, goalId)
+  return deleted
 }
 
 export async function markGoalDone(

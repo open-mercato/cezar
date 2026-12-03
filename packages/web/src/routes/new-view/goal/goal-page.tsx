@@ -9,7 +9,7 @@ import { managerKeys, sendManagerMessage } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { dismissQuestion } from '@/api/questions'
 import { CenteredState } from '@/components/centered-state'
-import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatDraft, useHeldQuestions } from '@/components/composer/held-draft'
+import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { ScreenLoading } from '@/components/loading-state'
@@ -295,8 +295,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const compact = Boolean(openTask) || allTasks
   const shown = compact ? decisions.filter((decision) => !isMergeDecision(decision)) : decisions
   // Your unsent words keep the reply box: a question waits behind them until it is empty (user, 3 Dec).
-  const [draft, setDraft] = useChatDraft(chatDraftKey.goal(manager.id, goalId))
-  const hold = useHeldQuestions(draft, shown[0]?.id)
+  const chat = useChatComposer(chatDraftKey.goal(manager.id, goalId), shown[0]?.id)
+  const { hold } = chat
 
   if (detail.isPending) return <ScreenLoading label="Loading goal…" />
   if (detail.isError && !(detail.error instanceof ApiError && detail.error.status === 404)) {
@@ -628,12 +628,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 />
               ) : (
                 <GoalReplyBox
+                  key={chat.key}
                   goal={goal}
                   decisions={shown}
-                  draft={draft}
-                  onDraftChange={setDraft}
+                  composer={chat.composer}
                   held={hold.held ? <HeldQuestionsHint count={shown.length} onOpen={hold.open} /> : null}
-                  onSend={(text, attachments) => sendToGoal(text, undefined, undefined, attachments)}
+                  onSend={chat.track((text, attachments) => sendToGoal(text, undefined, undefined, attachments))}
                   onReopen={startReopen}
                 />
               )}

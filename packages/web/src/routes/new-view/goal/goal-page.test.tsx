@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   moveTask: vi.fn(),
   moveToWorkspace: vi.fn(),
   decisions: [] as unknown[],
+  send: vi.fn(async (): Promise<unknown> => ({})),
 }))
 
 const goal = { id: 'g1', title: 'Ship it', status: 'active', kind: 'one-off', routineRefs: [], effectiveMergeProposals: 'card' } as unknown as GoalSummary
@@ -34,7 +35,7 @@ vi.mock('./goal-data', async (importOriginal) => ({
   useGoalList: () => ({ goals: [goal, otherGoal], available: true, loading: false, error: null }),
   useGoalDetail: () => ({ isPending: false, isError: false, data: { goal, tasks } }),
   useGoalMessages: () => ({ data: [] }),
-  useSendGoalMessage: () => ({ mutateAsync: vi.fn() }),
+  useSendGoalMessage: () => ({ mutateAsync: mocks.send }),
   useGoalDecide: () => vi.fn(),
   useMarkGoalDone: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateGoal: () => ({ mutate: mocks.updateGoal, isPending: false }),
@@ -45,10 +46,18 @@ vi.mock('./goal-data', async (importOriginal) => ({
 }))
 vi.mock('./goal-reply', () => ({
   // The real box is the task composer; a bare textarea is enough to hold a draft and its hint.
-  GoalReplyBox: ({ draft, onDraftChange, held }: { draft: string; onDraftChange: (text: string) => void; held?: ReactNode }) => (
+  GoalReplyBox: ({ composer, held, onSend }: { composer: ChatComposerBinding; held?: ReactNode; onSend: (text: string, attachments: never[]) => Promise<unknown> }) => (
     <div data-slot="goal-reply-box">
-      <textarea aria-label="Reply" value={draft} onChange={(event) => onDraftChange(event.target.value)} />
-      <button type="button" onClick={() => onDraftChange('')}>Send</button>
+      <textarea aria-label="Reply" value={composer.value} onChange={(event) => composer.onValueChange(event.target.value)} />
+      <span data-slot="mock-attachments">{composer.images.length}</span>
+      <button type="button" onClick={() => composer.onImagesChange([{ name: 'shot.png', mediaType: 'image/png', data: 'x' } as never])}>Attach</button>
+      <button type="button" onClick={() => composer.onImagesChange([])}>Detach</button>
+      {/* The composer's optimistic clear, then the send; a failure puts the words back. */}
+      <button type="button" onClick={() => {
+        const text = composer.value
+        composer.onValueChange('')
+        void onSend(text, []).catch(() => composer.onValueChange(text))
+      }}>Send</button>
       {held}
     </div>
   ),
@@ -67,11 +76,14 @@ vi.mock('./goal-task-view', () => ({
 }))
 vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions: () => ({ reactivate: vi.fn(), dialog: null }) }))
 
+import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
+import { forgetWorkspaceDrafts } from '@/lib/chat-drafts'
 import { GoalPage, MergeWaitsNote, useAnswered } from './goal-page'
 
 afterEach(() => {
   mocks.phone = true
   mocks.decisions = []
+  forgetWorkspaceDrafts('ws')
   localStorage.clear()
   cleanup()
 })
@@ -299,17 +311,53 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     expect(document.querySelector('[data-slot="goal-asked"][data-decision="q1"]')?.textContent).toContain('waits until you send your draft')
   })
 
-  it('shows the card once the reply is sent', () => {
+  it('shows the card once the reply is sent', async () => {
     typeThenAsk()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(card()?.getAttribute('data-decision')).toBe('q1')
+    await waitFor(() => expect(card()?.getAttribute('data-decision')).toBe('q1'))
     expect(screen.queryByRole('button', { name: '1 question waiting' })).toBeNull()
   })
 
-  it('shows the card once the box is cleared by hand', () => {
+  it('keeps holding while the send is in flight, and a failed send keeps the box with its words', async () => {
+    let fail: (error: Error) => void = () => {}
+    mocks.send.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
     typeThenAsk()
-    fireEvent.change(box()!, { target: { value: '' } })
-    expect(card()?.getAttribute('data-decision')).toBe('q1')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    // Emptied by the send, but the message is still on its way: the box stays mounted.
+    expect(box()?.value).toBe('')
+    expect(card()).toBeNull()
+    await act(async () => fail(new Error('offline')))
+    expect(box()?.value).toBe('half a thought')
+    expect(card()).toBeNull()
+  })
+
+  it('shows the card a moment after the box is cleared by hand, not mid-edit', () => {
+    vi.useFakeTimers()
+    try {
+      typeThenAsk()
+      fireEvent.change(box()!, { target: { value: '' } })
+      // A select-all and delete is often followed by new words: the box stays a moment.
+      expect(card()).toBeNull()
+      fireEvent.change(box()!, { target: { value: 'better words' } })
+      act(() => { vi.advanceTimersByTime(HOLD_RELEASE_MS + 10) })
+      expect(card()).toBeNull()
+      fireEvent.change(box()!, { target: { value: '' } })
+      act(() => { vi.advanceTimersByTime(HOLD_RELEASE_MS + 10) })
+      expect(card()?.getAttribute('data-decision')).toBe('q1')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an attachment alone is a draft: it holds the question', () => {
+    mocks.phone = false
+    const view = render(page())
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    mocks.decisions = [question('q1', 'Ship it now?')]
+    view.rerender(page())
+    expect(card()).toBeNull()
+    expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="mock-attachments"]')?.textContent).toBe('1')
   })
 
   it('opens the card early from the hint, and the draft comes back', () => {

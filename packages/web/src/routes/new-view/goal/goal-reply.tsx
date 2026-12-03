@@ -4,6 +4,7 @@ import { useContext, useMemo, type ReactNode } from 'react'
 
 import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
 import { Composer } from '@/components/composer/composer'
+import type { ChatComposerBinding } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
@@ -145,12 +146,11 @@ export const isHandoffDecision = (message: ManagerMessage): message is HandoffAc
  * The goal's reply box: its composer, and nothing stacked on it. While a question or approval is open the
  * reply line (`GoalReplyLine`) takes its place. A done goal shows its done line with Reopen instead.
  */
-export function GoalReplyBox({ goal, decisions, draft, onDraftChange, held, onSend, onReopen }: {
+export function GoalReplyBox({ goal, decisions, composer, held, onSend, onReopen }: {
   goal: GoalSummary
   decisions: readonly Decision[]
-  /** The goal's unsent reply (`useChatDraft`): it outlives the box while a question is opened early. */
-  draft: string
-  onDraftChange: (text: string) => void
+  /** The goal's unsent reply and attachments (`useChatComposer`): they outlive the box while a question is opened early. */
+  composer: ChatComposerBinding
   /** Questions waiting behind the draft, shown as a quiet hint under the box. */
   held?: ReactNode
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
@@ -172,8 +172,7 @@ export function GoalReplyBox({ goal, decisions, draft, onDraftChange, held, onSe
     <div data-slot="goal-reply" className="flex flex-col gap-1">
       <Composer
         dictation={false}
-        value={draft}
-        onValueChange={onDraftChange}
+        {...composer}
         onSubmit={(text, attachments) => onSend(text, attachments)}
         placeholder={placeholderFor(decisions[0], goal)}
         ariaLabel={`Write about ${goal.title}`}

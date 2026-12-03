@@ -6,7 +6,7 @@ import { Link } from 'react-router'
 import { goalQueryKeys } from '@/api/goals'
 import { decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
 import { Composer as TaskComposer } from '@/components/composer/composer'
-import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatDraft, useHeldQuestions } from '@/components/composer/held-draft'
+import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer, type ChatComposerBinding } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
@@ -138,24 +138,22 @@ function ProposalReplyLine({ card, onPick, onSend }: { card: GoalProposalCard; o
 }
 
 /** The task composer itself (paste, drop, picker, camera; same previews, limits and removal), with the chat's hint. */
-function Composer({ placeholder, label, onSend, compact = false, hint, draft: kept, held }: {
+function Composer({ placeholder, label, onSend, compact = false, hint, chat, held }: {
   placeholder: string
   label: string
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
   compact?: boolean
   hint?: string
-  /** The chat's own persisted draft; the proposal's "something else" box keeps a local one. */
-  draft?: readonly [string, (text: string) => void]
+  /** The chat's own draft and attachments; the proposal's "something else" box keeps local ones. */
+  chat?: ChatComposerBinding
   held?: ReactNode
 }) {
-  const local = useState('')
-  const [draft, setDraft] = kept ?? local
+  const [draft, setDraft] = useState('')
   return (
     <div data-slot={compact ? undefined : 'wc-composer'} className="flex flex-col gap-1.5">
       <TaskComposer
         dictation={false}
-        value={draft}
-        onValueChange={setDraft}
+        {...(chat ?? { value: draft, onValueChange: setDraft })}
         onSubmit={(text, attachments) => onSend(text, attachments)}
         placeholder={placeholder}
         ariaLabel={label}
@@ -188,8 +186,8 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   // A settled proposal is told by its outcome line; an open one sits in the reply line.
   const stream = useMemo(() => messages.filter((message) => !isGoalProposal(message)), [messages])
   // Your unsent words keep the reply box: a proposal waits behind them until it is empty (user, 3 Dec).
-  const draft = useChatDraft(chatDraftKey.workspace(workspace.id))
-  const hold = useHeldQuestions(draft[0], open?.id)
+  const chat = useChatComposer(chatDraftKey.workspace(workspace.id), open?.id)
+  const { hold } = chat
   const waiting = messages.filter((message) => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running')).length
 
   const refresh = useCallback(() => Promise.allSettled([
@@ -247,12 +245,13 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
           </>
         ) : (
           <Composer
+            key={chat.key}
             label="Tell the workspace what you need"
             placeholder="Tell me what you need: new work, a bug, a follow-up, or that something is finished or no longer wanted"
             hint={WORKSPACE_CHAT_HINT}
-            draft={draft}
+            chat={chat.composer}
             held={hold.held ? <HeldQuestionsHint count={waiting} onOpen={hold.open} /> : null}
-            onSend={send}
+            onSend={chat.track(send)}
           />
         )}
       </div>

@@ -28,6 +28,7 @@ import {
 } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
+import { forgetWorkspaceDrafts } from '@/lib/chat-drafts'
 import { uuidv7 } from '@/lib/sid'
 
 import { bounded } from './bounded'
@@ -67,7 +68,10 @@ export async function setManagersActive(active: boolean): Promise<string[]> {
 }
 
 export async function deleteManager(id: string) {
-  return unwrap(await managers()[':id'].$delete({ param: managerParam(id) }), managerPath(id))
+  const deleted = unwrap(await managers()[':id'].$delete({ param: managerParam(id) }), managerPath(id))
+  // A workspace is a manager: its chats' unsent replies, its goals' included, go with it.
+  forgetWorkspaceDrafts(id)
+  return deleted
 }
 
 export const MANAGER_PAGE_SIZE = 50

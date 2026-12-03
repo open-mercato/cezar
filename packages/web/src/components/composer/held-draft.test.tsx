@@ -1,7 +1,20 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { chatDraftKey, HeldQuestionsHint, readChatDraft, useChatDraft, useHeldQuestions } from './held-draft'
+import { forgetGoalDrafts, forgetWorkspaceDrafts, readChatAttachments, writeChatAttachments } from '@/lib/chat-drafts'
+
+import type { PendingAttachment } from './composer-attachments'
+import {
+  chatDraftKey,
+  HeldQuestionsHint,
+  HOLD_RELEASE_MS,
+  readChatDraft,
+  useChatComposer,
+  useChatDraft,
+  useHeldQuestions,
+  writeChatDraft,
+  type DraftPresence,
+} from './held-draft'
 
 afterEach(() => {
   cleanup()
@@ -40,14 +53,92 @@ describe('useHeldQuestions', () => {
     expect(result.current.held).toBe(false)
     rerender({ draft: 'typing', id: 'q1' })
     expect(result.current.held).toBe(true)
-    rerender({ draft: '   ', id: 'q1' })
-    expect(result.current.held).toBe(false)
+    vi.useFakeTimers()
+    try {
+      rerender({ draft: '   ', id: 'q1' })
+      act(() => { vi.advanceTimersByTime(HOLD_RELEASE_MS) })
+      expect(result.current.held).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
     rerender({ draft: 'typing', id: 'q1' })
     act(() => result.current.open())
     expect(result.current).toMatchObject({ held: false, peeking: true })
     // The next question waits behind the draft again.
     rerender({ draft: 'typing', id: 'q2' })
     expect(result.current).toMatchObject({ held: true, peeking: false })
+  })
+
+  it('keeps holding a moment after the box is emptied by hand, and lets go once a retype stops', () => {
+    vi.useFakeTimers()
+    try {
+      const { result, rerender } = renderHook(({ draft }) => useHeldQuestions(draft, 'q1'), { initialProps: { draft: 'typing' } })
+      rerender({ draft: '' })
+      expect(result.current.held).toBe(true)
+      act(() => { vi.advanceTimersByTime(HOLD_RELEASE_MS / 2) })
+      rerender({ draft: 'retyped' })
+      act(() => { vi.advanceTimersByTime(HOLD_RELEASE_MS) })
+      expect(result.current.held).toBe(true)
+      rerender({ draft: '' })
+      act(() => { vi.advanceTimersByTime(HOLD_RELEASE_MS) })
+      expect(result.current.held).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('holds for attachments alone, and while a message is still sending', () => {
+    const { result, rerender } = renderHook(({ draft }) => useHeldQuestions(draft, 'q1'), {
+      initialProps: { draft: { text: '', attachments: 1 } as DraftPresence },
+    })
+    expect(result.current.held).toBe(true)
+    rerender({ draft: { text: '', attachments: 0, sending: true } })
+    expect(result.current.held).toBe(true)
+    // A send that settles lets go at once: the box was emptied by the send, not by hand.
+    rerender({ draft: { text: '', attachments: 0, sending: false } })
+    expect(result.current.held).toBe(false)
+  })
+})
+
+describe('useChatComposer', () => {
+  it('holds while the send is in flight and restores a failed send into the chat it came from', async () => {
+    let fail: (error: Error) => void = () => {}
+    const { result, rerender } = renderHook(({ key }) => useChatComposer(key, 'q1'), { initialProps: { key: chatDraftKey.goal('ws', 'g1') } })
+    const onValueChange = result.current.composer.onValueChange
+    let sent!: Promise<unknown>
+    act(() => {
+      sent = result.current.track(() => new Promise((_, reject) => { fail = reject }))('to g1', []).catch(() => {})
+      onValueChange('')
+    })
+    expect(result.current.hold.held).toBe(true)
+    rerender({ key: chatDraftKey.goal('ws', 'g2') })
+    // The composer was keyed on g1: its restore writes through the setter it was bound to.
+    await act(async () => {
+      fail(new Error('offline'))
+      await sent
+      onValueChange('to g1')
+    })
+    expect(readChatDraft(chatDraftKey.goal('ws', 'g1'))).toBe('to g1')
+    expect(result.current.composer.value).toBe('')
+    expect(readChatDraft(chatDraftKey.goal('ws', 'g2'))).toBe('')
+  })
+})
+
+describe('forgetting drafts', () => {
+  it('drops a deleted goal’s draft, and a deleted workspace’s own and its goals’, and nothing else', () => {
+    writeChatDraft(chatDraftKey.goal('ws', 'g1'), 'a')
+    writeChatDraft(chatDraftKey.goal('ws', 'g2'), 'b')
+    writeChatDraft(chatDraftKey.goal('other', 'g1'), 'c')
+    writeChatDraft(chatDraftKey.workspace('ws'), 'd')
+    writeChatDraft(chatDraftKey.manager('ws'), 'e')
+    writeChatDraft(chatDraftKey.workspace('ws2'), 'f')
+    writeChatAttachments(chatDraftKey.goal('ws', 'g2'), [{ name: 'x.png' } as PendingAttachment])
+    forgetGoalDrafts('ws', 'g1')
+    expect(readChatDraft(chatDraftKey.goal('ws', 'g1'))).toBe('')
+    expect(readChatDraft(chatDraftKey.goal('ws', 'g2'))).toBe('b')
+    forgetWorkspaceDrafts('ws')
+    expect(Object.keys(localStorage).sort()).toEqual(['cez-chat-draft:goal:other:g1', 'cez-chat-draft:workspace:ws2'])
+    expect(readChatAttachments(chatDraftKey.goal('ws', 'g2'))).toEqual([])
   })
 })
 

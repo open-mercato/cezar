@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,7 +9,7 @@ import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-cli
 const api = vi.hoisted(() => ({
   messages: [] as unknown[],
   decide: vi.fn(() => Promise.resolve({ ok: true })),
-  send: vi.fn(() => Promise.resolve({ ok: true, attachments: 0 })),
+  send: vi.fn((): Promise<unknown> => Promise.resolve({ ok: true, attachments: 0 })),
 }))
 
 vi.mock('@/api/managers', () => ({
@@ -23,6 +23,7 @@ vi.mock('@/routes/manager/manager-message', () => ({
   ManagerMessageRow: ({ message }: { message: { kind: string; text?: string } }) => <p data-kind={message.kind}>{message.text}</p>,
 }))
 
+import { chatDraftKey, readChatDraft } from '@/lib/chat-drafts'
 import { outcomeOf, outcomesOf, WORKSPACE_CHAT_HINT, WorkspaceChat } from './workspace-chat'
 
 beforeEach(() => {
@@ -52,18 +53,23 @@ const proposal = (seq: number, sourceMessageId: string, extra: object = {}) => (
 
 const workspace = { id: 'delivery', name: 'Delivery' } as ManagerSummary
 
-function renderChat(messages: ManagerMessage[]) {
+function renderChat(messages: ManagerMessage[], initial: ManagerSummary = workspace) {
   api.messages = messages
+  let shown = initial
   const client = createQueryClient()
   const tree = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <WorkspaceChat workspace={workspace} />
+        <WorkspaceChat workspace={shown} />
       </MemoryRouter>
     </QueryClientProvider>
   )
   const view = render(tree())
-  return { ...view, rerenderWith: (next: ManagerMessage[]) => { api.messages = next; view.rerender(tree()) } }
+  return {
+    ...view,
+    rerenderWith: (next: ManagerMessage[]) => { api.messages = next; view.rerender(tree()) },
+    switchTo: (next: ManagerSummary) => { shown = next; view.rerender(tree()) },
+  }
 }
 
 describe('outcomeOf', () => {
@@ -204,6 +210,35 @@ describe('a typed message holds an incoming proposal (user, 3 Dec)', () => {
     expect(document.querySelector('[data-slot="wc-proposal"]')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
     expect(box()?.value).toBe('Also the login page')
+  })
+
+  it('keeps holding while the message is on its way; a failure brings the words back, still holding', async () => {
+    let fail: (error: Error) => void = () => {}
+    api.send.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const chat = renderChat(said)
+    fireEvent.change(box()!, { target: { value: 'Also the login page' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1))
+    chat.rerenderWith([...said, user('u3', 3, 'x'), proposal(4, 'u3')])
+    expect(box()).toBeTruthy()
+    expect(document.querySelector('[data-slot="wc-proposal"]')).toBeNull()
+    await act(async () => fail(new Error('offline')))
+    expect(box()?.value).toBe('Also the login page')
+    expect(document.querySelector('[data-slot="wc-proposal"]')).toBeNull()
+  })
+
+  it('a send that fails after a workspace switch restores into the chat it came from', async () => {
+    let fail: (error: Error) => void = () => {}
+    api.send.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const chat = renderChat(said)
+    fireEvent.change(box()!, { target: { value: 'For delivery' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1))
+    chat.switchTo({ id: 'ops', name: 'Ops' } as ManagerSummary)
+    await act(async () => fail(new Error('offline')))
+    expect(box()?.value).toBe('')
+    expect(readChatDraft(chatDraftKey.workspace('ops'))).toBe('')
+    expect(readChatDraft(chatDraftKey.workspace('delivery'))).toBe('For delivery')
   })
 
   it('restores the draft after a remount', () => {
