@@ -24,6 +24,7 @@ import {
   useGoalMemory,
   type UpdateGoalInput,
 } from '@/api/goals'
+import { useManagerMemory } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
@@ -106,6 +107,49 @@ function PopoverSection({
       </div>
       {children}
     </section>
+  )
+}
+
+function MemoryEntries({
+  query,
+  emptyMessage,
+  onForget,
+  forgetting,
+}: {
+  query: ReturnType<typeof useGoalMemory>
+  emptyMessage: string
+  onForget?: (key: string) => void
+  forgetting?: boolean
+}) {
+  if (query.isPending) {
+    return <p role="status" className="text-meta text-muted-foreground">Loading memory…</p>
+  }
+  if (query.isError) {
+    return <p role="alert" className="wrap-anywhere text-meta text-danger">{errorMessage(query.error)}</p>
+  }
+  if (query.data.entries.length === 0) {
+    return <p className="text-meta text-muted-foreground">{emptyMessage}</p>
+  }
+
+  return (
+    <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
+      {query.data.entries.map((entry) => (
+        <li key={entry.key} className="flex items-start gap-2 px-2.5 py-2 text-meta">
+          <span className="min-w-0 flex-1 wrap-anywhere text-foreground">{entry.text}</span>
+          {onForget ? (
+            <button
+              type="button"
+              aria-label={`Forget ${entry.text}`}
+              disabled={forgetting}
+              onClick={() => onForget(entry.key)}
+              className="shrink-0 text-micro text-muted-foreground hover:text-foreground disabled:opacity-50"
+            >
+              Forget
+            </button>
+          ) : null}
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -195,7 +239,10 @@ function GoalSettingsBody({
   const { hash } = useLocation()
   const queryClient = useQueryClient()
   const detailQuery = useGoalDetail(workspace.id, open ? goalId : undefined)
-  const memoryQuery = useGoalMemory(workspace.id, open ? goalId : undefined)
+  const goal = detailQuery.data?.goal
+  // Memory can change outside this settings panel. Refresh both scopes on open.
+  const memoryQuery = useGoalMemory(workspace.id, open ? goalId : undefined, { staleTime: 0 })
+  const sharedMemoryQuery = useManagerMemory(workspace.id, open && goal !== undefined, { staleTime: 0 })
   const projectsQuery = useProjects()
   const allProjects = useMemo(
     () => (projectsQuery.data?.projects ?? []).filter((project) => project.status !== 'missing'),
@@ -206,7 +253,6 @@ function GoalSettingsBody({
     [workspace, allProjects],
   )
 
-  const goal = detailQuery.data?.goal
   const [title, setTitle] = useState('')
   const [purpose, setPurpose] = useState('')
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -222,9 +268,8 @@ function GoalSettingsBody({
   }, [goal?.id, goal?.title, goal?.purpose])
 
   const invalidate = () => {
+    // The list key also covers the goal detail and its memory.
     void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
-    void queryClient.invalidateQueries({ queryKey: goalQueryKeys.detail(workspace.id, goalId) })
-    void queryClient.invalidateQueries({ queryKey: goalQueryKeys.memory(workspace.id, goalId) })
   }
 
   const updateMutation = useMutation({
@@ -356,7 +401,6 @@ function GoalSettingsBody({
   const workspaceMergeLabel =
     MERGE_PROPOSAL_OPTIONS.find((option) => option.value === (workspaceMerges === 'chip' ? 'card' : workspaceMerges))?.label ?? workspaceMerges
 
-  const memoryEntries = memoryQuery.data?.entries ?? []
   const pausedWithGoalCount = goal.routineRefs.filter((ref) => ref.pausedWithGoal).length
 
   return (
@@ -510,31 +554,19 @@ function GoalSettingsBody({
         />
       </PopoverSection>
 
-      {/* Goal memory */}
+      {/* Memory */}
       <PopoverSection
         id="memory"
         highlighted={highlightedSection === 'memory'}
-        title={`Goal memory${memoryEntries.length ? ` · ${memoryEntries.length}` : ''}`}
+        title="Memory"
       >
-        {memoryEntries.length > 0 ? (
-          <div className="flex flex-col divide-y divide-border rounded-md border border-border">
-            {memoryEntries.map((entry) => (
-              <div key={entry.key} className="flex items-start gap-2 px-2.5 py-2 text-meta">
-                <span className="min-w-0 flex-1 text-foreground">{entry.text}</span>
-                <button
-                  type="button"
-                  disabled={forgetMemoryMutation.isPending}
-                  onClick={() => forgetMemoryMutation.mutate(entry.key)}
-                  className="shrink-0 text-micro text-muted-foreground hover:text-foreground disabled:opacity-50"
-                >
-                  Forget
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-meta text-muted-foreground">Nothing remembered for this goal yet.</p>
-        )}
+        <h4 className="text-meta font-semibold text-foreground">This goal only</h4>
+        <MemoryEntries
+          query={memoryQuery}
+          emptyMessage="Nothing remembered for this goal yet."
+          onForget={(key) => forgetMemoryMutation.mutate(key)}
+          forgetting={forgetMemoryMutation.isPending}
+        />
         <form
           className="flex items-center gap-1.5"
           onSubmit={(event) => {
@@ -562,6 +594,25 @@ function GoalSettingsBody({
             Add
           </Button>
         </form>
+        <div className="mt-1 flex flex-col gap-2 border-t border-border pt-3">
+          <div className="wrap-anywhere">
+            <h4 className="text-meta font-semibold text-foreground">Shared with {workspace.name}</h4>
+            <p className="mt-0.5 text-meta text-muted-foreground">
+              Every goal in this workspace can use these.
+            </p>
+          </div>
+          <MemoryEntries
+            query={sharedMemoryQuery}
+            emptyMessage="Nothing shared in this workspace yet."
+          />
+          <Link
+            to={`${workspaceSettingsPath(workspace.id)}#memory`}
+            onClick={onClose}
+            className="self-start text-meta font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+          >
+            Manage shared memory
+          </Link>
+        </div>
       </PopoverSection>
 
       {/* Status & lifecycle */}

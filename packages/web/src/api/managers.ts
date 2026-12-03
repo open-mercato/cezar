@@ -724,11 +724,12 @@ export function useRefreshManagerConnectors(id: string) {
   })
 }
 
-export function useManagerMemory(id: string, enabled = true) {
+export function useManagerMemory(id: string, enabled = true, options?: { staleTime: number }) {
   return useQuery({
     queryKey: managerKeys.memory(id),
     queryFn: ({ signal }) => getManagerMemory(id, { signal }),
     enabled,
+    ...options,
   })
 }
 
