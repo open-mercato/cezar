@@ -37,6 +37,7 @@ export interface CodeChangeGroup {
   prNumber: number
   prUrl?: string
   prStatus?: GoalTask['prStatus']
+  prBase?: GoalTask['prBase']
   /** Tasks folded into this pull request, newest first. */
   tasks: GoalTask[]
   /** Representative implementing task (or newest task if all are review/fix). */
@@ -102,12 +103,17 @@ export function groupCodeChanges(
       sorted.find((t) => t.taskState === 'waiting_on_you') ??
       first
     const prUrl = sorted.find((t) => t.prUrl)?.prUrl
+    const base = sorted.find((task) => task.prBase)?.prBase
+    const prBase = base && !ended && sorted.every((task) => (!task.prUrl || task.prUrl === prUrl) && (!task.prBase || task.prBase.url === base.url))
+      ? base
+      : undefined
     groups.push({
       key,
       projectId: first.projectId,
       prNumber: first.prNumber!,
       ...(prUrl ? { prUrl } : {}),
       ...(prStatus ? { prStatus } : {}),
+      ...(prBase ? { prBase } : {}),
       tasks: sorted,
       main,
       title: main.title,
@@ -132,6 +138,12 @@ export function taskHref(task: GoalTask, scope?: GoalScope | null): string {
 /** The goal a panel belongs to: its tasks open inside that goal's page (prototype `taskView`). */
 export interface GoalScope { workspaceId: string; goalId: string }
 export const GoalScopeContext = createContext<GoalScope | null>(null)
+
+/** Phone lists belong to a goal history entry, so both the task's Back and browser Back restore it. */
+export type PhoneGoalList = { kind: 'rail' } | { kind: 'tasks'; filter: AllTasksFilter } | { kind: 'done' }
+export interface GoalTaskListOrigin { fromGoalList: { goal: string; list: PhoneGoalList } }
+export const GoalTaskListOriginContext = createContext<GoalTaskListOrigin | undefined>(undefined)
+
 const useTaskHref = () => {
   const scope = useContext(GoalScopeContext)
   return (task: GoalTask) => taskHref(task, scope)
@@ -145,6 +157,22 @@ function PrChip({ task }: { task: GoalTask }) {
   const status = useContext(GoalPrStatusesContext).get(goalPrKey(task))
   if (task.prNumber === undefined) return null
   return <ReferenceChip reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }} taskTitle={task.title} projectId={task.projectId} {...(status ? { status } : {})} />
+}
+
+function PrStackLink({ base }: { base: NonNullable<GoalTask['prBase']> }) {
+  return (
+    <a
+      href={base.url}
+      target="_blank"
+      rel="noreferrer"
+      title={`Stacked on #${base.number}`}
+      aria-label={`Stacked on #${base.number}`}
+      data-slot="goal-pr-stack"
+      className="relative z-10 shrink-0 rounded px-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+    >
+      ↳ on #{base.number}
+    </a>
+  )
 }
 
 /** A rail task's menu: the row's own links (open, back to the chat, the merge question, its PR) in one list. */
@@ -163,7 +191,9 @@ export function railTaskMenuItems(task: GoalTask, to: string, selected: boolean,
 function TaskRow({ task, selected = false, mergeLink, nested = false, slot }: { task: GoalTask; selected?: boolean; mergeLink?: string | undefined; nested?: boolean; slot?: string }) {
   const href = useTaskHref()
   const scope = useContext(GoalScopeContext)
+  const taskOrigin = useContext(GoalTaskListOriginContext)
   const to = selected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(task)
+  const state = selected ? undefined : taskOrigin
   const menu = useRowMenu()
   const navigate = useNavigate()
   return (
@@ -183,6 +213,7 @@ function TaskRow({ task, selected = false, mergeLink, nested = false, slot }: { 
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <Link
           to={to}
+          state={state}
           aria-current={selected ? 'page' : undefined}
           className={cn(
             'truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
@@ -197,12 +228,13 @@ function TaskRow({ task, selected = false, mergeLink, nested = false, slot }: { 
           {/* Above the row's link overlay, so the chip opens the pull request, not the task. */}
           {/* A PR group's nested rows share its chip; an item's child has its own. */}
           {!nested || task.viaItem ? <span className="relative z-10 empty:hidden"><PrChip task={task} /></span> : null}
+          {(!nested || task.viaItem) && task.prBase && !isEndedGoalPr(task.prStatus) ? <PrStackLink base={task.prBase} /> : null}
           {/* The chip stays a plain chip: an open merge is only a question in the chat (F1 #2600). */}
           {!nested && mergeLink ? <Link to={mergeLink} data-slot="goal-panel-merge-link" className="relative z-10 underline underline-offset-2 hover:text-foreground">Merge? In the chat</Link> : null}
           <span className="truncate">{taskStateText(task.taskState, task)} · {shortAge(task.lastActivityAt)}</span>
         </span>
       </span>
-      <RowMenu label={`More for “${task.title}”`} title={task.title} items={railTaskMenuItems(task, to, selected, nested ? undefined : mergeLink, (path) => void navigate(path))} open={menu.open} onOpenChange={menu.setOpen} reveal="group-hover:opacity-100" className="-my-1 size-6 text-soft-foreground" />
+      <RowMenu label={`More for “${task.title}”`} title={task.title} items={railTaskMenuItems(task, to, selected, nested ? undefined : mergeLink, (path) => void navigate(path, path === to ? { state } : undefined))} open={menu.open} onOpenChange={menu.setOpen} reveal="group-hover:opacity-100" className="-my-1 size-6 text-soft-foreground" />
     </div>
   )
 }
@@ -223,8 +255,10 @@ function PrGroupRow({
 }) {
   const href = useTaskHref()
   const scope = useContext(GoalScopeContext)
+  const taskOrigin = useContext(GoalTaskListOriginContext)
   const anySelected = group.tasks.some((t) => isOpen(t, selected))
   const to = anySelected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(group.main)
+  const state = anySelected ? undefined : taskOrigin
   const hasMultiple = group.tasks.length > 1
   const menu = useRowMenu()
   const navigate = useNavigate()
@@ -241,6 +275,7 @@ function PrGroupRow({
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <Link
             to={to}
+            state={state}
             aria-current={anySelected ? 'page' : undefined}
             className={cn('truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50', anySelected && 'font-semibold')}
             title={anySelected ? `${group.title} · open, click again to go back to the goal chat` : group.title}
@@ -249,6 +284,7 @@ function PrGroupRow({
           </Link>
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-muted-foreground">
             <span className="relative z-10 empty:hidden"><PrChip task={group.main} /></span>
+            {group.prBase ? <PrStackLink base={group.prBase} /> : null}
             {group.mergeLink ? <Link to={group.mergeLink} data-slot="goal-panel-merge-link" className="relative z-10 underline underline-offset-2 hover:text-foreground">Merge? In the chat</Link> : null}
             <span className={cn('truncate', group.state === 'waiting_on_you' && 'font-medium text-foreground')}>
               {taskStateText(group.state, group.main)} · {shortAge(group.lastActivityAt)}
@@ -269,7 +305,7 @@ function PrGroupRow({
             ) : null}
           </span>
         </span>
-        <RowMenu label={`More for “${group.title}”`} title={group.title} items={railTaskMenuItems(group.main, to, anySelected, group.mergeLink, (path) => void navigate(path))} open={menu.open} onOpenChange={menu.setOpen} reveal="group-hover:opacity-100" className="-my-1 size-6 text-soft-foreground" />
+        <RowMenu label={`More for “${group.title}”`} title={group.title} items={railTaskMenuItems(group.main, to, anySelected, group.mergeLink, (path) => void navigate(path, path === to ? { state } : undefined))} open={menu.open} onOpenChange={menu.setOpen} reveal="group-hover:opacity-100" className="-my-1 size-6 text-soft-foreground" />
       </div>
       {hasMultiple && expanded ? (
         <div data-slot={`pr-nested-${group.prNumber}`} className="mt-0.5 mb-1 ml-4 flex flex-col gap-0.5 border-l border-border pl-2">
@@ -391,7 +427,7 @@ function ItemGroups({ groups, selected, indented }: { groups: readonly RailItemG
  * needing-you first, with expandable "N tasks" fold and "Show all N"), then other live tasks, then Done
  * (merged or closed pull requests and finished tasks); "See all tasks" toggles the full list.
  */
-export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode, onHide, className, routines, selected, mergeLinks, checklist, isItemLinked }: {
+export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode, onHide, className, routines, selected, mergeLinks, checklist, isItemLinked, inert }: {
   tasks: readonly GoalTask[]
   /** The goal's checklist (`GoalChecklistSection`), first in the panel; absent for a recurring goal. */
   checklist?: React.ReactNode
@@ -408,6 +444,7 @@ export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode
   onShowAllCode?: () => void
   onHide: () => void
   className?: string
+  inert?: boolean
 }) {
   // Under a checklist the list holds only what no item covers: "Other tasks".
   const tasks = useMemo(() => (isItemLinked ? allTasks.filter((task) => !isItemLinked(task)) : allTasks), [allTasks, isItemLinked])
@@ -441,7 +478,7 @@ export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode
   }
 
   return (
-    <aside id="goal-panel" aria-label={checklist ? 'Checklist and tasks of this goal' : 'Tasks of this goal'} data-slot="goal-panel" className={cn('flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3', className)}>
+    <aside id="goal-panel" inert={inert} aria-label={checklist ? 'Checklist and tasks of this goal' : 'Tasks of this goal'} data-slot="goal-panel" className={cn('flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3', className)}>
       {checklist ? (
         <div className="relative">
           {checklist}
@@ -557,7 +594,7 @@ export function GoalListView({ slot, heading, actions, onClose, children }: {
   children: ReactNode
 }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div data-slot="goal-list-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <div data-slot={slot} className="mx-auto flex w-full max-w-[860px] flex-col gap-3 px-4 py-4 md:px-6">
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="ghost" size="icon-sm" aria-label="Back to the chat" title="Back to the chat" onClick={onClose}>
@@ -598,6 +635,7 @@ export function AllTasksView({
   mergeLinks?: ReadonlyMap<string, string>
 }) {
   const href = useTaskHref()
+  const taskOrigin = useContext(GoalTaskListOriginContext)
   const [filter, setFilter] = useState<AllTasksFilter>(initialFilter)
   useEffect(() => { setFilter(initialFilter) }, [initialFilter])
   const [query, setQuery] = useState('')
@@ -710,10 +748,11 @@ export function AllTasksView({
                 {head}
                 <div className="relative flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-muted">
                   <span className="relative z-10 flex"><TaskStateDot state={group.state} /></span>
-                  <Link to={href(group.main)} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">
+                  <Link to={href(group.main)} state={taskOrigin} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">
                     {group.title}
                   </Link>
                   <span className="relative z-10 empty:hidden"><PrChip task={group.main} /></span>
+                  {group.prBase ? <PrStackLink base={group.prBase} /> : null}
                   {group.tasks.length > 1 ? (
                     <button
                       type="button"
@@ -737,7 +776,7 @@ export function AllTasksView({
                     {group.tasks.map((task) => (
                       <div key={`${task.projectId}/${task.runId}`} className="relative flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-muted">
                         <span className="relative z-10 flex"><TaskStateDot state={task.taskState} /></span>
-                        <Link to={href(task)} className="min-w-0 flex-1 truncate text-meta text-foreground outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">
+                        <Link to={href(task)} state={taskOrigin} className="min-w-0 flex-1 truncate text-meta text-foreground outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">
                           {task.title}
                         </Link>
                         <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
@@ -754,7 +793,7 @@ export function AllTasksView({
               {head}
               <div className="relative flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-muted">
                 <span className="relative z-10 flex"><TaskStateDot state={task.taskState} /></span>
-                <Link to={href(task)} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{task.title}</Link>
+                <Link to={href(task)} state={taskOrigin} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{task.title}</Link>
                 <span className="relative z-10 empty:hidden"><PrChip task={task} /></span>
                 <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
               </div>

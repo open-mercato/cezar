@@ -1,3 +1,4 @@
+import { useContext } from 'react'
 import { Link } from 'react-router'
 
 import { TaskStateDot } from '@/components/task-state-dot'
@@ -5,7 +6,7 @@ import { taskStateText } from '@/lib/task-state'
 
 import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
 import type { GoalTask, TaskState } from './goal-data'
-import type { GoalScope } from './goal-panel'
+import { GoalTaskListOriginContext, type GoalScope } from './goal-panel'
 import { goalPrKey } from './goal-tasks'
 import type { WhatsLeftItem } from './goal-whats-left'
 
@@ -56,6 +57,7 @@ export function itemTasks(item: WhatsLeftItem, tasks: readonly GoalTask[]): Goal
 
 /** One task under an item, opening it in the goal. */
 function ItemTaskLink({ task, scope }: { task: GoalTask; scope?: GoalScope | null | undefined }) {
+  const taskOrigin = useContext(GoalTaskListOriginContext)
   const href = scope ? goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId) : newViewTaskPath(task.projectId, task.runId)
   // The dot is decorative inside a link; its state word rides the link's name and tooltip.
   const state = taskStateText(task.taskState, task)
@@ -63,6 +65,7 @@ function ItemTaskLink({ task, scope }: { task: GoalTask; scope?: GoalScope | nul
   return (
     <Link
       to={href}
+      state={scope ? taskOrigin : undefined}
       title={label}
       aria-label={label}
       data-slot="goal-item-task"

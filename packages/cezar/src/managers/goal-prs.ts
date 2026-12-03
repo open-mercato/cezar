@@ -19,6 +19,7 @@ export interface GoalRunPr {
   title?: string;
   status?: ReferenceStatus;
   endedAt?: string;
+  basePr?: GithubBranchPr['basePr'];
 }
 
 // Reuse the checkout inventory on writes and in manager context after a goal read warmed it.
@@ -110,7 +111,13 @@ function withPrStatus(run: RunRecord, source: GoalProjectPrs | undefined, refere
     : (newerBranch ? pr.status : cached?.status ?? pr.status) ?? storedEnd?.state;
   if (!status) return title ? { ...pr, title } : pr;
   const endedAt = (pr.status === status ? pr.endedAt : undefined) ?? (cached?.status === status ? cached.endedAt : undefined) ?? (storedEnd?.state === status ? storedEnd.at : undefined);
-  return { number: pr.number, ...(pr.url ? { url: pr.url } : {}), ...(title ? { title } : {}), status, ...(endedAt ? { endedAt } : {}) };
+  // Only the branch lookup identified the PR's repository and actual base. A bare stored number
+  // can share its status, but is insufficient to attach a link to another PR.
+  const basePr = reference.url || 'checkedAt' in reference ? pr.basePr : undefined;
+  return {
+    number: pr.number, ...(pr.url ? { url: pr.url } : {}), ...(title ? { title } : {}), status,
+    ...(endedAt ? { endedAt } : {}), ...(basePr && status !== 'merged' && status !== 'closed' ? { basePr } : {}),
+  };
 }
 
 function storedPrs(run: RunRecord, source: GoalProjectPrs | undefined, onlyCreated: boolean): GoalRunPr[] {

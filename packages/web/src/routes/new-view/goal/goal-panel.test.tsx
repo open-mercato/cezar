@@ -32,6 +32,19 @@ function renderPanel(tasks: GoalTask[]) {
 const titles = (slot: string) => [...document.querySelectorAll(`[data-slot="${slot}"] [data-slot="goal-panel-task"] a`)].map((a) => a.textContent)
 
 describe('GoalPanel', () => {
+  it('links the verified base on a grouped PR, and omits the label when repository URLs disagree', () => {
+    const url = 'https://github.com/acme/shop/pull/2341'
+    const base = { number: 2318, url: 'https://github.com/acme/shop/pull/2318' }
+    const change = task({ prNumber: 2341, prUrl: url, prStatus: 'open', prBase: base })
+    const review = task({ prNumber: 2341, prUrl: url, workflow: 'review' })
+    const unexplained = task({ prNumber: 2318, prUrl: base.url, prStatus: 'open' })
+    renderPanel([change, review, unexplained])
+    const link = screen.getByRole('link', { name: 'Stacked on #2318' })
+    expect(link.getAttribute('href')).toBe(base.url)
+    expect(link.closest('[data-slot="pr-group-2341"]')).toBeTruthy()
+    expect(groupCodeChanges([change, { ...review, prUrl: 'https://github.com/elsewhere/shop/pull/2341' }])[0]?.prBase).toBeUndefined()
+  })
+
   it('marks the open task, and its link goes back to the goal chat (rail-select)', () => {
     const open = task({ title: 'Open one' })
     const other = task({ title: 'Another' })
