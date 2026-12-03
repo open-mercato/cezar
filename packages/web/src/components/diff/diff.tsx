@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type ComponentType } from 'react'
+import { Fragment, useEffect, useImperativeHandle, useRef, useState, type ComponentType } from 'react'
 
 import type { DiffStat } from '@open-mercato/cezar-api-client'
 import { DiffStatLabel } from '@/components/diff-stat'
@@ -82,7 +82,7 @@ export function Diff(props: DiffProps) {
  * the engine chunk can. Split mode degrades to unified and Markdown `preview` to the plain
  * patch; that is documented degradation, not a bug.
  */
-export function DiffFallback({ files, wrap = false, imageSrc, oldImageSrc, onOpenInApp, viewRef, className }: DiffProps) {
+export function DiffFallback({ files, wrap = false, imageSrc, oldImageSrc, onOpenInApp, viewRef, className, comments, renderComment }: DiffProps) {
   const stat: DiffStat = {
     adds: files.reduce((sum, file) => sum + file.adds, 0),
     dels: files.reduce((sum, file) => sum + file.dels, 0),
@@ -124,6 +124,12 @@ export function DiffFallback({ files, wrap = false, imageSrc, oldImageSrc, onOpe
           oldImageSrc={oldImageSrc}
         />
       ))}
+      {renderComment && comments?.length ? (
+        <section aria-label="Drafts without line context" className="flex flex-col gap-2">
+          <p className="text-label text-muted-foreground">Line context is unavailable. Review the drafts here.</p>
+          {comments.map((comment) => <Fragment key={comment.id}>{renderComment(comment)}</Fragment>)}
+        </section>
+      ) : null}
     </div>
   )
 }

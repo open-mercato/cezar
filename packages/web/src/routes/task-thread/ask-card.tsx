@@ -21,7 +21,8 @@ import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
 import { AskPreview } from './ask-preview'
-import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview } from './draft-selection'
+import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, withTaskReport } from './draft-selection'
+import { useReviewDraftDecisions, type ReviewDraftDecision } from './review-draft-decisions'
 import { continueExistingPrRun } from '@/routes/new-view/pr-task-reuse'
 import { previewFingerprint, REVIEW_BODY_DRAFT, reviseRequest, usePreviewVersions, useReviseMark, writeReviseMark } from './publish-revise'
 import { AskTextContext, PLAIN_ASK_TEXT } from './ask-text'
@@ -156,10 +157,12 @@ function AskCardBody({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
 
 /** The inbox key of a task's question: the listed item's when cached, else built from the route's project. */
 function useTaskQuestionKey(run: ApiRun, requestId: string): string | undefined {
-  const listed = useQuestions(false).data?.open.find((item) => item.source.kind === 'task' && item.source.runId === run.id && item.key.endsWith(`:${requestId}`))
   const projectId = useActiveProjectId()
-  if (listed) return listed.key
-  return projectId ? questionKey({ kind: 'task', projectId, runId: run.id, requestId }) : undefined
+  const cached = useQuestions(false).data
+  if (projectId) return questionKey({ kind: 'task', projectId, runId: run.id, requestId })
+  return cached?.open.find((item) => item.source.kind === 'task'
+    && item.source.runId === run.id
+    && item.key === questionKey({ kind: 'task', projectId: item.source.projectId, runId: run.id, requestId }))?.key
 }
 
 /** The unanswered card: option chips wired to whichever delivery seam the run's state allows. */
@@ -171,6 +174,8 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   // A typed reply flags the card on the run record rather than closing it (Questions inbox spec).
   const stale = run.asks?.find((record) => record.requestId === ask.id && !record.closed)?.stale
   const projectId = useActiveProjectId()
+  const recovered = useQuestions(!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`)).data?.open.find((item) => item.key === key)?.preview
+  const preview = ask.preview ?? recovered
   // The card's own id survives a re-ask, so a revised card is the next version of this one.
   const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId ?? ask.id
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
@@ -180,7 +185,7 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
         <StaleNote detail={stale.detail} disabled={delivery.isPending} onDismiss={() => scheduleDismiss(queryClient, key, ask.questions[0]?.header ?? 'Question')} />
       ) : null}
       <AskForm
-        ask={ask.preview ? { ...ask, preview: threadPreview(ask.preview, projectId, run) } : ask}
+        ask={preview ? { ...ask, preview: withTaskReport(preview, projectId, run) } : ask}
         ownerId={run.id}
         delivery={delivery}
         asker={ask.fromWorkflow ? 'The workflow is asking' : 'The agent is asking'}
@@ -189,16 +194,6 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
       />
     </>
   )
-}
-
-/** The asking task is the report behind its own preview, and its PR the target, unless it named others. */
-function threadPreview(preview: QuestionPreview, projectId: string | null | undefined, run: ApiRun): QuestionPreview {
-  const prUrl = preview.prUrl ?? run.pullRequestUrl ?? run.referencedPullRequestUrl
-  return {
-    ...preview,
-    ...(preview.report || !projectId ? {} : { report: `${projectId}/${run.id}` }),
-    ...(prUrl && /^https?:\/\//.test(prUrl) ? { prUrl } : {}),
-  }
 }
 
 /** Every answered question only asked for more information: nothing is decided, so nothing is kept. */
@@ -270,15 +265,33 @@ function AskFormBody({
   const reviewBody = hasReviewDraftBody(preview)
   const itemIds = preview ? previewItemIds(preview) : []
   const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask, preview, draftVersionKey))
-  const kept = new Set(itemIds.filter((id) => !skipped.includes(id)))
+  const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined)
+  const kept = new Set(itemIds.filter((id) => {
+    const decision = decisions.get(id)
+    return decision ? decision.status === 'accepted' : !skipped.includes(id)
+  }))
+  const edits = new Map([...decisions].flatMap(([id, decision]) => decision.body === undefined ? [] : [[id, decision.body] as const]))
   const bodyKept = !skipped.includes(REVIEW_BODY_DRAFT)
   const updateSkipped = (update: (prev: readonly string[]) => readonly string[]) => setSkipped((prev) => {
     const next = update(prev)
     writeAskSkipped(ownerId, ask, next, preview, draftVersionKey)
     return next
   })
-  const toggleKept = (id: string) => updateSkipped((prev) => prev.includes(id) ? prev.filter((other) => other !== id) : [...prev, id])
-  const selectAll = (selected: boolean) => updateSkipped(() => selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
+  const toggleKept = (id: string) => {
+    if (decisions.has(id)) {
+      updateDecisions(new Map([[id, { ...decisions.get(id), status: kept.has(id) ? 'dismissed' : 'accepted' }]]))
+      return
+    }
+    updateSkipped((prev) => prev.includes(id) ? prev.filter((other) => other !== id) : [...prev, id])
+  }
+  const selectAll = (selected: boolean) => {
+    const status = selected ? 'accepted' : 'dismissed'
+    updateDecisions(new Map(itemIds.flatMap((id): [string, ReviewDraftDecision][] => {
+      const decision = decisions.get(id)
+      return !decision || decision.status === 'pending' ? [] : [[id, { ...decision, status }]]
+    })))
+    updateSkipped(() => selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
+  }
   // Keep the selected state across a body-only rewrite. A new recommendation or revised inline
   // drafts still get the existing fresh state.
   const stateFingerprint = reviewBody ? previewFingerprint({ ...ask.preview, body: undefined }) : fingerprint
@@ -370,6 +383,7 @@ function AskFormBody({
           kept={kept}
           onToggle={toggleKept}
           onSelectAll={review ? selectAll : undefined}
+          edits={edits}
           bodyKept={bodyKept}
           disabled={delivery.isPending || blocked}
           fold={fold}
@@ -390,6 +404,7 @@ function AskFormBody({
         )}
     </p>
   ) : null
+  const [publishError, setPublishError] = useState<string>()
   const fixed = publish && preview ? (
     <PublishActions
       review={review}
@@ -401,8 +416,15 @@ function AskFormBody({
       total={itemIds.length}
       disabled={delivery.isPending || blocked}
       onPost={() => {
-        const selection = formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip')
-        if (selection) void answer(`${questions[0]!.header}: Post selected\n${selection}`)
+        const selection = formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits)
+        if (!selection) return
+        const text = `${questions[0]!.header}: Post selected\n${selection}`
+        if (text.length > 100_000) {
+          setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
+          return
+        }
+        setPublishError(undefined)
+        void answer(text)
       }}
       onDecline={() => void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
     />
@@ -534,6 +556,7 @@ function AskFormBody({
           )}
         >
           {fixed}
+          {publishError ? <p role="alert" className="mt-2 text-label text-danger">{publishError}</p> : null}
         </div>
       ) : null}
       {ask.preview && !publish && phone ? previewBlock : null}

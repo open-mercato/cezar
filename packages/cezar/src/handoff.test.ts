@@ -237,7 +237,7 @@ describe('HANDOFF_INSTRUCTIONS — a publishing question shows its content', () 
   it('asks for the drafts as the card\'s preview, not prose, and names its keys', () => {
     expect(paragraph).toContain('"id", "about" and "preview" below');
     expect(paragraph).toContain('attach it as the card\'s "preview", never only as prose');
-    for (const key of ['"summary"', '"recommendation"', '"items"', '"file"', '"line"', '"hunk"', '"severity"', '"prUrl"']) expect(paragraph).toContain(key);
+    for (const key of ['"summary"', '"recommendation"', '"items"', '"file"', '"line"', '"side"', '"why"', '"hunk"', '"severity"', '"prUrl"']) expect(paragraph).toContain(key);
   });
 
   it('publishes only the kept subset', () => {
@@ -246,6 +246,7 @@ describe('HANDOFF_INSTRUCTIONS — a publishing question shows its content', () 
     expect(paragraph).toContain('The field "· state: approve" (or comment, request-changes) is the review state the user picked');
     expect(paragraph).toContain('"· body: keep" publishes that exact draft verbatim');
     expect(paragraph).toContain('"· body: skip" omits the body entirely');
+    expect(paragraph).toContain('match every edited ID to the original draft and only then use its exact decoded body at the original location');
   });
 
   it('answers a revise request with a new preview on the same card id', () => {

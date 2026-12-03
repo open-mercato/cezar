@@ -28,6 +28,7 @@ import { TreePaneResizeHandle, treePaneWidthProps, useTreePaneWidth } from './tr
 import { buildFileTree } from './file-tree'
 import { GitTabLoadError, GitTabLoading } from './git-tab-loading'
 import { GitToolbar } from './git-toolbar'
+import { ReviewTaskDrafts, useReviewTaskDrafts } from './review-task-drafts'
 import type { DiffNewLineComment } from '@/components/diff/types'
 import { trackDiffCommentAdded } from '@/lib/telemetry'
 
@@ -58,17 +59,20 @@ export function TaskChangesRoute() {
   return <ChangesView key={run.data.id} run={run.data} />
 }
 
-export function ChangesView({
-  run,
-  embedded = false,
-  stateKey,
-}: {
+type ChangesViewProps = {
   run: ApiRun
   /** `embedded` drops the run header for a task-workspace column (spec `2026-10-07-task-workspace` §5.1);
    *  `stateKey` remembers the selection across layout switches (`lib/view-memory.ts`). */
   embedded?: boolean
   stateKey?: string
-}) {
+}
+
+export function ChangesView(props: ChangesViewProps) {
+  const review = useReviewTaskDrafts(props.run)
+  return review ? <ReviewTaskDrafts run={props.run} source={review} embedded={props.embedded ?? false} /> : <WorktreeChangesView {...props} />
+}
+
+function WorktreeChangesView({ run, embedded = false, stateKey }: ChangesViewProps) {
   const health = useHealth()
   // The remote that decides whether Push is offered comes from the PROJECT-scoped `/repo`, not
   // from `/api/health.repo`: health is bound to the boot folder, so a cezar booted outside a git

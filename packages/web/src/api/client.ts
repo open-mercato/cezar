@@ -1377,13 +1377,13 @@ export async function mergeGithubPr(
 
 export async function getGithubPrChanges(
   number: number,
-  params: { refresh?: boolean } = {},
+  params: { refresh?: boolean; projectId?: string } = {},
   opts?: ReadOptions,
 ): Promise<GithubPrChangesData> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number'].changes.$get(
       {
-        param: { projectId: queryScope(), number: String(number) },
+        param: { projectId: params.projectId ?? queryScope(), number: String(number) },
         query: { refresh: params.refresh ? '1' : undefined },
       },
       init(opts),

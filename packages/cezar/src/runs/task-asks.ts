@@ -157,6 +157,7 @@ export function redactPreview(preview: QuestionPreview, redact: (text: string) =
         ...item,
         body: redact(item.body),
         ...(item.hunk ? { hunk: redact(item.hunk) } : {}),
+        ...(item.why ? { why: redact(item.why) } : {}),
         ...(item.file ? { file: redact(item.file) } : {}),
       })),
     } : {}),
