@@ -13,7 +13,6 @@ import {
   briefRunsQuerySchema,
   managerIdParamSchema,
   runReferenceQuerySchema,
-  supersededAskIds,
   type BriefChange,
   type BriefFailedRoutine,
   type BriefGoalDecision,
@@ -31,10 +30,9 @@ import {
 
 import { describeAction } from '../managers/engine.ts';
 import { cachedGoalPrContext, goalRunTaskState, goalTaskPr, ownedGoalPrs } from '../managers/goal-prs.ts';
-import { openAsk } from '../managers/questions.ts';
+import { openGoalDecisions } from '../managers/goal-attention.ts';
 import { buildWorkspaceRoutines, effectiveMergeProposals, goalRunRefs } from '../managers/routines.ts';
 import type { ManagerProjectSource } from '../managers/snapshot.ts';
-import { withStackedAsksAll } from '../managers/stacked-asks.ts';
 import { compareIsoDesc, lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { paramZodValidator, queryZodValidator } from './validators.ts';
@@ -174,15 +172,9 @@ function routineChange(routine: Routine, run: RoutineRun, outcome: BriefRoutineC
 
 function briefGoalDecisions(manager: Manager, goal: Goal, messages: ManagerMessage[]): BriefGoalDecision[] {
   if (manager.inactive || goal.status === 'done') return [];
-  const cards = withStackedAsksAll(messages);
-  const superseded = supersededAskIds(cards);
   const mergeStyle = effectiveMergeProposals(manager, goal);
-  return cards.flatMap((message) => {
-    let title: string | undefined;
-    if (openAsk(message) && !superseded.has(message.id)) title = message.ask.questions[0]?.question;
-    if (message.kind === 'action' && message.status === 'pending' && (message.action.type !== 'merge-pr' || mergeStyle !== 'off')) {
-      title = describeAction(message.action);
-    }
+  return openGoalDecisions(messages, mergeStyle).flatMap((message) => {
+    const title = message.kind === 'action' ? describeAction(message.action) : message.ask.questions[0]?.question;
     return title ? [{ goalId: goal.id, goalTitle: goal.title, messageId: message.id, title: title.slice(0, 512), at: message.at }] : [];
   });
 }

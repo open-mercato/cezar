@@ -1700,6 +1700,7 @@ export type GithubRefStatusData =
        *  never folded into a status. Optional on the wire, and absent means "nothing is known"
        *  rather than "no conflicts"; see `conflicts` in the contract. */
       conflicts?: number[];
+      mergeReady?: Record<number, string>;
       /** When to ask again, or `null` when nothing here can change. See `recheckAfterMs` in the
        *  contract for why the SERVER answers this. */
       recheckAfterMs: number | null;
@@ -1742,6 +1743,7 @@ const ghRefStatusPrSchema = z
     /** `MERGEABLE` | `CONFLICTING` | `UNKNOWN` — GitHub computes it in the background, so
      *  `UNKNOWN` is normal on a PR that was just pushed and must never read as "clean". */
     mergeable: z.string().nullish(),
+    mergeStateStatus: z.string().nullish(),
     commits: z
       .object({
         nodes: z.array(
@@ -1854,10 +1856,10 @@ function refStatusQuery(numbers: number[]): string {
   const aliases = numbers
     .map(
       (n, i) =>
-        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
+        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
     )
     .join('\n');
-  return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n${aliases}\n  }\n}`;
+  return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    viewerPermission\n${aliases}\n  }\n}`;
 }
 
 /**
@@ -2046,6 +2048,7 @@ export interface ResolvedReference {
    *  collapsed into "not conflicting", because it is the difference between an answer and a
    *  question GitHub has not finished answering. */
   mergeable?: Mergeability;
+  mergeReady?: true;
   /** A merged or closed PR: when it ended (`mergedAt`, else `closedAt`). */
   endedAt?: string;
 }
@@ -2091,6 +2094,7 @@ export async function fetchRefStatuses(
         data?: { repository?: unknown };
       };
       const repository = ghRefStatusSchema.parse(raw?.data?.repository ?? {});
+      const canWrite = repository.viewerPermission === 'ADMIN' || repository.viewerPermission === 'MAINTAIN' || repository.viewerPermission === 'WRITE';
       chunk.forEach((number, index) => {
         const node = repository[`r${index}`] as { __typename?: string } | null | undefined;
         // Absent alias → the number is not in this repository at all. Left out of the map, which
@@ -2101,7 +2105,12 @@ export async function fetchRefStatuses(
           if (!pr) return;
           const head = pr.commits?.nodes[0]?.commit;
           const rollup = head?.statusCheckRollup;
+          const checks = rollup ? rollupToChecks([{ state: rollup.state, status: null, conclusion: null }]) ?? null : null;
           const mergeability = mergeabilityOf(pr.state, pr.mergeable);
+          const mergeReady = canWrite && pr.state === 'OPEN' && pr.isDraft === false &&
+            mergeability === 'mergeable' && pr.mergeStateStatus === 'CLEAN' &&
+            checks !== 'pending' && checks !== 'failing' &&
+            pr.reviewDecision !== 'REVIEW_REQUIRED' && pr.reviewDecision !== 'CHANGES_REQUESTED';
           out.resolved[number] = {
             kind: 'pr',
             ...(pr.title && pr.url ? { title: pr.title, url: pr.url } : {}),
@@ -2111,7 +2120,7 @@ export async function fetchRefStatuses(
               reviewDecision: pr.reviewDecision,
               // Adapt the single rollup state into the array shape `rollupToChecks` expects,
               // reusing the FAILURE/PENDING/SUCCESS vocabulary rather than duplicating it.
-              checks: rollup ? rollupToChecks([{ state: rollup.state, status: null, conclusion: null }]) ?? null : null,
+              checks,
               headCommittedAt: head?.committedDate,
               // Two parents = "Update branch", which is dated now and answers nothing on its own —
               // so the first parent's date, the work it sat on top of, is carried with it.
@@ -2129,6 +2138,7 @@ export async function fetchRefStatuses(
             // The tri-state, not a boolean: `unknown` has to survive as far as the cache, which
             // is what decides to ask again in seconds rather than in a minute.
             ...(mergeability ? { mergeable: mergeability } : {}),
+            ...(mergeReady ? { mergeReady: true } : {}),
             ...((pr.mergedAt ?? pr.closedAt) ? { endedAt: (pr.mergedAt ?? pr.closedAt)! } : {}),
           };
         } else if (node.__typename === 'Issue') {
@@ -2594,11 +2604,13 @@ export async function fetchGithubRefStatus(
   // The second axis, and a list rather than a map because it is nearly always empty: only the
   // pull requests the forge actively called CONFLICTING are named (see `mergeabilityOf`).
   const conflicts: number[] = [];
+  const mergeReady: Record<number, string> = {};
   const file = (number: number, entry: ResolvedReference | null, unknownSince?: number) => {
     rechecks.push(refStatusRecheckAfter(entry, unknownSince));
     if (!entry) return;
     resolved[entry.kind === 'pr' ? 'prs' : 'issues'][number] = entry.status;
     if (entry.mergeable === 'conflicting') conflicts.push(number);
+    if (entry.mergeReady && entry.url) mergeReady[number] = entry.url;
   };
   const misses: number[] = [];
   const now = Date.now();
@@ -2613,6 +2625,7 @@ export async function fetchGithubRefStatus(
       prs: resolved.prs,
       issues: resolved.issues,
       conflicts,
+      mergeReady,
       recheckAfterMs: batchRecheckAfter(rechecks),
     };
   }
@@ -2669,6 +2682,7 @@ export async function fetchGithubRefStatus(
       prs: resolved.prs,
       issues: resolved.issues,
       conflicts,
+      mergeReady,
       recheckAfterMs: batchRecheckAfter(rechecks),
     };
   } catch (err) {

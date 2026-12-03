@@ -2579,6 +2579,8 @@ export interface ReferenceStatusEntry {
    * `true` may paint anything.
    */
   conflicting?: boolean
+  /** Current positive forge evidence for the exact PR. Never restored from chip memory. */
+  mergeReadyUrl?: string
   /** What the forge says this number IS, when it is not what the chip asked for: `#2104` asked as
    *  an issue that is really a pull request. Absent = the asked kind, or nothing known. */
   kind?: 'PR' | 'Issue'
@@ -2954,6 +2956,7 @@ export function useReferenceStatuses(
               state: 'ready',
               status,
               ...((conflicting ?? rememberedConflict) ? { conflicting: true } : {}),
+              ...(!result.isError && data.mergeReady?.[ref.number] ? { mergeReadyUrl: data.mergeReady[ref.number] } : {}),
               ...(kind ? { kind } : {}),
             })
           } else {

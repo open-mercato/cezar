@@ -471,14 +471,16 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     const { managerId, goalId } = parsed.data
     let message = parsed.data.message
     const jobMessage = message.kind === 'assistant' && message.turn === 'job'
+    const goalDecision = goalId && (message.kind === 'action' || (message.kind === 'assistant' && (message.ask || message.reviewPublishReceipt)))
     // A job's run is its assistant message (routines read model): its start and its end repaint Routines.
     if (jobMessage) {
       void queryClient.invalidateQueries({ queryKey: ['workspace', 'managers', managerId, 'routines'] })
       void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
     }
-    if (jobMessage || (goalId && (message.kind === 'action' || (message.kind === 'assistant' && message.ask)))) {
+    if (jobMessage || goalDecision) {
       void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefWorkspace(managerId) })
     }
+    if (goalDecision) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(managerId), exact: true })
     if (message.kind === 'assistant') {
       if (message.streaming) {
         // The stream is ordered: a full frame already holds every delta sent before it.

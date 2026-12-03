@@ -19,12 +19,8 @@ import { doneGoalsPath, goalPath, NEW_VIEW_WELCOME, rememberedWorkspace, remembe
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, workspaceNeedsCount } from './sidebar-density'
 import { useWorkspaceMenu } from './workspace-merge-menu'
-
-/** "Next: your answer" while a goal's tasks wait on you (the prototype names the step; the read model counts them). */
-export function goalNextLine(goal: Pick<GoalSummary, 'waitingTaskCount'>): string | null {
-  if (goal.waitingTaskCount <= 0) return null
-  return goal.waitingTaskCount === 1 ? 'Next: your answer' : `Next: ${goal.waitingTaskCount} answers from you`
-}
+import { goalAttentionReason, useWorkspaceGoalActions } from './goal-attention'
+import { GoalUnreadDot } from './goal-attention-dot'
 
 /** The row's time: the clock today, else the short date (prototype `.pgoal .tm`). */
 export function goalRowTime(iso: string, now = new Date()): string {
@@ -179,6 +175,7 @@ const PHONE_ROW_ACTION = 'size-11 text-soft-foreground'
 
 function OpenGoals({ workspaceId }: { workspaceId: string }) {
   const goals = useGoals(workspaceId).data?.goals
+  const actions = useWorkspaceGoalActions(workspaceId, goals)
   // A minute tick, so a row's clock time turns into a date at midnight without a data update.
   const now = new Date(useNow(60_000))
   if (!goals) return null
@@ -188,7 +185,7 @@ function OpenGoals({ workspaceId }: { workspaceId: string }) {
   return (
     <div id={phoneGoalsId(workspaceId)} data-slot="phone-goals" data-dense={dense || undefined} className="mb-1.5 ml-[22px] border-l border-border pl-2">
       {open.map((goal) => (
-        <PhoneGoalRow key={goal.id} goal={goal} workspaceId={workspaceId} dense={dense} now={now} />
+        <PhoneGoalRow key={goal.id} goal={goal} reason={goalAttentionReason(actions.get(goal.id) ?? [])} workspaceId={workspaceId} dense={dense} now={now} />
       ))}
       {done > 0 ? (
         <Link to={doneGoalsPath(workspaceId)} className={cn(GOAL_ROW, goalRowSize(dense))}>
@@ -202,21 +199,20 @@ function OpenGoals({ workspaceId }: { workspaceId: string }) {
   )
 }
 
-function PhoneGoalRow({ goal, workspaceId, dense, now }: { goal: GoalSummary; workspaceId: string; dense: boolean; now: Date }) {
+function PhoneGoalRow({ goal, reason, workspaceId, dense, now }: { goal: GoalSummary; reason: string | null; workspaceId: string; dense: boolean; now: Date }) {
   const menu = useRowMenu()
   const navigate = useNavigate()
-  const next = goalNextLine(goal)
   return (
     <div {...menu.press} className={cn('flex items-center border-b border-border', menu.press.className)}>
       <Link to={goalPath(workspaceId, goal.id)} data-slot="phone-goal" className={cn(GOAL_ROW, 'min-w-0 flex-1 border-b-0', goalRowSize(dense))}>
         <GoalIcon kind={goal.kind} color={goal.color} className="mt-[3px] size-3.5" tone="text-soft-foreground" label={goal.kind === 'ongoing' ? 'Recurring' : 'One-off'} />
-        <span className="min-w-0 flex-1">
-          <span className={cn('block text-body', next ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
-          {next ? <span className="mt-0.5 block text-label font-semibold text-foreground">{next}</span> : null}
+        <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+          <span className={cn('text-body', reason ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
+          {goal.attention?.unread ? <GoalUnreadDot /> : null}
         </span>
         <span className="shrink-0 text-label whitespace-nowrap text-soft-foreground tabular-nums">{goalRowTime(goal.updatedAt, now)}</span>
       </Link>
-      <RowMenu label={`More for ${goal.title}`} title={goal.title} items={goalMenuItems((path) => void navigate(path), workspaceId, goal.id)} open={menu.open} onOpenChange={menu.setOpen} className={PHONE_ROW_ACTION} />
+      <RowMenu label={`More for ${goal.title}`} title={goal.title} description={reason} items={goalMenuItems((path) => void navigate(path), workspaceId, goal.id)} open={menu.open} onOpenChange={menu.setOpen} className={PHONE_ROW_ACTION} />
     </div>
   )
 }

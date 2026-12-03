@@ -48,6 +48,7 @@ export function useRowMenu(): { open: boolean; setOpen: (open: boolean) => void;
 export function RowMenu({
   label,
   title,
+  description,
   items,
   open,
   onOpenChange,
@@ -61,6 +62,7 @@ export function RowMenu({
   label: string
   /** The menu's heading (the row's name). */
   title?: string
+  description?: string | null
   items: readonly RowMenuItem[]
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -119,7 +121,7 @@ export function RowMenu({
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent side="bottom" showCloseButton={false} data-slot={contentSlot} data-sheet="" className="gap-0 rounded-t-2xl px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
           <SheetTitle className={cn('truncate px-3 pt-2 pb-1.5 text-meta font-semibold text-muted-foreground', !title && 'sr-only')}>{title ?? label}</SheetTitle>
-          <SheetDescription className="sr-only">{label}</SheetDescription>
+          <SheetDescription className={description ? 'px-3 pb-2 text-label text-muted-foreground' : 'sr-only'}>{description ?? label}</SheetDescription>
           <div role="menu" aria-label={title ?? label} className="flex flex-col">
             {items.map((item) => (
               <Fragment key={item.key}>

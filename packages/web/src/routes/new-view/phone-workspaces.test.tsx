@@ -14,7 +14,7 @@ vi.mock('@/api/goals', () => ({
   goalQueryKeys: { list: (id: string) => ['goals', id] },
 }))
 vi.mock('@/api/managers', () => ({ managerKeys: { list: ['managers'] }, mergeWorkspace: vi.fn(), undoMergeWorkspace: vi.fn() }))
-vi.mock('@/api/queries', () => ({ useWorkspaceConfig: () => ({ data: undefined }) }))
+vi.mock('@/api/queries', () => ({ useWorkspaceConfig: () => ({ data: undefined }), useReferenceStatuses: () => () => ({ state: 'idle' }) }))
 vi.mock('@/components/brand-mark', () => ({ BrandLockup: () => null }))
 vi.mock('@/components/command-palette', () => ({ openCommandPalette: () => {} }))
 vi.mock('@/routes/manager/manager-avatar', () => ({ ManagerAvatar: () => null }))
@@ -22,7 +22,7 @@ vi.mock('@/routes/manager/manager-avatar', () => ({ ManagerAvatar: () => null })
 vi.mock('./new-view-shell', () => ({ NewViewPage: ({ children }: { children: ReactNode }) => <div>{children}</div>, useNewViewPhone: () => true }))
 vi.mock('./new-view-pill', () => ({ NewViewPill: () => null }))
 
-import { goalNextLine, goalRowTime, PhoneWorkspaces } from './phone-workspaces'
+import { goalRowTime, PhoneWorkspaces } from './phone-workspaces'
 
 afterEach(() => {
   cleanup()
@@ -43,16 +43,6 @@ function Wrapper({ children }: { children: ReactNode }) {
     </QueryClientProvider>
   )
 }
-
-describe('goalNextLine', () => {
-  it('says nothing while no task waits on you', () => {
-    expect(goalNextLine({ waitingTaskCount: 0 })).toBeNull()
-  })
-  it('names your answer, or counts them', () => {
-    expect(goalNextLine({ waitingTaskCount: 1 })).toBe('Next: your answer')
-    expect(goalNextLine({ waitingTaskCount: 3 })).toBe('Next: 3 answers from you')
-  })
-})
 
 describe('goalRowTime', () => {
   const now = new Date(2026, 11, 1, 18, 0)

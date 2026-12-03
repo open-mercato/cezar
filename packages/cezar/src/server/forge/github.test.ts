@@ -2514,6 +2514,27 @@ describe('fetchRefStatuses', () => {
   });
   const reply = (repository: Record<string, unknown>) => JSON.stringify({ data: { repository } });
 
+  it('distinguishes a writable, clean PR from positive-looking chip statuses', async () => {
+    const clean = { mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED' };
+    const { resolved } = await fetchRefStatuses(async () => reply({
+      viewerPermission: 'WRITE',
+      r0: prNode(clean),
+      r1: prNode({ ...clean, mergeStateStatus: 'BLOCKED' }),
+      r2: prNode({ ...clean, mergeable: 'CONFLICTING' }),
+      r3: prNode({ ...clean, isDraft: true }),
+      r4: prNode({ ...clean, reviewDecision: 'REVIEW_REQUIRED' }),
+      r5: prNode({ ...clean, state: 'MERGED' }),
+      r6: prNode({ ...clean, mergeable: 'UNKNOWN' }),
+    }), 'o', 'n', [1, 2, 3, 4, 5, 6, 7]);
+    expect(Object.keys(resolved).filter((number) => resolved[Number(number)]?.mergeReady)).toEqual(['1']);
+    expect(resolved[2]?.status).toBe('ready');
+    expect(resolved[3]?.status).toBe('ready');
+    expect(resolved[4]?.status).toBe('draft');
+    const readOnly = await fetchRefStatuses(async () => reply({ viewerPermission: 'READ', r0: prNode(clean) }), 'o', 'n', [1]);
+    expect(readOnly.resolved[1]).toMatchObject({ status: 'ready' });
+    expect(readOnly.resolved[1]?.mergeReady).toBeUndefined();
+  });
+
   it('asks one alias per NUMBER and files each answer under what it turned out to be', async () => {
     // Issues and pull requests share one numbering space, so `issueOrPullRequest` is the question
     // with an answer — and the answer says which kind it is, rather than trusting the caller.

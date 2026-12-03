@@ -8,7 +8,7 @@ import { SUB_ROW_SIZE } from './sidebar-density'
 
 afterEach(cleanup)
 
-const goal: ShellGoal = { id: 'g1', title: 'Ship the widget', kind: 'one-off', done: false, needsYou: false }
+const goal: ShellGoal = { id: 'g1', title: 'Ship the widget', kind: 'one-off', done: false, attentionReason: null, unread: false }
 
 describe('sidebar goal rows', () => {
   it('makes the whole goal row one link that holds the icon', () => {

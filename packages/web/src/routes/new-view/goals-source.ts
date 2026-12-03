@@ -3,6 +3,8 @@ import { useMemo } from 'react'
 import { useGoals } from '@/api/goals'
 import type { GoalColor } from '@open-mercato/cezar-api-client'
 
+import { goalAttentionReason, useWorkspaceGoalActions } from './goal-attention'
+
 /**
  * What the shell needs to know about a workspace's goals: the sidebar's list and the goal header.
  * Read from the data layer's goal list (`GET /workspace/managers/:id/goals`).
@@ -15,8 +17,8 @@ export interface ShellGoal {
   /** The goal icon's tint; absent is the default. */
   color?: GoalColor | undefined
   done: boolean
-  /** Something in this goal waits on the user: the row reads bold. */
-  needsYou: boolean
+  attentionReason: string | null
+  unread: boolean
 }
 
 export interface WorkspaceGoals {
@@ -25,9 +27,10 @@ export interface WorkspaceGoals {
   available: boolean
 }
 
-export function useWorkspaceGoals(workspaceId: string | null): WorkspaceGoals {
+export function useWorkspaceGoals(workspaceId: string | null, showAttention = false): WorkspaceGoals {
   const query = useGoals(workspaceId ?? undefined)
   const data = query.data
+  const actions = useWorkspaceGoalActions(workspaceId, showAttention ? data?.goals : undefined)
   return useMemo(
     () => ({
       available: data !== undefined,
@@ -37,9 +40,10 @@ export function useWorkspaceGoals(workspaceId: string | null): WorkspaceGoals {
         kind: goal.kind === 'ongoing' ? 'recurring' : 'one-off',
         ...(goal.color ? { color: goal.color } : {}),
         done: goal.status === 'done',
-        needsYou: goal.waitingTaskCount > 0,
+        attentionReason: goalAttentionReason(actions.get(goal.id) ?? []),
+        unread: goal.attention?.unread ?? false,
       })),
     }),
-    [data],
+    [actions, data],
   )
 }
