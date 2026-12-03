@@ -15,13 +15,13 @@ import { actionTitle, handoffQuestion } from '@/lib/managers'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
-import type { ManagerMessage } from '@open-mercato/cezar-api-client'
+import type { ManagerMessage, QuestionItem, QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalTask, SplitAnswer } from './goal-data'
-import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDrafts, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
+import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDraftsCard, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
 import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
 
@@ -198,7 +198,7 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
   const questionList = useQuestions()
   const chat = useManagerChat(ownerId)
   const known = useMemo(
-    () => knownDrafts(ask, draftsCandidates([...(questionList.data?.open ?? []), ...(questionList.data?.closed ?? [])], chat.messages)),
+    () => knownDraftsCard(ask, draftsCandidates([...(questionList.data?.open ?? []), ...(questionList.data?.closed ?? [])], chat.messages)),
     [ask, questionList.data, chat.messages],
   )
   const [showKnown, setShowKnown] = useState(false)
@@ -232,32 +232,24 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
   )
   return (
     <>
-      {showKnown && known && !(reasked && task) ? (
-        <div data-slot="drafts-known" className="mb-2.5">
-          <ManagerAskText ask={ask}>
-            <AskForm
-              ask={{ id: decision.id, questions: ask.questions, preview: known }}
-              ownerId={ownerId}
-              delivery={deliver((text) => onAnswerAsk(decision, text))}
-              asker="Your decision"
-              framed={false}
-            />
-          </ManagerAskText>
-        </div>
-      ) : reasked && task ? (
+      {reasked && task ? (
         <div data-slot="drafts-arrived" className="mb-2.5">
           <p className="mb-1.5 flex flex-wrap items-center gap-1.5 text-ui text-muted-foreground">
             The drafts are here, from <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} />
           </p>
-          <ManagerAskText ask={reasked}>
-            <AskForm
-              ask={{ id: reasked.cardId ?? reasked.key, questions: reasked.questions, ...(reasked.preview ? { preview: reasked.preview } : {}) }}
-              ownerId={ownerId}
-              delivery={deliver(answerReasked)}
-              asker="Your decision"
-              framed={false}
-            />
-          </ManagerAskText>
+          <PublishAsk decision={decision} ownerId={ownerId} card={reasked} task={task} taskCard={reasked} onAnswerAsk={onAnswerAsk} onAskManager={onAskManager} onAnswered={drafts.forget} />
+        </div>
+      ) : showKnown && known ? (
+        <div data-slot="drafts-known" className="mb-2.5">
+          <PublishAsk
+            decision={decision}
+            ownerId={ownerId}
+            card={{ id: decision.id, questions: ask.questions, preview: known.preview }}
+            task={known.task}
+            reviseAskId={known.cardId}
+            onAnswerAsk={onAnswerAsk}
+            onAskManager={onAskManager}
+          />
         </div>
       ) : (
         <>
@@ -306,31 +298,44 @@ function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question:
   )
 }
 
+type TaskRef = { projectId: string; runId: string }
+type ShownCard = { id?: string | undefined; key?: string; cardId?: string | undefined; questions: NonNullable<Assistant['ask']>['questions']; preview?: QuestionPreview | undefined }
+
 /**
- * A card that carries its drafts. Revise sends notes to the task that drafted them (the manager when
- * none is named), and the task's re-asked card with the new drafts takes this one's place in the
- * reply box: answered there, it posts, and this card closes with that answer.
+ * EVERY publishing card in the reply box: the decision's own drafts, drafts cezar already holds from
+ * another card, or the drafting task's re-asked card. One component, so Post selected, the review
+ * state, Revise and Redo drafts, v1 · v2 and the full-height drafts reach all three. Revise goes to
+ * the task that drafted them (the manager when none is named); its re-asked card with the new drafts
+ * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
-function PreviewAsk({ decision, ask, ownerId, onAnswerAsk, onAskManager }: {
+function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAnswerAsk, onAskManager, onAnswered }: {
   decision: Assistant
-  ask: NonNullable<Assistant['ask']>
   ownerId: string
+  /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
+  card: ShownCard
+  task: TaskRef | undefined
+  /** The task's own open card being shown: an answer settles it and closes the decision. */
+  taskCard?: QuestionItem | undefined
+  /** The card id the drafting task re-asks on, when it is not the shown card's own. */
+  reviseAskId?: string | undefined
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
   onAskManager: (text: string) => Promise<unknown>
+  onAnswered?: (() => void) | undefined
 }) {
   const queryClient = useQueryClient()
-  const task = draftingTask(ask)
-  const versionKey = `${ownerId}:${ask.id ?? decision.id}`
+  // Keyed by the decision, never by the shown card: a revision from any source is its next version.
+  const versionKey = `${ownerId}:${decision.ask?.id ?? decision.id}`
   const mark = useReviseMark(versionKey)
   const open = useQuestions(Boolean(task)).data?.open
-  // The task's own card with the drafts (what a revise must re-ask on), and its newer copy once revised.
-  const taskCard = arrivedCard(open, task)
-  const reasked = mark && task ? arrivedCard(open, task, decision.at) : undefined
-  const publish = Boolean((reasked?.preview ?? ask.preview)?.items?.length)
+  const newer = mark && task ? arrivedCard(open, task, decision.at) : undefined
+  const via = newer ?? taskCard
+  const shown: ShownCard = newer ?? card
+  const preview = shown.preview
   const send = async (text: string) => {
     try {
-      if (reasked && task) {
-        settleQuestion(queryClient, await answerQuestion(reasked.key, text))
+      if (via && task) {
+        settleQuestion(queryClient, await answerQuestion(via.key, text))
+        onAnswered?.()
         await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       } else {
         await onAnswerAsk(decision, text)
@@ -340,17 +345,15 @@ function PreviewAsk({ decision, ask, ownerId, onAnswerAsk, onAskManager }: {
       return errorText(error)
     }
   }
-  const revise = publish ? {
-    askId: reasked?.cardId ?? taskCard?.cardId ?? ask.id ?? decision.id,
+  const askId = via?.cardId ?? reviseAskId ?? arrivedCard(open, task)?.cardId ?? shown.cardId ?? shown.id ?? decision.ask?.id ?? decision.id
+  const revise = preview?.items?.length ? {
+    askId,
     send: (text: string) => (task ? continueExistingPrRun(task.projectId, task.runId, text) : onAskManager(text)),
   } : undefined
-  const shown = reasked
-    ? { id: reasked.cardId ?? reasked.key, questions: reasked.questions, ...(reasked.preview ? { preview: reasked.preview } : {}) }
-    : { id: decision.id, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) }
   return (
-    <ManagerAskText ask={reasked ?? ask}>
+    <ManagerAskText ask={shown}>
       <AskForm
-        ask={shown}
+        ask={{ id: via ? via.cardId ?? via.key : shown.id ?? decision.id, questions: shown.questions, ...(preview ? { preview } : {}) }}
         ownerId={ownerId}
         delivery={{ mode: 'live', isPending: false, send }}
         asker="Your decision"
@@ -402,7 +405,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} tasks={tasks} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} />
       input = null
     } else {
-      buttons = <PreviewAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} />
+      buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend} />
       if (onSkipAsk) skip = <SkipAsk decision={decision} onSkip={onSkipAsk} />
     }
   } else if (decision.kind === 'action') {
@@ -437,10 +440,11 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       buttons = <ApprovalButtons decision={decision} onDecide={onDecide} />
     }
   }
-  // A publishing card shows every draft: it may grow up to the top of the chat, which scrolls above it.
+  // A publishing card shows every draft, its own or borrowed: it may grow over the whole chat (the
+  // stream gives way) and its actions stay in a sticky footer; any other card keeps the 60dvh cap.
   const publish = decision.kind === 'assistant' && Boolean(decision.ask?.preview?.items?.length)
   const body = (
-    <div data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className={cn('flex min-h-0 flex-col overflow-y-auto overscroll-contain rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5', !publish && 'max-h-[60dvh]')}>
+    <div data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className={cn('flex min-h-0 flex-col overflow-y-auto overscroll-contain rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5', !publish && 'max-h-[60dvh] has-[[data-publish-card]]:max-h-none')}>
       <div className="mb-[3px] flex items-center justify-between gap-2.5">
         <p className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
         {/* Top right, a quiet way to the switch, never a one-click off (user, 2 Dec); a phone shortens it. */}
