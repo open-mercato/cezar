@@ -506,18 +506,34 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
         scope: `Scope ${key}`,
         success_criteria: `Success ${key}`,
         required_evidence: `Evidence ${key}`,
+        allowed_tools: ['Read'],
       });
       expect('id' in dispatched).toBe(true);
       if (!('id' in dispatched)) return;
       started.push(dispatched.id);
       const record = store.getRun(dispatched.id);
       const orderFile = readFileSync(join(treeDirOf(parent.id), 'units', dispatched.id.slice(0, 8), 'order.md'), 'utf8');
-      expect(record?.title).toBe(`${'x'.repeat(112)} [REDACT`);
+      expect(record?.title).toBe('x'.repeat(112));
+      expect(record?.workflowDef?.steps[0]?.allowedTools).toEqual(['Read']);
       expect(record?.task).toContain('Implement the fixture.');
       expect(record?.task).toContain('Evidence [REDACTED]');
       expect(orderFile).toContain('Success [REDACTED]');
       expect(JSON.stringify(record)).not.toContain(key);
       expect(orderFile).not.toContain(key);
+    });
+
+    it.each(['--tools', '--model'] as const)('rejects a credential-bearing %s before it reaches child state', (flag) => {
+      const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+      const key = 'synthetic-control-key';
+      store.registerManagedRunSecret(parent.id, key);
+      const dispatched = manager.dispatch(parent.id, {
+        objective: 'continue work',
+        ...(flag === '--tools' ? { allowed_tools: [`Bash(fixtures/${key})`] } : { model: `custom-${key}` }),
+      });
+      if ('id' in dispatched) started.push(dispatched.id);
+      expect(dispatched).toEqual({ refused: `dispatch received a credential in ${flag}` });
+      expect(childrenOf(parent.id)).toEqual([]);
+      expect(notes(parent.id).join('\n')).not.toContain(key);
     });
 
     it.each(['explicit report', 'handoff fallback'] as const)('sanitizes a managed credential before publishing the %s', async (source) => {

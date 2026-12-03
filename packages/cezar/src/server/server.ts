@@ -175,6 +175,7 @@ import {
   updateProjectInputSchema,
 } from '@open-mercato/cezar-contract';
 import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
+import { dispatchCredentialRefusal } from '../dispatch/engine.ts';
 import { phoneDeviceParamSchema, phonePairingParamSchema, renamePhoneInputSchema, setComputerNameInputSchema, setPhonePushGrantInputSchema, setRelayAccountInputSchema, setRelayAddressInputSchema, setRelayKeepAwakeInputSchema, testRelayAddressInputSchema, type PhonePairingEvent, type PhonePushState, type PhoneSignalEvent, type RelayAccountError } from '@open-mercato/cezar-contract';
 import { detectEnvironment } from '../core/backend-detect.ts';
 import { LatestVersions } from '../core/agent-cli-versions.ts';
@@ -343,7 +344,7 @@ import { configuredReclaimCandidates, enforceWorktreeRetention, isIdleReclaimabl
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
 import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
-import { resolveTagRefs } from '../workspace/task-tags.ts';
+import { resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
 import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFromRaw, withLifecycleConfigLock, applyLifecycleConfigUpdate, isLifecycleConfigTracked, LifecycleConfigError, TRACKED_CONFIG_ERROR } from '../worktree-lifecycle/config.ts';
 import { atomicLifecycleWrite, LifecycleStoreError } from '../worktree-lifecycle/store.ts';
 import { validateLifecycleCommand } from '../worktree-lifecycle/templates.ts';
@@ -5691,10 +5692,16 @@ export function createAppParts(deps: ServerDeps) {
      *  reason — the same text the parent's transcript notes. */
     .post('/runs/:id/dispatch', jsonZodValidator(dispatchInputSchema), async (c) => {
       const { manager, store, automationStore } = c.get('project');
+      const parentId = c.req.param('id');
       const input = c.req.valid('json');
+      const publication = store.publicationForRun(parentId);
+      const publish = (value: string) => publication?.redactText(value) ?? value;
+      const credentialRefusal = dispatchCredentialRefusal(input, publish);
+      if (credentialRefusal) return c.json({ error: credentialRefusal }, 409);
+
       // An explicit account is checked like POST /runs checks one (#1497): unknown = refusal.
       if (input.account !== undefined) {
-        const parent = store.getRun(c.req.param('id'));
+        const parent = store.getRun(parentId);
         const root = parent && store.getRun(parent.dispatch?.rootRunId ?? parent.id);
         const runner = input.runner ?? root?.dispatch?.intent?.runner ?? parent?.runner ?? 'claude';
         const account = await resolveWorkspaceProfile(runner, input.account);
@@ -5702,14 +5709,17 @@ export function createAppParts(deps: ServerDeps) {
       }
       let tags: RunTag[] = [];
       if (input.tags && input.tags.length > 0) {
-        if (!store.getRun(c.req.param('id'))) return c.json({ error: `no such run: ${c.req.param('id')}` }, 409);
+        if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
         try {
-          tags = (await resolveTagRefs(input.tags, c.get('project').root)).tags;
+          tags = (await resolveTagRefs(input.tags, c.get('project').root, undefined, (resolved) => {
+            const refusal = dispatchCredentialRefusal({ tags: resolved }, publish);
+            if (refusal) throw new TaskTagError(409, refusal);
+          })).tags;
         } catch (error) {
-          return taskTagError(c, error);
+          return taskTagError(c, error, publish);
         }
       }
-      const outcome = manager.dispatch(c.req.param('id'), input, {
+      const outcome = manager.dispatch(parentId, input, {
         automationPaused: (id) => pauseHoldsDispatch(automationStore.get(id)),
         ...(tags.length > 0 ? { tags } : {}),
       });
@@ -7727,7 +7737,7 @@ export function createAppParts(deps: ServerDeps) {
           if (event.seq > maxSeq) await writeEvent(event);
         }
         const run = store.getRun(id);
-        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(run) });
+        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRunRecord(run)) });
 
         while (!stream.aborted) {
           await stream.writeSSE({ event: 'ping', data: '' });

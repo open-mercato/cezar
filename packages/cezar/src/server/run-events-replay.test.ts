@@ -69,7 +69,7 @@ describe('per-run SSE replay without a live cursor', () => {
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
     let text = '';
-    while (!/^event: run$/m.test(text)) {
+    while (!/^event: run\ndata: [^\n]+\n\n/m.test(text)) {
       const { value, done } = await reader.read();
       if (done) break;
       text += decoder.decode(value, { stream: true });
@@ -77,6 +77,28 @@ describe('per-run SSE replay without a live cursor', () => {
     await reader.cancel();
     return text;
   }
+
+  it.each([undefined, '1'])('projects the initial snapshot with Last-Event-ID %s', async (lastEventId) => {
+    const key = 'synthetic-resume-key';
+    const nativeSessionId = `thread-${key}`;
+    const run = store.createRun({
+      title: 'Review', workflow: 'review', task: 'Review', steps: [{ id: 'step', name: 'Review', kind: 'agent' }],
+    });
+    store.registerManagedRunSecret(run.id, key);
+    store.updateStep(run.id, 'step', { sessionId: nativeSessionId });
+    store.appendEvent(run.id, { type: 'note', message: 'Fixture event' });
+    const detail = await apiRequest(app, `/api/v1/runs/${run.id}`);
+    const publicStep = (await detail.json()).steps[0];
+    expect(publicStep).toMatchObject({ sessionIdProjected: true });
+
+    const stream = await replayBody(`/api/v1/runs/${run.id}/events`, lastEventId ? { 'Last-Event-ID': lastEventId } : undefined);
+    const snapshot = stream.match(/^event: run\ndata: ([^\n]+)\n\n/m)?.[1];
+    if (!snapshot) throw new Error('initial run frame was not sent');
+    const frame = JSON.parse(snapshot);
+    expect(frame.steps[0]).toMatchObject({ sessionId: publicStep.sessionId, sessionIdProjected: true });
+    expect(stream).not.toContain(key);
+    expect(store.getRun(run.id)?.steps[0]?.sessionId).toBe(nativeSessionId);
+  });
 
   it('bounds a cursorless replay of a long transcript and flags the gap (#882)', async () => {
     const run = store.createRun({ title: 't', workflow: 'w', task: 't', steps: [] });

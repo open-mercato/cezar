@@ -14,6 +14,7 @@ import {
   type DispatchReport,
   type RunDispatch,
 } from '@open-mercato/cezar-contract';
+import { REDACTED } from '../core/secret-redaction.ts';
 import type { RunRecord } from '../runs/store.ts';
 
 /**
@@ -94,6 +95,28 @@ export function remainingBudgetUsd(parent: RunRecord, children: readonly RunReco
 /** A dollar amount as the transcript and the task order spell it. */
 export function usd(amount: number): string {
   return `$${amount.toFixed(2)}`;
+}
+
+/** Replacing these values could change permissions, model selection or tag identity. */
+export function dispatchCredentialRefusal(
+  input: Pick<DispatchInput, 'allowed_tools' | 'model' | 'account' | 'tags'>,
+  publish: (value: string) => string,
+): string | undefined {
+  const contains = (value: string | undefined) => value !== undefined && publish(value) !== value;
+  if (input.allowed_tools?.some(contains)) return 'dispatch received a credential in --tools';
+  if (contains(input.model)) return 'dispatch received a credential in --model';
+  if (contains(input.account)) return 'dispatch received a credential in --account';
+  if (input.tags?.some((tag) => ('name' in tag && contains(tag.name)) || ('id' in tag && contains(tag.id)))) {
+    return 'dispatch received a credential in --tag';
+  }
+}
+
+/** Cap the published title without clipping a redaction marker. */
+export function childTaskTitle(order: DispatchInput): string {
+  const title = order.title ?? order.objective.split('\n')[0] ?? 'dispatched task';
+  const limit = 120;
+  const marker = title.lastIndexOf(REDACTED, limit - 1);
+  return marker >= 0 && marker + REDACTED.length > limit ? title.slice(0, marker).trimEnd() : title.slice(0, limit);
 }
 
 /**

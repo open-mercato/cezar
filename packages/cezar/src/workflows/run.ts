@@ -154,7 +154,9 @@ import {
   MAX_CHILDREN_IN_FLIGHT,
   childSettleReport,
   childTaskEnvelope,
+  childTaskTitle,
   childrenOf,
+  dispatchCredentialRefusal,
   handoffSectionExcerpt,
   inFlightChildren,
   isTerminalStatus,
@@ -3989,6 +3991,13 @@ export class RunManager {
     const note = (message: string, tone?: 'danger') =>
       this.store.appendEvent(parentId, { type: 'note', stepId: this.active.get(parentId)?.currentStepId, message, ...(tone ? { tone } : {}) });
 
+    const publish = (value: string) => this.store.redactRunText(parentId, value);
+    const credentialRefusal = dispatchCredentialRefusal(input, publish);
+    if (credentialRefusal) {
+      note(credentialRefusal, 'danger');
+      return { refused: credentialRefusal };
+    }
+
     const runs = this.store.listRuns();
     const held = !opts.workflow && opts.automationPaused ? pausedAutomationHold(runs, parent, opts.automationPaused) : undefined;
     if (held) {
@@ -4037,7 +4046,6 @@ export class RunManager {
 
     // The parent supplied the order. The child can run on a different account
     // and may be persisted or sent to its provider before it has any context of its own.
-    const publish = (value: string) => this.store.redactRunText(parentId, value);
     const order: DispatchInput = {
       ...input,
       objective: publish(input.objective),
@@ -4048,7 +4056,7 @@ export class RunManager {
       ...(input.review_of ? { review_of: input.review_of.map(publish) } : {}),
       ...(input.allowed_tools ? { allowed_tools: input.allowed_tools.map(publish) } : {}),
     };
-    const title = (order.title ?? order.objective.split('\n')[0] ?? 'dispatched task').slice(0, 120);
+    const title = childTaskTitle(order);
     const workflow: WorkflowDef = {
       name: '(planned)',
       source: 'built-in',
@@ -4059,7 +4067,7 @@ export class RunManager {
           prompt: '{{task}}',
           // The order's own tool list when it names one (#430: `allowedTools` is the only tool
           // seam a step has), else the run-wide default.
-          ...(input.allowed_tools !== undefined ? { allowedTools: input.allowed_tools } : {}),
+          ...(order.allowed_tools !== undefined ? { allowedTools: order.allowed_tools } : {}),
         },
       ],
     };
@@ -4067,7 +4075,7 @@ export class RunManager {
     // An inherited model only follows its own runner: a codex parent's `gpt-*` handed to a
     // `--runner claude` child fails at spawn (telemetry 43bdda11). Otherwise the child's runner picks.
     const sameRunner = (runner: RunnerId | undefined) => (runner ?? 'claude') === (childRunner ?? 'claude');
-    const childModel = input.model
+    const childModel = order.model
       ?? (intent?.model && sameRunner(intent.runner ?? parent.runner) ? intent.model : undefined)
       ?? (parent.model && sameRunner(parent.runner) ? parent.model : undefined);
     // Like the model: the parent's account only follows its own runner; `--account` overrides.
