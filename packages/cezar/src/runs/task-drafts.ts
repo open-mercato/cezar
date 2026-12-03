@@ -1,4 +1,5 @@
-import { constants } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { constants, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
@@ -19,8 +20,10 @@ import { artifactsDir, type RunRecord } from './store.ts';
 
 type TaskRef = { projectId: string; runId: string };
 type PrRef = { projectId?: string; number: number };
-type Card = Pick<ManagerAsk, 'questions' | 'about' | 'preview'>;
-export type DraftsRun = Pick<RunRecord, 'id' | 'asks' | 'workflow' | 'graphState' | 'pullRequestUrl' | 'referencedPullRequestUrl' | 'prRefs' | 'markerRefs'>;
+type Card = Pick<ManagerAsk, 'id' | 'questions' | 'about' | 'preview'>
+  & Partial<Pick<TaskAskRecord, 'cardId' | 'requestId' | 'askedAt'>>;
+export type DraftsRun = Pick<RunRecord, 'id' | 'asks' | 'workflow' | 'graphState' | 'pullRequestUrl' | 'referencedPullRequestUrl' | 'prRefs' | 'markerRefs'>
+  & Partial<Pick<RunRecord, 'createdAt'>>;
 
 export interface DraftsSource {
   projectId: string;
@@ -214,15 +217,28 @@ function parseDraftsMarkdown(text: string, allowFindings: boolean): QuestionPrev
   return checkedPreview({
     kind: 'review', items,
     ...(reason ? { summary: reason.slice(0, 500), recommendation: { state: reviewState(verdict![1]!), reason: reason.slice(0, 800) } } : {}),
-  });
+  }, 'recovered');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function identifyDrafts(items: QuestionPreviewItem[]): QuestionPreviewItem[] {
+  const counts = new Map<string, number>();
+  return items.map((item) => {
+    if (item.id !== undefined) return item;
+    const identity = JSON.stringify([item.file ?? null, item.line ?? null, item.body, item.hunk ?? null]);
+    const digest = createHash('sha256').update(identity).digest('hex').slice(0, 32);
+    const count = (counts.get(digest) ?? 0) + 1;
+    counts.set(digest, count);
+    // Only identical posting content shares the digest and needs a repeat number.
+    return { ...item, id: count === 1 ? `draft-${digest}` : `draft-${digest}-${count}` };
+  });
+}
+
 /** Invalid metadata can be omitted. Draft bodies and the order used to select them must survive whole. */
-function checkedPreview(value: Record<string, unknown>, allowMetadataOnly = false): QuestionPreview | undefined {
+function checkedPreview(value: Record<string, unknown>, source: 'authored' | 'linked' | 'recovered' = 'authored'): QuestionPreview | undefined {
   const { items, ...metadata } = value;
   if (typeof metadata.body === 'string' && metadata.body.trim()
     && !questionPreviewSchema.shape.body.safeParse(metadata.body).success) return undefined;
@@ -246,10 +262,11 @@ function checkedPreview(value: Record<string, unknown>, allowMetadataOnly = fals
       if (!checked.success || (item.id !== undefined && checked.data.id !== item.id)) return undefined;
       parsed.push(checked.data);
     }
-    kept.items = parsed;
+    kept.items = source === 'recovered' ? identifyDrafts(parsed) : parsed;
+    if (source === 'recovered' && parsed.length) kept.recoveredItems = true;
   }
   const preview = questionPreviewSchema.safeParse(kept);
-  return preview.success && (allowMetadataOnly || preview.data.items?.length || preview.data.body?.trim()) ? preview.data : undefined;
+  return preview.success && (source === 'linked' || preview.data.items?.length || preview.data.body?.trim()) ? preview.data : undefined;
 }
 
 /** Impact models have findings for navigation. A review draft asset carries comment bodies. */
@@ -280,51 +297,67 @@ function parseDraftsJson(text: string, allowFindings: boolean): QuestionPreview 
   // A malformed target must not be reinterpreted as a preview for this task.
   if ((draft.prUrl !== undefined && !prUrl(typeof draft.prUrl === 'string' ? draft.prUrl : undefined))
     || !questionPreviewSchema.shape.report.safeParse(draft.report).success) return undefined;
-  return checkedPreview({ ...draft, kind: draft.kind ?? 'review', recommendation, items });
+  return checkedPreview({ ...draft, kind: draft.kind ?? 'review', recommendation, items }, 'recovered');
 }
 
 const FILE_BYTES = 512 * 1024;
 const LAST_MESSAGES = 20;
+const DRAFT_CACHE_MAX = 64;
+
+function fileStamp(stat: BigIntStats): string {
+  return [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+type DraftFileStamp = { directory: string; metadata: string };
+
+async function draftFileStamps(dataDir: string, paths: readonly string[]): Promise<Map<string, DraftFileStamp | undefined>> {
+  const root = await realpath(dataDir).catch(() => undefined);
+  const directories = new Map<string, Promise<string>>();
+  return new Map(await Promise.all(paths.map(async (path) => {
+    try {
+      if (!root) return [path, undefined] as const;
+      const directory = join(root, relative(dataDir, dirname(path)));
+      const actual = directories.get(directory) ?? realpath(directory);
+      directories.set(directory, actual);
+      if (await actual !== directory) return [path, undefined] as const;
+      const stat = await lstat(path, { bigint: true });
+      return [path, stat.isFile() ? { directory, metadata: fileStamp(stat) } : undefined] as const;
+    } catch {
+      return [path, undefined] as const;
+    }
+  })));
+}
 
 /** Async and bounded. O_NONBLOCK covers an open racing with a FIFO replacement. */
-async function readFile(dataDir: string, path: string, tail = false): Promise<string | undefined> {
+async function readFile(path: string, stamp: DraftFileStamp, tail = false): Promise<string | undefined> {
+  if (await realpath(dirname(path)) !== stamp.directory) throw new Error('Review file directory changed before opening');
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const root = await realpath(dataDir);
-    const directory = join(root, relative(dataDir, dirname(path)));
-    if (await realpath(directory) !== directory) return undefined;
-    if (!(await lstat(path)).isFile()) return undefined;
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const stat = await file.stat();
-      if (!stat.isFile() || (!tail && stat.size > FILE_BYTES)) return undefined;
-      const size = Math.min(stat.size, FILE_BYTES);
-      const offset = stat.size - size;
-      const buffer = Buffer.alloc(size);
-      let read = 0;
-      while (read < size) {
-        const { bytesRead } = await file.read(buffer, read, size - read, offset + read);
-        if (!bytesRead) break;
-        read += bytesRead;
-      }
-      if (read !== size) return undefined;
-      if (!tail) {
-        const after = await file.stat();
-        if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) return undefined;
-      }
-      const text = buffer.toString('utf8', 0, read);
-      if (!offset) return text;
-      const newline = text.indexOf('\n');
-      return newline >= 0 ? text.slice(newline + 1) : undefined;
-    } finally {
-      await file.close();
+    const stat = await file.stat({ bigint: true });
+    if (!stat.isFile() || fileStamp(stat) !== stamp.metadata) throw new Error('Review file changed before opening');
+    if (!tail && stat.size > FILE_BYTES) return undefined;
+    const size = Math.min(Number(stat.size), FILE_BYTES);
+    const offset = Number(stat.size) - size;
+    const buffer = Buffer.alloc(size);
+    let read = 0;
+    while (read < size) {
+      const { bytesRead } = await file.read(buffer, read, size - read, offset + read);
+      if (!bytesRead) break;
+      read += bytesRead;
     }
-  } catch {
-    return undefined;
+    if (read !== size || (!tail && fileStamp(await file.stat({ bigint: true })) !== stamp.metadata)) {
+      throw new Error('Review file changed while reading');
+    }
+    const text = buffer.toString('utf8', 0, read);
+    if (!offset) return text;
+    const newline = text.indexOf('\n');
+    return newline >= 0 ? text.slice(newline + 1) : undefined;
+  } finally {
+    await file.close();
   }
 }
 
-async function lastMessages(dataDir: string, run: DraftsRun): Promise<Array<{ text: string; judge: boolean }>> {
-  const tail = await readFile(dataDir, join(dataDir, 'runs', `${run.id}.ndjson`), true);
+function lastMessages(tail: string | undefined, workflow: string): Array<{ text: string; judge: boolean }> {
   const messages: Array<{ text: string; judge: boolean }> = [];
   for (const line of (tail ?? '').split('\n').reverse()) {
     if (messages.length >= LAST_MESSAGES) break;
@@ -332,8 +365,8 @@ async function lastMessages(dataDir: string, run: DraftsRun): Promise<Array<{ te
     try {
       const event: unknown = JSON.parse(line);
       if (!isRecord(event) || event.type !== 'text' || typeof event.text !== 'string') continue;
-      if (run.workflow === 'review-pr' && ['checkout', 'correctness', 'security', 'tests'].includes(String(event.stepId))) continue;
-      messages.push({ text: event.text, judge: run.workflow === 'review-pr' && event.stepId === 'judge' });
+      if (workflow === 'review-pr' && ['checkout', 'correctness', 'security', 'tests'].includes(String(event.stepId))) continue;
+      messages.push({ text: event.text, judge: workflow === 'review-pr' && event.stepId === 'judge' });
     } catch {
       // The window can start or end partway through an event.
     }
@@ -352,8 +385,15 @@ function sameCard(marker: ManagerAsk, record: TaskAskRecord): boolean {
     && marker.questions.every((question, index) => question.question === record.questions[index]?.question);
 }
 
+const draftCache = new Map<string, {
+  signature: string;
+  summaries: string[];
+  preview: Promise<QuestionPreview | undefined>;
+}>();
+
 /** Read the drafting task's own output. No project recovery, model turn, or task message. */
 export async function readTaskDrafts(projectId: string, dataDir: string, run: DraftsRun, card: Card): Promise<QuestionPreview | undefined> {
+  if (card.preview) return undefined;
   const report = `${projectId}/${run.id}`;
   if (!questionPreviewSchema.shape.report.safeParse(report).success || run.id.includes('\\') || run.id === '.' || run.id === '..') return undefined;
   const targets = prRefs(card);
@@ -378,7 +418,7 @@ export async function readTaskDrafts(projectId: string, dataDir: string, run: Dr
     if (sourcePrs.some((ref) => (ref.projectId !== undefined && ref.projectId !== projectId) || ref.number !== number)) return undefined;
     if (wanted.size && (number === undefined || !wanted.has(number))) return undefined;
     if (number === undefined && !askId) return undefined;
-    return checkedPreview({ ...preview, report, prUrl: targetUrl?.value ?? (number === ownPr ? urls[0]?.value : undefined) }, linked);
+    return checkedPreview({ ...preview, report, prUrl: targetUrl?.value ?? (number === ownPr ? urls[0]?.value : undefined) }, linked ? 'linked' : 'authored');
   };
 
   const reportText = (text: string, allowFindings: boolean, json = false): QuestionPreview | undefined => {
@@ -394,6 +434,7 @@ export async function readTaskDrafts(projectId: string, dataDir: string, run: Dr
     return preview ? match({ ...preview, prUrl: url }, prsIn(heading), [...heading.matchAll(TASK)].map((ref) => ref[1]!)) : undefined;
   };
 
+  // An authored ASK bypasses cached recovery, including when a linked card was closed.
   const asks = run.asks ?? [];
   if (askId) {
     const linked = [...asks].reverse().find((ask) => ask.requestId === askId || ask.cardId === askId);
@@ -410,52 +451,93 @@ export async function readTaskDrafts(projectId: string, dataDir: string, run: Dr
     if (previews.length) return previews.length === 1 ? previews[0] : undefined;
   }
 
-  const messages = await lastMessages(dataDir, run);
   const summaries = stepSummaries(run).filter((value): value is string => typeof value === 'string' && value.length <= FILE_BYTES);
-  const closed = new Set<string>();
-  let sawMarker = false;
-  const parseMarkers = (text: string) => {
-    for (const marker of parseAskCloseMarkers(text)) closed.add(marker.id);
-    const { results } = text.includes('CEZ:ASK') ? splitAskMarkers(text) : { results: [] };
-    // Legacy marker text has no durable card metadata to check after a repair or normalization.
-    const markers = results.flatMap((result) => result.kind === 'valid' && !result.repaired && !result.normalized ? [result.request] : []);
-    if (results.length) {
-      const wasNewer = sawMarker;
-      sawMarker = true;
-      const candidates = markers.flatMap((marker) => {
-        if (!marker.preview || (marker.id && closed.has(marker.id)) || !publishes(marker)) return [];
-        const record = [...asks].reverse().find((ask) => sameCard(marker, ask));
-        if (record?.closed || (asks.length > 0 && !record) || (!record && wasNewer)) return [];
-        if (askId && record?.cardId !== askId && record?.requestId !== askId) return [];
-        const preview = match(marker.preview, prRefs(marker), taskRefs(marker));
-        return preview ? [preview] : [];
-      });
-      return candidates.length === 1 ? candidates[0] : undefined;
+  const workflow = run.workflow;
+  const transcript = join(dataDir, 'runs', `${run.id}.ndjson`);
+  const directory = artifactsDir(dataDir, run.id);
+  const reports = [join(directory, 'review.json'), join(directory, 'review-report.md'), handoffPath(dataDir, run.id)];
+  const key = JSON.stringify([dataDir, report, card.requestId, card.cardId ?? card.id, card.askedAt, card.about, card.questions]);
+  // Cold manager reads deserialize fresh objects. Key the snapshot on what extraction uses.
+  const runSignature = [run.createdAt, workflow, urls, [...numbers], asks.map((ask) => [
+    ask.requestId, ask.cardId, ask.askedAt, Boolean(ask.closed), ask.questions.map((question) => question.question),
+  ])];
+  const stamps = await draftFileStamps(dataDir, [transcript, ...reports]);
+  // The paths stay fixed, including missing files, so a newly written report invalidates a miss.
+  const signature = JSON.stringify([runSignature, [...stamps.values()]]);
+  const cached = draftCache.get(key);
+  draftCache.delete(key);
+  if (cached?.signature === signature
+    && cached.summaries.length === summaries.length && cached.summaries.every((summary, index) => summary === summaries[index])) {
+    draftCache.set(key, cached);
+    return cached.preview;
+  }
+
+  let cacheable = true;
+  const read = async (path: string, tail = false) => {
+    const stamp = stamps.get(path);
+    if (!stamp) return undefined;
+    try {
+      return await readFile(path, stamp, tail);
+    } catch {
+      cacheable = false;
+      return undefined;
+    }
+  };
+  const preview = extract();
+  draftCache.set(key, { signature, summaries, preview });
+  if (draftCache.size > DRAFT_CACHE_MAX) draftCache.delete(draftCache.keys().next().value!);
+  try {
+    return await preview;
+  } finally {
+    if (!cacheable && draftCache.get(key)?.preview === preview) draftCache.delete(key);
+  }
+
+  async function extract(): Promise<QuestionPreview | undefined> {
+    const messages = lastMessages(await read(transcript, true), workflow);
+    const closed = new Set<string>();
+    let sawMarker = false;
+    const parseMarkers = (text: string) => {
+      for (const marker of parseAskCloseMarkers(text)) closed.add(marker.id);
+      const { results } = text.includes('CEZ:ASK') ? splitAskMarkers(text) : { results: [] };
+      // Legacy marker text has no durable card metadata to check after a repair or normalization.
+      const markers = results.flatMap((result) => result.kind === 'valid' && !result.repaired && !result.normalized ? [result.request] : []);
+      if (results.length) {
+        const wasNewer = sawMarker;
+        sawMarker = true;
+        const candidates = markers.flatMap((marker) => {
+          if (!marker.preview || (marker.id && closed.has(marker.id)) || !publishes(marker)) return [];
+          const record = [...asks].reverse().find((ask) => sameCard(marker, ask));
+          if (record?.closed || (asks.length > 0 && !record) || (!record && wasNewer)) return [];
+          if (askId && record?.cardId !== askId && record?.requestId !== askId) return [];
+          const preview = match(marker.preview, prRefs(marker), taskRefs(marker));
+          return preview ? [preview] : [];
+        });
+        return candidates.length === 1 ? candidates[0] : undefined;
+      }
+      return undefined;
+    };
+    const hasAsk = (text: string) => /^[ \t]*CEZ:ASK(?:-CLOSE)?(?:[ \t]|$)/m.test(text);
+
+    for (const message of messages) {
+      const found = parseMarkers(message.text);
+      if (found) return found;
+    }
+    for (const message of messages) {
+      const found = hasAsk(message.text) ? undefined : reportText(message.text, message.judge);
+      if (found) return found;
+    }
+    for (const path of reports) {
+      const text = await read(path);
+      if (!text) continue;
+      const found = reportText(text, true, path.endsWith('.json'));
+      if (found) return found;
+    }
+    for (const summary of summaries) {
+      const found = parseMarkers(summary) ?? (hasAsk(summary) ? undefined : reportText(summary, workflow === 'review-pr'));
+      if (found) return found;
     }
     return undefined;
-  };
-  const hasAsk = (text: string) => /^[ \t]*CEZ:ASK(?:-CLOSE)?(?:[ \t]|$)/m.test(text);
-
-  for (const message of messages) {
-    const found = parseMarkers(message.text);
-    if (found) return found;
   }
-  for (const message of messages) {
-    const found = hasAsk(message.text) ? undefined : reportText(message.text, message.judge);
-    if (found) return found;
-  }
-  const directory = artifactsDir(dataDir, run.id);
-  for (const path of [join(directory, 'review.json'), join(directory, 'review-report.md'), handoffPath(dataDir, run.id)]) {
-    const text = await readFile(dataDir, path);
-    if (!text) continue;
-    const found = reportText(text, true, path.endsWith('.json'));
-    if (found) return found;
-  }
-  for (const summary of summaries) {
-    const found = parseMarkers(summary) ?? (hasAsk(summary) ? undefined : reportText(summary, run.workflow === 'review-pr'));
-    if (found) return found;
-  }
-  return undefined;
 }
 
 export async function askWithTaskDrafts<A extends Card>(ask: A, sources: readonly DraftsSource[]): Promise<A> {

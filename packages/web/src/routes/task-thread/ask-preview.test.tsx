@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { QuestionPreview } from '@open-mercato/cezar-api-client'
+import { parsePreviewKept, type QuestionPreview } from '@open-mercato/cezar-api-client'
 
 import { AskForm } from './ask-card'
 import { hunkFile, severitySummary } from './ask-preview'
@@ -99,6 +99,23 @@ describe('a publishing question shows what it would post', () => {
     expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
     expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment')
+  })
+
+  it('sends the kept recovered draft with its exact location and identity after a reorder', () => {
+    const restore = { id: 'draft-11111111111111111111111111111111', file: 'src/checkout.ts', line: 42, body: 'Restore the saved value.' }
+    const check = { ...restore, id: 'draft-22222222222222222222222222222222', body: 'Check the saved value first.' }
+    mount({ ...PREVIEW, recoveredItems: true, items: [restore, check] })
+    fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
+    cleanup()
+    mount({ ...PREVIEW, recoveredItems: true, items: [check, restore] })
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+
+    const answer = send.mock.lastCall![0]
+    expect(parsePreviewKept(answer)).toEqual({ kept: [restore.id], skipped: [check.id], state: 'comment' })
+    expect(answer).toContain(`${restore.id} → "src/checkout.ts:42", body "Restore the saved value."`)
+    expect(answer).not.toContain(check.body)
+    expect(answer).toContain('If an ID cannot be matched exactly, ask for a fresh preview before posting.')
+    expect(answer.endsWith(`Post items: ${restore.id} · skip: ${check.id} · state: comment`)).toBe(true)
   })
 
   it('keeps every item by default, and asking for more info decides nothing', () => {
