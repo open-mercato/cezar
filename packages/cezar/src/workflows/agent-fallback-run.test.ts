@@ -1024,6 +1024,48 @@ describe('automatic agent fallback', () => {
       expect(store.getRun(queued.id)).toMatchObject({ agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT, model: 'opus' });
     });
 
+    it.each([
+      { primary: 'removed', allHeld: false },
+      { primary: 'removed', allHeld: true },
+      { primary: 'held', allHeld: true },
+    ])('routes around in-flight reset holds (primary: $primary, all held: $allHeld)', async ({ primary, allHeld }) => {
+      registerAccounts(['held', 'second']);
+      setManagerTaskAccountsLookup(() => ({
+        agents: [
+          { runner: 'claude', agentProfile: 'removed', role: 'main' },
+          { runner: 'claude', agentProfile: 'held', role: 'backup', model: 'haiku' },
+          { runner: 'claude', agentProfile: 'second', role: 'backup', model: 'opus' },
+        ],
+      }));
+      const semaphore = fullQueue(0);
+      const inFlight = new Set(allHeld ? ['claude:held', 'claude:second'] : ['claude:held']);
+      semaphore.register({
+        busySlots: () => 0, oldestQueuedAt: () => null, pump: () => {},
+        accountHolds: () => ({ deadline: new Set(), inFlight }),
+      });
+      manager = new RunManager(store, repoRoot, { semaphore });
+      const queued = manager.startRun(workflow, {
+        task: 'do the queued task', worktree: false, runner: 'claude', agentProfile: primary, model: 'sonnet', startedByManager,
+        managerAgent: { note: 'chosen', routed: true, modelExplicit: false, fallback: [{ provider: 'claude', profileId: 'second', model: 'haiku' }] },
+      });
+      const routingSettled = () => !(manager as unknown as { pumping: boolean }).pumping;
+      await until(routingSettled, 'the routing sweep to complete');
+      if (allHeld) {
+        semaphore.notifyAccountHoldsChanged();
+        expect(store.getRun(queued.id)).toMatchObject({
+          status: 'queued', agentProfile: primary, model: 'sonnet', queueWaitReason: { kind: 'account-resume' },
+        });
+        expect(await manager.startNow(queued.id)).toBe('held');
+        inFlight.delete('claude:second');
+        semaphore.notifyAccountHoldsChanged();
+        if (primary === 'removed') expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+        await semaphore.release();
+        await until(routingSettled, 'the routing sweep after the hold lifts to complete');
+      }
+      expect(store.getRun(queued.id)).toMatchObject({ agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT, model: 'opus' });
+      expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+    });
+
     it.each(['no-credit', 'key-rejected'] as const)('reports an API-key hold for a queued %s account without an open backup', async (reason) => {
       const held = `held-${reason}`;
       registerAccounts([held]);

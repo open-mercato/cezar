@@ -176,6 +176,8 @@ export const stepStateSchema = z.object({
    *  that created it, so resume and Continue read this rather than the project's current
    *  selection. Absent on records written before accounts existed. */
   profileId: z.string().optional(),
+  /** A queued Continue that dropped the old session when the selected account was replaced. */
+  startNewSession: z.literal(true).optional(),
   /** A Continue opened in a new session with no prior conversation; absent otherwise. */
   freshContext: z.literal(true).optional(),
   /** A queued fresh Continue's instruction until its session opens. */
