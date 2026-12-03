@@ -75,7 +75,7 @@ export interface GoalsRoutesDeps {
   managerStore: ManagerStore;
   goalsStore: GoalsStore;
   /** Resolve the manager's connected projects with their read-only dataDirs and runs. */
-  projectSources: (manager: Manager) => Promise<ProjectRoutineSource[]>;
+  projectSources: (manager: Manager, projectIds?: ReadonlySet<string>) => Promise<ProjectRoutineSource[]>;
   /** Pause or enable a linked project automation; returns true if its state actually changed. */
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
@@ -104,6 +104,17 @@ export interface GoalsRoutesDeps {
 const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
 const GOAL_NOT_FOUND = { error: 'goal not found' } as const;
 const ITEM_NOT_FOUND = { error: 'checklist item not found' } as const;
+
+function goalProjectIds(goals: readonly Goal[], includeRoutines = false): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const goal of goals) {
+    for (const ref of goalRunRefs(goal)) ids.add(ref.projectId);
+    if (includeRoutines) {
+      for (const ref of goal.routineRefs) if (ref.kind === 'automation') ids.add(ref.projectId);
+    }
+  }
+  return ids;
+}
 
 function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<string, RunRecord>> {
   const map = new Map<string, Map<string, RunRecord>>();
@@ -312,12 +323,13 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .get('/workspace/managers/:id/goals', paramZodValidator(managerIdParamSchema), async (c) => {
       const manager = deps.managerStore.get(c.req.valid('param').id);
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-      const sources = await deps.projectSources(manager);
+      const goalsToSummarize = deps.goalsStore.list(manager.id);
+      const sources = await deps.projectSources(manager, goalProjectIds(goalsToSummarize));
       const runsByProject = runsMapOf(sources);
       const prContext = cachedGoalPrContext(projectRootsOf(sources));
       const at = iso();
       const stored = await Promise.all(
-        deps.goalsStore.list(manager.id).map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, sources, runsByProject, at, prContext)),
+        goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, sources, runsByProject, at, prContext)),
       );
       const goals = stored.map((goal) => summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext));
       const body: GoalListResponse = { goals };
@@ -344,7 +356,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
       const found = deps.goalsStore.get(id, goalId);
       if (!found) return c.json(GOAL_NOT_FOUND, 404);
-      const sources = await deps.projectSources(manager);
+      const sources = await deps.projectSources(manager, goalProjectIds([found], true));
       const runsByProject = runsMapOf(sources);
       const prContext = await loadGoalPrContext(projectRootsOf(sources), runsByProject, goalRunRefs(found));
       const goal = await withFixedItems(deps.goalsStore, id, found, sources, runsByProject, iso(), prContext);

@@ -37,7 +37,7 @@ vi.mock('@/api/managers', () => ({
   useSetManagerActive: () => ({ mutate: vi.fn() }),
   useUpdateManager: (id: string) => useMutation({ mutationFn: (patch: unknown) => api.updateManager(id, patch) }),
 }))
-vi.mock('@/api/new-view-setup', () => ({ useSetupPlan: () => ({ data: undefined }) }))
+vi.mock('@/api/new-view-runs', () => ({ useBriefRuns: () => ({ data: undefined }) }))
 vi.mock('@/api/queries', () => ({
   useProjects: () => ({ data: { projects: [{ id: 'shop', name: 'Shop' }] } }),
 }))

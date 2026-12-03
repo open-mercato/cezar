@@ -5,22 +5,19 @@ import { Link } from 'react-router'
 
 import { createGoal, deleteGoal, goalQueryKeys, linkTaskToGoal } from '@/api/goals'
 import { useUpdateManager } from '@/api/managers'
-import { useProjects, useRunsIndex } from '@/api/queries'
+import { useProjects } from '@/api/queries'
 import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
-import { taskReference } from '@/lib/tasks-table'
-import { taskState } from '@/lib/task-state'
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { BriefHintRun, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { goalPath, newViewTaskPath } from './paths'
 import { placeOf, placeTasks, useWorkspaceIndex } from './workspace-index'
 import { clearLegacyDismissed, findHints, hasLegacyDismissed, isDismissed, mergeDismissed, readLegacyDismissed, type Hint, type HintItem } from './workspace-hints'
 
 /** The workspace's hints, minus the dismissed ones and the ones acted on in this visit. */
-export function useWorkspaceHints(workspace: ManagerSummary): { hints: Hint[]; dismiss: (hint: Hint) => void; settle: (hint: Hint) => void } {
+export function useWorkspaceHints(workspace: ManagerSummary, runs: readonly BriefHintRun[] | undefined): { hints: Hint[]; dismiss: (hint: Hint) => void; settle: (hint: Hint) => void } {
   const index = useWorkspaceIndex()
-  const runs = useRunsIndex().data?.runs
   const projects = useProjects().data?.projects
   const update = useUpdateManager(workspace.id)
   // Dismissed here and not yet on the record: hidden at once, and folded into the next write.
@@ -55,11 +52,8 @@ export function useWorkspaceHints(workspace: ManagerSummary): { hints: Hint[]; d
     const loose: HintItem[] = []
     const byGoal = new Map<string, HintItem[]>()
     for (const run of runs) {
-      // A routine's runs belong to the routine, and a dispatched child to its parent task.
-      if (run.archived || run.automationId || run.dispatch?.parentRunId) continue
       const place = placeOf(places, run.projectId, run.id)
       if (place.workspace?.id !== workspace.id) continue
-      const ref = taskReference(run)
       const item: HintItem = {
         key: `${run.projectId}/${run.id}`,
         projectId: run.projectId,
@@ -67,9 +61,9 @@ export function useWorkspaceHints(workspace: ManagerSummary): { hints: Hint[]; d
         title: run.title,
         projectName: names.get(run.projectId) ?? run.projectId,
         createdAt: run.createdAt,
-        state: taskState(run),
+        state: run.taskState,
         ...(place.goal ? { goalId: place.goal.id } : {}),
-        ...(ref?.kind === 'PR' ? { prNumber: ref.number } : {}),
+        ...(run.prNumber !== undefined ? { prNumber: run.prNumber } : {}),
       }
       if (!place.goal) loose.push(item)
       else byGoal.set(place.goal.id, [...(byGoal.get(place.goal.id) ?? []), item])
@@ -95,8 +89,8 @@ const actionLabel = (hint: Hint) => (hint.kind === 'loose' ? `Make “${hint.tit
  * One hint at a time under the say line ("1 of N", prototype `hint-say`): one action, a Why? that
  * shows its reasons and tasks, and a dismiss that never brings the same tasks back.
  */
-export function WorkspaceHint({ workspace }: { workspace: ManagerSummary }) {
-  const { hints, dismiss, settle } = useWorkspaceHints(workspace)
+export function WorkspaceHint({ workspace, runs }: { workspace: ManagerSummary; runs: readonly BriefHintRun[] | undefined }) {
+  const { hints, dismiss, settle } = useWorkspaceHints(workspace, runs)
   const queryClient = useQueryClient()
   const [at, setAt] = useState(0)
   const [why, setWhy] = useState(false)

@@ -1,17 +1,16 @@
-import type { AttentionItem, ManagerSummary, ProviderId, RunIndexEntry } from '@open-mercato/cezar-api-client'
+import type { AttentionItem, ManagerSummary, NowSignInRun, ProviderId } from '@open-mercato/cezar-api-client'
 import { CheckIcon, ChevronRightIcon, FilterIcon, InboxIcon, RepeatIcon } from 'lucide-react'
 import * as React from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
 import { useAttention } from '@/api/attention'
-import { useRunsIndex } from '@/api/queries'
+import { useNowRuns } from '@/api/new-view-runs'
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { SignInRow } from '@/components/reconnect/reconnect-row'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { signInAccountKey } from '@/lib/attention'
 import { LiveNowProvider, RelativeAge } from '@/lib/live-now'
 import { inlineReferenceText } from '@/lib/managers'
 import { cn } from '@/lib/utils'
@@ -26,7 +25,7 @@ import { useNeedsYouActions } from '@/routes/now/use-needs-you-actions'
 
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { NEW_VIEW_NOW, newViewFromClassic, routinesPath, workspaceSettingsPath } from './paths'
-import { isFailingRoutine, placeOf, placeTasks, useWorkspaceIndex, type TaskPlace } from './workspace-index'
+import { placeOf, placeTasks, useWorkspaceIndex, type TaskPlace } from './workspace-index'
 
 /** `?ws=<id>`: Now narrowed to one workspace (prototype `nowScope`, "Only Delivery · all"). */
 export const NOW_SCOPE_PARAM = 'ws'
@@ -54,9 +53,9 @@ export function newViewHref(classic: string): string {
 
 export function NowPage() {
   const [search, setSearch] = useSearchParams()
-  const index = useWorkspaceIndex({ routines: true })
+  const index = useWorkspaceIndex()
   const attention = useAttention()
-  const runsIndex = useRunsIndex()
+  const nowRuns = useNowRuns()
   const { attentionActions, triage, pendingQuestions, referenceProjects, stopDialog } = useNeedsYouActions()
   const phone = useNewViewPhone()
   const scopeId = search.get(NOW_SCOPE_PARAM) ?? undefined
@@ -68,8 +67,12 @@ export function NowPage() {
     setSearch(next, { replace: true })
   }
 
-  const runs = runsIndex.data?.runs
-  const places = React.useMemo(() => placeTasks(runs ?? [], index), [runs, index])
+  const signInRuns = nowRuns.data?.signIns
+  const places = React.useMemo(() => {
+    const subjects = (attention.data?.items ?? []).flatMap((item) =>
+      item.projectId && item.runId ? [{ projectId: item.projectId, id: item.runId }] : [])
+    return placeTasks([...subjects, ...(signInRuns ?? [])], index)
+  }, [attention.data?.items, signInRuns, index])
   const inScope = (workspace: ManagerSummary | undefined) => !scope || workspace?.id === scope.id
 
   const entries = React.useMemo<NowEntry[]>(() => {
@@ -88,18 +91,21 @@ export function NowPage() {
   const shown = entries.filter((entry) => inScope(entry.place.workspace))
   const live = shown.filter((entry) => !entry.item.settled)
   const settled = shown.filter((entry) => entry.item.settled)
-  const signIns = signInGroups(runs ?? [], places).filter((group) => group.workspaces.some(inScope) || (!scope && group.workspaces.length === 0))
+  const signIns = signInGroups(signInRuns ?? [], places).filter((group) => group.workspaces.some(inScope) || (!scope && group.workspaces.length === 0))
   const onBackup = index.workspaces.filter((workspace) => workspace.activeAgent && inScope(workspace))
   const failing = index.workspaces
     .filter(inScope)
-    .flatMap((workspace) => (index.routines.get(workspace.id) ?? []).filter(isFailingRoutine).map((routine) => ({ workspace, routine })))
+    .flatMap((workspace) => (nowRuns.data?.failingRoutines ?? [])
+      .filter((routine) => routine.managerId === workspace.id)
+      .map((routine) => ({ workspace, routine })))
 
   const countFor = (workspace: ManagerSummary) => entries.filter((entry) => entry.place.workspace?.id === workspace.id && entry.item.counted && !entry.item.settled).length
   const nothing = live.length === 0 && signIns.length === 0 && onBackup.length === 0 && failing.length === 0
 
-  if (attention.isPending || index.loading) return <ScreenLoading label="Loading what needs you…" />
+  const failed = [attention, nowRuns].find((query) => query.isError && !query.data)
+  if (!failed && (attention.isPending || nowRuns.isPending || index.loading)) return <ScreenLoading label="Loading what needs you…" />
   // A failed load says so and can retry, instead of a green "Nothing needs you" over an empty list.
-  if (attention.isError && !attention.data) {
+  if (failed) {
     return (
       <NewViewPage title="Now" slot="new-view-now-tab">
         <CenteredState
@@ -107,9 +113,9 @@ export function NowPage() {
           tone="danger"
           heading="h2"
           title="What needs you did not load"
-          subtitle={attention.error.message}
+          subtitle={failed.error?.message}
           action={
-            <Button type="button" variant="outline" data-action="retry-new-view-now" onClick={() => void attention.refetch()}>
+            <Button type="button" variant="outline" data-action="retry-new-view-now" onClick={() => void failed.refetch()}>
               Try again
             </Button>
           }
@@ -158,8 +164,8 @@ export function NowPage() {
               to={routinesPath(workspace.id)}
               workspace={workspace}
               kicker={<><b>{routine.name}</b> · {workspace.name}</>}
-              title={routine.runs[0]?.summary ? inlineReferenceText(routine.runs[0].summary) : 'Its last run failed'}
-              status={<>A routine failed{routine.runs[0] ? <> · <RelativeAge at={routine.runs[0].at} /></> : null}</>}
+              title={routine.summary ? inlineReferenceText(routine.summary) : 'Its last run failed'}
+              status={<>A routine failed · <RelativeAge at={routine.at} /></>}
             />
           ) : (
             <Link
@@ -172,9 +178,8 @@ export function NowPage() {
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-ui font-medium">{routine.name}</span>
                 <span className="block truncate text-label text-muted-foreground">
-                  A routine failed · {workspace.name}
-                  {routine.runs[0] ? <> · <RelativeAge at={routine.runs[0].at} /></> : null}
-                  {routine.runs[0]?.summary ? ` · ${inlineReferenceText(routine.runs[0].summary)}` : ''}
+                  A routine failed · {workspace.name} · <RelativeAge at={routine.at} />
+                  {routine.summary ? ` · ${inlineReferenceText(routine.summary)}` : ''}
                 </span>
               </span>
               <RepeatIcon className="size-3.5 text-soft-foreground" aria-hidden="true" />
@@ -361,14 +366,13 @@ interface SignInGroup {
   workspaces: ManagerSummary[]
 }
 
-/** Classic Now's `signInGroups`, over the cross-project index: one Reconnect per account. */
-export function signInGroups(runs: readonly RunIndexEntry[], places: ReturnType<typeof placeTasks>): SignInGroup[] {
+/** One Reconnect per account, even when it blocks tasks across several workspaces. */
+export function signInGroups(runs: readonly NowSignInRun[], places: ReturnType<typeof placeTasks>): SignInGroup[] {
   const groups = new Map<string, SignInGroup>()
   for (const run of runs) {
-    const key = run.archived ? undefined : signInAccountKey(run)
-    if (!key || run.parked?.kind !== 'auth') continue
-    const group = groups.get(key) ?? { key, provider: run.parked.provider, profileId: run.parked.profileId, titles: [], workspaces: [] }
-    group.titles.push(run.titleSummary ?? run.title)
+    const key = `${run.provider}:${run.profileId}`
+    const group = groups.get(key) ?? { key, provider: run.provider, profileId: run.profileId, titles: [], workspaces: [] }
+    group.titles.push(run.title)
     const workspace = placeOf(places, run.projectId, run.id).workspace
     if (workspace && !group.workspaces.includes(workspace)) group.workspaces.push(workspace)
     groups.set(key, group)

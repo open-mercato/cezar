@@ -18,6 +18,7 @@ import {
   type UndoMergeWorkspaceResponse,
   type UpdateManagerInput,
 } from '@open-mercato/cezar-api-client'
+import { newViewRunKeys } from './new-view-runs'
 import {
   useInfiniteQuery,
   useMutation,
@@ -472,6 +473,7 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     // A job's run is its assistant message (routines read model): its start and its end repaint Routines.
     if (message.kind === 'assistant' && message.turn === 'job') {
       void queryClient.invalidateQueries({ queryKey: ['workspace', 'managers', managerId, 'routines'] })
+      void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
     }
     if (message.kind === 'assistant') {
       if (message.streaming) {
@@ -592,7 +594,7 @@ export async function refreshManagerChat(queryClient: QueryClient, id: string): 
   if (!query?.state.data) return
   // A restored copy is one page and may be old: fetch it whole, which also marks it current.
   if (cachedAt(key) !== undefined) return queryClient.invalidateQueries({ queryKey: key, exact: true })
-  if (query.getObserversCount() === 0) return queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' })
+  if (!query.isActive()) return queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' })
   const since = streamClock
   const fresh = await getManagerMessages(id, undefined)
   // A next-page fetch writes back the pages it started from: land after it, not under it.
@@ -624,9 +626,10 @@ export function useManagers(enabled = true) {
   })
 }
 
-export function useManagerMessages(id: string) {
+export function useManagerMessages(id: string, enabled = true) {
   return useInfiniteQuery({
     queryKey: managerKeys.messages(id),
+    enabled,
     queryFn: ({ pageParam, signal }) => getManagerMessages(id, pageParam, { signal }),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (page) => (page.hasMore ? page.messages[0]?.seq : undefined),
@@ -665,8 +668,8 @@ export function managerChat(pages: { pages: ManagerMessagesResponse[] } | undefi
   return (pages?.pages ?? []).flatMap((page) => page.messages).sort((a, b) => a.seq - b.seq)
 }
 
-export function useManagerChat(id: string) {
-  const query = useManagerMessages(id)
+export function useManagerChat(id: string, enabled = true) {
+  const query = useManagerMessages(id, enabled)
   const messages = useMemo(() => managerChat(query.data), [query.data])
   return { ...query, messages }
 }

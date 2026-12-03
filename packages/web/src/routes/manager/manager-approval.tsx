@@ -2,7 +2,7 @@ import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMerge
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useProjects, useRunsIndex, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
+import { useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext } from '@/components/chat/chat-reference-scope'
 import { chipClass } from '@/components/chip'
@@ -19,6 +19,7 @@ import { runTitle } from '@/lib/task-groups'
 import { cn } from '@/lib/utils'
 import type { ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
 
+import { useReferenceRows } from './reference-rows'
 import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
 import { MarkerReference } from './manager-reference'
@@ -185,7 +186,7 @@ function CardFacts({ action, projectName, origin }: { action: ManagerActionReque
  * creator first. A read of the shared runs index, so a chat of merge cards fetches it once.
  */
 function PrTasks({ projectId, number, projectName, origin }: { projectId: string; number: number; projectName: string | undefined; origin: ManagerOrigin }) {
-  const runs = useRunsIndex().data?.runs
+  const runs = useReferenceRows([{ projectId, pr: String(number) }]).runs
   const repoBase = useProjects().data?.projects.find((entry) => entry.id === projectId)?.repoUrl
   const tasks = useMemo(() => (runs ? prTaskRuns(runs, projectId, number, repoBase) : []), [runs, projectId, number, repoBase])
   if (tasks.length === 0) return null

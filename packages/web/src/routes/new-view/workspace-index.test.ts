@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { GoalSummary, ManagerSummary, Routine, RunIndexEntry } from '@open-mercato/cezar-api-client'
+import type { GoalSummary, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 import { canHold, canTake } from './hand-off-dialog'
 import { groupRows, isGroupOpen } from './new-view-tasks-tab'
-import { byWorkspace, isFailingRoutine, placeOf, placeTasks } from './workspace-index'
+import { byWorkspace, placeOf, placeTasks } from './workspace-index'
 
 const ws = (id: string, projects: ManagerSummary['projects'], followedTasks: string[] = []) =>
   ({ id, name: id, projects, followedTasks }) as unknown as ManagerSummary
@@ -48,14 +48,6 @@ describe('workspace index helpers', () => {
     const map = byWorkspace([ws('a', 'all'), ws('b', 'all')], [[1, 2], undefined])
     expect(map.get('a')).toEqual([1, 2])
     expect(map.get('b')).toEqual([])
-  })
-
-  it('counts a routine as failing only when it is on and its newest run failed', () => {
-    const routine = (enabled: boolean, outcome?: string) => ({ enabled, runs: outcome ? [{ outcome }] : [] }) as unknown as Routine
-    expect(isFailingRoutine(routine(true, 'failed'))).toBe(true)
-    expect(isFailingRoutine(routine(false, 'failed'))).toBe(false)
-    expect(isFailingRoutine(routine(true, 'ok'))).toBe(false)
-    expect(isFailingRoutine(routine(true))).toBe(false)
   })
 
   it('lets only a workspace that sees the project take a hand-off', () => {

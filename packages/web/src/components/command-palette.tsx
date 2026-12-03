@@ -470,7 +470,7 @@ export function orderProjects(
  * Every task a palette can list: the live runs of the project on screen, plus every other
  * project's from the cross-project index — ⌘K's Tasks and ⌘P's switcher read the same list.
  */
-export function usePaletteTasks() {
+export function usePaletteTasks(enabled = true) {
   const activeProjectId = useActiveProjectId()
   // The registry is workspace-scoped (not project-scoped), so this is the ONE list the palette
   // can offer everywhere — including global settings, which has no active project at all. The
@@ -483,13 +483,13 @@ export function usePaletteTasks() {
   const bootProjectId = registry?.bootProject ?? health.data?.bootProject ?? null
   // Runs are already cached by the sidebar/shell. The palette also sits above the project route
   // provider, so ask for the URL project explicitly rather than trusting the module scope.
-  const runs = useRunsForProject(activeProjectId, bootProjectId)
+  const runs = useRunsForProject(activeProjectId, bootProjectId, undefined, enabled)
   // Same threshold as the sidebar's grouped nav (`app-shell-container.tsx`): with one registered
   // project there is nowhere to switch TO, and a one-row group would be pure noise.
   const multiProject = registry !== undefined && registry.projects.length > 1
   // The cross-project index answers "which project is this task in", so it is only worth asking
   // when that question has more than one answer. A single-project cockpit issues no request.
-  const runsIndex = useRunsIndex(multiProject)
+  const runsIndex = useRunsIndex(enabled && multiProject)
   // The statuses the index already carries colour the chips in the first paint (as All tasks does).
   const indexedStatuses = runsIndex.data?.referenceStatuses
   React.useEffect(() => {
@@ -724,7 +724,7 @@ function PaletteContent({ close }: { close: () => void }) {
   }, [search])
   React.useEffect(() => () => trackPaletteModes(sessionModes.current), [])
   const { theme, setTheme } = useTheme()
-  const { activeProjectId, registry, health, multiProject, projectNames, repoBases, tasks } = usePaletteTasks()
+  const { activeProjectId, registry, health, multiProject, projectNames, repoBases, tasks } = usePaletteTasks(!newView || searching)
   const managersAvailable = health.data?.capabilities.managers === true
   const managers = useManagers(managersAvailable)
   // The Views row's GitHub gate follows the active project's forge, not the boot folder's (#1410).

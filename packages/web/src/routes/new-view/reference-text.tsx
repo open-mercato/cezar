@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
+import { useQueries } from '@tanstack/react-query'
 
-import { useRunsIndex } from '@/api/queries'
+import { runReferenceQuery } from '@/api/new-view-runs'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 
@@ -49,8 +50,15 @@ export function referencePieces(text: string, projectIds: readonly string[], run
 
 /** Text with its PR and issue numbers as cezar's chips (a PR chip opens its task's changes). */
 export function ReferenceText({ text, projectIds, about }: { text: string; projectIds: readonly string[]; about: string }) {
-  const runs = useRunsIndex().data?.runs
-  const pieces = useMemo(() => referencePieces(text, projectIds, runs ?? []), [text, projectIds, runs])
+  const targets = useMemo(() => {
+    const numbers = new Set([...text.matchAll(REFERENCE)].filter((match) => !/^issue/i.test(match[1] ?? match[3] ?? '')).map((match) => match[2] ?? match[4]!))
+    return [...numbers].flatMap((pr) => projectIds.map((projectId) => runReferenceQuery(projectId, { pr })))
+  }, [text, projectIds])
+  const runs = useQueries({
+    queries: targets,
+    combine: (results) => results.some((result) => result.isPending) ? [] : results.flatMap((result) => result.data?.runs ?? []),
+  })
+  const pieces = useMemo(() => referencePieces(text, projectIds, runs), [text, projectIds, runs])
   if (pieces.every((piece) => piece.kind === 'text')) return text
   const requests = pieces.flatMap((piece) => (piece.kind === 'text' ? [] : [{ projectId: piece.projectId, kind: piece.kind, number: piece.number }]))
   return (

@@ -2,6 +2,7 @@ import { BotIcon, ChevronLeftIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon }
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
+import { ScopedRunReferences } from '@/api/new-view-runs'
 import { useAttention } from '@/api/attention'
 import { useWorkspaceConfig } from '@/api/queries'
 import { BrandLockup } from '@/components/brand-mark'
@@ -86,6 +87,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
     if (workspaceId !== null) rememberWorkspace(workspaceId)
   }, [workspaceId])
   return (
+    <ScopedRunReferences.Provider value={true}>
     <InNewViewShellContext.Provider value={true}>
       <div
         ref={shellRef}
@@ -123,6 +125,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
         </div>
       </div>
     </InNewViewShellContext.Provider>
+    </ScopedRunReferences.Provider>
   )
 }
 

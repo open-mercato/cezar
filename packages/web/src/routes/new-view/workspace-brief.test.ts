@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import { askReplyText, changesSentence } from './workspace-brief'
 
-const change = (taskState: string) => ({ task: { taskState } }) as Parameters<typeof changesSentence>[0][number]
+const counts = { done: 0, waiting_on_you: 0, failed: 0, in_progress: 0 }
 
 describe('changesSentence', () => {
   it('counts each state in words, in a fixed order', () => {
-    expect(changesSentence([change('done'), change('done'), change('waiting_on_you'), change('failed')])).toBe('Two tasks finished, one ready for you, one failed')
-    expect(changesSentence([change('in_progress')])).toBe('One in progress')
+    expect(changesSentence({ ...counts, done: 2, waiting_on_you: 1, failed: 1 })).toBe('Two tasks finished, one ready for you, one failed')
+    expect(changesSentence({ ...counts, in_progress: 1 })).toBe('One in progress')
   })
 })
 
