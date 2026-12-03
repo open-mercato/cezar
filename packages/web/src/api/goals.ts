@@ -245,7 +245,7 @@ export async function addGoalChecklistItem(
   input: AddGoalChecklistItemInput,
 ): Promise<GoalChecklistItemResponse> {
   return unwrap(
-    await managers()[':id'].goals[':goalId'].items.$post({ param: goalParam(managerId, goalId), json: input }),
+    await managers()[':id'].goals[':goalId'].items.$post({ param: goalParam(managerId, goalId), query: {}, json: input }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items`),
   )
 }
@@ -259,6 +259,7 @@ export async function updateGoalChecklistItem(
   return unwrap(
     await managers()[':id'].goals[':goalId'].items[':itemId'].$patch({
       param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) },
+      query: {},
       json: input,
     }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}`),
@@ -269,6 +270,7 @@ export async function removeGoalChecklistItem(managerId: string, goalId: string,
   return unwrap(
     await managers()[':id'].goals[':goalId'].items[':itemId'].$delete({
       param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) },
+      query: {},
     }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}`),
   )
