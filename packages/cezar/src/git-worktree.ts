@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './core/process-launch.ts';
 import { existsSync, realpathSync, type Dirent } from 'node:fs';
 import { lstat, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';

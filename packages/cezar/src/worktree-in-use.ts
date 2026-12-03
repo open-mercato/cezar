@@ -11,7 +11,7 @@
  *     started from inside a worktree): its cwd and script path, from `/proc` or `ps` + `lsof`.
  * Nothing is stored about the worktree itself, so it is eligible again once nothing runs from it.
  */
-import { execFile } from 'node:child_process';
+import { execFile } from './core/process-launch.ts';
 import { mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';

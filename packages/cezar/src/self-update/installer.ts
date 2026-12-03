@@ -12,7 +12,7 @@
  * exists, so a killed install never leaves a half version `listInstalled` could offer.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { signalCheck, spawnCheck } from './check-process.ts';
 import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { CEZAR_DATA_EXCLUDE } from '../data-gitignore.ts';

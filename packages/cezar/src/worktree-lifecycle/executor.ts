@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn } from '../core/process-launch.ts';
 import type { LifecycleOutputFrame, LifecycleProcessIdentity } from '@open-mercato/cezar-contract';
 export type { LifecycleProcessIdentity } from '@open-mercato/cezar-contract';
 import { hostname } from 'node:os';

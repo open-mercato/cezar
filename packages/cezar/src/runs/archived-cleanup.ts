@@ -2,7 +2,7 @@
 // record, every per-task file (`RunStore.deleteRun`), the worktree and the `cez/<id8>` branch —
 // unless the branch still carries work that exists nowhere else, or has an open pull request: then
 // the branch stays and only the task goes. The 500-archived cap (`store.ts`) stays as the backstop.
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { ghEnv } from '../core/gh-env.ts';
