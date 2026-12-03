@@ -3374,8 +3374,8 @@ export class ManagerEngine {
     return { text, ...(forward ? { forward } : {}) };
   }
 
-  /** `retry`: the task being retried — its pair ranks first while still allowed, and its model and effort stay only on its runner. */
-  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+  /** A retry prefers its old account while allowed and uses the selected account's configured model. */
+  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; model?: string; allowed: boolean }): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
     const readOnly = managerAccessOf(scope.manager, input.projectId) === 'read';
@@ -3470,19 +3470,21 @@ export class ManagerEngine {
     // Default models from Settings → Agents (when not locked) and per-row pins on `taskAgents`.
     const modelsLocked = agentModelsLocked(root);
     const projectConfig = !modelsLocked && root ? await loadConfig(root).catch(() => undefined) : undefined;
+    const configuredModelFor = (candidateRunner: RunnerId, candidateProfile?: string) => modelsLocked ? undefined
+      : agents?.find((agent) => agent.runner === candidateRunner && agent.agentProfile === candidateProfile)?.model;
     const defaultModelFor = (candidateRunner: RunnerId, candidateProfile?: string): string | undefined => {
-      if (modelsLocked) return undefined;
-      const row = agents?.find((agent) => agent.runner === candidateRunner && agent.agentProfile === candidateProfile);
-      if (row?.model) return row.model;
-      if (projectConfig?.defaultModelsAuto?.[candidateRunner]) return undefined;
-      return projectConfig?.defaultModels?.[candidateRunner];
+      const projectModel = projectConfig?.defaultModelsAuto?.[candidateRunner] ? undefined : projectConfig?.defaultModels?.[candidateRunner];
+      return configuredModelFor(candidateRunner, candidateProfile) ?? projectModel;
     };
+    const requestedModel = input.model;
+    const inheritedModelFor = (candidateRunner: RunnerId, candidateProfile?: string) =>
+      retry?.model && !configuredModelFor(candidateRunner, candidateProfile) ? retry.model : undefined;
+    const inheritedModel = inheritedModelFor(runner, agentProfile);
+    if (!requestedModel && inheritedModel) input = { ...input, model: inheritedModel };
     // Antigravity's effort is a model variant: --effort becomes the matching model id. Asked for
     // explicitly (--runner antigravity, an antigravity --model, the first listed agent) a missing
     // variant is refused; reached by a limit fallback it takes the closest variant, or is dropped.
     let effortNote: string | undefined;
-    // The flags as typed: fallback entries on other runners carry these, not antigravity's variant.
-    const requested = input;
     if (runner === 'antigravity' && input.effort) {
       const models = await this.antigravityModels();
       const viaFallback = unpinned && input.runner !== 'antigravity' && !(input.model && isAntigravityModel(input.model, models ?? []));
@@ -3529,15 +3531,16 @@ export class ManagerEngine {
       }
     }
     const effectiveModel = carried.model ?? defaultModelFor(runner, agentProfile);
-    // A fallback entry carries the requested model only where that runner accepts it, else its row/settings default.
+    // Resolve each fallback's model before any Antigravity effort mapping changes the selected model.
     const modelValidOn = new Map<string, boolean>();
     const fallback: Array<{ provider: RunnerId; profileId: string; model?: string }> | undefined = fallbackOptions && [];
     for (const option of fallbackOptions ?? []) {
-      if (requested.model && !option.endpointState && !modelValidOn.has(option.runner)) {
-        modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, requested.model, undefined)));
+      const model = requestedModel || inheritedModelFor(option.runner, option.agentProfile);
+      if (model && !option.endpointState && !modelValidOn.has(option.runner)) {
+        modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, model, undefined)));
       }
-      const entryModel = requested.model
-        ? (option.endpointState || modelValidOn.get(option.runner) ? requested.model : undefined)
+      const entryModel = model
+        ? (option.endpointState || modelValidOn.get(option.runner) ? model : undefined)
         : defaultModelFor(option.runner, option.agentProfile);
       fallback!.push({ provider: option.runner, profileId: option.account, ...(entryModel ? { model: entryModel } : {}) });
     }
@@ -3789,22 +3792,27 @@ export class ManagerEngine {
     }
     const accountIssue = await this.accountIssue(runner, agentProfile);
     if (accountIssue) return accountIssue;
-    // Send only explicit pins. The workflow resolves inherited pins independently for each step.
+    const row = candidates?.find((agent) => agent.agentProfile === agentProfile)
+      ?? candidates?.find((agent) => agent.agentProfile === undefined && automatic === agentProfile);
+    const configuredModel = agentModelsLocked(repoRoot) ? undefined : row?.model;
     let { model, effort } = input;
     let effortNote: string | undefined;
     if (effort && runner === 'antigravity') {
-      // The family is the task's own model when it stays on antigravity.
-      const mapped = await this.antigravityEffort(model, effort, model || run.runner !== 'antigravity' ? undefined : run.model, repoRoot);
+      const defaultModel = configuredModel ?? (run.runner === 'antigravity' ? run.model : undefined);
+      const mapped = await this.antigravityEffort(model, effort, defaultModel, repoRoot);
       if ('error' in mapped) return mapped;
       ({ model, note: effortNote } = mapped);
       effort = undefined;
     }
-    const issue = model || effort ? await this.modelIssue(runner, model, effort) : undefined;
-    if (issue) return issue;
+    if (model || effort) {
+      const option = await this.accountOption(runner, agentProfile, repoRoot);
+      const issue = await this.modelIssue(runner, model, effort, option.endpointState !== undefined);
+      if (issue) return issue;
+    }
     const response = await this.forward(`/p/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(run.id)}/switch-agent`, {
       method: 'POST',
       body: {
-        runner, agentProfile, model,
+        runner, agentProfile, model: model ?? configuredModel,
         reasoningEffort: effort,
         changedBy: manager.name,
       },
@@ -3844,9 +3852,8 @@ export class ManagerEngine {
       ...(run.titleOrigin === 'user' ? { title: run.title } : {}),
       ...(pinned && run.runner ? { runner: run.runner } : {}),
       ...(pinned && run.agentProfile ? { agentProfile: run.agentProfile } : {}),
-      ...(run.model ? { model: run.model } : {}),
       ...(effort ? { effort } : {}),
-    }, { runner: run.runner, agentProfile: run.agentProfile, allowed });
+    }, { runner: run.runner, agentProfile: run.agentProfile, model: run.model, allowed });
     if (!('error' in created)) this.managerActed(id, { tasks: [followKey(input.projectId, run.id)] }, 'you retried that task since');
     return created;
   }

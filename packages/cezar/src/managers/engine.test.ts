@@ -3668,11 +3668,55 @@ describe('ManagerEngine', () => {
         });
         const id = await managerWith(engine);
         await engine.retryTask(id, { projectId: 'alpha', runId: 'old' });
-        expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'second' });
+        expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'second', model: 'opus' });
         held = { second: RESET };
         const retried = await engine.retryTask(id, { projectId: 'alpha', runId: 'old' });
         expect(retried).toMatchObject({ agent: { agentProfile: 'first' } });
         expect(retried).not.toHaveProperty('warning');
+        expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'first', model: 'opus' });
+      });
+
+      it('a retry uses the selected account’s current model, including when its old account is held', async () => {
+        const old = { id: 'old', task: 'Retry this', workflow: 'quick-task', status: 'failed', runner: 'claude', agentProfile: 'second', model: 'gateway/old-model', steps: [] } as unknown as RunRecord;
+        let holdSecond = false;
+        const engine = makeEngine({
+          projects: async () => [{ ...connected, runs: () => [old] }],
+          accountLimit: async (_runner, agentProfile = 'default') => ({
+            account: agentProfile, label: agentProfile, endpointState: 'connected',
+            ...(holdSecond && agentProfile === 'second' ? { until: RESET } : {}),
+          }),
+        });
+        const id = await managerWith(engine, [
+          { runner: 'claude', agentProfile: 'first', model: 'gateway/first-model' },
+          { runner: 'claude', agentProfile: 'second', model: 'gateway/second-model' },
+        ]);
+        const input = { projectId: 'alpha', runId: 'old' };
+        expect(await engine.retryTask(id, input)).toMatchObject({ agent: { agentProfile: 'second' } });
+        expect(requests.at(-1)?.body).toMatchObject({ agentProfile: 'second', model: 'gateway/second-model' });
+
+        holdSecond = true;
+        expect(await engine.retryTask(id, input)).toMatchObject({ agent: { agentProfile: 'first' } });
+        expect(requests.at(-1)?.body).toMatchObject({
+          agentProfile: 'first', model: 'gateway/first-model',
+          managerAgent: { fallback: [
+            { provider: 'claude', profileId: 'second', model: 'gateway/second-model' },
+            { provider: 'claude', profileId: 'first', model: 'gateway/first-model' },
+          ] },
+        });
+      });
+
+      it('refuses task creation with a 409 when every configured API-key account is unavailable', async () => {
+        const engine = makeEngine({
+          accountLimit: async (_runner, agentProfile = 'default') => ({
+            account: agentProfile, label: agentProfile, endpointState: agentProfile === 'first' ? 'no-credit' : 'key-rejected',
+          }),
+        });
+        const id = await managerWith(engine);
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix it' })).toEqual({
+          status: 409,
+          error: 'The selected API-key accounts need a valid key or credit. Check them in Settings → Agents → Accounts.',
+        });
+        expect(requests).toEqual([]);
       });
 
       describe('antigravity effort: closest variant on a limit fallback, refusal when asked for', () => {
@@ -3968,17 +4012,37 @@ describe('ManagerEngine', () => {
       const id = await create(withRuns([]), 0);
       const engine = withRuns([run('owned', { runner: 'claude', startedByManager: { id, name: 'Manager' } })],
         async () => ({ account: 'project-work', label: 'Work' }));
-      await engine.update(id, { taskAgents: [{ runner: 'codex' }] });
+      await engine.update(id, { taskAgents: [{ runner: 'codex', model: 'gpt-5.1-codex' }] });
       const input = { projectId: 'alpha', runId: 'owned', runner: 'codex' };
       expect(await engine.switchTask(id, { ...input, agentProfile: 'default' })).toMatchObject({ status: 403 });
       expect(await engine.switchTask(id, input)).toMatchObject({ runId: 'owned' });
-      expect(requests.at(-1)?.body).toMatchObject({ runner: 'codex', agentProfile: 'project-work' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'codex', agentProfile: 'project-work', model: 'gpt-5.1-codex' });
       expect(await engine.switchTask(id, { ...input, agentProfile: 'project-work' })).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'codex', agentProfile: 'project-work', model: 'gpt-5.1-codex' });
       await engine.update(id, { taskAgents: [{ runner: 'codex', agentProfile: 'default' }] });
       expect(await engine.switchTask(id, { ...input, agentProfile: 'project-work' })).toMatchObject({ status: 403 });
     });
 
-    it('forwards only explicit model and effort pins so an account switch preserves per-step settings', async () => {
+    it('applies the selected account’s model on a same-runner switch or flagged retry, with explicit model precedence', async () => {
+      const id = await create(withRuns([]), 0);
+      const engine = withRuns([run('owned', {
+        status: 'failed', runner: 'claude', agentProfile: 'old-account', model: 'opus', startedByManager: { id, name: 'Manager' },
+      })], async (_runner, agentProfile = 'default') => ({ account: agentProfile, label: agentProfile, endpointState: 'connected' }));
+      await engine.update(id, { taskAgents: [{ runner: 'claude', agentProfile: 'api-account', model: 'gateway/configured-model' }] });
+      const input = { projectId: 'alpha', runId: 'owned', agentProfile: 'api-account' };
+      expect(await engine.switchTask(id, input)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: 'gateway/configured-model' });
+      expect(await engine.retryTask(id, input)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: 'gateway/configured-model' });
+
+      const override = { ...input, model: 'gateway/override-model' };
+      expect(await engine.switchTask(id, override)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: override.model });
+      expect(await engine.retryTask(id, override)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: override.model });
+    });
+
+    it('forwards only explicit model and effort pins when there is no configured account model', async () => {
       const id = await create(withRuns([]), 0);
       const engine = withRuns([run('owned', { runner: 'claude', model: 'opus', reasoningEffort: 'high', startedByManager: { id, name: 'Manager' } })]);
       const input = { projectId: 'alpha', runId: 'owned' };
