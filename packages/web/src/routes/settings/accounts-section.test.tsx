@@ -71,7 +71,7 @@ function serve(
     targets?: unknown
     status?: unknown
     connect?: { status: number; body: unknown }
-    apiKey?: { replaceProblem?: string; signOutWarning?: string; inferenceRequired?: boolean }
+    apiKey?: { replaceProblem?: string; recheckProblem?: string; signOutWarning?: string; inferenceRequired?: boolean }
     cursorModels?: { source: 'live' | 'cache' | 'unavailable'; stale: boolean; models: Array<{ id: string; label: string; description: string }> }
   } = {},
 ) {
@@ -94,6 +94,7 @@ function serve(
       if (keyRoute) {
         const account = state.profiles.find((p) => p.id === keyRoute[1])!
         if (method === 'PUT' && options.apiKey?.replaceProblem) return json({ problem: options.apiKey.replaceProblem }, 422)
+        if (method === 'POST' && options.apiKey?.recheckProblem) return json({ problem: options.apiKey.recheckProblem }, 422)
         if (method === 'POST' && !body?.model) return json({ problem: 'model-required' }, 422)
         const { lastFour: _lastFour, ...apiKey } = account.apiKey!
         const updated: AgentProfile = {
@@ -443,6 +444,18 @@ describe('API-key account checks', () => {
       { allowInference: true, model: 'vendor/model-a' },
     ])
     expect(screen.getByText('Signed in · API key')).toBeTruthy()
+  })
+
+  it('points to key replacement when a credit check rejects the saved key', async () => {
+    serve(gateway('no-credit'), { apiKey: { recheckProblem: 'invalid-key' } })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Check credit' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Run billable check' }))
+    expect((await dialog.findByRole('alert')).textContent).toMatch(/replace key/i)
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText('No credit')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Replace key' })).toBeTruthy()
   })
 
   it('shows signed-out state and the config warning when credential revocation succeeds', async () => {

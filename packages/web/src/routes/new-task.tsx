@@ -339,22 +339,35 @@ export function NewTaskRoute() {
   const runner = pinnedRunner ?? (runners.length > 0 ? resolveRunner(draft.runner, runners, preferredRunner) : null)
   const displayRunner = runner ?? preferredRunner
   const providersReady = providers.isSuccess && runner !== null
-  const catalog = useRunnerModels(displayRunner)
+  const selectedAccount = agentProfile ?? repoAccount?.[displayRunner] ?? DEFAULT_AGENT_ACCOUNT_ID
+  const endpointModels = profiles.find((profile) => profile.provider === displayRunner && profile.id === selectedAccount)?.apiKey?.models
+  const catalog = useRunnerModels(displayRunner, endpointModels === undefined)
   const refreshModels = useModelRefreshAction(displayRunner)
+  const runnerCatalog = endpointModels === undefined ? catalog.data : undefined
   const modelsLocked = config.data?.modelsLocked === true
+  const projectModels = config.data?.defaultModels
   const models = runner === null
     ? []
-    : modelsForRunner(runner, catalog.data, [draft.model, config.data?.defaultModels?.[runner]])
-  const model = runner === null
-    ? ''
-    : resolveModel(modelsLocked ? null : draft.model, runner, config.data?.defaultModels, catalog.data)
+    : endpointModels === undefined
+      ? modelsForRunner(runner, runnerCatalog, [draft.model, projectModels?.[runner]])
+      : [{ id: '', label: 'auto', desc: '' }, ...[...new Set(endpointModels)].map((id) => ({ id, label: id, desc: '' }))]
+  let model = ''
+  if (runner !== null) {
+    if (endpointModels === undefined) {
+      model = resolveModel(modelsLocked ? null : draft.model, runner, projectModels, runnerCatalog)
+    } else if (!modelsLocked) {
+      const configured = projectModels?.[runner]
+      if (draft.model === '' || (draft.model !== null && endpointModels.includes(draft.model))) model = draft.model
+      else if (configured && endpointModels.includes(configured)) model = configured
+      else if (endpointModels.length === 1) model = endpointModels[0] ?? ''
+    }
+  }
   const reasoningEffort = runner === null
     ? ''
-    : resolveReasoningEffort(draft.reasoningEffort, runner, model, catalog.data)
+    : resolveReasoningEffort(draft.reasoningEffort, runner, model, runnerCatalog)
   const reasoningEfforts = runner === null
     ? []
-    : reasoningEffortsForModel(runner, model, catalog.data)
-  const selectedAccount = agentProfile ?? repoAccount?.[displayRunner] ?? DEFAULT_AGENT_ACCOUNT_ID
+    : reasoningEffortsForModel(runner, model, runnerCatalog)
   const selectedChoice = accounts.find((choice) => choice.provider === displayRunner && choice.id === selectedAccount)
   const unavailablePick = agentProfile !== null && agentProfile !== DEFAULT_AGENT_ACCOUNT_ID && profilesVisible && !selectedChoice
   const accountChoices = unavailablePick
@@ -797,6 +810,13 @@ export function NewTaskRoute() {
   const runnerChoices = pinnedRunner !== null && !runners.includes(pinnedRunner) ? [...runners, pinnedRunner] : runners
   const runnerChoice = runnerChoices.length > 1 || runnerChoices.some((id) => hasAccountChoice(accountChoices, id))
   const modelLabel = models.find((m) => m.id === model)?.label ?? 'auto'
+  const pickAgent = (next: Runner, picked: string | null) => {
+    const nextAccount = picked ?? repoAccount?.[next] ?? DEFAULT_AGENT_ACCOUNT_ID
+    const nextUsesEndpoint = profiles.some((profile) => profile.provider === next && profile.id === nextAccount && profile.apiKey)
+    // Native logins on the same runner share a catalog. Each endpoint has its own.
+    const resetModel = next !== displayRunner || (nextAccount !== selectedAccount && (endpointModels !== undefined || nextUsesEndpoint))
+    update({ runner: next, agentProfile: picked, ...(resetModel ? { model: null, reasoningEffort: null } : {}) })
+  }
   /** ONE `agent · model` chip: the runner pill and the model pill joined at the hip. */
   const enginePill = (
     <span data-slot="engine-pill" className="inline-flex min-w-0 max-w-full items-center">
@@ -808,16 +828,7 @@ export function NewTaskRoute() {
           account={agentProfile}
           repoAccount={repoAccount}
           className={engineLeftClass}
-          // Changing the AGENT clears the model pin: presets are per-runner, so a kept
-          // model would be one the new runner does not have. Changing only the account
-          // keeps it — the model catalog is the same either way.
-          onPick={(next, picked) =>
-            update({
-              runner: next,
-              agentProfile: picked,
-              ...(next === displayRunner ? {} : { model: null, reasoningEffort: null }),
-            })
-          }
+          onPick={pickAgent}
           disabled={!providersReady}
         />
       ) : null}
@@ -840,8 +851,8 @@ export function NewTaskRoute() {
         onPick={(next) => update({ model: next, reasoningEffort: null })}
         options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
         searchPlaceholder="Search models…"
-        status={modelCatalogStatus(displayRunner, catalog.data, catalog.isError)}
-        action={refreshModels}
+        status={endpointModels === undefined ? modelCatalogStatus(displayRunner, runnerCatalog, catalog.isError) : undefined}
+        action={endpointModels === undefined ? refreshModels : undefined}
       />
     </span>
   )
@@ -940,7 +951,7 @@ export function NewTaskRoute() {
               value={selectedAccount}
               disabled={!providersReady}
               hint="Which login of this agent runs the task"
-              onPick={(picked) => update({ runner: displayRunner, agentProfile: picked })}
+              onPick={(picked) => pickAgent(displayRunner, picked)}
               // The folder, because the labels are cezar's invention and the folder is the account.
               options={logins.map((login) => ({ value: login.id, label: login.label, desc: login.configDir }))}
             />

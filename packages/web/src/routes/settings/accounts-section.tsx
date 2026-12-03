@@ -733,6 +733,7 @@ function ApiKeyRecheckDialog({ account, label, onClose }: { account: AgentProfil
   })
   const problem = check.data && 'problem' in check.data ? check.data.problem : undefined
   const error = problem === 'no-credit' ? 'The endpoint is out of credit.'
+    : problem === 'invalid-key' ? 'The endpoint rejected the saved key. Close this check and choose Replace key.'
     : problem ? apiKeyProblemCopy[problem] : check.error?.message
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !check.isPending) onClose() }}>

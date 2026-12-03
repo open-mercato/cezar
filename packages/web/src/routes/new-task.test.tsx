@@ -2091,13 +2091,13 @@ const BACKUP_POLICY: AgentFallbackPolicy = {
   revocation: null,
 }
 
-function endpointProfiles(state: 'connected' | 'no-credit' | 'key-rejected'): AgentProfilesResponse {
+function endpointProfiles(state: 'connected' | 'no-credit' | 'key-rejected', models: string[] = []): AgentProfilesResponse {
   return {
     ...ACCOUNTS,
     profiles: ACCOUNTS.profiles.map((profile) => profile.isDefault ? profile : {
       ...profile,
       status: { provider: 'claude', profileId: profile.id, status: state === 'connected' ? 'connected' : 'disconnected' },
-      apiKey: { endpoint: 'https://gateway.example.test', state, models: [] },
+      apiKey: { endpoint: 'https://gateway.example.test', state, models },
     }),
   }
 }
@@ -2283,6 +2283,38 @@ describe('the composer runner pill carries the account', () => {
     await startTask()
     expect(postedBody()).toMatchObject({ runner: 'codex' })
     expect(postedBody()).not.toHaveProperty('agentProfile')
+  })
+
+  it('offers the selected endpoint’s models and submits the verified model after a same-runner switch', async () => {
+    writeDraft({ ...readDraft(), text: 'use the endpoint model', runner: 'claude', model: 'opus', reasoningEffort: 'high' })
+    serve({ agentProfiles: endpointProfiles('connected', ['gateway/task-model']) })
+    renderNewTask()
+    await pillReady()
+    await pickFrom(runnerPill()!, 'Klaudiusz')
+
+    const modelPill = () => document.querySelector<HTMLElement>('[data-slot="model-pill"]')!
+    await waitFor(() => expect(modelPill().textContent).toContain('gateway/task-model'))
+    fireEvent.pointerDown(modelPill())
+    const endpointModel = await screen.findByRole('menuitemradio', { name: /gateway\/task-model/ })
+    expect(screen.queryByRole('menuitemradio', { name: /opus/i })).toBeNull()
+    fireEvent.click(endpointModel)
+    await startTask()
+    expect(postedBody()).toMatchObject({ agentProfile: 'klaudiusz', model: 'gateway/task-model' })
+    expect(postedBody()).not.toHaveProperty('reasoningEffort')
+  })
+
+  it('drops an endpoint model when switching back to the discovered account', async () => {
+    writeDraft({
+      ...readDraft(), text: 'use the discovered account', runner: 'claude',
+      agentProfile: 'klaudiusz', model: 'gateway/task-model',
+    })
+    serve({ agentProfiles: endpointProfiles('connected', ['gateway/task-model']) })
+    renderNewTask()
+    await pillReady()
+    await pickFrom(runnerPill()!, 'Default')
+    await startTask()
+    expect(postedBody()).toMatchObject({ agentProfile: 'default' })
+    expect(postedBody()).not.toHaveProperty('model')
   })
 
   it('preserves a removed explicit account until the user picks another', async () => {
