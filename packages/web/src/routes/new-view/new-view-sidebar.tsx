@@ -59,7 +59,7 @@ import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
-import { denseRows, denseWorkspaces, workspaceDescription, workspaceNeedsCount } from './sidebar-density'
+import { denseRows, denseWorkspaces, subRowSize, workspaceDescription, workspaceNeedsCount } from './sidebar-density'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceMenu } from './workspace-merge-menu'
 
@@ -87,9 +87,9 @@ export function useWorkspaces(): { workspaces: ManagerSummary[]; loading: boolea
 
 // Prototype goals.css (`.mrow`, `.grow-btn`, `.lab`, `.search`): the sidebar is blended into the page.
 const ROW = 'flex w-full items-center text-left outline-none transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50'
-const SUB_ROW = cn(ROW, 'gap-2 rounded-[8px] px-2 text-ui leading-normal hover:text-foreground')
-// Prototype 8fb7ba877: 34px goal/Done/Routines rows, 30px once the list runs long.
-const subRowSize = (dense: boolean) => (dense ? 'min-h-[30px] py-[3px]' : 'min-h-[34px] py-[5px]')
+// The whole row is the target: icon, label and count sit inside the one link; hover lifts the icon too.
+const SUB_ROW = cn(ROW, 'group/sub gap-2.5 rounded-[8px] px-2.5 text-ui leading-normal hover:text-foreground')
+const SUB_ICON = 'flex size-3.5 shrink-0 items-center justify-center text-soft-foreground transition-colors group-hover/sub:text-foreground'
 
 /** The new view's sidebar (prototype `sidebar()`): brand and pill, search, workspaces, and the open one's goals. */
 export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onNavigate?: () => void }) {
@@ -229,7 +229,7 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
   const done = goals.length - open.length
   const dense = denseRows(open.length + (done > 0 ? 1 : 0) + 1)
   return (
-    <div data-slot="new-view-goals" data-dense={dense || undefined} className={cn('mt-0.5 mb-2 ml-3.5 flex flex-col border-l border-border pl-2', dense ? 'gap-px' : 'gap-[3px]')}>
+    <div data-slot="new-view-goals" data-dense={dense || undefined} className={cn('mt-1 mb-2 ml-3.5 flex flex-col border-l border-border pl-2', subRowSize(dense).list)}>
       {open.map((goal) => (
         <GoalRow key={goal.id} goal={goal} workspaceId={workspaceId} to={goalPath(workspaceId, goal.id)} current={goal.id === currentGoal} dense={dense} onNavigate={onNavigate} />
       ))}
@@ -241,7 +241,7 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
   )
 }
 
-function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: ShellGoal; workspaceId: string; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
+export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: ShellGoal; workspaceId: string; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
   const Icon = goal.kind === 'recurring' ? RepeatIcon : TargetIcon
   const menu = useRowMenu()
   const navigate = useNavigate()
@@ -253,7 +253,7 @@ function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: 
         aria-current={current ? 'page' : undefined}
         title={`${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`}
         data-slot="new-view-goal"
-        className={cn(SUB_ROW, subRowSize(dense), current && 'bg-muted', goal.needsYou ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
+        className={cn(SUB_ROW, subRowSize(dense).row, current && 'bg-muted', goal.needsYou ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
       >
         <Icon className="size-3 shrink-0 text-soft-foreground" aria-label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
         <span className="min-w-0 flex-1 truncate">{goal.title}</span>
@@ -271,10 +271,10 @@ function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: 
 }
 
 /** `needs`: something behind the row waits on the user (prototype `.grow-btn.is-need`): the row and its count read stronger. */
-function SubRow({ to, current, icon, label, count, needs, dense, onNavigate }: { to: string; current: boolean; icon: ReactNode; label: string; count?: number | string | undefined; needs?: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
+export function SubRow({ to, current, icon, label, count, needs, dense, onNavigate }: { to: string; current: boolean; icon: ReactNode; label: string; count?: number | string | undefined; needs?: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
   return (
-    <Link to={to} onClick={onNavigate} aria-current={current ? 'page' : undefined} className={cn(SUB_ROW, subRowSize(dense), current ? 'bg-muted text-foreground' : needs ? 'font-medium text-foreground' : 'text-muted-foreground')}>
-      <span className="text-soft-foreground">{icon}</span>
+    <Link to={to} onClick={onNavigate} aria-current={current ? 'page' : undefined} data-slot="new-view-subrow" className={cn(SUB_ROW, subRowSize(dense).row, current ? 'bg-muted text-foreground' : needs ? 'font-medium text-foreground' : 'text-muted-foreground')}>
+      <span className={SUB_ICON}>{icon}</span>
       <span className="flex-1">{label}</span>
       {count !== undefined ? <span className={cn('text-label tabular-nums', typeof count === 'number' && 'font-mono', needs ? 'text-pending-strong' : 'text-soft-foreground')}>{count}</span> : null}
     </Link>
