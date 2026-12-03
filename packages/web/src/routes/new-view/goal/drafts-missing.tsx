@@ -189,12 +189,12 @@ export function DraftsMissing({ phase, task, error, onRequest }: {
           ? <>No drafts came back yet.</>
           : <>This can’t be answered blindly: see the exact drafts first.</>
   return (
-    <div data-slot="drafts-missing" data-state={error !== undefined ? 'failed' : phase} className="mb-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-ui text-muted-foreground" aria-live="polite">
+    <div data-slot="drafts-missing" data-state={error !== undefined ? 'failed' : phase} className="mb-2.5 flex flex-wrap items-start gap-x-2 gap-y-1.5 text-ui text-muted-foreground" aria-live="polite">
       {pending
-        ? <Loader2Icon className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-        : <FileSearchIcon className="size-3.5 shrink-0 text-pending-strong" aria-hidden="true" />}
-      <b className="font-semibold text-foreground">Drafts not attached.</b>
-      <span className="min-w-0 flex-1">{text}</span>
+        ? <Loader2Icon className="mt-[3px] size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+        : <FileSearchIcon className="mt-[3px] size-3.5 shrink-0 text-pending-strong" aria-hidden="true" />}
+      {/* One sentence that wraps as text: a flex row split it into two columns on a phone. */}
+      <p className="min-w-0 flex-1 basis-56"><b className="font-semibold text-foreground">Drafts not attached.</b> {text}</p>
       {pending ? null : (
         <Button
           size="sm"
