@@ -37,7 +37,7 @@ test('composer starts on an automatic backup for a held project account', async 
     projectId = project.id;
     const { profile } = agentProfileResponseSchema.parse(await call(`${accounts}/api-key`, 'POST', {
       provider: 'claude', label: 'Composer QA Endpoint', endpoint,
-      key: 'fixture-composer-credential', saveWithoutCredit: true,
+      key: 'fixture-composer-credential', model: 'gateway/fixture-model', allowInference: true, saveWithoutCredit: true,
     }));
     profileId = profile.id;
     expect(profile.apiKey?.state).toBe('no-credit');

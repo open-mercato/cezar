@@ -8,13 +8,16 @@ import { openManagerSettings } from './helpers/manager-settings';
 
 test('API-key account setup, model choice, replacement and sign-out', { timeout: 90_000 }, async ({ app, screen, browser }) => {
   const valid = 'fixture-browser-credential';
+  let inferenceChecks = 0;
   const upstream = createServer((request, response) => {
     response.setHeader('content-type', 'application/json');
     request.resume();
+    const inference = request.method === 'POST' && request.url === '/v1/responses';
+    if (inference) inferenceChecks++;
     if (request.headers.authorization !== `Bearer ${valid}`) {
       response.statusCode = 403;
       response.end(JSON.stringify({ error: 'Bad key' }));
-    } else if (request.method === 'POST' && request.url === '/v1/responses') {
+    } else if (inference) {
       response.end(JSON.stringify({
         status: 'completed',
         output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi' }] }],
@@ -47,10 +50,19 @@ test('API-key account setup, model choice, replacement and sign-out', { timeout:
     await screen.getByLabel('Endpoint URL').fill(endpoint);
     await screen.getByLabel('API key', { exact: true }).fill('fixture-rejected-credential');
     await screen.getByRole('button', 'Check and connect').click();
+    const consent = screen.getByLabel('Run a short billable model check');
+    await expect(consent).toBeVisible();
+    expect(inferenceChecks).toBe(0);
+    await screen.getByLabel('Model ID').fill('vendor/served-model');
+    await consent.check();
+    const connect = screen.getByRole('button', 'Check model and connect');
+    await connect.click();
     await expect(screen.getByRole('alert')).toContainText('didn’t accept that key');
+    expect(inferenceChecks).toBe(1);
     await screen.getByLabel('API key', { exact: true }).fill(valid);
-    await screen.getByRole('button', 'Check and connect').click();
+    await connect.click();
     await expect(screen.getByRole('status', { visible: true }).filter({ hasText: 'is signed in' })).toContainText(name);
+    expect(inferenceChecks).toBe(2);
     await screen.getByRole('button', 'Done', { exact: true }).click();
     const profile = (await profiles()).find((row) => row.label === name)!;
     expect(profile.apiKey?.models).toEqual(['vendor/served-model']);

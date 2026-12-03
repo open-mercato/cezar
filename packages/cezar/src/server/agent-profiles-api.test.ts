@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentFallbackPolicySchema, agentProfileSchema } from '@open-mercato/cezar-contract';
+import { agentAccountStatusResponseSchema, agentFallbackPolicySchema, agentProfileSchema } from '@open-mercato/cezar-contract';
 import type { AgentAccountStatusResponse, AgentProfilesResponse, AgentProfileResponse } from '@open-mercato/cezar-contract';
 import { agentAccountsPath } from '../paths.ts';
 import { runInRelayScope } from '../relay/scope.ts';
@@ -405,7 +405,7 @@ describe('agent profiles API', () => {
       const { id } = created.body.profile;
       const status = await apiRequest(makeApp(), `/api/v1/workspace/agent-profiles/${id}/status?recheck=1`);
       expect(status.status).toBe(200);
-      const body = await status.json();
+      const body = agentAccountStatusResponseSchema.parse(await status.json());
       expect(body).toMatchObject({ status: { status: 'connected' } });
       expect(body.inferenceRequired).toBe(catalog === 'missing' ? true : undefined);
       expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${gateway}/models`, undefined]]);
