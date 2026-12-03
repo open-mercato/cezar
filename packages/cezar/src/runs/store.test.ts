@@ -678,7 +678,10 @@ describe('RunStore — secret redaction before persistence (#427)', () => {
     store.on('event', (event) => live.push(event));
     store.appendEvent(run.id, {
       type: 'item.started',
-      item: { id: 'tool', kind: 'tool', input: { entries: [{ [`header-${key}`]: 'value', ordinary: true }] } },
+      item: {
+        id: 'tool', kind: 'tool', name: 'Bash', toolKind: 'execute', title: 'Run a command', status: 'running',
+        input: { entries: [{ [`header-${key}`]: 'value', ordinary: true }] },
+      },
     });
 
     const expected = { item: { input: { entries: [{ 'header-[REDACTED]': 'value', ordinary: true }] } } };
@@ -692,14 +695,14 @@ describe('RunStore — secret redaction before persistence (#427)', () => {
     delete process.env.CEZ_REDACT_SECRETS;
     const store = RunStore.open(dataDir);
     const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
-    store.registerRunSecrets(run.id, ['type', 'text', 'tool', 'input', 'kind', 'end_turn']);
+    store.registerRunSecrets(run.id, ['type', 'text', 'tool', 'input', 'kind', 'end_turn', 'output']);
     const live: unknown[] = [];
     store.on('event', ({ event }) => live.push(event));
     const input = { entries: [{ type: 'text', 'kind-input': 'tool' }] };
     const safeInput = { entries: [{ '[REDACTED]': '[REDACTED]', '[REDACTED]-[REDACTED]': '[REDACTED]' }] };
     const call = { type: 'tool-call', id: 'a', tool: 'Bash', input };
-    const item = { kind: 'tool', id: 'a', toolKind: 'execute', name: 'Bash', status: 'running', input };
-    const delta = { type: 'item.delta', itemId: 'a', field: 'text', delta: 'input' };
+    const item = { kind: 'tool', id: 'a', toolKind: 'execute', name: 'Bash', title: 'Run a command', status: 'running', input };
+    const delta = { type: 'item.delta', itemId: 'a', field: 'output', delta: 'input' };
     const end = { type: 'session.ended', reason: 'end_turn' };
     store.appendEvent(run.id, call);
     store.appendEvent(run.id, { type: 'item.started', item });

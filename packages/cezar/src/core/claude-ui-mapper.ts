@@ -40,6 +40,7 @@ import type {
   UiTurnCompletedEvent,
   UiUsageUpdatedEvent,
 } from './ui-events.ts';
+import { stringifyToolPayload } from './agent-runner.ts';
 import { toolDisplay } from './tool-display.ts';
 
 export interface ClaudeUiMapperState {
@@ -124,7 +125,7 @@ export function claudeTurnStarted(state: ClaudeUiMapperState): ClaudeUiMapping {
 }
 
 /** Fold one parsed stream-json message into v2 events. Never throws. */
-export function mapClaudeMessage(msg: unknown, state: ClaudeUiMapperState): ClaudeUiMapping {
+export function mapClaudeMessage(msg: unknown, state: ClaudeUiMapperState, stringify = stringifyToolPayload): ClaudeUiMapping {
   if (!isRecord(msg)) return { events: [], state };
   switch (msg.type) {
     case 'system':
@@ -132,7 +133,7 @@ export function mapClaudeMessage(msg: unknown, state: ClaudeUiMapperState): Clau
     case 'assistant':
       return mapAssistant(msg, state);
     case 'user':
-      return mapToolResults(msg, state);
+      return mapToolResults(msg, state, stringify);
     case 'result':
       return mapResult(msg, state);
     case 'stream_event':
@@ -492,7 +493,11 @@ function planEntries(input: unknown): PlanEntry[] | undefined {
 
 // ---- user tool_result blocks → item.completed (+ image events) -------------
 
-function mapToolResults(msg: Record<string, unknown>, state: ClaudeUiMapperState): ClaudeUiMapping {
+function mapToolResults(
+  msg: Record<string, unknown>,
+  state: ClaudeUiMapperState,
+  stringify: typeof stringifyToolPayload,
+): ClaudeUiMapping {
   const content = messageContent(msg);
   const parentItemId = str(msg.parent_tool_use_id);
   const events: UiEvent[] = [];
@@ -509,7 +514,7 @@ function mapToolResults(msg: Record<string, unknown>, state: ClaudeUiMapperState
       ? { ...open }
       : { kind: 'tool', id: raw.tool_use_id, name: 'unknown', toolKind: 'other', title: 'Tool', status: 'running' };
     if (!open && parentItemId !== undefined) item.parentItemId = parentItemId;
-    const text = stringifyToolResultContent(raw.content);
+    const text = stringifyToolResultContent(raw.content, stringify);
     if (raw.is_error === true) {
       item.status = 'failed';
       item.error = text;
@@ -729,7 +734,7 @@ function rawTokenUsage(usage: unknown): TokenUsage | undefined {
 
 /** Flatten a `tool_result.content` (string or block array) to display text.
  *  Image blocks become a placeholder — they ride as their own events. */
-export function stringifyToolResultContent(content: unknown): string {
+export function stringifyToolResultContent(content: unknown, stringify = stringifyToolPayload): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
     return content
@@ -737,19 +742,11 @@ export function stringifyToolResultContent(content: unknown): string {
         const b = c as { type?: string; text?: string };
         if (b.type === 'text' && typeof b.text === 'string') return b.text;
         if (b.type === 'image') return '[screenshot]'; // emitted as its own image event
-        try {
-          return JSON.stringify(b);
-        } catch {
-          return String(b);
-        }
+        return stringify(b);
       })
       .join('\n');
   }
-  try {
-    return JSON.stringify(content);
-  } catch {
-    return String(content);
-  }
+  return stringify(content);
 }
 
 /** base64 image blocks inside a tool_result's content, if any. */

@@ -16,7 +16,7 @@ import type {
   ContentBlock,
   SessionOptions,
 } from './agent-runner.ts';
-import { isSignalTerminationExit, prependSystemPrompt, trackChildExit } from './agent-runner.ts';
+import { isSignalTerminationExit, prependSystemPrompt, stringifyToolPayload, trackChildExit } from './agent-runner.ts';
 import {
   AUTO_END_DELAY_MS,
   DEFAULT_RUN_TIMEOUT_MS,
@@ -294,7 +294,7 @@ class CodexSession implements AgentSession {
             if (this.isForeignTurnLifecycle(msg)) continue;
             // The thread RPC result supplies the model and identifies the main thread.
             // Its notification can arrive first, so bootstrap alone publishes the session.
-            if (msg.method !== 'thread/started') this.emitUi((state) => mapCodexNotification(msg, state));
+            if (msg.method !== 'thread/started') this.emitUi((state) => mapCodexNotification(msg, state, opts.stringifyToolPayload));
             this.dispatch(msg);
           }
         };
@@ -792,7 +792,7 @@ class CodexSession implements AgentSession {
           this.emit({
             type: 'tool-result',
             toolCallId: id,
-            result: safeStringify(item),
+            result: (this.opts.stringifyToolPayload ?? stringifyToolPayload)(item),
             isError: /error|failed/i.test(stringField(item, 'status') ?? ''),
           });
         }
@@ -1014,12 +1014,4 @@ function tokenTotal(params: Record<string, unknown>): number {
   const usage = params.tokenUsage as { total?: { totalTokens?: unknown } } | undefined;
   const total = usage?.total?.totalTokens;
   return typeof total === 'number' ? total : 0;
-}
-
-function safeStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }

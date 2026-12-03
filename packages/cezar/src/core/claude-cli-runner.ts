@@ -330,7 +330,7 @@ export class ClaudeCliRunner implements AgentRunner {
           if (isInit && typeof raw.session_id === 'string') sessionCost.identify(raw.session_id);
           // Both v1 and v2 read this turn's own cost, never the session's running total.
           const mappedMessage = raw.type === 'result' ? sessionCost.result(normalized) : normalized;
-          emitUi((state) => mapClaudeMessage(mappedMessage, state));
+          emitUi((state) => mapClaudeMessage(mappedMessage, state, opts.stringifyToolPayload));
 
           if (isInit && typeof raw.model === 'string') initModel = raw.model;
           if (isInit) {
@@ -347,7 +347,9 @@ export class ClaudeCliRunner implements AgentRunner {
 
           let delta = 0;
           try {
-            delta = handleClaudeMessage(mappedMessage, { toolCalls, textChunks, onEvent });
+            delta = handleClaudeMessage(mappedMessage, {
+              toolCalls, textChunks, onEvent, stringifyToolPayload: opts.stringifyToolPayload,
+            });
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             onEvent?.({ type: 'note', message: `claude: skipped malformed event (${msg.type ?? 'unknown'}): ${message}` });
@@ -716,6 +718,7 @@ function handleClaudeMessage(
     toolCalls: AgentToolCallRecord[];
     textChunks: string[];
     onEvent?: (e: AgentEvent) => void;
+    stringifyToolPayload?: SessionOptions['stringifyToolPayload'];
   },
 ): number {
   if (msg.type === 'assistant' && msg.message?.content) {
@@ -744,7 +747,7 @@ function handleClaudeMessage(
         ctx.onEvent?.({
           type: 'tool-result',
           toolCallId: b.tool_use_id,
-          result: stringifyToolResultContent(b.content),
+          result: stringifyToolResultContent(b.content, ctx.stringifyToolPayload),
           isError: b.is_error === true,
         });
         // Screenshots and other images inside the result get their own
