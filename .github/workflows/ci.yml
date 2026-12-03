@@ -182,6 +182,11 @@ jobs:
       - name: Verify test home isolation
         run: npm test -- packages/cezar/src/workspace/home-safety --no-file-parallelism
 
+      # #1449: the `ps -E` listing and the real-process reaping cases run on macOS too.
+      - name: Run task-process reaping suites on macOS
+        if: runner.os == 'macOS'
+        run: npm test -- packages/cezar/src/core/task-processes.test.ts packages/cezar/src/workflows/leftover-processes.test.ts
+
       - name: Build application on macOS and Windows
         if: runner.os != 'Linux'
         run: npm run build

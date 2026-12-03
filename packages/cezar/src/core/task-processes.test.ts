@@ -116,13 +116,16 @@ describe('reapTaskProcesses', () => {
   });
 });
 
-describe.runIf(process.platform === 'linux')('reaping real processes (linux)', () => {
+describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('reaping real processes (linux, macOS)', () => {
   it('finds and stops a re-parented setsid process carrying the marker, and nothing else', async () => {
     const taskId = randomUUID();
     const other = randomUUID();
     // `setsid` forks when it already leads a group, so the sleep's pid comes from the listing.
-    const spawnSleep = (id: string): void =>
-      spawn('setsid', ['sleep', '100000'], { env: { ...process.env, CEZ_TASK_ID: id }, detached: true, stdio: 'ignore' }).unref();
+    // macOS has no `setsid` binary; `detached` already starts a new session there (#1449).
+    const spawnSleep = (id: string): void => {
+      const [cmd, ...args] = process.platform === 'linux' ? ['setsid', 'sleep', '100000'] : ['sleep', '100000'];
+      spawn(cmd!, args, { env: { ...process.env, CEZ_TASK_ID: id }, detached: true, stdio: 'ignore' }).unref();
+    };
     spawnSleep(taskId);
     spawnSleep(other);
     const pidOf = async (id: string): Promise<number | undefined> =>

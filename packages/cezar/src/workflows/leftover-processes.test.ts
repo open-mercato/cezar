@@ -10,7 +10,7 @@ import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from './run.ts';
 
 /** #1411: a process a task left running — re-parented by `setsid`, as in the issue — is stopped. */
-describe.runIf(process.platform === 'linux')('recover() reaps processes left by settled tasks', () => {
+describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('recover() reaps processes left by settled tasks', () => {
   let dataRoot: string;
   let store: RunStore;
   const spawned: string[] = [];
@@ -38,7 +38,9 @@ describe.runIf(process.platform === 'linux')('recover() reaps processes left by 
 
   const leave = async (taskId: string): Promise<void> => {
     spawned.push(taskId);
-    spawn('setsid', ['sleep', '100000'], { env: { ...process.env, CEZ_TASK_ID: taskId }, detached: true, stdio: 'ignore' }).unref();
+    // macOS has no `setsid` binary; `detached` already starts a new session there (#1449).
+    const [cmd, ...args] = process.platform === 'linux' ? ['setsid', 'sleep', '100000'] : ['sleep', '100000'];
+    spawn(cmd!, args, { env: { ...process.env, CEZ_TASK_ID: taskId }, detached: true, stdio: 'ignore' }).unref();
     await until(async () => await running(taskId));
   };
   const running = async (taskId: string): Promise<boolean> =>
