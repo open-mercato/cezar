@@ -8,6 +8,7 @@ import { agentAccountsPath } from '../paths.ts';
 import { RunStore } from '../runs/store.ts';
 import { RunManager } from '../workflows/run.ts';
 import { loadAgentAccounts, mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
+import { replaceApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { putAgentFallbackPolicy } from '../workspace/agent-fallback.ts';
 import { clearProjectProbeCache, listProjects, registerProject } from '../workspace/projects.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -297,6 +298,7 @@ describe('agent profiles API', () => {
       expect(created.status).toBe(201);
       const { id, path } = created.body.profile;
       const vaultFile = join(home, 'agent-credentials', `codex-${id}.json`);
+      const { addedAt } = (await loadAgentAccounts()).accounts.find((account) => account.id === id)!;
       expect(existsSync(vaultFile)).toBe(true);
       rmSync(path, { recursive: true, force: true });
       await mergeWriteAgentAccounts((accounts) => {
@@ -306,6 +308,12 @@ describe('agent profiles API', () => {
       expect(await send('DELETE', `/api/v1/workspace/agent-profiles/${id}`)).toEqual({
         status: 200, body: { removed: true, id },
       });
+      expect(existsSync(vaultFile)).toBe(false);
+      fetcher.mockClear();
+      await expect(replaceApiKeyAccount({ provider: 'codex', id, path, addedAt }, {
+        endpoint, key: replacement, model, allowInference: true,
+      })).resolves.toBe('check-failed');
+      expect(fetcher).not.toHaveBeenCalled();
       expect(existsSync(vaultFile)).toBe(false);
       expect(await send('POST', route, input)).toMatchObject({ status: 201, body: { profile: { id } } });
     });

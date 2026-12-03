@@ -3496,26 +3496,19 @@ export function createAppParts(deps: ServerDeps) {
         const managed = target?.managed === true && await isManagedAccountDir(target);
         // A phone removes only accounts cezar made; anything else names a host folder.
         if (!accountsEnabled() && !managed) return c.json(hostedProfileRefusal, 409);
-        // A vault record is bound to the account ID and provider. Revoke it even when its
-        // folder cannot be verified. Native logout still needs a verified managed folder.
-        if (target && (managed || target.apiKeyAccount)) {
-          loginSessions.cancelAccount?.(target.provider, target.id);
-          if (target.apiKeyAccount) {
-            try { await removeApiKeyAccount(target); }
-            catch { return c.json({ error: 'Could not remove the stored API key.' }, 500); }
-          } else if (process.env.CEZ_DRY_RUN !== '1') await logoutManagedAccount(target);
-        }
+        if (target && (managed || target.apiKeyAccount)) loginSessions.cancelAccount?.(target.provider, target.id);
+        if (target && managed && !target.apiKeyAccount && process.env.CEZ_DRY_RUN !== '1') await logoutManagedAccount(target);
         let removed = false;
         // Captured inside the mutator, because after the write there is nothing left to ask which
         // provider this account belonged to — and the eviction below is keyed by it.
         let removedProvider: ProviderId | undefined;
-        try {
+        const removeProfile = async () => {
           await mergeWriteAgentAccounts((store) => {
-            const before = store.accounts.length;
-            removedProvider = store.accounts.find((a) => a.id === id)?.provider;
+            const current = store.accounts.find((entry) => entry.id === id);
+            if (!current || (current.apiKeyAccount && !target?.apiKeyAccount)) return;
+            removedProvider = current.provider;
             store.accounts = store.accounts.filter((a) => a.id !== id);
-            removed = store.accounts.length < before;
-            if (!removed) return;
+            removed = true;
             // Scrub every reference IN THE SAME MUTATOR — the reason selections share this file.
             // A two-call delete-then-scrub can be observed mid-way by another cezar process on
             // this machine, which would then resolve a dangling id; harmless today (it degrades
@@ -3527,15 +3520,26 @@ export function createAppParts(deps: ServerDeps) {
               if (Object.keys(selection).length === 0) delete store.selections[root];
             }
           });
+        };
+        try {
+          // Keep the registry removal inside vault revocation so a concurrent reconnect
+          // cannot install a key between the two. A verified folder is only needed for native logout.
+          if (target?.apiKeyAccount) {
+            const profile = target;
+            await removeApiKeyAccount(profile, async () => {
+              if (managed) await removeManagedAccountDir(profile.configDir).catch(() => false);
+              await removeProfile();
+            });
+          } else await removeProfile();
         } catch (err) {
-          return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+          return c.json({ error: target?.apiKeyAccount ? 'Could not remove the API-key account.' : err instanceof Error ? err.message : String(err) }, 500);
         }
         if (!removed) return c.json({ error: `unknown account: ${id}` }, 404);
         // Only this account's answer: it is about to stop existing, and holding it would let a
         // re-added account with the same id read the deleted one's state — its incident included.
         if (removedProvider) providerAuth.forgetProfile(removedProvider, id);
         else providerAuth.forgetProfileStatus(removedProvider, id);
-        if (target && managed) await removeManagedAccountDir(target.configDir).catch(() => false);
+        if (target && managed && !target.apiKeyAccount) await removeManagedAccountDir(target.configDir).catch(() => false);
         return c.json({ removed: true as const, id });
       },
     );

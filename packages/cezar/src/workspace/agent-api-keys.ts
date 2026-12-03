@@ -18,8 +18,9 @@ const recordSchema = apiKeyAccountSchema.extend({
   probeModel: z.string().optional(),
 });
 type KeyRecord = z.infer<typeof recordSchema>;
-type AccountRef = { provider: string; id: string; path: string };
+type AccountRef = { provider: string; id: string; path: string; addedAt?: string };
 type KeyAccountRef = AccountRef & { provider: ApiKeyProvider };
+type AccountIdentity = Pick<AccountRef, 'provider' | 'id' | 'addedAt'>;
 type CheckedKey = Exclude<Awaited<ReturnType<typeof checkApiKeyEndpoint>>, { problem: ApiKeyProblem }>;
 
 const RECORD_LIMIT = 1024 * 1024;
@@ -121,6 +122,15 @@ const namespace = 'agent-api-key';
 const vaultId = (account: Pick<AccountRef, 'provider' | 'id'>) => `${account.provider}:${account.id}`;
 const observationRevision = (record: KeyRecord) => record.observationRevision ?? record.revision;
 
+/** Call under the vault lock so removal cannot invalidate an admitted account mid-write. */
+async function isCurrentKeyAccount(account: AccountIdentity): Promise<boolean> {
+  if (account.addedAt === undefined) return true;
+  const { loadAgentAccounts } = await import('./agent-accounts.ts');
+  const { accounts } = await loadAgentAccounts();
+  return accounts.some((entry) => entry.apiKeyAccount && entry.provider === account.provider
+    && entry.id === account.id && entry.addedAt === account.addedAt);
+}
+
 function signedOutRecord(previous?: KeyRecord): KeyRecord {
   const revision = randomUUID();
   if (!previous) return { endpoint: '', models: [], auth: 'bearer', revision, state: 'signed-out' };
@@ -180,6 +190,7 @@ export async function replaceApiKeyAccount(
 ): Promise<ApiKeyProblem | undefined> {
   if (input.allowInference !== true) return 'probe-required';
   const previous = await withAccountLock(account, async (path) => {
+    if (!await isCurrentKeyAccount(account)) return undefined;
     const record = await readRecord(account.provider, account.id);
     if (record) return record;
     // Give even a missing or unreadable record a revision that sign-out or removal can supersede.
@@ -187,6 +198,7 @@ export async function replaceApiKeyAccount(
     await writeRecord(path, signedOut);
     return signedOut;
   });
+  if (!previous) return 'check-failed';
   const sameEndpoint = previous.endpoint === apiKeyEndpoint(input.endpoint);
   const model = await probeModel(account, input.model, sameEndpoint ? previous : undefined);
   const connection = { ...input, ...(model ? { model } : {}) };
@@ -241,6 +253,7 @@ export async function signOutApiKeyAccount(
   account: AccountRef, { cleanupConfig = true }: { cleanupConfig?: boolean } = {},
 ): Promise<{ warning?: string }> {
   return withAccountLock(account, async (path) => {
+    if (!await isCurrentKeyAccount(account)) return {};
     const previous = await readRecord(account.provider, account.id);
     // Revoke and fence every earlier reconnect before touching the account's config.
     await writeRecord(path, signedOutRecord(previous));
@@ -256,8 +269,12 @@ export async function signOutApiKeyAccount(
   });
 }
 
-export async function removeApiKeyAccount(account: Pick<AccountRef, 'provider' | 'id'>): Promise<void> {
-  await withAccountLock(account, (path) => rm(path, { force: true }));
+export async function removeApiKeyAccount(account: AccountIdentity, afterRevocation?: () => Promise<void>): Promise<void> {
+  await withAccountLock(account, async (path) => {
+    if (!await isCurrentKeyAccount(account)) return;
+    await rm(path, { force: true });
+    await afterRevocation?.();
+  });
 }
 
 export async function recordApiKeyFailure(
