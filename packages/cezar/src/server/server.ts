@@ -52,6 +52,7 @@ import {
   managerTaskDetailQuerySchema,
   managerTaskMessageInputSchema,
   managerFollowTaskInputSchema,
+  managerGoalTaskInputSchema,
   managerCancelTaskInputSchema,
   managerRetryTaskInputSchema,
   managerSwitchTaskInputSchema,
@@ -9987,6 +9988,10 @@ export function createAppParts(deps: ServerDeps) {
     .post('/workspace/managers/:id/follows', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerFollowTaskInputSchema), async (c) => {
       const followed = await managerEngine.followTask(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in followed ? c.json({ error: followed.error }, followed.status) : c.json(followed);
+    })
+    .post('/workspace/managers/:id/goal-task', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerGoalTaskInputSchema), async (c) => {
+      const filed = await managerEngine.goalTask(c.req.valid('param').id, c.req.valid('json'));
+      return 'error' in filed ? c.json({ error: filed.error }, filed.status) : c.json(filed);
     })
     .post('/workspace/managers/:id/task-cancel', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCancelTaskInputSchema), async (c) => {
       const cancelled = await managerEngine.cancelTask(c.req.valid('param').id, c.req.valid('json'));

@@ -1082,6 +1082,23 @@ export const managerFollowTaskResponseSchema = z.object({
 });
 export type ManagerFollowTaskResponse = z.infer<typeof managerFollowTaskResponseSchema>;
 
+/** `cez manager goal link|unlink`: files a task under a goal (moving it from any other) or takes it out. */
+export const managerGoalTaskInputSchema = z.object({
+  goalId: boundedId,
+  projectId: boundedId,
+  runId: boundedId,
+  unlink: z.boolean().optional(),
+  /** As for `task create`: moving the user's goal-chat work out of that goal needs the approved card. */
+  approved: boundedId.optional(),
+});
+export type ManagerGoalTaskInput = z.infer<typeof managerGoalTaskInputSchema>;
+
+export const managerGoalTaskResponseSchema = z.object({
+  goal: z.object({ id: z.string(), title: z.string() }),
+  linked: z.boolean(),
+});
+export type ManagerGoalTaskResponse = z.infer<typeof managerGoalTaskResponseSchema>;
+
 export const managerTaskMessageResponseSchema = z.object({
   ok: z.literal(true),
   forwarded: managerForwardedSchema.optional(),

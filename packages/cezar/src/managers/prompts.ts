@@ -41,7 +41,7 @@ The cez-manager commands:
   cez-manager task switch --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
   cez-manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>   hear when a task you did not start finishes or needs the user
       In a goal chat, a task you create or follow joins that goal. Work from the user's message there stays in that goal: if it seems to belong elsewhere, ask with cez-manager propose-split first, and only after the user approves file it with --goal <id> (or --no-goal) --approved <that card's id>. Otherwise --goal/--no-goal are for routine and follow-up work.
-  cez-manager goal list | goal link|unlink --goal <id> [--project <id>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out
+  cez-manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out. A task of the user's goal chat leaves it only with --approved, as above
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
   cez-manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>] "<short title>" | goal item link [--goal <id>] --task <projectId>/<runId> <item> | goal item done|remove [--goal <id>] <item> | goal item list [--goal <id>] [--json]

@@ -26,6 +26,8 @@ import {
   type ManagerCreateTaskInput,
   type ManagerFollowTaskInput,
   type ManagerFollowTaskResponse,
+  type ManagerGoalTaskInput,
+  type ManagerGoalTaskResponse,
   type ManagerCreateTaskResponse,
   type ManagerForwarded,
   type ManagerJob,
@@ -2525,6 +2527,38 @@ export class ManagerEngine {
     if (!linked) return `not filed under goal ${goal.id}: it is gone`;
     if ('error' in linked) return `not filed under goal “${goal.title}”: ${linked.error}`;
     return undefined;
+  }
+
+  /**
+   * `cez-manager goal link|unlink`. The cockpit's own goal routes stay unguarded; this one keeps a task
+   * of the user's goal chat in that goal, as `task create` does, unless `approved` names the card.
+   */
+  async goalTask(id: string, input: ManagerGoalTaskInput): Promise<ManagerGoalTaskResponse | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    const goals = this.deps.goalsStore;
+    const goal = goals?.get(id, input.goalId);
+    if (!goals || !goal) {
+      const known = (goals?.list(id) ?? []).map((other) => `${other.id} (${other.title})`).slice(0, 20);
+      return { error: `no goal ${input.goalId} in this workspace. Its goals: ${known.join(', ') || 'none'}`, status: 404 };
+    }
+    const active = this.runtimes.get(id)?.active;
+    const here = active?.kind === 'chat' ? active.goalId : undefined;
+    const inHere = here !== undefined && Boolean(goals.get(id, here)?.taskRefs.some((ref) => ref.projectId === input.projectId && ref.runId === input.runId));
+    if (inHere) {
+      const kept = this.keepsUserWorkInGoal(id, input.unlink ? { noGoal: input.goalId === here, approved: input.approved } : { goalId: input.goalId, approved: input.approved });
+      if (kept) return kept;
+    }
+    const at = this.iso();
+    if (input.unlink) {
+      goals.unlinkTask(id, goal.id, input.projectId, input.runId, at);
+      return { goal: { id: goal.id, title: goal.title }, linked: false };
+    }
+    if (!scope.source?.runs().some((run) => run.id === input.runId)) return { error: `no task ${input.runId} in ${input.projectId}`, status: 404 };
+    const linked = goals.linkTask(id, goal.id, { projectId: input.projectId, runId: input.runId }, at);
+    if (!linked) return { error: `no goal ${input.goalId} in this workspace`, status: 404 };
+    if ('error' in linked) return { error: linked.error, status: linked.status };
+    return { goal: { id: goal.id, title: goal.title }, linked: true };
   }
 
   /** `cez-manager task follow|unfollow`; `task create` follows on its own. */

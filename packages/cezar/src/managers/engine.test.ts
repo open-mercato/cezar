@@ -1531,14 +1531,42 @@ describe('ManagerEngine', () => {
       expect(refs(other.id)).toEqual(['alpha/new-run', 'alpha/theirs']);
     });
 
+    it('in a turn on the user\'s goal message, goal link|unlink keep that goal\'s task there unless the user approved the move', async () => {
+      const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      goals.persistMessage(id, goal.id, { id: 'split-ok', seq: 91, at, kind: 'action', status: 'done', action: { type: 'split', goalId: goal.id, title: 'Docs', targetGoalId: other.id, text: 'docs' } });
+      const theirs = { projectId: 'alpha', runId: 'theirs' };
+      await inGoalTurn(async () => {
+        const moved = await engine.goalTask(id, { ...theirs, goalId: other.id });
+        expect(moved).toMatchObject({ status: 403 });
+        expect('error' in moved && moved.error).toContain('propose-split');
+        expect(await engine.goalTask(id, { ...theirs, goalId: goal.id, unlink: true })).toMatchObject({ status: 403 });
+        expect(await engine.goalTask(id, { ...theirs, goalId: other.id, approved: 'nope' })).toMatchObject({ status: 403 });
+        expect(refs(goal.id)).toEqual(['alpha/theirs']);
+        // Into this goal is always fine, and so is a task that was never in it.
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'new-run', goalId: other.id })).toMatchObject({ linked: true });
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'new-run', goalId: goal.id })).toMatchObject({ linked: true });
+        expect(await engine.goalTask(id, { ...theirs, goalId: other.id, approved: 'split-ok' })).toMatchObject({ goal: { id: other.id }, linked: true });
+        expect(refs(goal.id)).toEqual(['alpha/new-run']);
+        await engine.goalTask(id, { ...theirs, goalId: goal.id });
+        expect(await engine.goalTask(id, { ...theirs, goalId: goal.id, unlink: true, approved: 'split-ok' })).toMatchObject({ linked: false });
+      });
+      expect(refs(goal.id)).toEqual(['alpha/new-run']);
+      // Outside the user's turn (a job or follow-up), and from the cockpit, nothing is guarded.
+      goals.linkTask(id, goal.id, theirs, at);
+      expect(await engine.goalTask(id, { ...theirs, goalId: other.id })).toMatchObject({ linked: true });
+    });
+
     it('a goal turn with no user message (a routine or task follow-up) may file work in another goal', async () => {
-      const { engine, id, goal, other, refs } = await setup();
+      const { goals, engine, id, goal, other, refs } = await setup();
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
       backend.scripts.push({ hold: true });
       (engine as unknown as { enqueue: (id: string, item: unknown) => void }).enqueue(id, { kind: 'chat', goalId: goal.id, text: '[cezar] routine failed', images: [], paths: [], messageIds: [] });
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
       expect(backend.specs[0]?.env?.CEZ_TURN_TRIGGER).toBe('followup');
       try {
         expect(await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', goalId: other.id })).toMatchObject({ goal: { id: other.id } });
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: goal.id, unlink: true })).toMatchObject({ linked: false });
       } finally {
         backend.open[0]?.finish();
         await settled(engine);
