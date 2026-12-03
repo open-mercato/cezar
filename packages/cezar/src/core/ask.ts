@@ -302,7 +302,7 @@ function hasOwn(record: Record<string, unknown>, key: string): boolean {
  */
 export function salvagePreview(value: unknown): QuestionPreview | undefined {
   const whole = questionPreviewSchema.safeParse(value);
-  if (whole.success) return whole.data;
+  if (whole.success) return whole.data.items ? { ...whole.data, items: pinItemIds(whole.data.items) } : whole.data;
   if (!isRecord(value)) return undefined;
   const shape = questionPreviewSchema.shape;
   const kept: Record<string, unknown> = {};
@@ -325,7 +325,8 @@ export function salvagePreview(value: unknown): QuestionPreview | undefined {
 /**
  * Salvaged items with every id pinned to the item's position in the AGENT's list, before a broken
  * item drops out: "Post items: 2" must name the agent's own item 2, not whatever slid into that slot.
- * Only an id that collides is replaced; the rest keep theirs.
+ * Only an id that collides is replaced; the rest keep theirs. When the agent mixed ids and no ids,
+ * the ones cezar gives are `p<position>`, so "Post items: 2" cannot mean two items (review of #2616).
  */
 function pinItemIds(salvaged: ReadonlyArray<QuestionPreviewItem | undefined>): QuestionPreviewItem[] {
   const explicit = new Set<string>();
@@ -336,6 +337,7 @@ function pinItemIds(salvaged: ReadonlyArray<QuestionPreviewItem | undefined>): Q
     if (!firstOwner.has(item.id)) firstOwner.set(item.id, index);
   });
   const used = new Set<string>(explicit);
+  const prefix = explicit.size > 0 && salvaged.some((item) => item !== undefined && item.id === undefined) ? 'p' : '';
   // The positions of every item that will need one: a collision skips them, so each keeps its own.
   const positions = new Set(salvaged.flatMap((item, index) => (item && (item.id === undefined || firstOwner.get(item.id) !== index) ? [index + 1] : [])));
   const pinned: QuestionPreviewItem[] = [];
@@ -346,7 +348,7 @@ function pinItemIds(salvaged: ReadonlyArray<QuestionPreviewItem | undefined>): Q
       return;
     }
     // Nothing dropped above it and its position is free: the position already is its id.
-    if (item.id === undefined && pinned.length === index && !used.has(String(index + 1))) {
+    if (prefix === '' && item.id === undefined && pinned.length === index && !used.has(String(index + 1))) {
       used.add(String(index + 1));
       pinned.push(item);
       return;
@@ -354,8 +356,8 @@ function pinItemIds(salvaged: ReadonlyArray<QuestionPreviewItem | undefined>): Q
     // No id, or a duplicate of an earlier one: its position, unless taken; then the next free number
     // no other such item sits at, never a made-up `1-2` the agent cannot map back (review of #2616).
     let n = index + 1;
-    while (used.has(String(n)) || (n !== index + 1 && positions.has(n))) n += 1;
-    const id = String(n);
+    while (used.has(`${prefix}${n}`) || (n !== index + 1 && positions.has(n))) n += 1;
+    const id = `${prefix}${n}`;
     used.add(id);
     pinned.push({ ...item, id });
   });

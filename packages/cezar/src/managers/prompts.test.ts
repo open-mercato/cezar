@@ -81,6 +81,7 @@ describe('managerSystemPrompt and publishing questions', () => {
     expect(prompt).toContain('plus an optional "about" and "preview"');
     expect(prompt).toContain('cezar copies a relayed task card\'s "preview" onto yours');
     expect(prompt).toContain('"Post items: 1, 3 · skip: 2": only the kept items are posted');
+    expect(prompt).toContain('give every item a short "id" or none of them, never only some');
     expect(prompt).toContain('a trailing "· state: approve" (or comment, request-changes) is the review state the user picked');
   });
 

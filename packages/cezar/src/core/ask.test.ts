@@ -765,7 +765,7 @@ describe('review of #2616: stacked card parsing', () => {
 describe('review of #2616: preview item ids', () => {
   it('pins each item to its position in the agent list when an earlier item is dropped', () => {
     const preview = salvagePreview({ items: [{ body: 'One' }, { body: '' }, { body: 'Three' }, { id: 'x', body: 'Four' }] });
-    expect(preview?.items).toEqual([{ body: 'One' }, { id: '3', body: 'Three' }, { id: 'x', body: 'Four' }]);
+    expect(preview?.items).toEqual([{ id: 'p1', body: 'One' }, { id: 'p3', body: 'Three' }, { id: 'x', body: 'Four' }]);
   });
 
   it('replaces only a colliding id, never every id', () => {
@@ -776,13 +776,24 @@ describe('review of #2616: preview item ids', () => {
   it('never hands a position that an explicit id already holds', () => {
     const preview = salvagePreview({ items: [{ id: '2', body: 'One' }, { body: 'Two' }, { id: '2', body: 'Three' }] });
     const got = preview?.items?.map((item) => item.id);
-    // Each item that needs an id keeps its own position when free (Three is the agent's item 3).
-    expect(got).toEqual(['2', '4', '3']);
+    // Each item that needs an id keeps its own position (Three is the agent's item 3), never a number.
+    expect(got).toEqual(['2', 'p2', 'p3']);
   });
 
-  it('gives an id-less item that collides with an explicit id the next free number, never `1-2`', () => {
+  it('gives an id-less item beside an explicit numeric id a `p` id, never a number it shares', () => {
     const preview = salvagePreview({ items: [{ body: 'One' }, { id: '1', body: 'Two' }] });
-    expect(preview?.items?.map((item) => item.id)).toEqual(['2', '1']);
+    expect(preview?.items?.map((item) => item.id)).toEqual(['p1', '1']);
+  });
+
+  it('gives every id-less item of a valid mixed preview a `p` id, skipping one already taken', () => {
+    const preview = salvagePreview({ items: [{ body: 'x' }, { id: '1', body: 'y' }, { id: 'p3', body: 'z' }, { body: 'w' }] });
+    expect(preview?.items?.map((item) => item.id)).toEqual(['p1', '1', 'p3', 'p4']);
+  });
+
+  it('keeps numeric positions when no item has an id', () => {
+    expect(salvagePreview({ items: [{ body: 'One' }, { body: 'Two' }] })?.items).toEqual([{ body: 'One' }, { body: 'Two' }]);
+    const salvaged = salvagePreview({ items: [{ body: 'One' }, { body: '' }, { body: 'Three' }] });
+    expect(salvaged?.items).toEqual([{ body: 'One' }, { id: '3', body: 'Three' }]);
   });
 });
 
