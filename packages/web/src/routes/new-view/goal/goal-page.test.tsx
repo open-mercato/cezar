@@ -228,9 +228,15 @@ describe('GoalPage on a phone', () => {
 
     if (phone) fireEvent.click(screen.getByRole('button', { name: /^Tasks/ }))
     expect(document.querySelector('[data-slot="goal-panel"]')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Done (1)' }))
+    expect(screen.getAllByRole('region', { name: /TODO Checklist/ })).toHaveLength(1)
+    expect(screen.queryByRole('region', { name: 'Done checklist items' })).toBeNull()
+    const done = screen.getByRole('button', { name: 'Done (1)' })
+    expect(done.hasAttribute('aria-expanded')).toBe(false)
+    fireEvent.click(done)
 
     expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
+    expect(screen.getAllByRole('region', { name: 'Done checklist items' })).toHaveLength(1)
+    expect(screen.queryAllByRole('region', { name: /TODO Checklist/ })).toHaveLength(phone ? 0 : 1)
     expect(screen.getByRole('checkbox', { name: 'Mark Verify the fix not done' })).toBeTruthy()
     expect(screen.queryByText('The task view')).toBeNull()
     expect(Boolean(document.querySelector('[data-slot="goal-panel"]'))).toBe(!phone)

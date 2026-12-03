@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { managerFixture } from '@/routes/manager/manager-fixtures'
 
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   updateItem: vi.fn(),
   removeItem: vi.fn(),
   runs: [] as unknown[],
-  prStatus: {} as Record<string, string>,
+  prStatus: {} as Record<string, ReferenceStatus>,
 }))
 
 vi.mock('./goal-data', async (importOriginal) => ({
@@ -69,6 +70,7 @@ const task = (over: Partial<GoalTask> = {}): GoalTask => ({
 function renderSection(props: {
   goal: GoalSummary
   tasks?: GoalTask[]
+  prStatuses?: ReadonlyMap<string, ReferenceStatus>
   mode?: 'sidebar' | 'done'
   onShowDone?: () => void
   onMarkDone?: (open?: readonly string[]) => void
@@ -81,7 +83,7 @@ function renderSection(props: {
         <GoalChecklistSection
           manager={managerFixture({ id: 'ws', connectedProjectIds: ['shop'] })}
           goal={props.goal}
-          view={{ tasks: props.tasks ?? [], prStatuses: new Map() }}
+          view={{ tasks: props.tasks ?? [], prStatuses: props.prStatuses ?? new Map() }}
           scope={{ workspaceId: 'ws', goalId: props.goal.id }}
           {...(props.mode ? { mode: props.mode } : {})}
           {...(props.onShowDone ? { onShowDone: props.onShowDone } : {})}
@@ -169,7 +171,44 @@ describe('GoalChecklistSection', () => {
         itemWork: { a: { state: 'fixed', prs: [{ projectId: 'shop', number: 42, url }] } },
       }),
     })
-    expect(screen.getByRole('link', { name: 'Pull request #42 · Merged' }).getAttribute('href')).toBe(url)
+    expect(screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Merged' }).getAttribute('href')).toBe(url)
+    fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
+    expect(document.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
+  })
+
+  it.each([
+    { status: 'ready', mode: 'sidebar', title: 'Merge PR 2641', label: 'Ready to merge', tone: 'text-success-strong' },
+    { status: 'merged', mode: 'done', title: 'Merged PR 2641', label: 'Merged', tone: 'text-merged' },
+  ] as const)('uses the group URL and forge state in the $mode layout', ({ status, mode, title, label, tone }) => {
+    const url = 'https://github.com/acme/checkout/pull/2641'
+    renderSection({
+      goal: baseGoal(),
+      mode,
+      tasks: [
+        task({ runId: 'review', title: 'Re-review PR #2641 after CI', prNumber: 2641, prUrl: url, workflow: 'review' }),
+        task({ runId: 'lead', title: 'Change checkout', prNumber: 2641 }),
+      ],
+      prStatuses: new Map([['shop#2641', status]]),
+    })
+    expect(screen.getByRole('button', { name: title, exact: true })).toBeTruthy()
+    const pr = screen.getByRole('link', { name: `Open the pull request for ${title} — ${label}` })
+    expect(pr.getAttribute('href')).toBe(url)
+    expect(pr.classList.contains(tone)).toBe(true)
+    expect(screen.getByRole('link', { name: 'Change checkout · Done' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
+    expect(screen.getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
+    expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
+  })
+
+  it('keeps a closed PR chip on a stored item with explicit PR work', () => {
+    const url = 'https://github.com/acme/checkout/pull/42'
+    mocks.prStatus['shop#42'] = 'closed'
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Badge overlaps', false)] },
+        itemWork: { a: { state: 'finished', prs: [{ projectId: 'shop', number: 42, url }] } },
+      }),
+    })
+    expect(screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Closed' }).getAttribute('href')).toBe(url)
   })
 
   it('renders a caller’s item detail in place of the status line', () => {

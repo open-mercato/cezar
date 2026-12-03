@@ -1,16 +1,12 @@
-import { ArrowUpRightIcon, CheckIcon, XIcon } from 'lucide-react'
+import { CheckIcon } from 'lucide-react'
 import { useMemo } from 'react'
-import { Link } from 'react-router'
 
 import type { GoalChecklist } from '@/api/goals'
-import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { GoalItemWork, ReferenceStatus, TaskState } from '@open-mercato/cezar-api-client'
 
-import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
-import { GoalItemTasks } from './goal-item-tasks'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
 
@@ -25,6 +21,8 @@ export interface WhatsLeftItem {
   mine?: boolean
   /** A checklist item's linked task, a dispatched child included. */
   task?: { projectId: string; runId: string }
+  /** The PR group behind an automatically derived merge item. */
+  pr?: ItemPr
   /** The goal-chat message that raised it. */
   fromMessageId?: string
   /** A checklist item's own work, as the server derived it (`itemWork`). */
@@ -118,9 +116,6 @@ export function deriveItemLinks(
 
 const TERMINAL_OK = new Set(['done', 'cancelled', 'closed_after_inactivity'])
 
-function cleanPrTitle(prNumber: number, title: string): string {
-  return title.replace(new RegExp(`^#?${prNumber}\\s*[:\\-–—]?\\s*`, 'i'), '').trim() || title
-}
 const PR_STATUS_SUB: Partial<Record<ReferenceStatus, string>> = {
   ready: 'Ready to merge',
   'changes-requested': 'Changes requested',
@@ -176,14 +171,15 @@ export function deriveWhatsLeftItems(
                 : group.state === 'queued'
                   ? 'Queued'
                   : 'Done'
-    const cleanTitle = cleanPrTitle(group.prNumber, group.title)
+    const prLabel = `PR ${group.prNumber}`
     items.push({
       id,
-      title: derivedDone ? `#${group.prNumber}: ${cleanTitle}` : `Merge #${group.prNumber}: ${cleanTitle}`,
+      title: forgeDone ? `Merged ${prLabel}` : derivedDone ? prLabel : `Merge ${prLabel}`,
       sub,
       done,
       href: group.mergeLink ?? taskHref(group.main, scope),
       task: { projectId: group.main.projectId, runId: group.main.runId },
+      pr: { projectId: group.projectId, number: group.prNumber, ...(group.prUrl ? { url: group.prUrl } : {}) },
     })
   }
 
@@ -364,146 +360,5 @@ export function GoalWhatsLeftControl({
         <span className="tabular-nums">{openCount === 0 ? 'Nothing left' : `${openCount} left`}</span>
       </Button>
     </div>
-  )
-}
-
-export function ChecklistRow({
-  item,
-  onToggle,
-  onDismiss,
-  onStartGap,
-  startingGap = false,
-  onNavigate,
-  pr,
-  worker,
-  scope,
-  tasks,
-}: {
-  item: WhatsLeftItem
-  onToggle: () => void
-  onDismiss: () => void
-  onStartGap?: () => void
-  startingGap?: boolean
-  onNavigate: () => void
-  /** The PR this item's fix lands in, when no other row shows it. */
-  pr?: ItemPr
-  /** The task doing this item's work, when no other row shares it. */
-  worker?: ItemWorker
-  scope?: GoalScope | null
-  /** The goal's tasks: when given, the row lists the item's own tasks under it (`GoalItemTasks`) instead of one worker chip. */
-  tasks?: readonly GoalTask[]
-}) {
-  const status = item.mine && item.work ? itemStatusText(item.work, item) : item.sub
-  const rowWorker = tasks ? undefined : worker
-  const raised = !tasks && Boolean(item.fromMessageId && scope)
-  return (
-    <div
-      data-slot={`whats-left-item-${item.id}`}
-      className={cn('group flex items-start gap-2 rounded-md px-1.5 py-1.5 hover:bg-muted/70', item.done && 'opacity-65')}
-    >
-      <button
-        type="button"
-        role="checkbox"
-        aria-checked={item.done}
-        aria-label={item.done ? `Mark ${item.title} not done` : `Mark ${item.title} done`}
-        onClick={onToggle}
-        className={cn(
-          'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border transition-colors',
-          item.done ? 'border-success-strong bg-success-strong text-background' : 'border-border bg-background hover:border-foreground/50',
-        )}
-      >
-        {item.done ? <CheckIcon className="size-3" aria-hidden="true" /> : null}
-      </button>
-      <div className="min-w-0 flex-1">
-        {item.href ? (
-          <Link
-            to={item.href}
-            onClick={onNavigate}
-            className={cn('block truncate text-ui text-foreground hover:underline', item.done && 'line-through')}
-          >
-            {item.title}
-          </Link>
-        ) : (
-          <span className={cn('block text-ui text-foreground', item.done && 'line-through')}>{item.title}</span>
-        )}
-        {status || rowWorker || pr || raised ? (
-          <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-muted-foreground" data-slot="whats-left-item-status">
-            {status ? <span data-slot="whats-left-item-status-text">{status}</span> : null}
-            {rowWorker ? <WorkerChip worker={rowWorker} scope={scope} onNavigate={onNavigate} /> : null}
-            {pr ? <PrChip pr={pr} /> : null}
-            {raised && item.fromMessageId && scope ? (
-              <Link
-                to={`${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`}
-                onClick={onNavigate}
-                data-slot="whats-left-item-message"
-                className="text-soft-foreground underline-offset-2 hover:text-foreground hover:underline"
-              >
-                Raised in the chat
-              </Link>
-            ) : null}
-          </span>
-        ) : null}
-        {/* The row itself dims a done item, so its tasks are not dimmed twice. */}
-        {tasks ? <GoalItemTasks item={item} tasks={tasks} scope={scope} onNavigate={onNavigate} /> : null}
-        {onStartGap && !item.done ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={startingGap}
-            data-slot={`whats-left-start-${item.gapId}`}
-            onClick={onStartGap}
-            className="mt-1 h-6 px-2 text-label"
-          >
-            {startingGap ? 'Starting…' : 'Start task'}
-          </Button>
-        ) : null}
-      </div>
-      <button
-        type="button"
-        aria-label={`Dismiss ${item.title}`}
-        onClick={onDismiss}
-        className="flex size-5 shrink-0 items-center justify-center rounded text-soft-foreground opacity-60 hover:bg-muted hover:text-foreground hover:opacity-100"
-      >
-        <XIcon className="size-3" aria-hidden="true" />
-      </button>
-    </div>
-  )
-}
-
-/** The task doing an item's work: its state dot and title, opening it in the goal. */
-export function WorkerChip({ worker, scope, onNavigate }: { worker: ItemWorker; scope?: GoalScope | null; onNavigate: () => void }) {
-  const href = scope ? goalTaskPath(scope.workspaceId, scope.goalId, worker.projectId, worker.runId) : newViewTaskPath(worker.projectId, worker.runId)
-  return (
-    <Link
-      to={href}
-      onClick={onNavigate}
-      data-slot="whats-left-item-task"
-      className="inline-flex h-5 max-w-[14rem] min-w-0 items-center gap-1 rounded px-1 text-label text-foreground hover:bg-muted pointer-coarse:h-7"
-    >
-      <TaskStateDot state={worker.taskState} decorative />
-      <span className="truncate">{worker.title}</span>
-    </Link>
-  )
-}
-
-/** The PR an item's fix lands in. */
-export function PrChip({ pr, state, className }: { pr: ItemPr; state?: 'Open' | 'Merged' | 'Closed' | undefined; className?: string }) {
-  const label = `#${pr.number}`
-  return pr.url ? (
-    <a
-      href={pr.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      data-slot="whats-left-item-pr"
-      aria-label={`Pull request ${label}${state ? ` · ${state}` : ''}`}
-      className={cn('inline-flex h-5 items-center gap-0.5 rounded px-1 text-label tabular-nums text-foreground hover:bg-muted pointer-coarse:h-7', className)}
-    >
-      {label}
-      {state ? ` · ${state}` : null}
-      <ArrowUpRightIcon className="size-3" aria-hidden="true" />
-    </a>
-  ) : (
-    <span data-slot="whats-left-item-pr" className="tabular-nums text-foreground">{label}</span>
   )
 }

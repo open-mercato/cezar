@@ -1,7 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, ChevronRightIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Link } from 'react-router'
 
 import { goalQueryKeys, linkTaskToGoal, type GoalChecklist } from '@/api/goals'
 import { createWorkspaceTask } from '@/api/managers'
@@ -15,21 +14,18 @@ import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
-import { goalPath } from '../paths'
 import { ChecklistQuickChips } from './goal-checklist-quick-chips'
 import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { GoalItemTasks } from './goal-item-tasks'
 import type { GoalScope } from './goal-panel'
-import type { GoalTasksView } from './goal-tasks'
+import { goalPrKey, type GoalTasksView } from './goal-tasks'
 import {
   deriveItemLinks,
   deriveWhatsLeftItems,
   emptyChecklist,
   fallbackWork,
   itemStatusText,
-  PrChip,
-  WorkerChip,
   type ItemPr,
   type ItemWorker,
   type WhatsLeftItem,
@@ -68,17 +64,21 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
       }),
     [derived, runsIndex.data, tasks],
   )
-  const prRequests = useMemo(
-    () => items.flatMap((item) => (item.work?.prs ?? []).map((pr) => ({ projectId: pr.projectId, kind: 'PR' as const, number: pr.number }))),
-    [items],
-  )
+  const prRequests = useMemo(() => {
+    const taskPrs = new Set(tasks.filter((task) => task.prNumber !== undefined).map(goalPrKey))
+    return items.flatMap((item) => (item.work?.prs ?? []).flatMap((pr) =>
+      taskPrs.has(goalPrKey({ projectId: pr.projectId, prNumber: pr.number }))
+        ? []
+        : [{ projectId: pr.projectId, kind: 'PR' as const, number: pr.number }],
+    ))
+  }, [items, tasks])
   const prLookup = useReferenceStatuses(prRequests)
-  const statusOfPr = (pr: ItemPr) => prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status
-  // Each sidebar item has its own links, including when another item shares them.
-  const linksOf = (item: WhatsLeftItem) => {
-    const links = deriveItemLinks([item], statusOfPr)
-    return { pr: links.rowPr.get(item.id), worker: links.rowWorker.get(item.id) }
-  }
+  const statusOfPr = (pr: ItemPr) =>
+    prStatuses.get(goalPrKey({ projectId: pr.projectId, prNumber: pr.number })) ??
+    prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status
+  // Keep the item's PR visible even if it is closed, with preference for a PR that can land or already has.
+  const prOf = (item: WhatsLeftItem) =>
+    item.pr ?? deriveItemLinks([item], statusOfPr).rowPr.get(item.id) ?? item.work?.prs?.[0]
 
   const failed = (cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not update checklist.', { tone: 'danger' })
   const persistChecklist = (next: GoalChecklist) => updateGoal.mutate({ checklist: next }, { onError: failed })
@@ -145,7 +145,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     items,
     openItems: items.filter((item) => !item.done),
     doneItems: items.filter((item) => item.done),
-    linksOf,
+    prOf,
     statusOfPr,
     toggleItem,
     dismissItem,
@@ -155,39 +155,18 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   }
 }
 
-/** An expanded item's default detail: its one status line, the task doing it, its PR and where it was raised. */
-export function ItemStatusDetail({ item, pr, worker, scope, tasks }: { item: WhatsLeftItem; pr?: ItemPr | undefined; worker?: ItemWorker | undefined; scope: GoalScope; tasks?: readonly GoalTask[] | undefined }) {
+/** An expanded item's status line, its tasks, and where it was raised. */
+function ItemStatusDetail({ item, scope, tasks }: { item: WhatsLeftItem; scope: GoalScope; tasks: readonly GoalTask[] }) {
   const status = item.mine && item.work ? itemStatusText(item.work, item) : item.sub
-  // With the goal's tasks, the item lists its own tasks (and its Raised link) under the status line.
-  if (tasks) {
-    return (
-      <span className="flex min-w-0 flex-col gap-0.5">
-        {status || pr ? (
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-muted-foreground" data-slot="whats-left-item-status">
-            {status ? <span data-slot="whats-left-item-status-text">{status}</span> : null}
-            {pr ? <PrChip pr={pr} /> : null}
-          </span>
-        ) : null}
-        <GoalItemTasks item={item} tasks={tasks} scope={scope} />
-      </span>
-    )
-  }
-  if (!status && !worker && !pr && !item.fromMessageId) return null
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-muted-foreground" data-slot="whats-left-item-status">
-      {status ? <span data-slot="whats-left-item-status-text">{status}</span> : null}
-      {worker ? <WorkerChip worker={worker} scope={scope} onNavigate={() => {}} /> : null}
-      {pr ? <PrChip pr={pr} /> : null}
-      {item.fromMessageId ? (
-        <Link
-          to={`${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`}
-          data-slot="whats-left-item-message"
-          className="text-soft-foreground underline-offset-2 hover:text-foreground hover:underline"
-        >
-          Raised in the chat
-        </Link>
+    <div className="flex min-w-0 flex-col gap-0.5">
+      {status ? (
+        <div data-slot="whats-left-item-status" className="text-label text-muted-foreground">
+          <span data-slot="whats-left-item-status-text">{status}</span>
+        </div>
       ) : null}
-    </span>
+      <GoalItemTasks item={item} tasks={tasks} scope={scope} />
+    </div>
   )
 }
 
@@ -233,8 +212,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   const row = (item: WhatsLeftItem) => {
     const open = expanded.has(item.id)
-    const links = checklist.linksOf(item)
-    const detail = open ? (renderItemDetail ? renderItemDetail(item) : <ItemStatusDetail item={item} {...links} scope={scope} tasks={view.tasks} />) : null
+    const pr = checklist.prOf(item)
+    const detail = open ? (renderItemDetail ? renderItemDetail(item) : <ItemStatusDetail item={item} scope={scope} tasks={view.tasks} />) : null
     return (
       <ChecklistSidebarItem
         key={item.id}
@@ -243,7 +222,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         onExpand={() => toggleExpand(item.id)}
         onToggle={() => checklist.toggleItem(item)}
         onDismiss={() => checklist.dismissItem(item)}
-        chips={<ChecklistQuickChips item={item} tasks={view.tasks} scope={scope} pr={links.pr} prStatus={links.pr && checklist.statusOfPr(links.pr)} />}
+        chips={<ChecklistQuickChips item={item} tasks={view.tasks} scope={scope} pr={pr} prStatus={pr && checklist.statusOfPr(pr)} />}
         detail={detail}
         onStartGap={item.gap ? () => void checklist.startGapTask(item) : undefined}
         startingGap={checklist.startingGapId === item.gapId}
@@ -260,7 +239,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   if (mode === 'done') {
     return (
-      <section aria-label="Done checklist items" data-slot="goal-checklist-done-list" className="flex flex-col gap-1.5">
+      <section aria-label="Done checklist items" data-slot="goal-checklist-done-list" className="flex flex-col gap-2.5">
         {doneItems.length
           ? doneItems.map(row)
           : <p className="px-2 py-1 text-meta text-muted-foreground">No completed checklist items.</p>}
@@ -285,7 +264,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         <p className="px-2 py-1 text-meta text-muted-foreground">Nothing on the checklist yet.</p>
       ) : null}
       {openItems.length ? (
-        <div className="flex flex-col gap-1.5" data-slot="whats-left-open">
+        <div className="flex flex-col gap-2.5" data-slot="whats-left-open">
           {openItems.map(row)}
         </div>
       ) : null}

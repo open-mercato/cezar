@@ -20,7 +20,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
 }) {
   return (
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} className={cn('group rounded-lg', expanded && 'bg-muted/50')}>
-      <div className="flex items-start gap-2 rounded-lg px-2 py-2.5 hover:bg-muted/50">
+      <div className="flex items-start gap-2 rounded-lg px-2 py-3.5 hover:bg-muted/50">
         <button
           type="button"
           role="checkbox"
@@ -34,7 +34,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
         >
           {item.done ? <CheckIcon className="size-3" aria-hidden="true" /> : null}
         </button>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <button
             type="button"
             aria-expanded={expanded}
@@ -42,14 +42,14 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
             onClick={onExpand}
             title={item.title}
             className={cn(
-              'rounded-sm text-left text-ui text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+              'rounded-sm text-left text-ui leading-5 text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
               item.done && 'text-muted-foreground line-through',
             )}
           >
             <span className={cn('wrap-anywhere', expanded ? 'block' : 'line-clamp-2')}>{item.title}</span>
           </button>
           {chips ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 empty:hidden [&_:is(a,button)]:min-h-8 [&_:is(a,button)]:min-w-8">
+            <div className="min-w-0 empty:hidden [&_:is(a,button)]:min-h-8 [&_:is(a,button)]:min-w-8">
               {chips}
             </div>
           ) : null}
@@ -64,7 +64,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
         </button>
       </div>
       {expanded ? (
-        <div data-slot="checklist-item-detail" className="flex flex-col gap-1 pr-2 pb-2 pl-8">
+        <div data-slot="checklist-item-detail" className="flex flex-col gap-1.5 pr-2 pb-3 pl-8">
           {detail}
           {item.href ? (
             <Link to={item.href} className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">
