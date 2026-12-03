@@ -166,6 +166,36 @@ describe('deriveWhatsLeftItems: closed pull requests', () => {
   })
 })
 
+it('projects completion evidence independently of task activity and keeps historical ticks', () => {
+  const doneAt = '2026-11-02T10:00:00.000Z'
+  const endedAt = '2026-11-05T10:00:00.000Z'
+  const goal = baseGoal({
+    checklist: {
+      ticked: { 'task:shop/historical': true, 'pr:shop#4': true },
+      tickedAt: { 'task:shop/historical': doneAt },
+      gaps: [{ id: 'gap', title: 'Fill missing tests', taskRef: { projectId: 'shop', runId: 'gap', linkedAt: doneAt } }],
+    },
+    routineItems: [
+      { id: 'routine-verifiable', title: 'Check the review', task: { projectId: 'shop', runId: 'verify' }, state: 'done', doneAt },
+      { id: 'routine-incomplete', title: 'Review again', task: { projectId: 'shop', runId: 'retry' }, state: 'unconfirmed' },
+    ],
+  })
+  expect(deriveWhatsLeftItems(goal, [
+    task({ runId: 'historical' }),
+    task({ runId: 'gap', landed: true, landedAt: endedAt }),
+    task({ runId: 'merged', prNumber: 1, prStatus: 'merged', prEndedAt: endedAt }),
+    task({ runId: 'closed', prNumber: 2, prStatus: 'closed', prEndedAt: endedAt }),
+    task({ runId: 'legacy-tick', prNumber: 4, prStatus: 'merged', prEndedAt: endedAt }),
+  ]).filter((item) => item.done).map((item) => [item.id, item.doneAt])).toEqual(expect.arrayContaining([
+    ['task:shop/historical', doneAt],
+    ['gap:gap', endedAt],
+    ['pr:shop#1', endedAt],
+    ['pr:shop#2', endedAt],
+    ['pr:shop#4', undefined],
+    ['routine-verifiable', doneAt],
+  ]))
+})
+
 describe('deriveWhatsLeftItems: item-linked children', () => {
   it('counts a child the rail shows only through its item once, as that item', () => {
     const goal = baseGoal({ checklist: { mine: [{ id: 'a', title: 'Fix the header', done: false, task: { projectId: 'shop', runId: 'kid' } }] } })

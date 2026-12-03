@@ -1,5 +1,5 @@
 import { useQueries, useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, ChevronRightIcon, PlusIcon } from 'lucide-react'
+import { CheckIcon, ChevronRightIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -13,7 +13,7 @@ import { toast } from '@/components/ui/toaster'
 import { scopeTo } from '@/lib/project-router'
 import { taskState } from '@/lib/task-state'
 import { runTitle } from '@/lib/task-groups'
-import { cn } from '@/lib/utils'
+import { cn, isHttpUrl } from '@/lib/utils'
 import type { ManagerSummary, ProjectsResponse, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
@@ -22,7 +22,8 @@ import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { GoalItemTasks, itemTasks } from './goal-item-tasks'
-import type { GoalScope } from './goal-panel'
+import { goalPath } from '../paths'
+import { GoalDatedList, GoalListView, GoalScopeContext, type GoalDatedListRow, type GoalScope } from './goal-panel'
 import { goalPrKey, type GoalTasksView } from './goal-tasks'
 import {
   deriveWhatsLeftItems,
@@ -82,7 +83,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   )
   const links = useMemo(() => new Map(items.map((item) => {
     const linkedTasks = itemTasks(item, tasks)
-    return [item.id, { tasks: linkedTasks, prs: itemPullRequests(item, linkedTasks) }] as const
+    return [item.id, { tasks: linkedTasks, prs: itemPullRequests(item, linkedTasks, item.done) }] as const
   })), [items, tasks])
   const prRequests = useMemo(() => {
     const taskPrs = new Set(tasks.filter((task) => task.prNumber !== undefined).map(goalPrKey))
@@ -216,11 +217,72 @@ function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
   )
 }
 
-/**
- * The sidebar lists open checklist items. The goal's Done view lists the completed items
- * with the same row actions.
- */
-export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, mode = 'sidebar', onShowDone, focusNonce = 0, renderItemDetail, markingDone = false, onMarkDone }: {
+function DoneChecklistToggle({ count, open, onClick }: { count: number; open: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={open}
+      aria-controls={open ? 'goal-checklist-done-list' : undefined}
+      data-slot="goal-checklist-done-toggle"
+      onClick={onClick}
+      className={cn('flex items-center gap-1 self-start rounded-md px-2 py-1 text-meta text-muted-foreground hover:bg-muted hover:text-foreground', open && 'bg-muted text-foreground')}
+    >
+      <ChevronRightIcon className={cn('size-3.5', open && 'rotate-180')} aria-hidden="true" />
+      Done <span className="tabular-nums">({count})</span>
+    </button>
+  )
+}
+
+function DoneChecklistList({ checklist, scope }: { checklist: ReturnType<typeof useGoalChecklist>; scope: GoalScope }) {
+  const sorted = checklist.doneItems.map((item) => {
+    const time = Date.parse(item.doneAt ?? '')
+    return { item, time: Number.isFinite(time) ? time : -Infinity }
+  }).sort((a, b) => b.time - a.time)
+  const rows = sorted.map(({ item }): GoalDatedListRow => {
+    const { prs, tasks } = checklist.links.get(item.id)!
+    const pr = prs[0]
+    const status = pr && checklist.statusOfPr(pr)
+    const [task] = tasks
+    const raisedInChat = item.fromMessageId
+      ? `${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`
+      : undefined
+    const result = item.routine?.resultUrl
+    return {
+      key: item.id,
+      slot: `whats-left-item-${item.id}`,
+      title: item.title,
+      state: 'done',
+      statusText: 'Done',
+      at: item.doneAt,
+      ...(task ? { task } : { to: item.href ?? raisedInChat }),
+      ...(pr ? { pr: { ...pr, status } } : {}),
+      relatedTasks: tasks,
+      actions: item.routine ? (
+        isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null
+      ) : (
+        <>
+          <Button type="button" variant="ghost" size="icon-sm" className="size-6" role="checkbox" aria-checked="true" aria-label={`Mark ${item.title} not done`} onClick={() => checklist.toggleItem(item)}>
+            <CheckIcon aria-hidden="true" />
+          </Button>
+          <Button type="button" variant="ghost" size="icon-sm" className="size-6" aria-label={`Dismiss ${item.title}`} onClick={() => checklist.dismissItem(item)}>
+            <XIcon aria-hidden="true" />
+          </Button>
+        </>
+      ),
+    }
+  })
+
+  return (
+    <section id="goal-checklist-done-list" aria-label="Done checklist items" data-slot="goal-checklist-done-list">
+      <GoalScopeContext.Provider value={scope}>
+        <GoalDatedList rows={rows} emptyMessage="No completed checklist items." />
+      </GoalScopeContext.Provider>
+    </section>
+  )
+}
+
+/** The sidebar lists open checklist items. Done uses the goal's shared task list. */
+export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, mode = 'sidebar', onShowDone, doneOpen = false, onClose, focusNonce = 0, renderItemDetail, markingDone = false, onMarkDone }: {
   manager: ManagerSummary
   goal: GoalSummary
   view: GoalTasksView
@@ -228,6 +290,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   scope: GoalScope
   mode?: 'sidebar' | 'done'
   onShowDone?: () => void
+  doneOpen?: boolean
+  onClose?: () => void
   /** Bumped by the header's "N left": scroll to the checklist and focus it. */
   focusNonce?: number
   /** An expanded item's detail; defaults to its status line. */
@@ -331,13 +395,17 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   }
 
   if (mode === 'done') {
-    return (
-      <section aria-label="Done checklist items" data-slot="goal-checklist-done-list" className="flex flex-col gap-1">
-        {doneItems.length
-          ? doneItems.map((item) => row(item))
-          : <p className="px-2 py-1 text-meta text-muted-foreground">No completed checklist items.</p>}
-      </section>
-    )
+    const list = <DoneChecklistList checklist={checklist} scope={scope} />
+    return onClose ? (
+      <GoalListView
+        slot="goal-done-checklist"
+        onClose={onClose}
+        heading={<h2 className="text-ui font-semibold">Done checklist items</h2>}
+        actions={onShowDone ? <DoneChecklistToggle count={doneItems.length} open onClick={onShowDone} /> : null}
+      >
+        {list}
+      </GoalListView>
+    ) : list
   }
 
   return (
@@ -366,17 +434,9 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           renderRow={row}
         />
       ) : null}
-      {doneItems.length > 0 && onShowDone ? (
-        <button
-          type="button"
-          data-slot="goal-checklist-done-toggle"
-          onClick={onShowDone}
-          className="flex items-center gap-1 self-start rounded-md px-2 py-1 text-meta text-muted-foreground hover:bg-muted hover:text-foreground"
-        >
-          <ChevronRightIcon className="size-3.5" aria-hidden="true" />
-          Done <span className="tabular-nums">({doneItems.length})</span>
-        </button>
-      ) : null}
+      {(doneItems.length > 0 || doneOpen) && onShowDone
+        ? <DoneChecklistToggle count={doneItems.length} open={doneOpen} onClick={onShowDone} />
+        : null}
       <form
         className="mt-0.5 flex items-center gap-1 px-1"
         onSubmit={(event) => {

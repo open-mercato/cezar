@@ -146,6 +146,33 @@ describe('GoalChecklistSection', () => {
     expect(mocks.updateItem).toHaveBeenCalledWith({ itemId: 'a', done: false, by: 'user' }, expect.anything())
   })
 
+  it('uses the task list day groups for actual ticks and keeps undated history at the end', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 3, 12))
+    try {
+      const yesterday = new Date(2026, 11, 2, 12).toISOString()
+      const today = new Date(2026, 11, 3, 9).toISOString()
+      renderSection({
+        mode: 'done',
+        goal: baseGoal({ checklist: { mine: [
+          mine('legacy', 'Legacy tick', true, { addedAt: today }),
+          mine('fix', 'Landed yesterday', true, { fixedIn: { at: yesterday } }),
+          mine('manual', 'Manually checked today', true, { doneAt: today, fixedIn: { at: yesterday } }),
+        ] } }),
+      })
+      const list = screen.getByRole('region', { name: 'Done checklist items' })
+      expect([...list.querySelectorAll('[data-slot="goal-list-day"], [data-slot="goal-list-row-title"]')].map((node) => node.textContent)).toEqual([
+        'Today', 'Manually checked today',
+        'Yesterday', 'Landed yesterday',
+        'Date unavailable', 'Legacy tick',
+      ])
+      expect(within(list).getByText('Done · 3h')).toBeTruthy()
+      expect(within(list).getByText('Done')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('highlights new rows at their saved position and leaves first-load rows alone', () => {
     vi.useFakeTimers()
     try {
@@ -295,13 +322,20 @@ describe('GoalChecklistSection', () => {
       ],
       prStatuses: new Map([['shop#2641', status]]),
     })
-    expect(screen.getByRole('button', { name: title })).toBeTruthy()
+    const primary = screen.getByRole(mode === 'done' ? 'link' : 'button', { name: title })
     const pr = screen.getByRole('link', { name: `Open the pull request for ${title} — ${label}` })
     expect(pr.getAttribute('href')).toBe(url)
     expect(pr.classList.contains(tone)).toBe(true)
     expect(screen.queryByRole('link', { name: 'Tasks in shop' })).toBeNull()
     expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: title }))
+    if (mode === 'done') {
+      expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
+      fireEvent.click(screen.getByRole('button', { name: '2 tasks' }))
+      expect(screen.getByRole('link', { name: 'Change checkout' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
+      expect(screen.getByRole('link', { name: 'Re-review PR #2641 after CI' })).toBeTruthy()
+      return
+    }
+    fireEvent.click(primary)
     expect(screen.getByRole('link', { name: 'Change checkout · Done' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
     expect(screen.getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
     expect(screen.getByText('Re-review PR #2641 after CI')).toBeTruthy()

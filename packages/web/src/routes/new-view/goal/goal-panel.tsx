@@ -139,7 +139,7 @@ export function taskHref(task: GoalTask, scope?: GoalScope | null): string {
 export interface GoalScope { workspaceId: string; goalId: string }
 export const GoalScopeContext = createContext<GoalScope | null>(null)
 
-/** Phone lists belong to a goal history entry, so both the task's Back and browser Back restore it. */
+/** Phone lists and Done keep their goal history entry so a task can return to its list. */
 export type PhoneGoalList = { kind: 'rail' } | { kind: 'tasks'; filter: AllTasksFilter } | { kind: 'done' }
 export interface GoalTaskListOrigin { fromGoalList: { goal: string; list: PhoneGoalList } }
 export const GoalTaskListOriginContext = createContext<GoalTaskListOrigin | undefined>(undefined)
@@ -153,10 +153,27 @@ const useTaskHref = () => {
 export interface OpenTaskRef { projectId: string; runId: string }
 const isOpen = (task: GoalTask, open: OpenTaskRef | null | undefined) => open?.projectId === task.projectId && open.runId === task.runId
 
+interface GoalPrReference {
+  projectId: string
+  number: number
+  url?: string | undefined
+  status?: GoalTask['prStatus']
+}
+
+function taskPrReference(task: GoalTask): GoalPrReference | undefined {
+  if (task.prNumber === undefined) return undefined
+  return { projectId: task.projectId, number: task.prNumber, url: task.prUrl }
+}
+
+function GoalPrChip({ pr, title }: { pr: GoalPrReference; title: string }) {
+  const statuses = useContext(GoalPrStatusesContext)
+  const status = pr.status ?? statuses.get(goalPrKey({ projectId: pr.projectId, prNumber: pr.number }))
+  return <ReferenceChip reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }} taskTitle={title} projectId={pr.projectId} {...(status ? { status } : {})} />
+}
+
 function PrChip({ task }: { task: GoalTask }) {
-  const status = useContext(GoalPrStatusesContext).get(goalPrKey(task))
-  if (task.prNumber === undefined) return null
-  return <ReferenceChip reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }} taskTitle={task.title} projectId={task.projectId} {...(status ? { status } : {})} />
+  const pr = taskPrReference(task)
+  return pr ? <GoalPrChip pr={pr} title={task.title} /> : null
 }
 
 function PrStackLink({ base }: { base: NonNullable<GoalTask['prBase']> }) {
@@ -609,8 +626,7 @@ export function GoalListView({ slot, heading, actions, onClose, children }: {
   )
 }
 
-function dayOf(iso: string, now = new Date()): string {
-  const date = new Date(iso)
+function dayOf(date: Date, now = new Date()): string {
   const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
   const days = Math.round((start(now) - start(date)) / 86_400_000)
   if (days <= 0) return 'Today'
@@ -618,9 +634,123 @@ function dayOf(iso: string, now = new Date()): string {
   return date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
 }
 
-type AllTasksRowItem =
-  | { kind: 'group'; key: string; day: string; group: CodeChangeGroup }
-  | { kind: 'task'; key: string; day: string; task: GoalTask }
+export interface GoalDatedListRow {
+  key: string
+  title: string
+  state: TaskState
+  at?: string | undefined
+  task?: GoalTask
+  to?: string | undefined
+  pr?: GoalPrReference | undefined
+  prBase?: GoalTask['prBase']
+  relatedTasks?: readonly GoalTask[]
+  statusText?: string
+  actions?: ReactNode
+  slot?: string
+  foldSlot?: string
+}
+
+const rowLinkClass = 'min-w-0 flex-1 truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50'
+
+function DatedListRow({ row, expanded, onToggle }: { row: GoalDatedListRow; expanded: boolean; onToggle: () => void }) {
+  const href = useTaskHref()
+  const taskOrigin = useContext(GoalTaskListOriginContext)
+  const to = row.task ? href(row.task) : row.to
+  const age = shortAge(row.at)
+  const related = row.relatedTasks ?? []
+  const hasRelated = related.length > 1
+  const wrapMetadata = hasRelated || Boolean(row.pr && row.actions)
+  const metadata = [row.statusText, age].filter(Boolean).join(' · ')
+
+  return (
+    <div data-slot={row.slot}>
+      <div data-slot="goal-list-row" className={cn(
+        'relative flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-muted',
+        wrapMetadata && 'max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)_auto] max-sm:gap-y-1',
+      )}>
+        <span className="relative z-10 flex"><TaskStateDot state={row.state} /></span>
+        {to ? (
+          <Link to={to} state={row.task ? taskOrigin : undefined} title={row.title} data-slot="goal-list-row-title" className={cn(rowLinkClass, 'text-ui')}>
+            {row.title}
+          </Link>
+        ) : (
+          <span title={row.title} data-slot="goal-list-row-title" className="min-w-0 flex-1 truncate text-ui">{row.title}</span>
+        )}
+        <div className={cn('flex shrink-0 items-center gap-2', wrapMetadata && 'max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-2 max-sm:flex-wrap')}>
+          <span className="relative z-10 flex items-center gap-1 empty:hidden">
+            {row.pr ? <GoalPrChip pr={row.pr} title={row.title} /> : null}
+            {row.prBase ? <PrStackLink base={row.prBase} /> : null}
+            {hasRelated ? (
+              <button type="button" aria-expanded={expanded} data-slot={row.foldSlot} onClick={onToggle} className="rounded px-1 text-meta text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground">
+                {related.length} tasks
+              </button>
+            ) : null}
+          </span>
+          {metadata ? <span className="text-meta text-muted-foreground">{metadata}</span> : null}
+        </div>
+        {row.actions ? <div className={cn('relative z-10 flex shrink-0 items-center', wrapMetadata && 'max-sm:col-start-3 max-sm:row-start-1')}>{row.actions}</div> : null}
+      </div>
+      {hasRelated && expanded ? (
+        <div className="mb-1 ml-5 flex flex-col border-l border-border pl-2">
+          {related.map((task) => (
+            <div key={taskKey(task)} className="relative flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-muted">
+              <span className="relative z-10 flex"><TaskStateDot state={task.taskState} /></span>
+              <Link to={href(task)} state={taskOrigin} className={cn(rowLinkClass, 'text-meta text-foreground')}>{task.title}</Link>
+              <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** Both goal lists group and page their rows the same way. Callers supply the timestamp appropriate to the view. */
+export function GoalDatedList({ rows, emptyMessage, pageKey = 0 }: { rows: readonly GoalDatedListRow[]; emptyMessage: string; pageKey?: number }) {
+  const [limit, setLimit] = useState(PAGE)
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => { setLimit(PAGE) }, [pageKey])
+  const toggle = (key: string) => setExpanded((prev) => {
+    const next = new Set(prev)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
+  let lastDay: string | undefined
+  return (
+    <div className="flex flex-col">
+      {rows.slice(0, limit).map((row, index) => {
+        const parsed = row.at ? new Date(row.at) : undefined
+        const date = parsed && Number.isFinite(parsed.getTime()) ? parsed : undefined
+        const day = date?.toDateString()
+        const showDay = index === 0 || day !== lastDay
+        lastDay = day
+        return (
+          <div key={row.key}>
+            {showDay ? <p data-slot="goal-list-day" className="pt-3 pb-1 text-meta font-semibold text-muted-foreground">{date ? dayOf(date) : 'Date unavailable'}</p> : null}
+            <DatedListRow row={row} expanded={expanded.has(row.key)} onToggle={() => toggle(row.key)} />
+          </div>
+        )
+      })}
+      {rows.length === 0 ? <p className="py-6 text-center text-meta text-muted-foreground">{emptyMessage}</p> : null}
+      {rows.length > limit ? (
+        <Button variant="ghost" size="sm" className="mt-2 self-center" onClick={() => setLimit(limit + PAGE)}>
+          <ChevronDownIcon aria-hidden="true" />
+          Show {Math.min(PAGE, rows.length - limit)} more of {rows.length - limit}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function allTasksGroupRow(group: CodeChangeGroup): GoalDatedListRow {
+  return {
+    key: group.key, title: group.title, state: group.state, at: group.lastActivityAt, task: group.main,
+    pr: taskPrReference(group.main), prBase: group.prBase, relatedTasks: group.tasks,
+    statusText: taskStateText(group.state, group.main),
+    slot: `all-pr-${group.prNumber}`, foldSlot: `all-pr-fold-${group.prNumber}`,
+  }
+}
 
 /** Every task the goal ran, for the record (prototype `allTasksView()`): filters (including Code changes), PR grouping, search, by day. */
 export function AllTasksView({
@@ -634,13 +764,10 @@ export function AllTasksView({
   initialFilter?: AllTasksFilter
   mergeLinks?: ReadonlyMap<string, string>
 }) {
-  const href = useTaskHref()
-  const taskOrigin = useContext(GoalTaskListOriginContext)
   const [filter, setFilter] = useState<AllTasksFilter>(initialFilter)
   useEffect(() => { setFilter(initialFilter) }, [initialFilter])
   const [query, setQuery] = useState('')
-  const [limit, setLimit] = useState(PAGE)
-  const [expandedPrs, setExpandedPrs] = useState<ReadonlySet<string>>(() => new Set())
+  const [pageKey, setPageKey] = useState(0)
   const all = useMemo(() => [...tasks].sort(newest), [tasks])
   const allGroups = useMemo(() => groupCodeChanges(all, mergeLinks), [all, mergeLinks])
   const counts: Record<AllTasksFilter, number> = {
@@ -651,7 +778,7 @@ export function AllTasksView({
   }
   const q = query.trim().toLowerCase()
 
-  const rows = useMemo<AllTasksRowItem[]>(() => {
+  const rows = useMemo<GoalDatedListRow[]>(() => {
     const filteredTasks = all
       .filter((task) =>
         filter === 'all' ||
@@ -665,7 +792,7 @@ export function AllTasksView({
 
     if (filter === 'code') {
       const groups = groupCodeChanges(filteredTasks, mergeLinks)
-      return groups.map((group) => ({ kind: 'group', key: group.key, day: dayOf(group.lastActivityAt), group }))
+      return groups.map(allTasksGroupRow)
     }
 
     const groups = groupCodeChanges(filteredTasks, mergeLinks)
@@ -674,31 +801,21 @@ export function AllTasksView({
       for (const task of group.tasks) groupByTask.set(`${task.projectId}/${task.runId}`, group)
     }
     const seenGroups = new Set<string>()
-    const out: AllTasksRowItem[] = []
+    const out: GoalDatedListRow[] = []
     for (const task of filteredTasks) {
       const group = groupByTask.get(`${task.projectId}/${task.runId}`)
       if (group) {
         if (seenGroups.has(group.key)) continue
         seenGroups.add(group.key)
-        out.push({ kind: 'group', key: group.key, day: dayOf(group.lastActivityAt), group })
+        out.push(allTasksGroupRow(group))
       } else {
-        out.push({ kind: 'task', key: `${task.projectId}/${task.runId}`, day: dayOf(task.lastActivityAt), task })
+        out.push({ key: taskKey(task), title: task.title, state: task.taskState, at: task.lastActivityAt, task, pr: taskPrReference(task) })
       }
     }
     return out
   }, [all, filter, q, mergeLinks])
 
   const since = all.reduce<string | undefined>((min, task) => (min === undefined || task.createdAt < min ? task.createdAt : min), undefined)
-  const togglePr = (key: string) => {
-    setExpandedPrs((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
-
-  let lastDay = ''
   return (
     <GoalListView
       slot="goal-all-tasks"
@@ -710,7 +827,7 @@ export function AllTasksView({
             <TaskStateLegendButton />
             <span className="text-muted-foreground">· everything this goal ran, for the record</span>
           </p>
-          {since ? <p className="text-meta text-muted-foreground">Since {dayOf(since)}</p> : null}
+          {since ? <p className="text-meta text-muted-foreground">Since {dayOf(new Date(since))}</p> : null}
         </>
       )}
       actions={(
@@ -729,85 +846,14 @@ export function AllTasksView({
               type="button"
               aria-pressed={filter === key}
               data-slot={`all-tasks-filter-${key}`}
-              onClick={() => { setFilter(key); setLimit(PAGE) }}
+              onClick={() => { setFilter(key); setPageKey((page) => page + 1) }}
               className={cn('-mb-px border-b-2 px-2.5 py-1.5 text-ui', filter === key ? 'border-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground')}
             >
               {label} <span className="text-meta tabular-nums text-muted-foreground">{counts[key]}</span>
             </button>
           ))}
       </div>
-      <div className="flex flex-col">
-        {rows.slice(0, limit).map((item) => {
-          const head = item.day !== lastDay ? <p className="pt-3 pb-1 text-meta font-semibold text-muted-foreground">{item.day}</p> : null
-          lastDay = item.day
-          if (item.kind === 'group') {
-            const { group } = item
-            const expanded = expandedPrs.has(group.key)
-            return (
-              <div key={item.key} data-slot={`all-pr-${group.prNumber}`}>
-                {head}
-                <div className="relative flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-muted">
-                  <span className="relative z-10 flex"><TaskStateDot state={group.state} /></span>
-                  <Link to={href(group.main)} state={taskOrigin} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">
-                    {group.title}
-                  </Link>
-                  <span className="relative z-10 empty:hidden"><PrChip task={group.main} /></span>
-                  {group.prBase ? <PrStackLink base={group.prBase} /> : null}
-                  {group.tasks.length > 1 ? (
-                    <button
-                      type="button"
-                      aria-expanded={expanded}
-                      data-slot={`all-pr-fold-${group.prNumber}`}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        togglePr(group.key)
-                      }}
-                      className="relative z-10 rounded px-1 text-meta text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground"
-                    >
-                      {group.tasks.length} tasks
-                    </button>
-                  ) : null}
-                  <span className="shrink-0 text-meta text-muted-foreground">
-                    {taskStateText(group.state, group.main)} · {shortAge(group.lastActivityAt)}
-                  </span>
-                </div>
-                {group.tasks.length > 1 && expanded ? (
-                  <div className="mb-1 ml-5 flex flex-col border-l border-border pl-2">
-                    {group.tasks.map((task) => (
-                      <div key={`${task.projectId}/${task.runId}`} className="relative flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-muted">
-                        <span className="relative z-10 flex"><TaskStateDot state={task.taskState} /></span>
-                        <Link to={href(task)} state={taskOrigin} className="min-w-0 flex-1 truncate text-meta text-foreground outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">
-                          {task.title}
-                        </Link>
-                        <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            )
-          }
-          const { task } = item
-          return (
-            <div key={item.key}>
-              {head}
-              <div className="relative flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-muted">
-                <span className="relative z-10 flex"><TaskStateDot state={task.taskState} /></span>
-                <Link to={href(task)} state={taskOrigin} className="min-w-0 flex-1 truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{task.title}</Link>
-                <span className="relative z-10 empty:hidden"><PrChip task={task} /></span>
-                <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
-              </div>
-            </div>
-          )
-        })}
-        {rows.length === 0 ? <p className="py-6 text-center text-meta text-muted-foreground">No task matches.</p> : null}
-        {rows.length > limit ? (
-          <Button variant="ghost" size="sm" className="mt-2 self-center" onClick={() => setLimit(limit + PAGE)}>
-            <ChevronDownIcon aria-hidden="true" />
-            Show {Math.min(PAGE, rows.length - limit)} more of {rows.length - limit}
-          </Button>
-        ) : null}
-      </div>
+      <GoalDatedList rows={rows} emptyMessage="No task matches." pageKey={pageKey} />
     </GoalListView>
   )
 }

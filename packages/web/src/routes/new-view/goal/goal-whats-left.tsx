@@ -16,6 +16,8 @@ export interface WhatsLeftItem {
   title: string
   sub?: string
   done: boolean
+  /** Evidence for when this row became done. Legacy ticks may have no date. */
+  doneAt?: string
   finalRole?: GoalChecklistFinalRole | undefined
   href?: string
   gap?: boolean
@@ -148,6 +150,7 @@ export function deriveWhatsLeftItems(
   const checklist = goal.checklist
   const dismissed = checklist?.dismissed ?? {}
   const ticked = checklist?.ticked ?? {}
+  const tickedAt = checklist?.tickedAt ?? {}
   const items: WhatsLeftItem[] = []
 
   // 1. Pull requests (grouped by project#prNumber). A task reached only through an item is that item's line.
@@ -156,10 +159,12 @@ export function deriveWhatsLeftItems(
     const id = `pr:${group.key}`
     if (dismissed[id]) continue
     const forgeStatus = group.prStatus
-    // A PR closed unmerged is nothing left to do and nothing this goal landed in.
-    if (forgeStatus === 'closed') continue
-    const merged = forgeStatus === 'merged'
-    const done = ticked[id] ?? merged
+    const ended = forgeStatus === 'merged' || forgeStatus === 'closed'
+    const endedAt = ended ? group.tasks.find((task) => task.prStatus === forgeStatus && task.prEndedAt)?.prEndedAt : undefined
+    // Closed PRs are history when verified. They never add an open checklist item.
+    if (forgeStatus === 'closed' && (ticked[id] === false || (!endedAt && ticked[id] !== true))) continue
+    const done = ticked[id] ?? ended
+    const doneAt = done ? ticked[id] === true ? tickedAt[id] : endedAt : undefined
     const sub = group.mergeLink && (!forgeStatus || forgeStatus === 'ready')
       ? 'Ready to merge · in the chat'
       : forgeStatus ? PR_STATUS_SUB[forgeStatus] ?? 'Open pull request' : 'Pull request status unavailable'
@@ -168,6 +173,7 @@ export function deriveWhatsLeftItems(
       title: goalPrChecklistTitle(goal.title, group.main, group.tasks),
       sub,
       done,
+      ...(doneAt ? { doneAt } : {}),
       finalRole: 'merge',
       href: group.mergeLink ?? taskHref(group.main, scope),
       task: { projectId: group.main.projectId, runId: group.main.runId },
@@ -181,27 +187,23 @@ export function deriveWhatsLeftItems(
     if (task.prNumber !== undefined || task.viaRoutine) continue
     const id = `task:${task.projectId}/${task.runId}`
     if (dismissed[id] || covered.has(`${task.projectId}/${task.runId}`)) continue
-    if (task.taskState === 'failed') {
-      const done = ticked[id] !== undefined ? ticked[id]! : false
-      items.push({
-        id,
-        title: goalChecklistTitle([task.taskOutcome, task.title, goal.title]),
-        sub: 'Retry it or drop it',
-        done,
-        finalRole: goalChecklistFinalRole(task),
-        href: taskHref(task, scope),
-      })
-    } else if (task.taskState === 'in_progress' || task.taskState === 'queued' || task.taskState === 'waiting_on_you') {
-      const done = ticked[id] !== undefined ? ticked[id]! : false
-      items.push({
-        id,
-        title: goalChecklistTitle([task.taskOutcome, task.title, goal.title]),
-        sub: task.taskState === 'waiting_on_you' ? 'Waiting on you' : task.taskState === 'queued' ? 'Queued' : 'Running',
-        done,
-        finalRole: goalChecklistFinalRole(task),
-        href: taskHref(task, scope),
-      })
-    }
+    const done = ticked[id] === true
+    const sub = task.taskState === 'failed' ? 'Retry it or drop it'
+      : task.taskState === 'waiting_on_you' ? 'Waiting on you'
+        : task.taskState === 'queued' ? 'Queued'
+          : task.taskState === 'in_progress' ? 'Running' : undefined
+    if (!sub && !done) continue
+    const doneAt = done ? tickedAt[id] : undefined
+    items.push({
+      id,
+      title: goalChecklistTitle([task.taskOutcome, task.title, goal.title]),
+      ...(sub ? { sub } : {}),
+      done,
+      ...(doneAt ? { doneAt } : {}),
+      finalRole: goalChecklistFinalRole(task),
+      href: taskHref(task, scope),
+      task: { projectId: task.projectId, runId: task.runId },
+    })
   }
 
   // 3. Uncovered pieces (gaps)
@@ -213,12 +215,14 @@ export function deriveWhatsLeftItems(
       : undefined
     const derivedDone = linked?.landed === true
     const done = ticked[id] !== undefined ? ticked[id]! : derivedDone
+    const doneAt = done ? ticked[id] === true ? tickedAt[id] : linked?.landedAt : undefined
     if (linked) {
       items.push({
         id,
         title: gap.title,
         sub: derivedDone ? 'Covered' : linked.taskState === 'failed' ? 'Task failed' : linked.taskState === 'done' ? 'Outcome unconfirmed' : 'Task running',
         done,
+        ...(doneAt ? { doneAt } : {}),
         finalRole: goalChecklistFinalRole({ title: gap.title }),
         href: taskHref(linked, scope),
         task: { projectId: linked.projectId, runId: linked.runId },
@@ -229,6 +233,7 @@ export function deriveWhatsLeftItems(
         title: gap.title,
         sub: 'No task covers this yet',
         done,
+        ...(doneAt ? { doneAt } : {}),
         finalRole: goalChecklistFinalRole({ title: gap.title }),
         gap: true,
         gapId: gap.id,
@@ -240,10 +245,12 @@ export function deriveWhatsLeftItems(
   for (const mine of checklist?.mine ?? []) {
     if (dismissed[mine.id]) continue
     const work = goal.itemWork?.[mine.id]
+    const doneAt = mine.done ? mine.doneAt ?? mine.fixedIn?.at : undefined
     items.push({
       id: mine.id,
       title: mine.title,
       done: mine.done,
+      ...(doneAt ? { doneAt } : {}),
       finalRole: goalChecklistFinalRole(mine),
       ...(mine.doneBy ? { doneBy: mine.doneBy } : {}),
       ...(work ? { work } : {}),
@@ -264,6 +271,7 @@ export function deriveWhatsLeftItems(
       title: routine.title,
       task,
       done: routine.state === 'done',
+      ...(routine.state === 'done' && routine.doneAt ? { doneAt: routine.doneAt } : {}),
       routine,
       ...(decisionHref ? { decisionHref } : {}),
       ...(subject?.kind === 'pr' ? { pr: { projectId: task.projectId, number: subject.number, ...(subject.url ? { url: subject.url } : {}) } } : {}),

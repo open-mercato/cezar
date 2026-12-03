@@ -11,7 +11,7 @@ export const itemPrKey = (pr: ItemPr) => goalPrKey({ projectId: pr.projectId, pr
 
 /** The item's resolved PRs take precedence over a related task's own reference. Older goal data
  * falls back to the linked tasks, newest activity first. A matching task can supply a missing URL. */
-export function itemPullRequests(item: WhatsLeftItem, tasks: readonly GoalTask[]): ItemPr[] {
+export function itemPullRequests(item: WhatsLeftItem, tasks: readonly GoalTask[], latest = false): ItemPr[] {
   const taskPrs = new Map<string, ItemPr>()
   for (const task of [...tasks].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))) {
     if (task.prNumber === undefined) continue
@@ -22,7 +22,9 @@ export function itemPullRequests(item: WhatsLeftItem, tasks: readonly GoalTask[]
     }
   }
   const resolved = [...(item.pr ? [item.pr] : []), ...(item.work?.prs ?? [])]
-  const refs = resolved.length ? resolved : taskPrs.values()
+  const refs = latest
+    ? [...(item.pr ? [item.pr] : []), ...taskPrs.values(), ...resolved]
+    : resolved.length ? resolved : taskPrs.values()
   const byKey = new Map<string, ItemPr>()
   for (const pr of refs) {
     const key = itemPrKey(pr)
