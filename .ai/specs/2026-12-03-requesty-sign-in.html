@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in with Requesty: design</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/inter@5.1.0/index.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/jetbrains-mono@5.1.0/index.css">
+<style>
+/* Tokens copied from packages/web/src/styles/index.css (same as the add-account design page) */
+:root{
+  --background:#0d0d0d;--foreground:#fff;--card:#171717;--card-2:#1c1c1c;--sidebar:#171717;--muted:#262626;
+  --muted-foreground:#a3a3a3;--soft-foreground:#8a8a8a;--border:#2a2a2a;
+  --contrast:#ebebeb;--contrast-foreground:#171717;--violet:#8f86e8;--ring:#8f86e8;
+  --danger:#ef4444;--success:#10b981;--pending:#fbbf24;
+  --pending-strong:#fbbf24;--success-strong:#34d399;--danger-strong:#f87171;
+  --grad:linear-gradient(135deg,#b4f372 12%,#eefb63 58%,#bc9aff 100%);
+  --sans:'Inter Variable','Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'JetBrains Mono Variable','JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;
+  --shadow-modal:0 16px 48px 0 rgba(0,0,0,.45);
+}
+[data-theme=light]{
+  --background:#fff;--foreground:#171717;--card:#fff;--card-2:#fbfbfb;--sidebar:#fafafa;--muted:#f2f2f2;
+  --muted-foreground:#5c5c5c;--soft-foreground:#767676;--border:#e5e5e5;
+  --contrast:#262626;--contrast-foreground:#fff;--violet:#5b52c7;--ring:#5b52c7;
+  --pending-strong:#b45309;--success-strong:#047857;--danger-strong:#b91c1c;
+  --shadow-modal:0 16px 48px 0 rgba(0,0,0,.12);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+code,.mono{font-family:var(--mono);font-size:12px}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:inherit}
+.wrap{max-width:1240px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:26px;letter-spacing:-.02em;margin:0 0 6px}
+h2{font-size:18px;margin:48px 0 10px;letter-spacing:-.01em}
+h3{font-size:14px;margin:18px 0 6px}
+.lead{color:var(--muted-foreground);max-width:820px;margin:0}
+.grad-rule{height:3px;border-radius:2px;background:var(--grad);width:96px;margin:14px 0 20px}
+.muted{color:var(--muted-foreground)}.soft{color:var(--soft-foreground)}.small{font-size:12px}.xs{font-size:11px}
+.controls{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--background) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--border);margin:14px -24px 0;padding:10px 24px;display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center}
+.ctl{display:flex;align-items:center;gap:8px}
+.ctl>label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--soft-foreground)}
+.seg{display:inline-flex;flex-wrap:wrap;background:var(--muted);border-radius:8px;padding:2px}
+.seg button{border:0;background:transparent;padding:4px 10px;border-radius:6px;font-size:12px;color:var(--muted-foreground)}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.rec{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;border-radius:999px;padding:1px 8px;background:color-mix(in srgb,var(--success) 15%,transparent);color:var(--success-strong);border:1px solid color-mix(in srgb,var(--success) 35%,transparent)}
+.note{border-left:3px solid var(--violet);padding:6px 12px;background:var(--card);border-radius:0 8px 8px 0;color:var(--muted-foreground);max-width:880px;margin:10px 0}
+.label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--soft-foreground);margin:0 0 8px}
+.stage{display:flex;flex-wrap:wrap;gap:28px;align-items:flex-start;margin-top:14px}
+.vdesc{max-width:880px;color:var(--muted-foreground);margin:8px 0 0}
+table{border-collapse:collapse;width:100%;max-width:1040px;font-size:13px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--soft-foreground);font-weight:600}
+
+/* ---------- mock app ---------- */
+.win{border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--background);position:relative;box-shadow:var(--shadow-modal);width:820px;max-width:100%}
+.win .bar{height:30px;background:var(--sidebar);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:6px;padding:0 10px}
+.win .bar i{width:10px;height:10px;border-radius:50%;background:var(--muted);display:block}
+.settings{display:grid;grid-template-columns:170px 1fr;min-height:500px}
+.snav{background:var(--sidebar);border-right:1px solid var(--border);padding:14px 10px;font-size:13px}
+.snav div{padding:5px 8px;border-radius:6px;color:var(--muted-foreground)}
+.snav .on{background:var(--muted);color:var(--foreground)}
+.spane{padding:18px 22px}
+.phead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.phead h4{margin:0;font-size:16px}
+.agent{border:1px solid var(--border);border-radius:10px;margin-bottom:10px;background:var(--card)}
+.agent .h{display:flex;align-items:center;gap:8px;padding:9px 12px;font-weight:600;font-size:13px}
+.agent .h .sp{flex:1}
+.acct{padding:9px 12px;border-top:1px solid var(--border);font-size:13px}
+.acct .top{display:flex;align-items:center;gap:10px}
+.acct .n{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 12px;border-radius:7px;border:1px solid var(--border);background:transparent;font-size:12.5px;font-weight:500;white-space:nowrap}
+.btn.c{background:var(--contrast);color:var(--contrast-foreground);border-color:var(--contrast)}
+.btn.g{border-color:transparent;color:var(--muted-foreground)}
+.btn.d{color:var(--danger-strong);border-color:color-mix(in srgb,var(--danger) 40%,transparent)}
+.btn.sm{height:26px;padding:0 9px;font-size:12px}
+.btn.lg{height:40px;font-size:14px}
+.btn.w{width:100%}
+.btn[disabled]{opacity:.5;cursor:default}
+.lnk{border:0;background:none;padding:0;font-size:12px;color:var(--muted-foreground);text-decoration:underline;text-underline-offset:2px}
+.pill{display:inline-flex;align-items:center;height:18px;border-radius:999px;border:1px solid var(--border);padding:0 7px;font-size:10.5px;font-weight:600;white-space:nowrap;color:var(--muted-foreground)}
+.pill.ok{border-color:color-mix(in srgb,var(--success) 35%,transparent);background:color-mix(in srgb,var(--success) 10%,transparent);color:var(--success-strong)}
+.pill.bad{border-color:color-mix(in srgb,var(--danger) 35%,transparent);background:color-mix(in srgb,var(--danger) 10%,transparent);color:var(--danger-strong)}
+.pill.wait{border-color:color-mix(in srgb,var(--pending) 40%,transparent);background:color-mix(in srgb,var(--pending) 10%,transparent);color:var(--pending-strong)}
+.mark{width:22px;height:22px;border-radius:6px;display:inline-grid;place-items:center;font-size:11px;font-weight:700;color:#fff;flex:none}
+.mark.claude{background:#d97757}.mark.codex{background:#10a37f}.mark.kimi{background:#2563eb}.mark.omp{background:#6457e8}
+.mark.rq{background:transparent;border:1px solid var(--border);color:var(--foreground);font-size:10px}
+.mark.sm{width:16px;height:16px;font-size:9px;border-radius:4px}
+.spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--muted);border-top-color:var(--foreground);display:inline-block;animation:sp 1s linear infinite;flex:none}
+@keyframes sp{to{transform:rotate(360deg)}}
+.scrim{position:absolute;inset:30px 0 0 0;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:20px}
+.dlg{width:100%;max-width:500px;background:var(--card);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-modal);padding:18px 20px}
+.dlg h5,.sheet h5{margin:0;font-size:16px;display:flex;align-items:center;gap:8px}
+.stepper{display:flex;gap:6px;margin:10px 0 14px;font-size:11px;color:var(--soft-foreground)}
+.stepper span{display:flex;align-items:center;gap:5px;flex:1;border-top:2px solid var(--muted);padding-top:6px}
+.stepper span.done{border-color:var(--success);color:var(--success-strong)}
+.stepper span.now{border-color:var(--foreground);color:var(--foreground)}
+.foot{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;align-items:center}
+.foot .sp{flex:1}
+.runners{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.runner{border:1px solid var(--border);border-radius:9px;padding:8px 10px;display:flex;gap:9px;align-items:flex-start;font-size:13px;background:var(--card-2);text-align:left}
+.runner.sel{border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 25%,transparent)}
+.runner small{display:block;color:var(--soft-foreground);font-size:11px;line-height:1.35}
+.ways{display:flex;flex-direction:column;gap:6px;margin-top:4px}
+.way{display:flex;align-items:flex-start;gap:9px;border:1px solid var(--border);border-radius:9px;padding:8px 10px;background:var(--card-2);font-size:13px;text-align:left;width:100%}
+.way.sel{border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 25%,transparent)}
+.way small{display:block;color:var(--soft-foreground);font-size:11px}
+.radio{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--soft-foreground);margin-top:2px;flex:none;display:grid;place-items:center}
+.way.sel .radio{border-color:var(--ring)}.way.sel .radio::after{content:'';width:6px;height:6px;border-radius:50%;background:var(--ring)}
+.field{display:flex;flex-direction:column;gap:5px;margin-top:12px;font-size:12px;color:var(--muted-foreground)}
+.in{height:32px;border:1px solid var(--border);border-radius:7px;background:var(--background);padding:0 10px;font-size:13px;color:var(--foreground);font-family:var(--mono);width:100%;outline:none}
+.in:focus{border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 25%,transparent)}
+.in.err{border-color:color-mix(in srgb,var(--danger) 60%,transparent)}
+.body{font-size:13px;color:var(--muted-foreground)}
+.body b{color:var(--foreground);font-weight:600}
+.err-line{color:var(--danger-strong);font-size:12px;margin-top:6px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.steps{display:flex;flex-wrap:wrap;gap:14px;font-size:11px;color:var(--soft-foreground);margin-top:10px;padding:0;list-style:none}
+.steps .d{color:var(--success-strong)}.steps .n{color:var(--foreground)}
+.cmd{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:8px;background:var(--background);padding:4px 4px 4px 9px;margin-top:8px}
+.cmd code{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+dl.id{display:grid;grid-template-columns:110px 1fr;gap:4px 10px;margin:10px 0 0;font-size:12.5px}
+dl.id dt{color:var(--soft-foreground)}dl.id dd{margin:0}
+.calm{font-size:12px;color:var(--soft-foreground);margin-top:8px;display:flex;gap:6px;align-items:flex-start}
+.sel-mock{display:flex;align-items:center;justify-content:space-between;height:30px;border:1px solid var(--border);border-radius:7px;padding:0 10px;font-size:13px;background:var(--background);min-width:260px}
+.menu{border:1px solid var(--border);border-radius:9px;background:var(--card);box-shadow:var(--shadow-modal);padding:4px;margin-top:4px;font-size:13px;width:320px}
+.menu div{padding:5px 8px;border-radius:6px;display:flex;justify-content:space-between;gap:10px}
+.menu .hd{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--soft-foreground)}
+.menu .on{background:var(--muted)}
+/* phone */
+.phone{width:360px;height:720px;border:1px solid var(--border);border-radius:34px;overflow:hidden;position:relative;background:var(--background);box-shadow:var(--shadow-modal);flex:none}
+.phone .notch{height:30px}
+.phone .ptop{padding:4px 16px 10px;font-weight:600;font-size:16px;border-bottom:1px solid var(--border)}
+.phone .pbody{padding:12px 14px;font-size:13px}
+.pscrim{position:absolute;inset:0;background:rgba(0,0,0,.5)}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--border);border-radius:18px 18px 0 0;padding:10px 16px 26px;max-height:88%;overflow:auto}
+.grab{width:36px;height:4px;border-radius:2px;background:var(--muted);margin:0 auto 10px}
+.phone .runners{grid-template-columns:1fr}
+.phone .foot{flex-direction:column-reverse;align-items:stretch}
+.phone .foot .btn{height:40px;font-size:14px}
+.phone .foot .sp{display:none}
+.toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:var(--contrast);color:var(--contrast-foreground);font-size:12px;border-radius:8px;padding:6px 12px;white-space:nowrap}
+.tiny-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;max-width:1040px;margin-top:10px}
+.tiny{border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--card)}
+.tiny h4{margin:0 0 6px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Sign in with Requesty</h1>
+<p class="lead">A new way for an agent account to sign in: paste a Requesty API key, cezar checks it, keeps it encrypted, points that one account at Requesty and runs it pay-per-token. (Desktop "sign in with a code" moved to its own task and is not part of this design.) Everything below is clickable; the sticky bar switches theme, device, variant and state.</p>
+<div class="grad-rule"></div>
+
+<div class="note"><b>Recommendation</b> — <b>Variant A</b>: a "How it signs in" choice in Add account's first step — one place, decided before anything is created. Cover <b>Claude Code and Codex</b> now: both have a per-account folder, and Requesty documents both. pi and OpenCode have no per-account folder in cezar; see "Runners" for why they wait.</div>
+
+<div class="controls">
+  <div class="ctl"><label>Theme</label><div class="seg" data-ctl="theme"><button data-v="dark">Dark</button><button data-v="light">Light</button></div></div>
+  <div class="ctl"><label>Device</label><div class="seg" data-ctl="dev"><button data-v="desktop">Desktop</button><button data-v="phone">Phone</button><button data-v="both">Both</button></div></div>
+</div>
+
+<!-- ====================================================== 1 -->
+<h2>1 · Sign in with Requesty — Add account</h2>
+<div class="controls" style="position:static;margin:0;border:0;padding:6px 0">
+  <div class="ctl"><label>Variant</label><div class="seg" data-ctl="rv"><button data-v="A">A · choice in step 1 ★</button><button data-v="B">B · link under the sign-in</button><button data-v="C">C · Requesty as an agent tile</button></div></div>
+  <div class="ctl"><label>State</label><div class="seg" data-ctl="rq"><button data-v="pick">Pick</button><button data-v="empty">Empty</button><button data-v="pasted">Key pasted</button><button data-v="validating">Validating</button><button data-v="invalid">Invalid key</button><button data-v="nocredit">No credit</button><button data-v="signed">Signed in</button></div></div>
+</div>
+<p class="vdesc" id="rv-desc"></p>
+<div class="stage" id="rq-stage"></div>
+
+<!-- ====================================================== 2 -->
+<h2>2 · The account afterwards — Settings → Agent accounts</h2>
+<p class="vdesc">A Requesty account has no 5-hour or weekly limit, so the plan-usage block is replaced by one calm line: pay per token, billed by Requesty, with a link to its balance page. Requesty exposes no balance read for a plain key, so cezar shows credit only as a state it learned from a 402.</p>
+<div class="controls" style="position:static;margin:0;border:0;padding:6px 0">
+  <div class="ctl"><label>State</label><div class="seg" data-ctl="ac"><button data-v="ok">Signed in</button><button data-v="replace">Replace key</button><button data-v="nocredit">Out of credit</button><button data-v="rejected">Key rejected</button><button data-v="confirm">Sign out?</button><button data-v="out">Signed out</button></div></div>
+</div>
+<div class="stage" id="ac-stage"></div>
+
+<!-- ====================================================== 4 -->
+<h2>3 · Model, failover and billing</h2>
+<div class="stage" id="mdl-stage"></div>
+
+<!-- ====================================================== 5 -->
+<h2>4 · Runners and mechanism</h2>
+<table>
+<tr><th>Runner</th><th>Requesty in v1?</th><th>What cezar writes in the account folder</th><th>Secret</th><th>Why</th></tr>
+<tr><td>Claude Code</td><td><span class="pill ok">Yes</span></td><td><code>settings.json</code> → <code>env.ANTHROPIC_BASE_URL = https://router.requesty.ai</code> (merged, other keys untouched)</td><td><code>ANTHROPIC_AUTH_TOKEN</code> injected at spawn for that account only</td><td>Documented by Requesty (integrations/claude-code); <code>CLAUDE_CONFIG_DIR</code> gives a real per-account folder.</td></tr>
+<tr><td>Codex</td><td><span class="pill ok">Yes</span></td><td><code>config.toml</code> → <code>model_provider = "requesty"</code> + <code>[model_providers.requesty] base_url = "https://router.requesty.ai/v1"</code>, <code>env_key = "REQUESTY_API_KEY"</code></td><td><code>REQUESTY_API_KEY</code> injected at spawn</td><td>Documented by Requesty (integrations/openai-codex); <code>CODEX_HOME</code> is per account.</td></tr>
+<tr><td>pi</td><td><span class="pill wait">Later</span></td><td>—</td><td>—</td><td>Requesty documents a pi provider, but cezar has no per-account folder for pi (one login per computer). Today's route is the process-wide <code>OPENAI_*</code> pass-through in <code>agent-env.ts</code>, which is exactly what this should not widen. Needs pi accounts first.</td></tr>
+<tr><td>OpenCode</td><td><span class="pill wait">Later</span></td><td>—</td><td>—</td><td>Same: <code>OPENCODE_CONFIG_DIR</code> moves config only, not credentials, so cezar does not create OpenCode accounts. A custom provider would be machine-wide.</td></tr>
+<tr><td>Others</td><td><span class="pill">No</span></td><td colspan="3">Cursor, Copilot, Kimi, Gemini, Antigravity, Junie, OMP: no documented custom endpoint that works with a Requesty key, or no per-account home.</td></tr>
+</table>
+<h3>How it works</h3>
+<ul class="muted" style="max-width:900px">
+<li><b>Validate</b>: <code>GET https://router.requesty.ai/v1/models</code> with the key. 2xx = valid (and its list feeds the model picker); 401/403 = "Requesty didn't accept that key"; network failure = "Couldn't reach Requesty" and nothing is saved. No tokens are spent.</li>
+<li><b>Store</b>: the key is encrypted at rest in <code>cezarHomeDir()/agent-credentials/</code> with the same sealed-record helper tracker connections use, decrypted only into the env of that account's agent process — never <code>process.env</code>, never a log, never the event stream. The account folder holds only the endpoint, so a copied folder carries no secret.</li>
+<li><b>Status</b>: the account reports <code>connected · via Requesty</code> from the stored key, not from <code>claude auth status</code> (which would say "not logged in").</li>
+<li><b>Failover</b>: a 401/403 from Requesty marks the account signed out (reconnect card offers "Paste a new key"); a 402 marks it <i>out of credit</i>, held like an account that hit its limit, so the picker moves tasks and managers to the next account. Re-checked on the next task, or by "Check again".</li>
+<li><b>Sign out</b>: deletes the sealed key and removes only what cezar added to <code>settings.json</code>/<code>config.toml</code>; the account and its history stay, shown as signed out.</li>
+</ul>
+<h3>Decided</h3>
+<p class="muted small" style="max-width:900px">EU routing (<code>router.eu.requesty.ai</code>) as a later "Advanced" toggle, not in v1 · no balance polling (Requesty has no balance read for plain keys) · the key field never round-trips to React state (same <code>SecretForm</code> rule as today) · a Requesty account is never the discovered default login, always a named account.</p>
+</div>
+
+<script>
+const S={theme:'dark',dev:'both',rv:'A',rq:'pick',ac:'ok',way:'rq',agent:'claude'};
+const FAKE='rqsty-sk-••••••••••••••••3f9c';
+const RV_DESC={
+ A:'<span class="rec">Recommended</span> Step 1 already asks "which agent" and "what name"; a third question, "How it signs in", sits under the agent. Requesty is one of two calm choices, so the billing decision happens before cezar makes a folder. Step 2 is then just the key field.',
+ B:'Step 1 stays as today. Step 2 starts the vendor sign-in and offers "Use a Requesty key instead" under it, the way reconnect offers an API key. Cheap to build, but cezar has already started a Claude login you then throw away, and Requesty is easy to miss.',
+ C:'Requesty appears as its own tile in the agent grid. Very visible, but wrong model: Requesty is not an agent, it is how Claude Code or Codex pays. It also needs a second "run it with which agent?" question.'};
+const mark=(p,sm)=>p==='rq'?`<span class="mark rq ${sm?'sm':''}">R</span>`:`<span class="mark ${p} ${sm?'sm':''}">${p==='claude'?'C':p==='codex'?'X':'K'}</span>`;
+const agentLabel=p=>p==='claude'?'Claude Code':'Codex';
+const stepper=i=>`<div class="stepper">${['Agent','Sign in','Ready'].map((t,k)=>`<span class="${k<i?'done':k===i?'now':''}">${k<i?'✓':k+1} ${t}</span>`).join('')}</div>`;
+
+function keyField(st){
+  const val=st==='empty'?'':FAKE;
+  const dis=st==='validating';
+  const err=st==='invalid'?'<div class="err-line">Requesty didn\'t accept that key. Check it at app.requesty.ai/api-keys and paste it again.</div>':st==='nocredit'?'<div class="err-line" style="color:var(--pending-strong)">The key works, but the Requesty balance is empty. Top up at app.requesty.ai, then continue — or save it now and cezar uses other accounts until then.</div>':'';
+  return `<div class="field">Requesty API key
+   <input class="in ${st==='invalid'?'err':''}" type="password" placeholder="rqsty-sk-…" value="${val}" ${dis?'disabled':''} data-act="keyinput" autocomplete="off">
+  </div>${err}
+  <div class="calm">ⓘ <span>Billed per token by Requesty, not from a Claude plan. cezar keeps the key encrypted on this computer. <a href="#" onclick="return false">Get a key ↗</a></span></div>`;
+}
+function keyFoot(st,phone){
+  const primary=st==='validating'?`<button class="btn c" disabled><span class="spin"></span> Checking with Requesty…</button>`:
+    st==='nocredit'?`<button class="btn c" data-go="signed">Save anyway</button>`:
+    `<button class="btn c" ${st==='empty'?'disabled':''} data-go="validating">Check key &amp; sign in</button>`;
+  return `<div class="foot"><button class="btn g" data-go="pick">Back</button><span class="sp"></span>${primary}</div>`;
+}
+function pickA(phone){
+  const ways=S.agent==='claude'
+   ?[['plan','Claude account','Your Pro or Max plan · browser or code'],['rq','Requesty API key','Pay per token through Requesty · any model it routes']]
+   :[['plan','ChatGPT account','Your ChatGPT plan · browser or code'],['rq','Requesty API key','Pay per token through Requesty · any model it routes']];
+  return `${stepper(0)}
+  <div class="runners">${['claude','codex'].map(p=>`<button class="runner ${S.agent===p?'sel':''}" data-agent="${p}">${mark(p)}<span><b style="font-weight:500">${agentLabel(p)}</b><small>Signs in through its web page</small></span></button>`).join('')}</div>
+  <div class="field">How it signs in<div class="ways">${ways.map(([k,t,d])=>`<button class="way ${S.way===k?'sel':''}" data-way="${k}"><span class="radio"></span><span>${k==='rq'?'':''}<b style="font-weight:500">${t}</b><small>${d}</small></span></button>`).join('')}</div></div>
+  <div class="field">Account name<input class="in" style="font-family:var(--sans)" value="${S.way==='rq'?'Requesty':''}" placeholder="Work"></div>
+  <div class="foot"><button class="btn g">Cancel</button><span class="sp"></span><button class="btn c" data-go="${S.way==='rq'?'empty':'vendor'}">Continue · ${S.way==='rq'?'add key':'sign in'}</button></div>`;
+}
+function pickB(){
+  return `${stepper(0)}
+  <div class="runners">${['claude','codex'].map(p=>`<button class="runner ${S.agent===p?'sel':''}" data-agent="${p}">${mark(p)}<span><b style="font-weight:500">${agentLabel(p)}</b><small>Signs in through its web page</small></span></button>`).join('')}</div>
+  <div class="field">Account name<input class="in" style="font-family:var(--sans)" placeholder="Work"></div>
+  <div class="foot"><button class="btn g">Cancel</button><span class="sp"></span><button class="btn c" data-go="empty">Continue · sign in</button></div>`;
+}
+function pickC(){
+  return `${stepper(0)}
+  <div class="runners">${['claude','codex','rq'].map(p=>`<button class="runner ${(p==='rq'?S.way==='rq':S.agent===p&&S.way!=='rq')?'sel':''}" data-tile="${p}">${mark(p)}<span><b style="font-weight:500">${p==='rq'?'Requesty':agentLabel(p)}</b><small>${p==='rq'?'API key · pay per token':'Signs in through its web page'}</small></span></button>`).join('')}</div>
+  ${S.way==='rq'?`<div class="field">Run it with<div class="seg" style="align-self:flex-start"><button aria-pressed="${S.agent==='claude'}" data-agent="claude">Claude Code</button><button aria-pressed="${S.agent==='codex'}" data-agent="codex">Codex</button></div></div>`:''}
+  <div class="field">Account name<input class="in" style="font-family:var(--sans)" placeholder="Work"></div>
+  <div class="foot"><button class="btn g">Cancel</button><span class="sp"></span><button class="btn c" data-go="empty">Continue</button></div>`;
+}
+function signStep(st){
+  if(S.rv==='B'){
+    return `${stepper(1)}
+    <p class="body">Open this link in the browser you sign in to Claude with, then approve access.</p>
+    <div class="cmd"><code>https://claude.ai/oauth/authorize?code=true&amp;client_id=…</code><button class="btn g sm">Copy link</button></div>
+    <div style="border-top:1px dashed var(--border);margin-top:12px;padding-top:4px">${keyField(st)}</div>
+    ${keyFoot(st)}`;
+  }
+  return `${stepper(1)}
+  <p class="body">Paste a key from your Requesty dashboard. cezar checks it with Requesty before saving.</p>
+  ${keyField(st)}${keyFoot(st)}`;
+}
+function ready(){
+  return `${stepper(2)}
+  <p class="body" style="display:flex;align-items:center;gap:8px"><span style="color:var(--success-strong)">✓</span><b>${agentLabel(S.agent)} · Requesty</b> is signed in</p>
+  <dl class="id"><dt>Signed in via</dt><dd>Requesty <span class="pill">key ••3f9c</span></dd>
+  <dt>Billing</dt><dd>Pay per token, from your Requesty balance</dd>
+  <dt>Models</dt><dd>${S.agent==='claude'?'Requesty default (claude-sonnet-5-5)':'Requesty default (gpt-5.5)'} · <a href="#" onclick="return false">change in Manager Settings</a></dd></dl>
+  <div class="foot"><button class="btn g">Remove account</button><span class="sp"></span><button class="btn c" data-go="pick">Done</button></div>`;
+}
+function rqDialog(phone){
+  const st=S.rq;
+  let inner;
+  if(st==='pick') inner=S.rv==='A'?pickA(phone):S.rv==='B'?pickB():pickC();
+  else if(st==='signed') inner=ready();
+  else inner=signStep(st);
+  const head=`<h5>${S.way==='rq'&&st!=='pick'?mark('rq'):mark(S.agent)} Add agent account</h5>`;
+  return head+inner;
+}
+function settingsShell(content,nav='Agent accounts'){
+  return `<div class="win"><div class="bar"><i></i><i></i><i></i></div><div class="settings"><div class="snav">${['General','Agent accounts','Manager','Phones','Privacy'].map(n=>`<div class="${n===nav?'on':''}">${n}</div>`).join('')}</div><div class="spane">${content}</div></div></div>`;
+}
+const accountsList=(extra='')=>`<div class="phead"><h4>Agent accounts</h4><button class="btn sm">+ Add account</button></div>
+  <div class="agent"><div class="h">${mark('claude')} Claude Code<span class="sp"></span></div>
+  <div class="acct"><div class="top"><span class="n">Personal <span class="soft small">· default</span></span><span class="pill ok">Signed in</span></div></div>${extra}</div>`;
+function phone(content,sheet){
+  return `<div class="phone"><div class="notch"></div><div class="ptop">Agent accounts</div><div class="pbody">${content}</div>${sheet?`<div class="pscrim"></div><div class="sheet"><div class="grab"></div>${sheet}</div>`:''}</div>`;
+}
+function renderRq(){
+  const desk=settingsShell(accountsList()+`<div class="scrim"><div class="dlg">${rqDialog(false)}</div></div>`);
+  const ph=phone(accountsList(),rqDialog(true));
+  document.getElementById('rq-stage').innerHTML=pick(desk,ph);
+  document.getElementById('rv-desc').innerHTML=RV_DESC[S.rv];
+}
+function pick(d,p){return S.dev==='desktop'?d:S.dev==='phone'?p:d+p}
+
+/* ---------------- account row ---------------- */
+function rqAccount(phone){
+  const st=S.ac;
+  const pill={ok:'<span class="pill ok">Signed in · Requesty</span>',replace:'<span class="pill ok">Signed in · Requesty</span>',nocredit:'<span class="pill wait">Out of credit</span>',rejected:'<span class="pill bad">Key rejected</span>',confirm:'<span class="pill ok">Signed in · Requesty</span>',out:'<span class="pill">Signed out</span>'}[st];
+  let body='';
+  if(st==='ok') body=`<dl class="id"><dt>Billing</dt><dd>Pay per token · <a href="#" onclick="return false">Requesty balance ↗</a></dd><dt>Key</dt><dd class="mono">rqsty-sk-…3f9c</dd><dt>Model</dt><dd>Requesty default · set per manager</dd></dl>
+    <div class="row"><button class="btn sm" data-ac="replace">Replace key</button><button class="btn g sm" data-ac="confirm">Sign out</button></div>`;
+  if(st==='replace') body=`<div class="field">New Requesty API key<input class="in" type="password" placeholder="rqsty-sk-…"></div><div class="row"><button class="btn c sm" data-ac="ok">Check &amp; save</button><button class="btn g sm" data-ac="ok">Cancel</button></div><div class="calm">The old key stays in use until the new one checks out.</div>`;
+  if(st==='nocredit') body=`<p class="body" style="margin:8px 0 0">Requesty's balance ran out at 14:20. Tasks and managers use your other Claude accounts until you top up.</p><div class="row"><button class="btn sm">Top up at Requesty ↗</button><button class="btn g sm" data-ac="ok">Check again</button></div>`;
+  if(st==='rejected') body=`<p class="body" style="margin:8px 0 0">Requesty stopped accepting this key (deleted or expired). Paste a new one to continue.</p><div class="field"><input class="in" type="password" placeholder="rqsty-sk-…"></div><div class="row"><button class="btn c sm" data-ac="ok">Check &amp; save</button><button class="btn g sm" data-ac="confirm">Sign out</button></div>`;
+  if(st==='confirm') body=`<p class="body" style="margin:8px 0 0">Sign out of Requesty? cezar deletes the key and the Requesty endpoint from this account. Its tasks and history stay.</p><div class="row"><button class="btn d sm" data-ac="out">Sign out</button><button class="btn g sm" data-ac="ok">Keep</button></div>`;
+  if(st==='out') body=`<div class="row"><button class="btn c sm" data-ac="ok">Sign in with Requesty</button><button class="btn g sm">Sign in with Claude instead</button><button class="btn g sm">Remove account</button></div>`;
+  return `<div class="acct"><div class="top">${mark('rq',true)}<span class="n">Requesty <span class="soft small">· ${phone?'':'~/.cezar/accounts/claude-requesty'}</span></span>${pill}</div>${body}</div>`;
+}
+function renderAc(){
+  const d=settingsShell(accountsList(rqAccount(false)));
+  const p=phone(accountsList(rqAccount(true)));
+  document.getElementById('ac-stage').innerHTML=pick(d,p)+(S.ac==='nocredit'?`<div class="tiny" style="max-width:380px"><h4>Where the hold shows elsewhere</h4><p class="small muted" style="margin:0">Task header: <span class="pill wait">Ran on Claude · Personal</span> with a quiet line "Requesty was out of credit, so this task used Personal." Same wording as a limit switch today, no alert.</p></div>`:'');
+}
+
+/* ---------------- model / failover ---------------- */
+function renderMdl(){
+  const m=`<div class="phead"><h4>Manager</h4></div>
+  <div class="field" style="margin-top:0">Agent accounts this manager may use
+   <div class="agent" style="margin:4px 0 0"><div class="acct" style="border-top:0"><div class="top">${mark('claude',true)}<span class="n">Claude Code · Personal</span><span class="sel-mock" style="min-width:200px">Plan default <span class="soft">▾</span></span></div></div>
+   <div class="acct"><div class="top">${mark('rq',true)}<span class="n">Claude Code · Requesty <span class="pill">pay per token</span></span><span class="sel-mock" style="min-width:200px">anthropic/claude-sonnet-5-5 <span class="soft">▾</span></span></div>
+   <div class="menu" style="margin-left:auto"><div class="hd">From your Requesty key</div><div class="on">anthropic/claude-sonnet-5-5 <span class="soft">✓</span></div><div>claude-fable-5 <span class="soft small">managed</span></div><div>anthropic/claude-haiku-5-5</div><div>policy/opus-europe <span class="soft small">your policy</span></div><div style="color:var(--soft-foreground)">Type any Requesty model id…</div></div></div></div>
+   <span class="soft xs">Order is the failover order. A Requesty account that is out of credit or whose key is rejected is skipped, like an account at its limit.</span></div>`;
+  document.getElementById('mdl-stage').innerHTML=settingsShell(m,'Manager')+`<div class="tiny-cards" style="max-width:380px;grid-template-columns:1fr">
+  <div class="tiny"><h4>Model ids</h4><p class="small muted" style="margin:0">For a Requesty account the picker lists what <code>GET /v1/models</code> returned for that key (cached with the account) and accepts any typed id: bare managed names (<code>claude-fable-5</code>), <code>provider/model</code>, or <code>policy/&lt;name&gt;</code>. Plan accounts keep today's list.</p></div>
+  <div class="tiny"><h4>Billing, calmly</h4><p class="small muted" style="margin:0">One grey "pay per token" pill wherever the account is picked, and one line in its Settings row. No cost warnings, no modals: the user chose this.</p></div></div>`;
+}
+
+/* ---------------- wiring ---------------- */
+function syncSegs(){document.querySelectorAll('.seg[data-ctl]').forEach(seg=>{const k=seg.dataset.ctl;seg.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(S[k]===b.dataset.v)))})}
+function render(){document.documentElement.dataset.theme=S.theme;syncSegs();renderRq();renderAc();renderMdl()}
+document.addEventListener('click',e=>{
+  const t=e.target.closest('button');if(!t)return;
+  const seg=t.closest('.seg[data-ctl]');
+  if(seg){S[seg.dataset.ctl]=t.dataset.v;if(seg.dataset.ctl==='rq'&&t.dataset.v!=='pick')S.way='rq';render();return}
+  if(t.dataset.agent){S.agent=t.dataset.agent;render();return}
+  if(t.dataset.way){S.way=t.dataset.way;render();return}
+  if(t.dataset.tile){if(t.dataset.tile==='rq')S.way='rq';else{S.way='plan';S.agent=t.dataset.tile}render();return}
+  if(t.dataset.go){
+    let g=t.dataset.go;
+    if(g==='vendor'){toastMsg('Continues with the vendor sign-in, unchanged by this design.');return}
+    S.rq=g;S.way=g==='pick'?S.way:'rq';render();
+    if(g==='validating'){setTimeout(()=>{S.rq=window.__nextBad?'invalid':'signed';window.__nextBad=!window.__nextBad;render()},1400)}
+    return}
+  if(t.dataset.ac){S.ac=t.dataset.ac;render();return}
+});
+document.addEventListener('input',e=>{
+  if(e.target.matches('[data-act=keyinput]')){const has=e.target.value.trim().length>0;const btn=e.target.closest('.dlg,.sheet').querySelector('[data-go=validating]');if(btn)btn.disabled=!has}
+});
+function toastMsg(m){const d=document.createElement('div');d.className='toast';d.style.position='fixed';d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),1800)}
+render();
+</script>
+</body>
+</html>
