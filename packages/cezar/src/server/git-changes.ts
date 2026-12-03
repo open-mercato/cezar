@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { rmSync } from 'node:fs';
-import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { rmSync, type BigIntStats } from 'node:fs';
+import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { CEZAR_DATA_EXCLUDE } from '../data-gitignore.ts';
@@ -9,6 +9,7 @@ import { isSafeGitRef } from '../git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef } from '../git-remotes.ts';
 import { branchesCheckedOutElsewhere, gitHasIdentity, unresolvedConflicts } from '../git-worktree.ts';
 import { FILESYSTEM_LISTING_CONCURRENCY, mapWithConcurrency } from './concurrency.ts';
+import { RootedFilesUnavailableError, readRootedFilePreview } from './rooted-files.ts';
 
 /**
  * Session git plumbing for the cockpit's Changes & Files tabs (redesign spec
@@ -575,7 +576,7 @@ export interface DirEntry {
 
 export type FilesResult =
   | { kind: 'dir'; path: string; entries: DirEntry[] }
-  | { kind: 'file'; path: string; size: number; binary: boolean; tooLarge: boolean; content?: string }
+  | { kind: 'file'; path: string; size: number; binary: boolean; tooLarge: boolean; content?: string; bytes?: Buffer }
   | { kind: 'invalid'; error: string }
   | { kind: 'missing'; error: string };
 
@@ -667,20 +668,6 @@ export function isOsOpenableImage(path: string): boolean {
   return OS_OPENABLE_EXT.has(name.slice(dot + 1).toLowerCase());
 }
 
-/** True when the first 8 KB contain a NUL byte — good enough for a viewer flag. */
-async function sniffBinary(path: string, size: number): Promise<boolean> {
-  const handle = await open(path, 'r');
-  try {
-    const len = Math.min(size, 8192);
-    if (len === 0) return false;
-    const buf = Buffer.alloc(len);
-    await handle.read(buf, 0, len, 0);
-    return buf.includes(0);
-  } finally {
-    await handle.close();
-  }
-}
-
 /**
  * Directory listing or file content from inside `root`, traversal-safe:
  * anything resolving outside the root (dot-segments, absolute paths, NUL) is
@@ -691,6 +678,7 @@ export async function readWorktreePath(
   root: string,
   relPath: string,
   contentCap = FILE_CONTENT_CAP,
+  includeImageBytes = false,
 ): Promise<FilesResult> {
   if (relPath.includes('\0')) return { kind: 'invalid', error: 'invalid path' };
   const rootAbs = resolve(root);
@@ -704,9 +692,11 @@ export async function readWorktreePath(
   }
   const display = target === rootAbs ? '' : target.slice(rootAbs.length + 1).split(sep).join('/');
 
+  let rootInfo;
   let info;
   try {
-    info = await lstat(target);
+    rootInfo = await stat(rootAbs, { bigint: true });
+    info = await lstat(target, { bigint: true });
   } catch {
     return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
   }
@@ -750,13 +740,27 @@ export async function readWorktreePath(
 
   if (!info.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
 
-  const binary = await sniffBinary(target, info.size).catch(() => true);
-  const tooLarge = info.size > contentCap;
-  if (binary || tooLarge) {
-    return { kind: 'file', path: display, size: info.size, binary, tooLarge };
+  const rawImage = includeImageBytes && imageMimeType(display) !== null;
+  try {
+    const { bytes, binary, size, tooLarge } = await readRootedFilePreview(realRoot, display, contentCap, rawImage, {
+      root: fileIdentity(rootInfo),
+      file: fileIdentity(info),
+    });
+    return {
+      kind: 'file', path: display, size, binary, tooLarge,
+      ...(bytes !== undefined && !binary ? { content: bytes.toString('utf8') } : {}),
+      ...(bytes !== undefined && rawImage ? { bytes } : {}),
+    };
+  } catch (error) {
+    return {
+      kind: 'invalid',
+      error: error instanceof RootedFilesUnavailableError ? error.message : `file changed or is unreadable: ${display}`,
+    };
   }
-  const content = await readFile(target, 'utf8');
-  return { kind: 'file', path: display, size: info.size, binary: false, tooLarge: false, content };
+}
+
+function fileIdentity({ dev, ino }: BigIntStats): string {
+  return `${BigInt.asUintN(64, dev)}:${BigInt.asUintN(64, ino)}`;
 }
 
 // ---- branches -------------------------------------------------------------

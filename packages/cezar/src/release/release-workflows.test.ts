@@ -9,7 +9,7 @@ const root = new URL('../../../../', import.meta.url);
 const load = (rel: string) => parse(readFileSync(new URL(rel, root), 'utf8')) as Record<string, any>;
 const text = (rel: string) => readFileSync(new URL(rel, root), 'utf8');
 const RELEASE_WORKFLOWS = ['release.yml', 'release-cut.yml', 'release-publish.yml', 'backport.yml'];
-const steps = (wf: Record<string, any>) => Object.values(wf.jobs as Record<string, any>).flatMap((j) => j.steps as any[]);
+const steps = (wf: Record<string, any>) => Object.values(wf.jobs as Record<string, any>).flatMap((j) => (j.steps ?? []) as any[]);
 
 describe('release workflows', () => {
   it.each(RELEASE_WORKFLOWS)('%s writes only with the release App token, never a fallback', (file) => {
@@ -37,6 +37,24 @@ describe('release workflows', () => {
     // "Re-run jobs" replays the dispatch SHA; the line's tip is what an earlier attempt bumped.
     const checkout = steps(wf).find((s) => String(s.uses).startsWith('actions/checkout@'));
     expect(checkout.with.ref).toBe('${{ github.ref_name }}');
+  });
+
+  it.each([
+    ['release-publish.yml', 'publish'],
+    ['ci.yml', 'publish-snapshot'],
+    ['nightly.yml', 'nightly'],
+  ])('%s verifies native Files artifacts before npm publishing', (file, job) => {
+    const wf = load(`.github/workflows/${file}`);
+    expect(wf.jobs['rooted-files'].uses).toBe('./.github/workflows/rooted-files.yml');
+    expect(wf.jobs['rooted-files'].with.distribution).toBe(true);
+    const publish = wf.jobs[job];
+    expect([publish.needs].flat()).toContain('rooted-files');
+    const stage = publish.steps.findIndex((step: any) => step.uses === './.github/actions/stage-rooted-files');
+    const verify = publish.steps.findIndex((step: any) => String(step.run).includes('--require-rooted-files'));
+    const publishStep = publish.steps.findIndex((step: any) => String(step.run).match(/scripts\/release(?:-snapshot\.mjs|\.mts)/));
+    expect(stage).toBeGreaterThanOrEqual(0);
+    expect(verify).toBeGreaterThan(stage);
+    expect(publishStep).toBeGreaterThan(verify);
   });
 
   it('backports from a scan in the repository context, so fork PRs are covered', () => {
