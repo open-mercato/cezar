@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { MessageSquareTextIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useRef, useState, type KeyboardEvent } from 'react'
 
 import { putWorkspaceConfig } from '@/api/client'
 import { useWorkspaceConfig, workspaceQueryKeys } from '@/api/queries'
@@ -119,32 +119,89 @@ function GlobalInstructionsForm({ config }: { config: WorkspaceConfigResponse })
         label="Response style"
         description="How much agents and managers write back to you. A change reaches running tasks from their next session."
       >
-        <div role="radiogroup" aria-label="Response style" data-slot="response-style" className="flex w-full max-w-xl flex-col gap-1.5">
-          {RESPONSE_STYLES.map((option) => {
-            const checked = option.value === style
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={checked}
-                data-value={option.value}
-                disabled={saveStyle.isPending}
-                onClick={() => {
-                  if (!checked) saveStyle.mutate(option.value)
-                }}
-                className={cn(
-                  'flex min-h-11 flex-col items-start gap-0.5 rounded-md border px-3 py-2 text-left transition-colors',
-                  checked ? 'border-foreground/30 bg-muted' : 'border-border bg-card hover:bg-muted/50',
-                )}
-              >
-                <span className={cn('text-ui font-medium', checked ? 'text-foreground' : 'text-muted-foreground')}>{option.label}</span>
-                <span className="text-meta text-muted-foreground">{option.description}</span>
-              </button>
-            )
-          })}
-        </div>
+        <ResponseStyleGroup
+          value={style}
+          pending={saveStyle.isPending}
+          onChange={(next) => saveStyle.mutate(next)}
+        />
       </FormRow>
     </SettingsCard>
+  )
+}
+
+/**
+ * A radio group with a roving tab stop: Tab lands on the selected option, the arrow keys move and
+ * select (WAI-ARIA radio pattern). A save in flight ignores input rather than disabling the
+ * buttons, which would drop keyboard focus.
+ */
+function ResponseStyleGroup({
+  value,
+  pending,
+  onChange,
+}: {
+  value: ResponseStyle | undefined
+  pending: boolean
+  onChange: (value: ResponseStyle) => void
+}) {
+  const id = useId()
+  const refs = useRef<Array<HTMLButtonElement | null>>([])
+  const choose = (next: ResponseStyle) => {
+    if (!pending && next !== value) onChange(next)
+  }
+  const onKeyDown = (event: KeyboardEvent, index: number) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
+    if (!step) return
+    event.preventDefault()
+    const next = (index + step + RESPONSE_STYLES.length) % RESPONSE_STYLES.length
+    refs.current[next]?.focus()
+    choose(RESPONSE_STYLES[next]!.value)
+  }
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Response style"
+      aria-busy={pending || undefined}
+      data-slot="response-style"
+      className="flex w-full flex-col gap-1.5"
+    >
+      {RESPONSE_STYLES.map((option, index) => {
+        const checked = option.value === value
+        return (
+          <button
+            key={option.value}
+            ref={(element) => { refs.current[index] = element }}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            aria-labelledby={`${id}-${option.value}-label`}
+            aria-describedby={`${id}-${option.value}-description`}
+            tabIndex={checked || (value === undefined && index === 0) ? 0 : -1}
+            data-value={option.value}
+            onClick={() => choose(option.value)}
+            onKeyDown={(event) => onKeyDown(event, index)}
+            className={cn(
+              'flex min-h-11 items-start gap-3 rounded-md border px-3 py-2 text-left transition-colors',
+              'outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+              checked ? 'border-foreground/40 bg-muted' : 'border-border bg-card hover:bg-muted/50',
+            )}
+          >
+            <span
+              aria-hidden="true"
+              data-slot="response-style-indicator"
+              className={cn(
+                'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border',
+                checked ? 'border-foreground' : 'border-muted-foreground/60',
+              )}
+            >
+              {checked ? <span className="size-2 rounded-full bg-foreground" /> : null}
+            </span>
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span id={`${id}-${option.value}-label`} className="text-ui font-medium text-foreground">{option.label}</span>
+              <span id={`${id}-${option.value}-description`} className="text-meta text-muted-foreground">{option.description}</span>
+            </span>
+          </button>
+        )
+      })}
+    </div>
   )
 }
