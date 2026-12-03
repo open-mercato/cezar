@@ -327,7 +327,7 @@ describe('a publishing card answers with fixed actions', () => {
       mount(preview)
       const inclusion = screen.getByRole('group', { name: 'What to include' })
       const summaryBox = within(inclusion).getByRole<HTMLInputElement>('checkbox', { name: 'Post review summary' })
-      const itemBoxes = within(inclusion).getAllByRole<HTMLInputElement>('checkbox', { name: 'Post', exact: true })
+      const itemBoxes = within(inclusion).getAllByRole<HTMLInputElement>('checkbox', { name: /^Post$/ })
       const stateGroup = screen.getByRole('radiogroup', { name: 'Review state' })
       expect(inclusion.contains(stateGroup)).toBe(false)
       expect(screen.getByRole('button', { name: 'Comment with summary and 2 comments' })).toBeTruthy()
