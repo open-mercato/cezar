@@ -26,8 +26,7 @@ describe('wslTerminalLaunchers (#361 WSL support)', () => {
   // Regression guard for the BatBadBut class (CVE-2024-27980) that #459 fixed in the sibling
   // opener: an argument array does not save you when the binary itself is a shell, because libuv
   // leaves space-free arguments unquoted, so `distro` could carry a metacharacter into cmd.
-  // Scoped to the WSL launchers on purpose — openInTerminal's native win32 branch still builds a
-  // `cmd /c start` line, which this says nothing about.
+  // This guard covers the WSL launchers. The native Windows terminal host has its own argv test.
   it('routes no WSL launcher through a shell', () => {
     for (const [bin] of wslTerminalLaunchers('/tmp/script.sh', 'Ubuntu')) {
       expect(bin).not.toMatch(/^(cmd|command|powershell|pwsh)(\.exe)?$/i);
@@ -204,10 +203,8 @@ describe('openInTerminal env (spec 2026-07-29-agent-profiles)', () => {
 });
 
 /**
- * CodeQL alert #18 — the native win32 branch hands `cwd` to `cmd /c start`, and libuv leaves a
- * space-free argument unquoted, so a worktree path carrying `&` used to reach a shell. The path
- * guard remains in place. The refusal returns before a launcher, and the #820 guard confirms
- * that a clean path reaches the launcher.
+ * The native Windows launcher now starts the terminal host directly. Keep the #18 path guard
+ * for the copied command and verify that an ordinary path still reaches a launcher.
  */
 describe('openInTerminal on win32 (BatBadBut, alert #18)', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;

@@ -3316,7 +3316,11 @@ export function createAppParts(deps: ServerDeps) {
             const problem = await recheckApiKeyAccount({ ...account, provider }).catch(() => 'check-failed' as const);
             if (problem === 'no-models') {
               return c.json({ status: await accountStatus(), inferenceRequired: true as const }, 200);
-            } else if (problem && problem !== 'no-credit' && problem !== 'invalid-key') {
+            }
+            if (problem === 'no-credit' || problem === 'invalid-key') {
+              return c.json({ status: await accountStatus(), modelRefreshProblem: problem }, 200);
+            }
+            if (problem) {
               return c.json({ error: 'Could not refresh the endpoint’s model list.' }, 409);
             }
           }

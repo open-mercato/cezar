@@ -72,7 +72,13 @@ function serve(
     targets?: unknown
     status?: unknown
     connect?: { status: number; body: unknown }
-    apiKey?: { replaceProblem?: string; recheckProblem?: string; signOutWarning?: string; inferenceRequired?: boolean }
+    apiKey?: {
+      replaceProblem?: string
+      recheckProblem?: string
+      signOutWarning?: string
+      inferenceRequired?: boolean
+      modelRefreshProblem?: 'invalid-key' | 'no-credit'
+    }
     cursorModels?: { source: 'live' | 'cache' | 'unavailable'; stale: boolean; models: Array<{ id: string; label: string; description: string }> }
   } = {},
 ) {
@@ -162,6 +168,9 @@ function serve(
         return json({
           status: options.status ?? { provider: 'claude', status: 'connected' },
           ...(url.endsWith('recheck=1') && options.apiKey?.inferenceRequired ? { inferenceRequired: true } : {}),
+          ...(url.endsWith('recheck=1') && options.apiKey?.modelRefreshProblem
+            ? { modelRefreshProblem: options.apiKey.modelRefreshProblem }
+            : {}),
         })
       }
       if (url === '/api/v1/providers/login' && method === 'POST') {
@@ -471,6 +480,21 @@ describe('API-key account checks', () => {
       { allowInference: true, model: 'vendor/model-a' },
     ])
     expect(screen.getByText('Signed in · API key')).toBeTruthy()
+  })
+
+  it.each([
+    ['invalid-key', 'The model catalog rejected this key.'],
+    ['no-credit', 'The model catalog reported no credit.'],
+  ] as const)('shows the %s outcome after catalog refresh without changing sign-in', async (modelRefreshProblem, message) => {
+    serve(gateway('connected'), {
+      status: { provider: 'codex', status: 'connected' },
+      apiKey: { modelRefreshProblem },
+    })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh models' }))
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.getByText('Signed in · API key')).toBeTruthy()
+    expect(requests.some((r) => r.url.endsWith('/api-key/recheck'))).toBe(false)
   })
 
   it('points to key replacement when a credit check rejects the saved key', async () => {

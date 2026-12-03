@@ -569,6 +569,7 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
   const heldKeyCheckLabel = apiKey?.state === 'no-credit' ? 'Check credit'
     : apiKey?.state === 'key-rejected' ? 'Check API key' : undefined
   const inferenceRequired = apiKey?.state === 'connected' && recheck.data?.inferenceRequired === true
+  const modelRefreshProblem = apiKey?.state === 'connected' ? recheck.data?.modelRefreshProblem : undefined
   const keyCheckLabel = heldKeyCheckLabel ?? (inferenceRequired ? 'Check with a model' : undefined)
   const keyLabel = apiKey && ({
     connected: 'Signed in · API key',
@@ -631,6 +632,11 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
           ) : null}
           {inferenceRequired ? (
             <p role="status" className="mt-1 text-label text-muted-foreground">The endpoint didn’t return a model list.</p>
+          ) : null}
+          {modelRefreshProblem ? (
+            <p role="status" className="mt-1 text-label text-muted-foreground">
+              {modelRefreshProblem === 'invalid-key' ? 'The model catalog rejected this key.' : 'The model catalog reported no credit.'}
+            </p>
           ) : null}
         </div>
 

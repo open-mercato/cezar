@@ -256,6 +256,8 @@ export const agentAccountStatusResponseSchema = z.object({
   status: providerStatusSchema,
   /** The free model list could not verify the key. A paid recheck requires confirmation. */
   inferenceRequired: z.literal(true).optional(),
+  /** The catalog rejected the refresh. Inference sign-in state is reported separately. */
+  modelRefreshProblem: z.enum(['invalid-key', 'no-credit']).optional(),
 });
 export type AgentAccountStatusResponse = z.infer<typeof agentAccountStatusResponseSchema>;
 

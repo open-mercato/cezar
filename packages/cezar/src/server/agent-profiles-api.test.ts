@@ -415,6 +415,32 @@ describe('agent profiles API', () => {
       expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
     });
 
+    it.each([
+      [401, 'invalid-key'],
+      [403, 'invalid-key'],
+      [402, 'no-credit'],
+    ] as const)('reports catalog HTTP %s without changing account sign-in or its models', async (status, problem) => {
+      fetcher.mockImplementation(async (url) => String(url).endsWith('/models')
+        ? new Response(null, { status })
+        : inference());
+      const created = await send('POST', route, {
+        provider: 'codex', endpoint: gateway, key, model, allowInference: true, label: 'Endpoint',
+      });
+      expect(created.status).toBe(201);
+      fetcher.mockClear();
+
+      const { id } = created.body.profile;
+      const response = await apiRequest(makeApp(), `/api/v1/workspace/agent-profiles/${id}/status?recheck=1`);
+      expect(response.status).toBe(200);
+      expect(agentAccountStatusResponseSchema.parse(await response.json())).toMatchObject({
+        status: { status: 'connected' }, modelRefreshProblem: problem,
+      });
+      expect((await list()).profiles.find((item) => item.id === id)?.apiKey).toMatchObject({
+        state: 'connected', models: [model],
+      });
+      expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${gateway}/models`, undefined]]);
+    });
+
     it('refuses invalid URLs and does not send keys across redirects', async () => {
       const input = { provider: 'codex', key };
       for (const endpoint of ['http://gateway.example.test/api', 'https://user:pass@gateway.example.test', 'https://gateway.example.test/?key=abc']) {
