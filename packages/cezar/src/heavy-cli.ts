@@ -5,13 +5,15 @@
  * the built-in Run tests check queues its full-suite fallback through it.
  *
  * The lock is a file under `~/.cezar/heavy-locks/`, keyed by the repository's git common dir so
- * every worktree of one repo shares it, created with `wx` and holding the wrapper's pid. A holder
- * whose pid is gone is stale and reclaimed. A waiter gives up waiting after `maxWaitMs` and runs
- * anyway: the guard may slow a task down, never wedge it.
+ * every worktree of one repo shares it. It is written whole to a temporary file and hard-linked into
+ * place, so a reader never sees it half-written. A holder whose pid is gone, or whose lock is older
+ * than `staleAfterMs` (a reused pid), is stale: a waiter renames it aside first, so only one waiter
+ * takes it over. A waiter gives up waiting after `maxWaitMs` and runs anyway: the guard may slow a
+ * task down, never wedge it.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -39,8 +41,12 @@ export interface HeavyOptions {
   lockDir?: string;
   pollMs?: number;
   maxWaitMs?: number;
+  staleAfterMs?: number;
   io?: HeavyIo;
 }
+
+/** Twice the default wait: a real full run finishes well inside it, and waiters stop waiting at 30 min anyway. */
+const DEFAULT_STALE_AFTER_MS = 60 * 60_000;
 
 interface LockBody {
   pid: number;
@@ -49,10 +55,18 @@ interface LockBody {
   startedAt: string;
 }
 
-/** The repository every worktree of `cwd` shares (its git common dir), else `cwd` itself. */
-export function heavyLockKey(cwd: string): string {
-  const out = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, encoding: 'utf8' });
-  const common = out.status === 0 ? out.stdout.trim() : '';
+type GitOut = (args: string[]) => string | undefined;
+const runGit: GitOut = (args) => {
+  const out = spawnSync('git', args, { encoding: 'utf8' });
+  return out.status === 0 ? out.stdout.trim() : undefined;
+};
+
+/** The repository every worktree of `cwd` shares (its git common dir), else `cwd` itself. Git before
+ *  2.31 has no `--path-format`, and prints the common dir relative to `cwd`: resolve it there. */
+export function heavyLockKey(cwd: string, git: GitOut = (args) => runGit(['-C', cwd, ...args])): string {
+  const absolute = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const plain = absolute ? undefined : git(['rev-parse', '--git-common-dir']);
+  const common = absolute || (plain ? resolve(cwd, plain) : '');
   return createHash('sha1').update(common || resolve(cwd)).digest('hex').slice(0, 16);
 }
 
@@ -75,10 +89,75 @@ function readLock(path: string): LockBody | undefined {
   }
 }
 
+const ours = (lock: LockBody | undefined, body: LockBody) => lock?.pid === body.pid && lock.startedAt === body.startedAt;
+
+/** A holder that no longer counts: unreadable, its pid gone, or older than `staleAfterMs` (the pid may be reused). */
+function stale(holder: LockBody | undefined, now: number, staleAfterMs: number): boolean {
+  if (!holder || !alive(holder.pid)) return true;
+  const started = Date.parse(holder.startedAt);
+  return Number.isFinite(started) && now - started > staleAfterMs;
+}
+
+/** Create the lock with its whole body or not at all: write a temporary file, hard-link it into place. */
+function createLock(path: string, body: LockBody): 'taken' | 'held' | 'unwritable' {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(body), { flag: 'wx' });
+  } catch {
+    return 'unwritable';
+  }
+  try {
+    linkSync(tmp, path);
+    return 'taken';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return 'held';
+    // No hard links on this filesystem: an exclusive create, still never empty once the write returns.
+    try {
+      writeFileSync(path, JSON.stringify(body), { flag: 'wx' });
+      return 'taken';
+    } catch (fallback) {
+      return (fallback as NodeJS.ErrnoException).code === 'EEXIST' ? 'held' : 'unwritable';
+    }
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* gone */
+    }
+  }
+}
+
+/** Move a stale lock aside. Rename is atomic, so of two waiters only one takes it; a lock that turned
+ *  live between the read and the rename is linked back. */
+export function reclaimStale(path: string, now: number, staleAfterMs: number): void {
+  const aside = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.stale`;
+  try {
+    renameSync(path, aside);
+  } catch {
+    return; // another waiter reclaimed it first
+  }
+  try {
+    if (!stale(readLock(aside), now, staleAfterMs)) linkSync(aside, path);
+  } catch {
+    /* a new holder already took the path */
+  }
+  try {
+    unlinkSync(aside);
+  } catch {
+    /* gone */
+  }
+}
+
 /** Take the lock, waiting while a live holder has it. Returns a release function. */
-export async function acquireHeavyLock(path: string, body: LockBody, opts: Required<Pick<HeavyOptions, 'pollMs' | 'maxWaitMs' | 'io'>>): Promise<() => void> {
+export async function acquireHeavyLock(
+  path: string,
+  body: LockBody,
+  opts: Required<Pick<HeavyOptions, 'pollMs' | 'maxWaitMs' | 'io'>> & Pick<HeavyOptions, 'staleAfterMs'>,
+): Promise<() => void> {
+  const staleAfterMs = opts.staleAfterMs ?? DEFAULT_STALE_AFTER_MS;
   const release = () => {
-    if (readLock(path)?.pid === body.pid) {
+    if (ours(readLock(path), body)) {
       try {
         unlinkSync(path);
       } catch {
@@ -89,22 +168,15 @@ export async function acquireHeavyLock(path: string, body: LockBody, opts: Requi
   const started = opts.io.now();
   let announced = false;
   for (;;) {
-    try {
-      writeFileSync(path, JSON.stringify(body), { flag: 'wx' });
-      return release;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return () => {}; // unwritable home: run unguarded
-    }
+    const created = createLock(path, body);
+    if (created === 'taken') return release;
+    if (created === 'unwritable') return () => {}; // unwritable home: run unguarded
     const holder = readLock(path);
-    if (!holder || !alive(holder.pid)) {
-      // Stale (dead pid) or a torn write: reclaim it. A torn write from a live writer loses one race at worst.
-      try {
-        unlinkSync(path);
-      } catch {
-        /* another waiter reclaimed it first */
-      }
+    if (stale(holder, Date.now(), staleAfterMs)) {
+      reclaimStale(path, Date.now(), staleAfterMs);
       continue;
     }
+    if (!holder) continue;
     if (opts.io.now() - started >= opts.maxWaitMs) {
       opts.io.error(`cez heavy: waited ${Math.round(opts.maxWaitMs / 60_000)} min for pid ${holder.pid}; running anyway.`);
       return () => {};
@@ -140,7 +212,7 @@ export async function runHeavyCommand(args: string[], options: HeavyOptions = {}
     release = await acquireHeavyLock(
       join(lockDir, `${heavyLockKey(cwd)}-${kind}.lock`),
       { pid: process.pid, kind, cwd, startedAt: new Date().toISOString() },
-      { pollMs: options.pollMs ?? 2_000, maxWaitMs: options.maxWaitMs ?? 30 * 60_000, io },
+      { pollMs: options.pollMs ?? 2_000, maxWaitMs: options.maxWaitMs ?? 30 * 60_000, staleAfterMs: options.staleAfterMs ?? DEFAULT_STALE_AFTER_MS, io },
     );
   } catch {
     /* a read-only home degrades to an unguarded run */

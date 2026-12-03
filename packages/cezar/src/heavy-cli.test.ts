@@ -1,10 +1,10 @@
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { acquireHeavyLock, heavyLockKey, runHeavyCommand, type HeavyIo } from './heavy-cli.ts';
+import { acquireHeavyLock, heavyLockKey, reclaimStale, runHeavyCommand, type HeavyIo } from './heavy-cli.ts';
 
 const dirs: string[] = [];
 const tempDir = () => {
@@ -67,7 +67,66 @@ describe('cez heavy', () => {
     expect(lines.join('\n')).toMatch(/running anyway/);
   });
 
-  it('shares one lock across worktrees of a repository', () => {
-    expect(heavyLockKey(process.cwd())).toBe(heavyLockKey(join(process.cwd(), 'packages')));
+  it('writes the lock whole and leaves no temporary file behind', async () => {
+    const dir = tempDir();
+    const path = join(dir, 'x.lock');
+    const body = { pid: process.pid, kind: 'test' as const, cwd: dir, startedAt: new Date().toISOString() };
+    const release = await acquireHeavyLock(path, body, { pollMs: 10, maxWaitMs: 1000, io: quietIo() });
+    expect(readdirSync(dir)).toEqual(['x.lock']);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(body);
+    release();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('takes over a live pid whose lock is older than the age bound (a reused pid)', async () => {
+    const dir = tempDir();
+    const path = join(dir, 'x.lock');
+    const old = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+    writeFileSync(path, JSON.stringify({ pid: process.pid, kind: 'test', cwd: dir, startedAt: old }));
+    const lines: string[] = [];
+    const body = { pid: process.pid, kind: 'test' as const, cwd: dir, startedAt: new Date().toISOString() };
+    const release = await acquireHeavyLock(path, body, { pollMs: 10, maxWaitMs: 5_000, io: quietIo(lines) });
+    expect(lines).toEqual([]);
+    expect(JSON.parse(readFileSync(path, 'utf8')).startedAt).toBe(body.startedAt);
+    release();
+  });
+
+  it('a second waiter reclaiming a lock that turned live leaves the new holder in place', () => {
+    const dir = tempDir();
+    const path = join(dir, 'x.lock');
+    // The first waiter already reclaimed the stale lock and took it; the second still thinks it stale.
+    const live = { pid: process.pid, kind: 'test', cwd: dir, startedAt: new Date().toISOString() };
+    writeFileSync(path, JSON.stringify(live));
+    reclaimStale(path, Date.now(), 60 * 60_000);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(live);
+    expect(readdirSync(dir)).toEqual(['x.lock']);
+
+    writeFileSync(path, JSON.stringify({ ...live, pid: 2 ** 22 + 12345 }));
+    reclaimStale(path, Date.now(), 60 * 60_000);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('resolves a relative git common dir from git before 2.31', () => {
+    const cwd = tempDir();
+    const modern = heavyLockKey(cwd, (args) => (args.includes('--path-format=absolute') ? join(cwd, '.git') : undefined));
+    const old = heavyLockKey(cwd, (args) => (args.includes('--path-format=absolute') ? undefined : '.git'));
+    expect(old).toBe(modern);
+    expect(old).not.toBe(heavyLockKey(cwd, () => undefined));
+  });
+
+  it('shares one lock across two real worktrees of a repository, and not with another repository', () => {
+    const git = (cwd: string, ...args: string[]) => {
+      const out = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' });
+      expect(out.status, out.stderr).toBe(0);
+    };
+    const repo = tempDir();
+    git(repo, 'init', '-q');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+    const tree = join(tempDir(), 'wt');
+    git(repo, 'worktree', 'add', '-q', tree);
+    const other = tempDir();
+    git(other, 'init', '-q');
+    expect(heavyLockKey(tree)).toBe(heavyLockKey(repo));
+    expect(heavyLockKey(other)).not.toBe(heavyLockKey(repo));
   });
 });
