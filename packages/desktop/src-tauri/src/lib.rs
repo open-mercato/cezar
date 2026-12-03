@@ -1475,11 +1475,7 @@ fn spawn_sidecar(
     predecessor: Option<u32>,
     log: Arc<Mutex<VecDeque<String>>>,
 ) -> Result<Child, String> {
-    // Probe and launch the same version even if an updater swaps the current symlink.
-    #[cfg(target_os = "macos")]
-    let pinned_entry = entry.canonicalize().ok();
-    #[cfg(target_os = "macos")]
-    let entry = pinned_entry.as_deref().unwrap_or(entry);
+    // The updater uses the lexical entry in argv to recognize managed installs, including links.
     let args = sidecar_args(entry, port, project);
     let mut command = tool_command(&node_program(), &args.iter().map(String::as_str).collect::<Vec<_>>());
     command
@@ -1505,7 +1501,11 @@ fn spawn_sidecar(
     // cezar starts agents through this binary so macOS privacy prompts name the agent, not the
     // app (`disclaim.rs`). The cockpit server itself stays the app's own.
     #[cfg(target_os = "macos")]
-    disclaim::apply_sidecar_env(&mut command, pinned_entry.as_deref());
+    if let Ok(exe) = std::env::current_exe() {
+        command.env("CEZ_DISCLAIM_EXEC", exe).env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
+    } else {
+        command.env_remove("CEZAR_DISCLAIM_PROVIDER_EXEC");
+    }
     persist_sidecar_line(&format!("--- starting the cockpit: {} (port {port})", entry.display()));
     let mut child = command.spawn().map_err(|error| format!("could not start node: {error}"))?;
     persist_sidecar_line(&format!("--- cockpit process pid {}", child.id()));
@@ -2589,44 +2589,6 @@ mod tests {
         assert_eq!(marker(None), vec![(key, None)]);
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn sidecar_disclaim_preserves_compatible_launches_across_node_versions() {
-        let scratch = Scratch::new("disclaim rollout");
-        let entry = scratch.0.join("index.js");
-        let core = scratch.0.join("core");
-        std::fs::create_dir(&core).unwrap();
-        let capabilities = || {
-            let mut child = command("node");
-            child
-                .env("CEZ_DISCLAIM_EXEC", "/inherited/trampoline")
-                .env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
-            disclaim::apply_sidecar_env(&mut child, Some(&entry));
-            child.get_envs()
-                .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(|v| v.to_owned())))
-                .collect::<std::collections::BTreeMap<_, _>>()
-        };
-        let unavailable = capabilities();
-        assert_eq!(unavailable["CEZ_DISCLAIM_EXEC"], None);
-        assert_eq!(unavailable["CEZAR_DISCLAIM_PROVIDER_EXEC"], None);
-
-        let exe = Some(std::env::current_exe().unwrap().into_os_string());
-        std::fs::write(core.join("disclaim-spawn.js"),
-            "const flag = '--cez-disclaim-exec'; const exe = process.env.CEZ_DISCLAIM_EXEC;").unwrap();
-        let legacy = capabilities();
-        assert_eq!(legacy["CEZ_DISCLAIM_EXEC"], exe);
-        assert_eq!(legacy["CEZAR_DISCLAIM_PROVIDER_EXEC"], None);
-
-        std::fs::write(core.join("api-key-endpoint.js"), "export const ENDPOINT_KEY = 'CEZAR_ENDPOINT_API_KEY';").unwrap();
-        assert_eq!(capabilities(), unavailable);
-
-        let source = include_str!("../../../cezar/src/core/process-launch.ts");
-        std::fs::write(core.join("process-launch.js"), source).unwrap();
-        let available = capabilities();
-        assert_eq!(available["CEZ_DISCLAIM_EXEC"], exe);
-        assert_eq!(available["CEZAR_DISCLAIM_PROVIDER_EXEC"], Some("1".into()));
-    }
-
     fn url(raw: &str) -> url::Url {
         url::Url::parse(raw).unwrap()
     }
@@ -3221,47 +3183,77 @@ mod tests {
     #[ignore = "needs Node.js on PATH"]
     fn starts_a_sidecar_and_hears_its_health() {
         let scratch = Scratch::new("side car");
-        // `.cjs`: a temp dir can sit under a package.json that says "type": "module".
-        let entry = scratch.0.join("index.cjs");
-        #[cfg(target_os = "macos")]
-        {
-            let core = scratch.0.join("core");
-            std::fs::create_dir(&core).unwrap();
-            std::fs::write(core.join("disclaim-spawn.js"),
-                "const flag = '--cez-disclaim-exec'; const exe = process.env.CEZ_DISCLAIM_EXEC;").unwrap();
-            std::fs::write(core.join("api-key-endpoint.js"), "export const ENDPOINT_KEY = 'CEZAR_ENDPOINT_API_KEY';").unwrap();
-        }
-        std::fs::write(
-            &entry,
-            r#"const args = process.argv.slice(2);
+        let script = r#"const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
 const port = Number(args[args.indexOf('--port') + 1]);
-const hasManagedEnv = Object.keys(process.env).some((name) => {
+const project = args[args.indexOf('--repo') + 1];
+assert.equal(args[0], 'serve');
+assert.ok(args.includes('--no-open'));
+assert.equal(process.env.CEZ_DESKTOP, '1');
+assert.equal(process.env.CEZ_SUPERVISED, '1');
+assert.ok(Number(process.env.CEZ_SUPERVISOR_PID) > 0);
+assert.notEqual(process.cwd(), fs.realpathSync(project));
+assert.ok(!Object.keys(process.env).some((name) => {
   const key = name.toUpperCase();
   return key.startsWith('CEZAR_ENDPOINT_') || key === 'CEZAR_MANAGED_ANTHROPIC_KEY';
-});
-const hasUnsupportedTrampoline = process.platform === 'darwin'
-  && (process.env.CEZ_DISCLAIM_EXEC !== undefined || process.env.CEZAR_DISCLAIM_PROVIDER_EXEC !== undefined);
-const provider = require('node:child_process').spawnSync(process.execPath, [
-  '-e', "process.exit(process.env.CEZAR_ENDPOINT_API_KEY === 'synthetic-selected-key' ? 0 : 1)",
-], { env: { ...process.env, CEZAR_ENDPOINT_API_KEY: 'synthetic-selected-key' }, timeout: 5000 });
-const ok = !hasManagedEnv && !hasUnsupportedTrampoline && provider.status === 0
-  && args[0] === 'serve' && args.includes('--no-open') && process.env.CEZ_DESKTOP === '1'
-  && process.env.CEZ_SUPERVISED === '1' && Number(process.env.CEZ_SUPERVISOR_PID) > 0
-  && require('node:fs').realpathSync(args[args.indexOf('--repo') + 1]) === __dirname && process.cwd() !== __dirname;
+}), 'managed environment reached the sidecar');
+assert.ok(process.env.ANTHROPIC_AUTH_TOKEN !== 'synthetic-desktop-sidecar-token');
+let version = '9.9.9-test';
+if (process.platform === 'darwin') {
+  // The updater classifies the lexical argv entry, while Node loads the linked checkout's code.
+  assert.equal(process.argv[1], path.join(project, 'versions', 'current', 'node_modules', '@open-mercato', 'cezar', 'dist', 'index.js'));
+  assert.ok(path.isAbsolute(process.env.CEZ_DISCLAIM_EXEC || ''), 'generic trampoline missing');
+  assert.equal(process.env.CEZAR_DISCLAIM_PROVIDER_EXEC, '1', 'provider trampoline missing');
+  version = require('../package.json').version;
+} else {
+  assert.equal(fs.realpathSync(project), __dirname);
+}
 require('node:http').createServer((req, res) => {
-  res.writeHead(ok ? 200 : 500, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ version: '9.9.9-test' }));
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ version }));
 }).listen(port, '127.0.0.1');
-"#,
-        )
-        .unwrap();
+"#;
+        #[cfg(target_os = "macos")]
+        {
+            let versions = scratch.0.join("versions");
+            let checkout = scratch.0.join("checkout");
+            std::fs::create_dir_all(checkout.join("dist")).unwrap();
+            std::fs::create_dir(checkout.join("src")).unwrap();
+            std::fs::write(checkout.join("package.json"), r#"{"version":"9.9.9-test"}"#).unwrap();
+            std::fs::write(checkout.join("dist/index.js"), script).unwrap();
+            let version = "9.9.9+linked";
+            let scope = versions.join(version).join("node_modules/@open-mercato");
+            std::fs::create_dir_all(&scope).unwrap();
+            std::os::unix::fs::symlink(&checkout, scope.join("cezar")).unwrap();
+            let release = "9.9.8";
+            fake_npm(release)(&versions.join(release)).unwrap();
+            std::fs::write(entry_under(&versions.join(release)), script).unwrap();
+
+            for (id, expected) in [(version, "9.9.9-test"), (release, release)] {
+                activate(&versions, id).unwrap();
+                let entry = managed_entry(&versions).unwrap();
+                assert_sidecar_health(&entry, &scratch.0, expected);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            // `.cjs`: a temp dir can sit under a package.json that says "type": "module".
+            let entry = scratch.0.join("index.cjs");
+            std::fs::write(&entry, script).unwrap();
+            assert_sidecar_health(&entry, &scratch.0, "9.9.9-test");
+        }
+    }
+
+    fn assert_sidecar_health(entry: &Path, project: &Path, expected: &str) {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(VecDeque::new()));
-        let mut child = spawn_sidecar(&entry, port, Some(&scratch.0), None, log.clone()).expect("node starts");
+        let mut child = spawn_sidecar(entry, port, Some(project), None, log.clone()).expect("node starts");
         let version = wait_for_health(port, &mut child, Duration::from_secs(20));
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!(version.as_deref(), Some("9.9.9-test"), "sidecar output: {:?}", log.lock().unwrap());
+        assert_eq!(version.as_deref(), Some(expected), "sidecar output: {:?}", log.lock().unwrap());
     }
 
     fn log_lines(raw: &str) -> Vec<String> {
