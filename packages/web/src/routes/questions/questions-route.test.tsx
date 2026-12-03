@@ -720,16 +720,17 @@ describe('references on the Questions page (#2306)', () => {
 
 describe('a publishing question on the Questions page', () => {
   it('shows the drafts and answers with the kept subset', async () => {
-    data.open = [taskItem('ask_p', 'POST', { preview: { summary: 'Two bugs.', prUrl: 'https://github.com/o/r/pull/466', report: 'alpha/run1', items: [{ file: 'a.ts', line: 1, body: 'Bug one.' }, { file: 'b.ts', line: 2, body: 'Bug two.' }] } })]
+    data.open = [taskItem('ask_p', 'POST', { preview: { kind: 'review', summary: 'Two bugs.', body: 'Details inline.', prUrl: 'https://github.com/o/r/pull/466', report: 'alpha/run1', items: [{ file: 'a.ts', line: 1, body: 'Bug one.' }, { file: 'b.ts', line: 2, body: 'Bug two.' }] } })]
     renderPage()
     const group = await screen.findByRole('group', { name: 'POST' })
     const preview = group.querySelector('[data-slot="ask-preview"]')!
     expect(preview.textContent).toContain('Two bugs.')
     expect(within(preview as HTMLElement).getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe('https://github.com/o/r/pull/466/files')
     fireEvent.click(preview.querySelectorAll('[data-slot="ask-preview-keep"]')[0]!)
+    fireEvent.click(within(group).getByRole('checkbox', { name: 'Post review body' }))
     expect(within(group).queryByRole('button', { name: 'SQLite' })).toBeNull()
     fireEvent.click(within(group).getByRole('button', { name: 'Post selected' }))
-    await waitFor(() => expect(posts).toEqual([{ path: 'answer r:alpha:run1:ask_p', body: { text: 'POST: Post selected\nPost items: 2 · skip: 1 · state: comment' } }]))
+    await waitFor(() => expect(posts).toEqual([{ path: 'answer r:alpha:run1:ask_p', body: { text: 'POST: Post selected\nPost items: 2 · skip: 1 · state: comment · body: skip' } }]))
   })
 })
 

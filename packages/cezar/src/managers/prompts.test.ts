@@ -82,13 +82,15 @@ describe('managerSystemPrompt and publishing questions', () => {
     expect(prompt).toContain('cezar copies a relayed task card\'s "preview" onto yours');
     expect(prompt).toContain('"Post items: 1, 3 · skip: 2": only the kept items are posted');
     expect(prompt).toContain('give every item a short "id" or none of them, never only some');
-    expect(prompt).toContain('a trailing "· state: approve" (or comment, request-changes) is the review state the user picked');
-    expect(prompt).toContain('`cez-manager task say --from-message <id>` to send the original answer with its ID mapping');
+    expect(prompt).toContain('the field "· state: approve" (or comment, request-changes) is the review state the user picked');
+    expect(prompt).toContain('"· body: skip" omits all top-level text');
+    expect(prompt).toContain('`cez-manager task say --from-message <id>` to send the original answer verbatim, including its body choice, review state and any recovered-draft ID mapping');
   });
 
   it('answers a revise request with a new preview on the same card id, changing only what was asked', () => {
     const prompt = managerSystemPrompt(manager(''), []);
     expect(prompt).toContain('A message asking to revise the drafts of a card');
+    expect(prompt).toContain('"Review body (preview.body)" note. Forward the note verbatim to the drafting task');
     expect(prompt).toContain('ask again with CEZ:ASK on the SAME card id with the new "preview"');
     expect(prompt).toContain('change only what was asked');
   });

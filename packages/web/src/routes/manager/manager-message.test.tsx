@@ -467,7 +467,7 @@ describe('ManagerMessageRow', () => {
     it('a relayed publishing card shows the drafts, and its answer carries the kept subset', async () => {
       const ask = {
         questions: [{ header: '466 POST', question: 'How should the re-review drafts go on [[pr:alpha/466]]?', options: [{ label: 'Comment only (recommended)' }, { label: 'Don’t post' }] }],
-        preview: { kind: 'review' as const, summary: 'One bug, one nit.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Nit.', severity: 'nit' }] },
+        preview: { kind: 'review' as const, summary: 'One bug, one nit.', body: 'Details inline.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Nit.', severity: 'nit' }] },
       }
       renderMessage(assistantMessage(2, { text: 'Drafts ready.', ask }), vi.fn(), projects)
       const preview = document.querySelector('[data-slot="manager-ask"] [data-slot="ask-preview"]')!
@@ -477,7 +477,7 @@ describe('ManagerMessageRow', () => {
       vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
       fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
       await waitFor(() => expect(sent()).toHaveLength(1))
-      expect(JSON.parse(String((sent()[0]![1] as RequestInit).body)).text).toBe('466 POST: Post selected\nPost items: 1 · skip: 2 · state: comment')
+      expect(JSON.parse(String((sent()[0]![1] as RequestInit).body)).text).toBe('466 POST: Post selected\nPost items: 1 · skip: 2 · state: comment · body: keep')
     })
 
     it('resolves a bare #N against the only connected project, never a plain number', () => {

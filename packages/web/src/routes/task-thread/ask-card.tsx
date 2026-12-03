@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { previewItemIds, questionKey, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { hasReviewDraftBody, previewItemIds, questionKey, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -21,14 +21,15 @@ import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
 import { AskPreview } from './ask-preview'
-import { formatDraftSelection } from './draft-selection'
+import { formatDraftSelection, hasPublishDrafts } from './draft-selection'
 import { continueExistingPrRun } from '@/routes/new-view/pr-task-reuse'
-import { previewFingerprint, reviseRequest, usePreviewVersions, useReviseMark, writeReviseMark } from './publish-revise'
+import { previewFingerprint, REVIEW_BODY_DRAFT, reviseRequest, usePreviewVersions, useReviseMark, writeReviseMark } from './publish-revise'
 import { AskTextContext, PLAIN_ASK_TEXT } from './ask-text'
 import { ASK_MORE_INFO_ANSWER, AskAnswerSummary, askAnswerLines } from './ask-answer-summary'
 import {
   type AskQuestionAnswer,
   type AskSelections,
+  forgetAskDraftSelections,
   forgetAskSelections,
   readAskSelections,
   readAskSkipped,
@@ -96,7 +97,11 @@ function AskCardBody({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   // Answered — by Send or by a free-form reply in the composer — so the held picks are spent.
   useEffect(() => {
     if (ask.resolved) forgetAskSelections(run.id, ask)
-  }, [ask, run.id])
+    if (ask.resolved && ask.closed?.reason !== 'replaced') {
+      const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId
+      if (cardId) forgetAskDraftSelections(run.id, ask, `${run.id}:${cardId}`)
+    }
+  }, [ask, run.id, run.asks])
   // An answered card is a static summary — split so the delivery hook (two mutations and a
   // provider-status subscription) only mounts for a question that can still be answered.
   // Threads accumulate asks; every resolved one would otherwise carry live machinery for a
@@ -179,7 +184,7 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
         ownerId={run.id}
         delivery={delivery}
         asker={ask.fromWorkflow ? 'The workflow is asking' : 'The agent is asking'}
-        versionKey={`${run.id}:${cardId}`}
+        versionKey={cardId !== ask.id ? `${run.id}:${cardId}` : undefined}
         {...(projectId && !ask.fromWorkflow ? { revise: { askId: cardId, send: (text: string) => continueExistingPrRun(projectId, run.id, text) } } : {})}
       />
     </>
@@ -212,17 +217,18 @@ type AskFormProps = {
   /** The card's stable id across re-asks: its versions and its revise mark are kept under it. */
   versionKey?: string | undefined
   /** Ask the drafting task to revise the drafts; it re-asks on `askId` with a new preview. */
-  revise?: { askId: string; send: (text: string) => Promise<unknown> } | undefined
+  revise?: { askId: string; previousKey?: string | undefined; send: (text: string) => Promise<unknown> } | undefined
   /** Who revises, for the Revising… line ("the task", a task chip). */
   reviseTarget?: ReactNode
 }
 
 /**
- * The chips and their rules, whoever is asking: a task's agent, or a manager. Keyed by the drafts:
- * revised drafts are a fresh card, so a review state or a skip picked for the old ones never posts them.
+ * The chips and their rules, whoever is asking. A fresh preview remounts the form and reads the
+ * picks that still apply to this version.
  */
 export function AskForm(props: AskFormProps) {
-  return <AskFormBody key={props.ask.preview ? previewFingerprint(props.ask.preview) : 'plain'} {...props} />
+  const previewKey = props.ask.preview ? previewFingerprint(props.ask.preview) : 'plain'
+  return <AskFormBody key={`${props.ownerId}:${props.ask.id}:${previewKey}`} {...props} />
 }
 
 function AskFormBody({
@@ -240,7 +246,7 @@ function AskFormBody({
   const questions = ask.questions
   // A publishing card (a preview with drafts): fixed Post selected / Don't post and the review
   // state replace the task's own options, which only restated them.
-  const publish = Boolean(ask.preview?.items?.length) && questions.length === 1
+  const publish = hasPublishDrafts(ask.preview) && questions.length === 1
   // A review, or a card that recommends a state: a PR body or a comment has no Approve.
   const reviewState = publish && (ask.preview?.kind === 'review' || ask.preview?.recommendation !== undefined)
   // One-tap only when there is a single single-select question; every other
@@ -260,23 +266,31 @@ function AskFormBody({
   // A publishing card's drafts: every one is posted unless the user skips it. The skips are held
   // outside the card like the picks (#1247), so a remount never brings a skipped item back.
   const fingerprint = ask.preview ? previewFingerprint(ask.preview) : undefined
-  const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask, ask.preview))
+  const draftVersionKey = ask.preview?.kind === 'review' ? versionKey : undefined
+  const reviewBody = hasReviewDraftBody(ask.preview)
+  const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask, ask.preview, draftVersionKey))
   const kept: ReadonlySet<string> = new Set(ask.preview ? previewItemIds(ask.preview).filter((id) => !skipped.includes(id)) : [])
+  const bodyKept = !skipped.includes(REVIEW_BODY_DRAFT)
   const toggleKept = (id: string) => setSkipped((prev) => {
     const next = prev.includes(id) ? prev.filter((other) => other !== id) : [...prev, id]
-    writeAskSkipped(ownerId, ask, next, ask.preview)
+    writeAskSkipped(ownerId, ask, next, ask.preview, draftVersionKey)
     return next
   })
+  // Keep the selected state across a body-only rewrite. A new recommendation or revised inline
+  // drafts still get the existing fresh state.
+  const stateFingerprint = hasReviewDraftBody(ask.preview) ? previewFingerprint({ ...ask.preview, body: undefined }) : fingerprint
   const [state, setStateRaw] = useState<QuestionReviewState>(
-    () => (readAskState(ownerId, ask, fingerprint) as QuestionReviewState | undefined) ?? ask.preview?.recommendation?.state ?? 'comment',
+    () => readAskState(ownerId, ask, stateFingerprint, draftVersionKey) ?? ask.preview?.recommendation?.state ?? 'comment',
   )
   const setState = (next: QuestionReviewState) => {
-    writeAskState(ownerId, ask, next, fingerprint)
+    writeAskState(ownerId, ask, next, stateFingerprint, draftVersionKey)
     setStateRaw(next)
   }
   /** The answer, plus the kept subset when the card has drafts: only those are posted. */
   const withKept = (text: string, answers: readonly AskQuestionAnswer[]) => {
-    const selection = ask.preview && !onlyMoreInfo(answers) ? formatDraftSelection(ask.preview, kept) : undefined
+    const selection = ask.preview && !onlyMoreInfo(answers)
+      ? formatDraftSelection(ask.preview, kept, ask.preview.kind === 'review' && reviewState ? state : undefined, bodyKept ? 'keep' : 'skip')
+      : undefined
     return selection ? `${text}\n${selection}` : text
   }
 
@@ -302,7 +316,10 @@ function AskFormBody({
     setReviseError(undefined)
     void revise.send(reviseRequest({ askId: revise.askId, preview: ask.preview, notes }))
       .then(() => {
-        writeReviseMark(key, { at: new Date().toISOString(), from: fingerprint })
+        writeReviseMark(key, {
+          at: new Date().toISOString(), from: fingerprint, askId: revise.askId,
+          ...(revise.previousKey ? { previousKey: revise.previousKey } : {}),
+        })
         setNotes({})
         setReviseRound((round) => round + 1)
       })
@@ -312,7 +329,10 @@ function AskFormBody({
   // The mark goes only once the answer is delivered: a failed send keeps the card revising.
   const answer = async (text: string) => {
     const failed = await delivery.send(text)
-    if (publish && failed === undefined) writeReviseMark(key, undefined)
+    if (publish && failed === undefined) {
+      if (draftVersionKey) forgetAskDraftSelections(ownerId, ask, draftVersionKey)
+      writeReviseMark(key, undefined)
+    }
     return failed
   }
   const versionSwitch = publish && versions.length > 1 ? (
@@ -346,6 +366,7 @@ function AskFormBody({
           preview={ask.preview}
           kept={kept}
           onToggle={toggleKept}
+          bodyKept={bodyKept}
           disabled={delivery.isPending || blocked}
           fold={fold}
           header={versionSwitch}
@@ -372,10 +393,10 @@ function AskFormBody({
       state={state}
       onState={setState}
       keptCount={keptCount}
-      body={Boolean(ask.preview?.body?.trim())}
+      body={reviewBody ? bodyKept : Boolean(ask.preview?.body?.trim())}
       total={ask.preview?.items?.length ?? 0}
       disabled={delivery.isPending || blocked}
-      onPost={() => void answer(`${questions[0]!.header}: Post selected\n${formatDraftSelection(ask.preview!, kept, reviewState ? state : undefined)}`)}
+      onPost={() => void answer(`${questions[0]!.header}: Post selected\n${formatDraftSelection(ask.preview!, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip')}`)}
       onDecline={() => void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
     />
   ) : undefined
@@ -694,7 +715,7 @@ function PublishActions({ reviewState, state, onState, keptCount, body, total, d
   state: QuestionReviewState
   onState: (state: QuestionReviewState) => void
   keptCount: number
-  /** The preview has a body of its own: it posts even with every draft skipped. */
+  /** The selected content includes the body. */
   body: boolean
   total: number
   disabled: boolean

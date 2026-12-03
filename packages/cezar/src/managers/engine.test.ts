@@ -2366,22 +2366,31 @@ describe('ManagerEngine', () => {
 
       const reviewWithTwoDrafts = {
         ...reviewer,
-        graphState: { loops: {}, taken: [], outputs: { judge: { verdict: 'changes', summary: `${judge}\n\n### \`src/widget.ts:43\`\n> Check the saved count.` } } },
+        graphState: { loops: {}, taken: [], outputs: { judge: { verdict: 'changes', summary: JSON.stringify({
+          kind: 'review', body: 'Two findings in the widget.', items: [
+            { file: 'src/widget.ts', line: 42, body: 'Restore the saved widget before reading it.' },
+            { file: 'src/widget.ts', line: 43, body: 'Check the saved count.' },
+          ],
+        }) } } },
       } satisfies RunRecord;
 
       function partialApproval(recovered: QuestionPreview | undefined) {
-        expect(recovered).toMatchObject({ recoveredItems: true, report: 'alpha/r1' });
+        expect(recovered).toMatchObject({ recoveredItems: true, report: 'alpha/r1', body: 'Two findings in the widget.' });
         const [kept, skipped] = recovered!.items!;
-        const selection = formatPreviewKept(recovered!, [kept!.id!], 'approve')!;
+        const selection = formatPreviewKept(recovered!, [kept!.id!], 'approve', 'skip')!;
         const mapping = [
           'Match these selected IDs to the exact recovered drafts from task "alpha/r1". Use the original text for any excerpt.',
           `- ${kept!.id} → "src/widget.ts:42", body "Restore the saved widget before reading it."`,
           'Verify generated IDs against the stored drafts before posting. The ID is draft- followed by the first 32 hex characters of SHA-256 of UTF-8 JSON.stringify([file ?? null, line ?? null, body, hunk ?? null]). A trailing repeat number distinguishes identical copies. Other IDs name items in the stored draft. If an ID cannot be matched exactly, ask for a fresh preview before posting. Include this mapping and the Post items line if you hand off the posting.',
         ].join('\n');
-        return { answer: `Post 12: Post selected\n${mapping}\n${selection}`, mapping, selection, subset: { kept: [kept!.id], skipped: [skipped!.id], state: 'approve' } };
+        return { answer: `Post 12: Post selected\n${mapping}\n${selection}`, mapping, selection, subset: { kept: [kept!.id], skipped: [skipped!.id], state: 'approve', body: 'skip' } };
       }
 
-      it.each(['workspace', 'goal'])('task say forwards a recovered partial approval from a stored %s card', async (thread) => {
+      it.each([
+        { thread: 'workspace', mode: 'selection' },
+        { thread: 'goal', mode: 'selection' },
+        { thread: 'goal', mode: 'from-message' },
+      ])('task say forwards a recovered partial approval from a $thread card via $mode', async ({ thread, mode }) => {
         const goalsStore = new GoalsStore(() => {});
         const engine = makeEngine({ goalsStore, projects: async () => [{ ...connected, runs: () => [reviewWithTwoDrafts] }] });
         const id = await create(engine, 0);
@@ -2410,9 +2419,12 @@ describe('ManagerEngine', () => {
         await inbox.idle();
         expect(task.calls).toEqual([]);
 
-        // A manager can follow the system prompt and copy only the selection line to task say.
         const lead = 'Publish the selected findings.';
-        expect(await engine.taskMessage(id, { projectId: 'alpha', runId: 'r1', text: `${lead}\n${selection}` })).toMatchObject({ ok: true });
+        const forwarded = mode === 'from-message';
+        expect(await engine.taskMessage(id, {
+          projectId: 'alpha', runId: 'r1',
+          ...(forwarded ? { text: lead, fromMessage: 'last' } : { text: `${lead}\n${selection}` }),
+        })).toMatchObject({ ok: true });
         backend.open[0]?.finish();
         await settled(engine);
         inbox.dispose();
@@ -2420,7 +2432,11 @@ describe('ManagerEngine', () => {
         expect(deliveries).toHaveLength(1);
         const { text } = deliveries[0]!.body as { text: string };
         expect(parsePreviewKept(text)).toEqual(subset);
-        expect(text).toBe(`${lead}\n${mapping}\n${selection}`);
+        if (forwarded) {
+          expect(text).toBe(`${lead}\n\n--- The user's message, forwarded verbatim by the manager ---\n${answer}\n--- End of the forwarded message ---`);
+        } else {
+          expect(text).toBe(`${lead}\n${mapping}\n${selection}`);
+        }
       });
 
       it('direct relay delivers the entire recovered partial approval once', async () => {

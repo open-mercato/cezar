@@ -47,7 +47,7 @@ describe('withForwarded', () => {
 
 describe('withRecoveredDraftMapping', () => {
   const task = 'alpha/r1';
-  const selection = 'Post items: restore · skip: check · state: request-changes';
+  const selection = 'Post items: restore · skip: check · state: request-changes · body: skip';
   const approval = (body: string) => `Post: Post selected\nMatch these selected IDs to the exact recovered drafts from task "${task}". Use the original text for any excerpt.\n- restore → "src/widget.ts:42", body "${body}"\n${selection}`;
 
   it('keeps already-complete and task-authored answers verbatim', () => {
@@ -60,8 +60,10 @@ describe('withRecoveredDraftMapping', () => {
   it('only restores a matching selection for its source task', () => {
     const complete = approval('Restore the value.');
     const differentState = selection.replace('request-changes', 'comment');
+    const differentBody = selection.replace('body: skip', 'body: keep');
     expect(withRecoveredDraftMapping(selection, [complete], 'alpha/r2')).toBe(selection);
     expect(withRecoveredDraftMapping(differentState, [complete], task)).toBe(differentState);
+    expect(withRecoveredDraftMapping(differentBody, [complete], task)).toBe(differentBody);
     expect(withRecoveredDraftMapping(selection, [complete, approval('Keep the cached value.')], task)).toMatchObject({ status: 409 });
   });
 });

@@ -192,10 +192,11 @@ export function draftsState(input: { askedAt: string | undefined; run: { status:
 }
 
 /** The drafting task's own open card that carries the drafts: the round trip's answer. */
-export function arrivedCard(items: readonly QuestionItem[] | undefined, task: { projectId: string; runId: string } | undefined, askedSince?: string): QuestionItem | undefined {
+export function arrivedCard(items: readonly QuestionItem[] | undefined, task: { projectId: string; runId: string } | undefined, askedSince?: string, askId?: string): QuestionItem | undefined {
   if (!task || !items) return undefined
   return items.find((item) => item.source.kind === 'task' && item.source.projectId === task.projectId && item.source.runId === task.runId
-    && item.preview !== undefined && !item.closed && (askedSince === undefined || item.askedAt >= askedSince))
+    && item.preview !== undefined && !item.closed && (askedSince === undefined || item.askedAt >= askedSince)
+    && (askId === undefined || item.cardId === askId || item.key.endsWith(`:${askId}`)))
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))

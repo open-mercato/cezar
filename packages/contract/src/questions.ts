@@ -57,8 +57,8 @@ export type QuestionStale = z.infer<typeof questionStaleSchema>;
 /**
  * What a question that PUBLISHES something would publish (a GitHub review and its inline comments,
  * a comment, a PR body, a release note), shown in the card before the user picks. Optional: a card
- * without it renders as before. The user may skip single `items`; the answer then carries the kept
- * subset as one `Post items:` line (`formatPreviewKept`), and only that subset is published.
+ * without it renders as before. The `Post items:` line carries the kept subset and, for a review,
+ * whether to include a body.
  */
 export const QUESTION_PREVIEW_ITEMS_MAX = 50;
 export const questionPreviewItemIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
@@ -107,8 +107,16 @@ export const questionPreviewSchema = z.object({
 });
 export type QuestionPreview = z.infer<typeof questionPreviewSchema>;
 
-/** Any preview-shaped value: the helpers read only its items' ids. */
-type PreviewItemsShape = { readonly items?: ReadonlyArray<{ readonly id?: string | undefined; readonly body: string }> | undefined; readonly [key: string]: unknown };
+type PreviewItemsShape = {
+  readonly kind?: string | undefined;
+  readonly body?: string | undefined;
+  readonly items?: ReadonlyArray<{ readonly id?: string | undefined; readonly body: string }> | undefined;
+  readonly [key: string]: unknown;
+};
+
+export function hasReviewDraftBody(preview: Pick<PreviewItemsShape, 'kind' | 'body'> | undefined): preview is { kind: 'review'; body: string } {
+  return preview?.kind === 'review' && Boolean(preview.body?.trim());
+}
 
 /** Each item's id in the answer line: its own, else its 1-based position. */
 export function previewItemIds(preview: PreviewItemsShape): string[] {
@@ -116,29 +124,32 @@ export function previewItemIds(preview: PreviewItemsShape): string[] {
 }
 
 export const PREVIEW_KEPT_PREFIX = 'Post items:';
-const PREVIEW_KEPT_RE = /^Post items: (none|[A-Za-z0-9._, -]+?)(?: · skip: ([A-Za-z0-9._, -]+?))?(?: · state: (comment|approve|request-changes))?$/m;
+const PREVIEW_KEPT_RE = /^Post items: (none|[A-Za-z0-9._, -]+?)(?: · skip: ([A-Za-z0-9._, -]+?))?(?: · state: (comment|approve|request-changes))?(?: · body: (keep|skip))?$/m;
+export type QuestionReviewBodyChoice = 'keep' | 'skip';
 
 /**
- * The answer's kept-subset line, `Post items: 1, 3 · skip: 2`, plus ` · state: approve` when the
- * user picked the review state on the card. Undefined for a preview without items. Ids not in the
- * preview are ignored; the order is the preview's.
+ * The answer's kept-subset line. A review body gets its own choice even without inline items.
+ * Ids are listed in preview order, and unknown ids are ignored.
  */
-export function formatPreviewKept(preview: PreviewItemsShape, kept: Iterable<string>, state?: QuestionReviewState): string | undefined {
+export function formatPreviewKept(preview: PreviewItemsShape, kept: Iterable<string>, state?: QuestionReviewState, body: QuestionReviewBodyChoice = 'keep'): string | undefined {
   const ids = previewItemIds(preview);
-  if (ids.length === 0) return undefined;
+  const hasBody = hasReviewDraftBody(preview);
+  if (ids.length === 0 && !hasBody) return undefined;
+  const bodyChoice = preview.kind === 'review' ? (hasBody ? body : 'skip') : undefined;
   const keep = new Set(kept);
   const posted = ids.filter((id) => keep.has(id));
   const skipped = ids.filter((id) => !keep.has(id));
-  return `${PREVIEW_KEPT_PREFIX} ${posted.length > 0 ? posted.join(', ') : 'none'}${skipped.length > 0 ? ` · skip: ${skipped.join(', ')}` : ''}${state ? ` · state: ${state}` : ''}`;
+  return `${PREVIEW_KEPT_PREFIX} ${posted.length > 0 ? posted.join(', ') : 'none'}${skipped.length > 0 ? ` · skip: ${skipped.join(', ')}` : ''}${state ? ` · state: ${state}` : ''}${bodyChoice ? ` · body: ${bodyChoice}` : ''}`;
 }
 
 /** Read the kept subset (and the picked review state) back from an answer, or undefined without a `Post items:` line. */
-export function parsePreviewKept(answer: string): { kept: string[]; skipped: string[]; state?: QuestionReviewState } | undefined {
+export function parsePreviewKept(answer: string): { kept: string[]; skipped: string[]; state?: QuestionReviewState; body?: QuestionReviewBodyChoice } | undefined {
   const match = PREVIEW_KEPT_RE.exec(answer);
   if (!match) return undefined;
   const list = (value: string | undefined) => (value ?? '').split(',').map((id) => id.trim()).filter(Boolean);
   const state = match[3] as QuestionReviewState | undefined;
-  return { kept: match[1] === 'none' ? [] : list(match[1]), skipped: list(match[2]), ...(state ? { state } : {}) };
+  const body = match[4] as QuestionReviewBodyChoice | undefined;
+  return { kept: match[1] === 'none' ? [] : list(match[1]), skipped: list(match[2]), ...(state ? { state } : {}), ...(body ? { body } : {}) };
 }
 
 export const questionOptionSchema = z.object({ label: z.string(), description: z.string().optional() });
