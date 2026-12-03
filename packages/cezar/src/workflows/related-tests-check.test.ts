@@ -149,12 +149,25 @@ describe('built-in related-tests check', () => {
       mkdirSync(join(dir, 'docs/site/content'), { recursive: true });
       writeFileSync(join(dir, 'docs/site/content/widget.mdx'), '# Widget\n');
       writeFileSync(join(dir, 'docs/site/meta.json'), '{}\n');
-      writeFileSync(join(dir, 'CHANGELOG.md'), '# Changes\n');
       git('add', '.');
       git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'code and docs');
       const { output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest' });
       expect(output).toContain(`vitest-run --changed ${base} --passWithNoTests`);
       expect(output).not.toContain('whole suite');
+    }, 20_000);
+
+    it('runs the whole suite when a code diff also changes BACKWARD_COMPATIBILITY.md', async () => {
+      const base = repoWith('echo WHOLE-SUITE');
+      writeFileSync(join(dir, 'widget.ts'), 'export const widget = 1;\n');
+      writeFileSync(join(dir, 'BACKWARD_COMPATIBILITY.md'), '# Compatibility\n');
+      git('add', 'widget.ts', 'BACKWARD_COMPATIBILITY.md');
+      git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'code and compatibility doc');
+      const { code, output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest', CEZ_BIN: fakeBin() });
+      expect(code).toBe(0);
+      expect(output).toContain('changes files no import graph traces (BACKWARD_COMPATIBILITY.md)');
+      expect(output).toContain('HEAVY ["heavy","test","--","npm test"]');
+      expect(output).toContain('WHOLE-SUITE');
+      expect(output).not.toContain('--changed');
     }, 20_000);
 
     it('still runs the whole suite for a fixture or a .md inside packages/', async () => {

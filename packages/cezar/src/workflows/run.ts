@@ -2948,12 +2948,12 @@ export class RunManager {
    * Call once, before the server starts taking requests.
    */
   async recover(): Promise<void> {
+    // Before any agent spawns: its CEZ_INSTANCE_START tag needs this process's start token.
+    await primeInstanceTag();
     await this.lifecycle.reconcile();
     // A trial copy shows the real cockpit's live tasks as they were: resuming them would replay the
     // user's work on the mock agent and wake their managers (TRY-ON-MY-DATA.md).
     if (trialMode()) return;
-    // Before any agent spawns: its CEZ_INSTANCE_START tag needs this process's start token.
-    await primeInstanceTag();
     this.noteDeferredLostInRestart();
     const live = this.store
       .listRuns()
