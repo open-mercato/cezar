@@ -114,6 +114,7 @@ function serve(answers: Answers = {}) {
     orgSkillsRepos: [],
     systemPrompt: null,
     responseStyle: 'short',
+    workStyle: 'lean',
     composerDefaults: {
       autonomous: null,
       worktree: null,

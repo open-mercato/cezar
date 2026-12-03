@@ -11682,6 +11682,8 @@ export class RunManager {
       CEZ_STEP_ID: stepId,
       CEZ_ATTEMPT: String(run?.steps.find((step) => step.id === stepId)?.iterations ?? 1),
       CEZ_TEST_COMMAND_FILE: testCommandFile(this.dataDir, runId),
+      // So the built-in Run tests check can queue a full suite behind `cez heavy` (templates.ts).
+      CEZ_BIN: cezBinPath(),
     };
     if (this.projectId) {
       context.CEZ_PROJECT_ID = this.projectId;
@@ -11837,6 +11839,7 @@ export const CHECK_CONTEXT_VARS = [
   'CEZ_STEP_ID',
   'CEZ_ATTEMPT',
   'CEZ_TEST_COMMAND_FILE',
+  'CEZ_BIN',
   'CEZ_SHARED_CACHE_DIR',
   'CEZ_GITHUB_REPO',
   'CEZ_GITHUB_NUMBER',

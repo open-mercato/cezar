@@ -172,6 +172,7 @@ const WORKSPACE_CONFIG: WorkspaceConfigResponse = {
   orgSkillsRepos: [],
   systemPrompt: null,
   responseStyle: 'short',
+  workStyle: 'lean',
   composerDefaults: {
     autonomous: null,
     worktree: null,

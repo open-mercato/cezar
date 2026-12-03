@@ -62,6 +62,7 @@ function serve({
     orgSkillsRepos: [],
     systemPrompt: null,
     responseStyle: 'short',
+    workStyle: 'lean',
     composerDefaults: {
       autonomous: null,
       worktree: null,

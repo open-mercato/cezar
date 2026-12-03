@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FORMAT_BOUND_GLOBAL_HEADING, GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, RESPONSE_STYLE_HEADING, SHORT_RESPONSE_INSTRUCTION, instructSpec, readGlobalInstructions, readResponseStyle, withGlobalInstructions } from './global-instructions.ts';
+import { FORMAT_BOUND_GLOBAL_HEADING, GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, LEAN_WORK_INSTRUCTION, RESPONSE_STYLE_HEADING, SHORT_RESPONSE_INSTRUCTION, WORK_STYLE_HEADING, instructSpec, readGlobalInstructions, readResponseStyle, readWorkStyle, withGlobalInstructions } from './global-instructions.ts';
 import { AntigravityRunner } from './antigravity-runner.ts';
 import { ClaudeCliRunner } from './claude-cli-runner.ts';
 import { CodexAppServerRunner } from './codex-app-server-runner.ts';
@@ -78,7 +78,7 @@ describe('global instructions for every model call', () => {
     ['codex', CodexAppServerRunner],
     ['antigravity', AntigravityRunner],
   ] as const)('createRunner(%s) hands the runner a spec carrying them on run, start and resume', async (backend, Runner) => {
-    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, systemPrompt: RULE, responseStyle: 'native' }));
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, systemPrompt: RULE, responseStyle: 'native', workStyle: 'native' }));
     const run = vi.spyOn(Runner.prototype, 'run').mockResolvedValue({ text: '' } as never);
     const start = vi.spyOn(Runner.prototype, 'startSession').mockReturnValue({} as never);
     const runner = createRunner(backend);
@@ -89,6 +89,46 @@ describe('global instructions for every model call', () => {
     expect(start.mock.calls[0]![0].systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}`);
     expect(start.mock.calls[1]![0].systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}`);
     rmSync(workspaceConfigPath(), { force: true });
+  });
+});
+
+describe('lean work for every model call', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const configWith = (config: Record<string, unknown>): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-work-'));
+    dirs.push(dir);
+    const path = join(dir, 'config.json');
+    writeFileSync(path, JSON.stringify({ version: 1, ...config }));
+    return path;
+  };
+
+  it('defaults to lean when unset, unknown or unreadable', () => {
+    expect(readWorkStyle(configWith({}))).toBe('lean');
+    expect(readWorkStyle(configWith({ workStyle: 'heavy' }))).toBe('lean');
+    expect(readWorkStyle(join(tmpdir(), 'cez-no-such-dir', 'config.json'))).toBe('lean');
+    expect(readWorkStyle(configWith({ workStyle: 'native' }))).toBe('native');
+  });
+
+  it('lean: adds the block once, after the global rules and before the response style', () => {
+    const spec = instructSpec({ systemPrompt: 'Step prompt', userPrompt: 'x', cwd: '/' }, () => RULE, () => 'short', () => 'lean');
+    expect(spec.systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}\n\n---\n\nStep prompt\n\n---\n\n${LEAN_WORK_INSTRUCTION}\n\n---\n\n${SHORT_RESPONSE_INSTRUCTION}`);
+    expect(instructSpec(spec, () => RULE, () => 'short', () => 'lean').systemPrompt).toBe(spec.systemPrompt);
+    expect(LEAN_WORK_INSTRUCTION).toMatch(/test files that cover it, by path/);
+    expect(LEAN_WORK_INSTRUCTION).toMatch(/headless only/);
+    expect(LEAN_WORK_INSTRUCTION).toMatch(/node "\$CEZ_BIN" heavy typecheck --/);
+    expect(LEAN_WORK_INSTRUCTION).toMatch(/global rules and an explicit request in the task take precedence/);
+  });
+
+  it('native: adds nothing; a parsed helper or an opted-out spec never gets it', () => {
+    const spec = { systemPrompt: 'Step prompt', userPrompt: 'x', cwd: '/' };
+    expect(instructSpec(spec, () => undefined, () => 'native', () => 'native')).toBe(spec);
+    const helper = instructSpec({ systemPrompt: 'JSON only.', userPrompt: 'x', cwd: '/', globalInstructions: 'format-bound' }, () => undefined, () => 'short', () => 'lean');
+    expect(helper.systemPrompt).not.toContain(WORK_STYLE_HEADING);
+    const probe = { userPrompt: 'Reply with OK.', cwd: '/', globalInstructions: false as const };
+    expect(instructSpec(probe, () => undefined, () => 'short', () => 'lean')).toBe(probe);
   });
 });
 
@@ -114,17 +154,17 @@ describe('response style for every model call', () => {
   });
 
   it('short: adds the concise rule once, after the global rules', () => {
-    const spec = instructSpec({ systemPrompt: 'Step prompt', userPrompt: 'x', cwd: '/' }, () => RULE, () => 'short');
+    const spec = instructSpec({ systemPrompt: 'Step prompt', userPrompt: 'x', cwd: '/' }, () => RULE, () => 'short', () => 'native');
     expect(spec.systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}\n\n---\n\nStep prompt\n\n---\n\n${SHORT_RESPONSE_INSTRUCTION}`);
-    expect(instructSpec(spec, () => RULE, () => 'short').systemPrompt).toBe(spec.systemPrompt);
-    expect(instructSpec({ userPrompt: 'x', cwd: '/' }, () => undefined, () => 'short').systemPrompt).toBe(SHORT_RESPONSE_INSTRUCTION);
+    expect(instructSpec(spec, () => RULE, () => 'short', () => 'native').systemPrompt).toBe(spec.systemPrompt);
+    expect(instructSpec({ userPrompt: 'x', cwd: '/' }, () => undefined, () => 'short', () => 'native').systemPrompt).toBe(SHORT_RESPONSE_INSTRUCTION);
     expect(SHORT_RESPONSE_INSTRUCTION).toMatch(/Lead with the result/);
     expect(SHORT_RESPONSE_INSTRUCTION).toMatch(/Never drop error output, failing tests, security warnings/);
   });
 
   it('native: adds nothing', () => {
     const spec = { systemPrompt: 'Step prompt', userPrompt: 'x', cwd: '/' };
-    expect(instructSpec(spec, () => undefined, () => 'native')).toBe(spec);
+    expect(instructSpec(spec, () => undefined, () => 'native', () => 'native')).toBe(spec);
     expect(instructSpec(spec, () => RULE, () => 'native').systemPrompt).not.toContain(RESPONSE_STYLE_HEADING);
   });
 
@@ -139,7 +179,7 @@ describe('response style for every model call', () => {
     writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1 }));
     const start = vi.spyOn(ClaudeCliRunner.prototype, 'startSession').mockReturnValue({} as never);
     createRunner('claude').startSession({ systemPrompt: 'Manager prompt', userPrompt: 'x', cwd: tmpdir() }, () => undefined);
-    expect(start.mock.calls[0]![0].systemPrompt).toBe(`Manager prompt\n\n---\n\n${SHORT_RESPONSE_INSTRUCTION}`);
+    expect(start.mock.calls[0]![0].systemPrompt).toBe(`Manager prompt\n\n---\n\n${LEAN_WORK_INSTRUCTION}\n\n---\n\n${SHORT_RESPONSE_INSTRUCTION}`);
     rmSync(workspaceConfigPath(), { force: true });
   });
 });
