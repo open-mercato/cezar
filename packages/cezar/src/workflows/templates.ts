@@ -27,12 +27,20 @@ import type { WorkflowDef } from './types.ts';
  * task's diff base resolves (`$CEZ_DIFF_BASE`, `resolveTaskDiffBase`), the tests related to that diff
  * (`--changed` / `--changedSince`). Those follow imports only, so when the diff (committed or not) also
  * touches a file outside the import graph — a fixture, `.env.example`, a doc a test reads; anything
- * but JS/TS and stylesheets — or when no test relates, or there is no such mapping, the whole suite, queued behind `cez heavy` so parallel tasks of one repo never run it at
+ * but JS/TS, stylesheets and `UNTESTED_DOC_PATHS` — or when no test relates, or there is no such mapping, the whole suite, queued behind `cez heavy` so parallel tasks of one repo never run it at
  * once (`heavy-cli.ts`); plain `npm test` when `$CEZ_BIN` cannot load (`heavy --probe`).
  * Sourced in a subshell of the outer `bash -lc`, so profile functions such as nvm are there and the
  * profile is loaded once, never under errexit; `-eo pipefail` then makes a failing line or a failing
  * stage of `… | tail` fail the check.
  */
+/**
+ * Docs no test reads, so a diff touching them stays on the related tests instead of the whole suite:
+ * ERE fragments matched outside `packages/` only (a `.md` there may be a fixture or a read README).
+ */
+export const UNTESTED_DOC_PATHS = ['^\\.ai/specs/', '^docs/site/', '\\.mdx?$'];
+const UNTESTED_DOC_FILTER =
+  `awk '/^packages\\// || !/${UNTESTED_DOC_PATHS.map((re) => re.replaceAll('/', '\\/')).join('|')}/'`;
+
 export const RELATED_TESTS_COMMAND =
   'f="${CEZ_TEST_COMMAND_FILE:-}"; ' +
   'if [ -n "$f" ] && [ -f "$f" ] && grep -qvE \'^[[:space:]]*(#.*)?$\' "$f"; then ' +
@@ -44,7 +52,7 @@ export const RELATED_TESTS_COMMAND =
   'mb="${CEZ_DIFF_BASE:-}"; r="${CEZ_TEST_RUNNER:-}"; m=; nc=; ' +
   'if [ -n "$mb" ] && { [ "$r" = vitest ] || [ "$r" = jest ]; }; then m=1; ' +
   'nc="$( { git diff --name-only "$mb" -- 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | ' +
-  'grep -vE \'\\.[cm]?[jt]sx?$|\\.(vue|svelte|css|scss|sass|less)$\' | grep -v \'^$\' | head -n 3 | tr \'\\n\' \' \')"; fi; ' +
+  'grep -vE \'\\.[cm]?[jt]sx?$|\\.(vue|svelte|css|scss|sass|less)$\' | ' + UNTESTED_DOC_FILTER + ' | grep -v \'^$\' | head -n 3 | tr \'\\n\' \' \')"; fi; ' +
   'if [ -n "$m" ] && [ -n "$nc" ]; then ' +
   'full "The diff since $mb changes files no import graph traces (${nc% }): running the whole suite (npm test)."; ' +
   'elif [ -n "$m" ]; then ' +

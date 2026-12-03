@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -139,6 +139,33 @@ describe('built-in related-tests check', () => {
       expect(output).toContain(`The diff since ${base} changes files no import graph traces (.env.example): running the whole suite (npm test).`);
       expect(output).toContain('HEAVY ["heavy","test","--","npm test"]');
       expect(output).not.toContain('--changed');
+    }, 20_000);
+
+    it('keeps to the related tests when the diff also changes docs no test reads', async () => {
+      const base = repoWith('echo vitest-run');
+      writeFileSync(join(dir, 'widget.ts'), 'export const widget = 1;\n');
+      mkdirSync(join(dir, '.ai/specs'), { recursive: true });
+      writeFileSync(join(dir, '.ai/specs/2026-01-01-widget.md'), '# Widget\n');
+      mkdirSync(join(dir, 'docs/site/content'), { recursive: true });
+      writeFileSync(join(dir, 'docs/site/content/widget.mdx'), '# Widget\n');
+      writeFileSync(join(dir, 'docs/site/meta.json'), '{}\n');
+      writeFileSync(join(dir, 'CHANGELOG.md'), '# Changes\n');
+      git('add', '.');
+      git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'code and docs');
+      const { output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest' });
+      expect(output).toContain(`vitest-run --changed ${base} --passWithNoTests`);
+      expect(output).not.toContain('whole suite');
+    }, 20_000);
+
+    it('still runs the whole suite for a fixture or a .md inside packages/', async () => {
+      const base = repoWith('echo vitest-run');
+      writeFileSync(join(dir, 'widget.ts'), 'export const widget = 1;\n');
+      mkdirSync(join(dir, 'packages/acme/fixtures'), { recursive: true });
+      writeFileSync(join(dir, 'packages/acme/fixtures/widget.json'), '{}\n');
+      writeFileSync(join(dir, 'packages/acme/README.md'), '# Acme\n');
+      const { output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest', CEZ_BIN: fakeBin() });
+      expect(output).toContain('changes files no import graph traces (packages/acme/README.md packages/acme/fixtures/widget.json)');
+      expect(output).toContain('HEAVY ["heavy","test","--","npm test"]');
     }, 20_000);
 
     it('keeps to the related tests when the diff changes only code, committed or not', async () => {
