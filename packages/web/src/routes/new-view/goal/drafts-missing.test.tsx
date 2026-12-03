@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/routes/manager/manager-reference', () => ({ ManagerReferenceText: ({ text }: { text: string }) => text }))
 
-import { arrivedCard, draftingTask, DraftsMissing, draftsState, publishesBlind, safeQuestions, SHOW_DRAFTS_REQUEST } from './drafts-missing'
+import { arrivedCard, draftingTask, DraftsMissing, draftsCandidates, draftsState, knownDrafts, publishesBlind, safeQuestions, SHOW_DRAFTS_REQUEST } from './drafts-missing'
 
 afterEach(cleanup)
 
@@ -92,5 +92,30 @@ describe('the quiet drafts line', () => {
     rerender(<DraftsMissing phase="ended" task={task} onRequest={() => undefined} />)
     expect(screen.getByText(/stopped without sending them/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Ask again' })).toBeTruthy()
+  })
+})
+
+describe('knownDrafts', () => {
+  const blindCard = { id: 'post-466', about: [{ task: 'p/r1' }, { pr: 466 }], questions: [{ header: '466 POST', question: 'Post them?', options: [{ label: 'Post' }, { label: "Don't post" }] }] }
+  const preview = (summary: string) => ({ summary })
+
+  it('finds an earlier card’s drafts by card id, drafting task or pull request, the closest match first', () => {
+    const byPr = { questions: [], about: [{ pr: 466 }], preview: preview('by PR') }
+    const byTask = { questions: [], task: { projectId: 'p', runId: 'r1' }, preview: preview('by task') }
+    const byId = { questions: [], cardId: 'post-466', preview: preview('by id') }
+    expect(knownDrafts(blindCard, [byPr])).toEqual(preview('by PR'))
+    expect(knownDrafts(blindCard, [byTask, byPr])).toEqual(preview('by task'))
+    expect(knownDrafts(blindCard, [byId, byTask, byPr])).toEqual(preview('by id'))
+  })
+
+  it('ignores cards without drafts or about other work', () => {
+    expect(knownDrafts(blindCard, [{ questions: [], about: [{ pr: 466 }] }])).toBeUndefined()
+    expect(knownDrafts(blindCard, [{ questions: [], about: [{ pr: 7 }], task: { projectId: 'p', runId: 'r2' }, preview: preview('other') }])).toBeUndefined()
+  })
+
+  it('reads the Questions list and the workspace chat', () => {
+    const fromChat = { id: 'm', seq: 1, at: 't', kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: '', ask: { id: 'old', questions: [], about: [{ pr: 466 }], preview: preview('chat') } }
+    const candidates = draftsCandidates([], [fromChat as never])
+    expect(knownDrafts(blindCard, candidates)).toEqual(preview('chat'))
   })
 })

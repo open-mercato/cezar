@@ -59,7 +59,7 @@ const blind = {
   },
 } as unknown as Decision
 
-function renderLine() {
+function renderLine(decision: Decision = blind) {
   const onAnswerAsk = vi.fn(() => Promise.resolve())
   const onSkipAsk = vi.fn(() => Promise.resolve())
   const onSend = vi.fn(() => Promise.resolve())
@@ -69,7 +69,7 @@ function renderLine() {
       <MemoryRouter>
         {/* The rest of the view: a sidebar goal must stay reachable while the card waits. */}
         <button type="button" onClick={elsewhere}>Sidebar goal</button>
-        <GoalReplyLine decision={blind} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSkipAsk={onSkipAsk} onSend={onSend} />
+        <GoalReplyLine decision={decision} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSkipAsk={onSkipAsk} onSend={onSend} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -135,5 +135,66 @@ describe('a card asked without its drafts (#2616)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Comment only/ }))
     await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', expect.stringContaining('Comment only')))
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('[[task:p/r1]]')))
+  })
+})
+
+describe('drafts cezar already has', () => {
+  it('Show drafts shows an earlier card’s drafts at once, every item tickable, with no round trip', async () => {
+    // Asked before this card: not the re-asked answer, but the same task's drafts.
+    api.open = [{
+      key: 'r:p:r1:q1',
+      source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Re-review 466', status: 'waiting' },
+      askedAt: '2026-12-03T07:00:00.000Z',
+      older: false,
+      questions: [{ header: '466 POST', question: 'Post these?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+      preview: { summary: 'Two findings', items: [{ file: 'a.ts', line: 3, body: 'Check the null case', severity: 'nit' }, { body: 'Second' }] },
+    }]
+    const { onAnswerAsk } = renderLine()
+    expect(screen.getByText('Drafts not attached.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    expect(await screen.findByText('Two findings')).toBeTruthy()
+    expect(api.continueRun).not.toHaveBeenCalled()
+    expect(screen.queryByText('Drafts not attached.')).toBeNull()
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: /^Comment only/ }))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('Comment only')))
+  })
+})
+
+describe('a publish-review card with its preview (PR 5700)', () => {
+  const reviewed = {
+    ...blind,
+    id: 'm5700',
+    ask: {
+      id: 'pr-5700-final-post',
+      about: [{ pr: 5700 }],
+      preview: {
+        summary: 'APPROVE on 5700, with up to 3 non-blocking inline comments and no body text',
+        recommendation: { state: 'approve', reason: 'All five earlier points are fixed.' },
+        prUrl: 'https://github.com/acme/shop/pull/5700',
+        items: [
+          { file: 'src/DraftOrderRoute.php', line: 249, severity: 'non-blocking', body: 'Every `InvalidStateException` becomes a 400.' },
+          { file: 'src/draft.json', line: 1339, severity: 'non-blocking', body: 'Consider `draft-expired`.' },
+          { file: 'src/draft.json', line: 1364, severity: 'nit', body: 'Use `"const": "draft_confirm"`.' },
+        ],
+      },
+      questions: [{
+        header: '5700 post',
+        question: 'Approve [[pr:shop/5700]] with which inline comments (no body text)?',
+        options: [{ label: 'Approve with A, B, C (recommended)' }, { label: 'Approve, no comments' }, { label: "Don't post" }],
+      }],
+    },
+  } as unknown as Decision
+
+  it('shows the summary, the recommendation, each item with file:line and severity, tickable, and the PR link', () => {
+    const { view } = renderLine(reviewed)
+    expect(screen.queryByText('Drafts not attached.')).toBeNull()
+    expect(screen.getByText(/APPROVE on 5700/)).toBeTruthy()
+    expect(view.container.querySelector('[data-slot="ask-preview-recommendation"]')?.textContent).toMatch(/Recommended: Approve — All five earlier points are fixed/)
+    const where = [...view.container.querySelectorAll('[data-slot="ask-preview-where"]')].map((node) => node.textContent)
+    expect(where).toEqual(['src/DraftOrderRoute.php:249', 'src/draft.json:1339', 'src/draft.json:1364'])
+    expect([...view.container.querySelectorAll('[data-slot="ask-preview-severity"]')].map((node) => node.textContent)).toEqual(['non-blocking', 'non-blocking', 'nit'])
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+    expect(screen.getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe('https://github.com/acme/shop/pull/5700/files')
   })
 })

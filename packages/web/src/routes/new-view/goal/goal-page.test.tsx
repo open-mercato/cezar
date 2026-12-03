@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   mergeGoal: vi.fn(),
   moveTask: vi.fn(),
   moveToWorkspace: vi.fn(),
+  decisions: [] as unknown[],
 }))
 
 const goal = { id: 'g1', title: 'Ship it', status: 'active', kind: 'one-off', routineRefs: [], effectiveMergeProposals: 'card' } as unknown as GoalSummary
@@ -42,7 +43,7 @@ vi.mock('./goal-data', async (importOriginal) => ({
   useMoveGoalToWorkspace: () => ({ mutate: mocks.moveToWorkspace, isPending: false }),
   undoMoveGoal: vi.fn(),
 }))
-vi.mock('./goal-reply', () => ({ GoalReplyBox: () => null, isMergeDecision: () => false, useGoalDecisions: () => ({ decisions: [], merges: [] }) }))
+vi.mock('./goal-reply', () => ({ GoalReplyBox: () => null, isMergeDecision: () => false, useGoalDecisions: () => ({ decisions: mocks.decisions, merges: [] }) }))
 vi.mock('./goal-task-view', () => ({
   GoalTaskView: ({ otherGoals, onMoveToGoal }: { otherGoals?: Array<{ id: string; title: string }>; onMoveToGoal?: (id: string) => void }) => (
     <div>
@@ -61,6 +62,7 @@ import { GoalPage, MergeWaitsNote, useAnswered } from './goal-page'
 
 afterEach(() => {
   mocks.phone = true
+  mocks.decisions = []
   cleanup()
 })
 
@@ -221,5 +223,34 @@ describe('MergeWaitsNote', () => {
     expect(note.querySelector('[data-slot="pr-chip"]')?.textContent).toBe('#212')
     expect(note.textContent).toContain('Propose merge')
     expect(note.textContent).toContain('waits in the chat.')
+  })
+})
+
+describe('the question in the reply box', () => {
+  const question = (id: string, text: string, at: string) => ({
+    id, seq: 1, at, kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: `Words of ${id}.`,
+    ask: { questions: [{ header: 'Pick', question: text, options: [{ label: 'Yes' }, { label: 'No' }] }] },
+  })
+
+  it('is not repeated as an "Asked you" line above it; a later one waiting its turn keeps its line', () => {
+    mocks.phone = false
+    mocks.decisions = [question('q1', 'Ship the first one?', '2026-12-03T08:00:00.000Z'), question('q2', 'Ship the second one?', '2026-12-03T08:05:00.000Z')]
+    const manager = managerFixture({ id: 'ws' })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q1')
+    const asked = [...document.querySelectorAll('[data-slot="goal-asked"]')].map((node) => node.getAttribute('data-decision'))
+    expect(asked).toEqual(['q2'])
+    expect(screen.getAllByText('Ship the first one?')).toHaveLength(1)
+    // Its words stay in the stream, and links to it still land.
+    expect(screen.getByText('Words of q1.')).toBeTruthy()
+    expect(document.getElementById('decision-q1')).toBeTruthy()
   })
 })
