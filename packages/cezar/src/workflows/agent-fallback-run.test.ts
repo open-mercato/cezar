@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ENDPOINT_REVISION } from '../core/api-key-endpoint.ts';
 import { cezarHomeDir } from '../paths.ts';
 import { RunStore } from '../runs/store.ts';
 import { managerFallbackPolicy, putAgentFallbackPolicy, setManagerTaskAccountsLookup, type AgentFallbackPolicy } from '../workspace/agent-fallback.ts';
-import { saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
+import { applyEndpointAuth, recordApiKeyFailure, saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { loadAgentAccounts, mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager, setFallbackProviderCheck } from './run.ts';
@@ -1089,9 +1090,13 @@ describe('automatic agent fallback', () => {
       registerAccounts([held]);
       await mergeWriteAgentAccounts(({ accounts }) => { accounts.find(({ id }) => id === held)!.apiKeyAccount = true; });
       const endpoint = 'https://gateway.example.test';
-      await saveApiKeyAccount({ provider: 'claude', id: held, path: join(cezarHomeDir(), `claude-${held}`) }, {
-        endpoint, key: 'synthetic-queue-credential',
-      }, { endpoint, auth: 'bearer', state: reason, models: [] });
+      const account = { provider: 'claude' as const, id: held, path: join(cezarHomeDir(), `claude-${held}`) };
+      await saveApiKeyAccount(account, { endpoint, key: 'synthetic-queue-credential' }, {
+        endpoint, auth: 'bearer', state: 'connected', models: [],
+      });
+      const env: Record<string, string> = {};
+      await applyEndpointAuth(account, env);
+      await recordApiKeyFailure(account, env[ENDPOINT_REVISION]!, reason);
       setManagerTaskAccountsLookup(() => ({
         agents: [{ runner: 'claude', agentProfile: held, role: 'main' }],
         maxRunning: 1,

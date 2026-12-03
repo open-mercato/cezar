@@ -186,7 +186,7 @@ describe('API key session output', () => {
       .resolves.toEqual({ ...result, text: 'before [REDACTED] after' });
     expect(chunks()).toBe('before [REDACTED]');
     expect(chunks('tool', 'output')).toBe(prefix);
-    expect(ui.filter((event) => event.type === 'item.delta' && event.field === 'text').map((event) => event.delta))
+    expect(ui.flatMap((event) => event.type === 'item.delta' && event.field === 'text' ? [event.delta] : []))
       .toEqual(['before ', '[REDACTED]']);
   });
 
