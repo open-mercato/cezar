@@ -17,7 +17,7 @@ import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { hasPublishDrafts, normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
-import { reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { parseQuestionKey, reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -228,8 +228,8 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
   const questionList = useQuestions()
   const chat = useManagerChat(ownerId)
   const known = useMemo(
-    () => knownDraftsCard(ask, draftsCandidates(questionList.data?.open ?? [], chat.messages)),
-    [ask, questionList.data, chat.messages],
+    () => knownDraftsCard(ask, draftsCandidates(questionList.data?.open ?? [], chat.messages, ownerId)),
+    [ask, questionList.data, chat.messages, ownerId],
   )
   const [showKnown, setShowKnown] = useState(false)
   // Answered on the task's own card (it posts); the old card closes with that answer.
@@ -260,7 +260,8 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
             ownerId={ownerId}
             card={{ id: decision.id, questions: ask.questions, preview: known.preview }}
             task={known.task}
-            taskCard={known.taskCard}
+            taskCard={known.source?.kind === 'task' ? known.source.card : undefined}
+            draftMessageId={known.source?.kind === 'manager' ? known.source.messageId : undefined}
             reviseAskId={known.cardId}
             onAnswerAsk={answerDecision}
             onAskManager={onAskManager}
@@ -324,7 +325,7 @@ type ShownCard = { id?: string | undefined; key?: string; cardId?: string | unde
  * (the manager when none is named); its re-asked card with the new drafts
  * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
-function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAnswerAsk, onAskManager }: {
+function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager }: {
   decision: Assistant
   ownerId: string
   /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
@@ -332,6 +333,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
   task: TaskRef | undefined
   /** The task's own open card being shown: an answer settles it and closes the decision. */
   taskCard?: QuestionItem | undefined
+  draftMessageId?: string | undefined
   /** The card id the drafting task re-asks on, when it is not the shown card's own. */
   reviseAskId?: string | undefined
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
@@ -357,7 +359,9 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
         const receipt = decision.reviewPublishReceipt
         const replaceAttemptId = receipt?.status === 'failed' && receipt.retryable ? receipt.attemptId : undefined
         await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, {
-          operation: 'submit', answer: text, ...(preview ? { preview } : {}), ...(via ? { taskQuestionKey: via.key } : {}),
+          operation: 'submit', answer: text, ...(preview ? { preview } : {}),
+          ...(via?.source.kind === 'task' && parseQuestionKey(via.key)?.kind === 'task' ? { taskQuestionKey: via.key } : {}),
+          ...(!via && draftMessageId ? { draftMessageId } : {}),
           ...(replaceAttemptId ? { replaceAttemptId } : {}),
         })
       } else if (via && task) {

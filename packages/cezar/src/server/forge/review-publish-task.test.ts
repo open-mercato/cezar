@@ -51,7 +51,8 @@ function fixture() {
   store.updateRun(run.id, { status: 'done', enforceReadOnly: true, graphState: { loops: {}, taken: [], outputs: { checkout: { number: 42, head } } } });
   store.flush({ throwOnError: true });
   const task = { root: dir, dataDir, run };
-  const authorized = vi.fn(async () => true);
+  const approved = vi.fn(() => true);
+  const authorized = vi.fn(async () => approved);
   let state = 'PENDING';
   let threadResolved = false;
   let threadHead = head;
@@ -83,7 +84,7 @@ function fixture() {
     })),
   }));
   return {
-    task, authorized, request, threads,
+    task, authorized, approved, request, threads,
     posting: createReviewPublishTask(request, threads),
     posts: () => request.mock.calls.filter(([, method, path, body]) =>
       method === 'POST' && !(path === 'graphql' && (body as { query: string }).query.startsWith('query'))),
@@ -187,10 +188,10 @@ describe('user-approved review posting action', () => {
   });
 
   it.each(['withdrawn', 'head moved'] as const)('checks the exact approval and target after pending creation (%s)', async (change) => {
-    const { task, authorized, posting, posts, request, confirmed } = fixture();
+    const { task, authorized, approved, posting, posts, request, confirmed } = fixture();
     const fallback = request.getMockImplementation()!;
     request.mockImplementation((...args) => {
-      if (args[1] === 'POST' && args[2] === `${endpoint}/reviews` && change === 'withdrawn') authorized.mockResolvedValue(false);
+      if (args[1] === 'POST' && args[2] === `${endpoint}/reviews` && change === 'withdrawn') approved.mockReturnValue(false);
       if (args[1] === 'GET' && args[2] === endpoint && change === 'head moved' && posts().length) {
         return Promise.resolve(JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: 'b'.repeat(40) } }));
       }
@@ -205,13 +206,13 @@ describe('user-approved review posting action', () => {
   });
 
   it.each(['withdrawn', 'head moved'] as const)('rechecks authority and target before each selected thread write (%s)', async (change) => {
-    const { task, authorized, posting, posts, request } = fixture();
+    const { task, authorized, approved, posting, posts, request } = fixture();
     const another = 'PRRT_unselected';
     const selected = { ...approval, answer: approval.answer.replace(JSON.stringify([threadId]), JSON.stringify([threadId, another])) };
     const fallback = request.getMockImplementation()!;
     request.mockImplementation((...args) => {
       if (args[2] === 'graphql' && (args[3] as { variables: { id: string } }).variables.id === threadId && change === 'withdrawn') {
-        authorized.mockResolvedValue(false);
+        approved.mockReturnValue(false);
       }
       if (args[1] === 'GET' && args[2] === endpoint && change === 'head moved' && posts().length === 3) {
         return Promise.resolve(JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: 'b'.repeat(40) } }));
@@ -224,26 +225,76 @@ describe('user-approved review posting action', () => {
     expect(posts()).toHaveLength(3);
   });
 
-  it.each(['legacy', 'quoted'] as const)('posts an exact selected comment with ID none (%s)', async (wire) => {
+  it.each(['direct create', 'pending submission', 'selected thread'] as const)(
+    'reads the live head after awaited local preparation for %s',
+    async (stage) => {
+      const { task, approved, authorized, posting, posts, request } = fixture();
+      const before = { 'direct create': 0, 'pending submission': 1, 'selected thread': 2 }[stage];
+      let liveHead = head;
+      authorized.mockImplementation(async () => {
+        await Promise.resolve();
+        if (posts().length === before) liveHead = 'b'.repeat(40);
+        return approved;
+      });
+      const fallback = request.getMockImplementation()!;
+      request.mockImplementation((...args) => args[1] === 'GET' && args[2] === endpoint
+        ? Promise.resolve(JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: liveHead } }))
+        : fallback(...args));
+      const direct = { ...approval, receipt: { ...approval.receipt, action: 'approve' as const }, answer: 'Publish: Post selected\nPost items: one · state: approve · body: skip' };
+      const result = await posting.run(task, stage === 'direct create' ? direct : approval, authorized);
+      if (stage === 'direct create') expect(result).toMatchObject({ retryable: true, error: expect.stringContaining('head changed') });
+      if (stage === 'pending submission') expect(result).toMatchObject({ retryable: false, forgeReviewId: 88, error: expect.stringContaining('head changed') });
+      if (stage === 'selected thread') expect(result).toMatchObject({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
+      expect(posts()).toHaveLength(before);
+    },
+  );
+
+  it.each(['direct create', 'pending submission', 'selected thread'] as const)(
+    'checks current authority synchronously after the live head read for %s',
+    async (stage) => {
+      const { task, approved, authorized, posting, posts, request } = fixture();
+      const before = { 'direct create': 0, 'pending submission': 1, 'selected thread': 2 }[stage];
+      const fallback = request.getMockImplementation()!;
+      request.mockImplementation(async (...args) => {
+        if (args[1] === 'GET' && args[2] === endpoint && posts().length === before) {
+          await Promise.resolve();
+          // The exact linked ask closed while the forge read was outstanding.
+          approved.mockReturnValue(false);
+        }
+        return fallback(...args);
+      });
+      const direct = { ...approval, receipt: { ...approval.receipt, action: 'approve' as const }, answer: 'Publish: Post selected\nPost items: one · state: approve · body: skip' };
+      const result = await posting.run(task, stage === 'direct create' ? direct : approval, authorized);
+      if (stage === 'direct create') expect(result).toMatchObject({ retryable: true, error: expect.stringContaining('no longer active') });
+      if (stage === 'pending submission') expect(result).toMatchObject({ retryable: false, forgeReviewId: 88, error: expect.stringContaining('no longer active') });
+      if (stage === 'selected thread') expect(result).toMatchObject({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
+      expect(posts()).toHaveLength(before);
+    },
+  );
+
+  it.each(['bare', 'quoted', 'multi-ID'] as const)('sends the exact empty or explicit none payload (%s)', async (wire) => {
     const { task, authorized, posting, posts, request } = fixture();
-    const preview = { ...approval.preview, items: [
-      { id: 'none', file: 'sample.ts', line: 9, side: 'LEFT' as const, body: 'Original legacy draft.' },
-      ...approval.preview.items!.slice(1),
-    ] };
-    const selection = formatPreviewKept(preview, ['none'], 'approve', 'skip')!;
-    const answer = `Publish: Post selected\nReview draft edits: [{"id":"none","body":"Edited legacy draft."}]\n${wire === 'legacy' ? selection.replace('"none"', 'none') : selection}`;
-    const chosen = { receipt: { ...approval.receipt, action: 'approve' as const }, preview, answer };
+    const item = { id: 'none', file: 'sample.ts', line: 9, side: 'LEFT' as const, body: 'Original legacy draft.' };
+    const other = { id: 'other', file: 'sample.ts', line: 19, body: 'Other draft.' };
+    const preview = { ...approval.preview, items: wire === 'multi-ID' ? [item, other] : [item] };
+    const ids = wire === 'bare' ? 'none' : wire === 'quoted' ? '"none"' : 'none, other';
+    const selection = `Post items: ${ids} · state: approve · body: skip`;
+    const answer = `Publish: Post selected\nReview draft edits: [{"id":"none","body":"Edited legacy draft."}]\n${selection}`;
+    const chosen = { receipt: { ...approval.receipt, action: 'approve' as const, commentCount: preview.items.length - Number(wire === 'bare') }, preview, answer };
     const fallback = request.getMockImplementation()!;
     request.mockImplementation((...args) => args[2] === `${endpoint}/reviews/88`
       ? Promise.resolve(JSON.stringify({ id: 88, state: 'APPROVED', submitted_at: startedAt, commit_id: head, html_url: reviewUrl }))
       : fallback(...args));
-    expect(await posting.run(task, chosen, authorized)).toMatchObject({ reviewUrl });
+    expect((await posting.run(task, chosen, authorized))).toMatchObject({ reviewUrl });
+    const comments = [
+      { path: 'sample.ts', line: 9, side: 'LEFT', body: 'Edited legacy draft.' },
+      { path: 'sample.ts', line: 19, side: 'RIGHT', body: 'Other draft.' },
+    ];
     expect(posts()[0]?.[3]).toEqual({
-      commit_id: head, event: 'APPROVE', comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Edited legacy draft.' }],
+      commit_id: head, event: 'APPROVE', ...(wire === 'bare' ? {} : { comments: comments.slice(0, preview.items.length) }),
     });
-    expect(selection).toContain('Post items: "none"');
-    const empty = formatPreviewKept(preview, [], 'approve', 'skip')!;
-    expect(parsePreviewKept(empty, preview)?.kept).toEqual([]);
+    expect(formatPreviewKept(preview, ['none'], 'approve', 'skip')).toContain('Post items: "none"');
+    expect(parsePreviewKept(formatPreviewKept(preview, [], 'approve', 'skip')!)?.kept).toEqual([]);
   });
 
   it('refuses another repository, reviewed head or thread ID before any write', async () => {

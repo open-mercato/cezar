@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/routes/manager/manager-reference', () => ({ ManagerReferenceText: ({ text }: { text: string }) => text }))
 
-import { arrivedCard, draftingTask, DraftsMissing, draftsCandidates, draftsState, knownDrafts, publishesBlind, RESEND_DRAFTS_REQUEST, safeQuestions } from './drafts-missing'
+import { arrivedCard, draftingTask, DraftsMissing, draftsCandidates, draftsState, knownDrafts, knownDraftsCard, publishesBlind, RESEND_DRAFTS_REQUEST, safeQuestions } from './drafts-missing'
 
 afterEach(cleanup)
 
@@ -118,6 +118,20 @@ describe('knownDrafts', () => {
   it('ignores cards without drafts or about other work', () => {
     expect(knownDrafts(blindCard, [{ questions: [], about: [{ pr: 466 }], open: true }])).toBeUndefined()
     expect(knownDrafts(blindCard, [{ questions: [], about: [{ pr: 7 }], task: { projectId: 'p', runId: 'r2' }, preview: preview('other'), open: true }])).toBeUndefined()
+  })
+
+  it('tags manager report and real task drafts without mixing their question keys', () => {
+    const common = {
+      questions: [], older: false, askedAt: '2026-12-03T10:01:00Z',
+      preview: { kind: 'review' as const, report: 'p/r1', prUrl: 'https://github.com/fixture-owner/review-fixture/pull/466', reviewHeadSha: 'a'.repeat(40) },
+    }
+    const manager = { ...common, key: 'm:ws:donor', source: { kind: 'manager' as const, managerId: 'ws', name: 'Manager' } }
+    const task = { ...common, key: 'r:p:r1:original', source: { kind: 'task' as const, projectId: 'p', runId: 'r1', title: 'Review', status: 'waiting' } }
+    expect(knownDraftsCard(blindCard, draftsCandidates([manager], [], 'ws'))).toMatchObject({
+      preview: common.preview, task: { projectId: 'p', runId: 'r1' }, source: { kind: 'manager', messageId: 'donor' },
+    })
+    expect(knownDraftsCard(blindCard, draftsCandidates([manager], [], 'other'))).toBeUndefined()
+    expect(knownDraftsCard(blindCard, draftsCandidates([task], [], 'ws'))?.source).toEqual({ kind: 'task', card: task })
   })
 
   it('reads the Questions list and the workspace chat, open cards only', () => {

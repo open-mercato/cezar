@@ -2490,7 +2490,8 @@ export class ManagerEngine {
       && !message.ask.about?.some((ref) => 'task' in ref && ref.ask);
     const needsDrafts = (message: ManagerMessage): message is AskMessage =>
       (openAsk(message) && !message.streaming && (taskDraftReference(message.ask) !== undefined
-        || (isReviewPreview(message.ask.preview) && !message.ask.preview?.reviewHeadSha))) || expiredReport(message);
+        || (isReviewPreview(message.ask.preview)
+          && (!message.ask.preview?.reviewHeadSha || !message.ask.preview.report || !message.ask.preview.prUrl)))) || expiredReport(message);
     if (!manager || !messages.some(needsDrafts)) return [...messages];
     try {
       const sources = draftsSources(await this.sources(manager));

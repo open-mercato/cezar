@@ -155,13 +155,13 @@ export function parseReviewDraftEdits(answer: string) {
 
 
 /** Match the explicit review controls. Revisions and free-form replies keep their normal path. */
-export function reviewPublishChoice(answer: string, preview?: PreviewItemsShape) {
+export function reviewPublishChoice(answer: string) {
   const first = answer.split('\n', 1)[0] ?? '';
   if (first.endsWith(`: ${REVIEW_DISCARD_ANSWER}`)) {
     return answer === first ? { action: 'discard' as const } : undefined;
   }
   if (!first.endsWith(': Post selected') || answer.split('\n').filter((line) => line.startsWith(PREVIEW_KEPT_PREFIX)).length !== 1) return undefined;
-  const selection = parsePreviewKept(answer, preview);
+  const selection = parsePreviewKept(answer);
   return selection?.state ? { action: selection.state, selection } : undefined;
 }
 
@@ -241,23 +241,15 @@ export function formatPreviewKept(preview: PreviewItemsShape, kept: Iterable<str
 }
 
 /** Read the kept subset (and the picked review state) back from an answer, or undefined without a `Post items:` line. */
-export function parsePreviewKept(answer: string, preview?: PreviewItemsShape): { kept: string[]; skipped: string[]; state?: QuestionReviewState; body?: QuestionReviewBodyChoice } | undefined {
+export function parsePreviewKept(answer: string): { kept: string[]; skipped: string[]; state?: QuestionReviewState; body?: QuestionReviewBodyChoice } | undefined {
   const match = PREVIEW_KEPT_RE.exec(answer);
   if (!match) return undefined;
   const list = (value: string | undefined) => (value ?? '').split(',').map((id) => id.trim()).filter(Boolean);
   const state = match[3] as QuestionReviewState | undefined;
   const body = match[4] as QuestionReviewBodyChoice | undefined;
   const skipped = list(match[2]);
-  let kept = match[1] === '"none"' ? ['none'] : match[1] === 'none' ? [] : list(match[1]);
-  // Older cards used "none" for both forms. Their skipped IDs contain the full complement.
-  if (match[1] === 'none' && preview) {
-    const ids = previewItemIds(preview);
-    if (ids.includes('none') && !skipped.includes('none')) {
-      const expected = ids.filter((id) => id !== 'none');
-      if (skipped.length !== expected.length || expected.some((id) => !skipped.includes(id))) return undefined;
-      kept = ['none'];
-    }
-  }
+  // The documented bare sentinel always means empty. A sole item named none must be quoted.
+  const kept = match[1] === '"none"' ? ['none'] : match[1] === 'none' ? [] : list(match[1]);
   if (kept.some((id) => skipped.includes(id))) return undefined;
   return { kept, skipped, ...(state ? { state } : {}), ...(body ? { body } : {}) };
 }

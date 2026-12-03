@@ -307,6 +307,8 @@ export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
     // Keep the entire approved answer, including its recovered ID mapping and any edit line.
     answer: z.string().min(1).max(100_000),
     taskQuestionKey: z.string().min(3).max(400).optional(),
+    // An open workspace-manager card that supplied the displayed draft in a goal.
+    draftMessageId: boundedId.optional(),
     replaceAttemptId: z.uuid().optional(),
     preview: questionPreviewSchema.optional(),
   }),

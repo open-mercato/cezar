@@ -305,11 +305,24 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       return current(found.ctx, found.runId, found.requestId);
     },
 
-    async close(key, closed) {
+    async close(key, closed, options) {
       const found = await resolve(key);
       if ('ok' in found) return found;
-      if (!found.ask.closed) found.ctx.store.closeTaskAsks(found.runId, (ask) => ask.requestId === found.requestId, closed);
-      return current(found.ctx, found.runId, found.requestId);
+      const { ctx, run, runId, requestId } = found;
+      if (!found.ask.closed) ctx.store.closeTaskAsks(runId, (ask) => ask.requestId === requestId, closed);
+      if (options?.durable) {
+        try {
+          // A prior call may have closed the in-memory ask but failed to save it.
+          ctx.store.flush({ throwOnError: true });
+          const saved = readRunIndexFromDisk(ctx.dataDir).find((row) => row.id === runId && row.createdAt === run.createdAt);
+          if (!saved?.asks?.some((ask) => ask.requestId === requestId && ask.closed)) {
+            return { ok: false, status: 409, error: 'The exact task question closure could not be confirmed on disk.' };
+          }
+        } catch {
+          return { ok: false, status: 409, error: 'Could not save the task question closure. Check it again.' };
+        }
+      }
+      return current(ctx, runId, requestId);
     },
 
     onChange(listener) {

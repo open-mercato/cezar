@@ -17,6 +17,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { parsePrUrl } from '../workflows/pr-checkout.ts';
 import type { QuestionResult } from '../questions/types.ts';
+import { taskDraftReference } from '../runs/task-drafts.ts';
 import { openAsk } from './questions.ts';
 
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
@@ -211,13 +212,13 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
   }
 
   async function submit(scope: Scope, input: Extract<GoalReviewReceiptInput, { operation: 'submit' }>, authorize?: AuthorizeReview): Promise<Reply> {
-    const { answer, taskQuestionKey } = input;
+    const { answer, taskQuestionKey, draftMessageId } = input;
     const goalMessage = scope.goalId ? deps.goalMessage({ ...scope, goalId: scope.goalId }) : undefined;
     const workspace = !goalMessage || (goalMessage.kind === 'assistant' && goalMessage.reviewPublishReceipt?.workspace === true);
     const source = goalMessage ?? deps.workspaceMessage(scope);
     if (!source || source.kind !== 'assistant' || !source.ask) return { error: 'Review question not found.', status: 404 };
-    const requestedChoice = reviewPublishChoice(answer);
-    if (!requestedChoice) return { error: 'Use the review card’s post or discard controls.', status: 409 };
+    const choice = reviewPublishChoice(answer);
+    if (!choice) return { error: 'Use the review card’s post or discard controls.', status: 409 };
     const decorated = await deps.decorate(scope.managerId, source);
     const ask = decorated.ask ?? source.ask;
     const linkedRefs = (ask.about ?? []).flatMap((ref) => 'task' in ref && ref.ask ? [{ task: ref.task, ask: ref.ask }] : []);
@@ -230,6 +231,9 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       return linked && key?.kind === 'task' && linked.task === `${key.projectId}/${key.runId}`
         && (linked.ask === item.cardId || linked.ask === key.requestId);
     };
+    if (taskQuestionKey && (draftMessageId || parseQuestionKey(taskQuestionKey)?.kind !== 'task')) {
+      return { error: 'The submitted review source is not a task question.', status: 409 };
+    }
     const candidate = taskQuestionKey || linked ? (await deps.taskQuestions(scope.managerId)).find((item) =>
       !item.closed && taskRefMatches(ask, item) && (taskQuestionKey ? item.key === taskQuestionKey : matchesLinked(item)),
     ) : undefined;
@@ -240,11 +244,28 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       && !(deps.confirmSuccessor ? await deps.confirmSuccessor(scope, linked.task, linked.ask, candidate.key, source.at) : matchesLinked(candidate))) {
       return { error: 'The selected task question is not the linked review or its confirmed replacement.', status: 409 };
     }
-    const rawPreview = !input.replaceAttemptId && taskQuestionKey && candidate ? candidate.preview : ask.preview ?? candidate?.preview;
+    const donorScope = draftMessageId ? { managerId: scope.managerId, messageId: draftMessageId } : undefined;
+    const donor = donorScope && deps.workspaceMessage(donorScope);
+    let borrowed: QuestionPreview | undefined;
+    if (donorScope) {
+      // Only a blind goal card can borrow an open workspace ask. Its task is already known
+      // server-side. The client supplies a message reference and the bytes it saw as evidence.
+      const draftTask = taskDraftReference(source.ask);
+      if (!scope.goalId || !draftTask || input.replaceAttemptId || !donor || !openAsk(donor) || donor.streaming) {
+        return { error: 'The workspace review draft is no longer available.', status: 409 };
+      }
+      borrowed = (await deps.decorate(scope.managerId, donor)).ask?.preview;
+      const report = `${draftTask.projectId}/${draftTask.runId}`;
+      if (borrowed?.report !== report || !borrowed.prUrl || !borrowed.reviewHeadSha) {
+        return { error: 'The workspace review draft could not be verified against this task.', status: 409 };
+      }
+      if (linked && (!candidate?.preview || !exactDraft(candidate.preview, borrowed))) {
+        return { error: 'The workspace draft does not match the linked task question.', status: 409 };
+      }
+    }
+    const rawPreview = borrowed ?? (!input.replaceAttemptId && taskQuestionKey && candidate ? candidate.preview : ask.preview ?? candidate?.preview);
     const preview = rawPreview?.kind === undefined && rawPreview?.recommendation?.state ? { ...rawPreview, kind: 'review' as const } : rawPreview;
     if (preview?.kind !== 'review') return { error: 'The review draft is no longer available.', status: 409 };
-    const choice = reviewPublishChoice(answer, preview);
-    if (!choice) return { error: 'The selected comments no longer match the review drafts.', status: 409 };
     if (deps.publish && choice.action !== 'discard' && (!input.preview || !exactDraft(input.preview, preview))) {
       return { error: 'The review drafts changed. Open the latest card to approve them.', status: 409 };
     }
@@ -329,6 +350,9 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     }
     if (editing && pinned && pinned.headSha !== editing.headSha) return QUESTION_CLOSED;
     if (deps.pin && JSON.stringify(stored(scope)) !== JSON.stringify(latest)) return QUESTION_CLOSED;
+    if (donorScope && JSON.stringify(deps.workspaceMessage(donorScope)) !== JSON.stringify(donor)) {
+      return { error: 'The workspace review draft changed. Open the latest card to approve it.', status: 409 };
+    }
     const questionKey = editing?.taskQuestionKey ?? candidate?.key;
     const receipt = {
       status: 'posting' as const,

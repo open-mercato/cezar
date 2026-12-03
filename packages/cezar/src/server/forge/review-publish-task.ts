@@ -17,6 +17,9 @@ import { readPublishedReview } from './review-publish-result.ts';
 type ForgeRequest = (host: string, method: 'GET' | 'POST', endpoint: string, body?: object) => Promise<string>;
 type Receipt = ApprovedReview['receipt'];
 type ReviewTask = { root: string; dataDir: string; run: RunRecord };
+type Target = NonNullable<ReturnType<typeof githubReviewPrRef>>;
+/** Complete local async work and return the synchronous authority fence for this write. */
+type PrepareReviewWrite = () => Promise<(() => boolean) | undefined>;
 const EVENTS = { approve: 'APPROVE', comment: 'COMMENT', 'request-changes': 'REQUEST_CHANGES' } as const;
 const forgeReview = z.object({ id: z.number().int().positive() });
 const pullRequest = z.object({ html_url: z.string(), state: z.literal('open'), head: z.object({ sha: z.string() }) });
@@ -66,6 +69,7 @@ function reviewLink(receipt: Receipt, journal: Journal) {
 const fail = (error: string, retryable = true, forgeReviewId?: number): ReviewPostingOutcome => ({ error, retryable, ...(forgeReviewId ? { forgeReviewId } : {}) });
 
 class ForgeRefusal extends Error {}
+class ReviewPreflightRefusal extends Error {}
 
 function forgeRequest(host: string, method: 'GET' | 'POST', endpoint: string, body?: object): Promise<string> {
   const args = ['api', '--include', '--method', method, '--hostname', host, endpoint, ...(body ? ['--input', '-'] : [])];
@@ -91,7 +95,7 @@ function forgeRequest(host: string, method: 'GET' | 'POST', endpoint: string, bo
 }
 
 export function selectedReviewDraft({ receipt, answer, preview }: ApprovedReview) {
-  const choice = reviewPublishChoice(answer, preview);
+  const choice = reviewPublishChoice(answer);
   if (!choice || choice.action === 'discard' || choice.action !== receipt.action) throw new Error('The saved review choice is invalid.');
   const ids = previewItemIds(preview);
   const kept = new Set(choice.selection.kept);
@@ -127,29 +131,35 @@ async function readJournal(path: string) {
   }
 }
 
+function recordedReviewUrls(run: RunRecord, number: number) {
+  const recordedUrl = run.referencedPullRequestUrl ?? run.pullRequestUrl;
+  return recordedUrl ? [recordedUrl] : [
+    ...(run.prRefs ?? []).flatMap((ref) => ref.number === number && ref.url ? [ref.url] : []),
+    ...parsePrUrls(run.task).filter((ref) => ref.number === number).map((ref) => ref.url),
+  ];
+}
+
+export function matchesReviewPublishPin(run: RunRecord, target: Target, headSha: string) {
+  const pin = reviewRunPrPin(run);
+  const known = new Set(recordedReviewUrls(run, target.number).map((url) => githubReviewPrRef(url)?.url.toLowerCase()));
+  return !run.archived && pin?.number === target.number && pin.headSha.toLowerCase() === headSha.toLowerCase()
+    && known.size === 1 && known.has(target.url.toLowerCase())
+    && (!('repo' in pin) || typeof pin.repo !== 'string' || pin.repo.toLowerCase() === `${target.owner}/${target.repo}`.toLowerCase());
+}
+
 export async function resolveReviewPublishTarget(task: ReviewTask, number: number, requestedUrl?: string): Promise<
-  { target: NonNullable<ReturnType<typeof githubReviewPrRef>>; headSha: string } | { error: string }
+  { target: Target; headSha: string } | { error: string }
 > {
   const pin = reviewRunPrPin(task.run);
   if (!pin || !/^[a-f0-9]{40}$/i.test(pin.headSha) || pin.number !== number) {
     return { error: 'The review task has no matching reviewed commit. Refresh the review drafts.' };
   }
-  const recordedUrl = task.run.referencedPullRequestUrl ?? task.run.pullRequestUrl;
-  const known = recordedUrl ? [recordedUrl] : [
-    ...(task.run.prRefs ?? []).flatMap((ref) => ref.number === pin.number && ref.url ? [ref.url] : []),
-    ...parsePrUrls(task.run.task).filter((ref) => ref.number === pin.number).map((ref) => ref.url),
-  ];
-  const exact = await reviewThreadTarget(task.root, task.run, requestedUrl ?? known[0]);
+  const exact = await reviewThreadTarget(task.root, task.run, requestedUrl ?? recordedReviewUrls(task.run, number)[0]);
   if (!exact.available) return { error: exact.reason };
-  const { target } = exact;
-  const knownTargets = new Set(known.map((url) => githubReviewPrRef(url)?.url.toLowerCase()));
-  if (knownTargets.size !== 1 || !knownTargets.has(target.url.toLowerCase())) {
+  if (!matchesReviewPublishPin(task.run, exact.target, pin.headSha)) {
     return { error: 'The review task is pinned to a different or ambiguous pull request.' };
   }
-  if ('repo' in pin && typeof pin.repo === 'string' && pin.repo.toLowerCase() !== `${target.owner}/${target.repo}`.toLowerCase()) {
-    return { error: 'The review task is pinned to a different repository.' };
-  }
-  return { target, headSha: pin.headSha };
+  return { target: exact.target, headSha: pin.headSha };
 }
 
 /** User-authorized continuation of the review task. Only the approved review and selected thread
@@ -188,7 +198,7 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
 
   return {
     reconcile,
-    async run(task: ReviewTask, approved: ApprovedReview, stillApproved: () => Promise<boolean>): Promise<ReviewPostingOutcome> {
+    async run(task: ReviewTask, approved: ApprovedReview, prepareWrite: PrepareReviewWrite): Promise<ReviewPostingOutcome> {
       const { receipt, answer } = approved;
       if (process.env.CEZ_DRY_RUN === '1') return fail('Review publishing is unavailable in dry-run mode.');
       const resolved = await resolveReviewPublishTarget(task, receipt.prNumber, receipt.prUrl);
@@ -202,13 +212,22 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
         || selection.headSha.toLowerCase() !== headSha.toLowerCase()))) {
         return fail('The selected threads do not match the reviewed pull request and commit.');
       }
-      async function preflight() {
-        const live = pullRequest.safeParse(JSON.parse(await request(target.host, 'GET', endpoint)));
-        if (!live.success || githubReviewPrRef(live.data.html_url)?.url.toLowerCase() !== target.url.toLowerCase()
-          || live.data.head.sha.toLowerCase() !== headSha.toLowerCase()) {
-          throw new Error('The pull request is closed or its head changed. Refresh the review drafts.');
+      async function writeApproved(path: string, body: object) {
+        try {
+          const stillApproved = await prepareWrite();
+          if (!stillApproved) throw new Error('The exact review approval is no longer active.');
+          const live = pullRequest.safeParse(JSON.parse(await request(target.host, 'GET', endpoint)));
+          if (!live.success || githubReviewPrRef(live.data.html_url)?.url.toLowerCase() !== target.url.toLowerCase()
+            || live.data.head.sha.toLowerCase() !== headSha.toLowerCase()) {
+            throw new Error('The pull request is closed or its head changed. Refresh the review drafts.');
+          }
+          if (!stillApproved()) throw new Error('The exact review approval is no longer active.');
+        } catch (error) {
+          throw new ReviewPreflightRefusal(error instanceof Error ? error.message : 'The approved target could not be verified.');
         }
-        if (!(await stillApproved().catch(() => false))) throw new Error('The exact review approval is no longer active.');
+        // Keep the last synchronous check and dispatch in the same turn. GitHub accepts commit_id
+        // on create. Pending submission and thread resolution have no expected-head condition.
+        return request(target.host, 'POST', path, body);
       }
       let payload: ReturnType<typeof selectedReviewDraft>;
       try {
@@ -238,17 +257,11 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
       }
       const save = () => writeJournal(path, journal);
 
-      try {
-        await preflight();
-      } catch (error) {
-        const released = await rm(path, { force: true }).then(() => true, () => false);
-        return fail(error instanceof Error ? error.message : 'The approved target could not be verified.', released);
-      }
       const event = EVENTS[receipt.action];
       const bodyless = !payload.body && event !== 'APPROVE';
       const reviewEndpoint = `${endpoint}/reviews`;
       try {
-        const created = forgeReview.parse(JSON.parse(await request(target.host, 'POST', reviewEndpoint, {
+        const created = forgeReview.parse(JSON.parse(await writeApproved(reviewEndpoint, {
           commit_id: headSha,
           ...(payload.comments.length ? { comments: payload.comments } : {}),
           ...(payload.body ? { body: payload.body } : {}),
@@ -257,8 +270,7 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
         if (bodyless) {
           journal.pendingId = created.id;
           await save();
-          await preflight();
-          const submitted = forgeReview.parse(JSON.parse(await request(target.host, 'POST', `${reviewEndpoint}/${created.id}/events`, { event })));
+          const submitted = forgeReview.parse(JSON.parse(await writeApproved(`${reviewEndpoint}/${created.id}/events`, { event })));
           if (submitted.id !== created.id) return fail('The submitted review ID differed from the pending review.', false, created.id);
           journal.reviewId = submitted.id;
         } else {
@@ -268,9 +280,9 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
         const detail = error instanceof Error ? error.message : 'The forge did not return a review.';
         // An explicit refusal to create a review leaves nothing to duplicate. After creation
         // every failed step is reconciled by ID and never creates another pending review.
-        if (error instanceof ForgeRefusal && journal.pendingId === undefined && journal.reviewId === undefined) {
-          await rm(path, { force: true });
-          return fail(detail);
+        if ((error instanceof ForgeRefusal || error instanceof ReviewPreflightRefusal) && journal.pendingId === undefined && journal.reviewId === undefined) {
+          const released = await rm(path, { force: true }).then(() => true, () => false);
+          return fail(detail, released);
         }
         return fail(journal.pendingId ? `Pending review ${journal.pendingId}. ${detail}` : detail, false, journal.pendingId ?? journal.reviewId);
       }
@@ -299,10 +311,9 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
               await markResolved(id);
               continue;
             }
-            await preflight();
             const response = z.object({ data: z.object({ resolveReviewThread: z.object({
               thread: z.object({ id: z.literal(id), isResolved: z.literal(true) }),
-            }) }) }).safeParse(JSON.parse(await request(target.host, 'POST', 'graphql', {
+            }) }) }).safeParse(JSON.parse(await writeApproved('graphql', {
               query: 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id isResolved } } }',
               variables: { id },
             })));

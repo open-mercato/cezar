@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -106,6 +106,53 @@ describe('createTaskQuestionProvider', () => {
     });
     expect(open.sourceTasks).toBeUndefined();
     expect(open.closed).toBeUndefined();
+  });
+
+  it('acknowledges exact task ask closure only after a fresh store can see it', async () => {
+    const ctx = project('alpha');
+    build(ctx);
+    const runId = newRun(ctx);
+    ctx.store.recordTaskAsk(runId, ask('selected'));
+    ctx.store.recordTaskAsk(runId, ask('other', {
+      questions: [{ header: 'Other', question: 'Which option?', options: [{ label: 'A' }, { label: 'B' }] }],
+    }));
+    ctx.store.flush({ throwOnError: true });
+    const key = questionKey({ kind: 'task', projectId: 'alpha', runId, requestId: 'selected' });
+    const closed = { reason: 'answered' as const, at: new Date().toISOString() };
+    expect(await provider().close(key, closed, { durable: true })).toMatchObject({ ok: true, item: { key, closed } });
+    const durable = RunStore.open(ctx.dataDir).getRun(runId)?.asks;
+    expect(durable?.find(({ requestId }) => requestId === 'selected')?.closed).toEqual(closed);
+    expect(durable?.find(({ requestId }) => requestId === 'other')?.closed).toBeUndefined();
+  });
+
+  it('refuses durable closure when index rename fails and retries the in-memory close', async () => {
+    const ctx = project('alpha');
+    build(ctx);
+    const runId = newRun(ctx);
+    ctx.store.recordTaskAsk(runId, ask('selected'));
+    ctx.store.recordTaskAsk(runId, ask('other', {
+      questions: [{ header: 'Other', question: 'Which option?', options: [{ label: 'A' }, { label: 'B' }] }],
+    }));
+    ctx.store.flush({ throwOnError: true });
+    const key = questionKey({ kind: 'task', projectId: 'alpha', runId, requestId: 'selected' });
+    const closed = { reason: 'answered' as const, at: new Date().toISOString() };
+    const index = join(ctx.dataDir, 'runs.json');
+    const saved = `${index}.before-close`;
+    const questions = provider();
+    renameSync(index, saved);
+    mkdirSync(index);
+    try {
+      expect(await questions.close(key, closed, { durable: true })).toMatchObject({ ok: false, status: 409 });
+      expect(ctx.store.getRun(runId)?.asks?.find(({ requestId }) => requestId === 'selected')?.closed).toEqual(closed);
+    } finally {
+      rmSync(index, { recursive: true, force: true });
+      renameSync(saved, index);
+    }
+    const reopen = () => RunStore.open(ctx.dataDir).getRun(runId)?.asks;
+    expect(reopen()?.find(({ requestId }) => requestId === 'selected')?.closed).toBeUndefined();
+    expect(await questions.close(key, closed, { durable: true })).toMatchObject({ ok: true, item: { key, closed } });
+    expect(reopen()?.find(({ requestId }) => requestId === 'selected')?.closed).toEqual(closed);
+    expect(reopen()?.find(({ requestId }) => requestId === 'other')?.closed).toBeUndefined();
   });
 
   it('lists a task card’s preview with its own report and PR filled in, and drops it once closed', async () => {

@@ -4,6 +4,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 import {
+  githubReviewPrRef,
   isReviewPreview,
   reviewRunPrPin,
   QUESTION_PREVIEW_ITEMS_MAX,
@@ -550,15 +551,24 @@ export function bindReviewDraftHead<P extends QuestionPreview>(preview: P, run: 
 }
 
 export function bindReviewAskHead<A extends Card>(ask: A, sources: readonly DraftsSource[]): A {
-  if (!ask.preview || !isReviewPreview(ask.preview) || ask.preview.reviewHeadSha) return ask;
-  const about = ask.about?.flatMap((ref) => 'task' in ref ? [ref.task] : []) ?? [];
-  const refs = new Set([...(ask.preview.report ? [ask.preview.report] : []), ...about, ...taskRefs(ask)]);
+  if (!ask.preview || !isReviewPreview(ask.preview)) return ask;
+  const refs = taskRefs(ask);
+  if (ask.preview.report) refs.add(ask.preview.report);
   if (refs.size !== 1) return ask;
-  const [projectId, runId] = [...refs][0]!.split('/');
+  const report = [...refs][0]!;
+  const [projectId, runId] = report.split('/');
+  if (!projectId || !runId || `${projectId}/${runId}` !== report) return ask;
   const run = sources.find((source) => source.projectId === projectId)?.runs().find((candidate) => candidate.id === runId);
   if (!run) return ask;
   const preview = bindReviewDraftHead(ask.preview, run);
-  return preview !== ask.preview ? { ...ask, preview } : ask;
+  const number = reviewRunPrPin(run)?.number;
+  const known = new Map(runPullRequests(run).flatMap(({ value }) => {
+    const target = githubReviewPrRef(value);
+    return target ? [[target.url.toLowerCase(), target] as const] : [];
+  }));
+  const pr = known.size === 1 ? known.values().next().value : undefined;
+  const targetUrl = !preview.prUrl && pr?.number === number ? pr?.url : undefined;
+  return { ...ask, preview: { ...preview, report, ...(targetUrl ? { prUrl: targetUrl } : {}) } };
 }
 
 export async function askWithTaskDrafts<A extends Card>(ask: A, sources: readonly DraftsSource[]): Promise<A> {

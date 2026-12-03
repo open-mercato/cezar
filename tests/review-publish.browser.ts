@@ -36,6 +36,7 @@ const initial = 'Request changes with summary and 4 comments';
 const matchesPosting = `Posting: ${initial}…`;
 const confirmed = 'Posted ✓ Requested changes on PR 42 · summary + 4 comments';
 const endpoint = 'repos/fixture-owner/review-fixture/pulls/42';
+type Submit = { operation?: string; answer?: string; taskQuestionKey?: string; draftMessageId?: string };
 const questions = [{ header: 'Publish', question: 'Post the review on PR 42?', options: [{ label: 'Post' }, { label: 'Discard' }] }];
 const quiet = { logLevel: 'error' as const, configFile: resolve('packages/web/vite.config.ts') };
 
@@ -91,7 +92,7 @@ async function main() {
   const bootStore = RunStore.open(bootData);
   const cases: Array<{
     surface: 'goal' | 'manager'; size: { width: number; height: number };
-    mode: 'retry' | 'edit'; workspace: string; path: string; messages: string; receipts: string; report: string; draft: QuestionPreview;
+    mode: 'retry' | 'edit'; showDrafts?: 'task' | 'manager'; workspace: string; path: string; messages: string; receipts: string; report: string; draft: QuestionPreview;
   }> = [];
 
   const at = new Date(Date.now() - 10_000).toISOString();
@@ -99,9 +100,10 @@ async function main() {
     id, seq, at: new Date(Date.parse(at) + seq).toISOString(), kind: 'assistant', streaming: false,
     turn: 'chat', text: '', commands: [], ...(ask ? { ask } : {}),
   });
-  for (const [index, [surface, size]] of ([
+  for (const [index, [surface, size, showDrafts]] of ([
     ['goal', { width: 1440, height: 900 }], ['manager', { width: 1440, height: 900 }],
     ['goal', { width: 390, height: 844 }], ['manager', { width: 390, height: 844 }],
+    ['goal', { width: 1440, height: 900 }, 'task'], ['goal', { width: 390, height: 844 }, 'manager'],
   ] as const).entries()) {
     const workspace = `fixture-${index}`;
     const manager: Manager = {
@@ -114,12 +116,13 @@ async function main() {
       ? goalStore.persistMessage(workspace, goal.id, message) : managerStore.persistMessage(workspace, message);
     const run = reviewStore.createRun({ title: 'Read-only review fixture', workflow: 'review-pr', task: `Review ${pr}`, steps: [] });
     const report = `${reviewProject.id}/${run.id}`;
-    const linked = surface === 'goal';
+    const linked = surface === 'goal' && showDrafts === undefined;
+    const taskCard = linked || showDrafts === 'task';
     reviewStore.updateRun(run.id, {
-      status: linked ? 'waiting' : 'done', enforceReadOnly: true,
+      status: taskCard ? 'waiting' : 'done', enforceReadOnly: true, referencedPullRequestUrl: pr,
       graphState: { loops: {}, taken: [], outputs: { checkout: { number: 42, head } } },
     });
-    if (linked) reviewStore.updateRun(run.id, { idleClosedAt: at });
+    if (taskCard) reviewStore.updateRun(run.id, { idleClosedAt: at });
     const draft: QuestionPreview = {
       kind: 'review', prUrl: pr, report, reviewHeadSha: head, body: 'Exact synthetic summary.',
       recommendation: { state: 'request-changes', reason: 'Four synthetic findings.' },
@@ -131,6 +134,18 @@ async function main() {
         cardId: 'unrelated', requestId: 'unrelated', askedAt: at,
         questions: [{ ...questions[0]!, header: 'Unrelated review' }], preview: draft,
       });
+    } else if (showDrafts === 'task') {
+      // The neutral legacy ask's preview is available in Questions, not recovered onto the goal.
+      reviewStore.recordTaskAsk(run.id, {
+        cardId: 'draft', requestId: 'ask', askedAt: at,
+        questions: [{ header: 'Decision', question: 'Which result?', options: [{ label: 'A' }, { label: 'B' }] }],
+        preview: draft,
+      });
+    } else if (showDrafts === 'manager') {
+      const { reviewHeadSha: _head, prUrl: _pr, ...unbound } = draft;
+      managerStore.persistMessage(workspace, assistant('manager-draft', 1, {
+        questions, preview: unbound,
+      }));
     } else {
       const artifact = artifactsDir(otherData, run.id);
       mkdirSync(artifact, { recursive: true });
@@ -155,11 +170,27 @@ async function main() {
     goalStore.linkTask(workspace, goal.id, { projectId: reviewProject.id, runId: run.id }, at);
     const base = `/api/v1/workspace/managers/${workspace}${surface === 'goal' ? `/goals/${goal.id}` : ''}`;
     cases.push({
-      surface, size, mode: index < 2 ? 'retry' : 'edit', workspace, report, draft,
+      surface, size, mode: index < 2 ? 'retry' : 'edit', ...(showDrafts ? { showDrafts } : {}), workspace, report, draft,
       path: surface === 'goal' ? `/ws/${workspace}/goals/${goal.id}` : `/manager/${workspace}`,
       messages: `${base}/messages`, receipts: `${base}/review-receipts/publish`,
     });
   }
+  const noneCases = (['paired', 'hosted'] as const).map((authority) => {
+    const workspace = `fixture-none-${authority}`;
+    managerStore.mutate((all) => [...all, {
+      id: workspace, name: 'Selection fixture', projects: [reviewProject.id],
+      instructions: '', avatar: 0, cronMinutes: 0, jobs: [], followUp: false, createdAt: at, updatedAt: at,
+    }]);
+    const run = reviewStore.createRun({ title: 'Selection fixture', workflow: 'review-pr', task: `Review ${pr}`, steps: [] });
+    reviewStore.updateRun(run.id, { status: 'done', enforceReadOnly: true, graphState: { loops: {}, taken: [], outputs: { checkout: { number: 42, head } } } });
+    const report = `${reviewProject.id}/${run.id}`;
+    const draft: QuestionPreview = {
+      kind: 'review', prUrl: pr, report, reviewHeadSha: head,
+      items: [{ id: 'none', body: 'Exact synthetic none comment.', file: 'sample.ts', line: 9, side: 'LEFT' }],
+    };
+    managerStore.persistMessage(workspace, assistant('none', 1, { questions, about: [{ task: report }, { pr: 42 }], preview: draft }));
+    return { authority, draft, messages: `/api/v1/workspace/managers/${workspace}/messages`, receipts: `/api/v1/workspace/managers/${workspace}/review-receipts/none` };
+  });
   reviewStore.flush({ throwOnError: true });
 
   let next = gate();
@@ -242,7 +273,7 @@ async function main() {
     origin = `http://${host}:${(preview.httpServer.address() as AddressInfo).port}`;
   }
   const staticOrigin = new URL(origin).origin;
-  const approvals = new Map<string, string[]>();
+  const approvals = new Map<string, Submit[]>();
   // Forward real Chromium requests through a loopback proxy. Playwright's interception sees
   // requests before Chromium adds Fetch Metadata and cannot stand in for the browser principal.
   const forward = async (target: URL, init: RequestInit = {}) => {
@@ -265,8 +296,8 @@ async function main() {
       if (req.headers.get('accept')?.includes('text/event-stream') || /\/events$/.test(current.pathname)) return new Response(null, { status: 503 });
       const clicked = approvals.get(current.pathname);
       if (clicked && req.method === 'POST') {
-        const incoming = await req.clone().json().catch(() => undefined) as { operation?: string; answer?: string } | undefined;
-        if (incoming?.operation === 'submit' && incoming.answer) clicked.push(incoming.answer);
+        const incoming = await req.clone().json().catch(() => undefined) as Submit | undefined;
+        if (incoming?.operation === 'submit' && incoming.answer) clicked.push(incoming);
       }
       const pairedBrowser = cases.some((sample) => sample.size.width === 390 &&
         (current.pathname === sample.receipts || current.pathname.startsWith(sample.receipts.replace(/publish$/, ''))));
@@ -293,8 +324,8 @@ async function main() {
   for (const sample of cases) {
     const context = await browser.newContext({ viewport: sample.size, isMobile: sample.size.width === 390, hasTouch: sample.size.width === 390, serviceWorkers: 'block' });
     context.setDefaultTimeout(12_000);
-    const clickedAnswers: string[] = [];
-    approvals.set(sample.receipts, clickedAnswers);
+    const clickedApprovals: Submit[] = [];
+    approvals.set(sample.receipts, clickedApprovals);
     await context.routeWebSocket('**/*', (socket) => socket.close());
     await context.route('**/*', (route) => new URL(route.request().url()).origin === front ? route.continue() : route.abort());
     const view = sample.surface === 'goal' ? 'new' : 'classic';
@@ -312,7 +343,7 @@ async function main() {
     assert.equal((await phoneRequest(sample.receipts, { ...sign, preview: { ...sample.draft, prUrl: pr.replace('review-fixture', 'different-fixture') } })).status, 409);
     assert.equal((await phoneRequest(sample.receipts, { ...sign, preview: { ...sample.draft, reviewHeadSha: 'b'.repeat(40) } })).status, 409);
     assert.equal((await phoneRequest(sample.receipts, { ...sign, taskQuestionKey: questionKey({ kind: 'task', projectId: bootProject.id, runId: 'wrong', requestId: 'ask' }) })).status, 409);
-    if (sample.surface === 'goal') {
+    if (sample.surface === 'goal' && !sample.showDrafts) {
       const [projectId, runId] = sample.report.split('/') as [string, string];
       const otherAsk = questionKey({ kind: 'task', projectId, runId, requestId: 'unrelated' });
       const unrelated = await phoneRequest(sample.receipts, { ...sign, taskQuestionKey: otherAsk });
@@ -325,6 +356,16 @@ async function main() {
       const inbox = await request(`/api/v1/workspace/questions/${encodeURIComponent(taskKey)}/answer`, { text: approveText });
       assert.equal(inbox.status, 409);
       assert.match(await inbox.text(), /goal or manager chat/);
+    }
+
+    if (sample.showDrafts) {
+      const [projectId, runId] = sample.report.split('/') as [string, string];
+      const taskKey = questionKey({ kind: 'task', projectId, runId, requestId: 'ask' });
+      const source = sample.showDrafts === 'task' ? { taskQuestionKey: taskKey } : { draftMessageId: 'manager-draft' };
+      const rejected = await phoneRequest(sample.receipts, { ...sign, ...source, preview: { ...sample.draft, body: 'Unmatched synthetic draft' } });
+      assert.equal(rejected.status, 409);
+      assert.match(await rejected.text(), /drafts changed/);
+      await box.getByRole('button', { name: 'Show drafts', exact: true }).click();
     }
 
     const before = delivery.length;
@@ -353,7 +394,16 @@ async function main() {
       nativeChoice.open(true);
     } else assert.equal(nativePrompts.length, promptsBefore);
     await poll(() => delivery.length === before + 1);
-    const clicked = clickedAnswers[0]!;
+    const clickedSource = clickedApprovals[0]!;
+    const clicked = clickedSource.answer!;
+    if (sample.showDrafts === 'manager') {
+      assert.equal(clickedSource.draftMessageId, 'manager-draft');
+      assert.equal(clickedSource.taskQuestionKey, undefined);
+    } else if (sample.showDrafts === 'task') {
+      const [projectId, runId] = sample.report.split('/') as [string, string];
+      assert.equal(clickedSource.taskQuestionKey, questionKey({ kind: 'task', projectId, runId, requestId: 'ask' }));
+      assert.equal(clickedSource.draftMessageId, undefined);
+    }
     if (sample.surface === 'goal') assert.equal(clicked, approveText);
     else {
       assert.ok(clicked.startsWith('Publish: Post selected\nMatch these selected IDs to the exact recovered drafts'));
@@ -392,8 +442,8 @@ async function main() {
       assert.equal(delivery.length, before + 1);
       await box.getByRole('button', { name: 'Approve with summary and 4 comments', exact: true }).click();
       await receipt.getByText('Posting: Approve with summary and 4 comments…', { exact: true }).waitFor();
-      assert.equal(clickedAnswers[1], clicked.replace('state: request-changes', 'state: approve'));
-      assert.equal(delivery.at(-1)?.answer, clickedAnswers[1]);
+      assert.equal(clickedApprovals[1]?.answer, clicked.replace('state: request-changes', 'state: approve'));
+      assert.equal(delivery.at(-1)?.answer, clickedApprovals[1]?.answer);
     }
     await poll(() => delivery.length === before + 2);
     succeed.open('ready');
@@ -420,6 +470,11 @@ async function main() {
       await receipt.getByRole('button', { name: 'Next question →' }).waitFor();
       await receipt.getByRole('button', { name: 'Next question →' }).click();
     }
+    if (sample.showDrafts) {
+      console.log(`Pass Show drafts from ${sample.showDrafts} at ${sample.size.width}x${sample.size.height}: exact source, refusal for unmatched bytes, verified publication`);
+      await context.close();
+      continue;
+    }
     if (sample.surface === 'goal') await page.locator('[data-slot="goal-reply"][data-decision="next"]').getByRole('button', { name: 'Next question', exact: true }).click();
     const discard = sample.surface === 'goal' ? page.locator('[data-slot="goal-reply"][data-decision="discard"]') : page.locator('[data-message-id="discard"]').first();
     await discard.getByRole('button', { name: /Don.t post|Discard review/i }).click();
@@ -428,6 +483,39 @@ async function main() {
     assert.equal(liveTurns, 0);
     console.log(`Pass ${sample.surface} ${sample.size.width}x${sample.size.height} (${desktop ? 'native consent' : 'paired relay'}): exact delivery, reload, ${sample.mode}, verified link, Next and discard`);
     await context.close();
+  }
+
+  for (const sample of noneCases) {
+    const choice = sample.authority === 'paired' ? 'none' : '"none"';
+    const body = { operation: 'submit', preview: sample.draft, answer: `Publish: Post selected\nPost items: ${choice} · state: approve · body: skip` };
+    const priorWrites = writes.length;
+    const scheduled = next;
+    if (sample.authority === 'paired') {
+      assert.equal((await phoneRequest(sample.receipts, body)).status, 200);
+    } else {
+      process.env.CEZ_REMOTE = '1';
+      try {
+        const headers = { origin: backend, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' };
+        const chat = await request(sample.messages, undefined, { ...headers, referer: `${backend}/manager/fixture` });
+        const cookie = chat.headers.get('set-cookie')?.split(';')[0];
+        assert.ok(cookie);
+        assert.equal((await request(sample.receipts, body, { ...headers, cookie })).status, 200);
+      } finally {
+        process.env.CEZ_REMOTE = '0';
+      }
+    }
+    scheduled.open('ready');
+    await poll(async () => {
+      const chat = await (await request(sample.messages)).json() as { messages: ManagerMessage[] };
+      const row = chat.messages.find((item) => item.id === 'none');
+      return row?.kind === 'assistant' && row.reviewPublishReceipt?.status === 'posted';
+    });
+    assert.equal(writes.length, priorWrites + 1);
+    assert.deepEqual(writes.at(-1), {
+      commit_id: head, event: 'APPROVE',
+      ...(sample.authority === 'hosted' ? { comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact synthetic none comment.' }] } : {}),
+    });
+    console.log(`Pass ${sample.authority} approval: exact ${choice} selection sent to the fixture forge`);
   }
 
   const sample = cases.find(({ surface }) => surface === 'manager')!;

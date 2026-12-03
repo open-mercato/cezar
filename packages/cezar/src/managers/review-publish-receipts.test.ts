@@ -236,19 +236,40 @@ describe('review publish receipt', () => {
     expect(publish).toHaveBeenCalledOnce();
   });
 
-  it('binds a legacy selection named none and its edit to the saved preview', async () => {
+  it.each(['none', '"none"'] as const)('binds only the explicitly selected none ID to an edit (%s)', async (wire) => {
     const { deps, deliver } = fixture();
-    const preview = { ...asked.ask!.preview!, items: [
-      { id: 'none', body: 'Legacy comment' }, { id: 'second', body: 'Skipped comment' },
-    ] };
+    const preview = { ...asked.ask!.preview!, items: [{ id: 'none', body: 'Legacy comment' }] };
     deps.decorate = async (_id, message) => ({ ...message, ask: { ...message.ask!, preview } });
     deps.taskQuestions = async () => [{ key: taskKey, source: { kind: 'task', projectId: 'widget', runId: 'run', title: 'Review', status: 'waiting' },
       cardId: 'ask', askedAt: asked.at, questions: asked.ask!.questions, preview, older: false }];
     const service = createReviewPublishReceipts(deps);
-    const answer = 'Publish: Post selected\nReview draft edits: [{"id":"none","body":"Exact edit."}]\nPost items: none · skip: second · state: approve · body: skip';
+    const answer = `Publish: Post selected\nReview draft edits: [{"id":"none","body":"Exact edit."}]\nPost items: ${wire} · state: approve · body: skip`;
     const sent = receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview }));
-    expect(sent).toMatchObject({ status: 'posting', action: 'approve', commentCount: 1, includesBody: false });
+    expect(sent).toMatchObject({ status: 'posting', action: 'approve', commentCount: wire === 'none' ? 0 : 1, includesBody: false });
     expect(deliver).toHaveBeenCalledWith(scope, sent, answer, expect.any(String));
+  });
+
+  it('binds a blind goal to its workspace draft without accepting submitted draft bytes as authority', async () => {
+    const { deps } = fixture();
+    const headSha = 'a'.repeat(40);
+    const preview = { ...asked.ask!.preview!, reviewHeadSha: headSha };
+    let blind = { ...asked, ask: { about: [{ pr: 42 }, { task: 'widget/run' }], questions: asked.ask!.questions } } as ManagerMessage;
+    const donor = { ...asked, id: 'manager-draft', ask: { ...asked.ask!, preview } };
+    deps.goalMessage = () => blind;
+    deps.workspaceMessage = ({ messageId }) => messageId === donor.id ? donor : undefined;
+    deps.persist = (_scope, message) => (blind = message);
+    deps.pin = async () => ({ prUrl, headSha });
+    const publish = vi.fn(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    const service = createReviewPublishReceipts({ ...deps, publish });
+    const selected = { operation: 'submit', answer: approval, draftMessageId: donor.id, preview } as const;
+    expect(await service.mutate(scope, { ...selected, preview: { ...preview, body: 'Synthetic unapproved change' } }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('drafts changed') });
+    expect(await service.mutate(scope, { ...selected, draftMessageId: 'stale-draft' })).toMatchObject({ status: 409 });
+    expect(publish).not.toHaveBeenCalled();
+    const receipt = receiptFrom(await service.mutate(scope, selected, async () => undefined));
+    expect(receipt).toMatchObject({ status: 'posting', report: 'widget/run', prUrl, headSha });
+    expect(receipt).not.toHaveProperty('taskQuestionKey');
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
   });
 
   it('verifies a specific submitted review on the selected PR and rejects stale or pending reviews', async () => {

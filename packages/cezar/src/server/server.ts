@@ -32,7 +32,7 @@ import { trackerTaskContext, executeTrackerOperation } from './tracker/task-acce
 import { TrackerAgentBindingError } from './tracker/agent-credentials.ts';
 import { TrackerWatches } from './tracker/watch.ts';
 import { readTrackerAssociation, writeTrackerAssociation, clearTrackerAssociation } from '../tracker-association.ts';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import {
   detectedUrlsSchema, discoveredCommandsSchema, projectTerminalSessionParamsSchema,
   startAppSetSchema, startAppStateSchema, terminalCreateSchema, terminalInputSchema, terminalOutputQuerySchema, terminalOutputSchema,
@@ -87,7 +87,7 @@ import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { createReviewApproval } from './review-approval.ts';
 import type { NativeReviewConfirmation } from './review-native-confirmation.ts';
 import { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
-import { createReviewPublishTask, resolveReviewPublishTarget } from './forge/review-publish-task.ts';
+import { createReviewPublishTask, matchesReviewPublishPin, resolveReviewPublishTarget } from './forge/review-publish-task.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
@@ -413,6 +413,7 @@ import {
   defaultWorkspaceConfig,
   effectiveSkillsAutoUpdate,
   loadWorkspaceConfig,
+  workspaceConfigBackupPath,
   mergeWriteWorkspaceConfig,
   effectiveComposerDefault,
   type WorkspaceConfig,
@@ -472,7 +473,7 @@ import { fetchRepo, pullRepo, pushRepo, repoSyncStatus, syncRepo, type SyncActio
 import type { RepoSync } from '@open-mercato/cezar-contract';
 import { assessedWithoutChanges, reviewGateEnabled } from '../runs/review-gate.ts';
 import { readUiState, uiStatePath } from '../ui-state.ts';
-import { agentHomePaths, cezarHomeDir, expandTilde, isAbsolutePath } from '../paths.ts';
+import { agentHomePaths, cezarHomeDir, expandTilde, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
 import { renameWithRetry } from '../fs-rename.ts';
 import { narrowForRelay, inRelayScope, outsideRelayScope, relayDeviceId } from '../relay/scope.ts';
 import { PairingStartError, RelayAccountActionError, RelayAddressError, RelayService, pushBlocked } from '../relay/service.ts';
@@ -10280,16 +10281,30 @@ export function createAppParts(deps: ServerDeps) {
 
   const reviewTaskQuestions = deps.questionProviders?.task ?? taskQuestions;
   const reviewPostingTask = deps.reviewPublishTask ?? createReviewPublishTask();
+  const reviewProjectAccess = (managerId: string, projectId: string, requireWrite = true) => {
+    const manager = managerStore.get(managerId);
+    return !!manager && (manager.projects === 'all' || manager.projects.includes(projectId))
+      && (!requireWrite || managerAccessOf(manager, projectId) === 'write');
+  };
   const reviewTask = async (managerId: string, report: string | undefined, requireWrite = true) => {
     const [projectId, runId] = (report ?? '').split('/');
-    const manager = managerStore.get(managerId);
-    if (!manager || !projectId || !runId || report !== `${projectId}/${runId}`
-      || (manager.projects !== 'all' && !manager.projects.includes(projectId))
-      || (requireWrite && managerAccessOf(manager, projectId) !== 'write')) return undefined;
+    if (!projectId || !runId || report !== `${projectId}/${runId}` || !reviewProjectAccess(managerId, projectId, requireWrite)) return undefined;
     const project = (await workspaceProjectSources()).find((source) => source.id === projectId && source.available);
     const run = project?.runs().find((row) => row.id === runId);
-    return project && run ? { root: project.root, dataDir: project.dataDir ?? join(project.root, '.ai', 'cezar'), run } : undefined;
+    if (!project || !run) return undefined;
+    const dataDir = project.dataDir ?? join(project.root, '.ai', 'cezar');
+    const readCurrentRun = () => {
+      const owned = projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(projectId);
+      if (owned) return owned.dataDir === dataDir ? owned.store.getRun(runId) : undefined;
+      // A cold project can be checked without recovering its agents. Skip the cold snapshot cache.
+      return readRunIndexFromDisk(dataDir).find((row) => row.id === runId);
+    };
+    return { projectId, root: project.root, dataDir, run, readCurrentRun };
   };
+  const reviewRegistryStamp = () => [workspaceConfigPath(), workspaceConfigBackupPath()].map((path) => {
+    const stat = statSync(path, { throwIfNoEntry: false });
+    return stat ? `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeMs}/${stat.ctimeMs}` : '-';
+  }).join(':');
   const reviewReceipts = createReviewPublishReceipts({
     goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
     workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
@@ -10323,7 +10338,7 @@ export function createAppParts(deps: ServerDeps) {
     closeWorkspace: ({ managerId, messageId }) => {
       managerEngine.closeAsk(managerId, messageId, { reason: 'answered', at: new Date().toISOString() });
     },
-    closeTask: (key) => reviewTaskQuestions.close(key, { reason: 'answered', at: new Date().toISOString() }),
+    closeTask: (key) => reviewTaskQuestions.close(key, { reason: 'answered', at: new Date().toISOString() }, { durable: true }),
     pin: async ({ managerId }, report, prNumber, prUrl) => {
       const task = await reviewTask(managerId, report);
       if (!task) return { error: 'The exact review task is unavailable or its project is read-only.' };
@@ -10335,22 +10350,26 @@ export function createAppParts(deps: ServerDeps) {
       const task = await reviewTask(managerId, receipt.report);
       if (!task) return { error: 'The exact review task is unavailable or its project is read-only.', retryable: true };
       const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
-      const stillApproved = async () => {
-        if (!exactApproval()) return false;
+      const prepareWrite = async () => {
+        if (!exactApproval()) return undefined;
+        const registry = reviewRegistryStamp();
         const current = await reviewTask(managerId, receipt.report);
-        if (!current || current.run.archived) return false;
-        const target = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
-        if ('error' in target || target.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return false;
-        // Re-read after the target checks so a closure during their awaits withdraws authority.
-        const latest = await reviewTask(managerId, receipt.report);
-        const pin = latest && reviewRunPrPin(latest.run);
-        return exactApproval() && !!latest && !latest.run.archived && pin?.number === receipt.prNumber
-          && pin.headSha.toLowerCase() === receipt.headSha?.toLowerCase()
-          && (receipt.taskQuestionKey === undefined
-            || (key?.kind === 'task' && `${key.projectId}/${key.runId}` === receipt.report
-              && latest.run.asks?.some((ask) => ask.requestId === key.requestId && !ask.closed) === true));
+        if (!current || current.root !== task.root || current.dataDir !== task.dataDir
+          || current.run.createdAt !== task.run.createdAt) return undefined;
+        const resolved = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
+        if ('error' in resolved || resolved.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return undefined;
+        return () => {
+          if (!exactApproval() || registry !== reviewRegistryStamp() || !existsSync(current.root)
+            || !reviewProjectAccess(managerId, current.projectId)
+            || (capabilities().singleProject && current.projectId !== (bootProjectCache ?? bootProjectFallback))) return false;
+          const latest = current.readCurrentRun();
+          return latest?.createdAt === task.run.createdAt && matchesReviewPublishPin(latest, resolved.target, resolved.headSha)
+            && (receipt.taskQuestionKey === undefined
+              || (key?.kind === 'task' && `${key.projectId}/${key.runId}` === receipt.report
+                && latest.asks?.some((ask) => ask.requestId === key.requestId && !ask.closed) === true));
+        };
       };
-      return reviewPostingTask.run(task, approval, stillApproved);
+      return reviewPostingTask.run(task, approval, prepareWrite);
     },
     reconcile: async ({ managerId }, receipt) => {
       const task = await reviewTask(managerId, receipt.report, false);

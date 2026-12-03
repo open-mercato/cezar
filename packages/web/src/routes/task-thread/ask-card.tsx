@@ -277,7 +277,7 @@ function AskFormBody({
   const draftVersionKey = preview?.kind === 'review' ? versionKey : undefined
   const reviewBody = hasReviewDraftBody(preview)
   const itemIds = preview ? previewItemIds(preview) : []
-  const prior = initialReviewAnswer ? parsePreviewKept(initialReviewAnswer, ask.preview) : undefined
+  const prior = initialReviewAnswer ? parsePreviewKept(initialReviewAnswer) : undefined
   const [skipped, setSkipped] = useState<readonly string[]>(() => prior
     ? [...itemIds.filter((id) => !prior.kept.includes(id)), ...(prior.body === 'skip' ? [REVIEW_BODY_DRAFT] : [])]
     : readAskSkipped(ownerId, ask, preview, draftVersionKey))
