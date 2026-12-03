@@ -1,7 +1,9 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
 import { useContext, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
+import { answerQuestion, settleQuestion } from '@/api/questions'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
@@ -15,7 +17,7 @@ import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalTask, SplitAnswer } from './goal-data'
-import { DraftsMissing, publishesBlind } from './drafts-missing'
+import { DraftsMissing, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
 import type { Decision } from './goal-reply'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
@@ -167,13 +169,106 @@ function HandoffButtons({ decision, onDecide }: { decision: Action; onDecide: De
   )
 }
 
+/** The words that close the old card once its re-asked copy was answered in the task. */
+export const answeredInTask = (task: { projectId: string; runId: string }, answer: string) =>
+  `I answered this in [[task:${task.projectId}/${task.runId}]], which re-asked it with the exact drafts: ${answer}\nThe task acts on it; don't post anything for it yourself.`
+
+/**
+ * A publishing card without its drafts (#2616). Never a lock: the picks that publish nothing, your
+ * own words and Skip stay live; the drafts request is a quiet line that survives leaving the page;
+ * and the drafting task's re-asked card, with its preview, takes this card's place as soon as it lands.
+ */
+function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, onSkip }: {
+  decision: Assistant
+  ask: NonNullable<Assistant['ask']>
+  ownerId: string
+  tasks: readonly GoalTask[]
+  onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
+  onAskManager: (text: string) => Promise<unknown>
+  onSkip?: ((question: Assistant) => Promise<unknown>) | undefined
+}) {
+  const queryClient = useQueryClient()
+  const drafts = useDraftsRequest({ decisionId: decision.id, askedSince: decision.at, ask, tasks, onAskManager })
+  const [skipping, setSkipping] = useState(false)
+  const { reasked, task } = drafts
+  const skip = () => {
+    if (!onSkip) return
+    setSkipping(true)
+    void onSkip(decision)
+      .then(() => drafts.forget())
+      .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+      .finally(() => setSkipping(false))
+  }
+  // Answered on the task's own card (it posts); the old card closes with that answer.
+  const answerReasked = async (text: string) => {
+    if (!reasked || !task) return onAnswerAsk(decision, text)
+    settleQuestion(queryClient, await answerQuestion(reasked.key, text))
+    drafts.forget()
+    await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+  }
+  const deliver = (answer: (text: string) => Promise<unknown>) => ({
+    mode: 'live' as const,
+    isPending: false,
+    send: async (text: string) => { try { await answer(text); return undefined } catch (error) { return errorText(error) } },
+  })
+  const safe = safeQuestions(ask.questions)
+  const skipButton = onSkip && (
+    <Button size="sm" variant="ghost" disabled={skipping} data-slot="goal-ask-skip" title="Close this question; the manager decides without you" onClick={skip}>
+      Skip
+    </Button>
+  )
+  return (
+    <>
+      {reasked && task ? (
+        <div data-slot="drafts-arrived" className="mb-2.5">
+          <p className="mb-1.5 flex flex-wrap items-center gap-1.5 text-ui text-muted-foreground">
+            The drafts are here, from <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} />
+          </p>
+          <ManagerAskText ask={reasked}>
+            <AskForm
+              ask={{ id: reasked.cardId ?? reasked.key, questions: reasked.questions, ...(reasked.preview ? { preview: reasked.preview } : {}) }}
+              ownerId={ownerId}
+              delivery={deliver(answerReasked)}
+              asker="Your decision"
+              framed={false}
+            />
+          </ManagerAskText>
+        </div>
+      ) : (
+        <>
+          <DraftsMissing phase={drafts.phase === 'arrived' ? 'pending' : drafts.phase} task={task} error={drafts.error} onRequest={drafts.request} />
+          <ManagerAskText ask={ask}>
+            {/* The question in full; only what publishes nothing is a pick until the drafts arrive. */}
+            {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}
+            {safe.length > 0 ? (
+              <AskForm
+                ask={{ id: decision.id, questions: safe }}
+                ownerId={ownerId}
+                delivery={deliver((text) => onAnswerAsk(decision, text))}
+                asker="Your decision"
+                framed={false}
+              />
+            ) : null}
+          </ManagerAskText>
+        </>
+      )}
+      {skipButton ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skipButton}</div> : null}
+      <ReplyInput
+        placeholder="Or answer in your own words…"
+        label="Answer: Needs your answer"
+        onSend={(text) => (reasked && task ? answerReasked(text) : onAnswerAsk(decision, text))}
+      />
+    </>
+  )
+}
+
 /**
  * The goal's reply line (prototype `responseArea`, restored 3 Dec): while a question or approval is
  * open, the reply box IS that question: its label and "1 of N", the pull request for a merge, the
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
-export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSend }: {
+export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend }: {
   decision: Decision
   position: number
   total: number
@@ -184,6 +279,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   onAnswerSplit: (actionId: string, answer: SplitAnswer) => Promise<unknown>
   /** A question's answer, delivered where it was asked (its workspace chat or the goal's). */
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
+  /** Skip a question: closed without an answer, the manager decides itself. */
+  onSkipAsk?: ((question: Assistant) => Promise<unknown>) | undefined
   /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
   onSend: (text: string) => Promise<unknown>
 }) {
@@ -194,25 +291,27 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   let evidence: ReactNode = null
   let buttons: ReactNode = null
   let send: (text: string) => Promise<unknown> = onSend
+  let input: ReactNode = undefined
   if (decision.kind === 'assistant' && decision.ask) {
     const ask = decision.ask
     send = (text) => onAnswerAsk(decision, text)
-    // A card asked before previews existed: no blind picks, ask for the drafts (#2616).
-    const blind = publishesBlind(ask)
-    buttons = (
-      <ManagerAskText ask={ask}>
-        {blind ? <DraftsMissing ask={ask} onAskManager={onSend} /> : null}
-        <div inert={blind} aria-disabled={blind || undefined} className={blind ? 'opacity-50' : undefined}>
-        <AskForm
-          ask={{ id: decision.id, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) }}
-          ownerId={ownerId}
-          delivery={{ mode: 'live', isPending: false, send: async (text: string) => { try { await onAnswerAsk(decision, text); return undefined } catch (error) { return errorText(error) } } }}
-          asker="Your decision"
-          framed={false}
-        />
-        </div>
-      </ManagerAskText>
-    )
+    // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
+    if (publishesBlind(ask)) {
+      buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} tasks={tasks} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} />
+      input = null
+    } else {
+      buttons = (
+        <ManagerAskText ask={ask}>
+          <AskForm
+            ask={{ id: decision.id, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) }}
+            ownerId={ownerId}
+            delivery={{ mode: 'live', isPending: false, send: async (text: string) => { try { await onAnswerAsk(decision, text); return undefined } catch (error) { return errorText(error) } } }}
+            asker="Your decision"
+            framed={false}
+          />
+        </ManagerAskText>
+      )
+    }
   } else if (decision.kind === 'action') {
     const action = decision.action
     if (action.type === 'merge-pr') {
@@ -246,7 +345,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
     }
   }
   const body = (
-    <div data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} className="flex flex-col rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
+    <div data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} className="flex max-h-[60dvh] flex-col overflow-y-auto overscroll-contain rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
       <div className="mb-[3px] flex items-center justify-between gap-2.5">
         <p className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
         {/* Top right, a quiet way to the switch, never a one-click off (user, 2 Dec); a phone shortens it. */}
@@ -261,8 +360,12 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
       {decision.kind === 'action' && decision.reason ? <p className="mb-[7px] text-ui leading-normal text-muted-foreground max-md:text-ui"><ManagerReferenceText text={decision.reason} /></p> : null}
       {evidence ? <p className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</p> : null}
-      <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
-      <ReplyInput placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
+      {input === null ? buttons : (
+        <>
+          <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
+          <ReplyInput placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
+        </>
+      )}
     </div>
   )
   return decision.kind === 'action' && decision.action.type === 'merge-pr'

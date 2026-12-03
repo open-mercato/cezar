@@ -12,6 +12,7 @@ import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager
 import { MERGE_PROPOSALS_OFF_RESULT, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
+import { draftingTask, publishesBlind } from './drafts-missing'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalSummary, GoalTask, MergeProposalsMode, SplitAnswer } from './goal-data'
 
@@ -23,6 +24,14 @@ const isMerge = (message: Decision): message is Action => message.kind === 'acti
 const openAsk = (message: ManagerMessage): message is Assistant =>
   message.kind === 'assistant' && message.ask !== undefined && message.askAnswer === undefined && message.askClosed === undefined
 const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action' && message.status === 'pending'
+
+/** A later card with a preview, about the same drafting task: the re-ask the blind card asked for. */
+function reasksWithDrafts(newer: Decision, older: Assistant): boolean {
+  if (newer.kind !== 'assistant' || !newer.ask?.preview || newer.at <= older.at || !older.ask) return false
+  const was = draftingTask(older.ask)
+  const now = draftingTask(newer.ask) ?? (newer.ask.preview.report ? { projectId: newer.ask.preview.report.split('/')[0], runId: newer.ask.preview.report.split('/')[1] } : undefined)
+  return was !== undefined && now !== undefined && was.projectId === now.projectId && was.runId === now.runId
+}
 
 /**
  * What waits on the user in this goal, oldest first (prototype `openDecs`): the goal's own open
@@ -48,8 +57,11 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
   }
   const ownSuperseded = supersededAskIds(goalMessages)
   const own = goalMessages.filter((message): message is Decision => pendingAction(message) || (openAsk(message) && !ownSuperseded.has(message.id)))
-  return [...own, ...all.filter(mine)]
+  const open = [...own, ...all.filter(mine)]
+  return open
     .filter((message) => !(isMerge(message) && mergeStyle === 'off'))
+    // A blind card a later card re-asked with the drafts is superseded by it, never a second card (#2616).
+    .filter((message) => !(message.kind === 'assistant' && message.ask && publishesBlind(message.ask) && open.some((newer) => reasksWithDrafts(newer, message))))
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
 }
 
