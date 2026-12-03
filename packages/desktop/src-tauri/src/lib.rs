@@ -1462,7 +1462,8 @@ fn spawn_sidecar(entry: &Path, port: u16, project: Option<&Path>, log: Arc<Mutex
     }
     // cezar starts agents through this binary so macOS privacy prompts name the agent, not the
     // app (`disclaim.rs`). The cockpit server itself stays the app's own.
-    if cfg!(target_os = "macos") {
+    // `CEZ_DISCLAIM_AGENTS=0` keeps the app responsible instead (#2619).
+    if cfg!(target_os = "macos") && std::env::var("CEZ_DISCLAIM_AGENTS").as_deref() != Ok("0") {
         if let Ok(exe) = std::env::current_exe() {
             command.env("CEZ_DISCLAIM_EXEC", exe);
         }

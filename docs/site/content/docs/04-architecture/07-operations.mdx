@@ -88,6 +88,7 @@ The procedure below follows Cezar's file layout. It is an operational recommenda
 | CLI cannot find tasks | Check `CEZ_API_URL`, the actual server port, and `CEZ_PROJECT_ID`. |
 | Empty shell output / temp directory error | Check free space, quota, and inodes on the repository disk. The task temporary directory is `~/.cezar/tmp/agent/<project>/<id>`, outside the repository. |
 | Project missing after restart | Check `CEZ_HOME` and the project registry before adding directories again. |
+| macOS asks again and again "claude would like to access data from other apps" | The desktop app makes each agent its own responsible process, so the grant belongs to the agent (`~/.cache/cez/agent-exec/<agent>/<agent>`), not to Cezar.app. Running `cez serve` from a terminal reuses the terminal's grant; or set `CEZ_DISCLAIM_AGENTS=0` (`launchctl setenv`, then restart the app) so one Allow for Cezar.app covers every agent. |
 
 ```bash
 # Read status without restarting the service
