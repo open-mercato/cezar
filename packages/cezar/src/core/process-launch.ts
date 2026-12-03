@@ -192,14 +192,14 @@ export function spawnWindowsBrowser(url: string): ChildProcess {
     if (name.toUpperCase() === 'CEZAR_COCKPIT_BROWSER_URL') delete env[name];
   }
   const system = windowsSystemDirectory();
-  const options = { env, stdio: 'ignore', detached: true, windowsHide: true } as const;
-  const child = spawn(win32.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
+  const options = { env, shell: false, stdio: 'ignore', detached: true, windowsHide: true } as const;
+  const child = nodeSpawn(win32.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
     '-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:CEZAR_COCKPIT_BROWSER_URL -ErrorAction Stop',
   ], { ...options, env: { ...env, CEZAR_COCKPIT_BROWSER_URL: target.href } });
   child.on('error', () => {}); // Node emits close with a failure code after a spawn error.
   child.once('close', (code) => {
     if (!code) return;
-    const fallback = spawn(win32.join(system, 'rundll32.exe'), ['url.dll,FileProtocolHandler', target.href], options);
+    const fallback = nodeSpawn(win32.join(system, 'rundll32.exe'), ['url.dll,FileProtocolHandler', target.href], options);
     fallback.on('error', () => {});
     fallback.unref();
   });

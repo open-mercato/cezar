@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { apiRunSchema } from '@open-mercato/cezar-contract';
 import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunStore } from '../runs/store.ts';
@@ -88,13 +89,14 @@ describe('per-run SSE replay without a live cursor', () => {
     store.updateStep(run.id, 'step', { sessionId: nativeSessionId });
     store.appendEvent(run.id, { type: 'note', message: 'Fixture event' });
     const detail = await apiRequest(app, `/api/v1/runs/${run.id}`);
-    const publicStep = (await detail.json()).steps[0];
+    const publicStep = apiRunSchema.parse(await detail.json()).steps[0];
+    if (!publicStep) throw new Error('run detail is missing the test step');
     expect(publicStep).toMatchObject({ sessionIdProjected: true });
 
     const stream = await replayBody(`/api/v1/runs/${run.id}/events`, lastEventId ? { 'Last-Event-ID': lastEventId } : undefined);
     const snapshot = stream.match(/^event: run\ndata: ([^\n]+)\n\n/m)?.[1];
     if (!snapshot) throw new Error('initial run frame was not sent');
-    const frame = JSON.parse(snapshot);
+    const frame = apiRunSchema.parse(JSON.parse(snapshot));
     expect(frame.steps[0]).toMatchObject({ sessionId: publicStep.sessionId, sessionIdProjected: true });
     expect(stream).not.toContain(key);
     expect(store.getRun(run.id)?.steps[0]?.sessionId).toBe(nativeSessionId);
