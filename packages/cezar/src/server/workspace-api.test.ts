@@ -98,6 +98,7 @@ describe('the workspace settings API (step 2.7)', () => {
       effectiveSkillsAutoUpdate: true,
       orgSkillsRepos: [],
       systemPrompt: null,
+      responseStyle: 'short',
       composerDefaults: {
         autonomous: null,
         worktree: null,
@@ -309,6 +310,7 @@ describe('the workspace settings API (step 2.7)', () => {
       effectiveSkillsAutoUpdate: true,
       orgSkillsRepos: [],
       systemPrompt: null,
+      responseStyle: 'short',
       composerDefaults: {
         autonomous: null,
         worktree: null,
@@ -423,6 +425,13 @@ describe('the workspace settings API (step 2.7)', () => {
     const cleared = (await (await putConfig({ systemPrompt: null })).json()) as WorkspaceConfigResponse;
     expect(cleared.systemPrompt).toBeNull();
     expect(rawConfig().systemPrompt).toBeUndefined();
+  });
+
+  it('response style defaults to short and PUT stores native', async () => {
+    expect(((await (await getConfig()).json()) as WorkspaceConfigResponse).responseStyle).toBe('short');
+    const saved = (await (await putConfig({ responseStyle: 'native' })).json()) as WorkspaceConfigResponse;
+    expect(saved.responseStyle).toBe('native');
+    expect(rawConfig().responseStyle).toBe('native');
   });
 
   it('PUT stores and independently clears composer defaults while exposing env inheritance', async () => {

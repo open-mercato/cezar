@@ -52,6 +52,32 @@ export function readGlobalInstructions(path: string = workspaceConfigPath()): st
   }
 }
 
+/** Settings → Global instructions → Response style. `short` (the default) asks every agent for
+ *  concise replies; `native` leaves the agent's own verbosity alone. */
+export type ResponseStyle = 'short' | 'native';
+export const DEFAULT_RESPONSE_STYLE: ResponseStyle = 'short';
+
+export const RESPONSE_STYLE_HEADING = '## Response style (cezar setting: short)';
+export const SHORT_RESPONSE_INSTRUCTION = `${RESPONSE_STYLE_HEADING}
+
+The user chose short responses. Lead with the result. Do not narrate your steps or restate the request. Write plain, short prose; use lists or headings only when they carry real structure. Go into detail only when the user asks for it. Never drop error output, failing tests, security warnings or anything the user must act on. This shapes your messages to the user; files, commits, pull requests and reports you are asked to write follow their own instructions. The user's global rules and an explicit request in the task take precedence over this.`;
+
+/** The saved response style, `short` when unset or unreadable. Sync and fail-open, like `readGlobalInstructions`. */
+export function readResponseStyle(path: string = workspaceConfigPath()): ResponseStyle {
+  try {
+    const value: unknown = (JSON.parse(readFileSync(path, 'utf8')) as { responseStyle?: unknown }).responseStyle;
+    return value === 'native' ? 'native' : DEFAULT_RESPONSE_STYLE;
+  } catch {
+    return DEFAULT_RESPONSE_STYLE;
+  }
+}
+
+/** `systemPrompt` with the short-response block LAST when the style is `short`, once. */
+export function withResponseStyle(systemPrompt: string | undefined, style: ResponseStyle): string | undefined {
+  if (style !== 'short' || systemPrompt?.includes(RESPONSE_STYLE_HEADING)) return systemPrompt;
+  return systemPrompt?.trim() ? `${systemPrompt}\n\n---\n\n${SHORT_RESPONSE_INSTRUCTION}` : SHORT_RESPONSE_INSTRUCTION;
+}
+
 /** `systemPrompt` with the global instructions FIRST, unless a composed block is already there. */
 export function withGlobalInstructions(
   systemPrompt: string | undefined,
@@ -65,10 +91,16 @@ export function withGlobalInstructions(
 }
 
 /** A spec as `createRunner` hands it on: instructed, unless it opted out (`globalInstructions: false`);
- *  `'format-bound'` for a helper whose answer is parsed. */
-export function instructSpec(spec: AgentRunSpec, read: () => string | undefined = readGlobalInstructions): AgentRunSpec {
+ *  `'format-bound'` for a helper whose answer is parsed, which never gets the response style. */
+export function instructSpec(
+  spec: AgentRunSpec,
+  read: () => string | undefined = readGlobalInstructions,
+  readStyle: () => ResponseStyle = readResponseStyle,
+): AgentRunSpec {
   if (spec.globalInstructions === false) return spec;
-  const heading = spec.globalInstructions === 'format-bound' ? FORMAT_BOUND_GLOBAL_HEADING : GLOBAL_INSTRUCTIONS_HEADING;
-  const systemPrompt = withGlobalInstructions(spec.systemPrompt, read(), heading);
+  const formatBound = spec.globalInstructions === 'format-bound';
+  const heading = formatBound ? FORMAT_BOUND_GLOBAL_HEADING : GLOBAL_INSTRUCTIONS_HEADING;
+  const instructed = withGlobalInstructions(spec.systemPrompt, read(), heading);
+  const systemPrompt = formatBound ? instructed : withResponseStyle(instructed, readStyle());
   return systemPrompt === spec.systemPrompt ? spec : { ...spec, systemPrompt };
 }
