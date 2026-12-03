@@ -3371,8 +3371,9 @@ export class RunManager {
   }
 
   /**
-   * Boot only: stop every process carrying one of this store's run ids. Nothing in this process
-   * has started a session yet, so each one was left by the previous cezar process. Never throws.
+   * Recovery only: stop every process carrying one of this store's run ids. This manager has started
+   * no session yet, and the store has no other manager in this process (the boot project is never
+   * built twice), so each one was left by the previous cezar process. Never throws.
    */
   private async stopPreviousProcessSessions(liveIds: Set<string>): Promise<void> {
     if (!taskProcessReapEnabled()) return;
