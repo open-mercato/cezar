@@ -36,7 +36,9 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
   const key = env?.[ENDPOINT_KEY] || env?.ANTHROPIC_AUTH_TOKEN || env?.ANTHROPIC_API_KEY;
   if (!id || !revision || !key) return;
   const provider = backend === 'claude-cli' ? 'claude' : backend;
-  const values = [key];
+  // Some tools return JSON as text before the backend can redact its fields.
+  const jsonKey = JSON.stringify(key).slice(1, -1);
+  const values = jsonKey === key ? [key] : [key, jsonKey];
   const stream = options?.onUiEvent ? new StreamRedaction({ joinTextDeltas: options.joinTextDeltas, awaitResultText: true }) : undefined;
   let failed = false;
   const discard = () => {

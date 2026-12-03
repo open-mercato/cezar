@@ -341,6 +341,21 @@ describe('API key session output', () => {
     ]);
   });
 
+  it('scrubs tool output already formatted as JSON by the tool', () => {
+    const secret = 'fixture-"tool-key';
+    const { wrapper, emit, events, ui } = session(secret);
+    const output = JSON.stringify({ result: secret });
+    const expected = JSON.stringify({ result: '[REDACTED]' });
+    wrapper.onEvent({ type: 'tool-result', toolCallId: 'tool', result: output, isError: false });
+    emit({
+      type: 'item.completed',
+      item: { kind: 'tool', id: 'tool', name: 'fixture', toolKind: 'other', title: 'Result', status: 'completed', output },
+    });
+
+    expect(events).toEqual([{ type: 'tool-result', toolCallId: 'tool', result: expected, isError: false }]);
+    expect(ui[0]).toMatchObject({ type: 'item.completed', item: { output: expected } });
+  });
+
   it.each(['type', 'text', 'input', 'tool', 'field', 'end_turn'])('preserves protocol fields and result shape with short key %s', async (secret) => {
     const { wrapper, emit, delta, events, ui } = session(secret);
     const input = { entries: [{ [secret]: secret }] };
