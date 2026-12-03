@@ -211,6 +211,12 @@ export const goalTaskEntrySchema = z.object({
   idleClosedAt: z.string().optional(),
   awaitingAnswerSince: z.string().optional(),
   costUsd: z.number().optional(),
+  /** The checklist items (`checklist.mine`) this task works on. */
+  items: z.array(z.object({ id: z.string(), title: z.string() })).max(100).optional(),
+  /** Reached the goal only through a checklist item, never linked itself. */
+  viaItem: z.literal(true).optional(),
+  /** The goal's own task (in `taskRefs`) that dispatched it, nearest first, for a `viaItem` task. */
+  leadRunId: z.string().optional(),
 });
 export type GoalTaskEntry = z.infer<typeof goalTaskEntrySchema>;
 

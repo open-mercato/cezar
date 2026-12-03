@@ -266,3 +266,41 @@ describe('AllTasksView', () => {
     expect(screen.getByText('Review PR #77')).toBeTruthy()
   })
 })
+
+describe('the rail\'s checklist-item children', () => {
+  const lead = () => task({ runId: 'lead', title: 'Lead', taskState: 'in_progress', prNumber: 2616 })
+  const kid = (overrides: Partial<GoalTask> = {}) =>
+    task({ viaItem: true, leadRunId: 'lead', items: [{ id: 'a', title: 'Fix the header' }], taskState: 'in_progress', ...overrides })
+  const itemTasks = (slot: string) => [...document.querySelectorAll(`[data-slot="${slot}"] [data-slot="goal-panel-item-task"] a`)].map((a) => a.textContent)
+
+  it('shows a child an item links under that item, nested under the lead that dispatched it', () => {
+    renderPanel([lead(), kid({ title: 'Header child' })])
+    const nest = document.querySelector('[data-slot="goal-panel-code"] [data-slot="goal-panel-item-children"]')!
+    expect(nest).toBeTruthy()
+    expect(within(nest as HTMLElement).getByText('Fix the header')).toBeTruthy()
+    expect(itemTasks('goal-panel-code')).toEqual(['Header child'])
+    expect(titles('goal-panel-code')).toEqual(['Lead'])
+  })
+
+  it('a child with no lead row in the rail stands under its item title', () => {
+    renderPanel([kid({ title: 'Orphan', leadRunId: undefined })])
+    expect(document.querySelector('[data-slot="goal-panel-item-loose"]')?.textContent).toContain('Fix the header')
+    expect(itemTasks('goal-panel-other')).toEqual(['Orphan'])
+  })
+
+  it('shows a task once when it is both linked to the goal and to an item', () => {
+    const both = task({ title: 'Linked twice', taskState: 'in_progress', items: [{ id: 'a', title: 'Fix the header' }] })
+    renderPanel([lead(), both])
+    expect(screen.getAllByText('Linked twice')).toHaveLength(1)
+  })
+
+  it('moves a done child to Done, with its item title', () => {
+    renderPanel([lead(), kid({ title: 'Live child' }), kid({ title: 'Finished child', taskState: 'done', items: [{ id: 'b', title: 'Tidy the footer' }] })])
+    expect(itemTasks('goal-panel-code')).toEqual(['Live child'])
+    expect(itemTasks('goal-panel-done')).toEqual(['Finished child'])
+    expect(document.querySelector('[data-slot="goal-panel-done"]')?.textContent).toContain('Tidy the footer')
+    const sections = goalRailSections([lead(), kid({ taskState: 'done' })])
+    expect(sections.looseDone[0]?.tasks).toHaveLength(1)
+    expect(sections.nested.size).toBe(0)
+  })
+})
