@@ -46,6 +46,16 @@ afterEach(() => {
 })
 
 describe('ManagerMessageRow', () => {
+  it('never prints a CEZ:ASK line raw: one quiet row, its JSON behind View source', () => {
+    renderMessage(assistantMessage(2, { text: 'Ready.\n\nCEZ:ASK {"id":"x","questions":[{"header":"A","question":"Ship `it`?","options":[]}]}' }))
+    const row = document.querySelector('[data-slot="manager-ask-source"]') as HTMLDetailsElement
+    expect(row.textContent).toContain('Couldn’t show this question')
+    expect(row.textContent).toContain('View source')
+    expect(row.open).toBe(false)
+    expect(row.querySelector('code')).toBeNull()
+    expect(document.querySelector('[data-slot="manager-assistant"]')?.textContent).toContain('Ready.')
+  })
+
   it('puts the user in a bubble, verbatim', () => {
     renderMessage(userMessage(1, '**not markdown**'))
     expect(screen.getByText('**not markdown**')).toBeTruthy()

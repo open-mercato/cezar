@@ -24,6 +24,32 @@ type ManagerCommandRow = Pick<ContractManagerCommand, 'summary' | 'output' | 'is
 export type ManagerSegment =
   | { kind: 'markdown'; text: string }
   | { kind: 'task'; projectId: string; runId: string }
+  /** A `CEZ:ASK` line no card was made from: never shown raw, only behind "View source". */
+  | { kind: 'ask-source'; source: string }
+
+/** A protocol line that opens a card; markdown would paint its JSON as prose. */
+const ASK_LINE = /^\s*CEZ:ASK(?:[ \t]|$)/
+
+/** How many lines from `start` the JSON object opened on it spans (string-aware); to the end when it never closes. */
+function askSourceLines(lines: readonly string[], start: number): number {
+  let depth = 0
+  let opened = false
+  let inString = false
+  let escaped = false
+  for (let index = start; index < lines.length; index += 1) {
+    for (const ch of lines[index]!) {
+      if (inString) {
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') inString = false
+      } else if (ch === '"') inString = true
+      else if (ch === '{' || ch === '[') { depth += 1; opened = true }
+      else if ((ch === '}' || ch === ']') && depth > 0) depth -= 1
+    }
+    if (!opened || depth === 0) return index - start + 1
+  }
+  return lines.length - start
+}
 
 const TOKEN = /\[\[(task|pr|issue):([^\]/\s]+)\/([^\]\s]+)\]\]/g
 const CARD_LINE = /^\s*(?:[-*]\s+)?((?:\[\[task:[^\]/\s]+\/[^\]\s]+\]\]\s*)+)$/
@@ -162,7 +188,16 @@ export function parseManagerText(
     for (const task of pending) card(task.projectId, task.runId)
     pending = []
   }
-  for (const line of text.replace(TRAILING_PARTIAL, '').split('\n')) {
+  const lines = text.replace(TRAILING_PARTIAL, '').split('\n')
+  for (let at = 0; at < lines.length; at += 1) {
+    const line = lines[at]!
+    if (!fenced && ASK_LINE.test(line)) {
+      flush()
+      const span = askSourceLines(lines, at)
+      segments.push({ kind: 'ask-source', source: lines.slice(at, at + span).join('\n').trim() })
+      at += span - 1
+      continue
+    }
     if (/^\s*(```|~~~)/.test(line)) {
       fenced = !fenced
       buffer.push(line)

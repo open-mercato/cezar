@@ -75,6 +75,20 @@ function ManagerLink({ href, children, ...props }: ComponentProps<'a'>) {
 
 const MARKDOWN_COMPONENTS = { a: ManagerLink }
 
+/** A `CEZ:ASK` line cezar could not turn into a card: one quiet row, its JSON only on request. */
+export function AskSourceRow({ source }: { source: string }) {
+  return (
+    <details data-slot="manager-ask-source" className="my-2 rounded-md border border-border px-3 py-2 text-ui text-muted-foreground">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 [&::-webkit-details-marker]:hidden">
+        <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1">Couldn’t show this question. Ask the manager again, or answer in your own words.</span>
+        <span className="font-medium text-foreground underline underline-offset-2">View source</span>
+      </summary>
+      <pre data-slot="manager-ask-source-text" className="mt-2 max-h-64 overflow-auto rounded bg-muted px-2 py-1.5 font-mono text-micro whitespace-pre-wrap break-all text-foreground">{source}</pre>
+    </details>
+  )
+}
+
 function CommandRow({ command }: { command: ManagerCommand }) {
   return (
     <li className="rounded-md border border-border bg-muted/30 px-2.5 py-1.5">
@@ -366,6 +380,8 @@ function AssistantMessage({
             {segments.map((segment, index) =>
               segment.kind === 'markdown' ? (
                 <Markdown key={index} components={MARKDOWN_COMPONENTS}>{segment.text}</Markdown>
+              ) : segment.kind === 'ask-source' ? (
+                <AskSourceRow key={index} source={segment.source} />
               ) : (
                 <SessionCard key={index} projectId={segment.projectId} runId={segment.runId} origin={origin} />
               ),

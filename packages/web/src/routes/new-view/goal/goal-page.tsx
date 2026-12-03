@@ -100,7 +100,7 @@ export const decisionHref = (workspaceId: string, goalId: string, decisionId: st
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
  * marker. A settled merge, or one with proposals off, is one quiet line.
  */
-function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, settingsHref }: {
+function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, settingsHref, inReplyBox }: {
   manager: ManagerSummary
   goal: GoalSummary
   messages: readonly ManagerMessage[]
@@ -110,6 +110,8 @@ function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, s
   decide: DecideAction
   tasks: readonly GoalTask[]
   settingsHref: string
+  /** The decision the reply box shows right now: its "Asked you" line would only repeat it. */
+  inReplyBox?: string | undefined
 }) {
   const box = useRef<HTMLDivElement>(null)
   const { hash } = useLocation()
@@ -155,10 +157,11 @@ function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, s
               return (
                 <div key={message.id} className="flex flex-col gap-2">
                   {said.text.trim() ? <ManagerMessageRow message={said} origin={origin} onDecide={decide} /> : null}
-                  <AskedLine decision={decision} />
+                  {decision.id === inReplyBox ? <span id={`decision-${decision.id}`} hidden /> : <AskedLine decision={decision} />}
                 </div>
               )
             }
+            if (decision.id === inReplyBox) return <span key={message.id} id={`decision-${decision.id}`} hidden />
             return <AskedLine key={message.id} decision={decision} />
           }
           if (isMergeDecision(message)) return <MergeLine key={message.id} decision={message} task={taskOfMerge(tasks, message)} settingsHref={settingsHref} />
@@ -592,7 +595,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 <AllTasksView tasks={tasks} initialFilter={allTasksFilter} mergeLinks={mergeLinks} onClose={() => setAllTasks(false)} />
               </div>
             ) : (
-              <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} />
+              <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done ? shown[0]?.id : undefined} />
             )}
             {openMerge && (openTask || allTasks) ? (
               <div className="mx-auto w-full max-w-[860px] px-3 pt-2 md:px-6">
