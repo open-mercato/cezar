@@ -281,6 +281,7 @@ describe('GoalPage on a phone', () => {
 
     fireEvent.click(done)
     const completed = screen.getByRole('region', { name: 'Done checklist items' })
+    fireEvent.click(within(completed).getByRole('button', { name: 'Verify the fix' }))
     fireEvent.click(within(completed).getByRole('link', { name: 'Fix the thing · Done' }))
     expect(screen.getByText('The task view')).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Done checklist items' })).toBeNull()
