@@ -9,6 +9,7 @@ import {
   HeldQuestionsHint,
   HOLD_RELEASE_MS,
   readChatDraft,
+  SEND_HOLD_MAX_MS,
   useChatComposer,
   useChatDraft,
   useHeldQuestions,
@@ -121,6 +122,28 @@ describe('useChatComposer', () => {
     expect(readChatDraft(chatDraftKey.goal('ws', 'g1'))).toBe('to g1')
     expect(result.current.composer.value).toBe('')
     expect(readChatDraft(chatDraftKey.goal('ws', 'g2'))).toBe('')
+  })
+
+  it('stops holding after SEND_HOLD_MAX_MS when a send never settles, and a late settle clears nothing newer', async () => {
+    vi.useFakeTimers()
+    try {
+      const { result } = renderHook(() => useChatComposer(chatDraftKey.goal('ws', 'g1'), 'q1'))
+      let settleFirst: () => void = () => {}
+      act(() => {
+        void result.current.track(() => new Promise<void>((resolve) => { settleFirst = resolve }))('hung', [])
+      })
+      expect(result.current.hold.held).toBe(true)
+      act(() => { vi.advanceTimersByTime(SEND_HOLD_MAX_MS) })
+      expect(result.current.hold.held).toBe(false)
+      // A newer send holds again; the hung one settling late leaves it holding.
+      act(() => {
+        void result.current.track(() => new Promise<void>(() => {}))('again', [])
+      })
+      await act(async () => { settleFirst(); await Promise.resolve() })
+      expect(result.current.hold.held).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

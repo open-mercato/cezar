@@ -42,6 +42,9 @@ function useChatAttachments(key: string): [PendingAttachment[], (images: Pending
 /** How long an emptied box keeps holding: a select-all and delete mid-edit must not swap the question in. */
 export const HOLD_RELEASE_MS = 1500
 
+/** How long a send still in flight holds questions back at most. */
+export const SEND_HOLD_MAX_MS = 30_000
+
 /** What the reply box holds: its text, how many attachments, and whether its message is still sending. */
 export interface DraftPresence { text: string; attachments?: number; sending?: boolean }
 
@@ -90,16 +93,25 @@ export function useHeldQuestions(draft: string | DraftPresence, questionId: stri
 export function useChatComposer(key: string, questionId: string | undefined) {
   const [text, setText] = useChatDraft(key)
   const [images, setImages] = useChatAttachments(key)
-  const [sendingKeys, setSendingKeys] = useState<ReadonlySet<string>>(() => new Set())
+  // Each chat's send in flight, by a token: an earlier send settling late never clears a newer one.
+  const [sendingKeys, setSendingKeys] = useState<ReadonlyMap<string, symbol>>(() => new Map())
   const hold = useHeldQuestions({ text, attachments: images.length, sending: sendingKeys.has(key) }, questionId)
   const track = useCallback((send: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>) =>
     (body: string, attachments: AttachmentEntry[]) => {
-      setSendingKeys((prev) => new Set(prev).add(key))
-      return send(body, attachments).finally(() => setSendingKeys((prev) => {
-        const next = new Set(prev)
+      const token = Symbol(key)
+      setSendingKeys((prev) => new Map(prev).set(key, token))
+      const settle = () => setSendingKeys((prev) => {
+        if (prev.get(key) !== token) return prev
+        const next = new Map(prev)
         next.delete(key)
         return next
-      }))
+      })
+      // A send that never settles stops holding questions after a while, not at reload (review of #2616).
+      const timer = setTimeout(settle, SEND_HOLD_MAX_MS)
+      return send(body, attachments).finally(() => {
+        clearTimeout(timer)
+        settle()
+      })
     }, [key])
   return {
     key,
