@@ -87,8 +87,8 @@ import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
 import { createReviewApproval, reviewApprovalHandoff } from './review-approval.ts';
-import { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
-import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget } from './forge/review-publish-task.ts';
+import { createReviewPublishReceipts, type ApprovedReview } from '../managers/review-publish-receipts.ts';
+import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget, type PrepareReviewWrite } from './forge/review-publish-task.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
@@ -10324,6 +10324,33 @@ export function createAppParts(deps: ServerDeps) {
     const stat = statSync(path, { throwIfNoEntry: false });
     return stat ? `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeMs}/${stat.ctimeMs}` : '-';
   }).join(':');
+  const prepareReviewWrite = (
+    managerId: string,
+    task: NonNullable<Awaited<ReturnType<typeof reviewTask>>>,
+    receipt: ApprovedReview['receipt'],
+    exactApproval: () => boolean,
+  ): { error: string } | { prepareWrite: PrepareReviewWrite; requestId?: string } => {
+    const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
+    if (receipt.taskQuestionKey && (key?.kind !== 'task' || `${key.projectId}/${key.runId}` !== receipt.report)) {
+      return { error: 'The exact review question could not be verified.' };
+    }
+    const requestId = key?.kind === 'task' ? key.requestId : undefined;
+    return { ...(requestId ? { requestId } : {}), prepareWrite: async () => {
+      if (!exactApproval()) return undefined;
+      const registry = reviewRegistryStamp();
+      const current = await reviewTask(managerId, receipt.report);
+      if (!current || current.root !== task.root || current.dataDir !== task.dataDir
+        || current.run.createdAt !== task.run.createdAt) return undefined;
+      const resolved = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
+      if ('error' in resolved || resolved.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return undefined;
+      return () => {
+        if (!exactApproval() || registry !== reviewRegistryStamp() || !existsSync(current.root)
+          || !reviewProjectAccess(managerId, current.projectId)
+          || (capabilities().singleProject && current.projectId !== (bootProjectCache ?? bootProjectFallback))) return false;
+        return matchesReviewPublishState(current.currentRuns(), task.run, resolved.target, resolved.headSha, requestId);
+      };
+    } };
+  };
   const reviewReceipts = createReviewPublishReceipts({
     goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
     workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
@@ -10380,27 +10407,38 @@ export function createAppParts(deps: ServerDeps) {
       const { receipt } = approval;
       const task = await reviewTask(managerId, receipt.report);
       if (!task) return { error: 'The exact review task is unavailable or its project is read-only.', retryable: true };
-      const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
-      if (receipt.taskQuestionKey && (key?.kind !== 'task' || `${key.projectId}/${key.runId}` !== receipt.report)) {
-        return { error: 'The exact review question could not be verified.', retryable: false };
+      const guard = prepareReviewWrite(managerId, task, receipt, exactApproval);
+      if ('error' in guard) return { error: guard.error, retryable: false };
+      return reviewPostingTask.run(task, approval, guard.prepareWrite);
+    },
+    redo: async ({ managerId }, receipt, exactApproval) => {
+      const task = await reviewTask(managerId, receipt.report);
+      if (!task || !exactApproval()) return { error: 'The exact review task is unavailable.' };
+      const guard = prepareReviewWrite(managerId, task, receipt, exactApproval);
+      if ('error' in guard) return guard;
+      const bootId = await resolveBootProject();
+      if (capabilities().singleProject && task.projectId !== bootId) return { error: 'The exact review project is unavailable.' };
+      const project = task.projectId === bootId ? bootContext : await contexts.context(task.projectId).catch(() => undefined);
+      const live = project?.store.getRun(task.run.id);
+      if (!project || !live || project.root !== task.root || project.dataDir !== task.dataDir || live.createdAt !== task.run.createdAt) {
+        return { error: 'The exact review task is unavailable.' };
       }
-      const prepareWrite = async () => {
-        if (!exactApproval()) return undefined;
-        const registry = reviewRegistryStamp();
-        const current = await reviewTask(managerId, receipt.report);
-        if (!current || current.root !== task.root || current.dataDir !== task.dataDir
-          || current.run.createdAt !== task.run.createdAt) return undefined;
-        const resolved = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
-        if ('error' in resolved || resolved.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return undefined;
-        return () => {
-          if (!exactApproval() || registry !== reviewRegistryStamp() || !existsSync(current.root)
-            || !reviewProjectAccess(managerId, current.projectId)
-            || (capabilities().singleProject && current.projectId !== (bootProjectCache ?? bootProjectFallback))) return false;
-          return matchesReviewPublishState(current.currentRuns(), task.run, resolved.target, resolved.headSha,
-            key?.kind === 'task' ? key.requestId : undefined);
-        };
-      };
-      return reviewPostingTask.run(task, approval, prepareWrite);
+      const blocked = await providerActionError([providerForExistingRun(live)], {
+        repoRoot: project.root,
+        profileFor: (runner) => recordedProfileFor(live, runner),
+      });
+      if (blocked) return { error: blocked };
+      return reviewPostingTask.redo(task, receipt, guard.prepareWrite, ({ prUrl, headSha }) => {
+        const result = project.manager.continueRun(task.run.id, {
+          text: [
+            `Redo the review of ${prUrl} for the current PR head ${headSha}.`,
+            'Use the refreshed pull request checkout. Recheck the original findings and put the new findings in a fresh review preview.',
+            'Keep the review read-only and ask before publishing.',
+          ].join('\n'),
+          ...(guard.requestId ? { reply: { askRequestId: guard.requestId } } : {}),
+        });
+        return result.ok ? undefined : { error: result.error ?? 'The exact review task could not be continued.' };
+      });
     },
     reconcile: async ({ managerId }, receipt) => {
       const task = await reviewTask(managerId, receipt.report, false);

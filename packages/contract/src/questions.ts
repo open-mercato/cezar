@@ -101,6 +101,7 @@ const reviewPublishBase = {
   startedAt: z.string(),
   taskQuestionKey: z.string().max(400).optional(),
   workspace: z.literal(true).optional(),
+  publication: z.literal('pr-comment').optional(),
 };
 
 const reviewThreadResultIds = z.array(z.string().max(128)).max(60);
@@ -109,6 +110,8 @@ export const reviewPublishThreadsSchema = z.object({
   unconfirmed: reviewThreadResultIds,
 });
 export type ReviewPublishThreads = z.infer<typeof reviewPublishThreadsSchema>;
+export const reviewPublishFailureSchema = z.enum(['closed', 'merged', 'moved', 'transient', 'unverified', 'refused', 'ambiguous']);
+export type ReviewPublishFailure = z.infer<typeof reviewPublishFailureSchema>;
 
 export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
   z.object({
@@ -122,6 +125,7 @@ export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
     taskQuestionSettled: z.literal(true).optional(),
   }),
   z.object({ ...reviewPublishBase, status: z.literal('posting') }),
+  z.object({ ...reviewPublishBase, status: z.literal('redone'), newHeadSha: z.string().regex(/^[a-f0-9]{40}$/i) }),
   z.object({
     ...reviewPublishBase,
     status: z.literal('posted'),
@@ -138,7 +142,11 @@ export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
     error: z.string().max(600),
     /** A forge response named this review before a later step failed. Readback only. */
     forgeReviewId: z.number().int().positive().optional(),
-    /** True only when the posting action establishes that no review was created. */
+    forgeCommentId: z.number().int().positive().optional(),
+    failure: reviewPublishFailureSchema.optional(),
+    redoHeadSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
+    canPostComment: z.literal(true).optional(),
+    /** True only when it is safe to show the draft for a new explicit approval. */
     retryable: z.boolean(),
   }),
 ]);

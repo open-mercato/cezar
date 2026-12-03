@@ -26,7 +26,7 @@ const receiptControls = [
   { operation: 'next' },
   { operation: 'submit', answer: 'Publish: Don’t post. Publish nothing; keep the drafts local.' },
 ] satisfies GoalReviewReceiptInput[];
-const paired = (fn: () => Promise<Response>) => runInRelayScope({ deviceId: 'fixture-phone' }, fn);
+const paired = (fn: () => Response | Promise<Response>) => runInRelayScope({ deviceId: 'fixture-phone' }, fn);
 
 function fixture(origin = localOrigin) {
   const app = new Hono();

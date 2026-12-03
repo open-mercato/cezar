@@ -19,7 +19,7 @@ import { GoalsStore } from '../packages/cezar/src/managers/goals-store.ts';
 import { ManagerStore } from '../packages/cezar/src/managers/store.ts';
 import { runInRelayScope } from '../packages/cezar/src/relay/scope.ts';
 import { artifactsDir, RunStore } from '../packages/cezar/src/runs/store.ts';
-import { createReviewPublishTask } from '../packages/cezar/src/server/forge/review-publish-task.ts';
+import { createReviewPublishTask, ReviewForgeNetworkError } from '../packages/cezar/src/server/forge/review-publish-task.ts';
 import { connectedProviderAuth } from '../packages/cezar/src/server/provider-auth.testkit.ts';
 import { createApp } from '../packages/cezar/src/server/server.ts';
 import { registerProject } from '../packages/cezar/src/workspace/projects.ts';
@@ -40,7 +40,7 @@ type Submit = { operation?: string; answer?: string; taskQuestionKey?: string; d
 const questions = [{ header: 'Publish', question: 'Post the review on PR 42?', options: [{ label: 'Post' }, { label: 'Discard' }] }];
 const quiet = { logLevel: 'error' as const, configFile: resolve('packages/web/vite.config.ts') };
 
-type Gate = 'ready' | 'refused' | 'ambiguous' | 'wrong-head';
+type Gate = 'ready' | 'refused' | 'ambiguous' | 'transient';
 function gate<T = Gate>() {
   let open!: (value: T) => void;
   const waiting = new Promise<T>((done) => { open = done; });
@@ -204,7 +204,8 @@ async function main() {
     assert.equal(forge, 'github.com');
     if (method === 'GET' && path === endpoint) {
       if (active === 'refused') throw new Error('Synthetic preflight refusal');
-      return JSON.stringify({ html_url: pr, state: 'open', head: { sha: active === 'wrong-head' ? 'b'.repeat(40) : head } });
+      if (active === 'transient') throw new ReviewForgeNetworkError('Synthetic network error');
+      return JSON.stringify({ html_url: pr, state: 'open', head: { sha: head } });
     }
     if (method === 'POST' && path === `${endpoint}/reviews`) {
       writes.push(body);
@@ -335,6 +336,8 @@ async function main() {
     })).status, 200);
     await context.addInitScript((value) => localStorage.setItem('cez-view', value), view);
     const page = await context.newPage();
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => { dialogs.push(dialog.type()); void dialog.dismiss(); });
     await page.goto(`${front}${sample.path}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
     const box = sample.surface === 'goal' ? page.locator('[data-slot="goal-reply"][data-decision="publish"]') : page.locator('[data-message-id="publish"]').first();
     const status = () => box.getByText(matchesPosting, { exact: true });
@@ -413,9 +416,9 @@ async function main() {
       await box.getByRole('button', { name: 'Next question →' }).click();
       if (sample.surface === 'goal') await page.locator('[data-slot="goal-reply"][data-decision="next"]').waitFor();
     }
-    failFirst.open(sample.mode === 'edit' ? 'wrong-head' : 'refused');
+    failFirst.open(sample.mode === 'edit' ? 'refused' : 'transient');
     const receipt = page.locator('[data-slot="goal-review-receipt"][data-message-id="publish"]');
-    await receipt.getByText(sample.mode === 'edit' ? /head changed/ : 'Synthetic preflight refusal').waitFor();
+    await receipt.getByText(sample.mode === 'edit' ? 'Synthetic preflight refusal' : 'Synthetic network error').waitFor();
     const succeed = next;
     const priorWrites = writes.length;
     if (sample.mode === 'retry') {
@@ -446,6 +449,7 @@ async function main() {
     assert.equal(published?.kind === 'assistant' && published.reviewPublishReceipt?.status === 'posted' &&
       published.reviewPublishReceipt.submittedAt, readbackAt);
     assert.equal(await receipt.getByRole('link', { name: 'View on GitHub' }).getAttribute('href'), reviewUrl);
+    assert.deepEqual(dialogs, []);
     assert.equal(writes.length, priorWrites + 1);
     assert.deepEqual(writes.at(-1), {
       event: sample.mode === 'edit' ? 'APPROVE' : 'REQUEST_CHANGES',
