@@ -4,19 +4,14 @@ import { useContext } from 'react'
 import { Link } from 'react-router'
 
 import { workspaceQueryKeys } from '@/api/queries'
-import { useReferenceStatus } from '@/components/reference-status'
+import { ReferenceChip } from '@/components/reference-chip'
 import { scopeTo } from '@/lib/project-router'
-import { isHttpUrl } from '@/lib/utils'
 
 import type { GoalTask } from './goal-data'
 import { directItemTask, ItemTaskChip } from './goal-item-tasks'
 import type { GoalScope } from './goal-panel'
 import { goalPrKey, GoalPrStatusesContext } from './goal-tasks'
-import { PrChip, type ItemPr, type WhatsLeftItem } from './goal-whats-left'
-
-const OPEN_PR_STATUSES = new Set<ReferenceStatus>([
-  'open', 'draft', 'review-required', 'changes-requested', 'checks-pending', 'checks-failing', 'ready',
-])
+import type { ItemPr, WhatsLeftItem } from './goal-whats-left'
 
 export function ChecklistQuickChips({ item, tasks, scope, pr, prStatus, onNavigate }: {
   item: WhatsLeftItem
@@ -27,31 +22,35 @@ export function ChecklistQuickChips({ item, tasks, scope, pr, prStatus, onNaviga
   onNavigate?: (() => void) | undefined
 }) {
   const task = directItemTask(item, tasks)
-  const reference = task?.prNumber === undefined ? pr : {
+  const taskPr = task?.prNumber === undefined ? undefined : {
     projectId: task.projectId,
     number: task.prNumber,
-    url: task.prUrl ?? (pr?.projectId === task.projectId && pr.number === task.prNumber ? pr.url : undefined),
+    url: task.prUrl,
   }
+  const reference = pr ?? taskPr
+  const prUrl = reference?.url ?? (taskPr?.projectId === reference?.projectId && taskPr?.number === reference?.number ? taskPr?.url : undefined)
   const projectId = task?.projectId ?? reference?.projectId
 
   // The goal loads the registry and batches PR statuses. Rows only read those results.
   const queryClient = useContext(QueryClientContext)
   const projects = projectId ? queryClient?.getQueryData<ProjectsResponse>(workspaceQueryKeys.projects)?.projects : undefined
   const projectName = projects?.find((project) => project.id === projectId)?.name ?? projectId
-  const prRepo = projects?.find((project) => project.id === reference?.projectId)?.repoUrl?.replace(/\/+$/, '')
-  const prUrl = reference?.url ?? (reference && prRepo ? `${prRepo}/pull/${reference.number}` : undefined)
   const goalStatuses = useContext(GoalPrStatusesContext)
-  const entry = useReferenceStatus('PR', reference?.number, reference?.projectId)
-  const checklistStatus = reference?.projectId === pr?.projectId && reference?.number === pr?.number ? prStatus : undefined
-  const status = reference ? goalStatuses.get(goalPrKey({ projectId: reference.projectId, prNumber: reference.number })) ?? entry.status ?? checklistStatus : undefined
-  const prState = status === 'merged' ? 'Merged' : status === 'closed' ? 'Closed' : status && OPEN_PR_STATUSES.has(status) ? 'Open' : undefined
+  const status = reference ? goalStatuses.get(goalPrKey({ projectId: reference.projectId, prNumber: reference.number })) ?? prStatus : undefined
 
   if (!projectId) return null
   return (
-    <div data-slot="goal-checklist-quick-chips" className="flex min-w-0 flex-wrap items-center gap-1">
+    <div data-slot="goal-checklist-quick-chips" className="flex min-w-0 flex-wrap items-center gap-1.5">
       {task ? <ItemTaskChip task={task} scope={scope} onNavigate={onNavigate} showState /> : null}
-      {reference && prUrl && isHttpUrl(prUrl) ? (
-        <PrChip pr={{ ...reference, url: prUrl }} state={prState} className="gap-1 border border-border bg-background px-1.5" />
+      {reference ? (
+        <ReferenceChip
+          reference={{ kind: 'PR', number: reference.number, ...(prUrl ? { url: prUrl } : {}) }}
+          projectId={reference.projectId}
+          taskTitle={item.title}
+          {...(status ? { status } : {})}
+          compact
+          className="shrink-0 bg-background px-1.5 text-label"
+        />
       ) : null}
       <Link
         to={scopeTo(projectId, '/tasks')}

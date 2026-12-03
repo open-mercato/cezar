@@ -49,11 +49,13 @@ describe('ChecklistQuickChips', () => {
     render(quickChips({ tasks: [dispatched, lead], onNavigate }, new Map([['acme#42', 'checks-pending']])))
 
     const taskLink = screen.getByRole('link', { name: 'Update the widget · In progress' })
-    const prLink = screen.getByRole('link', { name: 'Pull request #42 · Open' })
+    const prLink = screen.getByRole('link', { name: 'Open the pull request for Fix the widget — Checks running' })
     const projectLink = screen.getByRole('link', { name: 'Tasks in acme' })
     expect(screen.getAllByRole('link')).toEqual([taskLink, prLink, projectLink])
     expect(taskLink.textContent).toBe('In progress')
-    expect(prLink.textContent).toBe('#42 · Open')
+    expect(prLink.textContent).toBe('#42')
+    expect(prLink.getAttribute('data-status')).toBe('checks-pending')
+    expect(prLink.classList.contains('text-pending-strong')).toBe(true)
     expect(taskLink.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/acme/lead')
     expect(prLink.getAttribute('href')).toBe(prUrl)
     expect(prLink.getAttribute('target')).toBe('_blank')
@@ -105,7 +107,9 @@ describe('ChecklistQuickChips', () => {
         {quickChips({ item: derived, tasks: [lead] }, new Map([['other#42', 'ready'], ['acme#42', 'merged']]))}
       </QueryClientProvider>,
     )
-    expect(screen.getByRole('link', { name: 'Pull request #42 · Merged' }).getAttribute('href')).toBe(prUrl)
+    const prLink = screen.getByRole('link', { name: 'Open the pull request for Merge PR 42 — Merged' })
+    expect(prLink.getAttribute('href')).toBe(prUrl)
+    expect(prLink.classList.contains('text-merged')).toBe(true)
     expect(screen.getByRole('link', { name: 'Tasks in Widget project' }).textContent).toBe('Widget project')
     expect(screen.getByRole('link', { name: 'Update the widget · In progress' })).toBeTruthy()
     expect(client.isFetching()).toBe(0)
@@ -118,7 +122,23 @@ describe('ChecklistQuickChips', () => {
       tasks: [], pr: { projectId: 'acme', number: 42, url: prUrl },
     }))
     expect(screen.getByRole('link', { name: 'Starting the widget · Queued' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Pull request #42' }).textContent).toBe('#42')
+    const prLink = screen.getByRole('link', { name: 'Open the pull request for Fix the widget' })
+    expect(prLink.textContent).toBe('#42')
+    expect(prLink.hasAttribute('data-status')).toBe(false)
+  })
+
+  it('uses the item’s own PR link and forge state independently of the direct task', () => {
+    const taskPrUrl = 'https://github.com/acme/widget/pull/42'
+    const itemPrUrl = 'https://github.com/acme/checkout/pull/42'
+    render(quickChips({
+      tasks: [{ ...task, prNumber: 42, prUrl: taskPrUrl }],
+      pr: { projectId: 'other', number: 42, url: itemPrUrl },
+      prStatus: 'closed',
+    }, new Map([['acme#42', 'ready']])))
+    const prLink = screen.getByRole('link', { name: 'Open the pull request for Fix the widget — Closed' })
+    expect(prLink.getAttribute('href')).toBe(itemPrUrl)
+    expect(prLink.classList.contains('text-closed')).toBe(true)
+    expect(screen.getByRole('link', { name: 'Update the widget · In progress' })).toBeTruthy()
   })
 
   it('does not use a task that only names the item or a worker with a different ref', () => {
@@ -130,11 +150,11 @@ describe('ChecklistQuickChips', () => {
     expect(screen.queryAllByRole('link')).toHaveLength(0)
   })
 
-  it('omits a PR with no usable destination', () => {
+  it('renders a known PR number without linking to a missing or unusable destination', () => {
     const { rerender } = render(quickChips({ tasks: [{ ...task, prNumber: 42 }] }))
-    expect(screen.queryByRole('link', { name: /Pull request/ })).toBeNull()
+    expect(screen.getByText('#42').tagName).toBe('SPAN')
     rerender(quickChips({ tasks: [{ ...task, prNumber: 42, prUrl: 'file:///local' }] }))
-    expect(screen.queryByRole('link', { name: /Pull request/ })).toBeNull()
+    expect(screen.getByText('#42').tagName).toBe('SPAN')
     expect(screen.getAllByRole('link')).toHaveLength(2)
   })
 })
