@@ -36,6 +36,7 @@ const FILL: Record<GoalColor, string> = {
 }
 
 const OPTIONS: readonly (GoalColor | null)[] = [null, ...GOAL_COLORS]
+const PHONE_COLUMNS = 5 // Matches the picker’s grid-cols-5 class.
 
 const colorName = (color: GoalColor) => color[0]!.toUpperCase() + color.slice(1)
 
@@ -132,8 +133,16 @@ function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
   const current = swatches.indexOf(document.activeElement as HTMLButtonElement)
   if (current < 0) return
   const last = swatches.length - 1
-  const next = { ArrowRight: current + 1, ArrowDown: current + 1, ArrowLeft: current - 1, ArrowUp: current - 1, Home: 0, End: last }[event.key]
+  let next = { ArrowRight: current + 1, ArrowDown: current + 1, ArrowLeft: current - 1, ArrowUp: current - 1, Home: 0, End: last }[event.key]
   if (next === undefined) return
+  if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && getComputedStyle(event.currentTarget).display === 'grid') {
+    // Wrap within the column, including when the final row has fewer swatches.
+    const column = current % PHONE_COLUMNS
+    const row = Math.floor(current / PHONE_COLUMNS)
+    const rows = Math.floor((last - column) / PHONE_COLUMNS) + 1
+    const step = event.key === 'ArrowDown' ? 1 : -1
+    next = ((row + step + rows) % rows) * PHONE_COLUMNS + column
+  }
   event.preventDefault()
   const target = swatches[(next + swatches.length) % swatches.length]!
   for (const swatch of swatches) swatch.tabIndex = swatch === target ? 0 : -1

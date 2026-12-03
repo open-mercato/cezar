@@ -89,6 +89,32 @@ describe('GoalColorPicker', () => {
     expect(tabbable()).toEqual(['Default'])
   })
 
+  it('moves up and down in the same column of the phone grid', () => {
+    renderPicker()
+    fireEvent.click(screen.getByRole('button', { name: /Change color/ }))
+    screen.getByRole('radiogroup').style.display = 'grid'
+    const swatch = (name: string) => screen.getByRole('radio', { name })
+    const key = (name: string) => fireEvent.keyDown(document.activeElement!, { key: name })
+
+    swatch('Red').focus()
+    key('ArrowDown')
+    expect(document.activeElement).toBe(swatch('Blue'))
+    expect(tabbable()).toEqual(['Blue'])
+    key('ArrowUp')
+    expect(document.activeElement).toBe(swatch('Red'))
+    key('ArrowUp')
+    expect(document.activeElement).toBe(swatch('Blue'))
+    key('ArrowDown')
+    expect(document.activeElement).toBe(swatch('Red'))
+
+    swatch('Green').focus()
+    key('ArrowDown')
+    expect(document.activeElement).toBe(swatch('Green'))
+    key('ArrowRight')
+    expect(document.activeElement).toBe(swatch('Teal'))
+    expect(updateGoal).not.toHaveBeenCalled()
+  })
+
   it('grows each swatch to a 44px touch target on a phone only', () => {
     renderPicker()
     fireEvent.click(screen.getByRole('button', { name: /Change color/ }))
