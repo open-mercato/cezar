@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { execFile, spawn } from '../core/process-launch.ts';
+import { execFile, spawnScript } from '../core/process-launch.ts';
 import type { LifecycleOutputFrame, LifecycleProcessIdentity } from '@open-mercato/cezar-contract';
 export type { LifecycleProcessIdentity } from '@open-mercato/cezar-contract';
 import { hostname } from 'node:os';
@@ -146,7 +146,7 @@ export async function executeLifecycleCommand(options: LifecycleExecutorOptions)
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     !accountOnly(name) && name.toUpperCase() !== 'CEZ_TRACKER_CAPABILITY',
   ));
-  const child = spawn(bash, ['-c', wrapper, bash, options.command, completionMarker], {
+  const child = spawnScript(bash, ['-c', wrapper, bash, options.command, completionMarker], {
     cwd: options.cwd, env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
   const closed = new Promise<void>(resolve => child.once('close', () => { childClosed = true; resolve(); }));

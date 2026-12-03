@@ -8,7 +8,7 @@
  * Windows has no process group; `detached` there would open a console window instead.
  */
 
-import { spawn } from '../core/process-launch.ts';
+import { spawnScript } from '../core/process-launch.ts';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { hasSignallablePid } from '../core/child-kill-guard.ts';
 
@@ -17,7 +17,7 @@ const liveChecks = new Set<ChildProcessWithoutNullStreams>();
 let exitHookInstalled = false;
 
 export function spawnCheck(command: string, cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
-  const child = spawn('bash', ['-lc', command], { cwd, env, detached: CHECK_GROUPS });
+  const child = spawnScript('bash', ['-lc', command], { cwd, env, detached: CHECK_GROUPS });
   liveChecks.add(child);
   const forget = () => liveChecks.delete(child);
   child.once('close', forget);

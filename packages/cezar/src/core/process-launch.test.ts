@@ -1,4 +1,4 @@
-import { spawn as rawSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile as rawExecFile, spawn as rawSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
@@ -6,13 +6,19 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { probeInstallEnv } from '../server/agent-setup.ts';
 import type { PtyProcess } from '../server/terminal/pty-module.ts';
 import { buildChildEnv } from './agent-env.ts';
-import { execFile, execFileSync, managedClaudeLaunchAuth, PROVIDER_DISCLAIM_EXEC_FLAG, spawn, spawnProvider, spawnPty, spawnSync } from './process-launch.ts';
+import { execFile, execFileSync, managedClaudeLaunchAuth, PROVIDER_DISCLAIM_EXEC_FLAG, spawn, spawnProvider, spawnSync, spawnWindowsBrowser, wrapPtyModule } from './process-launch.ts';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
-  return { ...original, spawn: vi.fn(original.spawn) };
+  const { promisify } = await import('node:util');
+  return {
+    ...original,
+    spawn: vi.fn(original.spawn),
+    execFile: Object.assign(vi.fn(original.execFile), { [promisify.custom]: promisify(original.execFile) }),
+  };
 });
 
 const reportEnv = ['-e', `
@@ -74,6 +80,70 @@ describe('subprocess environment boundary', () => {
       .rejects.toMatchObject({ code: 3, stderr: 'fixture failure\n' });
   });
 
+  it.each([true, 'fixture-shell'])('rejects a shell option of %s before starting a subprocess', (shell) => {
+    // JavaScript callers can bypass the declared option type.
+    const options = { shell, timeout: 1000 } as unknown as { shell: false; timeout: number };
+    const start = () => spawn(process.execPath, ['--version'], options);
+    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce({} as ChildProcessWithoutNullStreams);
+    try {
+      expect(start).toThrow('Shell options are not supported');
+      expect(mock).not.toHaveBeenCalled();
+      expect(() => spawnSync(process.execPath, ['--version'], options)).toThrow('Shell options are not supported');
+      expect(() => execFileSync(process.execPath, options)).toThrow('Shell options are not supported');
+      expect(() => execFile(process.execPath, ['--version'], options)).toThrow('Shell options are not supported');
+      expect(() => promisify(execFile)(process.execPath, options)).toThrow('Shell options are not supported');
+      expect(() => spawnProvider(process.execPath, ['--version'], options)).toThrow('Shell options are not supported');
+    } finally {
+      mock.mockReset();
+    }
+  });
+
+  it('passes literal characters and argument boundaries to the executable', async () => {
+    const values = ['a b', 'quoted "value"', 'a&b', '$HOME', '%PATH%', ''];
+    const args = ['-e', 'console.log(JSON.stringify(process.argv.slice(1)))', '--', ...values];
+    expect(await reportChild(spawn(process.execPath, args, { timeout: 5000 }))).toEqual(values);
+    expect(JSON.parse(execFileSync(process.execPath, args, { timeout: 5000, encoding: 'utf8' }))).toEqual(values);
+  });
+
+  it('uses a fixed cmd script for the Windows npm probe and keeps POSIX direct', async () => {
+    vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
+    vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'synthetic-parent');
+    const mock = vi.mocked(rawExecFile).mockClear();
+    const child = {} as ChildProcessWithoutNullStreams;
+    mock.mockImplementationOnce((_file, _args, _options, done) => {
+      done?.(null, '', '');
+      return child;
+    }).mockImplementationOnce((_file, _args, _options, done) => {
+      done?.(null, '', '');
+      return child;
+    });
+    await probeInstallEnv('win32');
+    await probeInstallEnv('linux');
+    expect(mock).toHaveBeenNthCalledWith(1, 'D:\\Fixture Windows\\System32\\cmd.exe', [
+      '/d', '/s', '/v:off', '/c', 'npm prefix -g',
+    ], expect.objectContaining({ shell: false, windowsHide: true }), expect.any(Function));
+    expect(mock).toHaveBeenNthCalledWith(2, 'npm', ['prefix', '-g'], expect.objectContaining({ shell: false }), expect.any(Function));
+    for (const [, , options] of mock.mock.calls) {
+      expect(options?.env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
+    }
+  });
+
+  it('keeps Windows browser URLs out of PowerShell source', () => {
+    vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
+    vi.stubEnv('cezar_cockpit_browser_url', 'fixture-stale-value');
+    const url = 'http://localhost:4321/preview?url=http%3A%2F%2F127.0.0.1%3A8080&mode=dev';
+    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce({} as ChildProcessWithoutNullStreams);
+    expect(() => spawnWindowsBrowser('file:///fixture')).toThrow('Expected an HTTP(S) cockpit URL');
+    expect(mock).not.toHaveBeenCalled();
+    spawnWindowsBrowser(url);
+    expect(mock).toHaveBeenCalledExactlyOnceWith(
+      'D:\\Fixture Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:CEZAR_COCKPIT_BROWSER_URL'],
+      expect.objectContaining({ shell: false, env: expect.objectContaining({ CEZAR_COCKPIT_BROWSER_URL: url }) }),
+    );
+    expect(mock.mock.calls[0]?.[2].env).not.toHaveProperty('cezar_cockpit_browser_url');
+  });
+
   it('filters merged PTY overrides even when only the options carry the managed marker', () => {
     const spawn = vi.fn(() => ({ pid: 123 } as PtyProcess));
     const options = {
@@ -85,7 +155,7 @@ describe('subprocess environment boundary', () => {
         Cezar_Endpoint_Api_Key: 'fixture-codex',
       },
     };
-    expect(spawnPty({ spawn }, 'fixture-shell', ['-l'], options).pid).toBe(123);
+    expect(wrapPtyModule({ spawn }).spawn('fixture-shell', ['-l'], options).pid).toBe(123);
     expect(spawn).toHaveBeenCalledWith('fixture-shell', ['-l'], {
       ...options, env: { PATH: '/fixture/bin', TERM: 'xterm-256color' },
     });
@@ -142,7 +212,7 @@ describe('subprocess environment boundary', () => {
     await closed;
     expect(JSON.parse(payload)).toEqual(auth);
     expect(mock).toHaveBeenCalledExactlyOnceWith(trampoline, args, {
-      env: { GIT_AUTHOR_NAME: 'Fixture author' }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+      env: { GIT_AUTHOR_NAME: 'Fixture author' }, shell: false, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     });
     expect(() => spawnProvider(trampoline, ['--cez-disclaim-exec', args[1]!], { env }, auth)).toThrow('Invalid desktop provider launch');
     expect(() => spawnProvider(trampoline, args, { env }, { ...auth, key: 'a'.repeat(65_536) })).toThrow('exceed the launch limit');
@@ -174,11 +244,13 @@ it('routes production process creation through the boundary', () => {
     // The kill guard patches the prototype to track children created at the boundary.
     if (path === 'core/child-kill-guard.ts') source = source.replace("import { ChildProcess } from 'node:child_process';", '');
     const rawNode = /(['"`])(?:node:)?child_process\1|\bprocess\.execve\b/.test(source);
-    const rawPty = path !== 'server/terminal/pty-module.ts' && /(['"`])(?:@lydell\/)?node-pty\1/.test(source);
-    const bypassPty = /\.module\s*\.spawn\s*\(/.test(source);
+    const rawPty = path !== 'server/terminal/pty-module.ts'
+      && /(['"`])(?:node-pty|@lydell\/node-pty(?:-[a-z0-9-]+)?)(?:\/[^'"`]*)?\1|\bwrapPtyModule\b/.test(source);
+    const scriptLaunch = /\bspawnScript\b/.test(source)
+      && !['server-install/steps.ts', 'workflows/check-process.ts', 'worktree-lifecycle/executor.ts'].includes(path);
     const providerLaunch = /\bspawnProvider\b/.test(source)
       && !['core/claude-cli-runner.ts', 'core/codex-app-server-transport.ts'].includes(path);
-    return rawNode || rawPty || bypassPty || providerLaunch ? [path] : [];
+    return rawNode || rawPty || scriptLaunch || providerLaunch ? [path] : [];
   });
   expect(violations).toEqual([]);
 });
