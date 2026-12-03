@@ -28,6 +28,7 @@ import { CacheStatusChip } from '@/components/cache-status'
 import { CenteredState } from '@/components/centered-state'
 import { StatusDot } from '@/components/status-dot'
 import { Composer } from '@/components/composer/composer'
+import { chatDraftKey, useChatDraft } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { ChatSkeleton, LoadingState } from '@/components/loading-state'
@@ -86,8 +87,6 @@ const STOP_AFTER_SEND_GUARD_MS = 600
 /** Text selected in a reply's body (not its cards or meta line) can be quoted (#2554). */
 const REPLY_SCOPE: ReplyScope = { within: '[data-route="manager-chat"]', replies: '[data-slot="manager-assistant"] .thread-markdown' }
 
-/** Per-manager drafts for the session: switching chats must not eat what was typed. */
-const drafts = new Map<string, string>()
 
 const PENDING_CARD = '[data-slot="manager-action"][data-status="pending"]'
 const OPEN_QUESTION = '[data-slot="manager-ask"][data-resolved="false"]'
@@ -530,7 +529,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const location = useLocation()
   // Read once: Composer's autoFocus is mount-only, and a later render must not re-ask.
   const [focusComposer] = useState(() => shouldFocusComposer(location.state))
-  const [draft, setDraft] = useState(() => drafts.get(id) ?? '')
+  // Per-manager drafts in this browser: switching chats or reloading must not eat what was typed.
+  const [draft, setDraft] = useChatDraft(chatDraftKey.manager(id))
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = chat
   const loadOlder = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage()
@@ -933,10 +933,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
           dictation={false}
           autoFocus={focusComposer}
           value={draft}
-          onValueChange={(text) => {
-            setDraft(text)
-            drafts.set(id, text)
-          }}
+          onValueChange={setDraft}
           onSubmit={submit}
           draftItems={quotes.all.length > 0 ? <QuoteChips comments={quotes.all} onRemove={quotes.remove} /> : undefined}
           allowEmptySubmit={quotes.all.length > 0}

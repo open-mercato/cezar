@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2Icon, ExternalLinkIcon, GitMergeIcon, XIcon } from 'lucide-react'
-import { useContext, useMemo, useState } from 'react'
+import { useContext, useMemo, type ReactNode } from 'react'
 
 import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
 import { Composer } from '@/components/composer/composer'
@@ -145,13 +145,17 @@ export const isHandoffDecision = (message: ManagerMessage): message is HandoffAc
  * The goal's reply box: its composer, and nothing stacked on it. While a question or approval is open the
  * reply line (`GoalReplyLine`) takes its place. A done goal shows its done line with Reopen instead.
  */
-export function GoalReplyBox({ goal, decisions, onSend, onReopen }: {
+export function GoalReplyBox({ goal, decisions, draft, onDraftChange, held, onSend, onReopen }: {
   goal: GoalSummary
   decisions: readonly Decision[]
+  /** The goal's unsent reply (`useChatDraft`): it outlives the box while a question is opened early. */
+  draft: string
+  onDraftChange: (text: string) => void
+  /** Questions waiting behind the draft, shown as a quiet hint under the box. */
+  held?: ReactNode
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
   onReopen: () => void
 }) {
-  const [draft, setDraft] = useState('')
   if (goal.status === 'done') {
     return (
       <div data-slot="goal-done-bar" className="flex items-center gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3 text-ui">
@@ -165,16 +169,17 @@ export function GoalReplyBox({ goal, decisions, onSend, onReopen }: {
     )
   }
   return (
-    <div data-slot="goal-reply" className="flex flex-col">
+    <div data-slot="goal-reply" className="flex flex-col gap-1">
       <Composer
         dictation={false}
         value={draft}
-        onValueChange={setDraft}
+        onValueChange={onDraftChange}
         onSubmit={(text, attachments) => onSend(text, attachments)}
         placeholder={placeholderFor(decisions[0], goal)}
         ariaLabel={`Write about ${goal.title}`}
         sendShortcut="↵"
       />
+      {held}
     </div>
   )
 }

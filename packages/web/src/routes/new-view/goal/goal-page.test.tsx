@@ -43,7 +43,16 @@ vi.mock('./goal-data', async (importOriginal) => ({
   useMoveGoalToWorkspace: () => ({ mutate: mocks.moveToWorkspace, isPending: false }),
   undoMoveGoal: vi.fn(),
 }))
-vi.mock('./goal-reply', () => ({ GoalReplyBox: () => null, isMergeDecision: () => false, useGoalDecisions: () => ({ decisions: mocks.decisions, merges: [] }) }))
+vi.mock('./goal-reply', () => ({
+  // The real box is the task composer; a bare textarea is enough to hold a draft and its hint.
+  GoalReplyBox: ({ draft, onDraftChange, held }: { draft: string; onDraftChange: (text: string) => void; held?: ReactNode }) => (
+    <div data-slot="goal-reply-box">
+      <textarea aria-label="Reply" value={draft} onChange={(event) => onDraftChange(event.target.value)} />
+      <button type="button" onClick={() => onDraftChange('')}>Send</button>
+      {held}
+    </div>
+  ),
+  isMergeDecision: () => false, useGoalDecisions: () => ({ decisions: mocks.decisions, merges: [] }) }))
 vi.mock('./goal-task-view', () => ({
   GoalTaskView: ({ otherGoals, onMoveToGoal }: { otherGoals?: Array<{ id: string; title: string }>; onMoveToGoal?: (id: string) => void }) => (
     <div>
@@ -63,6 +72,7 @@ import { GoalPage, MergeWaitsNote, useAnswered } from './goal-page'
 afterEach(() => {
   mocks.phone = true
   mocks.decisions = []
+  localStorage.clear()
   cleanup()
 })
 
@@ -252,5 +262,81 @@ describe('the question in the reply box', () => {
     // Its words stay in the stream, and links to it still land.
     expect(screen.getByText('Words of q1.')).toBeTruthy()
     expect(document.getElementById('decision-q1')).toBeTruthy()
+  })
+})
+
+describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
+  const question = (id: string, text: string) => ({
+    id, seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: `Words of ${id}.`,
+    ask: { questions: [{ header: 'Pick', question: text, options: [{ label: 'Yes' }, { label: 'No' }] }] },
+  })
+  const page = (goalId = 'g1') => (
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+      <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+        <Routes>
+          <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId={goalId} back={{ to: '/ws/ws', label: 'Back' }} />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+  const box = () => screen.queryByRole<HTMLTextAreaElement>('textbox', { name: 'Reply' })
+  const card = () => document.querySelector('[data-slot="goal-reply"][data-decision]')
+  const typeThenAsk = () => {
+    mocks.phone = false
+    const view = render(page())
+    fireEvent.change(box()!, { target: { value: 'half a thought' } })
+    mocks.decisions = [question('q1', 'Ship it now?')]
+    view.rerender(page())
+    return view
+  }
+
+  it('keeps the words and the box, with a quiet hint instead of the card', () => {
+    typeThenAsk()
+    expect(box()?.value).toBe('half a thought')
+    expect(card()).toBeNull()
+    expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
+    // The stream still says it was asked.
+    expect(document.querySelector('[data-slot="goal-asked"][data-decision="q1"]')).toBeTruthy()
+  })
+
+  it('shows the card once the reply is sent', () => {
+    typeThenAsk()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(card()?.getAttribute('data-decision')).toBe('q1')
+    expect(screen.queryByRole('button', { name: '1 question waiting' })).toBeNull()
+  })
+
+  it('shows the card once the box is cleared by hand', () => {
+    typeThenAsk()
+    fireEvent.change(box()!, { target: { value: '' } })
+    expect(card()?.getAttribute('data-decision')).toBe('q1')
+  })
+
+  it('opens the card early from the hint, and the draft comes back', () => {
+    typeThenAsk()
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+    expect(card()?.getAttribute('data-decision')).toBe('q1')
+    expect(box()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
+    expect(box()?.value).toBe('half a thought')
+    expect(card()).toBeNull()
+  })
+
+  it('brings the draft back when the opened card closes', () => {
+    const view = typeThenAsk()
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+    mocks.decisions = []
+    view.rerender(page())
+    expect(box()?.value).toBe('half a thought')
+  })
+
+  it('keeps each goal\'s draft across a remount and a goal switch', () => {
+    const view = render(page('g1'))
+    fireEvent.change(box()!, { target: { value: 'for the first goal' } })
+    view.rerender(page('g2'))
+    expect(box()?.value).toBe('')
+    view.unmount()
+    render(page('g1'))
+    expect(box()?.value).toBe('for the first goal')
   })
 })

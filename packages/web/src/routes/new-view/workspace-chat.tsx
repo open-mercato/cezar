@@ -1,11 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { BotIcon, CheckIcon, ChevronRightIcon, ListTodoIcon, MessageSquareIcon, TargetIcon } from 'lucide-react'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
 import { decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
 import { Composer as TaskComposer } from '@/components/composer/composer'
+import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatDraft, useHeldQuestions } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
@@ -137,8 +138,18 @@ function ProposalReplyLine({ card, onPick, onSend }: { card: GoalProposalCard; o
 }
 
 /** The task composer itself (paste, drop, picker, camera; same previews, limits and removal), with the chat's hint. */
-function Composer({ placeholder, label, onSend, compact = false, hint }: { placeholder: string; label: string; onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>; compact?: boolean; hint?: string }) {
-  const [draft, setDraft] = useState('')
+function Composer({ placeholder, label, onSend, compact = false, hint, draft: kept, held }: {
+  placeholder: string
+  label: string
+  onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
+  compact?: boolean
+  hint?: string
+  /** The chat's own persisted draft; the proposal's "something else" box keeps a local one. */
+  draft?: readonly [string, (text: string) => void]
+  held?: ReactNode
+}) {
+  const local = useState('')
+  const [draft, setDraft] = kept ?? local
   return (
     <div data-slot={compact ? undefined : 'wc-composer'} className="flex flex-col gap-1.5">
       <TaskComposer
@@ -150,6 +161,7 @@ function Composer({ placeholder, label, onSend, compact = false, hint }: { place
         ariaLabel={label}
         sendShortcut="↵"
       />
+      {held}
       {hint ? (
         <span className="flex min-w-0 items-center gap-1.5 px-1 text-meta text-soft-foreground" data-slot="wc-hint">
           <BotIcon className="size-3 shrink-0" aria-hidden="true" />
@@ -175,6 +187,10 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const open = messages.find((message): message is GoalProposalCard => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running'))
   // A settled proposal is told by its outcome line; an open one sits in the reply line.
   const stream = useMemo(() => messages.filter((message) => !isGoalProposal(message)), [messages])
+  // Your unsent words keep the reply box: a proposal waits behind them until it is empty (user, 3 Dec).
+  const draft = useChatDraft(chatDraftKey.workspace(workspace.id))
+  const hold = useHeldQuestions(draft[0], open?.id)
+  const waiting = messages.filter((message) => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running')).length
 
   const refresh = useCallback(() => Promise.allSettled([
     refreshManagerChat(queryClient, workspace.id),
@@ -224,13 +240,18 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         </div>
       </section>
       <div className="mx-auto w-full max-w-[860px] px-4 pt-2 pb-4 md:px-6" data-slot="wc-reply">
-        {open ? (
-          <ProposalReplyLine key={open.id} card={open} onPick={pick(open)} onSend={send} />
+        {open && !hold.held ? (
+          <>
+            <ProposalReplyLine key={open.id} card={open} onPick={pick(open)} onSend={send} />
+            {hold.peeking ? <BackToDraft onBack={hold.back} /> : null}
+          </>
         ) : (
           <Composer
             label="Tell the workspace what you need"
             placeholder="Tell me what you need: new work, a bug, a follow-up, or that something is finished or no longer wanted"
             hint={WORKSPACE_CHAT_HINT}
+            draft={draft}
+            held={hold.held ? <HeldQuestionsHint count={waiting} onOpen={hold.open} /> : null}
             onSend={send}
           />
         )}

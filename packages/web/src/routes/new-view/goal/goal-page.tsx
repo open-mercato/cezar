@@ -9,6 +9,7 @@ import { managerKeys, sendManagerMessage } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { dismissQuestion } from '@/api/questions'
 import { CenteredState } from '@/components/centered-state'
+import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatDraft, useHeldQuestions } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { ScreenLoading } from '@/components/loading-state'
@@ -288,6 +289,13 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     if (phone) setPanel(false)
   }, [taskRun, phone])
 
+  // With a task or the full list open, a merge waits in the chat (prototype compact mode, `mergeNote`).
+  const compact = Boolean(openTask) || allTasks
+  const shown = compact ? decisions.filter((decision) => !isMergeDecision(decision)) : decisions
+  // Your unsent words keep the reply box: a question waits behind them until it is empty (user, 3 Dec).
+  const [draft, setDraft] = useChatDraft(chatDraftKey.goal(manager.id, goalId))
+  const hold = useHeldQuestions(draft, shown[0]?.id)
+
   if (detail.isPending) return <ScreenLoading label="Loading goal…" />
   if (detail.isError && !(detail.error instanceof ApiError && detail.error.status === 404)) {
     return <CenteredState icon={<TargetIcon />} tone="danger" title="This goal could not load" subtitle={errorText(detail.error)} />
@@ -411,9 +419,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const openMerge = decisions.find(isMergeDecision)
   const mergeLinks = new Map(decisions.filter(isMergeDecision).flatMap((merge) =>
     merge.action.type === 'merge-pr' ? [[`${merge.action.projectId}#${merge.action.number}`, decisionHref(manager.id, goalId, merge.id)] as const] : []))
-  // With a task or the full list open, a merge waits in the chat (prototype compact mode, `mergeNote`).
-  const compact = Boolean(openTask) || allTasks
-  const shown = compact ? decisions.filter((decision) => !isMergeDecision(decision)) : decisions
   const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = []) => {
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
     try {
@@ -595,7 +600,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 <AllTasksView tasks={tasks} initialFilter={allTasksFilter} mergeLinks={mergeLinks} onClose={() => setAllTasks(false)} />
               </div>
             ) : (
-              <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done ? shown[0]?.id : undefined} />
+              <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !hold.held ? shown[0]?.id : undefined} />
             )}
             {openMerge && (openTask || allTasks) ? (
               <div className="mx-auto w-full max-w-[860px] px-3 pt-2 md:px-6">
@@ -605,7 +610,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             {/* An open task has its own composer: writing there reaches the task (scenario `goalchat`). */}
             <div className={cn('mx-auto flex min-h-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
               <GoalHandoffs goal={goal} />
-              {!done && shown[0] ? (
+              {!done && shown[0] && !hold.held ? (
                 <GoalReplyLine
                   key={shown[0].id}
                   decision={shown[0]}
@@ -620,8 +625,17 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   onSend={(text) => sendToGoal(text, shown[0])}
                 />
               ) : (
-                <GoalReplyBox goal={goal} decisions={shown} onSend={(text, attachments) => sendToGoal(text, undefined, undefined, attachments)} onReopen={startReopen} />
+                <GoalReplyBox
+                  goal={goal}
+                  decisions={shown}
+                  draft={draft}
+                  onDraftChange={setDraft}
+                  held={hold.held ? <HeldQuestionsHint count={shown.length} onOpen={hold.open} /> : null}
+                  onSend={(text, attachments) => sendToGoal(text, undefined, undefined, attachments)}
+                  onReopen={startReopen}
+                />
               )}
+              {!done && hold.peeking ? <BackToDraft onBack={hold.back} /> : null}
             </div>
           </div>
         )}

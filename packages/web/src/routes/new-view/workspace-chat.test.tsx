@@ -33,6 +33,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  localStorage.clear()
 })
 
 const at = '2026-12-02T10:00:00.000Z'
@@ -53,13 +54,16 @@ const workspace = { id: 'delivery', name: 'Delivery' } as ManagerSummary
 
 function renderChat(messages: ManagerMessage[]) {
   api.messages = messages
-  render(
-    <QueryClientProvider client={createQueryClient()}>
+  const client = createQueryClient()
+  const tree = () => (
+    <QueryClientProvider client={client}>
       <MemoryRouter>
         <WorkspaceChat workspace={workspace} />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+  const view = render(tree())
+  return { ...view, rerenderWith: (next: ManagerMessage[]) => { api.messages = next; view.rerender(tree()) } }
 }
 
 describe('outcomeOf', () => {
@@ -173,5 +177,40 @@ describe('the workspace chat page', () => {
     renderChat([user('u1', 1, 'The coupon field rejects lowercase codes.'), proposal(2, 'u1', { status: 'done', result: 'New goal “Coupons”, tracking it', action: { type: 'goal-proposal', proposalKind: 'new-goal', sourceMessageId: 'u1', title: 'Coupons', resultGoalId: 'coupons' } })])
     expect(screen.queryByText('New goal')).toBeNull()
     expect(screen.getByRole('link', { name: 'New goal “Coupons”, tracking it' }).getAttribute('href')).toBe('/ws/delivery/goals/coupons')
+  })
+})
+
+describe('a typed message holds an incoming proposal (user, 3 Dec)', () => {
+  const box = () => screen.queryByLabelText<HTMLTextAreaElement>('Tell the workspace what you need')
+  const said = [user('u1', 1, 'Status?'), reply(2, 'All fine.')]
+
+  it('keeps the words with a hint; the proposal shows once the message is sent', async () => {
+    const chat = renderChat(said)
+    fireEvent.change(box()!, { target: { value: 'Also the login page' } })
+    chat.rerenderWith([...said, user('u3', 3, 'The coupon field rejects lowercase codes.'), proposal(4, 'u3')])
+    expect(box()?.value).toBe('Also the login page')
+    expect(document.querySelector('[data-slot="wc-proposal"]')).toBeNull()
+    expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(document.querySelector('[data-slot="wc-proposal"]')).toBeTruthy())
+    expect(api.send).toHaveBeenCalledWith('delivery', 'Also the login page', [], undefined, { propose: true })
+  })
+
+  it('opens the proposal early from the hint and comes back to the draft', () => {
+    const chat = renderChat(said)
+    fireEvent.change(box()!, { target: { value: 'Also the login page' } })
+    chat.rerenderWith([...said, user('u3', 3, 'x'), proposal(4, 'u3')])
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+    expect(document.querySelector('[data-slot="wc-proposal"]')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
+    expect(box()?.value).toBe('Also the login page')
+  })
+
+  it('restores the draft after a remount', () => {
+    const chat = renderChat(said)
+    fireEvent.change(box()!, { target: { value: 'Unsent' } })
+    chat.unmount()
+    renderChat(said)
+    expect(box()?.value).toBe('Unsent')
   })
 })
