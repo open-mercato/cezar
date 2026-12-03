@@ -25,8 +25,8 @@ import {
   diffTokenizeJob,
   diffTokensKey,
   scheduleTokenize,
+  runDiffTokenize,
   storeDiffTokens,
-  tokenizeDiffLines,
 } from './diff-tokens'
 import { ImagePreview, shouldPreviewImage } from './image-preview'
 import { canPreviewMarkdown } from './markdown'
@@ -963,7 +963,7 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
       if (!job) return
       cancelJob = scheduleTokenize((deadline) => {
         if (!job.step(deadline)) return false
-        storeDiffTokens(key, job.tokens)
+        if (!job.cut) storeDiffTokens(key, job.tokens)
         setOwn({ key, tokens: job.tokens })
         return true
       })
@@ -975,14 +975,20 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
   }, [key, lines, lang])
   // Whether this mounted file has shown tokens before — from the queue or straight from the cache.
   const highlighted = useRef(false)
+  const inRender = useRef<{ key: string; tokens: SynToken[][] } | null>(null)
   let tokens: SynToken[][] | null = null
   if (key !== null && lines !== null && lang !== null) {
     tokens = cachedDiffTokens(key) ?? (own?.key === key ? own.tokens : null)
     if (tokens === null && highlighted.current && smallEnoughToHighlightInRender(lines)) {
       // Already highlighted, now changed (expanded context, a polled patch): one SMALL file, so
       // highlight it here rather than flash it plain until the queue runs; a bigger one queues.
-      tokens = tokenizeDiffLines(lines, () => lineHighlighter(lang))
-      if (tokens) storeDiffTokens(key, tokens)
+      // Kept by key: a cut result is not cached, and must not be re-highlighted on every render.
+      if (inRender.current?.key !== key) {
+        const job = runDiffTokenize(lines, () => lineHighlighter(lang))
+        if (job && !job.cut) storeDiffTokens(key, job.tokens)
+        inRender.current = job ? { key, tokens: job.tokens } : null
+      }
+      tokens = inRender.current?.tokens ?? null
     }
   }
   useEffect(() => {

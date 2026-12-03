@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ensureLang, lineHighlighter, type SynToken } from '@/lib/highlighter'
 
@@ -7,6 +7,7 @@ import {
   diffTokenizeJob,
   diffTokensKey,
   resetDiffTokenCache,
+  runDiffTokenize,
   scheduleTokenize,
   storeDiffTokens,
   tokenizeDiffLines,
@@ -98,6 +99,35 @@ describe('diffTokenizeJob', () => {
     expect(job.step(0)).toBe(true)
     expect(job.tokens[0]![0]!.color).toBe('var(--syn-key)')
     expect(job.tokens.slice(1).every((line) => line.length === 1 && line[0]!.color === undefined)).toBe(true)
+  })
+
+  it('reports a result that may be cut short by a line time limit, so it is never cached', () => {
+    const lines = linesOf(3)
+    expect(diffTokenizeJob(lines, ts)!.cut).toBe(false)
+    const job = diffTokenizeJob(lines, ts)!
+    job.step(Number.POSITIVE_INFINITY)
+    expect(job.cut).toBe(false)
+    const cutting = () => Object.assign((text: string) => [{ content: text }], { cut: true })
+    const cutJob = diffTokenizeJob(lines, cutting)!
+    cutJob.step(Number.POSITIVE_INFINITY)
+    expect(cutJob.cut).toBe(true)
+  })
+})
+
+describe('runDiffTokenize (the in-render path)', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('stops at the same per-file budget as the queue, leaving the rest plain', () => {
+    // Every clock read moves 100 ms on: the 1.5 s budget is spent after ~15 lines of 40.
+    let clock = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 100))
+    const colored = () => (text: string) => [{ content: text, color: 'var(--syn-key)' }]
+    const lines = parsePatch(['@@ -0,0 +1,40 @@', ...Array.from({ length: 40 }, (_, i) => `+v${i}`)].join('\n')).hunks[0]!.lines
+    const tokens = runDiffTokenize(lines, colored)!.tokens
+    const done = tokens.filter((line) => line[0]!.color !== undefined).length
+    expect(done).toBeGreaterThan(0)
+    expect(done).toBeLessThan(20)
+    expect(tokens[39]).toEqual([{ content: 'v39' }])
   })
 })
 

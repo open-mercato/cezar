@@ -4,7 +4,17 @@ import type { HunkLine } from './parse-patch'
 
 /** A fresh line highlighter (lexer state at the start of a file), or null while the grammar is
  *  not loaded — `lineHighlighter` bound to a language. */
-export type LineHighlighterFactory = () => ((text: string) => SynToken[]) | null
+export type LineHighlighterFactory = () => LineHighlightFn | null
+
+/** One line in, its tokens out; `cut` set once a line may have hit a time limit (`LineHighlight`). */
+export type LineHighlightFn = ((text: string) => SynToken[]) & { readonly cut?: boolean }
+
+/** A tokenize job's state: the tokens so far, and whether any may be cut short (never cache those). */
+export interface DiffTokenizeJob {
+  step: (deadline: number) => boolean
+  tokens: SynToken[][]
+  readonly cut: boolean
+}
 
 /** CPU one file may spend on highlighting; past it the rest of the file stays plain. */
 export const FILE_HIGHLIGHT_BUDGET_MS = 1500
@@ -20,7 +30,7 @@ export function diffTokenizeJob(
   lines: readonly HunkLine[],
   freshHighlighter: LineHighlighterFactory,
   budgetMs = FILE_HIGHLIGHT_BUDGET_MS,
-): { step: (deadline: number) => boolean; tokens: SynToken[][] } | null {
+): DiffTokenizeJob | null {
   if (freshHighlighter() === null) return null
   // The work list: every line once per side it sits on, with a fresh lexer at each run's start.
   const work: Array<{ index: number; fresh: boolean }> = []
@@ -37,7 +47,8 @@ export function diffTokenizeJob(
   const tokens: SynToken[][] = new Array(lines.length)
   let at = 0
   let spent = 0
-  let highlight: (text: string) => SynToken[] = (text) => [{ content: text }]
+  let highlight: LineHighlightFn = (text) => [{ content: text }]
+  let cut = false
   const step = (deadline: number): boolean => {
     const started = performance.now()
     while (at < work.length) {
@@ -45,8 +56,11 @@ export function diffTokenizeJob(
       if (fresh) highlight = freshHighlighter() ?? ((text) => [{ content: text }])
       // A context line sits on both sides; the new side, highlighted second, wins.
       tokens[index] = highlight(lines[index]!.text)
+      if (highlight.cut) cut = true
       at++
-      if (performance.now() >= deadline) break
+      const now = performance.now()
+      // The budget is checked per line too, so one unbounded step (render's) honors it as well.
+      if (now >= deadline || spent + (now - started) > budgetMs) break
     }
     spent += performance.now() - started
     if (at < work.length && spent > budgetMs) {
@@ -57,17 +71,29 @@ export function diffTokenizeJob(
     }
     return at >= work.length
   }
-  return { step, tokens }
+  return {
+    step,
+    tokens,
+    get cut() {
+      return cut
+    },
+  }
 }
 
 const SIDES: Array<(line: HunkLine) => boolean> = [(line) => line.kind !== 'add', (line) => line.kind !== 'del']
 
-/** {@link diffTokenizeJob} run to completion in one go — for small inputs only. */
-export function tokenizeDiffLines(lines: readonly HunkLine[], freshHighlighter: LineHighlighterFactory): SynToken[][] | null {
-  const job = diffTokenizeJob(lines, freshHighlighter, Number.POSITIVE_INFINITY)
+/** {@link diffTokenizeJob} run to completion in one go — for small inputs only, under the same
+ *  per-file budget as the queue. */
+export function runDiffTokenize(lines: readonly HunkLine[], freshHighlighter: LineHighlighterFactory): DiffTokenizeJob | null {
+  const job = diffTokenizeJob(lines, freshHighlighter, FILE_HIGHLIGHT_BUDGET_MS)
   if (!job) return null
   job.step(Number.POSITIVE_INFINITY)
-  return job.tokens
+  return job
+}
+
+/** {@link runDiffTokenize}'s tokens. */
+export function tokenizeDiffLines(lines: readonly HunkLine[], freshHighlighter: LineHighlighterFactory): SynToken[][] | null {
+  return runDiffTokenize(lines, freshHighlighter)?.tokens ?? null
 }
 
 // ---- the token cache ----------------------------------------------------------------------------

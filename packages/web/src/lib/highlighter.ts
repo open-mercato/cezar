@@ -205,6 +205,7 @@ export function ensureLang(lang: string): Promise<void> {
     pending = ensureCore()
       .then(async (highlighter) => {
         await highlighter.loadLanguage((await LANG_LOADERS[canonical]!()) as never)
+        warmGrammar(highlighter, canonical)
         loadedLangs.add(canonical)
       })
       .catch(() => {
@@ -215,6 +216,22 @@ export function ensureLang(lang: string): Promise<void> {
     langPromises.set(canonical, pending)
   }
   return pending
+}
+
+/** A few lines touching the rules most code hits first: strings, comments, tags, numbers. */
+const WARMUP_SAMPLE = 'const a = "b" // c\n/* d */ <e f="g">{1}</e>\n# h: [i, 2]'
+
+/**
+ * The JS regex engine compiles a grammar's rules during their first scan, which cost ~110 ms
+ * inside one line's call. Paying that here, unbudgeted, keeps a per-line limit from cutting the
+ * first real line short and carrying the cut-off state into the lines after it.
+ */
+function warmGrammar(highlighter: HighlighterCore, lang: string): void {
+  try {
+    highlighter.codeToTokens(WARMUP_SAMPLE, { lang: lang as never, theme: SYN_THEME.name, tokenizeTimeLimit: 0 })
+  } catch {
+    // A grammar that cannot tokenize the sample still loads; the real text degrades on its own.
+  }
 }
 
 function plaintext(code: string): SynHighlight {
@@ -274,38 +291,62 @@ export function highlightSync(code: string, lang: string, options: HighlightOpti
   }
 }
 
-/** Lines longer than this stay plain in {@link lineHighlighter}: the JS regex engine's cost grows
- *  with line length, and a minified 2,000-char line alone took ~200 ms. */
-const LINE_MAX_CHARS = 500
+/** Lines of this many characters or more stay plain in {@link lineHighlighter}: the JS regex
+ *  engine's cost grows with line length, and a minified 2,000-char line alone took ~200 ms. */
+export const LINE_MAX_CHARS = 500
 /** Per-line budget for {@link lineHighlighter} — a pathological line degrades, not the frame. */
-const LINE_TIME_LIMIT_MS = 50
+export const LINE_TIME_LIMIT_MS = 50
+
+/** One file's line-at-a-time highlighter (see {@link lineHighlighter}). */
+export interface LineHighlight {
+  (text: string): SynToken[]
+  /** The per-line limit it applies, in ms (0 = none). */
+  readonly timeLimit: number
+  /** Whether any line so far may have hit that limit — its tokens, and the lexer state carried
+   *  from it, may then be cut short, so the result must not be cached. */
+  readonly cut: boolean
+}
 
 /**
  * Highlight one line at a time, carrying the lexer state from call to call, so a caller can stop
  * after any line and resume in a later task: a big file never needs one long task. Null while
  * the core or grammar is not resident.
  */
-export function lineHighlighter(lang: string, options: HighlightOptions = {}): ((text: string) => SynToken[]) | null {
+export function lineHighlighter(lang: string, options: HighlightOptions = {}): LineHighlight | null {
   const canonical = canonicalLang(lang)
-  if (isPlainLang(lang) || canonical === null) return (text) => [{ content: text }]
+  const limit = options.tokenizeTimeLimit ?? LINE_TIME_LIMIT_MS
+  if (isPlainLang(lang) || canonical === null) return withMeta((text) => [{ content: text }], limit, () => false)
   if (!core || !loadedLangs.has(canonical)) return null
   const highlighter = core
   let grammarState: ReturnType<HighlighterCore['codeToTokens']>['grammarState']
-  return (text) => {
+  let cut = false
+  const line = (text: string): SynToken[] => {
+    const started = performance.now()
     try {
       const result = highlighter.codeToTokens(text, {
         lang: canonical as never,
         theme: SYN_THEME.name,
         tokenizeMaxLineLength: LINE_MAX_CHARS,
-        tokenizeTimeLimit: options.tokenizeTimeLimit ?? LINE_TIME_LIMIT_MS,
+        tokenizeTimeLimit: limit,
         ...(grammarState ? { grammarState } : {}),
       })
       grammarState = result.grammarState ?? grammarState
-      return (result.tokens[0] ?? []).map(({ content, color }) => ({ content, color }))
+      return (result.tokens[0] ?? []).map(({ content, color }) => (color ? { content, color } : { content }))
     } catch {
       return [{ content: text }]
+    } finally {
+      // The same rule as `highlightSync`'s cache guard.
+      if (limit !== 0 && !(limit > 0 && performance.now() - started < limit)) cut = true
     }
   }
+  return withMeta(line, limit, () => cut)
+}
+
+function withMeta(line: (text: string) => SynToken[], timeLimit: number, cut: () => boolean): LineHighlight {
+  return Object.defineProperties(line, {
+    timeLimit: { value: timeLimit },
+    cut: { get: cut },
+  }) as LineHighlight
 }
 
 /** Highlight, loading the core and the grammar on the way when needed. Never rejects. */
