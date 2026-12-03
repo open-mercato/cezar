@@ -129,6 +129,10 @@ describe('ownedByThisInstance', () => {
     const exiting = legacy({ pid: 22, ppid: predecessor.pid });
     expect(await owns(exiting, { ...handoff, starts: live }, [exiting])).toBe(true);
     expect(await owns(exiting, { ...handoff, starts: live, predecessor: { ...predecessor, start: 's0' } }, [exiting])).toBe(false);
+    // A predecessor that had already exited at entry: handed off while its pid stays free.
+    const exited = { legacyTaskIds, predecessor: { pid: 500, start: '' } };
+    expect(await owns(root, exited, [root, child])).toBe(true);
+    expect(await owns(root, { ...exited, starts: live }, [root, child])).toBe(false);
   });
 });
 
@@ -165,6 +169,17 @@ describe('instance tags', () => {
     await expect(takeRestartPredecessor(env)).resolves.toEqual({ pid, start });
     expect(env.CEZ_RESTARTED_FROM).toBeUndefined();
     await expect(takeRestartPredecessor(env)).resolves.toBeUndefined();
+  });
+
+  it.runIf(process.platform === 'linux' || process.platform === 'darwin')('keeps the handoff when the restarting parent exited before the marker was read', async () => {
+    // The restarting cezar exits 300 ms after spawning us — often before `main()` runs — and pid 1 adopts us.
+    const exited = 999_999;
+    const env = { CEZ_RESTARTED_FROM: String(exited) };
+    await expect(takeRestartPredecessor(env, 1)).resolves.toEqual({ pid: exited, start: '' });
+    expect(env.CEZ_RESTARTED_FROM).toBeUndefined();
+    // A live pid is not our gone parent, and a non-orphan never trusts a marker naming someone else.
+    await expect(takeRestartPredecessor({ CEZ_RESTARTED_FROM: String(process.pid) }, 1)).resolves.toBeUndefined();
+    await expect(takeRestartPredecessor({ CEZ_RESTARTED_FROM: String(exited) }, 4242)).resolves.toBeUndefined();
   });
 
   it('clears a marker naming a process other than the parent without trusting it', async () => {

@@ -87,15 +87,27 @@ export interface RestartPredecessor {
 
 /**
  * Consume the reexec marker before launching subprocesses. Only the actual parent can hand off
- * ownership, and its start token fences later probes against a reused pid.
+ * ownership, and its start token fences later probes against a reused pid. The parent exits 300 ms
+ * after spawning us (restart.ts), often before the module graph has loaded: an orphan adopted by
+ * pid 1 whose marker pid is free takes that as the handoff, with no start token left to fence.
  */
-export async function takeRestartPredecessor(env: NodeJS.ProcessEnv = process.env): Promise<RestartPredecessor | undefined> {
+export async function takeRestartPredecessor(
+  env: NodeJS.ProcessEnv = process.env,
+  parentPid: number = process.ppid,
+): Promise<RestartPredecessor | undefined> {
   const pid = Number(env.CEZ_RESTARTED_FROM);
   delete env.CEZ_RESTARTED_FROM;
   if (process.platform !== 'linux' && process.platform !== 'darwin') return undefined;
-  if (pid <= 1 || pid !== process.ppid) return undefined;
-  const start = await processStarts([pid]).then((starts) => starts.get(pid)).catch(() => undefined);
-  return start !== undefined && pid === process.ppid ? { pid, start } : undefined;
+  if (!Number.isInteger(pid) || pid <= 1 || (pid !== parentPid && parentPid !== 1)) return undefined;
+  const starts = await processStarts([pid]).catch(() => undefined);
+  if (!starts) return undefined;
+  const start = starts.get(pid);
+  if (pid === parentPid) {
+    // Exited during the probe: nothing left to fence, and `ownedByThisInstance` refuses a reused pid.
+    if (process.ppid !== pid) return { pid, start: '' };
+    return start !== undefined ? { pid, start } : undefined;
+  }
+  return start === undefined ? { pid, start: '' } : undefined;
 }
 
 export interface OwnershipOptions {
