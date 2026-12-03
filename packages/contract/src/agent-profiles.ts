@@ -124,6 +124,8 @@ export const agentProfileSchema = z.object({
    *  real probe result — and the cockpit fills it in from `…/:id/status`. */
   status: providerStatusSchema.optional(),
   apiKey: apiKeyAccountSchema.optional(),
+  /** Model IDs available for an API-key profile, with credential echoes removed. */
+  endpointModels: z.array(apiKeyModelIdSchema).optional(),
   /** This agent's own user-scope config files, resolved inside THIS account's folder — so a
    *  second login's `settings.json` is the one you open, not the default account's. */
   files: z.array(agentAccountFileSchema),
@@ -252,7 +254,7 @@ export type PutAgentFallbackPolicy = z.infer<typeof putAgentFallbackPolicySchema
  *  again) also lets that probe lift a dead login. Kept off the listing so a cold load pays no CLI spawn. */
 export const agentAccountStatusResponseSchema = z.object({
   status: providerStatusSchema,
-  /** This endpoint has no free model list. A paid recheck requires confirmation. */
+  /** The free model list could not verify the key. A paid recheck requires confirmation. */
   inferenceRequired: z.literal(true).optional(),
 });
 export type AgentAccountStatusResponse = z.infer<typeof agentAccountStatusResponseSchema>;

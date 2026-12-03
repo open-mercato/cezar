@@ -16,7 +16,7 @@ export const apiKeyProblemCopy: Record<ApiKeyProblem, string> = {
   'unreachable': 'Couldn’t reach the endpoint. Check the URL and try again.',
   'invalid-key': 'The endpoint didn’t accept that key.',
   'no-credit': 'The endpoint is out of credit. You can save the account and check again after adding credit.',
-  'no-models': 'This endpoint has no model list. Enter a model ID to check the key with a short request billed by the endpoint.',
+  'no-models': 'The model list couldn’t verify the key. Enter a model ID to check it with a short request the endpoint may bill for.',
   'probe-required': 'Confirm the billable model check to continue.',
   'model-required': 'Enter the ID of a model available at this endpoint.',
   'model-check-failed': 'The endpoint couldn’t run that model. Check the model ID and try again.',
@@ -63,6 +63,7 @@ export function ApiKeyForm({ provider, label, account, onSaved, onBack, onBusy }
   const [problem, setProblem] = useState<ApiKeyProblem>()
   const [error, setError] = useState(false)
   const [askModel, setAskModel] = useState(false)
+  const requiresInferenceConfirmation = Boolean(account || askModel)
   const costId = useId()
   const defaultEndpoint = provider === 'claude' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'
   const problemMessage = problem === 'no-credit' && account
@@ -76,12 +77,12 @@ export function ApiKeyForm({ provider, label, account, onSaved, onBack, onBusy }
     const model = String(fields.get('model') ?? '').trim()
     const submitter = (event.nativeEvent as SubmitEvent).submitter
     const saveWithoutCredit = submitter?.getAttribute('value') === 'save-without-credit'
-    if (account && !fields.has('allowInference')) return
+    if (requiresInferenceConfirmation && !fields.has('allowInference')) return
     const connection = {
       endpoint,
       key: keyInput.current.value.trim(),
       ...(model ? { model } : {}),
-      ...(account || askModel ? { allowInference: true } : {}),
+      ...(requiresInferenceConfirmation ? { allowInference: true } : {}),
       ...(saveWithoutCredit ? { saveWithoutCredit } : {}),
     }
     if (!connection.key || !endpoint) return
@@ -127,16 +128,14 @@ export function ApiKeyForm({ provider, label, account, onSaved, onBack, onBusy }
         <Input ref={keyInput} type="password" autoComplete="new-password" spellCheck={false} required maxLength={8192}
           disabled={busy} onChange={() => setProblem(undefined)} className="text-base md:text-sm" />
       </label>
-      {account || askModel ? (
+      {requiresInferenceConfirmation ? (
         <div className="flex flex-col gap-2">
           <ApiKeyProbeModelField models={account?.apiKey?.models ?? []} required={askModel} disabled={busy} />
           <p id={costId} className="text-xs text-muted-foreground">{apiKeyProbeCost(provider)}</p>
-          {account ? (
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" name="allowInference" required disabled={busy} aria-describedby={costId} />
-              Run a short billable model check
-            </label>
-          ) : null}
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="allowInference" required disabled={busy} aria-describedby={costId} />
+            Run a short billable model check
+          </label>
         </div>
       ) : null}
       {problem || error ? (

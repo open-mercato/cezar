@@ -630,7 +630,7 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
             </p>
           ) : null}
           {inferenceRequired ? (
-            <p role="status" className="mt-1 text-label text-muted-foreground">The endpoint does not provide a model list.</p>
+            <p role="status" className="mt-1 text-label text-muted-foreground">The endpoint didn’t return a model list.</p>
           ) : null}
         </div>
 
@@ -688,7 +688,8 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
               })
             }
           >
-            {account.provider === 'cursor' ? (recheck.isPending ? 'Verifying…' : 'Verify connection') : 'Check again'}
+            {apiKey ? (recheck.isPending ? 'Refreshing…' : 'Refresh models')
+              : account.provider === 'cursor' ? (recheck.isPending ? 'Verifying…' : 'Verify connection') : 'Check again'}
           </Button> : null}
           {keyCheckLabel ? (
             <Button type="button" variant="ghost" size="sm" onClick={() => setShowKeyCheck(true)}>{keyCheckLabel}</Button>
