@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { goalItemRemovalMailboxSchema } from './goal-item-removal.ts';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
 import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
@@ -692,6 +693,7 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     aboutGoalId: splitGoalId.optional(),
     /** The approval is displayed on its receipt in the goal transcript. */
     reviewReceiptAnswer: z.literal(true).optional(),
+    checklistRemoval: goalItemRemovalMailboxSchema.optional(),
   }),
   z.object({
     ...managerMessageBase,

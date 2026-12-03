@@ -19,7 +19,6 @@ import {
   moveGoalToWorkspace,
   reorderGoalChecklist,
   sendGoalMessage,
-  removeGoalChecklistItem,
   undoMoveGoal,
   updateGoal,
   useGoalDetail as useGoalDetailQuery,
@@ -101,11 +100,9 @@ function useGoalWrite<I, O = unknown>(managerId: string, goalId: string, fn: (in
   })
 }
 
-/** Add and remove a goal's checklist items one at a time, so a manager's edit in between survives. */
 export function useGoalChecklistItems(managerId: string, goalId: string) {
   const add = useGoalWrite<AddGoalChecklistItemInput>(managerId, goalId, (input) => addGoalChecklistItem(managerId, goalId, input))
-  const remove = useGoalWrite<string>(managerId, goalId, (itemId) => removeGoalChecklistItem(managerId, goalId, itemId))
-  return { add, remove }
+  return { add }
 }
 
 export function useReorderGoalChecklist(managerId: string, goalId: string) {

@@ -15,6 +15,11 @@ import {
   decideGoalCompletionInputSchema,
   goalChecklistFinalRole,
   goalChecklistItemParamSchema,
+  goalItemRemovalParamSchema,
+  goalItemRemovalRequestInputSchema,
+  goalItemRemovalCompleteInputSchema,
+  type GoalItemRemovalRequestResponse,
+  type GoalItemRemovalCompleteResponse,
   goalChecklistOutcome,
   updateGoalChecklistItemInputSchema,
   type GoalChecklistItemResponse,
@@ -64,6 +69,7 @@ import { goalRoutineReads } from '../managers/goal-routine-reads.ts';
 import { projectGoalRoutineWork } from '../managers/goal-routine-checklist.ts';
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext } from '../managers/goal-prs.ts';
+import { readGoalItemRemovals } from '../managers/goal-item-removal.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
@@ -90,6 +96,8 @@ export interface GoalsRoutesDeps {
   /** Pause or enable a linked project automation; returns true if its state actually changed. */
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
+  requestItemRemoval?: ManagerEngine['requestGoalItemRemoval'];
+  completeItemRemoval?: ManagerEngine['completeGoalItemRemoval'];
   memoryInstructions?: ManagerEngine['memoryInstructions'];
   proposeGoalCompletion?: ManagerEngine['proposeGoalCompletion'];
   settleGoalCompletion?: ManagerEngine['settleGoalCompletion'];
@@ -433,8 +441,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const routine = match && projectGoalRoutineWork(match.matches, match.input, runsByProject, prContext);
       const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine);
       const tasks = resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks);
+      const checklistRemovals = readGoalItemRemovals(deps.goalsStore, id, goalId);
       const body: GoalDetailResponse = {
-        goal: summary,
+        goal: checklistRemovals.length ? { ...summary, checklistRemovals } : summary,
         tasks,
         routines,
         checklistPriorities: goalChecklistPriorities(summary, runsByProject, { tasks, prContext, ...(routine ? { routineItems: routine.items } : {}) }),
@@ -827,6 +836,35 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const goal = summarize(manager, updated.goal, sources, runs);
         const body: GoalChecklistItemResponse = { goal, item: goal.checklist?.mine?.find((item) => item.id === itemId) ?? updated.item };
         return c.json(body);
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId/removal',
+      paramZodValidator(goalItemRemovalParamSchema),
+      jsonZodValidator(goalItemRemovalRequestInputSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+          return c.json({ error: 'Only the user can request removal.' }, 403);
+        }
+        if (!deps.requestItemRemoval) return c.json({ error: 'The goal manager is unavailable.' }, 409);
+        const { id, goalId, itemId } = c.req.valid('param');
+        const result = await deps.requestItemRemoval(id, goalId, itemId, c.req.valid('json').retry);
+        if ('error' in result) return c.json({ error: result.error }, result.status);
+        const body: GoalItemRemovalRequestResponse = { request: result };
+        return c.json(body, 200);
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/complete-item-removal',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(goalItemRemovalCompleteInputSchema),
+      async (c) => {
+        if (!deps.completeItemRemoval) return c.json({ error: 'The goal manager is unavailable.' }, 409);
+        const { id, goalId } = c.req.valid('param');
+        const result = await deps.completeItemRemoval(id, goalId, c.req.valid('json').requestId, c.req.header(MANAGER_TURN_TOKEN_HEADER));
+        if ('error' in result) return c.json({ error: result.error }, result.status);
+        const body: GoalItemRemovalCompleteResponse = result;
+        return c.json(body, 200);
       },
     )
     .delete(

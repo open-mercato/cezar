@@ -7,7 +7,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
 import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
@@ -90,7 +90,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  the workspace's goals; file an existing task under a
                                                  goal (moving it from another) or take it out of one;
                                                  a task of the user's goal chat stays there unless approved
-  cez manager goal item add|move|link|done|remove|list [--goal <id>] …
+  cez manager goal item add|move|link|done|remove|list|complete-removal [--goal <id>] …
                                                  the goal's checklist: one item per problem the user
                                                  raises, linked to its task; ticks when the work lands
   cez manager goal color [<goal id>] <color|default>
@@ -279,6 +279,7 @@ cez manager goal item move [--goal <id>] ${CHECKLIST_MOVE_PLACEMENT} <item>
 cez manager goal item link [--goal <id>] --task <projectId>/<runId> <item id>
 cez manager goal item done|remove [--goal <id>] <item id>
 cez manager goal item list [--goal <id>] [--json]
+cez manager goal item complete-removal <request-id>
 
 A goal's checklist: what must be solved before the goal is complete, as the user sees it under
 "N left". Add an item for each problem the user raises; it ticks itself when its linked task's work
@@ -906,7 +907,7 @@ export async function runManagerCommand(
         }
         if (sub === 'item') {
           const [action, ...itemArgs] = goalArgs;
-          const ITEM_USAGE = 'usage: cez manager goal item add|move|link|done|remove|list [--goal <id>] … (see: cez manager goal item --help)';
+          const ITEM_USAGE = 'usage: cez manager goal item add|move|link|done|remove|list|complete-removal [--goal <id>] … (see: cez manager goal item --help)';
           // In a goal chat the goal defaults to that chat's, as `task create` files there.
           const goalOf = async (named: string | undefined) => {
             const goalId = named ?? env.CEZ_GOAL_ID;
@@ -934,6 +935,16 @@ export async function runManagerCommand(
             + (item.fromMessageId ? `  raised in message ${item.fromMessageId}` : '')
             + (item.kind ? '  (derived)' : '')
             + (item.finalRole ? `  (final: ${item.finalRole})` : '');
+          if (action === 'complete-removal') {
+            const { positionals: [requestId, ...extra] } = parse('goal item', itemArgs, {}, true);
+            if (!requestId || extra.length) fail('usage: cez manager goal item complete-removal <request-id>');
+            if (!env.CEZ_GOAL_ID || !env.CEZ_MANAGER_TURN_TOKEN) fail('The request must be handled during its goal manager turn.');
+            await call<GoalItemRemovalCompleteResponse>(`/goals/${encodeURIComponent(env.CEZ_GOAL_ID)}/complete-item-removal`, {
+              method: 'POST', body: { requestId },
+            });
+            io.log('Removed the requested checklist item. Its worktree and branch are kept.');
+            return 0;
+          }
           if (action === 'list') {
             const { values } = parse('goal item', itemArgs, { goal: { type: 'string' }, json: { type: 'boolean' } });
             const goal = await goalOf(values.goal);
@@ -1003,7 +1014,7 @@ export async function runManagerCommand(
               : `linked ${item.id} to [[task:${item.task!.projectId}/${item.task!.runId}]]; it ticks itself when that task's work lands${item.done ? ' (it already has: ticked)' : ''}`);
             return 0;
           }
-          fail(`unknown subcommand '${action ?? ''}' for 'goal item'. Valid: add, move, link, done, remove, list. See: cez manager goal item --help`);
+          fail(`unknown subcommand '${action ?? ''}' for 'goal item'. Valid: add, move, link, done, remove, list, complete-removal. See: cez manager goal item --help`);
         }
         if (sub === 'color') {
           const { positionals } = parse('goal color', goalArgs, {}, true);

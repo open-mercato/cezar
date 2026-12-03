@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Route, Routes } from 'react-router'
 
+import type { GoalItemRemoval, ManagerMessage } from '@open-mercato/cezar-api-client'
+
 import { goalQueryKeys } from '@/api/goals'
 import { workspaceQueryKeys } from '@/api/queries'
 import { managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
@@ -16,7 +18,15 @@ const yesterday = new Date(today)
 yesterday.setDate(yesterday.getDate() - 1)
 const at = today.toISOString()
 const before = yesterday.toISOString()
-const reorder = new URLSearchParams(location.search).has('reorder')
+const params = new URLSearchParams(location.search)
+const reorder = params.has('reorder')
+const removal = params.has('removal') || sessionStorage.getItem('checklist-removal-fixture') === 'on'
+if (removal) sessionStorage.setItem('checklist-removal-fixture', 'on')
+const fixtureRemovals = () => JSON.parse(sessionStorage.getItem('checklist-removal-requests') ?? '[]') as GoalItemRemoval[]
+const fixtureMessages = (): ManagerMessage[] => [
+  ...Array.from({ length: 60 }, (_, index) => userMessage(index, `Synthetic checkout transcript message ${index + 1}`)),
+  ...fixtureRemovals().map((request, index) => userMessage(60 + index, `Please remove checklist item “${request.title}” (${request.itemId}).`)),
+]
 const manager = managerFixture({ id: 'fixture', name: 'Sample workspace', connectedProjectIds: ['sample'] })
 const projectId = 'sample'
 const ref = (runId: string) => ({ projectId, runId })
@@ -42,6 +52,7 @@ let goal: GoalSummary = {
       { id: 'empty', title: 'Try the empty cart', done: false },
     ] : []),
   ] },
+  ...(removal ? { checklistRemovals: fixtureRemovals() } : {}),
   ...(reorder ? { itemWork: { copy: { state: 'working' }, empty: { state: 'waiting' } } } : {}),
 }
 
@@ -49,7 +60,7 @@ const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinit
 client.setQueryData(goalQueryKeys.detail(manager.id, goal.id), { goal, tasks, routines: [] })
 client.setQueryData(goalQueryKeys.list(manager.id), { goals: [goal] })
 client.setQueryData(goalQueryKeys.messages(manager.id, goal.id), {
-  messages: Array.from({ length: 60 }, (_, index) => userMessage(index, `Synthetic checkout transcript message ${index + 1}`)),
+  messages: fixtureMessages(), hasMore: false,
 })
 client.setQueryData(workspaceQueryKeys.projects, { projects: [], bootProject: projectId })
 client.setQueryData(workspaceQueryKeys.runsIndex, { runs: [] })
@@ -59,6 +70,25 @@ window.fetch = async (input, init) => {
   if (request.method !== 'GET' && path.includes('/goals/')) {
     const data = document.documentElement.dataset
     data.goalWrites = String(Number(data.goalWrites ?? 0) + 1)
+  }
+  if (removal) {
+    const goalsPath = '/api/v1/workspace/managers/fixture/goals'
+    const match = new RegExp(`^${goalsPath}/checkout/items/([^/]+)/removal$`).exec(path)
+    if (match && request.method === 'POST') {
+      const itemId = decodeURIComponent(match[1]!)
+      const item = goal.checklist?.mine?.find((entry) => entry.id === itemId)
+      if (!item) return Response.json({ error: 'Checklist item not found.' }, { status: 404 })
+      const requests = fixtureRemovals()
+      const request = requests.find((entry) => entry.itemId === itemId) ?? {
+        itemId, kind: 'saved' as const, title: item.title, done: item.done, tasks: item.task ? [item.task] : [],
+        status: 'pending' as const, attemptId: crypto.randomUUID(),
+      }
+      goal = { ...goal, checklistRemovals: [...requests.filter((entry) => entry.itemId !== itemId), request] }
+      sessionStorage.setItem('checklist-removal-requests', JSON.stringify(goal.checklistRemovals))
+      return Response.json({ request })
+    }
+    if (path === `${goalsPath}/checkout`) return Response.json({ goal, tasks, routines: [] })
+    if (path === `${goalsPath}/checkout/messages`) return Response.json({ messages: fixtureMessages(), hasMore: false })
   }
   if (reorder) {
     const goalsPath = '/api/v1/workspace/managers/fixture/goals'

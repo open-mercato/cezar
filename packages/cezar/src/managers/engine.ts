@@ -146,13 +146,14 @@ import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
 import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
-import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, memoryInstructionSources, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
+import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, goalItemRemovalInstruction, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, memoryInstructionSources, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { isReviewRun, type WorkPr } from './existing-work.ts';
 import { ExistingWorkChat } from './existing-work-chat.ts';
+import { forwardGoalItemCancellation, GoalItemRemovals } from './goal-item-removal.ts';
 import { goalChecklistPriorities } from './goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, withLandedChecklist } from './routines.ts';
@@ -410,7 +411,7 @@ const jobDueAt = (manager: Manager, job: ManagerJob): number => {
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
 type QueueItem =
-  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[] }
+  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; removalRequestId?: string }
   | { kind: 'watch'; forced: boolean }
   /** `manual`: queued by Run now, so its reply reads as a by-hand run. */
   | { kind: 'job'; jobId: string; manual?: boolean }
@@ -435,6 +436,7 @@ interface ActiveTurn {
   images?: ContentBlock[];
   /** The user messages this chat turn answers, oldest first: `fromMessage: 'last'` is the newest. */
   messageIds?: string[];
+  removalRequestId?: string;
   /** False while a watch check is still deciding whether a model call is needed at all. */
   started: boolean;
   stopped: boolean;
@@ -768,10 +770,12 @@ export class ManagerEngine {
   /** The Questions inbox provider's listeners: every card opened, closed or flagged. */
   private readonly askListeners = new Set<(change: ManagerAskChange) => void>();
   private readonly workChat: ExistingWorkChat;
+  private readonly itemRemovals?: GoalItemRemovals;
 
   private readonly offRestartGate: Array<() => void> = [];
 
   constructor(private readonly deps: ManagerEngineDeps) {
+    if (deps.goalsStore) this.itemRemovals = new GoalItemRemovals(deps.goalsStore);
     this.workChat = new ExistingWorkChat({
       store: deps.store,
       goalsStore: deps.goalsStore,
@@ -929,8 +933,9 @@ export class ManagerEngine {
     for (const timer of this.chainHoldTimers.values()) clearTimeout(timer);
     this.chainHoldTimers.clear();
     this.timer = undefined;
-    for (const runtime of this.runtimes.values()) {
+    for (const [id, runtime] of this.runtimes) {
       if (runtime.retry) clearTimeout(runtime.retry);
+      this.failQueuedRemovals(id, runtime);
       runtime.queue = [];
       this.interrupt(runtime);
     }
@@ -1351,6 +1356,7 @@ export class ManagerEngine {
     if (!active) {
       store.update(id, (manager) => ({ ...manager, inactive: { since: at }, updatedAt: at }));
       const runtime = this.runtime(id);
+      this.failQueuedRemovals(id, runtime);
       runtime.queue = [];
       if (runtime.retry) clearTimeout(runtime.retry);
       runtime.retry = undefined;
@@ -1588,6 +1594,77 @@ export class ManagerEngine {
     return written;
   }
 
+  async requestGoalItemRemoval(id: string, goalId: string, itemId: string, retry?: string) {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 } as const;
+    if (!this.itemRemovals) return { error: 'goal not found', status: 404 } as const;
+    if (manager.inactive || this.disposed) return { error: MANAGER_INACTIVE, status: 409 } as const;
+    const sources = (await this.sources(manager)).filter((source) => source.available);
+    return this.itemRemovals.request({
+      manager, goalId, itemId, retry, sources, managerDir: this.deps.store.dir(id), at: this.iso(),
+      workspaceMessages: () => this.deps.store.messages(id),
+      wake: (message) => {
+        if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
+        if (this.inactive(id) || this.disposed) return { error: MANAGER_INACTIVE, status: 409 };
+        try {
+          this.publishGoal(id, goalId, message, true);
+          this.enqueue(id, {
+            kind: 'chat', goalId, text: message.text, images: [], paths: [], messageIds: [message.id], removalRequestId: message.id,
+          });
+          return undefined;
+        } catch {
+          this.setItemRemovalFailed(id, goalId, message.id);
+          return { error: 'The manager could not be woken for this removal.', status: 409 };
+        }
+      },
+    });
+  }
+
+  async completeGoalItemRemoval(id: string, goalId: string, requestId: string, token: string | undefined) {
+    const authorized = () => {
+      const turn = this.runtimes.get(id)?.active;
+      return Boolean(turn && !turn.stopped && turn.token === token && turn.goalId === goalId &&
+        turn.removalRequestId === requestId && !this.inactive(id));
+    };
+    const manager = this.deps.store.get(id);
+    if (!manager || !this.itemRemovals) return { error: 'goal not found', status: 404 } as const;
+    if (!authorized()) return { error: 'Only this goal manager’s current removal turn can handle the request.', status: 403 } as const;
+    const sources = (await this.sources(manager)).filter((source) => source.available);
+    return this.itemRemovals.complete({
+      manager, goalId, requestId, authorized, sources, at: () => this.iso(),
+      workspaceMessages: () => this.deps.store.messages(id),
+      otherGoals: () => this.deps.store.list().flatMap((owner) =>
+        (this.deps.goalsStore?.list(owner.id) ?? []).filter((goal) => owner.id !== id || goal.id !== goalId)),
+      permission: (task, run) => this.cancellationRefusal(manager, task.projectId, run),
+      cancel: async (task, stillAuthorized) => {
+        const result = await this.cancelScopedTask(id, { ...task, reason: 'The user asked to remove its goal checklist item.' }, stillAuthorized);
+        if ('error' in result) return result;
+        // A forwarded cancellation can open a cold project. Read its in-memory run store now.
+        sources.splice(0, sources.length, ...(await this.sources(manager)).filter((source) => source.available));
+        return undefined;
+      },
+      publish: (message) => { this.publishGoal(id, goalId, message, true); },
+    });
+  }
+
+  private failQueuedRemovals(id: string, runtime: Runtime): void {
+    for (const item of runtime.queue) this.failItemRemoval(id, item);
+  }
+
+  private failItemRemoval(id: string, item: QueueItem): void {
+    if (item.kind === 'chat' && item.goalId && item.removalRequestId) {
+      this.setItemRemovalFailed(id, item.goalId, item.removalRequestId);
+    }
+  }
+
+  private setItemRemovalFailed(id: string, goalId: string, requestId: string): void {
+    try {
+      this.itemRemovals?.fail(id, goalId, requestId, (message) => { this.publishGoal(id, goalId, message, true); });
+    } catch (error) {
+      console.warn(`[cezar] manager ${id}: could not update a checklist removal receipt: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   /** The other active workspaces and their goals: work one of them tracks is passed there (#uc=route). */
   private otherWorkspaces(id: string): WorkspaceChatOther[] {
     const goals = this.deps.goalsStore;
@@ -1760,13 +1837,17 @@ export class ManagerEngine {
   /** Chat outranks timers, and everything the user typed in the same thread meanwhile folds into one turn. */
   private takeNext(runtime: Runtime): QueueItem | undefined {
     const firstChat = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat');
+    if (firstChat?.removalRequestId) {
+      runtime.queue.splice(runtime.queue.indexOf(firstChat), 1);
+      return firstChat;
+    }
     if (firstChat) {
       const targetGoalId = firstChat.goalId;
       const chats = runtime.queue.filter(
-        (item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat' && item.goalId === targetGoalId,
+        (item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat' && !item.removalRequestId && item.goalId === targetGoalId,
       );
       runtime.queue = runtime.queue.filter(
-        (item) => !(item.kind === 'chat' && item.goalId === targetGoalId),
+        (item) => !(item.kind === 'chat' && !item.removalRequestId && item.goalId === targetGoalId),
       );
       return {
         kind: 'chat',
@@ -1787,6 +1868,7 @@ export class ManagerEngine {
     if (this.deps.restartGate?.holding && !runtime.queue.some((item) => item.kind === 'chat')) return;
     // Queued before it was deactivated, by a path that skipped the gate's sweep (a lease retry).
     if (this.inactive(id)) {
+      this.failQueuedRemovals(id, runtime);
       runtime.queue = [];
       return;
     }
@@ -1802,6 +1884,7 @@ export class ManagerEngine {
         const checked = runtime.queue.some((item) => item.kind === 'watch');
         const ran = runtime.queue.some((item) => item.kind === 'job');
         const followup = runtime.queue.some((item) => item.kind === 'followup');
+        this.failQueuedRemovals(id, runtime);
         runtime.queue = [];
         runtime.retries = 0;
         // The user asked for nothing here: its events wait in state, and it tries again later.
@@ -1837,7 +1920,7 @@ export class ManagerEngine {
       started: false,
       stopped: false,
       ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
-      ...(item.kind === 'chat' ? { messageIds: item.messageIds } : {}),
+      ...(item.kind === 'chat' ? { messageIds: item.messageIds, removalRequestId: item.removalRequestId } : {}),
     };
     runtime.active = turn;
     turn.limit = setTimeout(() => {
@@ -1846,6 +1929,7 @@ export class ManagerEngine {
     }, this.deps.turnLimitMs ?? TURN_LIMIT_MS);
     turn.limit.unref?.();
     const running = this.runTurn(id, item, turn)
+      .finally(() => this.failItemRemoval(id, item))
       .catch((error) => console.warn(`[cezar] manager ${id}: ${error instanceof Error ? error.message : String(error)}`))
       .finally(() => {
         if (turn.stopTimer) clearTimeout(turn.stopTimer);
@@ -1903,10 +1987,13 @@ export class ManagerEngine {
         const goal = this.deps.goalsStore?.get(id, item.goalId);
         if (!goal) return;
         turn.goalId = item.goalId;
-        turn.sourceTasks = taskSources(item.text);
-        const split = await this.splitNudge(id, manager, goal, item.text);
-        const shown = await this.goalChecklistContext(manager, goal);
-        await this.visibleTurn(id, manager, goalChatPrompt(shown.goal, item.text, item.messageIds, split, item.paths, shown.priorities), 'chat', turn, undefined, item);
+        const removal = item.removalRequestId && this.deps.goalsStore?.message(id, item.goalId, item.removalRequestId);
+        if (item.removalRequestId && (!removal || removal.kind !== 'user' || removal.checklistRemoval?.status !== 'pending')) return;
+        const text = item.removalRequestId ? `${goalItemRemovalInstruction(item.removalRequestId)}\n\n${item.text}` : item.text;
+        turn.sourceTasks = removal ? removal.sourceTasks : taskSources(item.text);
+        const split = item.removalRequestId ? undefined : await this.splitNudge(id, manager, goal, item.text);
+        const shown = await this.goalChecklistContext(manager, goal, Boolean(item.removalRequestId));
+        await this.visibleTurn(id, manager, goalChatPrompt(shown.goal, text, item.messageIds, split, item.paths, shown.priorities), 'chat', turn, undefined, item);
         return;
       }
       // Only the session the user talks to needs them, and only a turn that landed has heard them.
@@ -3846,6 +3933,9 @@ export class ManagerEngine {
   goalWriteRefusal(id: string, token: string | undefined): { error: string; status: 403 | 409 } | undefined {
     const caller = this.callerTurn(id, token);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
+    if (token && this.runtimes.get(id)?.active?.removalRequestId) {
+      return { error: 'Use the scoped checklist removal tool during this turn.', status: 403 };
+    }
     if (caller === 'watch') return { error: WATCH_REFUSAL, status: 409 };
     if (caller === undefined && this.watching(id)) return { error: WATCH_IN_PROGRESS, status: 409 };
     return undefined;
@@ -4621,27 +4711,37 @@ export class ManagerEngine {
    * Stops a task and every task it dispatched through the cockpit's own cancel route. By default
    * only a task this manager started; `cancelAnyTask` widens that to its write projects.
    */
-  async cancelTask(id: string, input: ManagerCancelTaskInput): Promise<ManagerCancelTaskResponse | ManagerRefusal> {
+  async cancelTask(id: string, input: ManagerCancelTaskInput, token?: string): Promise<ManagerCancelTaskResponse | ManagerRefusal> {
+    const turn = this.runtimes.get(id)?.active;
+    if (turn?.removalRequestId && turn.token === token) {
+      return { error: 'Use the scoped checklist removal tool during this turn.', status: 403 };
+    }
+    return this.cancelScopedTask(id, input);
+  }
+
+  private async cancelScopedTask(
+    id: string, input: ManagerCancelTaskInput, stillAuthorized?: () => boolean,
+  ): Promise<ManagerCancelTaskResponse | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
     const { manager, source } = scope;
-    if (managerAccessOf(manager, input.projectId) === 'read') {
-      return { error: `${input.projectId} is read-only for this manager: it cannot cancel tasks there`, status: 403 };
-    }
     const runs = source?.runs() ?? [];
-    const run = findRun(runs, input.runId);
-    if (!run) return { error: 'task not found', status: 404 };
-    if (run.startedByManager?.id !== manager.id && manager.cancelAnyTask !== true) {
-      return {
-        error: `task ${input.runId} was not started by this manager, so it cannot cancel it. Ask the user to cancel it, or to allow "Cancel or switch any task" in your settings`,
-        status: 403,
-      };
-    }
-    const liveDescendants = descendantsOf(runs, run.id).filter((child) => LIVE_STATUSES.has(child.status)).map((child) => child.id);
-    const response = await this.forward(`/p/${encodeURIComponent(input.projectId)}/runs/${encodeURIComponent(run.id)}/cancel`, {
+    const run = stillAuthorized ? runs.find((entry) => entry.id === input.runId) : findRun(runs, input.runId);
+    const refused = this.cancellationRefusal(manager, input.projectId, run, input.runId);
+    if (refused || !run) return refused ?? { error: 'task not found', status: 404 };
+    if (stillAuthorized && !stillAuthorized()) return { error: 'The checklist item or its authorization changed.', status: 409 };
+    const liveDescendants = stillAuthorized ? [] : descendantsOf(runs, run.id).filter((child) => LIVE_STATUSES.has(child.status)).map((child) => child.id);
+    const forward = () => this.forward(`/p/${encodeURIComponent(input.projectId)}/runs/${encodeURIComponent(run.id)}/cancel`, {
       method: 'POST',
-      body: { ...(input.reason ? { reason: input.reason } : {}), cancelledBy: manager.name },
+      body: { ...(input.reason ? { reason: input.reason } : {}), cancelledBy: manager.name, ...(stillAuthorized ? { onlyRun: true } : {}) },
     });
+    const canCancelNow = (current: RunRecord): boolean => {
+      const currentManager = this.deps.store.get(id);
+      return Boolean(stillAuthorized?.() && currentManager &&
+        (currentManager.projects === 'all' || currentManager.projects.includes(input.projectId)) &&
+        !this.cancellationRefusal(currentManager, input.projectId, current));
+    };
+    const response = await (stillAuthorized ? forwardGoalItemCancellation(input, canCancelNow, forward) : forward());
     if (!response.ok) return ManagerEngine.refusalOf(response);
     const { cancelled } = (await response.json()) as { cancelled: boolean };
     this.managerActed(id, { tasks: [followKey(input.projectId, run.id)] }, 'you cancelled that task since');
@@ -4652,6 +4752,19 @@ export class ManagerEngine {
       status: after.get(run.id) ?? run.status,
       children: liveDescendants.filter((childId) => after.get(childId) === 'cancelled'),
     };
+  }
+
+  private cancellationRefusal(manager: Manager, projectId: string, run: RunRecord | undefined, label = run?.id): ManagerRefusal | undefined {
+    if (managerAccessOf(manager, projectId) === 'read') {
+      return { error: `${projectId} is read-only for this manager: it cannot cancel tasks there`, status: 403 };
+    }
+    if (run && run.startedByManager?.id !== manager.id && manager.cancelAnyTask !== true) {
+      return {
+        error: `task ${label} was not started by this manager, so it cannot cancel it. Ask the user to cancel it, or to allow "Cancel or switch any task" in your settings`,
+        status: 403,
+      };
+    }
+    return undefined;
   }
 
   async switchTask(id: string, input: ManagerSwitchTaskInput): Promise<ManagerCreateTaskResponse | ManagerRefusal> {

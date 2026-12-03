@@ -1674,7 +1674,12 @@ describe('ManagerEngine', () => {
 
     it('the goal chat prompt reads an item done once its linked task landed, as the item list does', async () => {
       const { goals, runs, engine, id, goal } = await setup();
-      runs.push({ ...runRecord('landed'), status: 'done', finishedAt: at } as RunRecord);
+      runs.push({
+        ...runRecord('landed'),
+        status: 'done',
+        finishedAt: at,
+        landing: { status: 'landed', at, branch: 'main', sha: 'a'.repeat(40), pushed: false, files: ['src/drafts.ts'] },
+      } as RunRecord);
       const added = goals.addChecklistItem(id, goal.id, { title: 'Drafts card', task: { projectId: 'alpha', runId: 'landed' } }, at);
       const open = goals.addChecklistItem(id, goal.id, { title: 'Phone row', task: { projectId: 'alpha', runId: 'theirs' } }, at);
       if (!added || 'error' in added || !open || 'error' in open) throw new Error('item not added');

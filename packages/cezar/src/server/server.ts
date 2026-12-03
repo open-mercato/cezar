@@ -83,6 +83,7 @@ import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
 import { goalsRoutinesRoutes } from './goals-routes.ts';
+import { mayCancelGoalItemRun } from '../managers/goal-item-removal.ts';
 import { readSetupRecord } from '../managers/new-view-setup.ts';
 import { newViewRunRoutes } from './new-view-run-routes.ts';
 import { newViewSetupRoutes } from './new-view-setup-routes.ts';
@@ -6164,11 +6165,20 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
-      const { store, manager } = c.get('project');
+      const { id: projectId, store, manager } = c.get('project');
       const id = c.req.param('id');
-      if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
-      const { reason, cancelledBy } = c.req.valid('json');
-      const cancelled = manager.cancel(id);
+      const run = store.getRun(id);
+      if (!run) return c.json({ error: 'not found' }, 404);
+      const { reason, cancelledBy, onlyRun } = c.req.valid('json');
+      if (onlyRun) {
+        if (!managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
+          return c.json({ error: 'Single-run cancellation is only available to the goal manager’s removal tool.' }, 403);
+        }
+        if (!mayCancelGoalItemRun(projectId, run)) {
+          return c.json({ error: 'The checklist item or its authorization changed.', status: 409 });
+        }
+      }
+      const cancelled = onlyRun ? manager.cancel(id, { onlyRun }) : manager.cancel(id);
       // Kept only on a stop that happened: a settled run's outcome is not rewritten.
       if (cancelled && (reason || cancelledBy)) {
         store.updateRun(id, { ...(reason ? { cancelReason: reason } : {}), ...(cancelledBy ? { cancelledBy } : {}) });
@@ -10185,7 +10195,7 @@ export function createAppParts(deps: ServerDeps) {
       return 'error' in filed ? c.json({ error: filed.error }, filed.status) : c.json(filed);
     })
     .post('/workspace/managers/:id/task-cancel', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCancelTaskInputSchema), async (c) => {
-      const cancelled = await managerEngine.cancelTask(c.req.valid('param').id, c.req.valid('json'));
+      const cancelled = await managerEngine.cancelTask(c.req.valid('param').id, c.req.valid('json'), c.req.header(MANAGER_TURN_TOKEN_HEADER));
       return 'error' in cancelled ? c.json({ error: cancelled.error }, cancelled.status) : c.json(cancelled);
     })
     .post('/workspace/managers/:id/task-switch', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerSwitchTaskInputSchema), async (c) => {
@@ -10288,6 +10298,8 @@ export function createAppParts(deps: ServerDeps) {
   });
   const goalsRoutes = goalsRoutinesRoutes({
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
+    requestItemRemoval: (id, goalId, itemId, retry) => managerEngine.requestGoalItemRemoval(id, goalId, itemId, retry),
+    completeItemRemoval: (id, goalId, requestId, token) => managerEngine.completeGoalItemRemoval(id, goalId, requestId, token),
     reviewReceipts,
     isManagerAgent: (c) => managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER)),
     requireManagers,

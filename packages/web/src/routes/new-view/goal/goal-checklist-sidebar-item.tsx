@@ -1,4 +1,3 @@
-import { XIcon } from 'lucide-react'
 import { useContext, useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -7,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { GoalRoutineItem, TaskState } from '@open-mercato/cezar-api-client'
 
+import { GoalChecklistRemovalControl } from './goal-checklist-removal'
 import { GoalTaskListOriginContext } from './goal-panel'
 import type { WhatsLeftItem } from './goal-whats-left'
 
@@ -27,11 +27,11 @@ function checklistStatus(item: WhatsLeftItem): { state: TaskState; label: string
   return { state: 'queued', label: 'Open' }
 }
 
-export function ChecklistSidebarItem({ item, expanded, onExpand, onDismiss, detail, onStartGap, startingGap, chips, orderControl, highlighted }: {
+export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemoval, detail, onStartGap, startingGap, chips, orderControl, highlighted }: {
   item: WhatsLeftItem
   expanded: boolean
   onExpand: () => void
-  onDismiss: () => void
+  onRequestRemoval: (item: WhatsLeftItem) => Promise<unknown>
   detail: ReactNode
   onStartGap?: (() => void) | undefined
   startingGap: boolean
@@ -72,14 +72,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onDismiss, deta
             <span className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{item.title}</span>
           </button>
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
-            {item.routine ? null : <button
-              type="button"
-              aria-label={`Dismiss ${item.title}`}
-              onClick={onDismiss}
-              className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              <XIcon className="size-3" aria-hidden="true" />
-            </button>}
+            {item.routine ? null : <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} />}
           </div>
         </div>
         {item.routine ? (

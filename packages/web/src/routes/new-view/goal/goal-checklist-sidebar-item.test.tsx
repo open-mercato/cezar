@@ -15,7 +15,7 @@ describe('ChecklistSidebarItem', () => {
     const props = {
       item,
       onExpand,
-      onDismiss: vi.fn(),
+      onRequestRemoval: vi.fn(),
       detail: 'Release notes status',
       startingGap: false,
       chips: () => <button onClick={onChipClick}>Release notes task</button>,
@@ -50,7 +50,7 @@ describe('ChecklistSidebarItem', () => {
       item={item}
       expanded={false}
       onExpand={vi.fn()}
-      onDismiss={vi.fn()}
+      onRequestRemoval={vi.fn()}
       detail={null}
       startingGap={false}
       orderControl={<button type="button">Reorder {item.title}</button>}
@@ -63,12 +63,12 @@ describe('ChecklistSidebarItem', () => {
     expect(status.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('preserves dismiss and start-task actions around the read-only status', () => {
+  it('keeps confirmation and start-task actions separate around the read-only status', () => {
     const props = {
       item,
       expanded: true,
       onExpand: vi.fn(),
-      onDismiss: vi.fn(),
+      onRequestRemoval: vi.fn(),
       detail: null,
       onStartGap: vi.fn(),
     }
@@ -79,9 +79,12 @@ describe('ChecklistSidebarItem', () => {
     fireEvent.touchEnd(status)
     fireEvent.click(status)
     expect(props.onExpand).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: `Dismiss ${item.title}` }))
+    fireEvent.click(screen.getByRole('button', { name: `Remove ${item.title}` }))
+    expect(screen.getByRole('alertdialog', { name: 'Remove this item?' })).toBeTruthy()
+    expect(props.onRequestRemoval).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     fireEvent.click(screen.getByRole('button', { name: 'Start task' }))
-    expect(props.onDismiss).toHaveBeenCalledOnce()
+    expect(props.onRequestRemoval).not.toHaveBeenCalled()
     expect(props.onStartGap).toHaveBeenCalledOnce()
 
     rerender(<ChecklistSidebarItem {...props} startingGap />)

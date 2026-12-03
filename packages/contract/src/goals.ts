@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { goalItemRemovalIdSchema, goalItemRemovalSchema } from './goal-item-removal.ts';
 import {
   goalCompletionEvidenceSchema,
   managerMemoryKeySchema,
@@ -133,7 +134,7 @@ export const goalChecklistSchema = z.object({
   ticked: z.record(z.string().max(120), z.boolean()).optional(),
   /** Server-stamped ticks on derived rows. Legacy ticks can lack dates. */
   tickedAt: z.record(z.string().max(120), z.string()).optional(),
-  dismissed: z.record(z.string().max(120), z.boolean()).optional(),
+  dismissed: z.record(goalItemRemovalIdSchema, z.boolean()).optional(),
 });
 export type GoalChecklist = z.infer<typeof goalChecklistSchema>;
 
@@ -271,6 +272,7 @@ export type GoalRoutineItem = z.infer<typeof goalRoutineItemSchema>;
 
 /** A goal plus derived counts and effective settings for lists and headers. */
 export const goalSummarySchema = goalSchema.extend({
+  checklistRemovals: z.array(goalItemRemovalSchema).optional(),
   taskCount: z.number().int().min(0),
   activeTaskCount: z.number().int().min(0),
   waitingTaskCount: z.number().int().min(0),
@@ -359,6 +361,8 @@ export const goalTaskLinkParamSchema = z.object({
   projectId: boundedId,
   runId: boundedId,
 });
+
+export const goalItemRemovalParamSchema = goalParamSchema.extend({ itemId: goalItemRemovalIdSchema });
 
 export const goalChecklistItemParamSchema = z.object({
   id: managerIdParam,
