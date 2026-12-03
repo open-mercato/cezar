@@ -2979,9 +2979,10 @@ describe('ManagerEngine', () => {
           'The user asked for ready PRs.', '', '**Why:** drafts wait for nobody.', '',
         ].join('\n'));
         const spec = await turn(engine, id, 'hi', reply('Hi.'));
-        expect(spec.systemPrompt).toContain('- Tasks open full PRs, not drafts (why: drafts wait for nobody.) [feedback: full-prs-not-drafts]');
+        expect(spec.systemPrompt).toContain('- Tasks open full PRs, not drafts [feedback: full-prs-not-drafts]');
+        expect(spec.systemPrompt).not.toContain('drafts wait for nobody.');
         expect(spec.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe('1');
-        expect((await engine.memory(id))?.entries.map((entry) => [entry.key, entry.source])).toEqual([['full-prs-not-drafts', 'import']]);
+        expect((await engine.memory(id))?.entries).toMatchObject([{ key: 'full-prs-not-drafts', source: 'import', why: 'drafts wait for nobody.' }]);
         await engine.removeMemory(id, 'full-prs-not-drafts');
         expect((await engine.memory(id))?.entries).toEqual([]);
         expect(await engine.setMemory(id, 'html-first', { kind: 'feedback', text: 'HTML design before UI work', source: 'manager' })).toMatchObject({ entries: [{ key: 'html-first', source: 'manager' }] });
@@ -2991,6 +2992,29 @@ describe('ManagerEngine', () => {
         rmSync(config, { recursive: true, force: true });
       }
     });
+    it('includes workspace rules and only the applicable goal rules in a goal turn, excluding why', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals, now: () => clock });
+      const id = await create(engine, 0);
+      const at = new Date(clock).toISOString();
+      const goal = goals.create(id, { title: 'Update the guide' }, at);
+      const other = goals.create(id, { title: 'Plan the workshop' }, at);
+      const workspaceWhy = `Workspace rationale ${'r'.repeat(580)}`;
+      await engine.setMemory(id, 'dates', { kind: 'preference', text: 'Use UTC dates', why: workspaceWhy, source: 'user' });
+      goals.setMemory(id, goal.id, 'examples', { kind: 'decision', text: 'Use short examples', why: 'Goal rationale', source: 'user' }, at);
+      goals.setMemory(id, other.id, 'slides', { kind: 'decision', text: 'Check the slides', why: 'Other goal rationale', source: 'user' }, at);
+
+      backend.scripts.push(reply('Hi.'));
+      engine.sendGoalMessage(id, goal.id, 'What is next?');
+      await settled(engine);
+      const prompt = backend.specs.at(-1)?.systemPrompt;
+      expect(prompt).toContain('- Use UTC dates [preference: dates]');
+      expect(prompt).toContain('Goal memory (Update the guide):\nWhat the user asked you to remember');
+      expect(prompt).toContain('- Use short examples [decision: examples]');
+      expect(prompt).not.toContain('Check the slides');
+      expect(prompt).not.toContain('rationale');
+    });
+
     it('memory never changes while a watch runs, whoever claims to write it', async () => {
       const engine = makeEngine({ github: readyPrGithub });
       const id = await create(engine);

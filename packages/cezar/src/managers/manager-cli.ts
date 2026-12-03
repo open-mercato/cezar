@@ -7,7 +7,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse,ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import type { GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
 import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
@@ -98,6 +98,8 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager goal propose-completion (--evidence "…" | --file <path>)
                                                  show the evidence and ask the user to mark this goal done
   cez manager rename "<role>"                    a short role the user recognizes it by
+  cez manager memory list [--why] [--json] | show <key> | set | remove
+                                                 read or edit the rules the manager remembers
 
   Every command and subcommand takes --help.`;
 
@@ -314,14 +316,18 @@ Takes a task out of a goal; the task itself is untouched.
   --approved <id>    in a goal chat on the user's message, the approved split card or answered
                      question that takes a task out of this goal; refused without it`,
   rename: 'cez manager rename "<role>"\n\nA short role the user recognizes this manager by, e.g. "Coding Manager".',
-  memory: `cez manager memory list | set | remove   (each takes --help)
+  memory: `cez manager memory list | show | set | remove   (each takes --help)
 
-What you carry into every new session: the user's preferences, feedback on how you work, standing decisions and pointers to ongoing work. Never task output or transcripts. ${MANAGER_MEMORY_LIMITS.entries} entries and ${MANAGER_MEMORY_LIMITS.bytes} bytes at most.`,
-  'memory list': 'cez manager memory list [--json]\n\nEvery entry: key, kind, text, why.',
+Carry the user's preferences, feedback on how you work, standing decisions and pointers to ongoing
+work into every new session. Keep task output and transcripts in chat or tasks. The rules have a
+budget of ${MANAGER_MEMORY_LIMITS.entries} entries and ${MANAGER_MEMORY_LIMITS.bytes} bytes. Read stored why notes with show or list --why.`,
+  'memory list': 'cez manager memory list [--why] [--json]\n\nList the stored rules. Add --why to include the full notes in text or JSON.',
+  'memory show': 'cez manager memory show <key>\n\nShow one rule and its full why note when present.',
   'memory set': `cez manager memory set <key> --kind preference|feedback|decision|pointer [--why "…"] "<text>"
 
 Saves one entry; the same key replaces it. <key> is lowercase-with-dashes, e.g. full-prs-not-drafts.
-Text up to ${MANAGER_MEMORY_LIMITS.text} characters, why up to ${MANAGER_MEMORY_LIMITS.why}. A text another key already says, or a full memory, is refused with what to replace.`,
+Text up to ${MANAGER_MEMORY_LIMITS.text} characters. Optional why notes have their own ${MANAGER_MEMORY_LIMITS.why}-character limit and are available
+on request. A text another key already says, or a full memory, is refused with what to replace.`,
   'memory remove': 'cez manager memory remove <key>\n\nDrops an entry that no longer holds.',
   history: `cez manager history [--since 2h|1d|<iso>] [--grep <text>] [--limit <n>]
 
@@ -453,6 +459,10 @@ function historyLine(message: ManagerMessage): string | undefined {
   if (message.kind === 'assistant' && message.text && !message.streaming) return `${at}  you: ${clip(message.text)}`;
   if (message.kind === 'action') return `${at}  card ${message.action.type}: ${message.status}`;
   return undefined;
+}
+
+function memoryEntryLine(entry: ManagerMemoryEntry): string {
+  return `${entry.key}  [${entry.kind}]  ${entry.text}${entry.why ? `  (why: ${entry.why})` : ''}`;
 }
 
 function effortOf(value: string | undefined): (typeof EFFORTS)[number] | undefined {
@@ -1107,11 +1117,21 @@ export async function runManagerCommand(
       case 'memory': {
         const [sub, ...memoryArgs] = rest;
         if (sub === 'list') {
-          const { values } = parse('memory list', memoryArgs, { json: { type: 'boolean' } });
+          const { values } = parse('memory list', memoryArgs, { json: { type: 'boolean' }, why: { type: 'boolean' } });
           const memory = await call<ManagerMemoryResponse>('/memory');
-          if (values.json) printJson(memory);
-          else if (memory.entries.length === 0) io.log('Memory is empty.');
-          else for (const entry of memory.entries) io.log(`${entry.key}  [${entry.kind}]  ${entry.text}${entry.why ? `  (why: ${entry.why})` : ''}`);
+          const entries = values.why ? memory.entries : memory.entries.map(({ why, ...entry }) => entry);
+          if (values.json) printJson({ ...memory, entries });
+          else if (entries.length === 0) io.log('Memory is empty.');
+          else for (const entry of entries) io.log(memoryEntryLine(entry));
+          return 0;
+        }
+        if (sub === 'show') {
+          const { positionals: [key, ...extra] } = parse('memory show', memoryArgs, {}, true);
+          if (!key || extra.length > 0) fail('usage: cez manager memory show <key>');
+          const memory = await call<ManagerMemoryResponse>('/memory');
+          const entry = memory.entries.find((candidate) => candidate.key === key);
+          if (!entry) fail(`no memory "${key}"`);
+          io.log(memoryEntryLine(entry));
           return 0;
         }
         if (sub === 'set' || sub === 'remove') {
