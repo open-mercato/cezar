@@ -246,3 +246,81 @@ describe('revising a publish card in the reply box', () => {
     await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', '466 POST: Post selected\nPost items: 1 · state: comment'))
   })
 })
+
+describe('a borrowed publish card is the same publish card (the 466 card)', () => {
+  const items = [
+    { file: 'src/Pass.php', line: 39, body: 'Throwing here takes down the container.', severity: 'important', hunk: '@@ -37,3 +37,4 @@\n if ($x) {\n-    return;\n+    throw new LogicException();\n+    // fail closed\n }' },
+    { file: 'src/Pass.php', line: 162, body: 'Runs before AutowirePass.', severity: 'important' },
+    { file: 'src/Pass.php', line: 185, body: 'Argument 0 is wrapped unchecked.', severity: 'nit' },
+    { file: 'tests/Test.php', line: 50, body: 'continue passes vacuously.', severity: 'nit' },
+    { file: 'tests/Test.php', line: 89, body: 'The comment looks wrong.', severity: 'nit' },
+  ]
+  const reasked = {
+    key: 'r:p:r1:q2', cardId: 'review-466',
+    source: { kind: 'task', projectId: 'p', runId: 'r1', title: '466: review MCP auth context fix', status: 'waiting' },
+    askedAt: '2026-12-03T08:10:00.000Z', older: false,
+    questions: [{ header: 'Publish', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }, { label: "Don't post" }] }],
+    preview: { summary: 'All six earlier findings are fixed.', recommendation: { state: 'comment', reason: 'Needs confirmation.' }, items },
+  }
+
+  it('shows Post selected, the review state, Revise and Redo drafts, uncapped, with the footer sticky', () => {
+    api.open = [reasked]
+    const { view } = renderLine()
+    expect(screen.getByText(/The drafts are here/)).toBeTruthy()
+    const box = view.container.querySelector('[data-slot="goal-reply"]') as HTMLElement
+    // The cap gives way to any publish card inside, own or borrowed.
+    expect(box.className).toContain('has-[[data-publish-card]]:max-h-none')
+    expect((view.container.querySelector('[data-slot="ask-card"]') as HTMLElement).dataset.publishCard).toBe('true')
+    const footer = view.container.querySelector('[data-slot="ask-publish-footer"]') as HTMLElement
+    expect(footer.className).toContain('sticky')
+    expect(footer.querySelector('[data-slot="ask-post-selected"]')).not.toBeNull()
+    expect(footer.querySelector('[role="radiogroup"][aria-label="Review state"]')).not.toBeNull()
+    expect(screen.getAllByRole('button', { name: /^Revise item / })).toHaveLength(5)
+    expect(screen.getByRole('button', { name: 'Redo drafts' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Comment only' })).toBeNull()
+  })
+
+  it('folds to "5 comments · 2 important · 3 nits"', () => {
+    api.open = [reasked]
+    const { view } = renderLine()
+    fireEvent.click(screen.getByRole('button', { name: /What would be posted/ }))
+    expect(view.container.querySelector('[data-slot="ask-preview-fold-summary"]')?.textContent).toBe('5 comments · 2 important · 3 nits')
+    expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+  })
+
+  it('renders the hunk as a coloured diff', async () => {
+    api.open = [reasked]
+    const { view } = renderLine()
+    const hunk = view.container.querySelector('[data-slot="ask-preview-hunk"]') as HTMLElement
+    await waitFor(() => expect(hunk.querySelectorAll('.bg-diff-add')).toHaveLength(2))
+    expect(hunk.querySelectorAll('.bg-diff-del')).toHaveLength(1)
+  })
+
+  it('Redo drafts goes to the task that drafted them, on its card', async () => {
+    api.open = [reasked]
+    renderLine()
+    fireEvent.click(screen.getByRole('button', { name: 'Redo drafts' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'A revision note for all drafts' }), { target: { value: 'Shorter.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledTimes(1))
+    const [projectId, runId, text] = api.continueRun.mock.calls[0] as unknown as [string, string, string]
+    expect([projectId, runId]).toEqual(['p', 'r1'])
+    expect(text).toContain('SAME card id "review-466"')
+    expect(text).toContain('- All items: Shorter.')
+  })
+
+  it('drafts held from an earlier card revise through the task that drafted them', async () => {
+    api.open = [{ ...reasked, key: 'r:p:r1:q1', askedAt: '2026-12-03T07:00:00.000Z' }]
+    renderLine()
+    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Revise item 3' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 3' }), { target: { value: 'Drop it.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledTimes(1))
+    const [, runId, text] = api.continueRun.mock.calls[0] as unknown as [string, string, string]
+    expect(runId).toBe('r1')
+    expect(text).toContain('SAME card id "review-466"')
+    expect(screen.getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
+  })
+})

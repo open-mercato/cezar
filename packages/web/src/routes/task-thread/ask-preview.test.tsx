@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { QuestionPreview } from '@open-mercato/cezar-api-client'
 
 import { AskForm } from './ask-card'
+import { hunkFile, severitySummary } from './ask-preview'
 import { resetAskSelections } from './ask-selections'
 import { resetPublishRevise } from './publish-revise'
 import { reduceThread } from './thread-state'
@@ -64,7 +65,7 @@ describe('a publishing question shows what it would post', () => {
     expect(within(section()).getByRole('link', { name: 'Review report' }).getAttribute('href')).toBe('/p/alpha/tasks/run1/chat')
   })
 
-  it('lists each item with file:line, its exact text, its severity, and the hunk collapsed', () => {
+  it('lists each item with file:line, its exact text, its severity, and the hunk collapsed', async () => {
     mount(PREVIEW)
     const items = [...section().querySelectorAll('[data-slot="ask-preview-item"]')] as HTMLElement[]
     expect(items).toHaveLength(3)
@@ -73,7 +74,10 @@ describe('a publishing question shows what it would post', () => {
     expect(items.map((item) => item.querySelector('[data-slot="ask-preview-severity"]')?.textContent ?? null)).toEqual(['important', 'nit', null])
     const hunk = items[0]!.querySelector('details[data-slot="ask-preview-hunk"]') as HTMLDetailsElement
     expect(hunk.open).toBe(false)
-    expect(hunk.textContent).toContain('+for (i < n)')
+    // The Changes tab's renderer: a removed and an added row, each with its own tint and gutter.
+    await waitFor(() => expect(hunk.querySelector('.bg-diff-add')).not.toBeNull())
+    expect(hunk.querySelector('.bg-diff-del')?.textContent).toContain('for (i < n - 1)')
+    expect(hunk.querySelector('.bg-diff-add')?.textContent).toContain('for (i < n)')
     expect(items[1]!.querySelector('[data-slot="ask-preview-hunk"]')).toBeNull()
   })
 
@@ -132,34 +136,65 @@ describe('the task thread keeps the ask.requested preview', () => {
   })
 })
 
-describe('on a phone the question comes first and the drafts fold under it', () => {
+describe('the drafts fold to one line', () => {
+  it('opens in full, folds to the severity counts, and a tick survives folding', () => {
+    mount(PREVIEW)
+    expect(section().dataset.collapsed).toBe('false')
+    fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
+    fireEvent.click(within(section()).getByRole('button', { name: /What would be posted/ }))
+    expect(section().dataset.collapsed).toBe('true')
+    expect(section().querySelector('[data-slot="ask-preview-items"]')).toBeNull()
+    expect(section().querySelector('[data-slot="ask-preview-fold-summary"]')?.textContent).toBe('3 comments · 1 important · 1 nit')
+    expect(section().querySelector('[data-slot="ask-preview-kept"]')?.textContent).toBe('2 of 3 kept')
+    // The actions stay where they are while the drafts are folded.
+    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    fireEvent.click(within(section()).getByRole('button', { name: /What would be posted/ }))
+    expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(send).toHaveBeenCalledWith(expect.stringContaining('Post items: 1, 3 · skip: 2'))
+  })
+
+  it('counts severities in the 466 shape, nouns plural and adjectives not', () => {
+    const items = [{ severity: 'important' }, { severity: 'important' }, { severity: 'nit' }, { severity: 'nit' }, { severity: 'nit' }]
+    expect(severitySummary(items)).toBe('5 comments · 2 important · 3 nits')
+    expect(severitySummary([{}])).toBe('1 comment')
+  })
+})
+
+describe('the publish actions sit in a sticky footer', () => {
+  it('after every draft, holding Post selected, Don’t post and the review state', () => {
+    mount({ ...PREVIEW, items: Array.from({ length: 12 }, (_, index) => ({ file: `f${index}.ts`, line: index + 1, body: `Draft ${index + 1}` })) })
+    const footer = document.querySelector('[data-slot="ask-publish-footer"]') as HTMLElement
+    expect(footer.className).toContain('sticky')
+    expect(footer.className).toContain('-bottom-2.5')
+    const items = section().querySelectorAll('[data-slot="ask-preview-item"]')
+    expect(items).toHaveLength(12)
+    expect(items[11]!.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(footer).getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    expect(within(footer).getByRole('button', { name: 'Don’t post' })).toBeTruthy()
+    expect(within(footer).getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
+  })
+})
+
+describe('on a phone a publishing card is the same card', () => {
   beforeEach(() => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', media: query, addEventListener: () => {}, removeEventListener: () => {} }))
   })
 
-  it('places the actions before a collapsed "Show 3 drafts" with the kept count in sight', () => {
+  it('drafts open with the fold, actions in the sticky footer after them', () => {
     mount(PREVIEW)
-    const card = document.querySelector('[data-slot="ask-card"]') as HTMLElement
-    const option = within(card).getByRole('button', { name: 'Post selected' })
-    expect(option.compareDocumentPosition(section()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(section().dataset.collapsed).toBe('true')
-    const toggle = within(section()).getByRole('button', { name: /Show 3 drafts/ })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(section().querySelector('[data-slot="ask-preview-kept"]')?.textContent).toBe('3 of 3 kept')
-    expect(section().querySelector('[data-slot="ask-preview-items"]')).toBeNull()
-  })
-
-  it('expands to tickable items, and a tick survives folding and unfolding', () => {
-    mount(PREVIEW)
-    fireEvent.click(within(section()).getByRole('button', { name: /Show 3 drafts/ }))
     expect(section().dataset.collapsed).toBe('false')
-    fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
-    fireEvent.click(within(section()).getByRole('button', { name: /Hide drafts/ }))
-    expect(section().querySelector('[data-slot="ask-preview-kept"]')?.textContent).toBe('2 of 3 kept')
-    fireEvent.click(within(section()).getByRole('button', { name: /Show 3 drafts/ }))
-    expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
-    expect(send).toHaveBeenCalledWith(expect.stringContaining('Post items: 1, 3 · skip: 2'))
+    const footer = document.querySelector('[data-slot="ask-publish-footer"]') as HTMLElement
+    expect(section().compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(within(section()).getByRole('button', { name: /What would be posted/ }))
+    expect(section().querySelector('[data-slot="ask-preview-fold-summary"]')?.textContent).toBe('3 comments · 1 important · 1 nit')
+  })
+})
+
+describe('a bare hunk', () => {
+  it('gets an @@ header at the item line so every row renders', () => {
+    expect(hunkFile('-a\n+b\n c', 'x.ts', 12)).toEqual({ path: 'x.ts', status: 'modified', adds: 1, dels: 1, patch: '@@ -12,2 +12,2 @@\n-a\n+b\n c' })
+    expect(hunkFile('@@ -1 +1 @@\n-a\n+b', undefined, undefined).patch).toBe('@@ -1 +1 @@\n-a\n+b')
   })
 })
 
@@ -215,7 +250,7 @@ describe('revising the drafts', () => {
     mount(PREVIEW, { askId: 'review-466', send: revise })
     fireEvent.click(screen.getByRole('button', { name: 'Revise item 2' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 2' }), { target: { value: 'Drop the rename, keep it.' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Revise all' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Redo drafts' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'A revision note for all drafts' }), { target: { value: 'Shorter, please.' } })
     fireEvent.click(screen.getByRole('button', { name: /Ask for a revision \(2 notes\)/ }))
     await waitFor(() => expect(revise).toHaveBeenCalledTimes(1))

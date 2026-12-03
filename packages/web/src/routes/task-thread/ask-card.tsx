@@ -269,6 +269,9 @@ export function AskForm({
   }
 
   const phone = useMediaQuery(PHONE_QUERY)
+  // The drafts open in full on a publishing card (phone too); a phone folds any other preview.
+  const [foldOpen, setFoldOpen] = useState(() => publish || !phone)
+  const fold = publish || phone ? { open: foldOpen, onToggle: () => setFoldOpen((value) => !value) } : undefined
   const key = versionKey ?? `${ownerId}:${ask.id}`
   const fingerprint = ask.preview ? previewFingerprint(ask.preview) : undefined
   const versions = usePreviewVersions(key, publish ? ask.preview : undefined)
@@ -322,7 +325,7 @@ export function AskForm({
     </p>
   ) : null
   const previewBlock = older
-    ? <AskPreview preview={older} kept={new Set(previewItemIds(older))} onToggle={() => {}} disabled header={versionSwitch} collapsible={phone} />
+    ? <AskPreview preview={older} kept={new Set(previewItemIds(older))} onToggle={() => {}} disabled header={versionSwitch} fold={fold} />
     : ask.preview
       ? (
         <AskPreview
@@ -331,14 +334,14 @@ export function AskForm({
           kept={kept}
           onToggle={toggleKept}
           disabled={delivery.isPending || blocked}
-          collapsible={phone}
+          fold={fold}
           header={versionSwitch}
           revise={publish && revise ? { notes, onNote: (id, text) => setNotes((prev) => ({ ...prev, [id]: text })), onSend: sendRevise, sending: reviseSending } : undefined}
         />
       )
       : null
   const reviseLine = revising || reviseError ? (
-    <p data-slot="ask-revising" data-state={reviseError ? 'failed' : 'revising'} aria-live="polite" className={cn('flex items-start gap-1.5 text-ui text-muted-foreground', phone ? 'mt-3' : 'mb-2.5')}>
+    <p data-slot="ask-revising" data-state={reviseError ? 'failed' : 'revising'} aria-live="polite" className={cn('flex items-start gap-1.5 text-ui text-muted-foreground', phone && !publish ? 'mt-3' : 'mb-2.5')}>
       {reviseError
         ? <span className="text-danger">Couldn’t ask for a revision: {reviseError}</span>
         : (
@@ -399,6 +402,7 @@ export function AskForm({
       data-delivery={delivery.mode}
       aria-busy={delivery.isPending || undefined}
       data-tone={ASKING.tone}
+      data-publish-card={publish || undefined}
       className={framed ? 'rounded-lg border border-info/30 bg-info/5 px-4 pt-3.5 pb-3.5' : undefined}
     >
       {framed || delivery.isPending ? (
@@ -418,8 +422,8 @@ export function AskForm({
           ) : null}
         </div>
       ) : null}
-      {ask.preview && !phone ? reviseLine : null}
-      {ask.preview && !phone ? previewBlock : null}
+      {ask.preview && (publish || !phone) ? reviseLine : null}
+      {ask.preview && !publish && !phone ? previewBlock : null}
       <div className="flex flex-col gap-4">
         {questions.map((question, index) => (
           <AskQuestionBlock
@@ -427,7 +431,7 @@ export function AskForm({
             question={question}
             disabled={delivery.isPending || blocked}
             oneTap={oneTap}
-            fixed={fixed}
+            {...(publish ? { fixed: null } : {})}
             answer={answerOf(index)}
             onChange={(answer) => {
               if (!blocked) setQuestion(index, answer)
@@ -475,9 +479,23 @@ export function AskForm({
           unanswered: {unanswered.join(', ')}
         </p>
       ) : null}
-      {/* A phone answers first: the question and its picks fit the screen, the drafts fold under them. */}
-      {ask.preview && phone ? previewBlock : null}
-      {ask.preview && phone ? reviseLine : null}
+      {/* A publishing card: the question, then every draft, then its actions in a footer that stays
+          in sight however long the drafts run. A phone answers any other card first, drafts folded under. */}
+      {publish ? <div className="mt-3">{previewBlock}</div> : null}
+      {publish ? (
+        <div
+          data-slot="ask-publish-footer"
+          className={cn(
+            // Sticks past the scroller's bottom padding, so no draft shows through under it.
+            'sticky -bottom-2.5 z-20 mt-3 border-t border-border pt-2.5 pb-[18px]',
+            framed ? 'bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]' : 'bg-card',
+          )}
+        >
+          {fixed}
+        </div>
+      ) : null}
+      {ask.preview && !publish && phone ? previewBlock : null}
+      {ask.preview && !publish && phone ? reviseLine : null}
       {delivery.blockedBy === 'provider' ? (
         <div data-slot="ask-provider-gate" className="mt-3 flex flex-wrap items-center gap-1.5 text-label text-muted-foreground">
           <span>{delivery.reason}</span>
@@ -577,7 +595,7 @@ function AskQuestionBlock({
         {multiSelect ? <span className="sr-only"> (select all that apply)</span> : null}
       </p>
       <div className="flex flex-col gap-2">
-        {fixed ?? question.options.map((option) => (
+        {fixed !== undefined ? fixed : question.options.map((option) => (
           <AskChoice
             key={option.label}
             label={option.label}
