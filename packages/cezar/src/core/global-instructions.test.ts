@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FORMAT_BOUND_GLOBAL_HEADING, GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, instructSpec, readGlobalInstructions, withGlobalInstructions } from './global-instructions.ts';
+import { FORMAT_BOUND_GLOBAL_HEADING, GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, RESPONSE_STYLE_HEADING, SHORT_RESPONSE_INSTRUCTION, instructSpec, readGlobalInstructions, readResponseStyle, withGlobalInstructions } from './global-instructions.ts';
 import { AntigravityRunner } from './antigravity-runner.ts';
 import { ClaudeCliRunner } from './claude-cli-runner.ts';
 import { CodexAppServerRunner } from './codex-app-server-runner.ts';
@@ -78,7 +78,7 @@ describe('global instructions for every model call', () => {
     ['codex', CodexAppServerRunner],
     ['antigravity', AntigravityRunner],
   ] as const)('createRunner(%s) hands the runner a spec carrying them on run, start and resume', async (backend, Runner) => {
-    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, systemPrompt: RULE }));
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, systemPrompt: RULE, responseStyle: 'native' }));
     const run = vi.spyOn(Runner.prototype, 'run').mockResolvedValue({ text: '' } as never);
     const start = vi.spyOn(Runner.prototype, 'startSession').mockReturnValue({} as never);
     const runner = createRunner(backend);
@@ -88,6 +88,58 @@ describe('global instructions for every model call', () => {
     expect(run.mock.calls[0]![0].systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}\n\n---\n\nName it.`);
     expect(start.mock.calls[0]![0].systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}`);
     expect(start.mock.calls[1]![0].systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}`);
+    rmSync(workspaceConfigPath(), { force: true });
+  });
+});
+
+describe('response style for every model call', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const configWith = (config: Record<string, unknown>): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-style-'));
+    dirs.push(dir);
+    const path = join(dir, 'config.json');
+    writeFileSync(path, JSON.stringify({ version: 1, ...config }));
+    return path;
+  };
+
+  it('defaults to short when unset, unknown or unreadable', () => {
+    expect(readResponseStyle(configWith({}))).toBe('short');
+    expect(readResponseStyle(configWith({ responseStyle: 'verbose' }))).toBe('short');
+    expect(readResponseStyle(join(tmpdir(), 'cez-no-such-dir', 'config.json'))).toBe('short');
+    expect(readResponseStyle(configWith({ responseStyle: 'native' }))).toBe('native');
+  });
+
+  it('short: adds the concise rule once, after the global rules', () => {
+    const spec = instructSpec({ systemPrompt: 'Step prompt', userPrompt: 'x', cwd: '/' }, () => RULE, () => 'short');
+    expect(spec.systemPrompt).toBe(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${RULE}\n\n---\n\nStep prompt\n\n---\n\n${SHORT_RESPONSE_INSTRUCTION}`);
+    expect(instructSpec(spec, () => RULE, () => 'short').systemPrompt).toBe(spec.systemPrompt);
+    expect(instructSpec({ userPrompt: 'x', cwd: '/' }, () => undefined, () => 'short').systemPrompt).toBe(SHORT_RESPONSE_INSTRUCTION);
+    expect(SHORT_RESPONSE_INSTRUCTION).toMatch(/Lead with the result/);
+    expect(SHORT_RESPONSE_INSTRUCTION).toMatch(/Never drop error output, failing tests, security warnings/);
+  });
+
+  it('native: adds nothing', () => {
+    const spec = { systemPrompt: 'Step prompt', userPrompt: 'x', cwd: '/' };
+    expect(instructSpec(spec, () => undefined, () => 'native')).toBe(spec);
+    expect(instructSpec(spec, () => RULE, () => 'native').systemPrompt).not.toContain(RESPONSE_STYLE_HEADING);
+  });
+
+  it('never steers a parsed helper or a spec that opted out', () => {
+    const helper = instructSpec({ systemPrompt: 'Respond with ONLY JSON.', userPrompt: 'x', cwd: '/', globalInstructions: 'format-bound' }, () => undefined, () => 'short');
+    expect(helper.systemPrompt).toBe('Respond with ONLY JSON.');
+    const probe = { userPrompt: 'Reply with OK.', cwd: '/', globalInstructions: false as const };
+    expect(instructSpec(probe, () => undefined, () => 'short')).toBe(probe);
+  });
+
+  it('createRunner adds it by default, from an empty config', async () => {
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1 }));
+    const start = vi.spyOn(ClaudeCliRunner.prototype, 'startSession').mockReturnValue({} as never);
+    createRunner('claude').startSession({ systemPrompt: 'Manager prompt', userPrompt: 'x', cwd: tmpdir() }, () => undefined);
+    expect(start.mock.calls[0]![0].systemPrompt).toBe(`Manager prompt\n\n---\n\n${SHORT_RESPONSE_INSTRUCTION}`);
     rmSync(workspaceConfigPath(), { force: true });
   });
 });
