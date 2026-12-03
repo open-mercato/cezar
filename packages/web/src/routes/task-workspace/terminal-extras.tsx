@@ -190,7 +190,7 @@ export function CommandPicker({
             onChange={(event) => setManual(event.target.value)}
             // Radix would treat typing as menu type-ahead and steal the keystrokes.
             onKeyDown={(event) => event.stopPropagation()}
-            placeholder="e.g. npm run dev"
+            placeholder="Type a command"
             aria-label="Custom command"
             spellCheck={false}
             className="h-8 px-2 font-mono text-xs shadow-none focus-visible:ring-0 md:text-xs"
