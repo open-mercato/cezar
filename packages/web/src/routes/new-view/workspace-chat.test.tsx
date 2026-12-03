@@ -19,9 +19,6 @@ vi.mock('@/api/managers', () => ({
   sendManagerMessage: api.send,
   refreshManagerChat: () => Promise.resolve(),
 }))
-vi.mock('@/routes/manager/manager-message', () => ({
-  ManagerMessageRow: ({ message }: { message: { kind: string; text?: string } }) => <p data-kind={message.kind}>{message.text}</p>,
-}))
 
 import { chatDraftKey, readChatDraft } from '@/lib/chat-drafts'
 import { outcomeOf, outcomesOf, WORKSPACE_CHAT_HINT, WorkspaceChat } from './workspace-chat'
@@ -39,7 +36,7 @@ afterEach(() => {
 
 const at = '2026-12-02T10:00:00.000Z'
 const user = (id: string, seq: number, text: string, extra: object = {}) => ({ id, seq, at, kind: 'user', text, ...extra }) as Extract<ManagerMessage, { kind: 'user' }>
-const reply = (seq: number, text: string) => ({ id: `a${seq}`, seq, at, kind: 'assistant', text, turn: 'chat', streaming: false }) as ManagerMessage
+const reply = (seq: number, text: string) => ({ id: `a${seq}`, seq, at, kind: 'assistant', text, turn: 'chat', streaming: false, commands: [] }) as ManagerMessage
 const proposal = (seq: number, sourceMessageId: string, extra: object = {}) => ({
   id: `p${seq}`,
   seq,
@@ -51,7 +48,7 @@ const proposal = (seq: number, sourceMessageId: string, extra: object = {}) => (
   ...extra,
 }) as ManagerMessage
 
-const workspace = { id: 'delivery', name: 'Delivery' } as ManagerSummary
+const workspace = { id: 'delivery', name: 'Delivery', connectedProjectIds: [] } as unknown as ManagerSummary
 
 function renderChat(messages: ManagerMessage[], initial: ManagerSummary = workspace) {
   api.messages = messages
@@ -177,8 +174,10 @@ describe('the workspace chat page', () => {
 
   it('“where is…” shows the goals and tasks it found, each linked (#uc=palette)', () => {
     const found = { goals: [{ id: 'offline', title: 'Design offline mode', done: false }], tasks: [{ projectId: 'p', runId: 'r1', title: 'Rename CartBadge', goalId: 'quick', goalTitle: 'Quick tasks' }] }
-    renderChat([user('u1', 1, 'Where is the offline work?'), { ...reply(2, 'These match:\n- Design offline mode'), found } as ManagerMessage])
-    expect(screen.getByText('These match:')).toBeTruthy()
+    renderChat([user('u1', 1, 'Where is the offline work?'), { ...reply(2, 'These **match**:\n- Design offline mode\n[[task:p/r1]]'), found } as ManagerMessage])
+    expect(screen.getByText('match').getAttribute('data-streamdown')).toBe('strong')
+    expect(screen.getAllByText('Design offline mode')).toHaveLength(1)
+    expect(document.querySelector('[data-slot="session-card"]')).toBeNull()
     expect(screen.getByRole('link', { name: /Design offline mode/ }).getAttribute('href')).toBe('/ws/delivery/goals/offline')
     expect(screen.getByRole('link', { name: /Rename CartBadge/ }).getAttribute('href')).toContain('/r1')
     expect(screen.getByText('Answered')).toBeTruthy()

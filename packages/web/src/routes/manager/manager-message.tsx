@@ -1,48 +1,38 @@
-import { BellRingIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ClockIcon, MessageCircleQuestionIcon, PaperclipIcon, PlayIcon, PowerIcon } from 'lucide-react'
-import { memo, useContext, createContext, useEffect, useRef, useState, useMemo, type ComponentProps, type ReactNode } from 'react'
+import { BellRingIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ClockIcon, MessageCircleQuestionIcon, PlayIcon, PowerIcon } from 'lucide-react'
+import { memo, useContext, createContext, useEffect, useRef, useState, useMemo, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { useQueryClient } from '@tanstack/react-query'
 
 import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager } from '@/api/managers'
 import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questions'
+import { ChatMessageBody } from '@/components/chat/chat-message-body'
+import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
+import { ChatAttachments } from '@/components/chat/chat-attachments'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
-import { ZoomableImage } from '@/components/zoomable-image'
 import { ReconnectCard, ReconnectedLine } from '@/components/reconnect/reconnect-card'
-import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { StaticChip } from '@/components/chip'
 import {
   checkFailureCause,
-  ISSUE_LINK_PREFIX,
   managerMessageTime,
-  managerReferences,
-  parseManagerText,
-  parseReferenceLink,
-  PR_LINK_PREFIX,
-  TASK_LINK_PREFIX,
   type ManagerOrigin,
   type ManagerReferenceProject,
 } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
-import { Markdown, TranscriptLink } from '@/routes/task-thread/markdown'
-import { parseQuoteReview } from '@/routes/task-thread/diff-comments'
-import { ReviewCommentsBlock } from '@/routes/task-thread/review-comments-block'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 import {
-  isImageAttachmentName,
   questionKey,
   type QuestionClosed,
   type QuestionStale,
   type ManagerAsk,
   type ManagerActivityNotice,
-  type ManagerAttachment,
   type ManagerCommand,
   type ManagerMessage,
 } from '@open-mercato/cezar-api-client'
@@ -50,44 +40,12 @@ import {
 import { ActionCard, type DecideAction } from './manager-approval'
 import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
-import { ManagerAskText, ManagerProjectsContext, MarkerReference, TaskMarker } from './manager-reference'
-import { SessionCard, taskPath } from './manager-session-card'
+import { ManagerAskText } from './manager-reference'
+import { taskPath } from './manager-session-card'
 import { ReplyUsageNote, type ReplyUsage } from './manager-plan-usage'
 import { AgentSwitchNotice, ReplyAgentLabel } from './manager-agent-chain'
 
-const NO_PROJECTS: readonly ManagerReferenceProject[] = []
-
-const OriginContext = createContext<ManagerOrigin>({ id: '', name: '' })
-
 export { PrTitlesContext, usePrTitles } from './manager-reference'
-
-/** A reference inside a sentence: the markdown stays whole and only the link is swapped. */
-function ManagerLink({ href, children, ...props }: ComponentProps<'a'>) {
-  const origin = useContext(OriginContext)
-  const pr = parseReferenceLink(href, PR_LINK_PREFIX)
-  if (pr) return <MarkerReference kind="PR" projectId={pr.projectId} number={Number(pr.id)} />
-  const issue = parseReferenceLink(href, ISSUE_LINK_PREFIX)
-  if (issue) return <MarkerReference kind="Issue" projectId={issue.projectId} number={Number(issue.id)} />
-  const task = parseReferenceLink(href, TASK_LINK_PREFIX)
-  if (task) return <TaskMarker projectId={task.projectId} runId={task.id} origin={origin} />
-  return <TranscriptLink href={href} {...props}>{children}</TranscriptLink>
-}
-
-const MARKDOWN_COMPONENTS = { a: ManagerLink }
-
-/** A `CEZ:ASK` line cezar could not turn into a card: one quiet row, its JSON only on request. */
-export function AskSourceRow({ source }: { source: string }) {
-  return (
-    <details data-slot="manager-ask-source" className="my-2 rounded-md border border-border px-3 py-2 text-ui text-muted-foreground">
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 [&::-webkit-details-marker]:hidden">
-        <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1">Couldn’t show this question. Ask the manager again, or answer in your own words.</span>
-        <span className="font-medium text-foreground underline underline-offset-2">View source</span>
-      </summary>
-      <pre data-slot="manager-ask-source-text" className="mt-2 max-h-64 overflow-auto rounded bg-muted px-2 py-1.5 font-mono text-micro whitespace-pre-wrap break-all text-foreground">{source}</pre>
-    </details>
-  )
-}
 
 function CommandRow({ command }: { command: ManagerCommand }) {
   return (
@@ -116,30 +74,6 @@ export function CommandsRow({ commands }: { commands: readonly ManagerCommand[] 
         </ul>
       </CollapsibleContent>
     </Collapsible>
-  )
-}
-
-function UserAttachments({ managerId, attachments }: { managerId: string; attachments: readonly ManagerAttachment[] }) {
-  return (
-    <div data-slot="manager-attachments" className="flex max-w-[80%] flex-wrap items-center justify-end gap-1.5">
-      {attachments.map(({ file, name }) => {
-        const url = managerAttachmentUrl(managerId, file)
-        return isImageAttachmentName(file) ? (
-          <ZoomableImage key={file} src={url} alt={name ?? 'attached'} className="max-h-40 max-w-[220px] rounded-md border border-border object-contain" />
-        ) : (
-          <a
-            key={file}
-            href={url}
-            download={name ?? file}
-            data-slot="manager-file"
-            className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs no-underline hover:bg-muted/70"
-          >
-            <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-            <span className="truncate">{name ?? file}</span>
-          </a>
-        )
-      })}
-    </div>
   )
 }
 
@@ -335,7 +269,6 @@ function Thinking() {
 function AssistantMessage({
   message,
   origin,
-  projects,
   answerOnCard,
   superseded = false,
   authLive = true,
@@ -344,7 +277,6 @@ function AssistantMessage({
 }: {
   message: Extract<ManagerMessage, { kind: 'assistant' }>
   origin: ManagerOrigin
-  projects: readonly ManagerReferenceProject[]
   answerOnCard: boolean
   superseded?: boolean
   /** The newest failure on its account: the live card. Older ones collapse to a quiet line. */
@@ -353,11 +285,6 @@ function AssistantMessage({
   /** This reply's plan-limit estimate; absent when the ledger has none (never shown as 0). */
   planUsage?: ReplyUsage | undefined
 }) {
-  const segments = useMemo(
-    () => parseManagerText(message.text, message.commands, projects),
-    [message.text, message.commands, projects],
-  )
-  const references = useMemo(() => managerReferences(segments), [segments])
   return (
     <article data-slot="manager-assistant" data-message-id={message.id} className="min-w-0">
       <p data-slot="manager-message-meta" className="mb-1 flex items-baseline gap-2 text-xs text-muted-foreground">
@@ -374,21 +301,9 @@ function AssistantMessage({
       ) : null}
       <CommandsRow commands={message.commands} />
       {message.streaming && message.text.trim() === '' ? <Thinking /> : null}
-      <OriginContext.Provider value={origin}>
-        <ReferenceStatusProvider requests={references}>
-          <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
-            {segments.map((segment, index) =>
-              segment.kind === 'markdown' ? (
-                <Markdown key={index} components={MARKDOWN_COMPONENTS}>{segment.text}</Markdown>
-              ) : segment.kind === 'ask-source' ? (
-                <AskSourceRow key={index} source={segment.source} />
-              ) : (
-                <SessionCard key={index} projectId={segment.projectId} runId={segment.runId} origin={origin} />
-              ),
-            )}
-          </ClampedBody>
-        </ReferenceStatusProvider>
-      </OriginContext.Provider>
+      <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
+        <ChatMessageBody text={message.text} commands={message.commands} />
+      </ClampedBody>
       {message.stackedAsks?.map((stacked, index) => (
         // Recovered by the server from an old reply's text: read-only, never a live form.
         <div key={`stacked-${index}`} data-slot="manager-stacked-ask" className="mt-3 max-w-2xl">
@@ -492,20 +407,6 @@ const CLAMP_CHARS = 600
 /** A task card's final message can run long: the first lines, then the rest on request. */
 const isLong = (text: string): boolean => text.length > CLAMP_CHARS || text.split('\n').length > CLAMP_LINES
 
-/** A user message's text; one carrying reply quotes (#2554) shows them as the task thread's quote
- *  cards under whatever was typed. */
-function UserText({ text }: { text: string }) {
-  const review = useMemo(() => parseQuoteReview(text), [text])
-  const bubble = 'max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words whitespace-pre-wrap'
-  if (!review) return <p data-slot="manager-user-bubble" className={bubble}>{text}</p>
-  return (
-    <div data-slot="manager-user-bubble" className={cn(bubble, 'w-full whitespace-normal')}>
-      {review.lead !== '' ? <p className="whitespace-pre-wrap">{review.lead}</p> : null}
-      <ReviewCommentsBlock items={review.items} />
-    </div>
-  )
-}
-
 function ClampedBody({ clamp, children }: { clamp: boolean; children: ReactNode }) {
   const [expanded, setExpanded] = useState(false)
   if (!clamp) return <>{children}</>
@@ -566,7 +467,7 @@ export const ManagerMessageRow = memo(function ManagerMessageRow({
   message,
   origin,
   onDecide,
-  projects = NO_PROJECTS,
+  projects,
   answerOnCard = false,
   superseded = false,
   authLive = true,
@@ -589,9 +490,12 @@ export const ManagerMessageRow = memo(function ManagerMessageRow({
   planUsage?: ReplyUsage | undefined
   onDecide: DecideAction
 }) {
+  const inheritedProjects = useContext(ManagerProjectsContext)
   return (
-    <ManagerProjectsContext.Provider value={projects}>
-      <MessageBody message={message} origin={origin} onDecide={onDecide} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
+    <ManagerProjectsContext.Provider value={projects ?? inheritedProjects}>
+      <ChatOriginContext.Provider value={origin}>
+        <MessageBody message={message} origin={origin} onDecide={onDecide} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
+      </ChatOriginContext.Provider>
     </ManagerProjectsContext.Provider>
   )
 })
@@ -600,7 +504,6 @@ function MessageBody({
   message,
   origin,
   onDecide,
-  projects,
   answerOnCard,
   superseded,
   authLive,
@@ -614,19 +517,26 @@ function MessageBody({
   answerOnCard: boolean
   superseded: boolean
   authLive: boolean
-  projects: readonly ManagerReferenceProject[]
   onDecide: DecideAction
 }) {
   switch (message.kind) {
     case 'user':
       return (
         <div data-slot="manager-user" data-message-id={message.id} className="flex flex-col items-end gap-2">
-          {message.text ? <UserText text={message.text} /> : null}
-          {message.attachments ? <UserAttachments managerId={origin.id} attachments={message.attachments} /> : null}
+          {message.text ? (
+            <div data-slot="manager-user-bubble" className="min-w-0 max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words">
+              <ChatMessageBody text={message.text} user />
+            </div>
+          ) : null}
+          {message.attachments ? (
+            <ChatAttachments surface="manager" attachments={message.attachments.map(({ file, name }) => ({
+              url: managerAttachmentUrl(origin.id, file), file, name,
+            }))} />
+          ) : null}
         </div>
       )
     case 'assistant':
-      return <AssistantMessage message={message} origin={origin} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
+      return <AssistantMessage message={message} origin={origin} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
     case 'action':
       return <ActionCard origin={origin} message={message} onDecide={onDecide} />
     case 'notice':
