@@ -10004,6 +10004,11 @@ export function createAppParts(deps: ServerDeps) {
       const proposed = await managerEngine.propose(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })
+    .post('/workspace/managers/:id/jobs/:jobId/run', paramZodValidator(managerJobParamSchema), async (c) => {
+      const { id, jobId } = c.req.valid('param');
+      const queued = await managerEngine.runJob(id, jobId);
+      return 'error' in queued ? c.json({ error: queued.error }, queued.status) : c.json(queued);
+    })
     .delete('/workspace/managers/:id/jobs/:jobId', paramZodValidator(managerJobParamSchema), async (c) => {
       const { id, jobId } = c.req.valid('param');
       const removed = await managerEngine.removeJob(id, jobId);

@@ -56,7 +56,9 @@ The cez-manager commands:
   cez-manager merge --project <id> <number> [--method squash] [--reason "…"]    PROPOSES a merge
   cez-manager automation --project <id> enable <automation id>                  PROPOSES enabling it
   cez-manager job add --name <n> --every <minutes> "<prompt>"                    PROPOSES a saved job
-  cez-manager job list | job remove <id>
+  cez-manager job list | job run <id> | job remove <id>
+      job run: runs a saved job now, after this turn, exactly as its schedule would (same prompt, its goal's thread).
+      When the user asks to run a routine or saved job, use job run; never copy its prompt into a task by hand.
   cez-manager rename "<role>"                         your name in the sidebar
   cez-manager memory list | memory set <key> --kind preference|feedback|decision|pointer "<text>" [--why "…"] | memory remove <key>
                                                       what you carry into every new session (same key replaces)
@@ -179,6 +181,13 @@ export function followupPrompt(events: string[], notes: string[], questions = ''
 Tasks you follow changed state. cezar already posted a status card for each in this chat, with the task's final message, so the user has read it. ${fencedTasks(events)}
 
 Act on it now, following your follow-up rules.`;
+}
+
+/** The goal thread's turn text for its linked tasks' events; `goalChatPrompt` wraps it like a message. */
+export function goalFollowupText(events: string[]): string {
+  return `[cezar] Tasks linked to this goal changed state. cezar posted a status card for each in the manager's main chat; the user has not discussed them here. ${fencedTasks(events)}
+
+Act on it now, in this goal's thread, following your follow-up rules: do what you told the user you would do once these tasks finished.`;
 }
 
 /** A task's words carry its final message: fenced wherever they reach a prompt (#2162). */

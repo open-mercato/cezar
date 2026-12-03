@@ -68,7 +68,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  it later with: report <id> --mode m | --unlink)
   cez manager job add --name <name> --every <minutes> "<prompt>"
                                                  proposes a job; the user approves it in the chat
-  cez manager job list | job remove <id>
+  cez manager job list | job run <id> | job remove <id>
   cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
                                                  proposes one connector call (--tool may also be the full
                                                  mcp__<key>__<tool>); the user approves it in the chat and
@@ -209,7 +209,7 @@ Proposes merging a pull request; the user approves it in the chat.
 Creates and inspects automations, always paused; \`enable <id>\` proposes enabling one.
 What it creates posts each run's result to this chat (--report-mode failure-only|none, --no-report;
 change it later with: report <id> --mode m | --unlink). See cez automation schema for the definition.`,
-  job: `cez manager job add|list|remove   (each takes --help)
+  job: `cez manager job add|list|run|remove   (each takes --help)
 
 Saved prompts this manager runs on a cadence.`,
   'job add': `cez manager job add --name <name> --every <minutes> "<prompt>"
@@ -218,6 +218,7 @@ Proposes a saved job; the user approves it in the chat.
   --name <name>        its name
   --every <minutes>    how often it runs (5 to 10080)`,
   'job list': 'cez manager job list\n\nThis manager\'s jobs, as JSON.',
+  'job run': 'cez manager job run <id>\n\nRuns a saved job now, as soon as the current turn ends. Its interval restarts from this run.',
   'job remove': 'cez manager job remove <id>\n\nRemoves a job.',
   'propose-action': `cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
 
@@ -938,6 +939,12 @@ export async function runManagerCommand(
         if (sub === 'list') {
           const summary = await call<{ jobs: unknown[] }>('');
           printJson(summary.jobs);
+          return 0;
+        }
+        if (sub === 'run') {
+          if (!jobArgs[0]) fail('usage: cez manager job run <id>');
+          await call(`/jobs/${encodeURIComponent(jobArgs[0])}/run`, { method: 'POST' });
+          io.log(`job ${jobArgs[0]} queued: it runs as soon as this turn ends`);
           return 0;
         }
         if (sub === 'remove') {

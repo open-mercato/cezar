@@ -602,7 +602,8 @@ describe('ManagerEngine', () => {
         engine.tick();
         await settled(engine);
         expect(assistants(id)[0]).toMatchObject({ turn: 'job', resumeAt: resetAt });
-        expect(store.get(id)?.jobs[0]?.lastRunAt).toBe('2026-11-10T14:00:00.000Z');
+        // Never ran: the limited turn leaves it without a run, so it stays due.
+        expect(store.get(id)?.jobs[0]).not.toHaveProperty('lastRunAt');
 
         clock = Date.parse(resetAt);
         backend.scripts.push(say('Digest done'));
@@ -2924,19 +2925,77 @@ describe('ManagerEngine', () => {
       expect(store.get(id)?.jobs[0]?.lastRunAt).toBeDefined();
     });
 
-    it('a job saved in the cockpit waits out its interval', async () => {
+    it('a new job saved in the cockpit runs on the next tick, then waits out its interval', async () => {
       let now = Date.parse('2026-10-31T12:00:00.000Z');
       const engine = makeEngine({ now: () => now });
       const id = await create(engine, 0);
       now += 24 * 60 * 60_000;
-      await engine.update(id, { jobs: [{ name: 'Digest', prompt: 'x', everyMinutes: 60, enabled: true }] });
-      engine.tick();
-      await settled(engine);
-      expect(backend.specs).toHaveLength(0);
-      now += 61 * 60_000;
+      await engine.update(id, { jobs: [{ name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true }] });
+      // Never ran: no `lastRunAt`, so the manager does not claim a run that never happened.
+      expect(store.get(id)?.jobs[0]).not.toHaveProperty('lastRunAt');
+      backend.scripts.push(say('Digest done'));
       engine.tick();
       await settled(engine);
       expect(backend.specs).toHaveLength(1);
+      expect(store.get(id)?.jobs[0]?.lastRunAt).toBe(new Date(now).toISOString());
+      // A later save of the same job keeps its baseline: it does not fire again.
+      await engine.update(id, { jobs: store.get(id)!.jobs.map(({ lastRunAt: _last, ...job }) => ({ ...job, name: 'Renamed' })) });
+      now += 60 * 60_000;
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+    });
+
+    it('Run now goes through the scheduler: same prompt, stamps lastRunAt, never two at once', async () => {
+      let now = Date.parse('2026-10-31T12:00:00.000Z');
+      const engine = makeEngine({ now: () => now });
+      const id = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'Summarize the week', everyMinutes: 1440, enabled: true, lastRunAt: new Date(now).toISOString() }] }));
+      now += 60_000;
+      expect(await engine.runJob(id, 'missing')).toMatchObject({ status: 404 });
+      backend.scripts.push({ hold: true });
+      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true });
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(await engine.runJob(id, 'j1')).toMatchObject({ status: 409, error: 'this job is already running' });
+      backend.open[0]?.finish();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+      expect(backend.specs[0]?.userPrompt).toContain('Your saved job "Digest" is due');
+      expect(backend.specs[0]?.userPrompt).toContain('Summarize the week');
+      expect(backend.specs[0]?.env?.CEZ_MANAGER_TURN).toBe('job');
+      expect(assistants(id)[0]).toMatchObject({ turn: 'job', jobName: 'Digest' });
+      expect(store.get(id)?.jobs[0]?.lastRunAt).toBe(new Date(now).toISOString());
+
+      // Queued behind a chat: asking twice queues it once.
+      backend.scripts.push({ hold: true }, say('hi'), say('digest'));
+      engine.send(id, 'hello');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      await engine.runJob(id, 'j1');
+      await engine.runJob(id, 'j1');
+      backend.open[1]?.finish();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(3);
+    });
+
+    it('a goal routine runs in its goal thread, scheduled or Run now, and files its tasks there', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      await engine.update(id, { jobs: [{ id: 'j1', name: 'OpenAPI PR reviews', prompt: 'Find the PRs and start one review per PR', everyMinutes: 1440, enabled: true }] });
+      const goal = goals.create(id, { title: 'OpenAPI PR reviews' }, '2026-12-01T10:00:00.000Z');
+      goals.linkRoutine(id, goal.id, { kind: 'manager-job', jobId: 'j1' }, '2026-12-01T10:00:00.000Z');
+      let created: unknown;
+      backend.scripts.push({ play: (emit) => emit({ type: 'text', text: 'Started the reviews.' }), hold: true });
+      await engine.runJob(id, 'j1');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      created = await engine.createTask(id, { projectId: 'alpha', task: 'Review PR 1' });
+      backend.open[0]?.finish();
+      await settled(engine);
+      expect(backend.specs[0]?.env?.CEZ_GOAL_ID).toBe(goal.id);
+      expect(created).toMatchObject({ goal: { id: goal.id } });
+      expect(goals.get(id, goal.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['new-run']);
+      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'assistant')).toMatchObject({ turn: 'job', jobName: 'OpenAPI PR reviews', text: 'Started the reviews.' });
+      expect(assistants(id)).toEqual([]);
     });
 
     it('skips a disabled job', async () => {
@@ -5380,6 +5439,45 @@ describe('ManagerEngine', () => {
       expect(store.state(id).followups).toEqual([]);
       // The watch's keys are spoken for: no check spends a turn on this run.
       expect(Object.keys(store.state(id).reported)).toContain(`task-review:alpha:new-run:${done.finishedAt}`);
+    });
+
+    it('a goal task\'s follow-up waits out a busy turn, then wakes that goal\'s thread, not the main chat (#2616)', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = followedEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'OpenAPI PR reviews' }, '2026-12-01T10:00:00.000Z');
+      // The triage task starts from the goal's chat, so it joins the goal.
+      backend.scripts.push({ hold: true });
+      engine.sendGoalMessage(id, goal.id, 'run the first routine task we have');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'OpenAPI PR candidates triage' })).toMatchObject({ goal: { id: goal.id } });
+      backend.open[0]?.finish();
+      await settled(engine);
+
+      // The user asks something else in the goal's chat; the task finishes while that turn runs.
+      backend.scripts.push({ hold: true }, say('Starting one review per PR.'));
+      engine.sendGoalMessage(id, goal.id, 'where can i see the routine definition?');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      finalMessage('new-run', 'Three PRs change the OpenAPI schema: 23687, 18747, 21454.');
+      const done = run({ id: 'new-run', title: 'OpenAPI PR candidates triage', status: 'review', finishedAt: later(1) });
+      runs = [done];
+      engine.taskChanged('alpha', dataDir(), done, () => undefined);
+      expect(store.state(id).followups).toEqual([expect.objectContaining({ goalId: goal.id })]);
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      expect(backend.specs).toHaveLength(2);
+
+      // Free again: the follow-up runs in the goal's thread and session.
+      backend.open[1]?.finish();
+      await vi.waitFor(() => expect(backend.specs).toHaveLength(3), { timeout: 5_000 });
+      await settled(engine);
+      expect(backend.specs[2]?.env?.CEZ_GOAL_ID).toBe(goal.id);
+      expect(prompts()[2]).toContain('You are replying inside a dedicated goal thread');
+      expect(prompts()[2]).toContain('Tasks linked to this goal changed state');
+      expect(prompts()[2]).toContain('[[task:alpha/new-run]] "OpenAPI PR candidates triage"');
+      expect(goals.allMessages(id, goal.id).filter((message) => message.kind === 'assistant').at(-1)).toMatchObject({ text: 'Starting one review per PR.' });
+      // The main chat has the card only: no follow-up turn there.
+      expect(assistants(id).filter((message) => !message.taskReport)).toEqual([]);
+      expect(store.state(id).followups).toEqual([]);
     });
 
     it('hands a waiting task\'s own words to the follow-up, which asks them on a question card', async () => {
