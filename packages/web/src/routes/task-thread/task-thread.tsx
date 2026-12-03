@@ -614,7 +614,7 @@ export function ThreadView({
             SAME continuation choice as the composer's pills — one hook owns both renderings, so a
             pick here is exactly what the next submission sends. */}
         {!lifecycleGate ? (
-          <div data-slot="session-usage" className="flex justify-end px-1">
+          <div data-slot="session-usage" className="flex justify-end px-1 max-md:group-has-[[data-composer-resting]]/dock:hidden">
             <RunUsage
               run={run}
               continuationEngine={continuable ? continueAction.pills : undefined}
