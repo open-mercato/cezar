@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { parsePreviewKept, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { parsePreviewKept, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 
 import { AskForm } from './ask-card'
 import { hunkFile, severitySummary } from './ask-preview'
@@ -87,7 +87,7 @@ describe('a publishing question shows what it would post', () => {
     fireEvent.click(boxes[1]!)
     expect(boxes[1]!.checked).toBe(false)
     expect(within(section()).getByText('2 of 3 comments kept')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 2 comments' }))
     expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment · body: skip')
   })
 
@@ -97,7 +97,7 @@ describe('a publishing question shows what it would post', () => {
     cleanup()
     mount(PREVIEW)
     expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 2 comments' }))
     expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment · body: skip')
   })
 
@@ -108,7 +108,7 @@ describe('a publishing question shows what it would post', () => {
     fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
     cleanup()
     mount({ ...PREVIEW, recoveredItems: true, items: [check, restore] })
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 1 comment' }))
 
     const answer = send.mock.lastCall![0]
     expect(parsePreviewKept(answer)).toEqual({ kept: [restore.id], skipped: [check.id], state: 'comment', body: 'skip' })
@@ -124,7 +124,7 @@ describe('a publishing question shows what it would post', () => {
     expect(send).toHaveBeenLastCalledWith(expect.not.stringContaining('Post items:'))
     cleanup()
     mount(PREVIEW)
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 3 comments' }))
     expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 2, 3 · state: comment · body: skip')
   })
 
@@ -138,36 +138,38 @@ describe('a publishing question shows what it would post', () => {
   it('a body-only preview (a PR body, a release note) shows the exact text', () => {
     mount({ kind: 'pr-body', body: '## Summary\nFixes the cart.' })
     expect(section().querySelector('[data-slot="ask-preview-body"]')?.textContent).toBe('## Summary\nFixes the cart.')
-    expect(screen.queryByRole('checkbox', { name: 'Post review body' })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: 'Post review summary' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Comment only, inline (recommended)' }))
     expect(send).toHaveBeenCalledWith('466 POST: Comment only, inline (recommended)')
   })
 
   it('can skip the review body independently of the inline comments and review state', () => {
     mount({ ...PREVIEW, body: 'Two bugs, details inline.' })
-    const body = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review body' })
+    const body = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review summary' })
     expect(body.checked).toBe(true)
     fireEvent.click(body)
     fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
     fireEvent.click(screen.getByRole('radio', { name: 'Request changes' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes with 2 comments' }))
     expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: request-changes · body: skip')
   })
 
   it('approves a review with only a body and can skip the body explicitly', () => {
     mount({ kind: 'review', body: 'Ready to merge.' })
-    const post = screen.getByRole<HTMLButtonElement>('button', { name: 'Post selected' })
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review body' }))
+    const post = screen.getByRole<HTMLButtonElement>('button', { name: 'Comment with summary' })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review summary' }))
     expect(post.disabled).toBe(true)
+    expect(post.textContent).toBe('Comment')
     fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
     expect(post.disabled).toBe(false)
+    expect(post.textContent).toBe('Approve, no comments')
     fireEvent.click(post)
     expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · state: approve · body: skip')
   })
 
   it('keeps the body of a review with no inline comments by default', () => {
     mount({ kind: 'review', body: 'Ready to merge.' })
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with summary' }))
     expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · state: comment · body: keep')
   })
 })
@@ -193,10 +195,10 @@ describe('the drafts fold to one line', () => {
     expect(section().querySelector('[data-slot="ask-preview-fold-summary"]')?.textContent).toBe('3 comments · 1 important · 1 nit')
     expect(section().querySelector('[data-slot="ask-preview-kept"]')?.textContent).toBe('2 of 3 kept')
     // The actions stay where they are while the drafts are folded.
-    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Comment with 2 comments' })).toBeTruthy()
     fireEvent.click(within(section()).getByRole('button', { name: /What would be posted/ }))
     expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 2 comments' }))
     expect(send).toHaveBeenCalledWith(expect.stringContaining('Post items: 1, 3 · skip: 2'))
   })
 
@@ -208,7 +210,7 @@ describe('the drafts fold to one line', () => {
 })
 
 describe('the publish actions sit in a sticky footer', () => {
-  it('after every draft, holding Post selected, Don’t post and the review state', () => {
+  it('after every draft, holding the publish action, discard and review state', () => {
     mount({ ...PREVIEW, items: Array.from({ length: 12 }, (_, index) => ({ file: `f${index}.ts`, line: index + 1, body: `Draft ${index + 1}` })) })
     const footer = document.querySelector('[data-slot="ask-publish-footer"]') as HTMLElement
     expect(footer.className).toContain('sticky')
@@ -216,8 +218,8 @@ describe('the publish actions sit in a sticky footer', () => {
     const items = section().querySelectorAll('[data-slot="ask-preview-item"]')
     expect(items).toHaveLength(12)
     expect(items[11]!.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(within(footer).getByRole('button', { name: 'Post selected' })).toBeTruthy()
-    expect(within(footer).getByRole('button', { name: 'Don’t post' })).toBeTruthy()
+    expect(within(footer).getByRole('button', { name: 'Comment with 12 comments' })).toBeTruthy()
+    expect(within(footer).getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
     expect(within(footer).getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
   })
 })
@@ -280,14 +282,14 @@ describe('a bare hunk', () => {
 })
 
 describe('a publishing card answers with fixed actions', () => {
-  it('replaces the task-written options with Post selected, Don’t post and the review state, keeping Other…', () => {
+  it('replaces the task-written options with a publish action, discard and the review state, keeping Other…', () => {
     mount(PREVIEW)
     for (const label of ['Comment only, inline (recommended)', 'Approve with inline comments']) {
       expect(screen.queryByRole('button', { name: label })).toBeNull()
     }
     expect(document.querySelectorAll('[data-slot="ask-choice"]')).toHaveLength(0)
-    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Don’t post' }).dataset.slot).toBe('ask-dont-post')
+    expect(screen.getByRole('button', { name: 'Comment with 3 comments' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Discard review (post nothing)' }).dataset.slot).toBe('ask-dont-post')
     expect(screen.getByRole('button', { name: 'Other…' })).toBeTruthy()
     const group = screen.getByRole('radiogroup', { name: 'Review state' })
     expect(within(group).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Comment', 'Approve', 'Request changes'])
@@ -301,27 +303,100 @@ describe('a publishing card answers with fixed actions', () => {
     fireEvent.keyDown(within(group).getByRole('radio', { name: 'Comment' }), { key: 'ArrowRight' })
     expect(within(group).getByRole('radio', { name: 'Approve' }).getAttribute('aria-checked')).toBe('true')
     fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve with 2 comments' }))
     expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: approve · body: skip')
   })
 
-  it('Post selected is disabled with nothing ticked, unless the state is Approve', () => {
-    mount({ ...PREVIEW, recommendation: { state: 'request-changes', reason: 'Two bugs.' } })
-    for (const box of section().querySelectorAll('[data-slot="ask-preview-keep"]')) fireEvent.click(box)
-    const post = screen.getByRole('button', { name: 'Post selected' }) as HTMLButtonElement
-    expect(post.disabled).toBe(true)
-    fireEvent.click(screen.getByRole('radio', { name: 'Comment' }))
-    expect(post.disabled).toBe(true)
+  const states = [
+    { state: 'comment', radio: 'Comment', labels: ['Comment', 'Comment with summary', 'Comment with 2 comments', 'Comment with summary and 2 comments'] },
+    { state: 'approve', radio: 'Approve', labels: ['Approve, no comments', 'Approve with summary', 'Approve with 2 comments', 'Approve with summary and 2 comments'] },
+    { state: 'request-changes', radio: 'Request changes', labels: ['Request changes', 'Request changes with summary', 'Request changes with 2 comments', 'Request changes with summary and 2 comments'] },
+  ] satisfies Array<{ state: QuestionReviewState; radio: string; labels: string[] }>
+  const contents = [
+    { name: 'nothing', summary: false, inline: false },
+    { name: 'summary only', summary: true, inline: false },
+    { name: 'comments only', summary: false, inline: true },
+    { name: 'summary and comments', summary: true, inline: true },
+  ]
+  const preview = { ...PREVIEW, body: 'Two fixes verified.', items: [{ id: 'first', body: 'First draft.' }, { id: 'second', body: 'Second draft.' }] }
+  const invalidHint = 'Select the review summary or a comment to submit this review.'
+
+  it.each(states.flatMap(({ state, radio, labels }) => contents.map((content, index) => ({ state, radio, ...content, label: labels[index]! }))))(
+    '$radio with $name labels the action and sends only the selected content when valid',
+    ({ state, radio, summary, inline, label }) => {
+      mount(preview)
+      const inclusion = screen.getByRole('group', { name: 'What to include' })
+      const summaryBox = within(inclusion).getByRole<HTMLInputElement>('checkbox', { name: 'Post review summary' })
+      const itemBoxes = within(inclusion).getAllByRole<HTMLInputElement>('checkbox', { name: 'Post', exact: true })
+      const stateGroup = screen.getByRole('radiogroup', { name: 'Review state' })
+      expect(inclusion.contains(stateGroup)).toBe(false)
+      expect(screen.getByRole('button', { name: 'Comment with summary and 2 comments' })).toBeTruthy()
+      fireEvent.click(within(stateGroup).getByRole('radio', { name: radio }))
+      if (!summary) fireEvent.click(summaryBox)
+      if (!inline) for (const item of itemBoxes) fireEvent.click(item)
+      expect(summaryBox.checked).toBe(summary)
+      expect(itemBoxes.map((item) => item.checked)).toEqual([inline, inline])
+
+      const post = screen.getByRole<HTMLButtonElement>('button', { name: label })
+      const invalid = state !== 'approve' && !summary && !inline
+      expect(post.disabled).toBe(invalid)
+      fireEvent.click(post)
+      if (invalid) {
+        expect(screen.getByText(invalidHint).id).toBe(post.getAttribute('aria-describedby'))
+        expect(send).not.toHaveBeenCalled()
+        return
+      }
+
+      expect(screen.queryByText(invalidHint)).toBeNull()
+      const items = inline ? 'first, second' : 'none · skip: first, second'
+      const body = summary ? 'keep' : 'skip'
+      const answer = `466 POST: Post selected\nPost items: ${items} · state: ${state} · body: ${body}`
+      expect(send).toHaveBeenCalledExactlyOnceWith(answer)
+      expect(parsePreviewKept(answer)).toEqual({ kept: inline ? ['first', 'second'] : [], skipped: inline ? [] : ['first', 'second'], state, body })
+    },
+  )
+
+  it('Select all and Select none change every checkbox without changing the state or sending', () => {
+    mount(preview)
+    const inclusion = screen.getByRole('group', { name: 'What to include' })
+    const boxes = within(inclusion).getAllByRole<HTMLInputElement>('checkbox')
     fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
-    expect(post.disabled).toBe(false)
-    fireEvent.click(post)
-    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · skip: 1, 2, 3 · state: approve · body: skip')
+    fireEvent.click(within(inclusion).getByRole('button', { name: 'Select none' }))
+    expect(boxes.map((box) => box.checked)).toEqual([false, false, false])
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve, no comments' }).disabled).toBe(false)
+    fireEvent.click(boxes[1]!)
+    expect(screen.getByRole('button', { name: 'Approve with 1 comment' })).toBeTruthy()
+    fireEvent.click(boxes[0]!)
+    expect(screen.getByRole('button', { name: 'Approve with summary and 1 comment' })).toBeTruthy()
+    fireEvent.click(within(inclusion).getByRole('button', { name: 'Select all' }))
+    expect(boxes.map((box) => box.checked)).toEqual([true, true, true])
+    expect(screen.getByRole('button', { name: 'Approve with summary and 2 comments' })).toBeTruthy()
+    expect(send).not.toHaveBeenCalled()
   })
 
-  it('Don’t post sends a clear no-post answer', () => {
-    mount(PREVIEW)
-    fireEvent.click(screen.getByRole('button', { name: 'Don’t post' }))
-    expect(send).toHaveBeenCalledWith('466 POST: Don’t post. Publish nothing; keep the drafts local.')
+  it.each(states)('discard sends no posting selection with $radio selected', ({ radio }) => {
+    mount(preview)
+    fireEvent.click(screen.getByRole('radio', { name: radio }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard review (post nothing)' }))
+    expect(send).toHaveBeenCalledExactlyOnceWith('466 POST: Don’t post. Publish nothing; keep the drafts local.')
+    expect(parsePreviewKept(send.mock.lastCall![0])).toBeUndefined()
+  })
+
+  it('sends an Other reply without a review posting selection', () => {
+    mount(preview)
+    fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Other…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: /Your own answer/ }), { target: { value: 'Hold this until tomorrow.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(send).toHaveBeenCalledExactlyOnceWith('466 POST: Hold this until tomorrow.')
+  })
+
+  it('does not count the preview description or a blank body as selected review content', () => {
+    mount({ ...PREVIEW, body: '  \n' })
+    expect(screen.queryByRole('checkbox', { name: 'Post review summary' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Select none' }))
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Comment' }).disabled).toBe(true)
+    expect(screen.getByText(invalidHint)).toBeTruthy()
   })
 })
 
@@ -330,7 +405,7 @@ describe('revising the drafts', () => {
     const revise = { askId: 'review-466', send: vi.fn(async (_text: string) => undefined) }
     const preview = { ...PREVIEW, body: 'Two bugs, details inline.', items: [{ id: 'review-body', body: 'An inline item.' }, ...PREVIEW.items!.slice(1)] }
     const view = mount(preview, revise)
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review body' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review summary' }))
     fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
     fireEvent.click(screen.getByRole('radio', { name: 'Request changes' }))
     fireEvent.click(screen.getByRole('button', { name: 'Revise review body' }))
@@ -347,9 +422,9 @@ describe('revising the drafts', () => {
     expect(screen.queryByText('Revising…')).toBeNull()
     expect(document.querySelectorAll('[data-slot="ask-card"]')).toHaveLength(1)
     expect(section().querySelector('[data-slot="ask-preview-body"]')?.textContent).toBe('Checkout drops the last item.')
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review body' }).checked).toBe(false)
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review summary' }).checked).toBe(false)
     expect([...section().querySelectorAll<HTMLInputElement>('[data-slot="ask-preview-keep"]')].map((box) => box.checked)).toEqual([true, false, true])
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes with 2 comments' }))
     expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: review-body, 3 · skip: 2 · state: request-changes · body: skip')
   })
 
@@ -382,7 +457,7 @@ describe('revising the drafts', () => {
     expect(await screen.findByText('Revising…')).toBeTruthy()
     expect(screen.queryByRole('textbox', { name: 'What should change in item 2' })).toBeNull()
     // Nothing else is locked.
-    expect((screen.getByRole('button', { name: 'Post selected' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: 'Comment with 3 comments' }) as HTMLButtonElement).disabled).toBe(false)
     cleanup()
     mount(PREVIEW, { askId: 'review-466', send: revise })
     expect(screen.getByText('Revising…')).toBeTruthy()
@@ -427,7 +502,7 @@ describe('review fixes: a revision, a failed send and the kinds of card', () => 
     expect(screen.getByRole('radio', { name: 'Comment' }).getAttribute('aria-checked')).toBe('true')
     // Item 1 was rewritten, so its skip is gone; item 2 is the same draft, still skipped.
     expect([...boxes()].map((box) => box.checked)).toEqual([true, false, true])
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 2 comments' }))
     expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment · body: skip')
   })
 
@@ -439,11 +514,11 @@ describe('review fixes: a revision, a failed send and the kinds of card', () => 
     fireEvent.click(screen.getByRole('button', { name: /Ask for a revision/ }))
     expect(await screen.findByText('Revising…')).toBeTruthy()
     send.mockResolvedValueOnce('offline')
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 3 comments' }))
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
     await Promise.resolve()
     expect(screen.getByText('Revising…')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 3 comments' }))
     await waitFor(() => expect(screen.queryByText('Revising…')).toBeNull())
   })
 
@@ -451,24 +526,29 @@ describe('review fixes: a revision, a failed send and the kinds of card', () => 
     mount({ ...PREVIEW, body: 'Two bugs, details inline.' })
     for (const box of section().querySelectorAll('[data-slot="ask-preview-keep"]')) fireEvent.click(box)
     fireEvent.click(screen.getByRole('radio', { name: 'Request changes' }))
-    const post = screen.getByRole('button', { name: 'Post selected' }) as HTMLButtonElement
+    const post = screen.getByRole('button', { name: 'Request changes with summary' }) as HTMLButtonElement
     expect(post.disabled).toBe(false)
     fireEvent.click(post)
     expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · skip: 1, 2, 3 · state: request-changes · body: keep')
   })
 
-  it('shows the review state only for a review or a recommendation', () => {
+  it('uses the review actions for legacy previews that recommend a review state and keeps other publishing cards as written', () => {
     const { kind: _kind, recommendation: _recommendation, ...bare } = PREVIEW
     mount(bare)
     expect(screen.queryByRole('radiogroup', { name: 'Review state' })).toBeNull()
     cleanup()
     mount({ ...bare, kind: 'comment' })
     expect(screen.queryByRole('radiogroup', { name: 'Review state' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'What to include' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Don’t post' })).toBeTruthy()
     cleanup()
     mount({ ...bare, kind: 'review' })
     expect(screen.getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
     cleanup()
     mount({ ...bare, recommendation: PREVIEW.recommendation! })
     expect(screen.getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 3 comments' }))
+    expect(send).toHaveBeenCalledExactlyOnceWith('466 POST: Post selected\nPost items: 1, 2, 3 · state: comment · body: skip')
   })
 })

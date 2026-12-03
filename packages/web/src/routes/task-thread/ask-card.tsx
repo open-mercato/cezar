@@ -21,7 +21,7 @@ import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
 import { AskPreview } from './ask-preview'
-import { formatDraftSelection, hasPublishDrafts } from './draft-selection'
+import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview } from './draft-selection'
 import { continueExistingPrRun } from '@/routes/new-view/pr-task-reuse'
 import { previewFingerprint, REVIEW_BODY_DRAFT, reviseRequest, usePreviewVersions, useReviseMark, writeReviseMark } from './publish-revise'
 import { AskTextContext, PLAIN_ASK_TEXT } from './ask-text'
@@ -244,11 +244,11 @@ function AskFormBody({
 }: AskFormProps) {
   const blocked = delivery.blockedBy !== undefined
   const questions = ask.questions
-  // A publishing card (a preview with drafts): fixed Post selected / Don't post and the review
-  // state replace the task's own options, which only restated them.
-  const publish = hasPublishDrafts(ask.preview) && questions.length === 1
-  // A review, or a card that recommends a state: a PR body or a comment has no Approve.
-  const reviewState = publish && (ask.preview?.kind === 'review' || ask.preview?.recommendation !== undefined)
+  // With exact drafts available, show publishing controls in place of the task's own options.
+  const publish = questions.length === 1 && hasPublishDrafts(ask.preview)
+  const preview = publish ? normalizeReviewPreview(ask.preview) : ask.preview
+  const review = publish && preview?.kind === 'review'
+  const reviewState = publish && (review || preview?.recommendation !== undefined)
   // One-tap only when there is a single single-select question; every other
   // shape needs a combined Send so no question's answer is dropped.
   const oneTap = publish || (questions.length === 1 && questions[0]?.multiSelect !== true)
@@ -266,19 +266,22 @@ function AskFormBody({
   // A publishing card's drafts: every one is posted unless the user skips it. The skips are held
   // outside the card like the picks (#1247), so a remount never brings a skipped item back.
   const fingerprint = ask.preview ? previewFingerprint(ask.preview) : undefined
-  const draftVersionKey = ask.preview?.kind === 'review' ? versionKey : undefined
-  const reviewBody = hasReviewDraftBody(ask.preview)
-  const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask, ask.preview, draftVersionKey))
-  const kept: ReadonlySet<string> = new Set(ask.preview ? previewItemIds(ask.preview).filter((id) => !skipped.includes(id)) : [])
+  const draftVersionKey = preview?.kind === 'review' ? versionKey : undefined
+  const reviewBody = hasReviewDraftBody(preview)
+  const itemIds = preview ? previewItemIds(preview) : []
+  const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask, preview, draftVersionKey))
+  const kept = new Set(itemIds.filter((id) => !skipped.includes(id)))
   const bodyKept = !skipped.includes(REVIEW_BODY_DRAFT)
-  const toggleKept = (id: string) => setSkipped((prev) => {
-    const next = prev.includes(id) ? prev.filter((other) => other !== id) : [...prev, id]
-    writeAskSkipped(ownerId, ask, next, ask.preview, draftVersionKey)
+  const updateSkipped = (update: (prev: readonly string[]) => readonly string[]) => setSkipped((prev) => {
+    const next = update(prev)
+    writeAskSkipped(ownerId, ask, next, preview, draftVersionKey)
     return next
   })
+  const toggleKept = (id: string) => updateSkipped((prev) => prev.includes(id) ? prev.filter((other) => other !== id) : [...prev, id])
+  const selectAll = (selected: boolean) => updateSkipped(() => selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
   // Keep the selected state across a body-only rewrite. A new recommendation or revised inline
   // drafts still get the existing fresh state.
-  const stateFingerprint = hasReviewDraftBody(ask.preview) ? previewFingerprint({ ...ask.preview, body: undefined }) : fingerprint
+  const stateFingerprint = reviewBody ? previewFingerprint({ ...ask.preview, body: undefined }) : fingerprint
   const [state, setStateRaw] = useState<QuestionReviewState>(
     () => readAskState(ownerId, ask, stateFingerprint, draftVersionKey) ?? ask.preview?.recommendation?.state ?? 'comment',
   )
@@ -286,10 +289,10 @@ function AskFormBody({
     writeAskState(ownerId, ask, next, stateFingerprint, draftVersionKey)
     setStateRaw(next)
   }
-  /** The answer, plus the kept subset when the card has drafts: only those are posted. */
+  /** On a review card, only the publish button sends a posting selection. */
   const withKept = (text: string, answers: readonly AskQuestionAnswer[]) => {
-    const selection = ask.preview && !onlyMoreInfo(answers)
-      ? formatDraftSelection(ask.preview, kept, ask.preview.kind === 'review' && reviewState ? state : undefined, bodyKept ? 'keep' : 'skip')
+    const selection = preview && !review && !onlyMoreInfo(answers)
+      ? formatDraftSelection(preview, kept, undefined, bodyKept ? 'keep' : 'skip')
       : undefined
     return selection ? `${text}\n${selection}` : text
   }
@@ -311,10 +314,10 @@ function AskFormBody({
   // Bumped once notes are sent: the note fields close with them.
   const [reviseRound, setReviseRound] = useState(0)
   const sendRevise = () => {
-    if (!revise || !ask.preview || !fingerprint) return
+    if (!revise || !preview || !fingerprint) return
     setReviseSending(true)
     setReviseError(undefined)
-    void revise.send(reviseRequest({ askId: revise.askId, preview: ask.preview, notes }))
+    void revise.send(reviseRequest({ askId: revise.askId, preview, notes }))
       .then(() => {
         writeReviseMark(key, {
           at: new Date().toISOString(), from: fingerprint, askId: revise.askId,
@@ -359,13 +362,14 @@ function AskFormBody({
   ) : null
   const previewBlock = older
     ? <AskPreview preview={older} kept={new Set(previewItemIds(older))} onToggle={() => {}} disabled header={versionSwitch} fold={fold} />
-    : ask.preview
+    : preview
       ? (
         <AskPreview
           key={reviseRound}
-          preview={ask.preview}
+          preview={preview}
           kept={kept}
           onToggle={toggleKept}
+          onSelectAll={review ? selectAll : undefined}
           bodyKept={bodyKept}
           disabled={delivery.isPending || blocked}
           fold={fold}
@@ -386,17 +390,20 @@ function AskFormBody({
         )}
     </p>
   ) : null
-  const keptCount = previewItemIds(ask.preview ?? {}).filter((id) => kept.has(id)).length
-  const fixed = publish ? (
+  const fixed = publish && preview ? (
     <PublishActions
+      review={review}
       reviewState={reviewState}
       state={state}
       onState={setState}
-      keptCount={keptCount}
-      body={reviewBody ? bodyKept : Boolean(ask.preview?.body?.trim())}
-      total={ask.preview?.items?.length ?? 0}
+      keptCount={kept.size}
+      body={review ? reviewBody && bodyKept : Boolean(preview.body?.trim())}
+      total={itemIds.length}
       disabled={delivery.isPending || blocked}
-      onPost={() => void answer(`${questions[0]!.header}: Post selected\n${formatDraftSelection(ask.preview!, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip')}`)}
+      onPost={() => {
+        const selection = formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip')
+        if (selection) void answer(`${questions[0]!.header}: Post selected\n${selection}`)
+      }}
       onDecline={() => void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
     />
   ) : undefined
@@ -697,7 +704,7 @@ function AskQuestionBlock({
   )
 }
 
-/** The no-post answer of a publishing card: nothing reaches GitHub. */
+/** Keep this answer for older posting tasks, independent of the visible discard label. */
 export const DONT_POST_ANSWER = 'Don’t post. Publish nothing; keep the drafts local.'
 
 const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }> = [
@@ -706,11 +713,8 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
   { value: 'request-changes', label: 'Request changes' },
 ]
 
-/**
- * A publishing card's fixed actions: Post selected (exactly the ticked drafts; an Approve may post
- * none), Don't post, and the review state as one segmented line, preset to the recommendation.
- */
-function PublishActions({ reviewState, state, onState, keptCount, body, total, disabled, onPost, onDecline }: {
+function PublishActions({ review, reviewState, state, onState, keptCount, body, total, disabled, onPost, onDecline }: {
+  review: boolean
   reviewState: boolean
   state: QuestionReviewState
   onState: (state: QuestionReviewState) => void
@@ -723,6 +727,7 @@ function PublishActions({ reviewState, state, onState, keptCount, body, total, d
   onDecline: () => void
 }) {
   const group = useRef<HTMLDivElement>(null)
+  const hintId = useId()
   const move = (delta: number) => {
     const index = REVIEW_STATES.findIndex((entry) => entry.value === state)
     const next = REVIEW_STATES[(index + delta + REVIEW_STATES.length) % REVIEW_STATES.length]!
@@ -730,62 +735,91 @@ function PublishActions({ reviewState, state, onState, keptCount, body, total, d
     group.current?.querySelector<HTMLElement>(`[data-state="${next.value}"]`)?.focus()
   }
   const postable = keptCount > 0 || body || (reviewState && state === 'approve')
+  const stateLabel = REVIEW_STATES.find((entry) => entry.value === state)!.label
+  const included = [body ? 'summary' : '', keptCount > 0 ? `${keptCount} ${keptCount === 1 ? 'comment' : 'comments'}` : ''].filter(Boolean).join(' and ')
+  const postLabel = included ? `${stateLabel} with ${included}` : state === 'approve' ? 'Approve, no comments' : stateLabel
+  const primary = (
+    <Button
+      type="button"
+      size="sm"
+      data-slot="ask-post-selected"
+      disabled={disabled || !postable}
+      aria-describedby={review && !postable ? hintId : undefined}
+      className={cn(
+        'pointer-coarse:min-h-11 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
+        review && 'h-auto min-h-[30px] max-w-full whitespace-normal text-left',
+      )}
+      onClick={onPost}
+    >
+      {review ? postLabel : 'Post selected'}
+    </Button>
+  )
+  const decline = (
+    <Button type="button" size="sm" variant={review ? 'ghost' : 'outline'} data-slot="ask-dont-post" disabled={disabled} className="pointer-coarse:min-h-11" onClick={onDecline}>
+      {review ? 'Discard review (post nothing)' : 'Don’t post'}
+    </Button>
+  )
   return (
     <div data-slot="ask-publish-actions" className="flex flex-col gap-2.5">
       {reviewState ? (
-        <div
-          ref={group}
-          role="radiogroup"
-          aria-label="Review state"
-          data-slot="ask-review-state"
-          className="inline-flex w-fit max-w-full rounded-md border border-border bg-card p-0.5"
-          onKeyDown={(event) => {
-            if (event.key === 'ArrowRight' || event.key === 'ArrowDown') { event.preventDefault(); move(1) }
-            if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
-          }}
-        >
-          {REVIEW_STATES.map((entry) => {
-            const checked = entry.value === state
-            return (
-              <button
-                key={entry.value}
-                type="button"
-                role="radio"
-                aria-checked={checked}
-                tabIndex={checked ? 0 : -1}
-                data-state={entry.value}
-                disabled={disabled}
-                onClick={() => onState(entry.value)}
-                className={cn(
-                  'rounded px-2.5 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11',
-                  checked ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                {entry.label}
-              </button>
-            )
-          })}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {review ? <span aria-hidden="true" className="text-label font-semibold text-foreground">Review state</span> : null}
+          <div
+            ref={group}
+            role="radiogroup"
+            aria-label="Review state"
+            data-slot="ask-review-state"
+            className="inline-flex w-fit max-w-full rounded-md border border-border bg-card p-0.5"
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowRight' || event.key === 'ArrowDown') { event.preventDefault(); move(1) }
+              if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
+            }}
+          >
+            {REVIEW_STATES.map((entry) => {
+              const checked = entry.value === state
+              return (
+                <button
+                  key={entry.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={checked}
+                  tabIndex={checked ? 0 : -1}
+                  data-state={entry.value}
+                  disabled={disabled}
+                  onClick={() => onState(entry.value)}
+                  className={cn(
+                    'rounded px-2.5 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11',
+                    checked ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {entry.label}
+                </button>
+              )
+            })}
+          </div>
         </div>
       ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          data-slot="ask-post-selected"
-          disabled={disabled || !postable}
-          className="pointer-coarse:min-h-11 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]"
-          onClick={onPost}
-        >
-          Post selected
-        </Button>
-        <Button size="sm" variant="outline" data-slot="ask-dont-post" disabled={disabled} className="pointer-coarse:min-h-11" onClick={onDecline}>
-          Don’t post
-        </Button>
-        <span data-slot="ask-post-count" className="text-meta text-muted-foreground">
-          {keptCount === 0
-            ? body ? 'post the body without comments' : postable ? 'approve without comments' : 'tick a draft to post it'
-            : `${keptCount} of ${total} ${total === 1 ? 'draft' : 'drafts'}`}
-        </span>
-      </div>
+      {review ? (
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {primary}
+            {postable ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
+          </div>
+          <div className="w-full border-t border-border/70 pt-1.5 sm:ml-auto sm:w-auto sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2">
+            {decline}
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          {primary}
+          {decline}
+          <span data-slot="ask-post-count" className="text-meta text-muted-foreground">
+            {keptCount === 0
+              ? body ? 'post the body without comments' : postable ? 'approve without comments' : 'tick a draft to post it'
+              : `${keptCount} of ${total} ${total === 1 ? 'draft' : 'drafts'}`}
+          </span>
+        </div>
+      )}
     </div>
   )
 }

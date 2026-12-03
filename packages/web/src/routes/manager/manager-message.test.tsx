@@ -489,7 +489,7 @@ describe('ManagerMessageRow', () => {
       fireEvent.click(preview.querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
       const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
       vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
-      fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Comment with summary and 1 comment' }))
       await waitFor(() => expect(sent()).toHaveLength(1))
       expect(JSON.parse(String((sent()[0]![1] as RequestInit).body)).text).toBe('466 POST: Post selected\nPost items: 1 · skip: 2 · state: comment · body: keep')
     })

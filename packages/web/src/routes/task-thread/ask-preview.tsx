@@ -51,10 +51,11 @@ export interface PreviewFold {
  * `fold` (a publishing card): the whole drafts section folds to one line with the severity counts;
  * the ticks live with the caller so folding never resets them.
  */
-export function AskPreview({ preview, kept, onToggle, bodyKept = true, disabled, fold, revise, header }: {
+export function AskPreview({ preview, kept, onToggle, onSelectAll, bodyKept = true, disabled, fold, revise, header }: {
   preview: QuestionPreview
   kept: ReadonlySet<string>
   onToggle: (id: string) => void
+  onSelectAll?: ((selected: boolean) => void) | undefined
   bodyKept?: boolean
   disabled: boolean
   fold?: PreviewFold | undefined
@@ -66,6 +67,7 @@ export function AskPreview({ preview, kept, onToggle, bodyKept = true, disabled,
   const ids = previewItemIds(preview)
   const items = preview.items ?? []
   const reviewBody = hasReviewDraftBody(preview)
+  const includeId = useId()
   const keptCount = ids.filter((id) => kept.has(id)).length
   const count = items.length > 0
     ? keptCount === items.length ? `${items.length} ${items.length === 1 ? 'comment' : 'comments'}` : `${keptCount} of ${items.length} comments kept`
@@ -94,6 +96,20 @@ export function AskPreview({ preview, kept, onToggle, bodyKept = true, disabled,
     ...(report?.length === 2 ? [{ label: 'Review report', href: `${taskPath(report[0]!, report[1]!)}/chat`, external: false }] : []),
     ...(preview.links ?? []).map((link) => ({ label: link.label, href: link.url, external: true })),
   ]
+  const drafts = (
+    <>
+      {reviewBody ? (
+        <ReviewBodyDraft body={preview.body} kept={bodyKept} disabled={disabled} onToggle={() => onToggle(REVIEW_BODY_DRAFT)} revise={revise} />
+      ) : preview.kind !== 'review' && preview.body ? <PreviewBodyText body={preview.body} /> : null}
+      {items.length > 0 ? (
+        <ol data-slot="ask-preview-items" className="flex min-w-0 flex-col gap-3 sm:gap-4">
+          {items.map((item, index) => (
+            <PreviewItem key={ids[index]} id={ids[index]!} item={item} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} review={onSelectAll !== undefined} />
+          ))}
+        </ol>
+      ) : null}
+    </>
+  )
   return (
     <section data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex min-w-0 flex-col gap-3 rounded-md border border-border bg-card p-3 text-label sm:gap-4 sm:p-4', !fold && 'mb-3')}>
       <header className="flex min-w-0 flex-col gap-2 border-b border-border/70 pb-3">
@@ -140,16 +156,18 @@ export function AskPreview({ preview, kept, onToggle, bodyKept = true, disabled,
           ))}
         </p>
       ) : null}
-      {reviewBody ? (
-        <ReviewBodyDraft body={preview.body} kept={bodyKept} disabled={disabled} onToggle={() => onToggle(REVIEW_BODY_DRAFT)} revise={revise} />
-      ) : preview.body ? <PreviewBodyText body={preview.body} /> : null}
-      {items.length > 0 ? (
-        <ol data-slot="ask-preview-items" className="flex min-w-0 flex-col gap-3 sm:gap-4">
-          {items.map((item, index) => (
-            <PreviewItem key={ids[index]} id={ids[index]!} item={item} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} />
-          ))}
-        </ol>
-      ) : null}
+      {onSelectAll ? (
+        <div role="group" aria-labelledby={includeId} className="flex min-w-0 flex-col gap-3 sm:gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-x-3">
+            <h3 id={includeId} className="font-semibold text-foreground">What to include</h3>
+            <div className="flex flex-wrap gap-1">
+              <Button type="button" size="sm" variant="ghost" disabled={disabled} className="pointer-coarse:min-h-11" onClick={() => onSelectAll(true)}>Select all</Button>
+              <Button type="button" size="sm" variant="ghost" disabled={disabled} className="pointer-coarse:min-h-11" onClick={() => onSelectAll(false)}>Select none</Button>
+            </div>
+          </div>
+          {drafts}
+        </div>
+      ) : drafts}
       {revise && (items.length > 0 || reviewBody) ? <RevisionActions revise={revise} inline={items.length > 0} /> : null}
     </section>
   )
@@ -173,10 +191,9 @@ function ReviewBodyDraft({ body, kept, disabled, onToggle, revise }: {
     <div data-slot="ask-preview-review-body" data-kept={kept} className={cn('flex min-w-0 flex-col gap-2.5 rounded-md border border-border p-2.5 sm:gap-3 sm:p-3', !kept && 'opacity-60')}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 pb-2 sm:pb-2.5">
         <label className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
-          <input type="checkbox" aria-label="Post review body" checked={kept} disabled={disabled} onChange={onToggle} className="size-4 accent-primary" />
-          {kept ? 'Post' : 'Skip'}
+          <input type="checkbox" aria-label="Post review summary" checked={kept} disabled={disabled} onChange={onToggle} className="size-4 accent-primary" />
+          Review summary
         </label>
-        <h3 className="font-semibold text-foreground">Review summary</h3>
         {revise ? (
           <Button type="button" size="sm" variant="outline" className="ml-auto pointer-coarse:min-h-11" aria-label="Revise review body" aria-expanded={revising} disabled={disabled || revise.sending} onClick={() => setRevising((value) => !value)}>
             <PencilIcon aria-hidden="true" />Revise
@@ -229,13 +246,14 @@ function RevisionActions({ revise, inline }: { revise: PreviewRevise; inline: bo
   )
 }
 
-function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
+function PreviewItem({ id, item, kept, disabled, onToggle, revise, review }: {
   id: string
   item: NonNullable<QuestionPreview['items']>[number]
   kept: boolean
   disabled: boolean
   onToggle: (id: string) => void
   revise?: PreviewRevise | undefined
+  review: boolean
 }) {
   const [revising, setRevising] = useState(() => (revise?.notes[id] ?? '') !== '')
   const label = useId()
@@ -254,7 +272,7 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
             onChange={() => onToggle(id)}
             className="size-4 accent-primary"
           />
-          {kept ? 'Post' : 'Skip'}
+          {review || kept ? 'Post' : 'Skip'}
         </label>
         {where ? (
           <ReviewDraftLocation id={label} where={where} />
