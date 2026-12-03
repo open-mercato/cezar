@@ -486,7 +486,8 @@ export function AskForm({
         <div
           data-slot="ask-publish-footer"
           className={cn(
-            'sticky bottom-0 z-20 mt-3 -mb-px border-t border-border pt-2.5 pb-2',
+            // Sticks past the scroller's bottom padding, so no draft shows through under it.
+            'sticky -bottom-2.5 z-20 mt-3 border-t border-border pt-2.5 pb-[18px]',
             framed ? 'bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]' : 'bg-card',
           )}
         >

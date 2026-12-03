@@ -166,7 +166,7 @@ describe('the publish actions sit in a sticky footer', () => {
     mount({ ...PREVIEW, items: Array.from({ length: 12 }, (_, index) => ({ file: `f${index}.ts`, line: index + 1, body: `Draft ${index + 1}` })) })
     const footer = document.querySelector('[data-slot="ask-publish-footer"]') as HTMLElement
     expect(footer.className).toContain('sticky')
-    expect(footer.className).toContain('bottom-0')
+    expect(footer.className).toContain('-bottom-2.5')
     const items = section().querySelectorAll('[data-slot="ask-preview-item"]')
     expect(items).toHaveLength(12)
     expect(items[11]!.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
