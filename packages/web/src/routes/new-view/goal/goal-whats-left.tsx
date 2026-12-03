@@ -107,11 +107,12 @@ export function deriveWhatsLeftItems(
     })
   }
 
-  // 2. Non-PR live or failed tasks
+  // 2. Non-PR live or failed tasks; one a checklist item waits on shows as that item's chip instead.
+  const covered = new Set((checklist?.mine ?? []).flatMap((mine) => (mine.task ? [`${mine.task.projectId}/${mine.task.runId}`] : [])))
   for (const task of tasks) {
     if (task.prNumber !== undefined) continue
     const id = `task:${task.projectId}/${task.runId}`
-    if (dismissed[id]) continue
+    if (dismissed[id] || covered.has(`${task.projectId}/${task.runId}`)) continue
     if (task.taskState === 'failed') {
       const done = ticked[id] !== undefined ? ticked[id]! : false
       items.push({
@@ -280,6 +281,9 @@ export function GoalWhatsLeftControl({
 
   const runFor = (task: WhatsLeftItem['task']) =>
     task ? runsIndex.data?.runs.find((run) => run.projectId === task.projectId && run.id === task.runId) : undefined
+  // The goal's own resolved tasks name a linked one before (or without) the runs index.
+  const goalTaskFor = (task: WhatsLeftItem['task']) =>
+    task ? tasks.find((entry) => entry.projectId === task.projectId && entry.runId === task.runId) : undefined
 
   const startGapTask = async (item: WhatsLeftItem) => {
     if (!item.gapId || startingGapId) return
@@ -369,6 +373,7 @@ export function GoalWhatsLeftControl({
                 startingGap={startingGapId === item.gapId}
                 onNavigate={() => setOpen(false)}
                 run={runFor(item.task)}
+                goalTask={goalTaskFor(item.task)}
                 scope={scope}
               />
             ))}
@@ -386,6 +391,7 @@ export function GoalWhatsLeftControl({
                 onDismiss={() => dismissItem(item)}
                 onNavigate={() => setOpen(false)}
                 run={runFor(item.task)}
+                goalTask={goalTaskFor(item.task)}
                 scope={scope}
               />
             ))}
@@ -501,6 +507,7 @@ function ChecklistRow({
   startingGap = false,
   onNavigate,
   run,
+  goalTask,
   scope,
 }: {
   item: WhatsLeftItem
@@ -511,6 +518,7 @@ function ChecklistRow({
   onNavigate: () => void
   /** The linked task's row from the runs index, once it has loaded. */
   run?: RunIndexEntry
+  goalTask?: GoalTask
   scope?: GoalScope | null
 }) {
   return (
@@ -546,7 +554,7 @@ function ChecklistRow({
         {item.sub ? <span className="block text-label text-muted-foreground">{item.sub}</span> : null}
         {item.task || item.fromMessageId ? (
           <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1" data-slot="whats-left-item-links">
-            {item.task ? <LinkedTaskChip task={item.task} run={run} scope={scope} onNavigate={onNavigate} /> : null}
+            {item.task ? <LinkedTaskChip task={item.task} run={run} goalTask={goalTask} scope={scope} onNavigate={onNavigate} /> : null}
             {item.fromMessageId && scope ? (
               <Link
                 to={`${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`}
@@ -587,15 +595,17 @@ function ChecklistRow({
 }
 
 /** The task an item waits on: its state and title, then its PR chip, as the task lists show it. */
-function LinkedTaskChip({ task, run, scope, onNavigate }: {
+function LinkedTaskChip({ task, run, goalTask, scope, onNavigate }: {
   task: { projectId: string; runId: string }
   run?: RunIndexEntry
+  goalTask?: GoalTask
   scope?: GoalScope | null
   onNavigate: () => void
 }) {
   const href = scope ? goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId) : newViewTaskPath(task.projectId, task.runId)
   const reference = run ? taskReference(run) : undefined
-  const title = run ? runTitle(run) : `Task ${task.runId.slice(0, 8)}`
+  const title = run ? runTitle(run) : goalTask?.title ?? `Task ${task.runId.slice(0, 8)}`
+  const state = run ? taskState(run) : goalTask?.taskState ?? 'queued'
   return (
     <>
       <Link
@@ -604,7 +614,7 @@ function LinkedTaskChip({ task, run, scope, onNavigate }: {
         data-slot="whats-left-item-task"
         className="inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border px-1.5 text-label text-foreground hover:bg-muted pointer-coarse:h-8"
       >
-        <TaskStateDot state={taskState(run ?? null)} decorative />
+        <TaskStateDot state={state} decorative />
         <span className="truncate">{title}</span>
       </Link>
       {run && reference ? <TaskReferenceChip run={run} reference={reference} projectId={run.projectId} compact className="shrink-0" /> : null}

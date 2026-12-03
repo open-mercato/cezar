@@ -156,10 +156,11 @@ describe('GoalWhatsLeftControl', () => {
         mine: [
           { id: 'item-a', title: 'Drafts card blocks the view', done: false, task: { projectId: 'shop', runId: 'child-1' }, fromMessageId: 'msg 1', addedBy: 'manager' },
           { id: 'item-b', title: 'Phone rows too small', done: true, doneBy: 'landed', task: { projectId: 'shop', runId: 'gone' } },
+          { id: 'item-c', title: 'Badge overlaps', done: false, task: { projectId: 'shop', runId: 'r9' } },
         ],
       },
     })
-    renderControl({ goal, tasks: [] })
+    renderControl({ goal, tasks: [task({ runId: 'r9', title: 'Fix the badge', taskState: 'in_progress' })] })
     fireEvent.click(document.querySelector('[data-slot="goal-whats-left-trigger"]')!)
     const row = document.querySelector('[data-slot="whats-left-item-item-a"]')!
     const chip = row.querySelector('[data-slot="whats-left-item-task"]')!
@@ -169,6 +170,10 @@ describe('GoalWhatsLeftControl', () => {
     const landed = document.querySelector('[data-slot="whats-left-item-item-b"]')!
     expect(landed.textContent).toContain('Its task landed')
     expect(landed.querySelector('[data-slot="whats-left-item-task"]')!.textContent).toContain('Task gone')
+    // Not in the runs index yet: the goal's own task names it.
+    expect(document.querySelector('[data-slot="whats-left-item-item-c"] [data-slot="whats-left-item-task"]')!.textContent).toContain('Fix the badge')
+    // That task has no row of its own beside the item.
+    expect(document.querySelector('[data-slot="whats-left-item-task:shop/r9"]')).toBeNull()
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Mark Drafts card blocks the view done' }))
     expect(mocks.updateItem).toHaveBeenCalledWith({ itemId: 'item-a', done: true, by: 'user' }, expect.anything())
