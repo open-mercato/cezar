@@ -33,6 +33,22 @@ describe('Run now button', () => {
     expect(button().disabled).toBe(false)
   })
 
+  it('a job queued behind the manager\'s turn shows Queued until its run appears, past 6 s (#2616)', async () => {
+    vi.useFakeTimers()
+    const clicked = Date.now()
+    const { rerender } = render(<RunNowButton routine={job()} actions={{ runNow: vi.fn(async () => ({ queued: true })) }} />)
+    await act(async () => { fireEvent.click(button()) })
+    expect(button().textContent).toBe('Queued')
+    expect(button().disabled).toBe(true)
+    expect(note()).toBe('Runs when the manager’s current turn ends')
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    expect(button().textContent).toBe('Queued')
+    rerender(<RunNowButton routine={job([run('running', new Date(clicked + 60_000).toISOString())])} actions={{ runNow: vi.fn() }} />)
+    expect(button().textContent).toBe('Running')
+    await act(async () => { vi.advanceTimersByTime(0) })
+    expect(note()).toBeUndefined()
+  })
+
   it('is disabled as Running while the routine has a live or queued run', () => {
     const { rerender } = render(<RunNowButton routine={job([run('running')])} actions={{ runNow: vi.fn() }} />)
     expect(button().textContent).toBe('Running')

@@ -7,12 +7,14 @@ import { createQueryClient } from '@/api/query-client'
 import type { ManagerSummary, Routine as ReadModelRoutine, WorkflowsResponse } from '@open-mercato/cezar-api-client'
 
 import { createGoal } from '@/api/goals'
+import { toast } from '@/components/ui/toaster'
 
 import { RoutineSheet, everyChoices } from './routine-detail'
 import { routineFromReadModel, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
 
 vi.mock('./goals-source', () => ({ useWorkspaceGoals: () => ({ goals: [{ id: 'daily', title: 'Daily notes', done: false }] }) }))
 vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), createGoal: vi.fn(async () => ({ goal: { id: 'g-new', title: 'New' } })) }))
+vi.mock('@/components/ui/toaster', async (importOriginal) => ({ ...(await importOriginal<object>()), toast: vi.fn() }))
 vi.mock('@/api/queries', async (importOriginal) => ({ ...(await importOriginal<object>()), useProjects: () => ({ data: { projects: [] } }) }))
 vi.mock('./routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -257,6 +259,22 @@ describe('routine sheet: the Runs log', () => {
     fireEvent.click(button)
     await waitFor(() => expect(actions.runNow).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(button.textContent).toBe('Started'))
+  })
+
+  it('Run it again on a job queued behind the manager\'s turn says it is queued, not started (#2616)', async () => {
+    const actions = { ...mockActions(), runNow: vi.fn(async () => ({ queued: true })) }
+    const routine = job()
+    const data: WorkspaceRoutines = { routines: [routine], loading: false, automationsOff: false, projects: [] }
+    const attention = { tone: 'bad' as const, short: 'Last run failed', text: 'boom', fix: { label: 'Run it again', action: 'run-now' as const } }
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <RoutineSheet workspace={workspace} data={data} actions={actions} selected={routine.id} goalId={null} attention={attention} onClose={() => {}} onOpen={() => {}} onShowOverlap={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Run it again' }))
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Queued: it runs when the manager’s current turn ends.'))
   })
 
   it('offers no toggle when every run did something', () => {

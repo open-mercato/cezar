@@ -2842,11 +2842,12 @@ export async function uploadWorkspaceBrandingLogo(file: File): Promise<string | 
 /**
  * Run a manager job now, as its scheduler would (`POST /workspace/managers/:id/jobs/:jobId/run`).
  * 404 is an unknown job; 409 carries the server's reason (already running, manager inactive).
+ * `queued`: it waits behind another turn.
  */
 export async function runManagerJobNow(managerId: string, jobId: string): Promise<ManagerJobRunResponse> {
   return unwrapValidated(
     await cez.api.v1.workspace.managers[':id'].jobs[':jobId'].run.$post(
-      { param: { id: encodeURIComponent(managerId), jobId: encodeURIComponent(jobId) } },
+      { param: { id: encodeURIComponent(managerId), jobId: encodeURIComponent(jobId) }, query: {} },
       init(),
     ),
     '/workspace/managers/:id/jobs/:jobId/run',

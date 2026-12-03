@@ -92,10 +92,10 @@ function RoutineDetail({ workspace, data, routine, actions, attention, onClose, 
     const timer = window.setTimeout(() => setArmed(null), 4000)
     return () => window.clearTimeout(timer)
   }, [armed])
-  const act = async (work: () => Promise<void>, done?: string) => {
+  const act = async <T,>(work: () => Promise<T>, done?: string | ((result: T) => string)) => {
     try {
-      await work()
-      if (done) toast(done)
+      const result = await work()
+      if (done) toast(typeof done === 'string' ? done : done(result))
     } catch (error) {
       toast(error instanceof Error ? error.message : 'That did not work', { tone: 'danger' })
     }
@@ -178,7 +178,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, onClose, 
           <div data-slot="routine-attention" className={cn('flex items-center gap-2.5 rounded-lg px-3 py-2 text-meta', attention.tone === 'bad' ? 'bg-danger-strong/12' : 'bg-pending/12')}>
             <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="flex-1">{attention.text}</span>
-            {attention.fix?.action === 'run-now' ? <Button size="sm" variant="ghost" disabled={actions.busy} onClick={() => void act(() => actions.runNow(routine), 'Started a run.')}>{attention.fix.label}</Button> : null}
+            {attention.fix?.action === 'run-now' ? <Button size="sm" variant="ghost" disabled={actions.busy} onClick={() => void act(() => actions.runNow(routine), (result) => (result?.queued ? 'Queued: it runs when the manager’s current turn ends.' : 'Started a run.'))}>{attention.fix.label}</Button> : null}
             {attention.fix?.action === 'open-task' && lastTask ? <Button size="sm" variant="ghost" asChild><Link to={lastTask}>{attention.fix.label}</Link></Button> : null}
             {attention.fix?.action === 'overlap' ? <Button size="sm" variant="ghost" onClick={onShowOverlap}>{attention.fix.label}</Button> : null}
           </div>

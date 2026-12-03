@@ -70,6 +70,18 @@ describe('cez manager', () => {
     expect(taskModelLabel('anthropic/claude-opus-5-5', undefined)).toBe('anthropic/claude-opus-5-5');
   });
 
+  it('job run passes its turn, and a job or watch turn may not run a job (#2616)', async () => {
+    const chat = harness({ CEZ_MANAGER_TURN: 'chat' });
+    expect(await chat.run('job', 'run', 'j1')).toBe(0);
+    expect(chat.calls.at(-1)).toMatchObject({ url: 'http://x/api/v1/workspace/managers/m1/jobs/j1/run?turn=chat', method: 'POST' });
+    for (const turn of ['job', 'watch']) {
+      const other = harness({ CEZ_MANAGER_TURN: turn });
+      expect(await other.run('job', 'run', 'j1')).toBe(1);
+      expect(other.errors.at(-1)).toContain('cannot run a job');
+      expect(other.calls).toHaveLength(0);
+    }
+  });
+
   it('follows and unfollows a task, finding its project from the snapshot', async () => {
     const { run, calls, logs, errors } = harness();
     expect(await run('task', 'follow', 'r1')).toBe(0);
@@ -86,8 +98,11 @@ describe('cez manager', () => {
     expect(await run('task', 'create', '--project', 'alpha', '--goal', 'g2', 'Write docs')).toBe(1);
     expect(errors.at(-1)).toContain('propose-split');
     expect(await run('task', 'create', '--project', 'alpha', '--no-goal', 'Write docs')).toBe(1);
-    expect(await run('task', 'follow', '--no-goal', 'r1')).toBe(1);
-    expect(calls.filter((call) => call.url.endsWith('/tasks') || call.url.endsWith('/follows'))).toHaveLength(0);
+    expect(calls.filter((call) => call.url.endsWith('/tasks'))).toHaveLength(0);
+    // A follow is left to the engine: only it knows whether the task is in this goal (#2616).
+    expect(await run('task', 'follow', '--no-goal', 'r1')).toBe(0);
+    expect(await run('task', 'follow', '--goal', 'g2', 'r1')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ projectId: 'alpha', runId: 'r1', follow: true, goalId: 'g2' });
     expect(await run('task', 'create', '--project', 'alpha', '--goal', 'g1', 'Same goal')).toBe(0);
     expect(await run('task', 'create', '--project', 'alpha', '--goal', 'g2', '--approved', 'card-1', 'Write docs')).toBe(0);
     expect(calls.at(-1)?.body).toMatchObject({ goalId: 'g2', approved: 'card-1' });

@@ -1480,9 +1480,9 @@ describe('ManagerEngine', () => {
       const other = goals.create(id, { title: 'Docs' }, at);
       const refs = (goalId: string) => goals.get(id, goalId)?.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`);
       /** Runs `act` while the manager's turn replies in `goal`'s chat. */
-      const inGoalTurn = async <T>(act: () => Promise<T>): Promise<T> => {
+      const inGoalTurn = async <T>(act: () => Promise<T>, answers?: string): Promise<T> => {
         backend.scripts.push({ hold: true });
-        engine.sendGoalMessage(id, goal.id, 'Start it');
+        engine.sendGoalMessage(id, goal.id, 'Start it', answers);
         await vi.waitFor(() => expect(backend.open).toHaveLength(1));
         try {
           return await act();
@@ -1510,26 +1510,79 @@ describe('ManagerEngine', () => {
       expect([refs(goal.id), refs(other.id)]).toEqual([[], []]);
     });
 
+    const askCard = (goalId: string, cardId: string, seq: number) => ({
+      id: cardId, seq, at, kind: 'assistant' as const, text: 'Move it?', turn: 'chat' as const, streaming: false, commands: [],
+      ask: { questions: [{ header: 'Where', question: 'Move it?', options: [{ label: 'Here' }, { label: 'Docs' }] }] },
+    });
+
     it('in a turn on the user\'s goal message, --goal <other> and --no-goal are refused unless the user approved the move', async () => {
       const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
       goals.persistMessage(id, goal.id, { id: 'split-open', seq: 90, at, kind: 'action', status: 'pending', action: { type: 'split', goalId: goal.id, title: 'Docs', targetGoalId: other.id, text: 'docs' } });
       goals.persistMessage(id, goal.id, { id: 'split-ok', seq: 91, at, kind: 'action', status: 'done', action: { type: 'split', goalId: goal.id, title: 'Docs', targetGoalId: other.id, text: 'docs' } });
-      goals.persistMessage(id, goal.id, { id: 'ask-ok', seq: 92, at, kind: 'assistant', text: 'Move it?', turn: 'chat', streaming: false, commands: [], askAnswer: 'Yes, to Docs' });
+      goals.persistMessage(id, goal.id, { ...askCard(goal.id, 'ask-old', 92), askAnswer: 'Yes, to Docs' });
       await inGoalTurn(async () => {
         const before = requests.filter((request) => request.path.endsWith('/runs')).length;
-        for (const input of [{ goalId: other.id }, { noGoal: true }, { goalId: other.id, approved: 'split-open' }, { goalId: other.id, approved: 'nope' }]) {
+        for (const input of [{ goalId: other.id }, { noGoal: true }, { goalId: other.id, approved: 'split-open' }, { goalId: other.id, approved: 'nope' }, { goalId: other.id, approved: 'ask-old' }, { noGoal: true, approved: 'split-ok' }]) {
           const refused = await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', ...input });
           expect(refused).toMatchObject({ status: 403 });
           if (!input.approved) expect('error' in refused && refused.error).toContain('propose-split');
         }
-        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', noGoal: true })).toMatchObject({ status: 403 });
         expect(requests.filter((request) => request.path.endsWith('/runs'))).toHaveLength(before);
-        // The same goal is always fine; an approved split or an answered card lets it move.
+        // The same goal is always fine; a split approved for this target lets it move.
         expect(await engine.createTask(id, { projectId: 'alpha', task: 'Here', goalId: goal.id })).toMatchObject({ goal: { id: goal.id } });
         expect(await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', goalId: other.id, approved: 'split-ok' })).toMatchObject({ goal: { id: other.id } });
-        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: other.id, approved: 'ask-ok' })).toMatchObject({ goal: { id: other.id } });
       });
-      expect(refs(other.id)).toEqual(['alpha/new-run', 'alpha/theirs']);
+      expect(refs(other.id)).toEqual(['alpha/new-run']);
+    });
+
+    it('an approval names this move: a split for another task or target, or a question answered before this turn, is refused (#2616)', async () => {
+      const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
+      const third = goals.create(id, { title: 'Release' }, at);
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      const theirs = { projectId: 'alpha', runId: 'theirs' };
+      goals.persistMessage(id, goal.id, { id: 'split-else', seq: 90, at, kind: 'action', status: 'done', action: { type: 'split', goalId: goal.id, title: 'Docs', targetGoalId: other.id, projectId: 'alpha', runId: 'new-run' } });
+      goals.persistMessage(id, goal.id, { id: 'split-docs', seq: 91, at, kind: 'action', status: 'done', action: { type: 'split', goalId: goal.id, title: 'Docs', targetGoalId: other.id, projectId: 'alpha', runId: 'theirs' } });
+      goals.persistMessage(id, goal.id, askCard(goal.id, 'ask-now', 92));
+      await inGoalTurn(async () => {
+        expect(await engine.goalTask(id, { ...theirs, goalId: other.id, approved: 'split-else' })).toMatchObject({ status: 403 });
+        expect(await engine.goalTask(id, { ...theirs, goalId: third.id, approved: 'split-docs' })).toMatchObject({ status: 403 });
+        expect(refs(goal.id)).toEqual(['alpha/theirs']);
+        // The question this turn's message answered approves a move, `--no-goal` included.
+        expect(await engine.goalTask(id, { ...theirs, goalId: goal.id, unlink: true, approved: 'ask-now' })).toMatchObject({ linked: false });
+        await engine.goalTask(id, { ...theirs, goalId: goal.id });
+        expect(await engine.goalTask(id, { ...theirs, goalId: other.id, approved: 'split-docs' })).toMatchObject({ linked: true });
+      }, 'ask-now');
+      expect(refs(other.id)).toEqual(['alpha/theirs']);
+    });
+
+    it('following a task already in another goal from a user turn keeps it there; only this goal\'s task is guarded (#2616)', async () => {
+      const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
+      const third = goals.create(id, { title: 'Release' }, at);
+      goals.linkTask(id, other.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      await inGoalTurn(async () => {
+        // No --goal: it stays in its goal, and the reply names that goal.
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' })).toMatchObject({ following: true, goal: { id: other.id } });
+        expect(refs(other.id)).toEqual(['alpha/theirs']);
+        // --goal of its own goal, --no-goal, or a third goal: not this goal's work, so none is refused.
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: other.id })).toMatchObject({ goal: { id: other.id } });
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', noGoal: true })).toMatchObject({ following: true });
+        expect(refs(other.id)).toEqual(['alpha/theirs']);
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: third.id })).toMatchObject({ goal: { id: third.id } });
+        // A task in this goal is the user's work here: moving it out is refused.
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: goal.id })).toMatchObject({ goal: { id: goal.id } });
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: other.id })).toMatchObject({ status: 403 });
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' })).toMatchObject({ goal: { id: goal.id } });
+        // An unfiled task joins this goal by default.
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'new-run' })).toMatchObject({ goal: { id: goal.id } });
+      });
+      expect(refs(goal.id)).toEqual(['alpha/theirs', 'alpha/new-run']);
+    });
+
+    it('an unknown goal is a 404 on every route that files work (#2616)', async () => {
+      const { engine, id } = await setup();
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', goalId: 'missing' })).toMatchObject({ status: 404 });
+      expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: 'missing' })).toMatchObject({ status: 404 });
+      expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: 'missing' })).toMatchObject({ status: 404 });
     });
 
     it('in a turn on the user\'s goal message, goal link|unlink keep that goal\'s task there unless the user approved the move', async () => {
@@ -1543,16 +1596,15 @@ describe('ManagerEngine', () => {
         expect('error' in moved && moved.error).toContain('propose-split');
         expect(await engine.goalTask(id, { ...theirs, goalId: goal.id, unlink: true })).toMatchObject({ status: 403 });
         expect(await engine.goalTask(id, { ...theirs, goalId: other.id, approved: 'nope' })).toMatchObject({ status: 403 });
+        // A split approves a move to its target, never taking the task out of every goal.
+        expect(await engine.goalTask(id, { ...theirs, goalId: goal.id, unlink: true, approved: 'split-ok' })).toMatchObject({ status: 403 });
         expect(refs(goal.id)).toEqual(['alpha/theirs']);
         // Into this goal is always fine, and so is a task that was never in it.
         expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'new-run', goalId: other.id })).toMatchObject({ linked: true });
         expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'new-run', goalId: goal.id })).toMatchObject({ linked: true });
         expect(await engine.goalTask(id, { ...theirs, goalId: other.id, approved: 'split-ok' })).toMatchObject({ goal: { id: other.id }, linked: true });
         expect(refs(goal.id)).toEqual(['alpha/new-run']);
-        await engine.goalTask(id, { ...theirs, goalId: goal.id });
-        expect(await engine.goalTask(id, { ...theirs, goalId: goal.id, unlink: true, approved: 'split-ok' })).toMatchObject({ linked: false });
       });
-      expect(refs(goal.id)).toEqual(['alpha/new-run']);
       // Outside the user's turn (a job or follow-up), and from the cockpit, nothing is guarded.
       goals.linkTask(id, goal.id, theirs, at);
       expect(await engine.goalTask(id, { ...theirs, goalId: other.id })).toMatchObject({ linked: true });
@@ -1594,10 +1646,10 @@ describe('ManagerEngine', () => {
         expect([refs(goal.id), refs(other.id)]).toEqual([[], ['alpha/new-run']]);
         const before = requests.filter((request) => request.path.endsWith('/runs')).length;
         const refused = await engine.createTask(id, { projectId: 'alpha', task: 'x', goalId: 'nope' });
-        expect(refused).toMatchObject({ status: 400 });
+        expect(refused).toMatchObject({ status: 404 });
         expect('error' in refused && refused.error).toContain(`no goal nope in this workspace. Its goals: ${goal.id} (Ship the new view)`);
         expect(requests.filter((request) => request.path.endsWith('/runs'))).toHaveLength(before);
-        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: 'nope' })).toMatchObject({ status: 400 });
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: 'nope' })).toMatchObject({ status: 404 });
         const loose = await engine.createTask(id, { projectId: 'alpha', task: 'Unrelated', noGoal: true });
         expect(loose).not.toHaveProperty('goal');
       });
@@ -1609,9 +1661,10 @@ describe('ManagerEngine', () => {
       const { engine, id, goal, other, refs, inGoalTurn } = await setup();
       await inGoalTurn(async () => {
         expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' })).toEqual({ projectId: 'alpha', runId: 'theirs', following: true, goal: { id: goal.id, title: 'Ship the new view' } });
-        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'new-run', goalId: other.id })).toMatchObject({ status: 403 });
+        // A task in no goal is not this goal's work yet: --goal files it elsewhere unrefused.
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'new-run', goalId: other.id })).toMatchObject({ goal: { id: other.id } });
       });
-      expect([refs(goal.id), refs(other.id)]).toEqual([['alpha/theirs'], []]);
+      expect([refs(goal.id), refs(other.id)]).toEqual([['alpha/theirs'], ['alpha/new-run']]);
       expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', follow: false })).toEqual({ projectId: 'alpha', runId: 'theirs', following: false });
       expect(refs(goal.id)).toEqual(['alpha/theirs']);
     });
@@ -3026,7 +3079,7 @@ describe('ManagerEngine', () => {
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
       now += 61 * 60_000;
       engine.tick();
-      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true });
+      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: true });
       backend.open[0]?.finish();
       await settled(engine);
       expect(backend.specs).toHaveLength(2);
@@ -3062,7 +3115,7 @@ describe('ManagerEngine', () => {
       now += 60_000;
       expect(await engine.runJob(id, 'missing')).toMatchObject({ status: 404 });
       backend.scripts.push({ hold: true });
-      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true });
+      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: false });
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
       expect(await engine.runJob(id, 'j1')).toMatchObject({ status: 409, error: 'this job is already running' });
       backend.open[0]?.finish();
@@ -3083,6 +3136,77 @@ describe('ManagerEngine', () => {
       backend.open[1]?.finish();
       await settled(engine);
       expect(backend.specs).toHaveLength(3);
+    });
+
+    it('Run now from a job or watch turn is refused; a chat turn and the cockpit may (#2616)', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true }, { id: 'j2', name: 'Other', prompt: 'y', everyMinutes: 1440, enabled: true }] }));
+      expect(await engine.runJob(id, 'j2', { turn: 'job' })).toMatchObject({ status: 403 });
+      expect(await engine.runJob(id, 'j2', { turn: 'watch' })).toMatchObject({ status: 403 });
+      expect(backend.specs).toHaveLength(0);
+      backend.scripts.push({ hold: true }, say('digest'));
+      engine.send(id, 'run the digest');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(await engine.runJob(id, 'j1', { turn: 'chat' })).toEqual({ ok: true, queued: true });
+      backend.open[0]?.finish();
+      await settled(engine);
+      expect(assistants(id).find((message) => message.turn === 'job')).toMatchObject({ jobName: 'Digest', manual: true });
+    });
+
+    it('a paused job runs once on the user\'s click and stays paused; the agent is refused (#2616)', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: false }] }));
+      const refused = await engine.runJob(id, 'j1', { turn: 'chat' });
+      expect(refused).toMatchObject({ status: 409 });
+      expect('error' in refused && refused.error).toContain('paused');
+      backend.scripts.push(say('digest'));
+      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: false });
+      await settled(engine);
+      expect(assistants(id)).toEqual([expect.objectContaining({ turn: 'job', jobName: 'Digest', manual: true })]);
+      expect(store.get(id)?.jobs[0]?.enabled).toBe(false);
+    });
+
+    it('Run now during a watch check queues behind it instead of refusing (#2616)', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true }] }));
+      backend.scripts.push({ hold: true }, say('digest'));
+      engine.check(id);
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: true });
+      backend.open[0]?.finish();
+      await settled(engine);
+      expect(backend.specs.map((spec) => spec.env?.CEZ_MANAGER_TURN)).toEqual(['watch', 'job']);
+    });
+
+    it('keeps a Run now through lease contention, and says so when it gives up (#2616)', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true }] }));
+      mkdirSync(store.dir(id), { recursive: true });
+      const release = lockfile.lockSync(join(store.dir(id), 'lease'), { realpath: false });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        backend.scripts.push(say('digest'));
+        expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: true });
+        release();
+        vi.advanceTimersByTime(5_000);
+        await settled(engine);
+        expect(backend.specs.map((spec) => spec.env?.CEZ_MANAGER_TURN)).toEqual(['job']);
+        // Held for good: after the retries, a notice instead of a silent drop.
+        const held = lockfile.lockSync(join(store.dir(id), 'lease'), { realpath: false });
+        try {
+          expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: true });
+          vi.advanceTimersByTime(5_000 * 30);
+          expect(store.messages(id).flatMap((message) => (message.kind === 'notice' ? [message.text] : []))).toContain('Another cezar on this machine kept this manager busy. Run the job again later.');
+        } finally {
+          held();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('a goal routine runs in its goal thread, scheduled or Run now, and files its tasks there', async () => {

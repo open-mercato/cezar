@@ -47,6 +47,7 @@ import {
   managerMemoryParamSchema,
   putManagerMemoryInputSchema,
   managerJobParamSchema,
+  managerJobRunQuerySchema,
   managerMessagesQuerySchema,
   managerProposeActionInputSchema,
   managerTaskDetailQuerySchema,
@@ -10023,9 +10024,9 @@ export function createAppParts(deps: ServerDeps) {
       const proposed = await managerEngine.propose(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })
-    .post('/workspace/managers/:id/jobs/:jobId/run', paramZodValidator(managerJobParamSchema), async (c) => {
+    .post('/workspace/managers/:id/jobs/:jobId/run', paramZodValidator(managerJobParamSchema), queryZodValidator(managerJobRunQuerySchema), async (c) => {
       const { id, jobId } = c.req.valid('param');
-      const queued = await managerEngine.runJob(id, jobId);
+      const queued = await managerEngine.runJob(id, jobId, c.req.valid('query'));
       return 'error' in queued ? c.json({ error: queued.error }, queued.status) : c.json(queued);
     })
     .delete('/workspace/managers/:id/jobs/:jobId', paramZodValidator(managerJobParamSchema), async (c) => {

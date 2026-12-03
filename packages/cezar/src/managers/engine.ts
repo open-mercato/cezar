@@ -48,6 +48,7 @@ import {
   type ManagerTaskMessageInput,
   type ManagerTaskMessageResponse,
   type ManagerTurnKind,
+  type ManagerJobRunResponse,
   type SwitchRunAgentResponse,
   type QuestionClosed,
   type QuestionStale,
@@ -553,6 +554,7 @@ type HandoffAction = Extract<ManagerActionRequest, { type: 'handoff' }>;
 const SPLIT_TASK_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const SPLIT_TASKS_CHECKED = 5;
 const MEMORY_DURING_WATCH = 'Memory cannot change while a background check runs (it is read-only). Try again in a moment.';
+const JOB_RUN_FROM_TURN = 'a job or watch turn cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
 const WATCH_REFUSAL = 'A watch check is read-only: it may ask the user to act, it may not act. Say what you would do and let the user ask for it.';
 
 const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
@@ -1698,17 +1700,22 @@ export class ManagerEngine {
     if (!release) {
       // A timed watch is the other cockpit's to fire; a message or a Check now the user asked for here waits.
       // So does a follow-up: its events wait in state, and only a process holding the lease takes them.
-      runtime.queue = runtime.queue.filter((item) => item.kind === 'chat' || item.kind === 'followup' || (item.kind === 'watch' && item.forced));
+      // A Run now waits too: its route already said it was queued (#2616).
+      runtime.queue = runtime.queue.filter((item) => item.kind === 'chat' || item.kind === 'followup' || (item.kind === 'watch' && item.forced) || (item.kind === 'job' && item.manual));
       if (runtime.retry || runtime.queue.length === 0) return;
       if (runtime.retries >= LEASE_RETRY_LIMIT) {
         const sent = runtime.queue.some((item) => item.kind === 'chat');
-        const asked = sent || runtime.queue.some((item) => item.kind === 'watch');
+        const checked = runtime.queue.some((item) => item.kind === 'watch');
+        const ran = runtime.queue.some((item) => item.kind === 'job');
         const followup = runtime.queue.some((item) => item.kind === 'followup');
         runtime.queue = [];
         runtime.retries = 0;
         // The user asked for nothing here: its events wait in state, and it tries again later.
         if (followup) this.scheduleFollowup(id, FOLLOWUP_LEASE_RETRY_MS);
-        if (asked) this.addNotice(id, `Another cezar on this machine kept this manager busy. ${sent ? 'Send that again.' : 'Check again later.'}`);
+        if (sent || checked || ran) {
+          const again = sent ? 'Send that again.' : checked ? 'Check again later.' : 'Run the job again later.';
+          this.addNotice(id, `Another cezar on this machine kept this manager busy. ${again}`);
+        }
         return;
       }
       runtime.retries += 1;
@@ -2492,44 +2499,80 @@ export class ManagerEngine {
 
   // ---- followed tasks (spec § Followed tasks) --------------------------------------------
 
-  /** The goal a task the manager starts or follows joins: `goalId`, else the goal chat this turn replies in; `noGoal` none. */
+  /** The goal a task the manager starts joins: `goalId`, else the goal chat this turn replies in; `noGoal` none. */
   private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string } = {}): Goal | undefined | ManagerRefusal {
     const kept = this.keepsUserWorkInGoal(id, input);
     if (kept) return kept;
+    return this.goalFor(id, input);
+  }
+
+  /** `taskGoal` without the guard. An unknown goal is a 404, as on `goal link` (#2616). */
+  private goalFor(id: string, input: { goalId?: string; noGoal?: boolean }): Goal | undefined | ManagerRefusal {
     if (input.noGoal) return undefined;
     const goalsStore = this.deps.goalsStore;
     if (input.goalId !== undefined) {
       const goal = goalsStore?.get(id, input.goalId);
-      if (goal) return goal;
-      const known = (goalsStore?.list(id) ?? []).map((other) => `${other.id} (${other.title})`).slice(0, 20);
-      return { error: `no goal ${input.goalId} in this workspace. Its goals: ${known.join(', ') || 'none'}`, status: 400 };
+      return goal ?? this.unknownGoal(id, input.goalId);
     }
     const goalId = this.runtimes.get(id)?.active?.goalId;
     return goalId ? goalsStore?.get(id, goalId) : undefined;
   }
 
+  private unknownGoal(id: string, goalId: string): ManagerRefusal {
+    const known = (this.deps.goalsStore?.list(id) ?? []).map((other) => `${other.id} (${other.title})`).slice(0, 20);
+    return { error: `no goal ${goalId} in this workspace. Its goals: ${known.join(', ') || 'none'}`, status: 404 };
+  }
+
   /**
    * Work from the user's own message in a goal chat stays in that goal: `--goal <other>`/`--no-goal` need
-   * `approved`, the id of a split card the user approved or a question card they answered in this goal.
+   * `approved`, the id of a split card the user approved for this move or a question they answered in this turn.
    * Routine, follow-up and watch turns carry no user message and may file anywhere.
    */
-  private keepsUserWorkInGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string }): ManagerRefusal | undefined {
+  private keepsUserWorkInGoal(
+    id: string,
+    input: { goalId?: string; noGoal?: boolean; approved?: string; task?: { projectId: string; runId: string } },
+  ): ManagerRefusal | undefined {
     const active = this.runtimes.get(id)?.active;
     const here = active?.kind === 'chat' ? active.goalId : undefined;
     if (!here || !active?.messageIds?.length) return undefined;
     if (!input.noGoal && (input.goalId === undefined || input.goalId === here)) return undefined;
     if (input.approved !== undefined) {
-      const card = this.deps.goalsStore?.message(id, here, input.approved);
-      const ok = (card?.kind === 'action' && card.action.type === 'split' && card.status === 'done')
-        || (card?.kind === 'assistant' && card.askAnswer !== undefined);
-      if (ok) return undefined;
-      return { error: `--approved ${input.approved} is not a split card the user approved or a question they answered in this goal`, status: 403 };
+      if (this.approvesMove(id, here, active.messageIds, { ...input, approved: input.approved })) return undefined;
+      return { error: `--approved ${input.approved} is not a split card the user approved for this move, or a question they answered in this turn`, status: 403 };
     }
     return {
       error: 'this work came from the user\'s message in this goal, so it stays here: drop --goal/--no-goal. '
         + 'If it belongs elsewhere, ask first with `cez-manager propose-split` (or a question card); once the user approves, pass --approved <that card\'s id>.',
       status: 403,
     };
+  }
+
+  /**
+   * An approval names this move (#2616): a done split card about this task (or about no task) whose target is
+   * `goalId`, or a question card the user answered with one of this turn's own messages.
+   */
+  private approvesMove(
+    id: string,
+    here: string,
+    turnMessageIds: string[],
+    input: { goalId?: string; noGoal?: boolean; approved: string; task?: { projectId: string; runId: string } },
+  ): boolean {
+    const goals = this.deps.goalsStore;
+    const card = goals?.message(id, here, input.approved);
+    if (!goals || !card) return false;
+    if (card.kind === 'action' && card.action.type === 'split') {
+      const { action } = card;
+      if (card.status !== 'done' || input.noGoal || input.goalId === undefined) return false;
+      if (action.runId !== undefined && (action.projectId !== input.task?.projectId || action.runId !== input.task?.runId)) return false;
+      if (action.targetGoalId !== undefined) return action.targetGoalId === input.goalId;
+      // Made its own goal: the approval created it, under the card's title.
+      return goals.get(id, input.goalId)?.title === action.title;
+    }
+    if (card.kind !== 'assistant' || card.askAnswer === undefined) return false;
+    return turnMessageIds.some((messageId) => {
+      const answer = goals.message(id, here, messageId);
+      return answer?.kind === 'user' && answer.seq > card.seq && (answer.text || 'Sent attachments') === card.askAnswer;
+    });
   }
 
   /** Files the task under `goal`; a line for the agent when it could not. */
@@ -2550,15 +2593,13 @@ export class ManagerEngine {
     if ('error' in scope) return scope;
     const goals = this.deps.goalsStore;
     const goal = goals?.get(id, input.goalId);
-    if (!goals || !goal) {
-      const known = (goals?.list(id) ?? []).map((other) => `${other.id} (${other.title})`).slice(0, 20);
-      return { error: `no goal ${input.goalId} in this workspace. Its goals: ${known.join(', ') || 'none'}`, status: 404 };
-    }
+    if (!goals || !goal) return this.unknownGoal(id, input.goalId);
     const active = this.runtimes.get(id)?.active;
     const here = active?.kind === 'chat' ? active.goalId : undefined;
     const inHere = here !== undefined && Boolean(goals.get(id, here)?.taskRefs.some((ref) => ref.projectId === input.projectId && ref.runId === input.runId));
     if (inHere) {
-      const kept = this.keepsUserWorkInGoal(id, input.unlink ? { noGoal: input.goalId === here, approved: input.approved } : { goalId: input.goalId, approved: input.approved });
+      const task = { projectId: input.projectId, runId: input.runId };
+      const kept = this.keepsUserWorkInGoal(id, input.unlink ? { noGoal: input.goalId === here, approved: input.approved, task } : { goalId: input.goalId, approved: input.approved, task });
       if (kept) return kept;
     }
     const at = this.iso();
@@ -2580,11 +2621,21 @@ export class ManagerEngine {
     const following = input.follow !== false;
     if (following && !scope.source?.runs().some((run) => run.id === input.runId)) return { error: 'task not found', status: 404 };
     if (following) {
-      const goal = this.taskGoal(id, input);
+      const task = { projectId: input.projectId, runId: input.runId };
+      const filedIn = this.deps.goalsStore?.list(id).find((goal) => goal.taskRefs.some((ref) => ref.projectId === task.projectId && ref.runId === task.runId));
+      const active = this.runtimes.get(id)?.active;
+      // Only a task already in this goal chat's goal is the user's work here; `--no-goal` on a follow moves nothing.
+      if (filedIn && active?.kind === 'chat' && filedIn.id === active.goalId) {
+        const kept = this.keepsUserWorkInGoal(id, { goalId: input.goalId, approved: input.approved, task });
+        if (kept) return kept;
+      }
+      // A task already in a goal stays there unless `--goal` names another (#2616).
+      const goal = filedIn && input.goalId === undefined ? undefined : this.goalFor(id, input);
       if (goal && 'error' in goal) return goal;
       this.recordFollow(id, input.projectId, input.runId, this.iso(), false);
       const notice = this.fileUnderGoal(id, goal, input.projectId, input.runId);
-      return { projectId: input.projectId, runId: input.runId, following, ...(goal && !notice ? { goal: { id: goal.id, title: goal.title } } : {}), ...(notice ? { notice } : {}) };
+      const shown = goal ?? (input.noGoal ? undefined : filedIn);
+      return { projectId: input.projectId, runId: input.runId, following, ...(shown && !notice ? { goal: { id: shown.id, title: shown.title } } : {}), ...(notice ? { notice } : {}) };
     } else {
       this.deps.store.updateState(id, (state) => {
         const key = followKey(input.projectId, input.runId);
@@ -5145,18 +5196,29 @@ export class ManagerEngine {
    * Run now (`cez manager job run`, the routine's button): the scheduler's own queue item, so the same
    * prompt, goal thread, report and `lastRunAt` stamp. One at a time: running is refused, queued is a no-op.
    */
-  async runJob(id: string, jobId: string): Promise<{ ok: true } | ManagerRefusal> {
-    const scope = await this.toolScope(id, undefined, true);
+  /**
+   * Run now, from the cockpit (`turn` absent) or a chat turn's `cez-manager job run`. A job or watch turn may
+   * not: jobs triggering jobs would spend tokens unattended (#2616). A paused job runs once on the user's
+   * own click and stays paused; the agent is refused, the pause being the user's. Behind a running turn,
+   * a watch check included, it queues and says so.
+   */
+  async runJob(id: string, jobId: string, from: { turn?: ManagerTurnKind } = {}): Promise<ManagerJobRunResponse | ManagerRefusal> {
+    if (from.turn === 'job' || from.turn === 'watch') return { error: JOB_RUN_FROM_TURN, status: 403 };
+    const scope = await this.toolScope(id, undefined, false);
     if ('error' in scope) return scope;
     if (scope.manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
-    if (!scope.manager.jobs.some((job) => job.id === jobId)) return { error: 'job not found', status: 404 };
+    const job = scope.manager.jobs.find((candidate) => candidate.id === jobId);
+    if (!job) return { error: 'job not found', status: 404 };
+    if (!job.enabled && from.turn !== undefined) {
+      return { error: `job “${job.name}” is paused: the user paused it, so only they run it now. Ask them to, or to resume it`, status: 409 };
+    }
     const runtime = this.runtime(id);
     if (runtime.active?.jobId === jobId) return { error: 'this job is already running', status: 409 };
     const queued = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'job' }> => item.kind === 'job' && item.jobId === jobId);
     // Already due on its cadence: that run now reads as the by-hand one.
     if (queued) queued.manual = true;
     else this.enqueue(id, { kind: 'job', jobId, manual: true });
-    return { ok: true as const };
+    return { ok: true as const, queued: runtime.active?.jobId !== jobId };
   }
 
   async removeJob(id: string, jobId: string): Promise<{ ok: true } | ManagerRefusal> {

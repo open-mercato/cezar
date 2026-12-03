@@ -118,8 +118,8 @@ const EFFORTS = managerTaskEffortSchema.options;
 const GOAL_HELP = `
   --goal <id>        file it under this goal of the workspace (default: the goal chat you reply in, if any)
   --no-goal          file it under no goal, even in a goal chat
-  --approved <id>    the split card the user approved, or question they answered, that moves work from
-                     their message out of this goal chat; without it --goal <other>/--no-goal are refused
+  --approved <id>    the split card the user approved for this move, or question they answered in this
+                     turn, that moves work from their message out of this goal chat; without it --goal <other>/--no-goal are refused
                      there (routine and follow-up turns need none)`;
 
 const CONTENT_HELP = `
@@ -193,6 +193,8 @@ With no agent flags, start a new task with the same objective, workflow, runner,
   'task follow': `cez manager task follow [--project <id>] [--goal <id> | --no-goal] <run>
 
 Hear when a task you did not start finishes, fails or needs the user: cezar posts its card here, then wakes you.
+A task already in a goal stays there unless --goal names another; moving one out of the goal chat you
+reply in needs --approved.
   --project <id>     the task's project; found from the snapshot when omitted${GOAL_HELP}`,
   'task unfollow': `cez manager task unfollow [--project <id>] <run>
 
@@ -225,7 +227,7 @@ Proposes a saved job; the user approves it in the chat.
   --name <name>        its name
   --every <minutes>    how often it runs (5 to 10080)`,
   'job list': 'cez manager job list\n\nThis manager\'s jobs, as JSON.',
-  'job run': 'cez manager job run <id>\n\nRuns a saved job now, as soon as the current turn ends. Its interval restarts from this run.',
+  'job run': 'cez manager job run <id>\n\nRuns a saved job now, as soon as the current turn ends. Its interval restarts from this run.\nOnly from a chat turn, never a job or watch turn, and never a job the user paused.',
   'job remove': 'cez manager job remove <id>\n\nRemoves a job.',
   'propose-action': `cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
 
@@ -347,12 +349,13 @@ const KEEP_IN_GOAL = 'this work came from the user\'s message in this goal, so i
 const GOAL_OPTIONS = { goal: { type: 'string' }, 'no-goal': { type: 'boolean' }, approved: { type: 'string' } } as const;
 
 /** `--goal`/`--no-goal`; neither leaves it to the engine: the goal chat the turn replies in.
- *  Work from the user's message in a goal chat stays there without `--approved` (the engine enforces it too). */
-function goalFiling(values: { goal?: unknown; 'no-goal'?: unknown; approved?: unknown }, env: ManagerCliEnv): { goalId?: string; noGoal?: true; approved?: string } {
+ *  Work from the user's message in a goal chat stays there without `--approved` (the engine enforces it too).
+ *  `task follow` passes `guard: false`: only the engine knows whether the followed task is in this goal (#2616). */
+function goalFiling(values: { goal?: unknown; 'no-goal'?: unknown; approved?: unknown }, env: ManagerCliEnv, guard = true): { goalId?: string; noGoal?: true; approved?: string } {
   if (values['no-goal'] && values.goal !== undefined) fail('--goal and --no-goal: pick one');
   const approved = typeof values.approved === 'string' && values.approved ? { approved: values.approved } : {};
   const moves = Boolean(values['no-goal']) || (typeof values.goal === 'string' && values.goal !== '' && values.goal !== env.CEZ_GOAL_ID);
-  if (moves && env.CEZ_GOAL_ID && env.CEZ_TURN_TRIGGER === 'user' && !approved.approved) {
+  if (guard && moves && env.CEZ_GOAL_ID && env.CEZ_TURN_TRIGGER === 'user' && !approved.approved) {
     fail(KEEP_IN_GOAL);
   }
   if (values['no-goal']) return { noGoal: true, ...approved };
@@ -749,7 +752,7 @@ export async function runManagerCommand(
           const { values, positionals } = parse(`task ${sub}`, taskArgs, { project: { type: 'string' }, ...(sub === 'follow' ? GOAL_OPTIONS : {}) }, true);
           const [runId, ...extra] = positionals;
           if (!runId || extra.length > 0) fail(`usage: cez manager task ${sub} [--project <id>]${sub === 'follow' ? ' [--goal <id> | --no-goal]' : ''} <run>`);
-          const filing = sub === 'follow' ? goalFiling(values, env) : {};
+          const filing = sub === 'follow' ? goalFiling(values, env, false) : {};
           const projectId = await projectForRun(values.project, runId);
           const followed = await call<ManagerFollowTaskResponse>('/follows', { method: 'POST', body: { projectId, runId, follow: sub === 'follow', ...filing } });
           io.log(sub === 'follow'
@@ -968,7 +971,10 @@ export async function runManagerCommand(
         }
         if (sub === 'run') {
           if (!jobArgs[0]) fail('usage: cez manager job run <id>');
-          await call(`/jobs/${encodeURIComponent(jobArgs[0])}/run`, { method: 'POST' });
+          // Only a chat turn runs a job by hand (#2616); the engine refuses the others too.
+          const turn = env.CEZ_MANAGER_TURN ?? 'chat';
+          if (turn === 'job' || turn === 'watch') fail('a job or watch turn cannot run a job: say it is worth running and let the user click Run now');
+          await call(`/jobs/${encodeURIComponent(jobArgs[0])}/run?${new URLSearchParams({ turn })}`, { method: 'POST' });
           io.log(`job ${jobArgs[0]} queued: it runs as soon as this turn ends`);
           return 0;
         }

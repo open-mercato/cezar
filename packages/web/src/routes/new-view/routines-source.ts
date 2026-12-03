@@ -302,9 +302,12 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
 /** What moving a routine between goals reads: a just-created routine has no other fields yet. */
 export type GoalLinkable = Pick<Routine, 'id' | 'goalId'> & { source: { kind: 'job'; job: { id: string } } | { kind: 'automation'; projectId: string; automationId: string } }
 
+/** Run now's answer: `queued`, a job waits behind the manager's current turn (#2616). */
+export interface RunNowResult { queued?: boolean }
+
 export interface RoutineActions {
   setOn: (routine: Routine, on: boolean) => Promise<void>
-  runNow: (routine: Routine) => Promise<void>
+  runNow: (routine: Routine) => Promise<RunNowResult | void>
   remove: (routine: Routine) => Promise<void>
   createJob: (input: { name: string; prompt: string; everyMinutes: number }) => Promise<string>
   createAutomation: (projectId: string, input: CreateAutomationInput) => Promise<string>
@@ -394,9 +397,10 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       }
       await refresh()
     }),
-    runNow: (routine) => run(async () => {
+    runNow: (routine) => run(async (): Promise<RunNowResult> => {
       const from = routine.source
-      if (from.kind === 'job') await runManagerJobNow(from.managerId, from.job.id)
+      let result: RunNowResult = {}
+      if (from.kind === 'job') result = { queued: (await runManagerJobNow(from.managerId, from.job.id)).queued }
       else {
         const param = { projectId: from.projectId, id: encodeURIComponent(from.automationId) }
         // Classic's Run now: a schedule launches, an event automation checks for matches now.
@@ -404,6 +408,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
         else await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].check.$post({ param, json: { mode: 'execute' } }), '/automations/:id/check')
       }
       await refresh()
+      return result
     }),
     remove: (routine) => run(async () => {
       // A goal must not keep naming a routine that no longer exists.

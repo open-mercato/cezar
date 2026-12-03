@@ -5,7 +5,7 @@ import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-import { hasLiveRun, jobRefusalText, runNowView, startedRunShown, STARTED_MS, type RunNowPhase } from './routines-model'
+import { hasLiveRun, jobRefusalText, QUEUED_MS, runNowView, startedRunShown, STARTED_MS, type RunNowPhase } from './routines-model'
 import type { Routine, RoutineActions } from './routines-source'
 
 /** "Started" stays this long even when the new run is already listed. */
@@ -32,14 +32,15 @@ export function RunNowButton({ routine, actions, variant = 'row', className }: {
 }) {
   const [phase, setPhase] = useState<RunNowPhase>({ k: 'idle' })
   const live = hasLiveRun(routine)
-  // "Started" stays until the new run shows up, or a few seconds at most.
-  const startedAt = phase.k === 'started' ? phase.at : null
+  // "Started" stays until the new run shows up, or a few seconds at most; "Queued" until it shows up.
+  const startedAt = phase.k === 'started' || phase.k === 'queued' ? phase.at : null
   const shown = startedAt !== null && startedRunShown(routine, startedAt)
+  const queued = phase.k === 'queued'
   useEffect(() => {
     if (startedAt === null) return
-    const timer = window.setTimeout(() => setPhase({ k: 'idle' }), shown ? STARTED_SHOWN_MS : STARTED_MS)
+    const timer = window.setTimeout(() => setPhase({ k: 'idle' }), shown ? (queued ? 0 : STARTED_SHOWN_MS) : queued ? QUEUED_MS : STARTED_MS)
     return () => window.clearTimeout(timer)
-  }, [startedAt, shown])
+  }, [startedAt, shown, queued])
   // A refusal note lasts as long as that run; with none visible, a few seconds.
   useEffect(() => {
     if (phase.k !== 'busy' || live) return
@@ -51,8 +52,8 @@ export function RunNowButton({ routine, actions, variant = 'row', className }: {
   const start = async () => {
     setPhase({ k: 'starting' })
     try {
-      await actions.runNow(routine)
-      setPhase({ k: 'started', at: Date.now() })
+      const result = await actions.runNow(routine)
+      setPhase({ k: result?.queued ? 'queued' : 'started', at: Date.now() })
     } catch (error) {
       setPhase(phaseOfError(routine, error))
     }

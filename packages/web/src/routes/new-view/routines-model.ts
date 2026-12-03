@@ -376,6 +376,8 @@ export type RunNowPhase =
   | { k: 'idle' }
   | { k: 'starting' }
   | { k: 'started'; at: number }
+  /** A job waits behind the manager's current turn: shown until its run appears (#2616). */
+  | { k: 'queued'; at: number }
   | { k: 'busy'; reason?: string }
   | { k: 'failed'; reason: string }
 
@@ -399,6 +401,7 @@ export const hasLiveRun = (routine: Pick<Routine, 'runs'>): boolean => routine.r
 export function runNowView(phase: RunNowPhase, live: boolean): RunNowView {
   if (phase.k === 'starting') return { label: 'Running…', disabled: true }
   if (phase.k === 'started') return { label: 'Started', disabled: true }
+  if (phase.k === 'queued' && !live) return { label: 'Queued', disabled: true, note: { tone: 'muted', text: 'Runs when the manager’s current turn ends' } }
   const busy = phase.k === 'busy' ? { note: { tone: 'muted' as const, text: phase.reason ?? 'Already running' } } : {}
   if (live) return { label: 'Running', disabled: true, ...busy }
   if (phase.k === 'failed') return { label: 'Retry', disabled: false, note: { tone: 'bad', text: phase.reason } }
@@ -407,6 +410,8 @@ export function runNowView(phase: RunNowPhase, live: boolean): RunNowView {
 
 /** How long "Started" stays when the new run has not shown up yet. */
 export const STARTED_MS = 6000
+/** "Queued" waits out a whole manager turn (its 30-minute limit) before it gives up on the run showing. */
+export const QUEUED_MS = 30 * 60_000
 /** Server and browser clocks: a run stamped this much before the click still counts as its run. */
 const MANUAL_SLACK_MS = 5000
 

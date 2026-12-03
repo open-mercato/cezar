@@ -851,8 +851,16 @@ export type ManagerActionDecisionInput = z.infer<typeof managerActionDecisionInp
 
 export const managerOkResponseSchema = z.object({ ok: z.literal(true) });
 
-/** `POST /workspace/managers/:id/jobs/:jobId/run` (Run now): queued behind the current turn. 404 unknown job; 409 `{ error }` already running or manager inactive. */
-export const managerJobRunResponseSchema = managerOkResponseSchema;
+/** Run now's query: `turn`, the agent turn asking (`cez-manager job run`); absent, the cockpit. */
+export const managerJobRunQuerySchema = z.object({ turn: managerTurnKindSchema.optional() });
+export type ManagerJobRunQuery = z.infer<typeof managerJobRunQuerySchema>;
+
+/**
+ * `POST /workspace/managers/:id/jobs/:jobId/run` (Run now). `queued`: it waits behind another turn (a chat,
+ * a watch check) rather than running now. 403 from a job or watch turn; 404 unknown job; 409 `{ error }`
+ * already running, manager inactive, or a paused job asked for by the agent.
+ */
+export const managerJobRunResponseSchema = z.object({ ok: z.literal(true), queued: z.boolean() });
 export type ManagerJobRunResponse = z.infer<typeof managerJobRunResponseSchema>;
 
 /** `POST /workspace/managers/activity`: deactivate or reactivate every manager at once. */
@@ -1004,7 +1012,7 @@ export type ManagerTaskEffort = z.infer<typeof managerTaskEffortSchema>;
 /** Which goal a task the manager starts or follows joins: by default the goal chat the turn replies in. */
 const goalFilingFields = {
   /** File it under this goal of the workspace instead. */
-  goalId: boundedId.optional(),
+  goalId: splitGoalId.optional(),
   /** File it under no goal, even in a goal chat. */
   noGoal: z.boolean().optional(),
   /** In a goal chat turn on the user's message, the approved split card or answered question that lets `goalId`/`noGoal` move it. */
@@ -1092,7 +1100,7 @@ export type ManagerFollowTaskResponse = z.infer<typeof managerFollowTaskResponse
 
 /** `cez manager goal link|unlink`: files a task under a goal (moving it from any other) or takes it out. */
 export const managerGoalTaskInputSchema = z.object({
-  goalId: boundedId,
+  goalId: splitGoalId,
   projectId: boundedId,
   runId: boundedId,
   unlink: z.boolean().optional(),
