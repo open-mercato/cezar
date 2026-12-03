@@ -110,6 +110,14 @@ export function testRunnerKind(command: string, readScript: (name: string) => st
   return body && !SHELL_CONTROL.test(body) && !PASS_WITH_NO_TESTS.test(body) ? runnerKind(body) : undefined;
 }
 
+/** `npm test`'s runner when its script is ONE direct vitest or jest command, by the same rule as
+ *  `testRunnerKind`: `"vitest run && playwright test"` is no runner, so nothing is appended to it. */
+export function npmTestRunner(readScript: (name: string) => string | undefined): 'vitest' | 'jest' | undefined {
+  if (testRunnerKind('npm test', readScript) !== 'js') return undefined;
+  const body = readScript('test') ?? '';
+  return /\bvitest\b/.test(body) ? 'vitest' : /\bjest\b/.test(body) ? 'jest' : undefined;
+}
+
 export function directTestRunner(command: string, readScript: (name: string) => string | undefined): boolean {
   return testRunnerKind(command, readScript) !== undefined;
 }

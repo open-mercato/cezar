@@ -103,6 +103,7 @@ import {
   worktreeChangedFiles,
   worktreeChangedPaths,
   worktreeDiff,
+  worktreeDiffBase,
   worktreeShortstat,
 } from '../git-worktree.ts';
 import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
@@ -114,7 +115,7 @@ import { loadWorkflows, newerCatalogWorkflow } from './load.ts';
 import type { QueuedMessage, RunRecord, RunStore, StepState } from '../runs/store.ts';
 import { switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch } from '../runs/agent-selection.ts';
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
-import { instructionsConcernChecks, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
+import { instructionsConcernChecks, npmTestRunner, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
 import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
 import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead } from './pr-checkout.ts';
 import { artifactsPromptPart, scanArtifacts, watchArtifacts } from '../runs/artifacts.ts';
@@ -11664,7 +11665,7 @@ export class RunManager {
       if (name === 'CEZ_PROJECT_ID' && !this.projectId) continue;
       delete base[name];
     }
-    return { ...base, ...resolved.values, ...(await this.checkContextEnv(runId, state, step.id)) };
+    return { ...base, ...resolved.values, ...(await this.checkContextEnv(runId, state, step.id, step.command)) };
   }
 
   /**
@@ -11674,7 +11675,7 @@ export class RunManager {
    * says. `CEZ_SHARED_CACHE_DIR` is one directory per project, shared by its tasks, so a
    * replay cache recorded in one worktree is warm in the next.
    */
-  private async checkContextEnv(runId: string, state: ActiveRun, stepId: string): Promise<Record<string, string>> {
+  private async checkContextEnv(runId: string, state: ActiveRun, stepId: string, command?: string): Promise<Record<string, string>> {
     const run = this.store.getRun(runId);
     const context: Record<string, string> = {
       CEZ_RUN_ID: runId,
@@ -11692,6 +11693,16 @@ export class RunManager {
     }
     if (run?.branch) context.CEZ_BRANCH = run.branch;
     if (run?.baseBranch) context.CEZ_BASE = run.baseBranch;
+    // The built-in Run tests check (templates.ts): the task's own diff anchor and `npm test`'s runner,
+    // by the same rules as the Changes tab and check rewrites. Only for a check that reads them.
+    if (command?.includes('CEZ_DIFF_BASE') && run?.baseBranch) {
+      const diffBase = await worktreeDiffBase(state.cwd, run.baseBranch, { taskBranch: run.branch, runStartedAt: run.startedAt }).catch(() => null);
+      if (diffBase) context.CEZ_DIFF_BASE = diffBase;
+    }
+    if (command?.includes('CEZ_TEST_RUNNER')) {
+      const runner = npmTestRunner(packageScriptReader(state.cwd));
+      if (runner) context.CEZ_TEST_RUNNER = runner;
+    }
     const github = run?.automation ? parseGithubItemUrl(run.automation.githubUrl) : undefined;
     if (github && run?.automation) {
       context.CEZ_GITHUB_REPO = github.repo;
@@ -11836,6 +11847,8 @@ export const CHECK_CONTEXT_VARS = [
   'CEZ_WORKTREE',
   'CEZ_BRANCH',
   'CEZ_BASE',
+  'CEZ_DIFF_BASE',
+  'CEZ_TEST_RUNNER',
   'CEZ_STEP_ID',
   'CEZ_ATTEMPT',
   'CEZ_TEST_COMMAND_FILE',

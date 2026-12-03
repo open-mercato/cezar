@@ -23,9 +23,11 @@ import type { WorkflowDef } from './types.ts';
  * edit the tests, so the check prints it first and `implement-review-pr`'s gate shows it
  * (`recordedTests`). cezar clears it at every agent round (`clearTestCommandRecord`), so a stale
  * narrow command never outlives its round.
- * No record: when `npm test` is vitest or jest and the fork point (`$CEZ_BASE`) resolves, the tests
- * related to the diff since it (`--changed` / `--changedSince`); otherwise the whole suite, queued
- * behind `cez heavy` so parallel tasks of one repo never run it at once (`heavy-cli.ts`).
+ * No record: when `npm test` is one vitest or jest command (`$CEZ_TEST_RUNNER`, `npmTestRunner`) and the
+ * task's diff base resolves (`$CEZ_DIFF_BASE`, `resolveTaskDiffBase`), the tests related to that diff
+ * (`--changed` / `--changedSince`). When none relate (a docs or fixture change), or there is no such
+ * mapping, the whole suite, queued behind `cez heavy` so parallel tasks of one repo never run it at
+ * once (`heavy-cli.ts`); plain `npm test` when `$CEZ_BIN` cannot load (`heavy --probe`).
  * Sourced in a subshell of the outer `bash -lc`, so profile functions such as nvm are there and the
  * profile is loaded once, never under errexit; `-eo pipefail` then makes a failing line or a failing
  * stage of `… | tail` fail the check.
@@ -36,15 +38,17 @@ export const RELATED_TESTS_COMMAND =
   'echo "Related-tests command recorded by the agent ($f):"; sed \'s/^/  | /\' "$f"; echo; ' +
   '( set -eo pipefail; . "$f" ); ' +
   'else echo \'No related-tests command recorded in $CEZ_TEST_COMMAND_FILE.\'; ' +
-  'b="${CEZ_BASE:-}"; mb=""; ' +
-  'if [ -n "$b" ]; then mb="$(git merge-base HEAD "origin/$b" 2>/dev/null || git merge-base HEAD "$b" 2>/dev/null || true)"; fi; ' +
-  't="$(grep -E \'"test"[[:space:]]*:\' package.json 2>/dev/null || true)"; ' +
-  'if [ -n "$mb" ] && printf %s "$t" | grep -q vitest; then ' +
-  'echo "Running the tests related to the diff since $mb (vitest --changed)."; npm test -- --changed "$mb" --passWithNoTests; ' +
-  'elif [ -n "$mb" ] && printf %s "$t" | grep -q jest; then ' +
-  'echo "Running the tests related to the diff since $mb (jest --changedSince)."; npm test -- --changedSince="$mb" --passWithNoTests; ' +
-  'else echo \'No related-tests mapping for this project: running the whole suite (npm test).\'; ' +
-  'if [ -n "${CEZ_BIN:-}" ]; then node "$CEZ_BIN" heavy test -- npm test; else npm test; fi; fi; fi';
+  'full() { echo "$1"; ' +
+  'if [ -n "${CEZ_BIN:-}" ] && node "$CEZ_BIN" heavy --probe >/dev/null 2>&1; then node "$CEZ_BIN" heavy test -- "npm test"; else npm test; fi; }; ' +
+  'mb="${CEZ_DIFF_BASE:-}"; r="${CEZ_TEST_RUNNER:-}"; ' +
+  'if [ -n "$mb" ] && { [ "$r" = vitest ] || [ "$r" = jest ]; }; then ' +
+  'if [ "$r" = vitest ]; then echo "Running the tests related to the diff since $mb (vitest --changed)."; set -- --changed "$mb"; ' +
+  'else echo "Running the tests related to the diff since $mb (jest --changedSince)."; set -- "--changedSince=$mb"; fi; ' +
+  'o="$(mktemp)"; ( set -o pipefail; npm test -- "$@" --passWithNoTests 2>&1 | tee "$o" ); s=$?; ' +
+  'if [ "$s" -eq 0 ] && grep -qE \'No test files found|No tests found\' "$o"; then rm -f "$o"; ' +
+  'full "0 tests ran: none relate to the diff since $mb. Running the whole suite instead (npm test)."; ' +
+  'else rm -f "$o"; ( exit "$s" ); fi; ' +
+  'else full \'No related-tests mapping for this project: running the whole suite (npm test).\'; fi; fi';
 
 export const RECORD_TESTS_PROMPT =
   'Run only the tests related to your change. When you are done, write the shell command that runs them ' +

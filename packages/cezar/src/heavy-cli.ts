@@ -123,6 +123,8 @@ export async function runHeavyCommand(args: string[], options: HeavyOptions = {}
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now(),
   };
+  // `cez heavy --probe`: exits 0 when this entrypoint loads, so a check can fall back to a plain run.
+  if (args[0] === '--probe') return 0;
   const kind = args[0] as HeavyKind;
   const dash = args.indexOf('--');
   const command = dash >= 0 ? args.slice(dash + 1) : args.slice(1);

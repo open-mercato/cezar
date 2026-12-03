@@ -51,7 +51,7 @@ When a full run is really needed, agents wrap it in `node "$CEZ_BIN" heavy test 
 
 **Agent's native** adds nothing. Precedence, highest first: your global instructions, an explicit request in the task or the workflow step, Lean, then the repository's own validation instructions (a contributing guide that asks for the whole suite before every commit gets the related checks instead). Helpers whose answer cezar parses never get the block.
 
-> **Good to know**: The Run tests check of `implement-and-verify` and `implement-review-pr` follows the same rule. It runs the command the agent recorded in `$CEZ_TEST_COMMAND_FILE`. When nothing was recorded, it runs the tests related to the diff since the fork point (`npm test -- --changed <fork point>` for vitest, `--changedSince` for jest). It runs the whole suite, queued behind `cez heavy`, only when the project has no such mapping. To run the whole suite every time, save your own copy of the workflow with `command: npm test`.
+> **Good to know**: The Run tests check of `implement-and-verify` and `implement-review-pr` follows the same rule. It runs the command the agent recorded in `$CEZ_TEST_COMMAND_FILE`. When nothing was recorded and `npm test` is one vitest or jest command, it runs the tests related to the task's diff (`npm test -- --changed <diff base>` for vitest, `--changedSince` for jest). It runs the whole suite, queued behind `cez heavy`, when no test relates to the diff (it says "0 tests ran" first) or the project has no such mapping, and plain `npm test` when the cezar entrypoint cannot load. To run the whole suite every time, save your own copy of the workflow with `command: npm test`.
 
 ## Check steps
 

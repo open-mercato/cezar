@@ -912,6 +912,20 @@ export async function syncWithBase(
   return { result: 'failed', error: (merge.stderr || merge.stdout).trim().split('\n')[0] || 'git merge failed' };
 }
 
+/** The commit this task's diff is measured from (`resolveTaskDiffBase`), so the Run tests check
+ *  relates tests to the same diff the Changes tab shows. Null when unsafe, unresolved, or only `HEAD`. */
+export async function worktreeDiffBase(
+  worktreePath: string,
+  baseBranch: string,
+  opts: { taskBranch?: string; runStartedAt?: string } = {},
+): Promise<string | null> {
+  if (!isSafeGitRef(baseBranch)) return null;
+  const { base } = await resolveTaskDiffBase((args) => git(worktreePath, args), baseBranch, opts);
+  if (base === 'HEAD') return null;
+  const sha = await git(worktreePath, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
+  return sha.ok && sha.stdout.trim() ? sha.stdout.trim() : null;
+}
+
 /** Paths this task changed vs its base — the SAME anchor `worktreeShortstat` uses (#751), so an
  *  `if` node's "paths changed" and the task's diff numbers never disagree. Null on git failure. */
 export async function worktreeChangedFiles(

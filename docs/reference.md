@@ -440,9 +440,11 @@ and a value inherited from the server's own environment is replaced:
 | `CEZ_WORKTREE` | absolute path of the task's worktree (the check's cwd) |
 | `CEZ_BRANCH` | the run's branch |
 | `CEZ_BASE` | the recorded fork point |
+| `CEZ_DIFF_BASE` | the commit the task's diff is measured from (the Changes tab's anchor); only for a check whose command names it |
+| `CEZ_TEST_RUNNER` | `vitest` or `jest` when `npm test` is one such command; only for a check whose command names it |
 | `CEZ_STEP_ID` | this check step's id |
 | `CEZ_ATTEMPT` | 1-based attempt number of this check within the run |
-| `CEZ_TEST_COMMAND_FILE` | the file an agent records its related-tests command in (`.ai/cezar/artifacts/<runId>/.test-command`, set for agents too); the built-in Run tests check runs it, else the vitest/jest tests related to the diff since `CEZ_BASE`, else `npm test` through `cez heavy` |
+| `CEZ_TEST_COMMAND_FILE` | the file an agent records its related-tests command in (`.ai/cezar/artifacts/<runId>/.test-command`, set for agents too); the built-in Run tests check runs it, else the vitest/jest tests related to the diff since `CEZ_DIFF_BASE`, else (also when none relate) `npm test` through `cez heavy` |
 | `CEZ_BIN` | this cezar's own entrypoint, so a check can run `node "$CEZ_BIN" heavy test -- …` |
 | `CEZ_SHARED_CACHE_DIR` | `~/.cezar/cache/<projectId>` (`0700`), shared by the project's tasks — e.g. an e2e replay cache |
 | `CEZ_GITHUB_REPO`, `CEZ_GITHUB_NUMBER`, `CEZ_GITHUB_EVENT` | runs a GitHub automation launched only |

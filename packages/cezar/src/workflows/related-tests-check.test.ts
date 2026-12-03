@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { worktreeDiffBase } from '../git-worktree.ts';
+import { npmTestRunner, packageScriptReader } from './check-instructions.ts';
 import { spawnCheck } from './check-process.ts';
 import { BUILT_IN_GRAPH_WORKFLOWS, IMPLEMENT_AND_VERIFY, IMPLEMENT_REVIEW_PR, RELATED_TESTS_COMMAND } from './templates.ts';
 
@@ -90,10 +92,35 @@ describe('built-in related-tests check', () => {
       git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'work');
       return base;
     };
+    /** A `$CEZ_BIN` stand-in: logs the `heavy` call, then runs its one-string command. */
+    const fakeBin = () => {
+      const bin = join(dir, 'fake-cez.mjs');
+      writeFileSync(bin, [
+        "import { spawnSync } from 'node:child_process';",
+        "const args = process.argv.slice(2);",
+        "if (args[1] === '--probe') process.exit(0);",
+        "console.log('HEAVY ' + JSON.stringify(args));",
+        "process.exit(spawnSync(args[args.length - 1], { shell: true, stdio: 'inherit' }).status ?? 1);",
+      ].join('\n'));
+      return bin;
+    };
+
+    it('anchors at the task diff base cezar resolves, and finds no runner in a compound test script', async () => {
+      const base = repoWith('vitest run && playwright test');
+      expect(await worktreeDiffBase(dir, 'main', { taskBranch: 'task' })).toBe(base);
+      expect(npmTestRunner(packageScriptReader(dir))).toBeUndefined();
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }));
+      expect(npmTestRunner(packageScriptReader(dir))).toBe('vitest');
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'jest --ci' } }));
+      expect(npmTestRunner(packageScriptReader(dir))).toBe('jest');
+      // A one-line package.json no longer matches on any mention of a runner.
+      writeFileSync(join(dir, 'package.json'), '{"scripts":{"test":"node --test","lint":"eslint && vitest"}}');
+      expect(npmTestRunner(packageScriptReader(dir))).toBeUndefined();
+    }, 20_000);
 
     it('runs only the tests vitest relates to the diff since the fork point', async () => {
       const base = repoWith('echo vitest-run');
-      const { code, output } = await runCheck({ CEZ_BASE: 'main' });
+      const { code, output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest' });
       expect(code).toBe(0);
       expect(output).toContain(`vitest-run --changed ${base} --passWithNoTests`);
       expect(output).not.toContain('whole suite');
@@ -101,18 +128,40 @@ describe('built-in related-tests check', () => {
 
     it('uses jest --changedSince for a jest project', async () => {
       const base = repoWith('echo jest-run');
-      const { output } = await runCheck({ CEZ_BASE: 'main' });
+      const { output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'jest' });
       expect(output).toContain(`jest-run --changedSince=${base} --passWithNoTests`);
     }, 20_000);
 
-    it('runs the whole suite for a runner it cannot map, or without a fork point', async () => {
-      repoWith('echo WHOLE-SUITE');
-      expect((await runCheck({ CEZ_BASE: 'main' })).output).toContain('WHOLE-SUITE');
-      rmSync(join(dir, '.git'), { recursive: true, force: true });
-      repoWith('echo vitest-WHOLE-SUITE');
-      const { output } = await runCheck({});
+    it('fails when the related tests fail', async () => {
+      const base = repoWith('exit 4');
+      expect((await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest' })).code).not.toBe(0);
+    }, 20_000);
+
+    it('runs the whole suite through heavy when no test relates to the diff', async () => {
+      const base = repoWith('echo "No test files found, exiting with code 0"; echo WHOLE-SUITE-$npm_config_argv');
+      const { code, output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest', CEZ_BIN: fakeBin() });
+      expect(code).toBe(0);
+      expect(output).toContain(`0 tests ran: none relate to the diff since ${base}. Running the whole suite instead (npm test).`);
+      expect(output).toContain('HEAVY ["heavy","test","--","npm test"]');
+    }, 20_000);
+
+    it('runs the whole suite through heavy for a runner it cannot map, or without a diff base', async () => {
+      const base = repoWith('echo WHOLE-SUITE');
+      const mapped = await runCheck({ CEZ_DIFF_BASE: base, CEZ_BIN: fakeBin() });
+      expect(mapped.output).toContain('No related-tests mapping for this project');
+      expect(mapped.output).toContain('HEAVY ["heavy","test","--","npm test"]');
+      expect(mapped.output).toContain('WHOLE-SUITE');
+      const { output } = await runCheck({ CEZ_TEST_RUNNER: 'vitest' });
       expect(output).toContain('running the whole suite');
       expect(output).not.toContain('--changed');
+    }, 20_000);
+
+    it('falls back to plain npm test when $CEZ_BIN cannot load', async () => {
+      repoWith('echo WHOLE-SUITE');
+      const { code, output } = await runCheck({ CEZ_BIN: join(dir, 'missing-entry.ts') });
+      expect(code).toBe(0);
+      expect(output).toContain('WHOLE-SUITE');
+      expect(output).not.toContain('HEAVY');
     }, 20_000);
   });
 
