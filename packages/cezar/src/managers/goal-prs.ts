@@ -133,9 +133,23 @@ function verifiedBranchPrs(run: RunRecord, source?: GoalProjectPrs): GithubBranc
     : undefined;
 }
 
-export function ownedGoalPrs(run: RunRecord, source?: GoalProjectPrs): GoalRunPr[] {
+export function ownedGoalPrs(run: RunRecord, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>): GoalRunPr[] {
   const verified = verifiedBranchPrs(run, source);
-  if (!verified) return storedPrs(run, source, true).sort((a, b) => prRank(a) - prRank(b));
+  if (!verified) {
+    let candidates = storedPrs(run, source, true);
+    // Older runs can carry the parent's PR in pullRequestUrl. A verified child head wins;
+    // when it is unavailable, compare against the ancestors' own PRs, not their mentions.
+    let parentId = run.dispatch?.parentRunId;
+    for (let depth = 1; candidates.length && parentId && depth < 8; depth += 1) {
+      const parent = runs?.get(parentId);
+      if (!parent || parent.id === run.id) break;
+      const parentPrs = ownedGoalPrs(parent, source);
+      candidates = candidates.filter((pr) => !parentPrs.some((parentPr) =>
+        pr.number === parentPr.number && (!pr.url || !parentPr.url || pr.url === parentPr.url)));
+      parentId = parent.dispatch?.parentRunId;
+    }
+    return candidates.sort((a, b) => prRank(a) - prRank(b));
+  }
   return verified
     // An ended PR from before the run began can belong to a prior use of the same branch name.
     .map((pr) => ({ ...withPrStatus(run, source, pr), updatedAt: pr.updatedAt }))
@@ -156,8 +170,8 @@ export function goalTaskPr(run: RunRecord, source?: GoalProjectPrs): GoalRunPr |
 }
 
 /** Top-level legacy tasks may have a marker in place of a saved PR URL. Children inherit instead. */
-export function goalItemRunPrs(run: RunRecord, source?: GoalProjectPrs): GoalRunPr[] {
-  const owned = ownedGoalPrs(run, source);
+export function goalItemRunPrs(run: RunRecord, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>): GoalRunPr[] {
+  const owned = ownedGoalPrs(run, source, runs);
   if (
     verifiedBranchPrs(run, source) || owned.some((pr) => pr.status !== 'closed') ||
     run.dispatch?.parentRunId || run.readOnly || run.prHead || /review/i.test(run.workflow)

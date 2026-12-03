@@ -31,7 +31,7 @@ import {
 } from '../automations/types.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { automaticChecklistItemTitle, goalItemWork, landsThroughParent, taskChecklistOutcome } from './goal-items.ts';
+import { automaticChecklistItemTitle, goalItemWork, taskChecklistOutcome } from './goal-items.ts';
 import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 
@@ -696,14 +696,16 @@ export function resolveGoalTasks(
 /**
  * When a task's work landed, or undefined: its own PR merged, an in-place run landed, or it
  * settled done without opening a PR of its own (a task on an existing PR pushes that PR's branch).
- * A task that opened a PR lands only when that PR merges.
+ * A task that opened a PR lands only when that PR merges. A child without its own PR
+ * needs explicit landing evidence (`fixedIn` on the item or an in-place landing on the run).
  */
-export function taskWorkLandedAt(run: RunRecord, source?: GoalProjectPrs): string | undefined {
-  const owned = ownedGoalPrs(run, source)[0];
+export function taskWorkLandedAt(run: RunRecord, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>): string | undefined {
+  const owned = ownedGoalPrs(run, source, runs)[0];
   if (owned) return owned.status === 'merged' ? owned.endedAt : undefined;
+  if (run.landing?.status === 'landed') return run.landing.at;
+  if (run.dispatch?.parentRunId) return undefined;
   const pr = goalTaskPr(run, source);
   if (run.prEnded?.state === 'merged' && (!pr || (pr.number === run.prEnded.number && pr.status === 'merged'))) return run.prEnded.at;
-  if (run.landing?.status === 'landed') return run.landing.at;
   if (deriveTaskState(run) !== 'done') return undefined;
   if (run.pullRequestUrl || run.prRefs?.some((ref) => ref.origin === 'created')) return undefined;
   return run.finishedAt ?? lastActivityAt(run);
@@ -726,10 +728,10 @@ export function withLandedChecklist(
       return { ...item, done: true, doneAt: item.fixedIn.at, doneBy: 'landed' as const };
     }
     if (!item.task) return item;
-    const run = runsByProject.get(item.task.projectId)?.get(item.task.runId);
-    // A dispatched child lands through its parent's branch (`fixedIn`), never by settling.
+    const runs = runsByProject.get(item.task.projectId);
+    const run = runs?.get(item.task.runId);
     const source = context?.get(item.task.projectId);
-    const at = run && !landsThroughParent(run, source) ? taskWorkLandedAt(run, source) : undefined;
+    const at = run && taskWorkLandedAt(run, source, runs);
     if (!at) return item;
     return { ...item, done: true, doneAt: at, doneBy: 'landed' as const };
   });

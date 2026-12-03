@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { AutomationDefinition, Goal, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
+import type { AutomationDefinition, Goal, GoalChecklistUserItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, resolveGoalTasks, summarizeGoal, taskWorkLandedAt, withLandedChecklist } from './routines.ts';
 
@@ -328,6 +328,33 @@ describe('a checklist item ticks itself when its task lands', () => {
 });
 
 describe('a child-linked item follows the child, not the lead', () => {
+  it('keeps saved ticks, respects reopen, and accepts an explicit in-place landing', () => {
+    const at = '2026-12-01T12:00:00.000Z';
+    const parent = makeRun({ id: 'lead', status: 'running', pullRequestUrl: 'https://github.com/o/r/pull/7' });
+    const dispatch = { rootRunId: parent.id, parentRunId: parent.id };
+    const child = makeRun({ id: 'child', dispatch });
+    const landed = makeRun({ id: 'landed', status: 'waiting', dispatch, landing: { status: 'landed', at } });
+    const runs = new Map([['p1', new Map([parent, child, landed].map((r) => [r.id, r]))]]);
+    const entry = (id: string, runId: string, fields: Partial<GoalChecklistUserItem> = {}): GoalChecklistUserItem => ({
+      id, title: id, done: false, task: { projectId: 'p1', runId }, ...fields,
+    });
+    const manager = entry('manager', parent.id, { done: true, doneBy: 'manager', doneAt: at });
+    const stored = entry('stored', parent.id, { done: true, doneBy: 'landed', doneAt: at });
+    const fixedIn = { at, sha: 'abc1234' };
+    const reopened = entry('reopened', landed.id, { reopened: true });
+    const goal = makeGoal({ checklist: { mine: [
+      manager, stored, reopened, entry('fixed', child.id, { fixedIn }), entry('in-place', landed.id),
+      entry('lead-open', parent.id), entry('child-open', child.id),
+    ] } });
+
+    expect(withLandedChecklist(goal, runs).checklist?.mine).toEqual([
+      manager, stored, reopened,
+      entry('fixed', child.id, { fixedIn, done: true, doneAt: at, doneBy: 'landed' }),
+      entry('in-place', landed.id, { done: true, doneAt: at, doneBy: 'landed' }),
+      entry('lead-open', parent.id), entry('child-open', child.id),
+    ]);
+  });
+
   it('does not tick when the lead or the child settles, ticks once the child is fixed in its parent', () => {
     const goal = {
       id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
