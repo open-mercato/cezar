@@ -49,7 +49,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
   });
 
   /** `null` leaves the tag out, as a cezar older than the tags did. */
-  type Owner = { home?: string | null; pid?: number | null; start?: string | null; orphan?: boolean };
+  type Owner = { home?: string | null; pid?: number | null; start?: string | null; orphan?: boolean; args?: string[] };
   const LEFTOVER = ['-e', 'setTimeout(() => {}, 1e8)', MARKER];
   const SYNTHETIC_VALUE = 'cez-test-env-canary';
   /** Default owner: this home, started by a cezar process that is gone — a restart. */
@@ -63,13 +63,13 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     if (owner.start != null) env.CEZ_INSTANCE_START = owner.start;
     if (owner.orphan) {
       // An intermediate that exits at once: the leftover is re-parented, as when cezar dies.
-      const script = `require('child_process').spawn(process.execPath, ${JSON.stringify(LEFTOVER)}, { detached: true, stdio: 'ignore' }).unref()`;
+      const script = `require('child_process').spawn(process.execPath, ${JSON.stringify([...LEFTOVER, ...(owner.args ?? [])])}, { detached: true, stdio: 'ignore' }).unref()`;
       const mid = spawn(process.execPath, ['-e', script], { env, stdio: 'ignore' });
       await new Promise((r) => mid.once('exit', r));
     } else {
       // `detached` is a `setsid()` on its own; Linux re-parents through the `setsid` binary as in the issue.
       // Node, not `sleep`: macOS `ps -E` hides the environment of SIP platform binaries.
-      const leftover = [process.execPath, ...LEFTOVER];
+      const leftover = [process.execPath, ...LEFTOVER, ...(owner.args ?? [])];
       const [cmd, ...args] = process.platform === 'linux' && home !== null ? ['setsid', ...leftover] : leftover;
       spawn(cmd!, args, { argv0: 'cez-test-node', env, detached: true, stdio: 'ignore' }).unref();
     }
@@ -128,6 +128,18 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     const events = readFileSync(join(dataRoot, '.ai/cezar/runs', `${settled}.ndjson`), 'utf8');
     expect(events.includes('CEZ_TEST_CREDENTIAL')).toBe(false);
     expect(events.includes(SYNTHETIC_VALUE)).toBe(false);
+  });
+
+  it('masks a secret the leftover’s own argv carries before it reaches the timeline', async () => {
+    const settled = makeRun('done');
+    await leave(settled, { args: ['SYNTH_TOKEN=sk-synthetic-argv-456', '--api-key', 'sk-synthetic-argv-789'] });
+
+    await manager().recover();
+
+    expect(lifecycle(settled)).toContainEqual(expect.stringContaining('SYNTH_TOKEN=[redacted] --api-key [redacted]'));
+    const events = readFileSync(join(dataRoot, '.ai/cezar/runs', `${settled}.ndjson`), 'utf8');
+    expect(events).not.toContain('sk-synthetic-argv-456');
+    expect(events).not.toContain('sk-synthetic-argv-789');
   });
 
   it('stops the previous process’s agent of a live run BEFORE resuming it, so two sessions never share a worktree', async () => {

@@ -14,6 +14,7 @@ import {
   takeRestartPredecessor,
   ppidFromStat,
   reapTaskProcesses,
+  redactCommand,
   taskIdFromEnviron,
   taskProcessReapEnabled,
   taskProcessTags,
@@ -62,6 +63,13 @@ describe('task-processes parsers', () => {
     );
     expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '', ppid: 1 }]);
     expect(parents.get(102)).toBe(101);
+  });
+
+  it('masks secret-looking values an argv carries itself', () => {
+    expect(redactCommand('bash -c FAKE_API_KEY=sk-synthetic-1 run')).toBe('bash -c FAKE_API_KEY=[redacted] run');
+    expect(redactCommand('tool --api-token sk-synthetic-2 --verbose')).toBe('tool --api-token [redacted] --verbose');
+    expect(redactCommand('tool --password=hunter2 x')).toBe('tool --password=[redacted] x');
+    expect(redactCommand('node -e setTimeout(()=>{},1e8) marker')).toBe('node -e setTimeout(()=>{},1e8) marker');
   });
 
   it('reads the home and instance tags from macOS ps -E rows', () => {

@@ -233,8 +233,18 @@ export function parsePsEnvOutput(text: string): { procs: TaskProcess[]; parents:
   return { procs, parents };
 }
 
+const SECRET_NAME = '[\\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|credential|auth|cookie|session)[\\w.-]*';
+/** `NAME=value` or `--name value` whose name looks secret: an argv may carry one itself. */
+const SECRET_ASSIGNMENT = new RegExp(`(^|\\s)(-{0,2}${SECRET_NAME})=\\S+`, 'gi');
+const SECRET_FLAG = new RegExp(`(^|\\s)(--?${SECRET_NAME})\\s+(?!-)\\S+`, 'gi');
+
+/** Mask secret-looking values in a command line before it is noted anywhere (safety net). */
+export function redactCommand(command: string): string {
+  return command.replace(SECRET_ASSIGNMENT, '$1$2=[redacted]').replace(SECRET_FLAG, '$1$2 [redacted]');
+}
+
 function capCommand(command: string): string {
-  const trimmed = command.trim();
+  const trimmed = redactCommand(command.trim());
   return trimmed.length > 120 ? `${trimmed.slice(0, 119)}…` : trimmed;
 }
 
