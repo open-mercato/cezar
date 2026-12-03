@@ -1451,9 +1451,13 @@ fn channel_tag(channel: Option<&str>) -> Option<&'static str> {
 // ---- process -------------------------------------------------------------------------------
 
 /// The restart marker for a sidecar replacing an exited one: cezar verifies it against
-/// `CEZ_SUPERVISOR_PID` and a free pid before adopting that sidecar's leftovers.
-fn restart_env(predecessor: Option<u32>) -> Vec<(&'static str, String)> {
-    predecessor.map(|pid| vec![("CEZ_RESTARTED_FROM", pid.to_string())]).unwrap_or_default()
+/// `CEZ_SUPERVISOR_PID` and a free pid before adopting that sidecar's leftovers. Without one,
+/// a marker inherited from the launching shell is removed, never passed through.
+fn apply_restart_env(command: &mut Command, predecessor: Option<u32>) {
+    match predecessor {
+        Some(pid) => command.env("CEZ_RESTARTED_FROM", pid.to_string()),
+        None => command.env_remove("CEZ_RESTARTED_FROM"),
+    };
 }
 
 fn spawn_sidecar(
@@ -1477,9 +1481,7 @@ fn spawn_sidecar(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (key, value) in restart_env(predecessor) {
-        command.env(key, value);
-    }
+    apply_restart_env(&mut command, predecessor);
     // Its own process group: a group signal from anything the cockpit starts (a task's test
     // suite run as a check step SIGKILLed the shell's group twice on 2026-11-25) reaches the
     // cockpit's tree, never this shell, which then shows what happened.
@@ -2564,8 +2566,15 @@ mod tests {
 
     #[test]
     fn marks_only_a_sidecar_that_replaces_an_exited_one() {
-        assert!(restart_env(None).is_empty());
-        assert_eq!(restart_env(Some(4242)), vec![("CEZ_RESTARTED_FROM", "4242".to_string())]);
+        let marker = |predecessor| {
+            let mut command = Command::new("node");
+            apply_restart_env(&mut command, predecessor);
+            command.get_envs().map(|(key, value)| (key.to_owned(), value.map(|v| v.to_owned()))).collect::<Vec<_>>()
+        };
+        let key = std::ffi::OsString::from("CEZ_RESTARTED_FROM");
+        assert_eq!(marker(Some(4242)), vec![(key.clone(), Some(std::ffi::OsString::from("4242")))]);
+        // No predecessor: an inherited marker is explicitly removed, not passed through.
+        assert_eq!(marker(None), vec![(key, None)]);
     }
 
     fn url(raw: &str) -> url::Url {
