@@ -215,6 +215,53 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((routines.body.routines as Array<{ id: string }>).map((r) => r.id)).toEqual(['job:j1']);
   });
 
+  it('adds checklist items linked to a task and the message that raised them, ticks and removes them', async () => {
+    const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const raised = goalsStore.appendUserMessage('m1', goal.id, 'The drafts card blocks the goal view', '2026-12-01T10:01:00Z');
+    const base = `/workspace/managers/m1/goals/${goal.id}/items`;
+
+    const added = await jsonReq(base, { method: 'POST', body: { title: 'Drafts card blocks the view', task: { projectId: 'p1', runId: 'r1' }, fromMessageId: 'last', addedBy: 'manager' } });
+    expect(added.status).toBe(201);
+    const item = added.body.item as { id: string; done: boolean; fromMessageId?: string; task?: unknown };
+    expect(item).toMatchObject({ done: false, fromMessageId: raised.id, task: { projectId: 'p1', runId: 'r1' } });
+    expect((added.body.goal as { checklist?: { mine?: unknown[] } }).checklist?.mine).toHaveLength(1);
+
+    expect((await jsonReq(base, { method: 'POST', body: { title: 'x', task: { projectId: 'p1', runId: 'nope' } } })).status).toBe(400);
+    expect((await jsonReq(base, { method: 'POST', body: { title: 'x', fromMessageId: 'not-a-message' } })).status).toBe(400);
+    expect((await jsonReq('/workspace/managers/m1/goals/no-goal/items', { method: 'POST', body: { title: 'x' } })).status).toBe(404);
+
+    const ticked = await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: true, by: 'manager' } });
+    expect(ticked.status).toBe(200);
+    expect(ticked.body.item).toMatchObject({ done: true, doneBy: 'manager' });
+    expect((await jsonReq(`${base}/item-missing`, { method: 'PATCH', body: { done: true } })).status).toBe(404);
+
+    const removed = await jsonReq(`${base}/${item.id}`, { method: 'DELETE' });
+    expect(removed.status).toBe(200);
+    expect((removed.body.goal as { checklist?: { mine?: unknown[] } }).checklist?.mine).toEqual([]);
+    expect((await jsonReq(`${base}/${item.id}`, { method: 'DELETE' })).status).toBe(404);
+  });
+
+  it('reads an item done once its linked task landed, until the user unticks it', async () => {
+    const runs = [{ id: 'fix', title: 'Fix drafts', task: 't', workflow: 'quick-task', status: 'done', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-12-01T09:00:00.000Z', finishedAt: '2026-12-01T09:30:00.000Z' }] as RunRecord[];
+    app = goalsRoutinesRoutes({
+      requireManagers: async (_c, next) => { await next(); },
+      managerStore,
+      goalsStore,
+      projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
+      setAutomationEnabled: async () => false,
+      now: () => new Date('2026-12-01T12:00:00.000Z'),
+    });
+    const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const base = `/workspace/managers/m1/goals/${goal.id}/items`;
+    const added = await jsonReq(base, { method: 'POST', body: { title: 'Drafts', task: { projectId: 'p1', runId: 'fix' } } });
+    expect(added.body.item).toMatchObject({ done: false });
+    const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
+    expect((detail.body.goal as { checklist: { mine: unknown[] } }).checklist.mine[0]).toMatchObject({ done: true, doneBy: 'landed', doneAt: '2026-12-01T09:30:00.000Z' });
+    const id = (added.body.item as { id: string }).id;
+    const reopened = await jsonReq(`${base}/${id}`, { method: 'PATCH', body: { done: false, by: 'user' } });
+    expect(reopened.body.item).toMatchObject({ done: false, reopened: true });
+  });
+
   it('refuses a link past the schema cap instead of writing a goal that no longer parses', async () => {
     const created = await jsonReq('/workspace/managers/m1/goals', { method: 'POST', body: { title: 'Full goal' } });
     const goalId = (created.body.goal as { id: string }).id;

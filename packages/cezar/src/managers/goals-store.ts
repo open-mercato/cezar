@@ -7,8 +7,10 @@ import {
   goalSchema,
   managerMessageSchema,
   routineIdOf,
+  type AddGoalChecklistItemInput,
   type CreateGoalInput,
   type Goal,
+  type GoalChecklistUserItem,
   type GoalHandedFrom,
   type GoalHandoff,
   type GoalRoutineRef,
@@ -18,6 +20,7 @@ import {
   type ManagerMessage,
   type ManagerMessagesResponse,
   type PutManagerMemoryInput,
+  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 } from '@open-mercato/cezar-contract';
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
@@ -64,6 +67,8 @@ function mergeGoalRow(row: GoalRow): Record<string, unknown> {
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
+export const GOAL_CHECKLIST_ITEMS_MAX = 100;
+export const GOAL_CHECKLIST_FULL = { error: `a goal holds at most ${GOAL_CHECKLIST_ITEMS_MAX} checklist items: remove a finished one first`, status: 409 } as const;
 
 function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
   const base = title
@@ -383,6 +388,102 @@ export class GoalsStore {
       });
     });
     return full ? GOAL_LINKS_FULL : target;
+  }
+
+  /** Adds a checklist item (`checklist.mine`), the user's or the manager's; refused past the schema cap. */
+  addChecklistItem(
+    managerId: string,
+    goalId: string,
+    input: AddGoalChecklistItemInput,
+    at: string,
+  ): { goal: Goal; item: GoalChecklistUserItem } | typeof GOAL_CHECKLIST_FULL | undefined {
+    let result: { goal: Goal; item: GoalChecklistUserItem } | undefined;
+    let full = false;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const mine = goal.checklist?.mine ?? [];
+        if (mine.length >= GOAL_CHECKLIST_ITEMS_MAX) {
+          full = true;
+          return goal;
+        }
+        const taken = new Set(mine.map((item) => item.id));
+        let id = `item-${randomBytes(3).toString('hex')}`;
+        while (taken.has(id)) id = `item-${randomBytes(3).toString('hex')}`;
+        const item: GoalChecklistUserItem = {
+          id,
+          title: input.title.trim(),
+          done: false,
+          ...(input.task ? { task: { projectId: input.task.projectId, runId: input.task.runId } } : {}),
+          ...(input.fromMessageId ? { fromMessageId: input.fromMessageId } : {}),
+          addedBy: input.addedBy ?? 'user',
+          addedAt: at,
+        };
+        result = { goal: { ...goal, checklist: { ...goal.checklist, mine: [...mine, item] }, updatedAt: at }, item };
+        return result.goal;
+      }),
+    );
+    return full ? GOAL_CHECKLIST_FULL : result;
+  }
+
+  /** Ticks, unticks, renames or (un)links one item; `null` when the goal has no such item. */
+  updateChecklistItem(
+    managerId: string,
+    goalId: string,
+    itemId: string,
+    input: UpdateGoalChecklistItemInput,
+    at: string,
+  ): { goal: Goal; item: GoalChecklistUserItem } | null | undefined {
+    let result: { goal: Goal; item: GoalChecklistUserItem } | null | undefined;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const mine = goal.checklist?.mine ?? [];
+        const current = mine.find((item) => item.id === itemId);
+        if (!current) {
+          result = null;
+          return goal;
+        }
+        const { task: _task, doneAt: _doneAt, doneBy: _doneBy, reopened: _reopened, ...base } = current;
+        const done = input.done ?? current.done;
+        const task = input.task === null ? undefined : input.task ?? current.task;
+        const item: GoalChecklistUserItem = {
+          ...base,
+          ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+          done,
+          ...(task ? { task } : {}),
+          ...(done
+            ? input.done === true
+              ? { doneAt: at, doneBy: input.by ?? 'user' }
+              : { ...(current.doneAt ? { doneAt: current.doneAt } : {}), ...(current.doneBy ? { doneBy: current.doneBy } : {}) }
+            : {}),
+          // Unticking an item its task's landed work ticked keeps it open; a new task starts over.
+          ...(!done && (input.done === false || (current.reopened && input.task === undefined)) ? { reopened: true as const } : {}),
+        };
+        const next = { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt: at };
+        result = { goal: next, item };
+        return next;
+      }),
+    );
+    return result;
+  }
+
+  /** Drops one item; `null` when the goal has no such item. */
+  removeChecklistItem(managerId: string, goalId: string, itemId: string, at: string): Goal | null | undefined {
+    let result: Goal | null | undefined;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const mine = goal.checklist?.mine ?? [];
+        if (!mine.some((item) => item.id === itemId)) {
+          result = null;
+          return goal;
+        }
+        result = { ...goal, checklist: { ...goal.checklist, mine: mine.filter((item) => item.id !== itemId) }, updatedAt: at };
+        return result;
+      }),
+    );
+    return result;
   }
 
   /** An approved handoff's two ends (#uc=handoff): `handoffs` on the asking goal, `handedFrom` on the new one. */

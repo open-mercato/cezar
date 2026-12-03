@@ -624,6 +624,38 @@ export function resolveGoalTasks(
   return entries.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
 }
 
+/**
+ * When a task's work landed, or undefined: its own PR merged, an in-place run landed, or it
+ * settled done without opening a PR of its own (a task on an existing PR pushes that PR's branch).
+ * A task that opened a PR lands only when that PR merges.
+ */
+export function taskWorkLandedAt(run: RunRecord): string | undefined {
+  if (run.prEnded?.state === 'merged') return run.prEnded.at;
+  if (run.landing?.status === 'landed') return run.landing.at;
+  if (deriveTaskState(run) !== 'done') return undefined;
+  if (run.pullRequestUrl || run.prRefs?.some((ref) => ref.origin === 'created')) return undefined;
+  return run.finishedAt ?? lastActivityAt(run);
+}
+
+/** Checklist items whose linked task landed read ticked (`doneBy: 'landed'`) unless the user reopened them. */
+export function withLandedChecklist(
+  goal: Goal,
+  runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
+): Goal {
+  const mine = goal.checklist?.mine;
+  if (!mine?.some((item) => item.task && !item.done && !item.reopened)) return goal;
+  let changed = false;
+  const next = mine.map((item) => {
+    if (!item.task || item.done || item.reopened) return item;
+    const run = runsByProject.get(item.task.projectId)?.get(item.task.runId);
+    const at = run ? taskWorkLandedAt(run) : undefined;
+    if (!at) return item;
+    changed = true;
+    return { ...item, done: true, doneAt: at, doneBy: 'landed' as const };
+  });
+  return changed ? { ...goal, checklist: { ...goal.checklist, mine: next } } : goal;
+}
+
 export function summarizeGoal(
   manager: Manager,
   goal: Goal,
@@ -640,7 +672,7 @@ export function summarizeGoal(
     else if (state === 'waiting_on_you') waitingTaskCount += 1;
   }
   return {
-    ...goal,
+    ...withLandedChecklist(goal, runsByProject),
     taskCount: goal.taskRefs.length,
     activeTaskCount,
     waitingTaskCount,

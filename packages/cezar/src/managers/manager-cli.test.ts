@@ -142,6 +142,51 @@ describe('cez manager', () => {
     expect(watch.errors.at(-1)).toContain('read-only');
   });
 
+  it('goal item add, link, done, remove and list keep a goal\'s checklist, defaulting to the goal chat\'s goal', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const runId = 'ab12cd34-0000-4000-8000-000000000001';
+    const tasks = [{ runId, title: 'Fix drafts', status: 'running', workflow: 'w', childCount: 0 }];
+    const item = { id: 'item-a1b2c3', title: 'Drafts card blocks the view', done: false, fromMessageId: 'msg-1' };
+    let mine: unknown[] = [item];
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      const method = init?.method ?? 'GET';
+      calls.push({ url: String(url), method, ...(body !== undefined ? { body } : {}) });
+      if (String(url).endsWith('/snapshot')) return Response.json({ ...snapshot, projects: [{ ...snapshot.projects[0], tasks }] });
+      if (String(url).endsWith('/goals')) return Response.json({ goals: [{ id: 'g1', title: 'Ship the new view', status: 'active', kind: 'once', taskCount: 0, checklist: { mine } }] });
+      if (method === 'POST') return Response.json({ goal: { id: 'g1' }, item: { ...item, ...(body.task ? { task: body.task } : {}) } }, { status: 201 });
+      if (method === 'PATCH') return Response.json({ goal: { id: 'g1' }, item: { ...item, ...(body.done ? { done: true, doneBy: 'manager' } : {}), ...(body.task ? { task: body.task } : {}) } });
+      return Response.json({ goal: { id: 'g1' } });
+    }) as typeof fetch;
+    const { run, logs, errors } = harness({ CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+    const items = 'http://x/api/v1/workspace/managers/m1/goals/g1/items';
+
+    expect(await run('goal', 'item', 'add', '--task', 'ab12cd34', '--from-message', 'msg-1', 'Drafts card blocks the view')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: items, method: 'POST', body: { title: 'Drafts card blocks the view', addedBy: 'manager', task: { projectId: 'alpha', runId }, fromMessageId: 'msg-1' } });
+    expect(logs.at(-1)).toContain(`added item-a1b2c3 to goal “Ship the new view” (g1): Drafts card blocks the view, linked to [[task:alpha/${runId}]]; it ticks itself when that task's work lands`);
+    expect(await run('goal', 'item', 'link', '--task', 'other/child-1', 'item-a1b2c3')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3`, method: 'PATCH', body: { task: { projectId: 'other', runId: 'child-1' } } });
+    expect(await run('goal', 'item', 'done', 'item-a1b2c3')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3`, method: 'PATCH', body: { done: true, by: 'manager' } });
+    expect(logs.at(-1)).toBe('ticked item-a1b2c3 in goal “Ship the new view”: Drafts card blocks the view');
+    expect(await run('goal', 'item', 'list')).toBe(0);
+    expect(logs.at(-1)).toBe('item-a1b2c3  open  Drafts card blocks the view  raised in message msg-1');
+    expect(await run('goal', 'item', 'remove', 'item-a1b2c3')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3`, method: 'DELETE' });
+    expect(await run('goal', 'item', 'done', 'item-zzz')).toBe(1);
+    expect(errors.at(-1)).toContain('no checklist item item-zzz in goal g1');
+    mine = [];
+    expect(await run('goal', 'item', 'list', '--goal', 'g1')).toBe(0);
+    expect(logs.at(-1)).toContain('has no checklist items');
+
+    const outside = harness({}, {}, [], { fetch: fetcher });
+    expect(await outside.run('goal', 'item', 'add', 'No goal named')).toBe(1);
+    expect(outside.errors.at(-1)).toContain('name the goal with --goal');
+    const watch = harness({ CEZ_MANAGER_TURN: 'watch', CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+    expect(await watch.run('goal', 'item', 'add', 'x')).toBe(1);
+    expect(watch.errors.at(-1)).toContain('read-only');
+  });
+
   it('says what a waiting task is asking', async () => {
     const { run, logs } = harness();
     expect(await run('attention')).toBe(0);

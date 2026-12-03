@@ -170,4 +170,36 @@ describe('GoalsStore', () => {
     expect(updated?.checklist?.ticked?.['pr-1']).toBe(true);
     expect(updated?.checklist?.dismissed?.['t-2']).toBe(true);
   });
+
+  it('adds, ticks, relinks and removes checklist items one at a time', () => {
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix the drafts card', task: { projectId: 'p1', runId: 'r1' }, fromMessageId: 'msg-1', addedBy: 'manager' }, '2026-12-01T10:01:00Z');
+    if (!added || 'error' in added) throw new Error('not added');
+    expect(added.item).toMatchObject({ title: 'Fix the drafts card', done: false, task: { projectId: 'p1', runId: 'r1' }, fromMessageId: 'msg-1', addedBy: 'manager' });
+    expect(added.item.id).toMatch(/^item-[0-9a-f]{6}$/);
+    expect(store.get('m1', goal.id)?.checklist?.mine).toHaveLength(1);
+
+    const done = store.updateChecklistItem('m1', goal.id, added.item.id, { done: true, by: 'manager' }, '2026-12-01T10:02:00Z');
+    expect(done?.item).toMatchObject({ done: true, doneBy: 'manager', doneAt: '2026-12-01T10:02:00Z' });
+    // Unticking keeps it open against a landed tick; a new task starts over.
+    const reopened = store.updateChecklistItem('m1', goal.id, added.item.id, { done: false }, '2026-12-01T10:03:00Z');
+    expect(reopened?.item).toMatchObject({ done: false, reopened: true });
+    expect(reopened?.item.doneBy).toBeUndefined();
+    const relinked = store.updateChecklistItem('m1', goal.id, added.item.id, { task: { projectId: 'p1', runId: 'r2' } }, '2026-12-01T10:04:00Z');
+    expect(relinked?.item.task).toEqual({ projectId: 'p1', runId: 'r2' });
+    expect(relinked?.item.reopened).toBeUndefined();
+
+    expect(store.updateChecklistItem('m1', goal.id, 'item-nope', { done: true }, '2026-12-01T10:05:00Z')).toBeNull();
+    expect(store.updateChecklistItem('m1', 'no-goal', added.item.id, { done: true }, '2026-12-01T10:05:00Z')).toBeUndefined();
+    expect(store.removeChecklistItem('m1', goal.id, added.item.id, '2026-12-01T10:06:00Z')?.checklist?.mine).toEqual([]);
+    expect(store.removeChecklistItem('m1', goal.id, added.item.id, '2026-12-01T10:06:00Z')).toBeNull();
+  });
+
+  it('refuses a checklist item past the cap instead of writing an unreadable goal', () => {
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    store.update('m1', goal.id, { checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `mine:${i}`, title: `Item ${i}`, done: false })) } }, '2026-12-01T10:01:00Z');
+    const refused = store.addChecklistItem('m1', goal.id, { title: 'One more' }, '2026-12-01T10:02:00Z');
+    expect(refused).toMatchObject({ status: 409 });
+    expect(store.get('m1', goal.id)?.checklist?.mine).toHaveLength(100);
+  });
 });
