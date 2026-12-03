@@ -302,8 +302,9 @@ document.addEventListener('click', (event) => {
   const manager = event.target.closest('[data-id]')
   if (manager) {
     invoke('notch_open_manager', { id: manager.dataset.id })
-  } else if (!expanded && event.target.closest('#island, #pill2')) {
-    invoke('notch_expand')
+  } else if (event.target.closest('#island, #pill2')) {
+    // Hover usually opens the list first, so a click on the pill itself hides it (#2620).
+    invoke(expanded ? 'notch_dismiss' : 'notch_expand')
   }
 })
 

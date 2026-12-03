@@ -23,7 +23,7 @@ use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::notch_geometry::{pills_visible, place, pointer_on_shape, screen_at, Hover, PanelSize, Placement, Rect, ScreenMetrics};
-use crate::notch_model::{parse_list, shape, NotchModel, ERROR_ACTIVE_MINUTES};
+use crate::notch_model::{apply_dismissal, parse_enabled, parse_list, signature, shape, NotchModel, ERROR_ACTIVE_MINUTES};
 use crate::Shell;
 
 const LABEL: &str = "notch";
@@ -80,6 +80,8 @@ struct View {
     /// The pills are on screen: false while an auto-hidden menu bar is hidden (`pills_visible`).
     revealed: bool,
     pointer: Option<(f64, f64)>,
+    /// `signature` of what the user clicked away (#2620); the notch stays hidden until it changes.
+    dismissed: Option<String>,
 }
 
 pub struct Notch {
@@ -115,6 +117,22 @@ impl Notch {
         *woken = false;
     }
 
+    fn filter_dismissed(&self, model: Option<NotchModel>) -> Option<NotchModel> {
+        let mut view = self.view();
+        let (shown, dismissed) = apply_dismissal(model, view.dismissed.as_deref());
+        view.dismissed = dismissed;
+        shown
+    }
+
+    /// Hides what is on screen now until the managers' state changes.
+    fn dismiss(&self) {
+        let mut view = self.view();
+        view.dismissed = view.model.as_ref().map(signature);
+        view.hover.close();
+        drop(view);
+        self.wake_poller();
+    }
+
     fn now_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis() as u64
     }
@@ -135,11 +153,7 @@ fn settings_path() -> PathBuf {
 /// On unless the user turned it off: without an active manager there is nothing on screen. A
 /// missing or corrupt file is the default.
 fn read_enabled() -> bool {
-    std::fs::read_to_string(settings_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|value| value.get("enabled")?.as_bool())
-        .unwrap_or(true)
+    parse_enabled(std::fs::read_to_string(settings_path()).ok().as_deref())
 }
 
 fn write_enabled(enabled: bool) {
@@ -209,7 +223,7 @@ fn poll_loop(app: AppHandle, shell: Arc<Shell>, notch: Arc<Notch>) {
             Fetched::Body(body) => match parse_list(&body) {
                 Some(rows) => {
                     failures = 0;
-                    let model = shape(&rows, &error_since());
+                    let model = notch.filter_dismissed(shape(&rows, &error_since()));
                     let next = if model.is_some() { ACTIVE_POLL } else { IDLE_POLL };
                     publish(&app, &notch, model);
                     next
@@ -585,6 +599,14 @@ pub fn notch_expand(window: WebviewWindow, notch: tauri::State<'_, Arc<Notch>>) 
     }
 }
 
+/// A click on the pill itself: hide it until a manager's state changes (#2620).
+#[tauri::command]
+pub fn notch_dismiss(window: WebviewWindow, notch: tauri::State<'_, Arc<Notch>>) {
+    if caller_is_notch(&window) {
+        notch.dismiss();
+    }
+}
+
 /// `/manager/:id`, client-side like `OPEN_NEW_TASK_SCRIPT`, so the cockpit keeps its state.
 fn open_manager_script(id: &str) -> Option<String> {
     let valid = !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
@@ -603,6 +625,7 @@ pub fn notch_open_manager(app: AppHandle, window: WebviewWindow, shell: tauri::S
     }
     let Some(script) = open_manager_script(&id) else { return };
     notch.view().hover.dismiss();
+    notch.dismiss();
     let _ = window.eval("window.__notch && window.__notch.setExpanded(false)");
     let Some(main) = app.get_webview_window("main") else { return };
     let _ = main.unminimize();

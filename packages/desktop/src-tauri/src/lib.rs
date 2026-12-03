@@ -771,6 +771,7 @@ pub fn run() {
             notch::notch_report_shape,
             #[cfg(target_os = "macos")]
             notch::notch_expand,
+            notch::notch_dismiss,
             #[cfg(target_os = "macos")]
             notch::notch_open_manager,
             #[cfg(target_os = "macos")]
