@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { signalCheck, spawnCheck } from './check-process.ts';
+import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { CEZAR_DATA_EXCLUDE } from '../data-gitignore.ts';
 import { gitHasIdentity, unresolvedConflicts } from '../git-worktree.ts';
 
@@ -41,12 +42,20 @@ const NETWORK_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'echo' };
 
 interface GitResult { ok: boolean; stdout: string; stderr: string }
 
+function landingChildEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  // A nested cockpit can inherit an account and tracker grant from its parent task.
+  const accountOnly = inheritedEndpointEnvFilter(source);
+  return Object.fromEntries(Object.entries(source).filter(([name]) =>
+    !accountOnly(name) && name.toUpperCase() !== 'CEZ_TRACKER_CAPABILITY',
+  ));
+}
+
 function git(cwd: string, args: string[], timeout = 0): Promise<GitResult> {
   return new Promise((resolve) => {
     execFile(
       'git',
       args,
-      { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout, env: { ...process.env, ...NETWORK_ENV } },
+      { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout, env: { ...landingChildEnv(), ...NETWORK_ENV } },
       (err, stdout, stderr) => resolve({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
     );
   });
@@ -57,7 +66,7 @@ const reason = (res: GitResult, fallback: string) =>
 
 export function runShellCheck(command: string, cwd: string, env?: NodeJS.ProcessEnv): Promise<{ ok: boolean; output: string }> {
   return new Promise((resolve) => {
-    const child = spawnCheck(command, cwd, env ?? process.env);
+    const child = spawnCheck(command, cwd, landingChildEnv(env));
     let output = '';
     const collect = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-CHECK_OUTPUT_TAIL);
