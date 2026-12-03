@@ -358,8 +358,11 @@ function GoalLine({
 /** A routine row's menu (Routines page, goal rail): the row's own actions, plus pause/resume from its sheet. */
 export function routineMenuItems(routine: Routine, actions: RoutineActions, onOpen: () => void, navigate: (to: string) => void): RowMenuItem[] {
   const acts = rowActions(routine, false)
-  const run = (work: () => Promise<void>, done: string, failed: string) => () => {
-    work().then(() => toast(done), (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }))
+  const run = (work: () => Promise<unknown>, done: string, failed: string) => () => {
+    work().then(
+      (result) => toast(result && typeof result === 'object' && 'queued' in result && result.queued ? 'Queued: it runs when the manager’s current turn ends.' : done),
+      (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }),
+    )
   }
   const items: RowMenuItem[] = [{ key: 'open', label: 'Open routine', icon: PanelRightOpenIcon, slot: 'routine-menu-open', onSelect: onOpen }]
   const openRun = acts?.failed ? acts.openRun : null
