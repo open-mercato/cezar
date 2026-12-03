@@ -198,7 +198,7 @@ describe('GoalWhatsLeftControl', () => {
     fireEvent.click(document.querySelector('[data-slot="goal-whats-left-trigger"]')!)
     const row = document.querySelector('[data-slot="whats-left-item-item-a"]')!
     expect(row.querySelector('[data-slot="whats-left-item-status-text"]')!.textContent).toBe('Being worked on')
-    const chip = row.querySelector('[data-slot="whats-left-item-task"]')!
+    const chip = row.querySelector('[data-slot="goal-item-task"]')!
     expect(chip.textContent).toContain('Fix the drafts card')
     expect(chip.getAttribute('href')).toMatch(/\/goals\/g1\/tasks\/shop\/child-1$/)
     // A quiet text link back to the message, not a chip.
@@ -208,9 +208,10 @@ describe('GoalWhatsLeftControl', () => {
     expect(message.querySelector('svg')).toBeNull()
     const landed = document.querySelector('[data-slot="whats-left-item-item-b"]')!
     expect(landed.textContent).toContain('Done · its work landed')
-    expect(landed.querySelector('[data-slot="whats-left-item-task"]')).toBeNull()
+    expect(landed.querySelector('[data-slot="goal-item-task"]')).toBeNull()
+    expect(landed.querySelector('[data-slot="goal-item-no-task"]')!.textContent).toBe('No task yet')
     // Not in the runs index yet: the goal's own task names it.
-    expect(document.querySelector('[data-slot="whats-left-item-item-c"] [data-slot="whats-left-item-task"]')!.textContent).toContain('Fix the badge')
+    expect(document.querySelector('[data-slot="whats-left-item-item-c"] [data-slot="goal-item-task"]')!.textContent).toContain('Fix the badge')
     // That task has no row of its own beside the item.
     expect(document.querySelector('[data-slot="whats-left-item-task:shop/r9"]')).toBeNull()
 
@@ -260,13 +261,17 @@ describe('GoalWhatsLeftControl', () => {
     expect([...header.querySelectorAll('[data-slot="whats-left-item-pr"]')].map((el) => el.textContent)).toEqual(['#2616'])
     expect(header.querySelector('[data-slot="whats-left-item-task"]')!.textContent).toContain('New view lead shell')
     const rows = document.querySelector('[data-slot="whats-left-open"]')!
-    // No row repeats the PR or the lead; the closed PR shows nowhere; no "+N".
+    // No row repeats the PR; the closed PR shows nowhere; no "+N".
     expect(rows.querySelectorAll('[data-slot="whats-left-item-pr"]')).toHaveLength(0)
-    expect(rows.textContent).not.toContain('New view lead shell')
     expect(document.body.textContent).not.toContain('#2597')
     expect(document.body.textContent).not.toMatch(/\+\d/)
-    // The queued child's own chip stays on its row.
-    expect(document.querySelector('[data-slot="whats-left-item-i-queued"] [data-slot="whats-left-item-task"]')!.textContent).toContain('Run now child')
+    // Each item still names the task doing its own work, under its line.
+    const chips = (id: string) => [...document.querySelectorAll(`[data-slot="whats-left-item-${id}"] [data-slot="goal-item-task"]`)].map((el) => el.textContent)
+    expect(chips('i-queued')).toEqual(['Run now child'])
+    expect(chips('i-working')).toEqual(['New view lead shell and preview branch'])
+    expect(chips('i-fixed')).toEqual(['Phone child'])
+    expect(chips('i-none')).toEqual([])
+    expect(document.querySelector('[data-slot="whats-left-item-i-none"] [data-slot="goal-item-no-task"]')).not.toBeNull()
   })
 
   it('keeps a PR only one item lands in on that row', () => {

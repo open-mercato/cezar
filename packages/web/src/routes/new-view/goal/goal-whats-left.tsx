@@ -19,6 +19,7 @@ import type { GoalItemWork, ManagerSummary, ReferenceStatus, TaskState } from '@
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
 import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
+import { GoalItemTasks } from './goal-item-tasks'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
 
@@ -237,6 +238,7 @@ export function deriveWhatsLeftItems(
         sub: linked.taskState === 'done' ? 'Covered' : linked.taskState === 'failed' ? 'Task failed' : 'Task running',
         done,
         href: taskHref(linked, scope),
+        task: { projectId: linked.projectId, runId: linked.runId },
       })
     } else {
       items.push({
@@ -493,6 +495,7 @@ export function GoalWhatsLeftControl({
                 pr={links.rowPr.get(item.id)}
                 worker={links.rowWorker.get(item.id)}
                 scope={scope}
+                tasks={tasks}
               />
             ))}
           </div>
@@ -511,6 +514,7 @@ export function GoalWhatsLeftControl({
                 pr={links.rowPr.get(item.id)}
                 worker={links.rowWorker.get(item.id)}
                 scope={scope}
+                tasks={tasks}
               />
             ))}
           </div>
@@ -617,7 +621,7 @@ export function GoalWhatsLeftControl({
   )
 }
 
-function ChecklistRow({
+export function ChecklistRow({
   item,
   onToggle,
   onDismiss,
@@ -627,6 +631,7 @@ function ChecklistRow({
   pr,
   worker,
   scope,
+  tasks,
 }: {
   item: WhatsLeftItem
   onToggle: () => void
@@ -639,8 +644,12 @@ function ChecklistRow({
   /** The task doing this item's work, when no other row shares it. */
   worker?: ItemWorker
   scope?: GoalScope | null
+  /** The goal's tasks: when given, the row lists the item's own tasks under it (`GoalItemTasks`) instead of one worker chip. */
+  tasks?: readonly GoalTask[]
 }) {
   const status = item.mine && item.work ? itemStatusText(item.work, item) : item.sub
+  const rowWorker = tasks ? undefined : worker
+  const raised = !tasks && Boolean(item.fromMessageId && scope)
   return (
     <div
       data-slot={`whats-left-item-${item.id}`}
@@ -671,12 +680,12 @@ function ChecklistRow({
         ) : (
           <span className={cn('block text-ui text-foreground', item.done && 'line-through')}>{item.title}</span>
         )}
-        {status || worker || pr || (item.fromMessageId && scope) ? (
+        {status || rowWorker || pr || raised ? (
           <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-muted-foreground" data-slot="whats-left-item-status">
             {status ? <span data-slot="whats-left-item-status-text">{status}</span> : null}
-            {worker ? <WorkerChip worker={worker} scope={scope} onNavigate={onNavigate} /> : null}
+            {rowWorker ? <WorkerChip worker={rowWorker} scope={scope} onNavigate={onNavigate} /> : null}
             {pr ? <PrChip pr={pr} /> : null}
-            {item.fromMessageId && scope ? (
+            {raised && item.fromMessageId && scope ? (
               <Link
                 to={`${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`}
                 onClick={onNavigate}
@@ -688,6 +697,8 @@ function ChecklistRow({
             ) : null}
           </span>
         ) : null}
+        {/* The row itself dims a done item, so its tasks are not dimmed twice. */}
+        {tasks ? <GoalItemTasks item={item} tasks={tasks} scope={scope} onNavigate={onNavigate} /> : null}
         {onStartGap && !item.done ? (
           <Button
             type="button"
