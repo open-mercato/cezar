@@ -599,15 +599,64 @@ export function effectiveMergeProposals(manager: Manager, goal: Goal): MergeProp
   return manager.mergeProposals ?? 'card';
 }
 
+interface GoalRunRef {
+  projectId: string;
+  runId: string;
+  linkedAt: string;
+  viaItem?: true;
+}
+
+/**
+ * Every task the goal shows: its own `taskRefs`, then the tasks its checklist items link that it
+ * does not (a dispatched child doing an item), once each. The rail and the counts both read these.
+ */
+export function goalRunRefs(goal: Goal): GoalRunRef[] {
+  const seen = new Set(goal.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`));
+  const out: GoalRunRef[] = goal.taskRefs.map((ref) => ({ ...ref }));
+  for (const item of goal.checklist?.mine ?? []) {
+    if (!item.task) continue;
+    const key = `${item.task.projectId}/${item.task.runId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ projectId: item.task.projectId, runId: item.task.runId, linkedAt: item.addedAt ?? goal.updatedAt, viaItem: true });
+  }
+  return out;
+}
+
+/** The nearest dispatch ancestor of `run` that the goal links itself. */
+function leadRunIdOf(run: RunRecord, runs: ReadonlyMap<string, RunRecord> | undefined, own: ReadonlySet<string>): string | undefined {
+  let parentId = run.dispatch?.parentRunId;
+  for (let depth = 0; parentId && depth < 8; depth += 1) {
+    if (own.has(parentId)) return parentId;
+    parentId = runs?.get(parentId)?.dispatch?.parentRunId;
+  }
+  return undefined;
+}
+
 export function resolveGoalTasks(
   goal: Goal,
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
 ): GoalTaskEntry[] {
   const entries: GoalTaskEntry[] = [];
+  const itemsOf = new Map<string, Array<{ id: string; title: string }>>();
+  for (const item of goal.checklist?.mine ?? []) {
+    if (!item.task) continue;
+    const key = `${item.task.projectId}/${item.task.runId}`;
+    itemsOf.set(key, [...(itemsOf.get(key) ?? []), { id: item.id, title: item.title }]);
+  }
+  const ownByProject = new Map<string, Set<string>>();
   for (const ref of goal.taskRefs) {
-    const run = runsByProject.get(ref.projectId)?.get(ref.runId);
+    const set = ownByProject.get(ref.projectId) ?? new Set<string>();
+    set.add(ref.runId);
+    ownByProject.set(ref.projectId, set);
+  }
+  for (const ref of goalRunRefs(goal)) {
+    const runs = runsByProject.get(ref.projectId);
+    const run = runs?.get(ref.runId);
     if (!run) continue;
     const pr = prInfoOfRun(run);
+    const items = itemsOf.get(`${ref.projectId}/${ref.runId}`);
+    const leadRunId = ref.viaItem ? leadRunIdOf(run, runs, ownByProject.get(ref.projectId) ?? new Set()) : undefined;
     entries.push({
       projectId: ref.projectId,
       runId: ref.runId,
@@ -625,6 +674,9 @@ export function resolveGoalTasks(
       ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
       ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
       ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
+      ...(items ? { items } : {}),
+      ...(ref.viaItem ? { viaItem: true as const } : {}),
+      ...(leadRunId ? { leadRunId } : {}),
     });
   }
   return entries.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
@@ -676,9 +728,12 @@ export function summarizeGoal(
 ): GoalSummary {
   let activeTaskCount = 0;
   let waitingTaskCount = 0;
-  for (const ref of goal.taskRefs) {
+  // An item's task counts once it exists; the goal's own links count as before.
+  let taskCount = goal.taskRefs.length;
+  for (const ref of goalRunRefs(goal)) {
     const run = runsByProject.get(ref.projectId)?.get(ref.runId);
     if (!run) continue;
+    if (ref.viaItem) taskCount += 1;
     const state = deriveTaskState(run);
     if (state === 'queued' || state === 'in_progress') activeTaskCount += 1;
     else if (state === 'waiting_on_you') waitingTaskCount += 1;
@@ -688,7 +743,7 @@ export function summarizeGoal(
   return {
     ...landed,
     ...(itemWork ? { itemWork } : {}),
-    taskCount: goal.taskRefs.length,
+    taskCount,
     activeTaskCount,
     waitingTaskCount,
     routineCount: goal.routineRefs.length,

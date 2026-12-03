@@ -157,8 +157,8 @@ export function deriveWhatsLeftItems(
   const ticked = checklist?.ticked ?? {}
   const items: WhatsLeftItem[] = []
 
-  // 1. Pull requests (grouped by project#prNumber)
-  const groups = groupCodeChanges(tasks, mergeLinks)
+  // 1. Pull requests (grouped by project#prNumber). A task reached only through an item is that item's line.
+  const groups = groupCodeChanges(tasks.filter((task) => !task.viaItem), mergeLinks)
   for (const group of groups) {
     const id = `pr:${group.key}`
     if (dismissed[id]) continue

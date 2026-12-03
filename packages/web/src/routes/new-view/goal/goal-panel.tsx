@@ -153,7 +153,7 @@ export function railTaskMenuItems(task: GoalTask, to: string, selected: boolean,
   return items
 }
 
-function TaskRow({ task, selected = false, mergeLink, nested = false }: { task: GoalTask; selected?: boolean; mergeLink?: string | undefined; nested?: boolean }) {
+function TaskRow({ task, selected = false, mergeLink, nested = false, slot }: { task: GoalTask; selected?: boolean; mergeLink?: string | undefined; nested?: boolean; slot?: string }) {
   const href = useTaskHref()
   const scope = useContext(GoalScopeContext)
   const to = selected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(task)
@@ -162,7 +162,7 @@ function TaskRow({ task, selected = false, mergeLink, nested = false }: { task: 
   return (
     <div
       {...menu.press}
-      data-slot={nested ? 'goal-panel-nested-task' : 'goal-panel-task'}
+      data-slot={slot ?? (nested ? 'goal-panel-nested-task' : 'goal-panel-task')}
       data-selected={selected || undefined}
       className={cn(
         menu.press.className,
@@ -188,7 +188,8 @@ function TaskRow({ task, selected = false, mergeLink, nested = false }: { task: 
         </Link>
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-muted-foreground">
           {/* Above the row's link overlay, so the chip opens the pull request, not the task. */}
-          {!nested ? <span className="relative z-10 empty:hidden"><PrChip task={task} /></span> : null}
+          {/* A PR group's nested rows share its chip; an item's child has its own. */}
+          {!nested || task.viaItem ? <span className="relative z-10 empty:hidden"><PrChip task={task} /></span> : null}
           {/* The chip stays a plain chip: an open merge is only a question in the chat (F1 #2600). */}
           {!nested && mergeLink ? <Link to={mergeLink} data-slot="goal-panel-merge-link" className="relative z-10 underline underline-offset-2 hover:text-foreground">Merge? In the chat</Link> : null}
           <span className="truncate">{taskStateText(task.taskState, task)} · {shortAge(task.lastActivityAt)}</span>
@@ -204,11 +205,14 @@ function PrGroupRow({
   selected,
   expanded,
   onToggleExpand,
+  children,
 }: {
   group: CodeChangeGroup
   selected?: OpenTaskRef | null
   expanded: boolean
   onToggleExpand: () => void
+  /** The group's item-linked children (`ItemGroups`). */
+  children?: React.ReactNode
 }) {
   const href = useTaskHref()
   const scope = useContext(GoalScopeContext)
@@ -267,6 +271,7 @@ function PrGroupRow({
           ))}
         </div>
       ) : null}
+      {children}
     </div>
   )
 }
@@ -287,6 +292,13 @@ const CODE_PANEL_LIMIT = 5
 /** A row of the panel's Done section: a finished pull request's group, or a finished task without one. */
 export type GoalRailDoneItem = { kind: 'group'; group: CodeChangeGroup } | { kind: 'task'; task: GoalTask }
 
+/** Tasks a checklist item links (`viaItem`), under that item's title. */
+export interface RailItemGroup {
+  key: string
+  label: string
+  tasks: GoalTask[]
+}
+
 export interface GoalRailSections {
   /** Pull requests still in play (live, waiting on you or failed), needing-you first. */
   code: CodeChangeGroup[]
@@ -294,21 +306,76 @@ export interface GoalRailSections {
   other: GoalTask[]
   /** Finished work, newest first: merged or closed pull requests and finished tasks. */
   done: GoalRailDoneItem[]
+  /** Item-linked children under the row of the lead that dispatched them, keyed `project/runId` of the lead. */
+  nested: ReadonlyMap<string, RailItemGroup[]>
+  /** Item-linked children still in play whose lead is not a row beside them. */
+  looseLive: RailItemGroup[]
+  /** Finished item-linked children whose lead is not a row in Done. */
+  looseDone: RailItemGroup[]
 }
 
-/** The rail's sections by real state: a merged or closed PR's group is Done, not a Code change. */
+const taskKey = (task: Pick<GoalTask, 'projectId' | 'runId'>) => `${task.projectId}/${task.runId}`
+
+function byItem(tasks: readonly GoalTask[]): RailItemGroup[] {
+  const groups = new Map<string, RailItemGroup>()
+  for (const task of [...tasks].sort(newest)) {
+    const key = task.items?.map((item) => item.id).join('+') || '-'
+    const group = groups.get(key)
+    if (group) group.tasks.push(task)
+    else groups.set(key, { key, label: task.items?.map((item) => item.title).join(' · ') || 'Checklist item', tasks: [task] })
+  }
+  return [...groups.values()]
+}
+
+export const railItemTaskCount = (groups: readonly RailItemGroup[]) => groups.reduce((sum, group) => sum + group.tasks.length, 0)
+
+/**
+ * The rail's sections by real state: a merged or closed PR's group is Done, not a Code change. A task
+ * reached only through a checklist item nests under its lead's row when that row sits in the same
+ * section, else stands under its item's title in its own state's section.
+ */
 export function goalRailSections(tasks: readonly GoalTask[], mergeLinks?: ReadonlyMap<string, string>): GoalRailSections {
-  const groups = groupCodeChanges(tasks, mergeLinks)
+  const own = tasks.filter((task) => !task.viaItem)
+  const groups = groupCodeChanges(own, mergeLinks)
   const lastOf = (item: GoalRailDoneItem) => (item.kind === 'group' ? item.group.lastActivityAt : item.task.lastActivityAt)
   const done: GoalRailDoneItem[] = [
     ...groups.filter((group) => isFinishedState(group.state)).map((group) => ({ kind: 'group' as const, group })),
-    ...tasks.filter((task) => !isCode(task) && isFinishedState(task.taskState)).map((task) => ({ kind: 'task' as const, task })),
+    ...own.filter((task) => !isCode(task) && isFinishedState(task.taskState)).map((task) => ({ kind: 'task' as const, task })),
   ].sort((a, b) => (lastOf(a) < lastOf(b) ? 1 : lastOf(a) > lastOf(b) ? -1 : 0))
-  return {
-    code: groups.filter((group) => !isFinishedState(group.state)),
-    other: tasks.filter((task) => !isCode(task) && !isFinishedState(task.taskState)).sort(newest),
-    done,
+  const code = groups.filter((group) => !isFinishedState(group.state))
+  const other = own.filter((task) => !isCode(task) && !isFinishedState(task.taskState)).sort(newest)
+  const liveRows = new Set([...code.flatMap((group) => group.tasks), ...other].map(taskKey))
+  const doneRows = new Set(done.flatMap((item) => (item.kind === 'group' ? item.group.tasks : [item.task])).map(taskKey))
+  const nestedTasks = new Map<string, GoalTask[]>()
+  const looseLive: GoalTask[] = []
+  const looseDone: GoalTask[] = []
+  for (const task of tasks) {
+    if (!task.viaItem) continue
+    const finished = isFinishedState(task.taskState)
+    const lead = task.leadRunId ? `${task.projectId}/${task.leadRunId}` : undefined
+    if (lead && (finished ? doneRows : liveRows).has(lead)) nestedTasks.set(lead, [...(nestedTasks.get(lead) ?? []), task])
+    else (finished ? looseDone : looseLive).push(task)
   }
+  const nested = new Map([...nestedTasks].map(([lead, children]) => [lead, byItem(children)] as const))
+  return { code, other, done, nested, looseLive: byItem(looseLive), looseDone: byItem(looseDone) }
+}
+
+/** The item groups nested under any of `rows`. */
+const nestedUnder = (nested: ReadonlyMap<string, RailItemGroup[]>, rows: readonly GoalTask[]) => rows.flatMap((task) => nested.get(taskKey(task)) ?? [])
+
+/** Item-linked children under their item's title: indented under a lead, flush when they stand alone. */
+function ItemGroups({ groups, selected, indented }: { groups: readonly RailItemGroup[]; selected?: OpenTaskRef | null; indented: boolean }) {
+  if (!groups.length) return null
+  return (
+    <div data-slot={indented ? 'goal-panel-item-children' : 'goal-panel-item-loose'} className={cn('flex flex-col gap-0.5', indented && 'mt-0.5 mb-1 ml-4 border-l border-border pl-2')}>
+      {groups.map((group) => (
+        <div key={group.key} data-slot="goal-panel-item-group" className="flex flex-col">
+          <p data-slot="goal-panel-item-label" className="truncate px-2 pt-1 text-meta text-soft-foreground" title={group.label}>{group.label}</p>
+          {group.tasks.map((task) => <TaskRow key={taskKey(task)} task={task} selected={isOpen(task, selected)} nested={indented} slot="goal-panel-item-task" />)}
+        </div>
+      ))}
+    </div>
+  )
 }
 
 /**
@@ -341,8 +408,9 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
   const shownCodeGroups = q ? filteredCodeGroups : filteredCodeGroups.slice(0, CODE_PANEL_LIMIT)
   const otherShown = shown.other
   // Hundreds of tasks: the panel keeps the live ones and the last three finished; See all tasks has the rest.
-  const many = all.other.length + all.done.length > 8 && !q
+  const many = all.other.length + all.done.length + railItemTaskCount(all.looseLive) + railItemTaskCount(all.looseDone) > 8 && !q
   const doneShown = many ? shown.done.slice(0, 3) : shown.done
+  const kidsOf = (rows: readonly GoalTask[]) => <ItemGroups groups={nestedUnder(shown.nested, rows)} selected={selected} indented />
 
   const togglePr = (key: string) => {
     setExpandedPrs((prev) => {
@@ -380,7 +448,9 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
               selected={selected}
               expanded={expandedPrs.has(group.key)}
               onToggleExpand={() => togglePr(group.key)}
-            />
+            >
+              {kidsOf(group.tasks)}
+            </PrGroupRow>
           ))}
           {!q && allCodeGroups.length > CODE_PANEL_LIMIT ? (
             <button
@@ -394,13 +464,19 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
           ) : null}
         </Section>
       ) : null}
-      {otherShown.length ? (
-        <Section title={allCodeGroups.length > 0 ? 'Other tasks' : 'Tasks'} count={q ? otherShown.length : all.other.length}>
-          {otherShown.map((task) => <TaskRow key={`${task.projectId}/${task.runId}`} task={task} selected={isOpen(task, selected)} />)}
+      {otherShown.length || shown.looseLive.length ? (
+        <Section title={allCodeGroups.length > 0 ? 'Other tasks' : 'Tasks'} count={q ? otherShown.length + railItemTaskCount(shown.looseLive) : all.other.length + railItemTaskCount(all.looseLive)}>
+          {otherShown.map((task) => (
+            <div key={`${task.projectId}/${task.runId}`}>
+              <TaskRow task={task} selected={isOpen(task, selected)} />
+              {kidsOf([task])}
+            </div>
+          ))}
+          <ItemGroups groups={shown.looseLive} selected={selected} indented={false} />
         </Section>
       ) : null}
-      {doneShown.length ? (
-        <Section title="Done" count={q ? shown.done.length : all.done.length} slot="goal-panel-done">
+      {doneShown.length || shown.looseDone.length ? (
+        <Section title="Done" count={q ? shown.done.length + railItemTaskCount(shown.looseDone) : all.done.length + railItemTaskCount(all.looseDone)} slot="goal-panel-done">
           {doneShown.map((item) => item.kind === 'group' ? (
             <PrGroupRow
               key={item.group.key}
@@ -408,11 +484,19 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onShowAllCode, onHide, 
               selected={selected}
               expanded={expandedPrs.has(item.group.key)}
               onToggleExpand={() => togglePr(item.group.key)}
-            />
-          ) : <TaskRow key={`${item.task.projectId}/${item.task.runId}`} task={item.task} selected={isOpen(item.task, selected)} />)}
+            >
+              {kidsOf(item.group.tasks)}
+            </PrGroupRow>
+          ) : (
+            <div key={`${item.task.projectId}/${item.task.runId}`}>
+              <TaskRow task={item.task} selected={isOpen(item.task, selected)} />
+              {kidsOf([item.task])}
+            </div>
+          ))}
+          <ItemGroups groups={many ? shown.looseDone.slice(0, 3) : shown.looseDone} selected={selected} indented={false} />
         </Section>
       ) : null}
-      {q && !shownCodeGroups.length && !otherShown.length && !doneShown.length ? <p className="px-2 text-meta text-muted-foreground">No task matches.</p> : null}
+      {q && !shownCodeGroups.length && !otherShown.length && !doneShown.length && !shown.looseLive.length && !shown.looseDone.length ? <p className="px-2 text-meta text-muted-foreground">No task matches.</p> : null}
       {tasks.length ? (
         <button
           type="button"

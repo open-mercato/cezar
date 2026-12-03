@@ -123,6 +123,14 @@ describe('deriveWhatsLeftItems: closed pull requests', () => {
   })
 })
 
+describe('deriveWhatsLeftItems: item-linked children', () => {
+  it('counts a child the rail shows only through its item once, as that item', () => {
+    const goal = baseGoal({ checklist: { mine: [{ id: 'a', title: 'Fix the header', done: false, task: { projectId: 'shop', runId: 'kid' } }] } })
+    const kid = task({ runId: 'kid', prNumber: 31, taskState: 'in_progress', viaItem: true, items: [{ id: 'a', title: 'Fix the header' }] })
+    expect(deriveWhatsLeftItems(goal, [kid]).map((item) => item.id)).toEqual(['a'])
+  })
+})
+
 describe('GoalWhatsLeftControl', () => {
   it('omits the checklist on recurring goals', () => {
     renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [task({ taskState: 'in_progress' })] })
