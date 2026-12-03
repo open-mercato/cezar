@@ -542,7 +542,8 @@ export function buildClaudeArgs(
     args.push('--add-dir', dir);
   }
   if (artifactsRule && !spec.additionalDirectories?.includes(spec.artifactsWriteDir!)) args.push('--add-dir', spec.artifactsWriteDir!);
-  if (settingsPath) args.push('--settings', settingsPath);
+  // The runner writes a settings file for an API-key endpoint even without spec settings.
+  if (settingsPath && (spec.claudeSettings || spec.env?.[ENDPOINT_URL])) args.push('--settings', settingsPath);
   return args;
 }
 
