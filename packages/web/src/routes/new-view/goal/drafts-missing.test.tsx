@@ -1,11 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ continueRun: vi.fn(async () => undefined) }))
-vi.mock('../pr-task-reuse', () => ({ continueExistingPrRun: api.continueRun }))
-vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
+vi.mock('@/routes/manager/manager-reference', () => ({ ManagerReferenceText: ({ text }: { text: string }) => text }))
 
-import { DraftsMissing, draftingTask, publishesBlind, SHOW_DRAFTS_REQUEST } from './drafts-missing'
+import { arrivedCard, draftingTask, DraftsMissing, draftsState, publishesBlind, safeQuestions, SHOW_DRAFTS_REQUEST } from './drafts-missing'
 
 afterEach(cleanup)
 
@@ -36,21 +34,63 @@ describe('a publishing card without its drafts', () => {
     expect(draftingTask({ ...card, about: [{ task: 'p/r1' }] })).toEqual({ projectId: 'p', runId: 'r1' })
   })
 
-  it('says it cannot be answered blindly, and Show drafts asks the task for the preview', async () => {
-    const onAskManager = vi.fn(async () => undefined)
-    render(<DraftsMissing ask={card} onAskManager={onAskManager} />)
-    expect(screen.getByText('Drafts not attached.')).toBeTruthy()
-    expect(screen.getByText(/can’t be answered blindly/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
-    await waitFor(() => expect(api.continueRun).toHaveBeenCalledWith('swagplatformsecurity', '9e94fc3e-b5fe-44cc-9fcd-af8461fe3aad', SHOW_DRAFTS_REQUEST))
-    expect(onAskManager).not.toHaveBeenCalled()
-    expect(await screen.findByRole('button', { name: 'Asked' })).toBeTruthy()
+  it('keeps only the picks that publish nothing answerable', () => {
+    expect(safeQuestions(card.questions)).toEqual([{ ...card.questions[0], options: [{ label: "Don't post", description: 'Keep the drafts.' }] }])
+    expect(safeQuestions([{ header: 'P', question: 'Post?', options: [{ label: 'Post' }, { label: 'Approve' }] }])).toEqual([])
   })
 
-  it('without a task to ask, asks the manager to fetch them', async () => {
-    const onAskManager = vi.fn(async () => undefined)
-    render(<DraftsMissing ask={{ questions: [{ header: 'Post', question: 'Post the review?', options: [{ label: 'Post' }] }] }} onAskManager={onAskManager} />)
+  it('asks the task for one short turn that only re-asks with the preview', () => {
+    expect(SHOW_DRAFTS_REQUEST).toMatch(/one job/)
+    expect(SHOW_DRAFTS_REQUEST).toMatch(/Do not review again/)
+    expect(SHOW_DRAFTS_REQUEST).toMatch(/"preview" object/)
+  })
+})
+
+describe('where the drafts are, from persisted data', () => {
+  const asked = '2026-12-03T10:00:00.000Z'
+  const at = (iso: string) => Date.parse(iso)
+  it('is idle until asked, and pending while the drafting task works', () => {
+    expect(draftsState({ askedAt: undefined, run: { status: 'done' }, arrived: false, now: at(asked) })).toBe('idle')
+    expect(draftsState({ askedAt: asked, run: { status: 'running' }, arrived: false, now: at(asked) + 600_000 })).toBe('pending')
+    expect(draftsState({ askedAt: asked, run: { status: 'queued' }, arrived: false, now: at(asked) + 1_000 })).toBe('pending')
+  })
+  it('is still pending in the moment before a Continue flips the run', () => {
+    expect(draftsState({ askedAt: asked, run: { status: 'done', lastActivityAt: '2026-12-03T09:00:00.000Z' }, arrived: false, now: at(asked) + 5_000 })).toBe('pending')
+  })
+  it('says so when the task stopped without the drafts, or nothing came back', () => {
+    expect(draftsState({ askedAt: asked, run: { status: 'waiting', lastActivityAt: '2026-12-03T10:02:00.000Z' }, arrived: false, now: at(asked) + 120_000 })).toBe('ended')
+    expect(draftsState({ askedAt: asked, run: { status: 'failed' }, arrived: false, now: at(asked) + 60_000 })).toBe('ended')
+    expect(draftsState({ askedAt: asked, run: undefined, arrived: false, now: at(asked) + 16 * 60_000 })).toBe('stalled')
+  })
+  it('is arrived once the task re-asked with its preview, after the old card', () => {
+    expect(draftsState({ askedAt: asked, run: { status: 'waiting' }, arrived: true, now: at(asked) })).toBe('arrived')
+    const item = (over: object) => ({ key: 'r:p:r1:q2', source: { kind: 'task' as const, projectId: 'p', runId: 'r1', title: 'T', status: 'waiting' }, askedAt: '2026-12-03T10:05:00.000Z', questions: [], older: false, preview: { items: [{ body: 'x' }] }, ...over })
+    const task = { projectId: 'p', runId: 'r1' }
+    expect(arrivedCard([item({})], task, asked)?.key).toBe('r:p:r1:q2')
+    expect(arrivedCard([item({ preview: undefined })], task, asked)).toBeUndefined()
+    expect(arrivedCard([item({ askedAt: '2026-12-03T09:00:00.000Z' })], task, asked)).toBeUndefined()
+    expect(arrivedCard([item({})], { projectId: 'p', runId: 'other' }, asked)).toBeUndefined()
+  })
+})
+
+describe('the quiet drafts line', () => {
+  const task = { projectId: 'p', runId: 'r1' }
+  it('offers Show drafts, then a pending line without a button', async () => {
+    const onRequest = vi.fn(async () => undefined)
+    const { rerender } = render(<DraftsMissing phase="idle" task={task} onRequest={onRequest} />)
+    expect(screen.getByText('Drafts not attached.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
-    await waitFor(() => expect(onAskManager).toHaveBeenCalledWith(expect.stringContaining('"preview" object')))
+    await waitFor(() => expect(onRequest).toHaveBeenCalled())
+    rerender(<DraftsMissing phase="pending" task={task} onRequest={onRequest} />)
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByText(/updates here when they arrive/)).toBeTruthy()
+  })
+  it('a failed request or an ended task says so, with Ask again', () => {
+    const { rerender } = render(<DraftsMissing phase="idle" task={task} error="session closed" onRequest={() => undefined} />)
+    expect(screen.getByText(/Couldn’t ask .* session closed/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Ask again' })).toBeTruthy()
+    rerender(<DraftsMissing phase="ended" task={task} onRequest={() => undefined} />)
+    expect(screen.getByText(/stopped without sending them/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Ask again' })).toBeTruthy()
   })
 })

@@ -1,9 +1,12 @@
-import type { ManagerAsk } from '@open-mercato/cezar-api-client'
-import { FileSearchIcon } from 'lucide-react'
+import type { ManagerAsk, QuestionItem, RunStatus } from '@open-mercato/cezar-api-client'
+import { FileSearchIcon, Loader2Icon } from 'lucide-react'
 import { useState } from 'react'
 
+import { useRunsIndex } from '@/api/queries'
+import { useNow } from '@/lib/use-now'
+import { useQuestions } from '@/api/questions'
 import { Button } from '@/components/ui/button'
-import { toast } from '@/components/ui/toaster'
+import { ManagerReferenceText } from '@/routes/manager/manager-reference'
 
 import { continueExistingPrRun } from '../pr-task-reuse'
 
@@ -11,6 +14,8 @@ const PUBLISH_WORDS = /\b(post|posted|posting|publish|submit|approve|request cha
 const TASK_MARKER = /\[\[task:([^/\]\s]+)\/([^\]\s]+)\]\]/
 
 const PR_MARKER = /\[\[pr:[^\]\s]+\]\]/
+/** An option that publishes nothing ("Don't post", "Keep the drafts", "Not yet", "Skip"): never blind. */
+const SAFE_OPTION = /^\s*(don[’']?t|do not|no\b|not\b|keep|skip|hold|wait|cancel|nothing|leave|later)/i
 
 /**
  * A card that asks to publish a task's drafts to a pull request (it names both the drafting task and
@@ -39,44 +44,171 @@ export function draftingTask(ask: Pick<ManagerAsk, 'questions' | 'about'>): { pr
   return undefined
 }
 
+/** Each question cut to its picks that publish nothing ("Don't post", "Keep the drafts", "Not yet"). */
+export function safeQuestions<Q extends ManagerAsk['questions'][number]>(questions: readonly Q[]): Q[] {
+  return questions.flatMap((question) => {
+    const options = question.options.filter((option) => SAFE_OPTION.test(option.label))
+    return options.length > 0 ? [{ ...question, options }] : []
+  })
+}
+
+// One short turn (#2616): the drafts exist already, so the task only re-asks with them attached.
 export const SHOW_DRAFTS_REQUEST = [
-  'The user cannot answer your publishing question without seeing what would be posted.',
+  'This turn has one job: the user cannot answer your publishing question without seeing what would be posted.',
+  'Do not review again, run checks or change code: reuse the drafts you already wrote.',
   'Ask it again with CEZ:ASK and include a "preview" object with the exact content:',
   'items, one per draft comment, each with "file", "line", "body" (the exact comment text), "hunk" (the diff hunk it sits on) and "severity" if you have one;',
   'a one-line "summary" of what the review found, a "recommendation" with the review state and the reason, "prUrl", and "report" (<projectId>/<runId> of this task).',
   'Do not post anything to GitHub before the user answers.',
 ].join(' ')
 
+// ---- the persisted "asked" mark ------------------------------------------------------------
+
+const ASKED_PREFIX = 'cez:drafts-asked:'
+
+/** When Show drafts was pressed for this card: kept in the browser so leaving and coming back keeps it. */
+export function readDraftsAsked(askId: string): string | undefined {
+  try {
+    return globalThis.localStorage?.getItem(`${ASKED_PREFIX}${askId}`) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+function writeDraftsAsked(askId: string, at: string | undefined): void {
+  try {
+    if (at) globalThis.localStorage?.setItem(`${ASKED_PREFIX}${askId}`, at)
+    else globalThis.localStorage?.removeItem(`${ASKED_PREFIX}${askId}`)
+  } catch {
+    // A private window keeps it for this visit only.
+  }
+}
+
+export type DraftsState = 'idle' | 'pending' | 'arrived' | 'ended' | 'stalled'
+
+const ACTIVE: ReadonlySet<RunStatus> = new Set(['queued', 'running'])
+/** A Continue takes a moment to flip the run to running: a stopped task inside it is still starting. */
+const START_GRACE_MS = 30_000
+/** No run to watch (the manager was asked): past this, offer to ask again. */
+const STALL_MS = 15 * 60_000
+
 /**
- * An old card that asks to publish without its drafts: say so, refuse the blind picks, and ask the
- * task that drafted them to re-ask with the preview attached.
+ * Where the drafts are, from persisted data only: the mark of when they were asked for, the drafting
+ * task's run, and whether that task's own re-asked card (with its preview) is open.
  */
-export function DraftsMissing({ ask, onAskManager }: { ask: Pick<ManagerAsk, 'questions' | 'about'>; onAskManager: (text: string) => Promise<unknown> }) {
-  const [state, setState] = useState<'idle' | 'asking' | 'asked'>('idle')
+export function draftsState(input: { askedAt: string | undefined; run: { status: RunStatus; lastActivityAt?: string | undefined } | undefined; arrived: boolean; now: number }): DraftsState {
+  if (input.arrived) return 'arrived'
+  if (!input.askedAt) return input.run && ACTIVE.has(input.run.status) ? 'pending' : 'idle'
+  const asked = Date.parse(input.askedAt)
+  const since = input.now - asked
+  if (!input.run) return since < STALL_MS ? 'pending' : 'stalled'
+  if (ACTIVE.has(input.run.status)) return 'pending'
+  const moved = input.run.lastActivityAt ? Date.parse(input.run.lastActivityAt) > asked : false
+  return moved || since >= START_GRACE_MS ? 'ended' : 'pending'
+}
+
+/** The drafting task's own open card that carries the drafts: the round trip's answer. */
+export function arrivedCard(items: readonly QuestionItem[] | undefined, task: { projectId: string; runId: string } | undefined, askedSince?: string): QuestionItem | undefined {
+  if (!task || !items) return undefined
+  return items.find((item) => item.source.kind === 'task' && item.source.projectId === task.projectId && item.source.runId === task.runId
+    && item.preview !== undefined && !item.closed && (askedSince === undefined || item.askedAt >= askedSince))
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+type TaskRef = { projectId: string; runId: string }
+
+/**
+ * The drafts round trip for one card, from persisted data (#2616): the "asked" mark in the browser,
+ * the drafting task's run from the runs index, and its re-asked card from the live Questions list.
+ */
+export function useDraftsRequest({ decisionId, askedSince, ask, onAskManager }: {
+  decisionId: string
+  askedSince: string
+  ask: Pick<ManagerAsk, 'questions' | 'about'>
+  tasks?: readonly unknown[]
+  onAskManager: (text: string) => Promise<unknown>
+}): {
+  phase: DraftsState
+  task: TaskRef | undefined
+  error: string | undefined
+  reasked: QuestionItem | undefined
+  request: () => Promise<void>
+  forget: () => void
+} {
   const task = draftingTask(ask)
-  const show = async () => {
-    setState('asking')
+  const [askedAt, setAskedAt] = useState(() => readDraftsAsked(decisionId))
+  const [error, setError] = useState<string | undefined>(undefined)
+  const runs = useRunsIndex()
+  const questions = useQuestions(Boolean(task))
+  const now = useNow(15_000, askedAt !== undefined)
+  const run = task ? runs.data?.runs.find((entry) => entry.projectId === task.projectId && entry.id === task.runId) : undefined
+  const reasked = arrivedCard(questions.data?.open, task, askedSince)
+  const phase = error !== undefined && !reasked ? 'idle' : draftsState({ askedAt, run, arrived: reasked !== undefined, now: Math.max(now, Date.now()) })
+  const request = async () => {
+    setError(undefined)
     try {
+      // A live task hears it at once; a finished one resumes its own session for one turn (no queue).
       if (task) await continueExistingPrRun(task.projectId, task.runId, SHOW_DRAFTS_REQUEST)
       else await onAskManager(`Get the exact drafts for this question from the task that wrote them and ask again with them attached. ${SHOW_DRAFTS_REQUEST}`)
-      setState('asked')
-    } catch (error) {
-      setState('idle')
-      toast(error instanceof Error ? error.message : 'Could not ask for the drafts.', { tone: 'danger' })
+      const at = new Date().toISOString()
+      writeDraftsAsked(decisionId, at)
+      setAskedAt(at)
+    } catch (failure) {
+      setError(errorText(failure))
     }
   }
+  const forget = () => {
+    writeDraftsAsked(decisionId, undefined)
+    setAskedAt(undefined)
+  }
+  return { phase, task, error, reasked, request, forget }
+}
+
+/**
+ * The quiet line of a card asked without its drafts: what is missing, where the request stands
+ * (with the task's chip), and Show drafts or Ask again. It never locks anything around it.
+ */
+export function DraftsMissing({ phase, task, error, onRequest }: {
+  phase: DraftsState
+  task: TaskRef | undefined
+  error?: string | undefined
+  onRequest: () => unknown
+}) {
+  const [busy, setBusy] = useState(false)
+  const chip = task ? <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} /> : 'the manager'
+  const pending = phase === 'pending' && error === undefined
+  const retry = error !== undefined || phase === 'ended' || phase === 'stalled'
+  const text = error !== undefined
+    ? <>Couldn’t ask {chip} for them: {error}</>
+    : pending
+      ? <>Asked {chip} for the exact drafts; this card updates here when they arrive. Everything else stays usable.</>
+      : phase === 'ended'
+        ? <>{chip} stopped without sending them.</>
+        : phase === 'stalled'
+          ? <>No drafts came back yet.</>
+          : <>This can’t be answered blindly: see the exact drafts first.</>
   return (
-    <div data-slot="drafts-missing" className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-pending/40 bg-pending/10 px-3 py-2 text-ui">
-      <FileSearchIcon className="size-4 shrink-0 text-pending-strong" aria-hidden="true" />
-      <span className="min-w-0 flex-1">
-        <b className="font-semibold">Drafts not attached.</b>{' '}
-        <span className="text-muted-foreground">
-          {state === 'asked' ? 'Asked for them: the card comes back with the exact drafts.' : 'This can’t be answered blindly: see the exact drafts first.'}
-        </span>
-      </span>
-      <Button size="sm" variant="outline" data-slot="drafts-show" disabled={state !== 'idle'} onClick={() => void show()}>
-        {state === 'asking' ? 'Asking…' : state === 'asked' ? 'Asked' : 'Show drafts'}
-      </Button>
+    <div data-slot="drafts-missing" data-state={error !== undefined ? 'failed' : phase} className="mb-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-ui text-muted-foreground" aria-live="polite">
+      {pending
+        ? <Loader2Icon className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+        : <FileSearchIcon className="size-3.5 shrink-0 text-pending-strong" aria-hidden="true" />}
+      <b className="font-semibold text-foreground">Drafts not attached.</b>
+      <span className="min-w-0 flex-1">{text}</span>
+      {pending ? null : (
+        <Button
+          size="sm"
+          variant="outline"
+          data-slot="drafts-show"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true)
+            void Promise.resolve(onRequest()).finally(() => setBusy(false))
+          }}
+        >
+          {busy ? 'Asking…' : retry ? 'Ask again' : 'Show drafts'}
+        </Button>
+      )}
     </div>
   )
 }
