@@ -1,28 +1,29 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, ChevronRightIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 
 import { goalQueryKeys, linkTaskToGoal, type GoalChecklist } from '@/api/goals'
 import { createWorkspaceTask } from '@/api/managers'
-import { useReferenceStatuses, useRunsIndex } from '@/api/queries'
+import { useReferenceStatuses, useRunsIndex, workspaceQueryKeys } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toaster'
+import { scopeTo } from '@/lib/project-router'
 import { taskState } from '@/lib/task-state'
 import { runTitle } from '@/lib/task-groups'
 import { cn } from '@/lib/utils'
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { ManagerSummary, ProjectsResponse, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
-import { ChecklistQuickChips } from './goal-checklist-quick-chips'
+import { ChecklistPrChip, ChecklistQuickChips, itemPrKey, itemPullRequests } from './goal-checklist-quick-chips'
 import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
-import { GoalItemTasks } from './goal-item-tasks'
+import { GoalItemTasks, itemTasks } from './goal-item-tasks'
 import type { GoalScope } from './goal-panel'
 import { goalPrKey, type GoalTasksView } from './goal-tasks'
 import {
-  deriveItemLinks,
   deriveWhatsLeftItems,
   emptyChecklist,
   fallbackWork,
@@ -65,21 +66,22 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
       }),
     [derived, runsIndex.data, tasks],
   )
+  const links = useMemo(() => new Map(items.map((item) => {
+    const linkedTasks = itemTasks(item, tasks)
+    return [item.id, { tasks: linkedTasks, prs: itemPullRequests(item, linkedTasks) }] as const
+  })), [items, tasks])
   const prRequests = useMemo(() => {
     const taskPrs = new Set(tasks.filter((task) => task.prNumber !== undefined).map(goalPrKey))
-    return items.flatMap((item) => (item.work?.prs ?? []).flatMap((pr) =>
-      taskPrs.has(goalPrKey({ projectId: pr.projectId, prNumber: pr.number }))
+    return [...links.values()].flatMap(({ prs }) => prs.flatMap((pr) =>
+      taskPrs.has(itemPrKey(pr))
         ? []
         : [{ projectId: pr.projectId, kind: 'PR' as const, number: pr.number }],
     ))
-  }, [items, tasks])
+  }, [links, tasks])
   const prLookup = useReferenceStatuses(prRequests)
   const statusOfPr = (pr: ItemPr) =>
-    prStatuses.get(goalPrKey({ projectId: pr.projectId, prNumber: pr.number })) ??
+    prStatuses.get(itemPrKey(pr)) ??
     prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status
-  // Keep the item's PR visible even if it is closed, with preference for a PR that can land or already has.
-  const prOf = (item: WhatsLeftItem) =>
-    item.pr ?? deriveItemLinks([item], statusOfPr).rowPr.get(item.id) ?? item.work?.prs?.[0]
 
   const failed = (cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not update checklist.', { tone: 'danger' })
   const persistChecklist = (next: GoalChecklist) => updateGoal.mutate({ checklist: next }, { onError: failed })
@@ -143,10 +145,9 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   }
 
   return {
-    items,
     openItems: items.filter((item) => !item.done),
     doneItems: items.filter((item) => item.done),
-    prOf,
+    links,
     statusOfPr,
     toggleItem,
     dismissItem,
@@ -156,18 +157,44 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   }
 }
 
-/** An expanded item's status line, its tasks, and where it was raised. */
-function ItemStatusDetail({ item, scope, tasks }: { item: WhatsLeftItem; scope: GoalScope; tasks: readonly GoalTask[] }) {
+function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
+  item: WhatsLeftItem
+  scope: GoalScope
+  tasks: readonly GoalTask[]
+  prs: readonly ItemPr[]
+  primary: ItemPr | undefined
+  statusOfPr: (pr: ItemPr) => ReferenceStatus | undefined
+}) {
   const status = item.mine && item.work ? itemStatusText(item.work, item) : item.sub
+  const queryClient = useQueryClient()
+  const projectId = item.task?.projectId ?? primary?.projectId ?? tasks[0]?.projectId
+  const projects = queryClient.getQueryData<ProjectsResponse>(workspaceQueryKeys.projects)?.projects
+  const projectName = projects?.find((project) => project.id === projectId)?.name ?? projectId
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
+    <>
       {status ? (
         <div data-slot="whats-left-item-status" className="text-label text-muted-foreground">
           <span data-slot="whats-left-item-status-text">{status}</span>
         </div>
       ) : null}
+      {projectId ? (
+        <Link
+          to={scopeTo(projectId, '/tasks')}
+          aria-label={`Tasks in ${projectName}`}
+          title={`Tasks in ${projectName}`}
+          data-slot="goal-checklist-project"
+          className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground"
+        >
+          {projectName}
+        </Link>
+      ) : null}
+      {prs.length ? (
+        <div data-slot="goal-checklist-preview-prs" className="flex flex-wrap gap-1">
+          {prs.map((pr) => <ChecklistPrChip key={itemPrKey(pr)} pr={pr} status={statusOfPr(pr)} title={`#${pr.number} (${item.title})`} />)}
+        </div>
+      ) : null}
       <GoalItemTasks item={item} tasks={tasks} scope={scope} />
-    </div>
+    </>
   )
 }
 
@@ -213,8 +240,14 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   const row = (item: WhatsLeftItem, orderControl?: ReactNode) => {
     const open = expanded.has(item.id)
-    const pr = checklist.prOf(item)
-    const detail = open ? (renderItemDetail ? renderItemDetail(item) : <ItemStatusDetail item={item} scope={scope} tasks={view.tasks} />) : null
+    const { prs, tasks } = checklist.links.get(item.id)!
+    const pr = prs.find((candidate) => {
+      const status = checklist.statusOfPr(candidate)
+      return status !== undefined && status !== 'merged' && status !== 'closed'
+    }) ?? prs[0]
+    const detail = open ? (renderItemDetail ? renderItemDetail(item) : (
+      <ItemStatusDetail item={item} scope={scope} tasks={tasks} prs={prs} primary={pr} statusOfPr={checklist.statusOfPr} />
+    )) : null
     return (
       <ChecklistSidebarItem
         key={item.id}
@@ -223,7 +256,17 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         onExpand={() => toggleExpand(item.id)}
         onToggle={() => checklist.toggleItem(item)}
         onDismiss={() => checklist.dismissItem(item)}
-        chips={<ChecklistQuickChips item={item} tasks={view.tasks} scope={scope} pr={pr} prStatus={pr && checklist.statusOfPr(pr)} />}
+        chips={(detailId) => (
+          <ChecklistQuickChips
+            title={item.title}
+            pr={pr}
+            prStatus={pr && checklist.statusOfPr(pr)}
+            remaining={tasks.length + prs.length - (pr ? 1 : 0)}
+            expanded={open}
+            detailId={detailId}
+            onShowAll={() => { if (!open) toggleExpand(item.id) }}
+          />
+        )}
         orderControl={orderControl}
         detail={detail}
         onStartGap={item.gap ? () => void checklist.startGapTask(item) : undefined}
@@ -241,7 +284,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   if (mode === 'done') {
     return (
-      <section aria-label="Done checklist items" data-slot="goal-checklist-done-list" className="flex flex-col gap-2.5">
+      <section aria-label="Done checklist items" data-slot="goal-checklist-done-list" className="flex flex-col gap-1">
         {doneItems.length
           ? doneItems.map((item) => row(item))
           : <p className="px-2 py-1 text-meta text-muted-foreground">No completed checklist items.</p>}
@@ -271,7 +314,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           goalId={goal.id}
           items={openItems}
           savedOrder={goal.checklistOrder}
-          className="flex flex-col gap-2.5"
+          className="flex flex-col gap-1"
           renderRow={row}
         />
       ) : null}

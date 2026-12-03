@@ -19,15 +19,17 @@ describe('ChecklistSidebarItem', () => {
       onDismiss: vi.fn(),
       detail: 'Release notes status',
       startingGap: false,
-      chips: <button onClick={onChipClick}>Release notes task</button>,
+      chips: () => <button onClick={onChipClick}>Release notes task</button>,
     }
     const { rerender } = render(<ChecklistSidebarItem {...props} expanded={false} />, { wrapper: MemoryRouter })
 
     const title = screen.getByRole('button', { name: item.title })
     const chip = screen.getByRole('button', { name: 'Release notes task' })
     expect(title.getAttribute('aria-expanded')).toBe('false')
-    expect(title.firstElementChild?.classList.contains('line-clamp-2')).toBe(true)
-    expect(title.nextElementSibling?.contains(chip)).toBe(true)
+    expect(title.getAttribute('title')).toBe(item.title)
+    expect(title.firstElementChild?.classList.contains('truncate')).toBe(true)
+    const titleLine = title.closest('[data-slot="checklist-item-title-line"]')!
+    expect(titleLine.nextElementSibling).toBe(chip)
     expect(screen.queryByText(props.detail)).toBeNull()
     fireEvent.click(chip)
     expect(onChipClick).toHaveBeenCalledOnce()
@@ -38,7 +40,8 @@ describe('ChecklistSidebarItem', () => {
     rerender(<ChecklistSidebarItem {...props} expanded />)
     expect(title.getAttribute('aria-expanded')).toBe('true')
     expect(title.textContent).toBe(item.title)
-    expect(title.firstElementChild?.classList.contains('line-clamp-2')).toBe(false)
+    expect(title.firstElementChild?.classList.contains('truncate')).toBe(false)
+    expect(document.getElementById(title.getAttribute('aria-controls')!)?.textContent).toContain(props.detail)
     expect(screen.getByText(props.detail)).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe(item.href)
   })
