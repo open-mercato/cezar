@@ -28,7 +28,7 @@ const tasks: GoalTask[] = [{
 
 vi.mock('../new-view-shell', () => ({
   useNewViewPhone: () => mocks.phone,
-  NewViewPage: ({ actions, children }: { actions?: ReactNode; children?: ReactNode }) => <div>{actions}{children}</div>,
+  NewViewPage: ({ title, actions, children }: { title?: ReactNode; actions?: ReactNode; children?: ReactNode }) => <div><h1>{title}</h1>{actions}{children}</div>,
 }))
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -195,6 +195,48 @@ describe('GoalPage on a phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to the chat' }))
     expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+  })
+
+  it.each([false, true])('the header title links back to the goal chat from an open task (phone: %s)', (phone) => {
+    mocks.phone = phone
+    const manager = managerFixture({ id: 'ws' })
+    const page = <GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/alpha/r1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
+            <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('The task view')).toBeTruthy()
+    const title = document.querySelector<HTMLAnchorElement>('[data-slot="goal-title-link"]')!
+    expect(title.closest('h1')).toBeTruthy()
+    expect(title.getAttribute('href')).toBe('/ws/ws/goals/g1')
+    fireEvent.click(title)
+    expect(screen.queryByText('The task view')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+  })
+
+  it('the header title leaves the full task list for the chat', () => {
+    mocks.phone = false
+    const manager = managerFixture({ id: 'ws' })
+    const page = <GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(document.querySelector('[data-slot="goal-panel-all"]')!)
+    expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeTruthy()
+    fireEvent.click(document.querySelector('[data-slot="goal-title-link"]')!)
+    expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeNull()
   })
 
   it('moves a goal to another workspace at once when projects match, and confirms when missing projects must be added', async () => {

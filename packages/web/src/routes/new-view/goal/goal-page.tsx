@@ -576,7 +576,21 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     <NewViewPage
       // Phone (prototype phone goal header): "‹ Goals" back to the Manager tab, the title on up to two
       // lines, its kind underneath instead of a leading icon.
-      title={phone ? <span className="line-clamp-2 whitespace-normal">{goal.title}</span> : goal.title}
+      // The title is the way back to the goal's chat from a task, the full list or the phone panel.
+      title={(
+        <Link
+          to={goalPath(manager.id, goalId)}
+          data-slot="goal-title-link"
+          title="Open this goal’s chat"
+          className={cn('rounded-sm decoration-muted-foreground/50 underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring', phone ? 'line-clamp-2 whitespace-normal' : 'block truncate')}
+          onClick={() => {
+            setAllTasks(false)
+            if (phone) setPanel(false)
+          }}
+        >
+          {goal.title}
+        </Link>
+      )}
       subtitle={phone ? (
         <span className="inline-flex items-center gap-1">
           <KindIcon className="size-3" aria-hidden="true" />
