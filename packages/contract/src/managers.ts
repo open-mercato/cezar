@@ -740,14 +740,19 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     /** A server-authored routing question. Its choices act on the original user message. */
     workRouting: z.object({
       sourceMessageId: z.string(),
-      choices: z.array(z.object({
-        label: z.string(),
-        workspaceId: managerIdSchema,
-        goalId: splitGoalId,
-        projectId: boundedId,
-        runId: boundedId.optional(),
-      })).max(9),
+      choices: z.array(z.union([
+        z.object({ label: z.string(), workspaceId: managerIdSchema, goalId: splitGoalId, kind: z.literal('goal') }),
+        z.object({
+          label: z.string(),
+          workspaceId: managerIdSchema,
+          goalId: splitGoalId,
+          projectId: boundedId,
+          runId: boundedId.optional(),
+        }),
+      ])).max(9),
     }).optional(),
+    /** Where a confirmed routing choice passed the instruction into goal chat. */
+    routedGoal: z.object({ workspaceId: managerIdSchema, goalId: splitGoalId }).optional(),
     /** Posted by the server when a task this manager follows settles or needs the user, with no
      *  model turn (`turn: 'watch'`, the card in `text`, so an older cockpit still renders it). */
     taskReport: z.object({
@@ -825,7 +830,7 @@ export type ManagerMessagesResponse = z.infer<typeof managerMessagesResponseSche
 
 export const sendManagerMessageInputSchema = z
   .strictObject({
-    text: z.string().trim().max(100_000),
+    text: z.string().max(100_000),
     images: attachmentListSchema.optional(),
     // Sent from one question card: closes that card alone (absent, from the composer: every open card).
     askId: z.string().min(1).max(200).optional(),
@@ -835,10 +840,10 @@ export const sendManagerMessageInputSchema = z
     reactivate: z.literal(true).optional(),
     // The new view's workspace chat: work-like words get a goal proposal instead of a model turn (WORKSPACE-CHAT.md).
     propose: z.literal(true).optional(),
-    // Today checks for an existing task before opening its own preview.
+    // Workspace Brief checks for existing work before opening its own preview.
     routeOnly: z.literal(true).optional(),
   })
-  .refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
+  .refine((input) => input.text.trim() !== '' || (input.images?.length ?? 0) > 0, {
     message: 'write a message or attach a file',
     path: ['text'],
   });

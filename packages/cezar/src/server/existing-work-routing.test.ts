@@ -8,8 +8,10 @@ import {
   goalMessageResponseSchema,
   managerMessagesResponseSchema,
   managerSendResponseSchema,
+  type AttachmentInput,
 } from '@open-mercato/cezar-contract';
-import type { AgentRunner, AgentSession } from '../core/agent-runner.ts';
+import type { AgentRunner, AgentRunSpec, AgentSession } from '../core/agent-runner.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { RunStore, type RunRecord } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -24,6 +26,8 @@ vi.mock('./forge/github.ts', async (importOriginal) => ({
 const SHOP = 'shop';
 const BASE = '/api/v1/workspace/managers';
 const REPORTED = 'fix conflict in 2641';
+const GOAL_TITLE = 'Ship checkout v2';
+const FOLLOW_UP = `For ${GOAL_TITLE}, also keep the total visible while loading`;
 const pr = (headRef = 'cez/owner') => ({ headRef, state: 'open' });
 
 describe('user instructions addressed to existing work', () => {
@@ -35,7 +39,7 @@ describe('user instructions addressed to existing work', () => {
   const live = vi.fn<RunManager['sendMessage']>();
   const resume = vi.fn<RunManager['continueRun']>();
   const start = vi.fn<RunManager['startRun']>();
-  const startManager = vi.fn(() => ({
+  const startManager = vi.fn((_spec: AgentRunSpec) => ({
     result: Promise.resolve({ text: '', toolCalls: [], tokensUsed: 0 }),
     sendMessage: () => true,
     end: () => undefined,
@@ -49,10 +53,10 @@ describe('user instructions addressed to existing work', () => {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const workspace = () => `${BASE}/${managerId}`;
-  const send = (body: { text: string; propose?: true; routeOnly?: true; askId?: string; idempotencyKey?: string }, headers?: Record<string, string>) =>
+  const send = (body: { text: string; propose?: true; routeOnly?: true; askId?: string; idempotencyKey?: string; images?: AttachmentInput[] }, headers?: Record<string, string>) =>
     request(`${workspace()}/messages`, body, headers);
-  const goal = async (title: string, projects?: string[]) => {
-    const response = await request(`${workspace()}/goals`, { title, kind: 'ongoing', ...(projects ? { projects } : {}) });
+  const goal = async (title: string, projects?: string[], owner = managerId) => {
+    const response = await request(`${BASE}/${owner}/goals`, { title, kind: 'ongoing', ...(projects ? { projects } : {}) });
     expect(response.status).toBe(201);
     return ((await response.json()) as { goal: { id: string } }).goal.id;
   };
@@ -64,8 +68,8 @@ describe('user instructions addressed to existing work', () => {
   const link = async (goalId: string, runId: string) => {
     expect((await request(`${workspace()}/goals/${goalId}/tasks`, { projectId: SHOP, runId })).status).toBe(200);
   };
-  const messages = async (goalId?: string) => {
-    const path = goalId ? `${workspace()}/goals/${goalId}/messages` : `${workspace()}/messages`;
+  const messages = async (goalId?: string, owner = managerId) => {
+    const path = goalId ? `${BASE}/${owner}/goals/${goalId}/messages` : `${BASE}/${owner}/messages`;
     const response = await request(path);
     expect(response.status).toBe(200);
     return managerMessagesResponseSchema.parse(await response.json()).messages;
@@ -130,6 +134,131 @@ describe('user instructions addressed to existing work', () => {
     expect(await messages(goalId)).toMatchObject([{ kind: 'user', text: REPORTED }, { kind: 'assistant', text: reply.text }]);
     expect(await messages()).toMatchObject([{ kind: 'user', text: REPORTED }, { kind: 'assistant', text: reply.text }]);
     expect(start).not.toHaveBeenCalled();
+    expect(startManager).not.toHaveBeenCalled();
+  });
+
+  it('passes the named checkout follow-up, including its original text and attachment, to the existing goal exactly once', async () => {
+    const goalId = await goal(GOAL_TITLE, [SHOP]);
+    const text = `  ${FOLLOW_UP}\n\n  Keep the existing spacing.  `;
+    const images = [{ mediaType: 'image/png', data: 'aGk=', name: 'loading.png' }];
+    const instruction = { text, images, routeOnly: true as const, idempotencyKey: '0190f5d6-1c2b-7a3d-8e4f-5a6b7c8d9f41' };
+    const [first, repeated] = await Promise.all([send(instruction), send(instruction)]);
+    const card = await routed(first);
+    expect(await routed(repeated)).toEqual(card);
+    expect(card.text).toBe(`Pass this to “${GOAL_TITLE}”?`);
+    expect(card.ask?.questions[0]?.options.map(({ label }) => label)).toEqual(['Pass it on', 'Leave it']);
+    expect(await messages(goalId)).toEqual([]);
+    expect(startManager).not.toHaveBeenCalled();
+
+    const pick = { text: 'Work: Pass it on', askId: card.id, idempotencyKey: '0190f5d6-1c2b-7a3d-8e4f-5a6b7c8d9f42' };
+    expect((await send(pick, { [MANAGER_TURN_TOKEN_HEADER]: 'fixture' })).status).toBe(403);
+    const [accepted, retry] = await Promise.all([send(pick), send(pick)]);
+    const reply = await routed(accepted);
+    expect(await routed(retry)).toEqual(reply);
+    expect(reply).toMatchObject({ text: `Passed to “${GOAL_TITLE}”.`, routedGoal: { workspaceId: managerId, goalId } });
+    const delivered = (await messages(goalId)).filter(({ kind }) => kind === 'user');
+    expect(delivered).toMatchObject([{ text, attachments: [{ name: 'loading.png' }] }]);
+    expect(new GoalsStore().list(managerId).map(({ id }) => id)).toEqual([goalId]);
+    expect((await send({ text: pick.text, askId: card.id })).status).toBe(409);
+    await vi.waitFor(() => expect(startManager).toHaveBeenCalledTimes(1));
+    expect(startManager.mock.calls[0]?.[0].userPrompt).toContain(`Goal: ${GOAL_TITLE}`);
+    expect(start).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it('offers a choice for duplicate goal names and never forwards a declined follow-up', async () => {
+    const first = await goal(GOAL_TITLE);
+    const second = await goal(GOAL_TITLE);
+    const text = 'For “ship checkout v2”: keep the total visible while loading';
+    const card = await routed(await send({ text, routeOnly: true }));
+    expect(card.text).toBe('Which goal should get this follow-up?');
+    expect(card.workRouting?.choices).toEqual(expect.arrayContaining([
+      expect.objectContaining({ goalId: first }), expect.objectContaining({ goalId: second }),
+    ]));
+    expect((await send({ text: 'Use a new goal', askId: card.id })).status).toBe(400);
+    expect(await routed(await send({ text: 'Work: Leave it', askId: card.id }))).toMatchObject({ text: 'Left it.' });
+    expect(await messages(first)).toEqual([]);
+    expect(await messages(second)).toEqual([]);
+    expect(new GoalsStore().list(managerId)).toHaveLength(2);
+    expect(startManager).not.toHaveBeenCalled();
+
+    const another = await routed(await send({ text, routeOnly: true }));
+    const picked = another.workRouting?.choices.find(({ goalId }) => goalId === second);
+    if (!picked) throw new Error('Expected the second goal to be selectable');
+    expect(await routed(await send({ text: picked.label, askId: another.id }))).toMatchObject({ routedGoal: { workspaceId: managerId, goalId: second } });
+    expect(await messages(first)).toEqual([]);
+    expect((await messages(second)).filter(({ kind }) => kind === 'user')).toMatchObject([{ text }]);
+  });
+
+  it('distinguishes a PR number in the addressed goal title from an explicit PR or task in the instruction', async () => {
+    const goalId = await goal('Checkout PR 2641', [SHOP]);
+    const runId = run('Repair checkout', { prNumber: 2641, status: 'running' });
+    await link(goalId, runId);
+    const card = await routed(await send({ text: 'For Checkout PR 2641, also keep the total visible', routeOnly: true }));
+    expect(card.workRouting?.choices).toMatchObject([{ kind: 'goal', goalId }]);
+    expect(pullRequest).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+    for (const address of ['PR #2641', `[[task:shop/${runId}]]`]) {
+      expect(await routed(await send({ text: `For Checkout PR 2641, fix ${address}`, routeOnly: true })))
+        .toMatchObject({ sourceTasks: [{ projectId: SHOP, runId }] });
+    }
+    expect(live).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps done or newly paused goals and explicitly missing goals out of the new-work fallback', async () => {
+    const target = await goal(GOAL_TITLE);
+    const card = await routed(await send({ text: FOLLOW_UP, routeOnly: true }));
+    expect((await request(`${workspace()}/goals/${target}/pause`, {})).status).toBe(200);
+    expect((await send({ text: 'Pass it on', askId: card.id })).status).toBe(403);
+    expect((await request(`${workspace()}/goals/${target}/done`, {})).status).toBe(200);
+    for (const text of [FOLLOW_UP, 'For the goal Missing checkout, also show the total']) {
+      const reply = await routed(await send({ text, routeOnly: true }));
+      expect(reply.text).toContain('I couldn’t find an active goal');
+      expect(reply.ask).toBeUndefined();
+    }
+    expect((await messages(target)).filter(({ kind }) => kind === 'user')).toEqual([]);
+    expect(new GoalsStore().list(managerId)).toHaveLength(1);
+    expect(startManager).not.toHaveBeenCalled();
+  });
+
+  it('offers active goals in accessible workspaces and rechecks the receiving workspace on acceptance', async () => {
+    const response = await request(BASE, { name: 'Delivery', instructions: '', projects: [SHOP], cronMinutes: 0 });
+    expect(response.status).toBe(201);
+    const other = ((await response.json()) as { id: string }).id;
+    const target = await goal(GOAL_TITLE, [SHOP], other);
+    const store = new ManagerStore();
+    const card = await routed(await send({ text: FOLLOW_UP, routeOnly: true }));
+    expect(card.text).toBe(`Pass this to “${GOAL_TITLE}” in Delivery?`);
+
+    store.mutate((entries) => entries.map((entry) => entry.id === other ? { ...entry, inactive: { since: new Date().toISOString() } } : entry));
+    expect((await send({ text: 'Pass it on', askId: card.id })).status).toBe(403);
+    expect((await routed(await send({ text: FOLLOW_UP, routeOnly: true }))).text).toContain('I couldn’t find an active goal');
+    expect(await messages(target, other)).toEqual([]);
+    expect(startManager).not.toHaveBeenCalled();
+
+    store.mutate((entries) => entries.map((entry) => entry.id === other ? { ...entry, inactive: undefined } : { ...entry, access: 'read' }));
+    expect((await send({ text: 'Pass it on', askId: card.id })).status).toBe(403);
+    expect((await routed(await send({ text: FOLLOW_UP, routeOnly: true }))).text).toContain('I couldn’t find an active goal');
+    expect(await messages(target, other)).toEqual([]);
+    expect(startManager).not.toHaveBeenCalled();
+
+    store.mutate((entries) => entries.map((entry) => entry.id === other ? { ...entry, access: 'read' } : entry));
+    expect(await routed(await send({ text: 'Pass it on', askId: card.id }))).toMatchObject({ routedGoal: { workspaceId: other, goalId: target } });
+    expect((await messages(target, other)).filter(({ kind }) => kind === 'user')).toMatchObject([{ text: FOLLOW_UP }]);
+  });
+
+  it('leaves explicit new goals and incidental title mentions in the normal intake', async () => {
+    await goal(GOAL_TITLE);
+    for (const text of [
+      `Start a new goal called ${GOAL_TITLE}`,
+      `For ${GOAL_TITLE}, also start a separate goal to redesign the cart`,
+      `Keep the support page consistent with ${GOAL_TITLE}`,
+      `For a new support page, reuse the layout from ${GOAL_TITLE}`,
+    ]) {
+      const result = managerSendResponseSchema.parse(await (await send({ text, routeOnly: true })).json());
+      expect(result.routing, text).toBeNull();
+    }
+    expect(await messages()).toEqual([]);
     expect(startManager).not.toHaveBeenCalled();
   });
 
