@@ -1044,10 +1044,28 @@ describe('automatic agent fallback', () => {
         accountHolds: () => ({ deadline: new Set(), inFlight }),
       });
       manager = new RunManager(store, repoRoot, { semaphore });
+      const beforeFirstSweep = allHeld && primary === 'removed';
+      let finishFirstSweep!: () => void;
+      if (beforeFirstSweep) {
+        const routing = manager as unknown as { routeQueuedManagerTasks(holds: unknown): Promise<unknown> };
+        const sweep = routing.routeQueuedManagerTasks.bind(routing);
+        const gate = new Promise<void>((resolve) => { finishFirstSweep = resolve; });
+        vi.spyOn(routing, 'routeQueuedManagerTasks').mockImplementationOnce(async (holds) => {
+          await gate;
+          return sweep(holds);
+        });
+      }
       const queued = manager.startRun(workflow, {
         task: 'do the queued task', worktree: false, runner: 'claude', agentProfile: primary, model: 'sonnet', startedByManager,
         managerAgent: { note: 'chosen', routed: true, modelExplicit: false, fallback: [{ provider: 'claude', profileId: 'second', model: 'haiku' }] },
       });
+      if (beforeFirstSweep) {
+        try {
+          expect(await manager.startNow(queued.id)).toBe('held');
+        } finally {
+          finishFirstSweep();
+        }
+      }
       const routingSettled = () => !(manager as unknown as { pumping: boolean }).pumping;
       await until(routingSettled, 'the routing sweep to complete');
       if (allHeld) {
@@ -1062,7 +1080,7 @@ describe('automatic agent fallback', () => {
         await semaphore.release();
         await until(routingSettled, 'the routing sweep after the hold lifts to complete');
       }
-      expect(store.getRun(queued.id)).toMatchObject({ agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT, model: 'opus' });
+      expect(store.getRun(queued.id)).toMatchObject({ status: 'queued', agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT, model: 'opus' });
       expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
     });
 

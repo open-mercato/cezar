@@ -2805,7 +2805,11 @@ export class RunManager {
           if (queued && this.heldForRestart(queued)) return false;
           // "Start now" bypasses the Manager's capacity wait but still honors usage holds.
           const routeWait = routedWaits?.get(id);
-          if (routeWait && (routeWait.kind === 'account-resume' || !this.startNowRequested.has(id))) return false;
+          if (routeWait?.kind === 'account-resume') {
+            this.startNowRequested.delete(id);
+            return false;
+          }
+          if (routeWait && !this.startNowRequested.has(id)) return false;
           if (queued && anyHold && accountHeldFor(queued, holds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(id)?.workflow)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
           if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
@@ -5048,12 +5052,14 @@ export class RunManager {
    * Only tasks the manager's roles placed: an explicit `--account` never moves.
    */
   private managerRoute(
-    run: RunRecord, holds: AccountHolds, load: ReadonlyMap<string, number>,
-    endpointHolds: ReadonlyMap<string, ApiKeyHold>, accounts: AgentAccountStore,
+    run: RunRecord, holds: AccountHolds, accounts: AgentAccountStore,
+    load: ReadonlyMap<string, number> = new Map(), endpointHolds: ReadonlyMap<string, ApiKeyHold> = new Map(),
   ): { kind: 'stay'; key?: string } | { kind: 'wait'; reason: ManagerQueueWait }
     | ({ kind: 'move'; key: string; from: string; ownAvailable: boolean; reason: ManagerQueueWait } & AgentHandoff) {
     const policy = run.fallbackPolicy as AgentFallbackPolicy | undefined;
     if (run.status !== 'queued' || policy?.source !== 'manager' || !policy.routed) return { kind: 'stay' };
+    // Continues, auto-resumes and requeues keep their account under the mid-task policy.
+    if (!this.pendingJobs.has(run.id) || this.pendingContinuations.has(run.id) || run.steps.some((step) => step.startedAt)) return { kind: 'stay' };
     const routing = currentManagerRouting(policy);
     if (!routing || !routing.agents.some((agent) => agent.role !== undefined)) return { kind: 'stay' };
     const resolve = (runner: RunnerId, profileId: string | undefined) =>
@@ -5130,10 +5136,7 @@ export class RunManager {
     for (const id of [...this.queue]) {
       const run = this.store.getRun(id);
       if (!run) continue;
-      // Only before it ever starts: a Continue, auto-resume or requeue resumes where it ran, under
-      // the manager's mid-task setting instead.
-      const fresh = this.pendingJobs.has(id) && !this.pendingContinuations.has(id) && !run.steps.some((step) => step.startedAt);
-      const route = fresh ? this.managerRoute(run, holds, load, endpointHolds, accounts) : { kind: 'stay' as const };
+      const route = this.managerRoute(run, holds, accounts, load, endpointHolds);
       if (route.kind === 'stay') {
         // Counted as starting there, so a burst in one sweep does not pile onto one account.
         if (route.key) load.set(route.key, (load.get(route.key) ?? 0) + 1);
@@ -5526,13 +5529,17 @@ export class RunManager {
   async startNow(runId: string): Promise<'started' | 'not-queued' | 'held'> {
     if (!this.queue.includes(runId)) return 'not-queued';
     const holds = this.semaphore.accountHolds();
-    const run = this.store.getRun(runId);
-    if (run && (holds.deadline.size > 0 || holds.inFlight.size > 0)) {
+    if (holds.deadline.size > 0 || holds.inFlight.size > 0) {
       const { defaultRunner } = await loadConfig(this.repoRoot);
       await this.refreshAccounts();
       const latestHolds = this.semaphore.accountHolds();
-      if (accountHeldFor(run, latestHolds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(runId)?.workflow)
-        || waitingForManagerResume(this.managerQueueWaits.get(runId), latestHolds)) return 'held';
+      const run = this.store.getRun(runId);
+      if (run) {
+        if (accountHeldFor(run, latestHolds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(runId)?.workflow)) return 'held';
+        // The first queue sweep may still be running. Recompute the usage-hold decision now.
+        const route = this.managerRoute(run, latestHolds, this.accountStore ?? defaultAgentAccountStore());
+        if (route.kind === 'wait' && route.reason.kind === 'account-resume') return 'held';
+      }
     }
     // The config read above awaited — the run may have started or been cancelled meanwhile.
     if (!this.queue.includes(runId)) return 'not-queued';
