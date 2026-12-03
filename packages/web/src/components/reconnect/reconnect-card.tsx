@@ -22,7 +22,7 @@ import { toast } from '@/components/ui/toaster'
 import { writeClipboard } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 
-import { agentName, failureCopy, fallbackCommand, KEY_CAPABLE, TERMINAL_ONLY, urlHost } from './copy'
+import { agentName, codeMethod, failureCopy, fallbackCommand, KEY_CAPABLE, TERMINAL_ONLY, urlHost } from './copy'
 import { RunnerMark } from './runner-mark'
 import { useReconnectSurface } from './surface'
 import { useReconnect } from './use-reconnect'
@@ -91,6 +91,7 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
         stacked={narrow && !inSheet}
         onCheck={checkAgain}
         onRestart={() => reconnect()}
+        onUseCode={() => reconnect(codeMethod(provider))}
         onCancel={stop}
         checking={recheck.isPending}
       />
@@ -359,13 +360,15 @@ export function SigningBody({ session, who, remote, compact, stepsLabel = 'resum
   return <p className={SUB}>Signing in to {who}…</p>
 }
 
-export function SigningActions({ session, remote, stacked, checking, onCheck, onRestart, onCancel }: {
+export function SigningActions({ session, remote, stacked, checking, onCheck, onRestart, onUseCode, onCancel }: {
   session: LoginSession
   remote: boolean
   stacked: boolean
   checking: boolean
   onCheck: () => void
   onRestart: () => void
+  /** Desktop's browser sign-in: restart it as the code flow a phone gets. */
+  onUseCode?: (() => void) | undefined
   onCancel: () => void
 }) {
   const host = urlHost(session.url)
@@ -395,6 +398,9 @@ export function SigningActions({ session, remote, stacked, checking, onCheck, on
   return (
     <>
       {primary}
+      {session.method === 'browser' && onUseCode && codeMethod(session.provider) ? (
+        <Button type="button" variant="ghost" size={size} data-action="reconnect-use-code" onClick={onUseCode}>Sign in with a code instead</Button>
+      ) : null}
       <Button type="button" variant="ghost" size={size} data-action="reconnect-cancel" onClick={onCancel}>Cancel</Button>
     </>
   )
