@@ -395,6 +395,8 @@ function mapAutomationLogToRoutineRun(
     outcome,
     summary: clipLine(summary) || summary,
     destination,
+    // A schedule launched by Run now.
+    ...(run?.automationTrigger?.trigger === 'manual' ? { manual: true } : {}),
   };
 }
 
@@ -471,6 +473,7 @@ export function buildWorkspaceRoutines(params: {
           messageId: msg.id,
           ...(refs.length > 0 ? { refs } : {}),
         },
+        ...(msg.manual ? { manual: true } : {}),
       };
     });
 

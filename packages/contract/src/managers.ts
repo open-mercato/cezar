@@ -691,6 +691,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     text: z.string(),
     turn: managerTurnKindSchema,
     jobName: z.string().optional(),
+    /** A job turn queued by Run now (the routine's button or `cez manager job run`). */
+    manual: z.boolean().optional(),
     streaming: z.boolean(),
     /** The chain row that wrote it; absent on replies from before the chain existed. */
     agent: managerAgentRefSchema.optional(),
@@ -846,6 +848,10 @@ export const managerActionDecisionInputSchema = z.object({
 export type ManagerActionDecisionInput = z.infer<typeof managerActionDecisionInputSchema>;
 
 export const managerOkResponseSchema = z.object({ ok: z.literal(true) });
+
+/** `POST /workspace/managers/:id/jobs/:jobId/run` (Run now): queued behind the current turn. 404 unknown job; 409 `{ error }` already running or manager inactive. */
+export const managerJobRunResponseSchema = managerOkResponseSchema;
+export type ManagerJobRunResponse = z.infer<typeof managerJobRunResponseSchema>;
 
 /** `POST /workspace/managers/activity`: deactivate or reactivate every manager at once. */
 export const managerActivityInputSchema = z.strictObject({ active: z.boolean() });

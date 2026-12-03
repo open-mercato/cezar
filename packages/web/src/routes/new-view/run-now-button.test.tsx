@@ -1,7 +1,7 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ApiError, RunNowUnavailableError } from '@/api/client'
+import { ApiError } from '@/api/client'
 
 import { RunNowButton } from './run-now-button'
 import type { Routine, RoutineRun } from './routines-source'
@@ -41,11 +41,25 @@ describe('Run now button', () => {
     expect(button().disabled).toBe(true)
   })
 
-  it('a job’s 409 is a short "already running" note, not a failure', async () => {
-    render(<RunNowButton routine={job()} actions={{ runNow: vi.fn(async () => { throw new ApiError(409, 'a turn is in progress') }) }} />)
+  it.each([
+    ['this job is already running', 'Already running'],
+    ['A watch check is read-only: it may ask the user to act, it may not act.', 'A watch check is running · try again in a moment'],
+    ['manager inactive', 'The manager is inactive · turn it on to run this'],
+  ])('a job’s 409 (%s) is a calm inline note, not a failure', async (reason, text) => {
+    render(<RunNowButton routine={job()} actions={{ runNow: vi.fn(async () => { throw new ApiError(409, reason) }) }} />)
     await act(async () => { fireEvent.click(button()) })
-    expect(note()).toBe('Already running · a turn is in progress')
+    expect(note()).toBe(text)
+    expect(document.querySelector('[data-slot="run-now-note"]')?.className).toContain('text-muted-foreground')
     expect(button().textContent).toBe('Run now')
+  })
+
+  it('a 409 while the run shows up live keeps the button disabled as Running', async () => {
+    const { rerender } = render(<RunNowButton routine={job()} actions={{ runNow: vi.fn(async () => { throw new ApiError(409, 'this job is already running') }) }} />)
+    await act(async () => { fireEvent.click(button()) })
+    rerender(<RunNowButton routine={job([run('running')])} actions={{ runNow: vi.fn() }} />)
+    expect(button().textContent).toBe('Running')
+    expect(button().disabled).toBe(true)
+    expect(note()).toBe('Already running')
   })
 
   it('shows the error’s reason inline and retries', async () => {
@@ -58,14 +72,6 @@ describe('Run now button', () => {
     expect(runNow).toHaveBeenCalledTimes(2)
     expect(button().textContent).toBe('Started')
     expect(note()).toBeUndefined()
-  })
-
-  it('says calmly when this server has no job run route yet', async () => {
-    render(<RunNowButton routine={job()} actions={{ runNow: vi.fn(async () => { throw new RunNowUnavailableError() }) }} />)
-    await act(async () => { fireEvent.click(button()) })
-    expect(note()).toBe('Run now isn’t available yet')
-    expect(button().disabled).toBe(true)
-    expect(screen.queryByText(/error/i)).toBeNull()
   })
 
   it('hides for a routine still waiting for its yes', () => {
