@@ -45,7 +45,7 @@ import {
   type SplitAnswer,
   type GoalTask,
 } from './goal-data'
-import { AllTasksView, GoalPanel, GoalScopeContext, type AllTasksFilter } from './goal-panel'
+import { AllTasksView, GoalListView, GoalPanel, GoalScopeContext, type AllTasksFilter } from './goal-panel'
 import { GoalRoutines } from './goal-routines'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
@@ -222,6 +222,8 @@ export function writeGoalPanelChoice(workspaceId: string, goalId: string, keepOp
   }
 }
 
+type GoalList = { kind: 'tasks'; filter: AllTasksFilter } | { kind: 'done' }
+
 /**
  * A goal's page (prototype `goalPage()`, scenarios merge, onebyone, taskview, goalreached,
  * goalchat, goalmemory): its chat and reply box, with its task panel beside them.
@@ -249,6 +251,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // Opened from another new-view page (Tasks, Now, Routines…): Back returns there, not to the chat.
   const location = useLocation()
   const taskFrom = (location.state as TaskFrom | null)?.from
+  const goalHref = goalPath(manager.id, goalId)
+  const chatAnchor = location.hash.startsWith('#decision-') || location.hash.startsWith('#message-')
   const openTask = taskProject && taskRun ? { projectId: taskProject, view: taskViewParam === 'changes' ? 'changes' as const : undefined } : null
   const scope = useMemo(() => ({ workspaceId: manager.id, goalId }), [manager.id, goalId])
   const { decisions, merges, withdrawn } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId)
@@ -285,20 +289,21 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     setPanelChoice(open)
     writeGoalPanelChoice(manager.id, goalId, open && tasks.length === 0)
   }
-  const [allTasks, setAllTasks] = useState(false)
-  const [allTasksFilter, setAllTasksFilter] = useState<AllTasksFilter>('all')
-  useEffect(() => { setAllTasks(false); setAllTasksFilter('all') }, [goalId])
-  // "Answer it there" from the full list: back to the chat, at the question.
-  useEffect(() => { if (location.hash.startsWith('#decision-')) setAllTasks(false) }, [location.hash, location.key])
+  const [list, setList] = useState<GoalList | null>(null)
+  const activeList = openTask ? null : list
+  const closeList = () => setList(null)
+  useEffect(() => { setList(null) }, [manager.id, goalId])
+  // Links to a question or to a message that raised a checklist item bring the chat back into view.
+  useEffect(() => { if (chatAnchor) setList(null) }, [chatAnchor, location.key])
   // On a phone the panel covers the main column: opening a task must close it, or the task stays hidden.
   useEffect(() => {
     if (!taskRun) return
-    setAllTasks(false)
+    setList(null)
     if (phone) setPanel(false)
   }, [taskRun, phone])
 
   // With a task or the full list open, a merge waits in the chat (prototype compact mode, `mergeNote`).
-  const compact = Boolean(openTask) || allTasks
+  const compact = Boolean(openTask || activeList)
   const shown = compact ? decisions.filter((decision) => !isMergeDecision(decision)) : decisions
   // Your unsent words keep the reply box: a question waits behind them until it is empty (user, 3 Dec).
   const chat = useChatComposer(chatDraftKey.goal(manager.id, goalId), shown[0]?.id)
@@ -409,32 +414,31 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       },
     )
   }
-  const openAllTasks = (filter: AllTasksFilter) => {
-    setAllTasksFilter(filter)
-    setAllTasks(true)
-    // Leaving an open task (or a stale #decision- hash) lets AllTasksView take the main column.
-    if (openTask || location.hash.startsWith('#decision-')) {
-      void navigate(goalPath(manager.id, goalId), { replace: true })
+  const openList = (next: GoalList) => {
+    setList(next)
+    // Leave the task route or chat anchor so the list can take the main column.
+    if (openTask || chatAnchor) {
+      void navigate(goalHref, { replace: true })
     }
     if (phone) setPanel(false)
   }
   const toggleAllTasks = () => {
-    if (!openTask && allTasks) {
-      setAllTasks(false)
-      return
-    }
-    openAllTasks('all')
+    if (activeList?.kind === 'tasks') closeList()
+    else openList({ kind: 'tasks', filter: 'all' })
   }
   const showChecklist = () => {
-    if (phone && allTasks) setAllTasks(false)
+    if (phone) closeList()
     setPanel(true)
     setChecklistFocus((count) => count + 1)
   }
   const itemTaskRefs = checklistTaskRefs(goal)
-  const showPanel = panel && (!phone || !(allTasks && !openTask))
+  const showPanel = panel && (!phone || !activeList)
   const openMerge = decisions.find(isMergeDecision)
   const mergeLinks = new Map(decisions.filter(isMergeDecision).flatMap((merge) =>
     merge.action.type === 'merge-pr' ? [[`${merge.action.projectId}#${merge.action.number}`, decisionHref(manager.id, goalId, merge.id)] as const] : []))
+  const checklistProps = { manager, goal, view: taskView, mergeLinks, scope }
+  const doneChecklistProps = { ...checklistProps, mode: 'done' as const }
+  const sidebarChecklistProps = { ...checklistProps, onShowDone: () => openList({ kind: 'done' }) }
   const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = []) => {
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
     try {
@@ -477,15 +481,15 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         />
       )}
       <Button
-        variant={panel ? 'outline' : 'ghost'}
+        variant={showPanel ? 'outline' : 'ghost'}
         size="sm"
-        aria-pressed={panel}
+        aria-pressed={showPanel}
         aria-controls="goal-panel"
         data-slot="goal-panel-toggle"
-        title={`${panel ? 'Hide' : 'Show'} this goal’s ${goal.kind === 'ongoing' ? 'tasks' : 'checklist and tasks'}`}
+        title={`${showPanel ? 'Hide' : 'Show'} this goal’s ${goal.kind === 'ongoing' ? 'tasks' : 'checklist and tasks'}`}
         onClick={() => {
-          if (phone && allTasks && !panel) setAllTasks(false)
-          setPanel(!panel)
+          if (phone) closeList()
+          setPanel(!showPanel)
         }}
       >
         <ListIcon aria-hidden="true" />
@@ -576,12 +580,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       // The title is the way back to the goal's chat from a task, the full list or the phone panel.
       title={(
         <Link
-          to={goalPath(manager.id, goalId)}
+          to={goalHref}
           data-slot="goal-title-link"
           title="Open this goal’s chat"
           className={cn('rounded-sm decoration-muted-foreground/50 underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring', phone ? 'line-clamp-2 whitespace-normal' : 'block truncate')}
           onClick={() => {
-            setAllTasks(false)
+            closeList()
             if (phone) setPanel(false)
           }}
         >
@@ -612,20 +616,22 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 key={`${openTask.projectId}/${taskRun}`}
                 projectId={openTask.projectId}
                 view={openTask.view}
-                backTo={taskFrom ?? goalPath(manager.id, goalId)}
+                backTo={taskFrom ?? goalHref}
                 {...(taskFrom ? { backText: backLabel(taskFrom) } : {})}
                 otherGoals={otherActiveGoals}
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
               />
-            ) : allTasks ? (
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                <AllTasksView tasks={tasks} initialFilter={allTasksFilter} mergeLinks={mergeLinks} onClose={() => setAllTasks(false)} />
-              </div>
+            ) : activeList?.kind === 'tasks' ? (
+              <AllTasksView tasks={tasks} initialFilter={activeList.filter} mergeLinks={mergeLinks} onClose={closeList} />
+            ) : activeList?.kind === 'done' ? (
+              <GoalListView slot="goal-done-checklist" onClose={closeList} heading={<h2 className="text-ui font-semibold">Done checklist items</h2>}>
+                <GoalChecklistSection {...doneChecklistProps} />
+              </GoalListView>
             ) : (
               <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !hold.held ? replying?.id : undefined} held={!done && hold.held} />
             )}
-            {openMerge && (openTask || allTasks) ? (
+            {openMerge && compact ? (
               <div className="mx-auto w-full max-w-[860px] px-3 pt-2 md:px-6">
                 <MergeWaitsNote merge={openMerge} task={taskOfMerge(tasks, openMerge)} href={decisionHref(manager.id, goalId, openMerge.id)} />
               </div>
@@ -667,9 +673,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         {showPanel ? (
           <GoalPanel
             tasks={tasks}
-            allOpen={allTasks && !openTask}
+            allOpen={activeList?.kind === 'tasks'}
             onToggleAll={toggleAllTasks}
-            onShowAllCode={() => openAllTasks('code')}
+            onShowAllCode={() => openList({ kind: 'tasks', filter: 'code' })}
             onHide={() => setPanel(false)}
             routines={<GoalRoutines manager={manager} goalId={goalId} />}
             selected={openTask && taskRun ? { projectId: openTask.projectId, runId: taskRun } : null}
@@ -677,11 +683,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             {...(goal.kind === 'ongoing' ? {} : {
               checklist: (
                 <GoalChecklistSection
-                  manager={manager}
-                  goal={goal}
-                  view={taskView}
-                  mergeLinks={mergeLinks}
-                  scope={scope}
+                  {...sidebarChecklistProps}
                   focusNonce={checklistFocus}
                   markingDone={markDone.isPending}
                   {...(phone && !done ? { onMarkDone: doMarkDone } : {})}
