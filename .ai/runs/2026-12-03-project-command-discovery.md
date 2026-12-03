@@ -55,6 +55,8 @@ right runner for each — and the cockpit never shows an `npm` default it did no
 
 ## Progress
 
+PR: #2645
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Server discovery map
