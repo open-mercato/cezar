@@ -424,6 +424,7 @@ export type GoalLifecycleResponse = z.infer<typeof goalLifecycleResponseSchema>;
 
 export const goalMessageResponseSchema = z.object({
   message: managerMessageSchema,
+  routing: managerMessageSchema.optional(),
 });
 export type GoalMessageResponse = z.infer<typeof goalMessageResponseSchema>;
 

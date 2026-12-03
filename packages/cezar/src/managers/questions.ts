@@ -211,7 +211,7 @@ export function createManagerQuestionProvider(engine: ManagerEngine): QuestionPr
     owns: (key) => target(key) !== undefined,
     answer: async (key, text, options) => {
       const parsed = target(key);
-      return parsed ? result(engine.answerAsk(parsed.managerId, parsed.messageId, text, options?.reactivate === true)) : notFound;
+      return parsed ? result(await engine.answerUserAsk(parsed.managerId, parsed.messageId, text, options?.reactivate === true)) : notFound;
     },
     dismiss: async (key) => {
       const parsed = target(key);

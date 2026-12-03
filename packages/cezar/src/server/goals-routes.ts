@@ -45,7 +45,7 @@ import {
   type RoutinesResponse,
   type UndoMoveGoalResponse,
 } from '@open-mercato/cezar-contract';
-import type { ManagerEngine } from '../managers/engine.ts';
+import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
 import { detectFixedItems } from '../managers/goal-items.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
@@ -82,7 +82,8 @@ export interface GoalsRoutesDeps {
     text: string,
     askId?: string,
     attachments?: AttachmentInput[],
-  ) => ManagerMessage | { error: string; status: 400 | 403 | 404 | 409 | 502 };
+    fromAgent?: boolean,
+  ) => ManagerMessage | GoalMessageResponse | ManagerRefusal | Promise<ManagerMessage | GoalMessageResponse | ManagerRefusal>;
   /** A message's attachments read back (staged uploads included), or the refusal: the workspace route's own reader. */
   readAttachments?: (entries: AttachmentEntry[]) => AttachmentInput[] | string;
   /** A goal's merge setting changed: withdraw the open merge questions that are now off. */
@@ -712,11 +713,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           const attachments = images?.length ? deps.readAttachments?.(images) ?? 'this cezar cannot take attachments in a goal chat' : [];
           if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
           if (deps.sendGoalMessage) {
-            const sent = deps.sendGoalMessage(id, goalId, text, askId, attachments);
-            if ('error' in sent && 'status' in sent && typeof sent.status === 'number') {
-              return c.json({ error: sent.error }, sent.status);
-            }
-            return c.json((landed = { message: sent }), 201);
+            const sent = await deps.sendGoalMessage(id, goalId, text, askId, attachments, c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined);
+            if ('kind' in sent) return c.json((landed = { message: sent }), 201);
+            if ('error' in sent) return c.json({ error: sent.error }, sent.status);
+            return c.json((landed = sent), 201);
           }
           if (card && openAsk(card)) deps.goalsStore.persistMessage(id, goalId, { ...card, askAnswer: text });
           return c.json((landed = { message: deps.goalsStore.appendUserMessage(id, goalId, text, iso()) }), 201);

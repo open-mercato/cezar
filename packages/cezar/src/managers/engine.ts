@@ -63,7 +63,7 @@ import {
   MERGE_PROPOSALS_OFF_RESULT,
   supersedingPrEnd,
 } from '@open-mercato/cezar-contract';
-import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
+import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalMessageResponse, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
 import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
@@ -149,6 +149,8 @@ import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
+import { isReviewRun, type WorkPr } from './existing-work.ts';
+import { ExistingWorkChat } from './existing-work-chat.ts';
 import { effectiveMergeProposals, withLandedChecklist } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
@@ -199,6 +201,7 @@ export interface ManagerEngineDeps {
   /** Every project this cockpit can see, read without building contexts. */
   projects: () => Promise<ManagerProjectSource[]>;
   github: ManagerGithubFacts;
+  workPullRequest?: (root: string, number: number) => Promise<WorkPr | undefined>;
   defaultRunner: () => Promise<RunnerId>;
   /** Why this account cannot be picked, as `POST /runs` would say it. */
   accountError: (runner: RunnerId, agentProfile: string) => Promise<string | null>;
@@ -759,10 +762,34 @@ export class ManagerEngine {
   private readonly pushedAttention = new Map<string, Set<string>>();
   /** The Questions inbox provider's listeners: every card opened, closed or flagged. */
   private readonly askListeners = new Set<(change: ManagerAskChange) => void>();
+  private readonly workChat: ExistingWorkChat;
 
   private readonly offRestartGate: Array<() => void> = [];
 
   constructor(private readonly deps: ManagerEngineDeps) {
+    this.workChat = new ExistingWorkChat({
+      store: deps.store,
+      goalsStore: deps.goalsStore,
+      sources: (manager) => this.sources(manager),
+      workPullRequest: deps.workPullRequest,
+      now: () => this.iso(),
+      inactiveError: MANAGER_INACTIVE,
+      publish: ({ workspaceId, goalId }, message) => {
+        if (goalId) return this.publishGoal(workspaceId, goalId, message, true);
+        const written = this.publish(workspaceId, message, true);
+        if (written.kind === 'assistant') {
+          if (written.ask) this.askChanged(workspaceId, written, written.askAnswer !== undefined);
+          this.emitChange(workspaceId);
+        }
+        return written;
+      },
+      deliver: (id, input, attachments) => this.taskMessage(id, input, { attachments }),
+      start: (id, input, attachments) => this.createTask(id, input, undefined, false, { attachments }),
+      readAttachments: (id, source) => {
+        const { images, forwarded } = this.forwardedUserMessage(id, source);
+        return { images, missing: Boolean(forwarded.skipped?.length) };
+      },
+    });
     const gate = deps.restartGate;
     if (gate) {
       this.offRestartGate.push(
@@ -1393,6 +1420,49 @@ export class ManagerEngine {
 
   // ---- chat --------------------------------------------------------------------------------
 
+  /** HTTP user intake. Internal goal forwards and agent tools do not enter the instruction router. */
+  async sendUserMessage(
+    id: string, text: string, attachments: AttachmentInput[] = [], askId?: string,
+    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean } = {},
+  ): Promise<AssistantMessage | null | undefined | ManagerRefusal> {
+    if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
+    const card = opts.fromAgent && askId ? this.deps.store.message(id, askId) : undefined;
+    if (card?.kind === 'assistant' && card.workRouting) return { error: 'Only the user can choose where to send this work.', status: 403 };
+    const routed = opts.fromAgent ? undefined : await this.workChat.route({ workspaceId: id }, text, attachments, askId);
+    if (routed) {
+      if ('error' in routed) return routed;
+      if (opts.propose && askId === undefined) this.dismissWorkspaceProposals(id, this.deps.store.messages(id));
+      return routed.routing;
+    }
+    if (opts.routeOnly) return null;
+    const goals = opts.propose ? await this.workspaceChatGoals(id) : undefined;
+    return this.send(id, text, attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}) })
+      ? undefined
+      : { error: 'manager not found', status: 404 };
+  }
+
+  async sendGoalUserMessage(
+    id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false,
+  ): Promise<GoalMessageResponse | ManagerRefusal> {
+    if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
+    if (!this.deps.goalsStore?.get(id, goalId)) return { error: 'goal not found', status: 404 };
+    if (this.inactive(id)) return { error: MANAGER_INACTIVE, status: 409 };
+    const card = fromAgent && askId ? this.deps.goalsStore.message(id, goalId, askId) : undefined;
+    if (card?.kind === 'assistant' && card.workRouting) return { error: 'Only the user can choose where to send this work.', status: 403 };
+    const routed = fromAgent ? undefined : await this.workChat.route({ workspaceId: id, goalId }, text, attachments, askId);
+    if (routed) return routed;
+    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments);
+    return 'kind' in sent ? { message: sent } : sent;
+  }
+
+  private dismissWorkspaceProposals(id: string, messages: readonly ManagerMessage[]): void {
+    for (const message of messages) {
+      if (message.kind === 'action' && message.status === 'pending' && message.action.type === 'goal-proposal') {
+        this.settleAction(id, message, 'dismissed', 'Left it: you said something else');
+      }
+    }
+  }
+
   /**
    * `propose`: the new view's workspace chat. `goals` are the workspace's goals with their tasks
    * resolved (`workspaceChatGoals`); absent, the goals alone.
@@ -1410,11 +1480,7 @@ export class ManagerEngine {
     const finds = plans.flatMap((entry) => (entry.plan.kind === 'find' ? [entry.plan] : []));
     const aboutGoalId = asked.find((entry) => entry.plan.goalId)?.plan.goalId;
     // Free words while a proposal is open leave it (prototype `wcRespondFree`).
-    if (opts.propose) {
-      for (const message of messages) {
-        if (message.kind === 'action' && message.status === 'pending' && message.action.type === 'goal-proposal') this.settleAction(id, message, 'dismissed', 'Left it: you said something else');
-      }
-    }
+    if (opts.propose) this.dismissWorkspaceProposals(id, messages);
     // A second answer to one card is a double submit: the first already woke the manager (#2293).
     const target = askId === undefined ? undefined : messages.find((message) => message.id === askId);
     if (target?.kind === 'assistant' && target.ask && target.askAnswer !== undefined) return true;
@@ -1432,7 +1498,7 @@ export class ManagerEngine {
       if (relayed.length > 0) this.addNote(id, `cezar already delivers the user's answer to «${cardHeaders(message.ask)}» to ${relayed.join(', ')}: do not pass it on with \`cez-manager task say\`.`.slice(0, 2_000));
       if (written.kind === 'assistant') this.askChanged(id, written, true);
     }
-    const replied = askId === undefined ? open.filter((message) => !superseded.has(message.id)) : [];
+    const replied = askId === undefined ? open.filter((message) => !message.workRouting && !superseded.has(message.id)) : [];
     for (const message of replied) {
       this.flagAsk(id, message, { why: 'replied-in-chat', detail: `you replied in the chat ${ageLabel(this.now() - msOf(message.at))} after it was asked`, since: this.iso() });
     }
@@ -2293,15 +2359,30 @@ export class ManagerEngine {
     return this.refreshed(id, messageId);
   }
 
+  /** Server routing questions act locally, whether answered in chat or in the Questions inbox. */
+  async answerUserAsk(id: string, messageId: string, text: string, reactivate = false): Promise<ManagerAskResult> {
+    const found = this.askCard(id, messageId);
+    if (!('card' in found) || !found.card.message.workRouting) return this.answerAsk(id, messageId, text, reactivate);
+    if (this.inactive(id)) {
+      if (!reactivate) return { ok: false, status: 409, error: MANAGER_INACTIVE };
+      this.applyActivity(id, true);
+    }
+    const answered = await this.workChat.answer({ workspaceId: id }, found.card.message, text, []);
+    return 'error' in answered
+      ? { ok: false, status: answered.status === 404 ? 404 : 409, error: answered.error }
+      : this.refreshed(id, messageId);
+  }
+
   /** Dismissed: the agent hears it on its next turn, which this starts no sooner. */
   dismissAsk(id: string, messageId: string): ManagerAskResult {
     const found = this.askCard(id, messageId);
     if (!('card' in found)) return found;
     const { message } = found.card;
     if (!openAsk(message)) return { ok: false, status: 409, error: 'question already closed' };
+    if (this.workChat.isAnswering(messageId)) return { ok: false, status: 409, error: 'question is being answered' };
     const headers = cardHeaders(message.ask);
     this.closeCard(id, message, { reason: 'dismissed', at: this.iso(), detail: `You skipped «${headers}»`.slice(0, 300) });
-    this.addNote(id, `The user skipped your question «${headers}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`);
+    if (!message.workRouting) this.addNote(id, `The user skipped your question «${headers}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`);
     return this.refreshed(id, messageId);
   }
 
@@ -2340,7 +2421,7 @@ export class ManagerEngine {
   /** A chat resuming a session that already saw these cards gets their ids; `drive` restores the list for a fresh one. */
   private openCards(id: string, turn?: ActiveTurn): string {
     const { store } = this.deps;
-    const cards = store.messages(id).filter(openAsk);
+    const cards = store.messages(id).filter(openAsk).filter((card) => !card.workRouting);
     const full = openCardsBlock(cards, this.now());
     if (turn?.kind !== 'chat') return full;
     const meta = store.state(id).sessions.chat;
@@ -2427,7 +2508,7 @@ export class ManagerEngine {
   private closeMarked(id: string, closes: AskCloseMarker[], except?: string): void {
     for (const marker of closes) {
       const matches = this.deps.store.messages(id).filter(openAsk)
-        .filter((message) => message.id !== except && closeMarkerMatches(message.ask, marker.id));
+        .filter((message) => message.id !== except && !message.workRouting && closeMarkerMatches(message.ask, marker.id));
       if (matches.length === 0) {
         this.addNote(id, `CEZ:ASK-CLOSE ${marker.id}: none of your open questions has that id, so nothing closed.`);
         continue;
@@ -3997,6 +4078,10 @@ export class ManagerEngine {
     const wanted = ref === 'last' ? this.runtimes.get(id)?.active?.messageIds?.at(-1) : ref;
     const message = wanted ? newestFirst.find((candidate) => candidate.id === wanted) : newestFirst.find((candidate) => candidate.kind === 'user');
     if (message?.kind !== 'user') return { error: ref === 'last' ? 'there is no user message to forward' : `no user message ${ref} in this chat`, status: 404 };
+    return this.forwardedUserMessage(id, message);
+  }
+
+  private forwardedUserMessage(id: string, message: Extract<ManagerMessage, { kind: 'user' }>): Forward {
     const images: AttachmentInput[] = [];
     const skipped: string[] = [];
     let total = 0;
@@ -4004,7 +4089,7 @@ export class ManagerEngine {
       const label = attachment.name ?? attachment.file;
       let data: string;
       try {
-        data = readFileSync(join(store.attachmentsDir(id), attachment.file)).toString('base64');
+        data = readFileSync(join(this.deps.store.attachmentsDir(id), attachment.file)).toString('base64');
       } catch {
         skipped.push(label);
         continue;
@@ -4054,7 +4139,7 @@ export class ManagerEngine {
 
   /** `retry`: the task being retried — its pair ranks first while still allowed, and its model and effort stay only on its runner.
    *  `fileInGoal: false`: a caller that files the task itself (handoffs, workspace-chat proposals). */
-  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }, fileInGoal = true): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }, fileInGoal = true, user?: { attachments: AttachmentInput[] }): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
     const goal = fileInGoal ? this.taskGoal(id, input) : undefined;
@@ -4074,6 +4159,7 @@ export class ManagerEngine {
     const composed = this.composed(id, input.task, input);
     if ('error' in composed) return composed;
     const { forward } = composed;
+    const images = user?.attachments ?? forward?.images ?? [];
     const workflowName = input.workflow ?? 'quick-task';
     const root = scope.source?.root;
     const workflowCatalog = root ? (await loadWorkflows(root)).workflows : [];
@@ -4229,7 +4315,7 @@ export class ManagerEngine {
     // Keep one review task and one fix task per pull request: if this request starts a review or
     // fix for a PR that already has a matching non-archived/non-failed/non-cancelled task, continue
     // that existing task instead of creating a duplicate.
-    if (!retry && !input.dispatch) {
+    if (!retry && !input.dispatch && !user) {
       const prTask = classifyPrTaskKind(workflowName, input.title, input.task ?? composed.text);
       const existing = prTask
         ? findExistingPrTask(scope.source?.runs() ?? [], prTask.prNumber, prTask.kind, readOnly)
@@ -4275,7 +4361,7 @@ export class ManagerEngine {
       body: {
         workflow: input.workflow ?? 'quick-task',
         task: composed.text,
-        ...(forward && forward.images.length > 0 ? { images: forward.images } : {}),
+        ...(images.length > 0 ? { images } : {}),
         ...(readOnly ? { readOnly: true, enforceReadOnly: true } : {}),
         runner,
         ...(agentProfile !== undefined ? { agentProfile } : {}),
@@ -4350,7 +4436,7 @@ export class ManagerEngine {
   }
 
   /** A live task takes the message; a finished one is continued with it. */
-  async taskMessage(id: string, input: ManagerTaskMessageInput): Promise<ManagerTaskMessageResponse | ManagerRefusal> {
+  async taskMessage(id: string, input: ManagerTaskMessageInput, user?: { attachments: AttachmentInput[] }): Promise<ManagerTaskMessageResponse | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
     // A write task told what to do next would be write access by proxy; so would an Ask task,
@@ -4358,11 +4444,12 @@ export class ManagerEngine {
     if (managerAccessOf(scope.manager, input.projectId) === 'read' && !scope.source?.runs().find((run) => run.id === input.runId)?.enforceReadOnly) {
       return { error: `${input.projectId} is read-only for this manager: it can only message read-only tasks`, status: 403 };
     }
-    const composed = this.composed(id, input.text, input, followKey(input.projectId, input.runId));
+    const composed = this.composed(id, input.text, input, user ? undefined : followKey(input.projectId, input.runId));
     if ('error' in composed) return composed;
     const { forward } = composed;
-    const body = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
-    this.rememberTaskSource(id, input.projectId, input.runId);
+    const images = user?.attachments ?? forward?.images ?? [];
+    const body = { text: composed.text, ...(images.length > 0 ? { images } : {}) };
+    if (!user) this.rememberTaskSource(id, input.projectId, input.runId);
     // Recorded only once the task took the message: a refusal changed nothing to report.
     const sent = () => {
       this.managerActed(id, { tasks: [followKey(input.projectId, input.runId)] }, 'you messaged that task since');
@@ -5427,12 +5514,6 @@ export function classifyPrTaskKind(
   if (PR_FIX_HEAD_RE.test(head)) return { kind: 'fix', prNumber };
   if (PR_REVIEW_HEAD_RE.test(head)) return { kind: 'review', prNumber };
   return undefined;
-}
-
-function isReviewRun(run: RunRecord): boolean {
-  if (/review/i.test(run.workflow)) return true;
-  const label = run.titleSummary ?? run.title;
-  return PR_REVIEW_HEAD_RE.test(label) && !PR_FIX_HEAD_RE.test(label);
 }
 
 /** Find the newest reusable review or fix task for a PR in this project. */

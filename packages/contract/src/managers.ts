@@ -737,6 +737,17 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       goals: z.array(z.object({ id: splitGoalId, title: z.string().max(160), done: z.boolean() })).max(4),
       tasks: z.array(z.object({ projectId: boundedId, runId: boundedId, title: z.string().max(200), goalId: splitGoalId, goalTitle: z.string().max(160) })).max(4),
     }).optional(),
+    /** A server-authored routing question. Its choices act on the original user message. */
+    workRouting: z.object({
+      sourceMessageId: z.string(),
+      choices: z.array(z.object({
+        label: z.string(),
+        workspaceId: managerIdSchema,
+        goalId: splitGoalId,
+        projectId: boundedId,
+        runId: boundedId.optional(),
+      })).max(9),
+    }).optional(),
     /** Posted by the server when a task this manager follows settles or needs the user, with no
      *  model turn (`turn: 'watch'`, the card in `text`, so an older cockpit still renders it). */
     taskReport: z.object({
@@ -824,6 +835,8 @@ export const sendManagerMessageInputSchema = z
     reactivate: z.literal(true).optional(),
     // The new view's workspace chat: work-like words get a goal proposal instead of a model turn (WORKSPACE-CHAT.md).
     propose: z.literal(true).optional(),
+    // Today checks for an existing task before opening its own preview.
+    routeOnly: z.literal(true).optional(),
   })
   .refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
     message: 'write a message or attach a file',
@@ -873,7 +886,12 @@ export const managerActivityResponseSchema = z.object({ ok: z.literal(true), cha
 export type ManagerActivityResponse = z.infer<typeof managerActivityResponseSchema>;
 
 /** `attachments` is what the server kept: the client's proof that nothing was dropped on the way. */
-export const managerSendResponseSchema = z.object({ ok: z.literal(true), attachments: z.number().int().min(0) });
+export const managerSendResponseSchema = z.object({
+  ok: z.literal(true),
+  attachments: z.number().int().min(0),
+  routing: managerMessageSchema.nullable().optional(),
+});
+export type ManagerSendResponse = z.infer<typeof managerSendResponseSchema>;
 
 // ---- what the manager sees --------------------------------------------------
 
