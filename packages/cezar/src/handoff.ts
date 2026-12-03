@@ -206,12 +206,13 @@ export function updateHandoffFile(
 
 /** Use the verified open file through the write. A task may replace the journal's path. */
 function editHandoffFile(file: string, edit: (text: string) => string): void {
-  const entry = lstatSync(file);
-  if (!entry.isFile() || entry.nlink !== 1) throw new Error('Invalid handoff journal');
   const fd = openSync(file, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+    // Validate the descriptor we will write through. Where O_NOFOLLOW is unavailable,
+    // also verify that the directory entry is a regular file naming the same inode.
+    const entry = lstatSync(file);
+    if (!opened.isFile() || opened.nlink !== 1 || !entry.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
       throw new Error('Invalid handoff journal');
     }
     const current = readFileSync(fd, 'utf8');

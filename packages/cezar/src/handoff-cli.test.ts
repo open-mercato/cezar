@@ -1,4 +1,4 @@
-import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -146,6 +146,18 @@ describe('cez handoff — guards', () => {
     try {
       expect(await runHandoffCommand(['log', 'unchecked'], { CEZ_HANDOFF_FILE: linked, CEZ_HANDOFF_SOCKET: writer.address }, io())).toBe(1);
       expect(read()).toBe(before);
+    } finally { writer.close(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('does not write through a symbolic link substituted for the journal', async () => {
+    const replacement = join(dir, 'unrelated.md');
+    writeFileSync(replacement, 'unrelated');
+    const writer = await openHandoffWriter(file, (text) => text);
+    try {
+      rmSync(file);
+      symlinkSync(replacement, file);
+      expect(await runHandoffCommand(['resume', 'unchecked'], { CEZ_HANDOFF_FILE: file, CEZ_HANDOFF_SOCKET: writer.address }, io())).toBe(1);
+      expect(readFileSync(replacement, 'utf8')).toBe('unrelated');
     } finally { writer.close(); }
   });
 
