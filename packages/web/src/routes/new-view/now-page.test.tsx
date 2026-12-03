@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   attention: {} as Record<string, unknown>,
   runs: [] as unknown[],
   workspaces: [] as unknown[],
+  workspaceLoading: false,
+  confirmedEmpty: false,
   /** `projectId/runId` → workspace id. */
   placeOf: new Map<string, string>(),
   refetch: vi.fn(),
@@ -17,7 +19,10 @@ const state = vi.hoisted(() => ({
 vi.mock('@/api/attention', () => ({ useAttention: () => ({ refetch: state.refetch, ...state.attention }) }))
 vi.mock('@/api/new-view-runs', () => ({ useNowRuns: () => ({ data: { signIns: state.runs, failingRoutines: [] } }) }))
 vi.mock('./workspace-index', () => ({
-  useWorkspaceIndex: () => ({ workspaces: state.workspaces, goals: new Map(), routines: new Map(), loading: false }),
+  useWorkspaceIndex: () => ({
+    workspaces: state.workspaces, goals: new Map(), routines: new Map(),
+    loading: state.workspaceLoading, confirmedEmpty: state.confirmedEmpty,
+  }),
   placeTasks: () => new Map(),
   placeOf: (_places: unknown, projectId: string, runId: string) => ({
     workspace: (state.workspaces as ManagerSummary[]).find((workspace) => workspace.id === state.placeOf.get(`${projectId}/${runId}`)),
@@ -71,16 +76,65 @@ afterEach(() => {
   state.attention = {}
   state.runs = []
   state.workspaces = []
+  state.workspaceLoading = false
+  state.confirmedEmpty = false
   state.placeOf.clear()
   state.refetch.mockReset()
 })
 
 describe('NowPage', () => {
+  it('links to welcome when the workspace list and Now are both empty', () => {
+    state.confirmedEmpty = true
+    state.attention = { data: { items: [] } }
+    renderNow()
+    expect(screen.getByRole('heading', { name: 'Start your first workspace' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'New workspace' }).getAttribute('href')).toBe('/w/welcome')
+    expect(screen.queryByText('Nothing needs you.')).toBeNull()
+  })
+
+  it('waits for the workspace list before offering setup', () => {
+    state.workspaceLoading = true
+    renderNow()
+    expect(screen.getByText('Loading what needs you…')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'New workspace' })).toBeNull()
+  })
+
+  it('only offers setup when an empty workspace list was confirmed', () => {
+    state.attention = { data: { items: [] } }
+    renderNow()
+    expect(screen.queryByRole('link', { name: 'New workspace' })).toBeNull()
+  })
+
+  it.each([undefined, { closedAt: '2026-12-01T00:00:00.000Z', reason: 'Done' }])('keeps quiet Now for an existing workspace (closure %j)', (closed) => {
+    state.workspaces = [{ ...ws('a', 'Alpha'), closed }]
+    state.attention = { data: { items: [] } }
+    renderNow()
+    expect(screen.getByText('Nothing needs you.')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'New workspace' })).toBeNull()
+  })
+
+  it('preserves scoped navigation even when the linked workspace is no longer listed', () => {
+    state.confirmedEmpty = true
+    renderNow('/w/now?ws=missing')
+    expect(screen.getByText('Nothing needs you.')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'New workspace' })).toBeNull()
+  })
+
+  it.each([false, true])('keeps attention visible without workspaces (settled %s)', (settled) => {
+    state.confirmedEmpty = true
+    state.attention = { data: { items: [item({ title: 'Review a task', settled })] } }
+    renderNow()
+    expect(screen.getByText('Review a task')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'New workspace' })).toBeNull()
+  })
+
   it('says the list did not load, with a retry, instead of "Nothing needs you"', () => {
+    state.confirmedEmpty = true
     state.attention = { isPending: false, isError: true, error: new Error('offline'), data: undefined }
     renderNow()
     expect(screen.getByText('What needs you did not load')).toBeTruthy()
     expect(screen.queryByText('Nothing needs you.')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'New workspace' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(state.refetch).toHaveBeenCalledOnce()
   })

@@ -59,7 +59,7 @@ import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
-import { denseRows, denseWorkspaces, subRowSize, workspaceDescription, workspaceNeedsCount } from './sidebar-density'
+import { denseRows, denseWorkspaces, subRowSize, workspaceNeedsCount } from './sidebar-density'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceMenu } from './workspace-merge-menu'
 
@@ -75,14 +75,18 @@ export function openClosedWorkspacesSection(): void {
   for (const fn of closedSectionListeners) fn()
 }
 
-export function useWorkspaces(): { workspaces: ManagerSummary[]; loading: boolean } {
+export function useWorkspaces(): { workspaces: ManagerSummary[]; loading: boolean; confirmedEmpty: boolean } {
   const health = useHealth().data
   const available = health?.capabilities.managers === true
   const query = useManagers(available)
   const managers = query.data?.managers
   const workspaces = useMemo(() => orderWorkspaces(managers ?? []), [managers])
   // Unknown until health answers: "no workspaces" must not flash the bare chrome on every load.
-  return { workspaces, loading: health === undefined || (query.isPending && available) }
+  return {
+    workspaces,
+    loading: health === undefined || (query.isPending && available),
+    confirmedEmpty: available && query.isSuccess && workspaces.length === 0,
+  }
 }
 
 // Prototype goals.css (`.mrow`, `.grow-btn`, `.lab`, `.search`): the sidebar is blended into the page.
@@ -178,8 +182,6 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
   const needsYou = attention === 'needs-you'
   const home = workspacePath(workspace.id)
   const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
-  // #uc=sidebar-rows / 8fb7ba877: the name, a second line only from the user's own description, a count when waiting.
-  const description = workspaceDescription(workspace)
   const needsCount = workspaceNeedsCount(workspace)
   return (
     <div data-slot="new-view-workspace" data-current={current || undefined} data-closed={workspace.closed ? 'true' : undefined} data-dense={dense || undefined}>
@@ -189,24 +191,21 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
         onClick={onNavigate}
         title={preview}
         aria-current={current && pathname === home ? 'page' : undefined}
+        aria-label={needsCount > 0 ? `${workspace.name}, ${needsCount} waiting on you` : undefined}
         className={cn(
           ROW,
           'gap-2.5 rounded-[9px] px-2',
-          dense ? 'min-h-[30px] py-1' : description ? 'min-h-[44px] py-[7px]' : 'min-h-[38px] py-[7px]',
+          dense ? 'min-h-[30px] py-1' : 'min-h-[38px] py-[7px]',
           current && 'bg-muted',
         )}
       >
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className="size-[22px]" sizes="22px" />
-        <span className="min-w-0 flex-1">
-          {/* Needs you = bold white, the open one = white, the rest muted (prototype review 6: no dots). */}
-          <span className={cn('block truncate text-ui leading-[1.25]', needsYou ? 'font-bold text-foreground' : cn('font-medium', current ? 'text-foreground' : 'text-muted-foreground'))}>
-            {workspace.name}
-            {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
-          </span>
-          {description && !dense ? <span data-slot="ws-description" className="block truncate text-label leading-[1.35] text-soft-foreground">{description}</span> : null}
+        <span className={cn('min-w-0 flex-1 truncate text-ui leading-[1.25]', needsYou ? 'font-bold text-foreground' : cn('font-medium', current ? 'text-foreground' : 'text-muted-foreground'))}>
+          {workspace.name}
+          {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
         </span>
         {needsCount > 0 ? (
-          <span data-slot="ws-needs-count" aria-label={`${needsCount} waiting on you`} className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-meta leading-[18px] font-medium text-pending-strong tabular-nums">
+          <span data-slot="ws-needs-count" aria-hidden="true" className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-meta leading-[18px] font-medium text-pending-strong tabular-nums">
             {needsCount}
           </span>
         ) : null}

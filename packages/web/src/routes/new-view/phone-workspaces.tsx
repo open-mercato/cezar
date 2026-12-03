@@ -17,7 +17,7 @@ import { NewViewPage } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
 import { doneGoalsPath, goalPath, NEW_VIEW_WELCOME, rememberedWorkspace, rememberWorkspace, workspacePath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
-import { denseRows, denseWorkspaces, workspaceDescription, workspaceNeedsCount } from './sidebar-density'
+import { denseRows, denseWorkspaces, workspaceNeedsCount } from './sidebar-density'
 import { useWorkspaceMenu } from './workspace-merge-menu'
 
 /** "Next: your answer" while a goal's tasks wait on you (the prototype names the step; the read model counts them). */
@@ -136,22 +136,25 @@ function WorkspaceRow({ workspace, workspaces, open, dense, onToggle }: { worksp
   const attention = workspace.closed ? null : managerAttention(workspace)
   const needsYou = attention === 'needs-you'
   const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
-  // A second line only from the user's description; compact past the threshold drops it, never below a 48px tap.
-  const description = workspaceDescription(workspace)
   const needsCount = workspaceNeedsCount(workspace)
   return (
     <div {...menu.press} data-slot="phone-workspace" data-open={open || undefined} data-closed={workspace.closed ? 'true' : undefined} data-dense={dense || undefined} className={cn('group/row flex items-center rounded-xl', open && 'bg-muted', menu.press.className)}>
-      <button type="button" onClick={onToggle} title={preview} aria-expanded={open} aria-controls={open ? phoneGoalsId(workspace.id) : undefined} className={cn('flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', phoneWorkspaceRowSize(dense))}>
+      <button
+        type="button"
+        onClick={onToggle}
+        title={preview}
+        aria-expanded={open}
+        aria-controls={open ? phoneGoalsId(workspace.id) : undefined}
+        aria-label={needsCount > 0 ? `${workspace.name}, ${needsCount} waiting on you` : undefined}
+        className={cn('flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', phoneWorkspaceRowSize(dense))}
+      >
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className={dense ? 'size-[26px]' : 'size-8'} sizes={dense ? '26px' : '32px'} />
-        <span className="min-w-0 flex-1">
-          <span className={cn('block truncate text-lead leading-tight', needsYou ? 'font-bold text-foreground' : open ? 'font-medium text-foreground' : 'font-medium text-muted-foreground')}>
-            {workspace.name}
-            {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
-          </span>
-          {description && !dense ? <span data-slot="ws-description" className="mt-0.5 block truncate text-ui text-soft-foreground">{description}</span> : null}
+        <span className={cn('min-w-0 flex-1 truncate text-lead leading-tight', needsYou ? 'font-bold text-foreground' : open ? 'font-medium text-foreground' : 'font-medium text-muted-foreground')}>
+          {workspace.name}
+          {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
         </span>
         {needsCount > 0 ? (
-          <span data-slot="ws-needs-count" aria-label={`${needsCount} waiting on you`} className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-label leading-5 font-medium text-pending-strong tabular-nums">
+          <span data-slot="ws-needs-count" aria-hidden="true" className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-label leading-5 font-medium text-pending-strong tabular-nums">
             {needsCount}
           </span>
         ) : null}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { denseRows, denseWorkspaces, SIDEBAR_DENSE, SUB_ROW_SIZE, subRowSize, workspaceDescription, workspaceNeedsCount } from './sidebar-density'
+import { denseRows, denseWorkspaces, SIDEBAR_DENSE, SUB_ROW_SIZE, subRowSize, workspaceNeedsCount } from './sidebar-density'
 
 const counts = { closed: undefined, needsYou: undefined, pendingActions: 0, pendingQuestions: 0 }
 
@@ -10,12 +10,6 @@ describe('sidebar density (prototype 8fb7ba877)', () => {
     expect(denseWorkspaces(SIDEBAR_DENSE.workspaces + 1)).toBe(true)
     expect(denseRows(SIDEBAR_DENSE.rows)).toBe(false)
     expect(denseRows(SIDEBAR_DENSE.rows + 1)).toBe(true)
-  })
-
-  it('shows a second line only from the user’s own description, its first non-empty line', () => {
-    expect(workspaceDescription({ instructions: '' })).toBeNull()
-    expect(workspaceDescription({ instructions: '  \n' })).toBeNull()
-    expect(workspaceDescription({ instructions: '\nPersonal notes\nMore' })).toBe('Personal notes')
   })
 
   it('counts what waits on the user, never for a closed workspace', () => {

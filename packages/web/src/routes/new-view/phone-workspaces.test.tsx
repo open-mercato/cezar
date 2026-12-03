@@ -68,6 +68,17 @@ describe('goalRowTime', () => {
 describe('PhoneWorkspaces', () => {
   const workspace = (id: string, name: string) => ({ id, name, status: 'active', jobs: [] }) as unknown as ManagerSummary
 
+  it('keeps the name and attention count on the toggle and the workspace link separate', () => {
+    const alpha = { ...workspace('m1', 'Alpha'), instructions: 'Publish the weekly changelog.', pendingActions: 1, pendingQuestions: 1 }
+    render(<PhoneWorkspaces workspaces={[alpha]} />, { wrapper: Wrapper })
+    const toggle = screen.getByRole('button', { name: 'Alpha, 2 waiting on you' })
+    expect(toggle.querySelector('[data-slot="ws-needs-count"]')?.textContent).toBe('2')
+    expect(screen.queryByText(alpha.instructions)).toBeNull()
+    const link = screen.getByRole('link', { name: 'Open Alpha' })
+    fireEvent.click(link)
+    expect(screen.getByTestId('where').textContent).toBe('/ws/m1')
+  })
+
   it('points the open row\'s toggle at its goal list, and drops the reference when collapsed', () => {
     render(<PhoneWorkspaces workspaces={[workspace('m1', 'Alpha'), workspace('m2', 'Beta')]} />, { wrapper: Wrapper })
     const toggle = screen.getByRole('button', { name: /^Alpha/ })
