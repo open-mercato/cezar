@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  capCommand,
   describeReaped,
   listTaskProcesses,
+  MAX_REDACT_INPUT,
   ownedByThisInstance,
   ownHomeId,
   parsePsEnvOutput,
@@ -14,6 +16,7 @@ import {
   takeRestartPredecessor,
   ppidFromStat,
   reapTaskProcesses,
+  redactCommand,
   taskIdFromEnviron,
   taskProcessReapEnabled,
   taskProcessTags,
@@ -62,6 +65,70 @@ describe('task-processes parsers', () => {
     );
     expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '', ppid: 1 }]);
     expect(parents.get(102)).toBe(101);
+  });
+
+  it('masks secret-looking values an argv carries itself', () => {
+    expect(redactCommand('bash -c FAKE_API_KEY=sk-synthetic-1 run')).toBe('bash -c FAKE_API_KEY=[redacted] run');
+    expect(redactCommand('tool --api-token sk-synthetic-2 --verbose')).toBe('tool --api-token [redacted] --verbose');
+    expect(redactCommand('tool --password=hunter2 x')).toBe('tool --password=[redacted] x');
+    expect(redactCommand('node -e setTimeout(()=>{},1e8) marker')).toBe('node -e setTimeout(()=>{},1e8) marker');
+  });
+
+  it('masks a secret name after a shell separator, a quote or a query string', () => {
+    expect(redactCommand("sh -c true;API_KEY=sk-s1")).toBe('sh -c true;API_KEY=[redacted]');
+    expect(redactCommand('sh -c true&&TOKEN=sk-s2 run')).toBe('sh -c true&&TOKEN=[redacted] run');
+    expect(redactCommand('a|SECRET=sk-s3')).toBe('a|SECRET=[redacted]');
+    expect(redactCommand(`bash -c 'DB_PASSWORD=sk-s4 psql'`)).toBe(`bash -c 'DB_PASSWORD=[redacted] psql'`);
+    expect(redactCommand('curl https://x.test/a?access_token=sk-s5&page=2')).toBe('curl https://x.test/a?access_token=[redacted]&page=2');
+  });
+
+  it('masks a quoted value whole and keeps its quotes', () => {
+    expect(redactCommand('x API_KEY="sk-s9" y')).toBe('x API_KEY="[redacted]" y');
+    expect(redactCommand(`bash -c export GITHUB_TOKEN='sk s10'; run`)).toBe(`bash -c export GITHUB_TOKEN='[redacted]'; run`);
+    expect(redactCommand('tool --password "sk s11" --verbose')).toBe('tool --password "[redacted]" --verbose');
+    expect(redactCommand('x TOKEN="sk-s12')).toBe('x TOKEN="[redacted]');
+  });
+
+  it('masks Authorization and Cookie header values', () => {
+    expect(redactCommand('curl -H Authorization: Bearer sk-s6 https://x.test')).toBe('curl -H Authorization: Bearer [redacted] https://x.test');
+    expect(redactCommand('curl -H Proxy-Authorization:Basic dXNlcjpw')).toBe('curl -H Proxy-Authorization: Basic [redacted]');
+    expect(redactCommand('curl -H Cookie: sid=sk-s7; theme=dark https://x.test')).toBe('curl -H Cookie: [redacted] https://x.test');
+  });
+
+  it('masks the password of user:password@ in a URL', () => {
+    expect(redactCommand('git clone https://bot:sk-s8@git.test/r.git')).toBe('git clone https://[redacted]@git.test/r.git');
+    expect(redactCommand('psql postgres://u:p4ss@db:5432/x')).toBe('psql postgres://[redacted]@db:5432/x');
+    expect(redactCommand('open https://git.test/r.git')).toBe('open https://git.test/r.git');
+  });
+
+  it('hands the masking at most MAX_REDACT_INPUT characters and stays fast on a long adversarial argv', () => {
+    const hostile = `${'a'.repeat(200_000)} ${'-x'.repeat(50_000)} ${'key'.repeat(100_000)}`;
+    const seen: number[] = [];
+    capCommand(hostile, (input) => (seen.push(input.length), input));
+    expect(seen).toEqual([MAX_REDACT_INPUT]);
+    const startedAt = performance.now();
+    expect(capCommand(hostile).length).toBeLessThanOrEqual(120);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it('does not mask a harmless flag value whose name only contains a secret word', () => {
+    expect(redactCommand('git commit --author Bot')).toBe('git commit --author Bot');
+    expect(redactCommand('app --session-store redis')).toBe('app --session-store redis');
+    expect(redactCommand('app --tokenizer fast')).toBe('app --tokenizer fast');
+    expect(redactCommand('app --no-auth serve')).toBe('app --no-auth serve');
+  });
+
+  it('keeps shell text after a cookie header that is not a name=value pair', () => {
+    expect(redactCommand('sh -c curl -H Cookie:a=1;rm x')).toBe('sh -c curl -H Cookie: [redacted];rm x');
+  });
+
+  it('masks a custom secret-looking header', () => {
+    expect(redactCommand('curl -H X-Api-Key:sk-x https://x.test')).toBe('curl -H X-Api-Key: [redacted] https://x.test');
+  });
+
+  it('masks the password of curl -u user:password', () => {
+    expect(redactCommand('curl -u bot:sk-s9 https://x.test')).toBe('curl -u bot:[redacted] https://x.test');
+    expect(redactCommand('curl --user bot:sk-s9 x')).toBe('curl --user bot:[redacted] x');
   });
 
   it('reads the home and instance tags from macOS ps -E rows', () => {

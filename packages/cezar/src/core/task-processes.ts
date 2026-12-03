@@ -245,8 +245,60 @@ export function parsePsEnvOutput(text: string): { procs: TaskProcess[]; parents:
   return { procs, parents };
 }
 
-function capCommand(command: string): string {
-  const trimmed = command.trim();
+// Bounded quantifiers and a capped input (`capCommand`): a long argv must not backtrack quadratically.
+const SECRET_NAME = '[\\w.-]{0,64}(?:key|token|secret|passw(?:or)?d|pwd|credential|auth|cookie|session)[\\w.-]{0,64}';
+/** Where a name starts: argv spaces, shell separators, quotes, or a query string's `?`/`&`. */
+const NAME_START = `(^|[\\s;&|?'"])`;
+/** A quoted value whole (it may hold spaces), else an unquoted run; a lone quote still opens one. */
+const VALUE = `("[^"]{0,1024}"|'[^']{0,1024}'|['"]?[^\\s;&|'"]{1,1024})`;
+/** Keep the value's quotes so the note still reads as the shell line it came from. */
+const masked = (value: string): string => {
+  const quote = /^["']/.exec(value)?.[0] ?? '';
+  return `${quote}[redacted]${quote && value.length > 1 && value.endsWith(quote) ? quote : ''}`;
+};
+/** `NAME=value` whose name looks secret: an argv may carry one itself. */
+const SECRET_ASSIGNMENT = new RegExp(`${NAME_START}(-{0,2}${SECRET_NAME})=${VALUE}`, 'gi');
+/** `--name value`: the secret word must END the flag, and `--no-…` is a switch, so `--author Bot`,
+ *  `--session-store redis` and the positional after `--no-auth` stay readable. */
+const SECRET_FLAG = new RegExp(
+  `${NAME_START}(?!--?no-)(--?[\\w.-]{0,64}(?:key|token|secret|passw(?:or)?d|pwd|credential|auth|cookie))\\s{1,8}(?!-)${VALUE}`,
+  'gi',
+);
+/** `Authorization: Bearer …` / `Cookie: a=1; b=2` header values (`curl -H …`). */
+const SECRET_AUTH_HEADER = /\b((?:proxy-)?authorization)\s{0,8}:\s{0,8}(?:(bearer|basic|token|digest)\s{1,8})?[^\s'"]{1,1024}/gi;
+/** Each further pair must be `name=value`, so shell text after a `;` is not swallowed. */
+const SECRET_COOKIE_HEADER = /\b((?:set-)?cookie)\s{0,8}:\s{0,8}[^\s;'"]{1,1024}(?:;\s{0,4}[^\s;'"=]{1,256}=[^\s;'"]{0,1024}){0,32}/gi;
+/** Any other header whose name looks secret (`X-Api-Key: …`); the two above keep their own rule. */
+const SECRET_HEADER = new RegExp(
+  `(?<![\\w.-])(?!(?:proxy-)?authorization\\b|(?:set-)?cookie\\b)(${SECRET_NAME})\\s{0,8}:\\s{0,8}${VALUE}`,
+  'gi',
+);
+/** `scheme://user:password@host`. */
+const SECRET_URL_USERINFO = /\b([a-z][\w+.-]{0,31}:\/\/)[^\s/@:'"]{1,256}:[^\s/@'"]{1,256}@/gi;
+/** `curl -u user:password` / `--user user:password`. */
+const SECRET_USER_FLAG = /(^|\s)(-u|--user)\s{1,8}([^\s:'"-][^\s:'"]{0,255}):[^\s'"]{1,1024}/g;
+
+/**
+ * Mask common secret-looking forms in a command line before it is noted anywhere. A best-effort
+ * safety net on top of the argv-only listing, not a guarantee that no secret can pass.
+ */
+export function redactCommand(command: string): string {
+  return command
+    .replace(SECRET_ASSIGNMENT, (_m, start: string, name: string, value: string) => `${start}${name}=${masked(value)}`)
+    .replace(SECRET_FLAG, (_m, start: string, name: string, value: string) => `${start}${name} ${masked(value)}`)
+    .replace(SECRET_AUTH_HEADER, (_m, name: string, scheme?: string) => `${name}: ${scheme ? `${scheme} ` : ''}[redacted]`)
+    .replace(SECRET_COOKIE_HEADER, '$1: [redacted]')
+    .replace(SECRET_HEADER, '$1: [redacted]')
+    .replace(SECRET_URL_USERINFO, '$1[redacted]@')
+    .replace(SECRET_USER_FLAG, '$1$2 $3:[redacted]');
+}
+
+/** How much of a command line is ever handed to `redactCommand`: the rest cannot reach a note. */
+export const MAX_REDACT_INPUT = 4096;
+
+/** The command as noted in a timeline: capped input, masked, then cut to 120 characters. */
+export function capCommand(command: string, redact: (input: string) => string = redactCommand): string {
+  const trimmed = redact(command.trim().slice(0, MAX_REDACT_INPUT));
   return trimmed.length > 120 ? `${trimmed.slice(0, 119)}…` : trimmed;
 }
 
