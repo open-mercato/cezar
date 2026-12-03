@@ -1191,6 +1191,18 @@ describe('reduceThread — AskUser cards (#473)', () => {
     expect(msg?.text).toBe('Pick one.')
   })
 
+  // Review of #2616: the strip ran from the FIRST `CEZ:ASK` to the end, so a mid-sentence mention
+  // hid the prose after it, and a broken line in a stack vanished with the cards around it.
+  it('strips every stacked card line but keeps a prose mention and a broken line', () => {
+    const card = (id: string) => `CEZ:ASK ${JSON.stringify({ id, questions: ASK.questions })}`
+    const raw = `As CEZ:ASK {"id":"x"} rules say, two cards follow.\n\n${card('a')}\nCEZ:ASK {broken\n${card('b')}`
+    const msg = allItems([
+      line(1, 'item.completed', { item: { kind: 'message', id: 'm1', role: 'assistant', text: raw } }),
+      line(2, 'ask.requested', ASK),
+    ]).find((i) => i.kind === 'message') as { text: string } | undefined
+    expect(msg?.text).toBe('As CEZ:ASK {"id":"x"} rules say, two cards follow.\n\nCEZ:ASK {broken')
+  })
+
   it('suppresses a complete provisional marker during the active turn', () => {
     const markerJson = JSON.stringify({ questions: ASK.questions })
     const events = [
