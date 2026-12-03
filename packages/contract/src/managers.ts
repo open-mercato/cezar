@@ -708,6 +708,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     askClosed: questionClosedSchema.optional(),
     /** Suspected out of date: still open and counted, with the reason shown on the card. */
     askStale: questionStaleSchema.optional(),
+    /** Cards a reply stored before #2616 stacked above `ask` and left in `text`; read-only, never answerable. */
+    stackedAsks: z.array(z.object({ ask: managerAskSchema, closed: questionClosedSchema })).max(10).optional(),
     commands: z.array(managerCommandSchema),
     stopped: z.boolean().optional(),
     error: z.string().optional(),

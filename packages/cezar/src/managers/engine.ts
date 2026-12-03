@@ -67,6 +67,7 @@ import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { agentModelsLocked } from '../core/agent-model-policy.ts';
+import { shownAskIds, withStackedAsks, withStackedAsksAll } from './stacked-asks.ts';
 import { askVisibleText, describeAskIssues, parseAskCloseMarkers, splitAskMarkers, stripAskCloseMarkers, type AskCloseMarker } from '../core/ask.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
@@ -1032,7 +1033,7 @@ export class ManagerEngine {
 
   messages(id: string, query: { before?: number; limit?: number; pending?: '1'; kind?: 'user' }): ManagerMessagesResponse {
     const limit = query.limit ?? 100;
-    const all = this.deps.store.messages(id).filter((message) =>
+    const all = withStackedAsksAll(this.deps.store.messages(id)).filter((message) =>
       (query.before === undefined || message.seq < query.before) && (query.pending === undefined || pendingAction(message))
       && (query.kind === undefined || message.kind === query.kind));
     return { messages: all.slice(-limit), hasMore: all.length > limit };
@@ -1064,8 +1065,15 @@ export class ManagerEngine {
 
   private publish(id: string, message: ManagerMessage, persist: boolean): ManagerMessage {
     const written = persist ? this.deps.store.persistMessage(id, message) : this.deps.store.setLiveMessage(id, message);
-    this.deps.emit('manager-message', { managerId: id, message: written });
+    this.deps.emit('manager-message', { managerId: id, message: this.forDisplay(id, written) });
     return written;
+  }
+
+  /** An old reply re-published (a stale mark, a close) keeps the cards the chat read recovered from it. */
+  private forDisplay(id: string, message: ManagerMessage): ManagerMessage {
+    if (message.kind !== 'assistant' || !message.text.includes('CEZ:ASK')) return message;
+    return withStackedAsksAll(this.deps.store.messages(id)).find((read) => read.id === message.id)
+      ?? withStackedAsks(message, shownAskIds(this.deps.store.messages(id)));
   }
 
   private publishGoal(id: string, goalId: string, message: ManagerMessage, persist: boolean): ManagerMessage {

@@ -1,4 +1,5 @@
 import { Hono, type Context, type Next } from 'hono';
+import { withStackedAsksAll } from '../managers/stacked-asks.ts';
 import {
   type AttachmentEntry,
   type AttachmentInput,
@@ -566,7 +567,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const { id, goalId } = c.req.valid('param');
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
-        return c.json(deps.goalsStore.messages(id, goalId, c.req.valid('query')));
+        const page = deps.goalsStore.messages(id, goalId, c.req.valid('query'));
+        const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)).map((message) => [message.id, message]));
+        return c.json({ ...page, messages: page.messages.map((message) => read.get(message.id) ?? message) });
       },
     )
     .post(

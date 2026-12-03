@@ -23,6 +23,7 @@ import { ManagerStore } from './store.ts';
 import { RestartGate } from '../workspace/restart-gate.ts';
 import { createManagerQuestionProvider } from './questions.ts';
 import { PR_5700_CARD, PR_5700_REPLY } from '../core/__fixtures__/ask-pr-5700.ts';
+import { STORED_SEQ_1003 } from './__fixtures__/stored-seq-1003.ts';
 
 interface Script {
   /** Runs when the session opens. */
@@ -1904,6 +1905,18 @@ describe('ManagerEngine', () => {
       expect(second?.ask?.id).toBe('pr-466-rereview-post');
       expect(second!.seq).toBeGreaterThan(reply!.seq);
       expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
+    });
+
+    it('a reply stored before the split (seq 1003) reads back with its 5700 card recovered, the file untouched', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      store.persistMessage(id, STORED_SEQ_1003);
+      const [read] = engine.messages(id, {}).messages;
+      expect(read).toMatchObject({ kind: 'assistant', ask: { id: 'pr-466-rereview-post' } });
+      expect(read?.kind === 'assistant' && read.text.includes('CEZ:ASK')).toBe(false);
+      expect(read?.kind === 'assistant' && read.stackedAsks?.map((card) => card.ask.id)).toEqual(['pr-5700-final-post']);
+      // Display only: the log keeps what was written.
+      expect(store.message(id, STORED_SEQ_1003.id)).toEqual(STORED_SEQ_1003);
     });
 
     it('tells the agent when its CEZ:ASK line was not valid JSON', async () => {
