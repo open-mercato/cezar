@@ -361,10 +361,17 @@ export function inheritedEndpointEnvFilter(source: NodeJS.ProcessEnv): (name: st
   };
 }
 
-/** Preserve the host environment for non-agent children, except managed endpoint credentials. */
-export function stripInheritedEndpointEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/** Keep ordinary host variables and caller overrides for non-agent children. Decide credential
+ * ownership from the host env so an override cannot hide its managed Anthropic marker. */
+export function stripInheritedEndpointEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  overrides?: NodeJS.ProcessEnv,
+): Record<string, string> {
   const accountOnly = inheritedEndpointEnvFilter(source);
-  return Object.fromEntries(Object.entries(source).filter(([name]) => !accountOnly(name)));
+  return Object.fromEntries(
+    Object.entries({ ...source, ...overrides })
+      .filter((entry): entry is [string, string] => entry[1] !== undefined && !accountOnly(entry[0])),
+  );
 }
 
 export interface BuildChildEnvOptions {

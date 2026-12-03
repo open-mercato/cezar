@@ -46,7 +46,7 @@ function git(
     execFile(
       'git',
       args,
-      { cwd, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...opts, env: stripInheritedEndpointEnv(opts.env ?? process.env) },
+      { cwd, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...opts, env: stripInheritedEndpointEnv(process.env, opts.env) },
       (err, stdout, stderr) => resolve({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
     );
   });
@@ -78,7 +78,7 @@ async function fetchBase(repoRoot: string, remote: string, base: string): Promis
   // can still ask on the controlling TTY — the timeout is what bounds that.
   await git(repoRoot, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', remote, refspec], {
     timeout: FETCH_TIMEOUT_MS,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    env: { GIT_TERMINAL_PROMPT: '0' },
   });
 }
 
@@ -422,7 +422,7 @@ export async function createWorktreeWithOutcome(
  */
 export function worktreeSizeBytes(path: string): Promise<number | null> {
   return new Promise((resolve) => {
-    execFile('du', ['-sk', path], { encoding: 'utf8' }, (err, stdout) => {
+    execFile('du', ['-sk', path], { encoding: 'utf8', env: stripInheritedEndpointEnv() }, (err, stdout) => {
       if (err) {
         resolve(null);
         return;
