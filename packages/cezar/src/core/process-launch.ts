@@ -188,9 +188,9 @@ export function spawnWindowsBrowser(url: string): ChildProcess {
   }
   env.CEZAR_COCKPIT_BROWSER_URL = target.href;
   const powershell = win32.join(windowsSystemDirectory(), 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return spawn(powershell, [
+  return nodeSpawn(powershell, [
     '-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:CEZAR_COCKPIT_BROWSER_URL',
-  ], { env, stdio: 'ignore', detached: true, windowsHide: true });
+  ], { env, shell: false, stdio: 'ignore', detached: true, windowsHide: true });
 }
 
 /** Keep the native PTY receiver private. Any alias of the public spawn still filters its env. */
