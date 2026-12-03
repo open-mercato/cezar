@@ -13,6 +13,7 @@ import { useLocation } from 'react-router'
 
 import { Link, useActiveProjectId } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
+import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 
@@ -239,6 +240,11 @@ export function AskForm({
     return line ? `${text}\n${line}` : text
   }
 
+  const phone = useMediaQuery(PHONE_QUERY)
+  const previewBlock = ask.preview
+    ? <AskPreview preview={ask.preview} kept={kept} onToggle={toggleKept} disabled={delivery.isPending || blocked} collapsible={phone} />
+    : null
+
   const answerOf = (index: number) => selections[index] ?? EMPTY_ANSWER
   const answered = (index: number) => isAnswered(answerOf(index))
   const allAnswered = questions.every((_, index) => answered(index))
@@ -294,7 +300,7 @@ export function AskForm({
           ) : null}
         </div>
       ) : null}
-      {ask.preview ? <AskPreview preview={ask.preview} kept={kept} onToggle={toggleKept} disabled={delivery.isPending || blocked} /> : null}
+      {ask.preview && !phone ? previewBlock : null}
       <div className="flex flex-col gap-4">
         {questions.map((question, index) => (
           <AskQuestionBlock
@@ -349,6 +355,8 @@ export function AskForm({
           unanswered: {unanswered.join(', ')}
         </p>
       ) : null}
+      {/* A phone answers first: the question and its picks fit the screen, the drafts fold under them. */}
+      {ask.preview && phone ? previewBlock : null}
       {delivery.blockedBy === 'provider' ? (
         <div data-slot="ask-provider-gate" className="mt-3 flex flex-wrap items-center gap-1.5 text-label text-muted-foreground">
           <span>{delivery.reason}</span>
