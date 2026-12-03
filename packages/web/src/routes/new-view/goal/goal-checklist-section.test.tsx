@@ -129,7 +129,7 @@ describe('GoalChecklistSection', () => {
     fireEvent.click(expand)
     expect(expand.getAttribute('aria-expanded')).toBe('true')
     expect(row.querySelector('[data-slot="whats-left-item-status-text"]')!.textContent).toBe('Being worked on')
-    expect(row.querySelector('[data-slot="whats-left-item-task"]')!.getAttribute('href')).toMatch(/\/goals\/g1\/tasks\/shop\/child-1$/)
+    expect(row.querySelector('[data-slot="goal-item-task"]')!.getAttribute('href')).toMatch(/\/goals\/g1\/tasks\/shop\/child-1$/)
     const message = row.querySelector('[data-slot="whats-left-item-message"]')!
     expect(message.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
     expect(message.textContent).toBe('Raised in the chat')
