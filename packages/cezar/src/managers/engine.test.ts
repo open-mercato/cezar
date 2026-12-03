@@ -22,6 +22,7 @@ import type { RunRecord } from '../runs/store.ts';
 import { ManagerStore } from './store.ts';
 import { RestartGate } from '../workspace/restart-gate.ts';
 import { createManagerQuestionProvider } from './questions.ts';
+import { PR_5700_CARD, PR_5700_REPLY } from '../core/__fixtures__/ask-pr-5700.ts';
 
 interface Script {
   /** Runs when the session opens. */
@@ -1795,6 +1796,23 @@ describe('ManagerEngine', () => {
       engine.send(id, 'hi');
       await settled(engine);
       expect(assistants(id)[0]?.text).toBe(text);
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
+    });
+
+    it('PR 5700: two stacked CEZ:ASK lines become two cards, the first with its review preview, no raw JSON', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      backend.scripts.push(say(PR_5700_REPLY));
+      engine.send(id, 'hi');
+      await settled(engine);
+      const [reply, second] = assistants(id);
+      expect(reply?.text).toBe('The re-review of [[pr:shop/5700]] recommends approving.');
+      expect(reply?.ask?.id).toBe('pr-5700-final-post');
+      expect(reply?.ask?.preview?.items).toHaveLength(3);
+      expect(reply?.ask?.preview?.recommendation).toEqual(PR_5700_CARD.preview.recommendation);
+      expect(second?.text).toBe('');
+      expect(second?.ask?.id).toBe('pr-466-rereview-post');
+      expect(second!.seq).toBeGreaterThan(reply!.seq);
       expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
     });
 
