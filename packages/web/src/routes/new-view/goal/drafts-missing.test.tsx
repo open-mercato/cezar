@@ -99,23 +99,31 @@ describe('knownDrafts', () => {
   const blindCard = { id: 'post-466', about: [{ task: 'p/r1' }, { pr: 466 }], questions: [{ header: '466 POST', question: 'Post them?', options: [{ label: 'Post' }, { label: "Don't post" }] }] }
   const preview = (summary: string) => ({ summary })
 
-  it('finds an earlier card’s drafts by card id, drafting task or pull request, the closest match first', () => {
-    const byPr = { questions: [], about: [{ pr: 466 }], preview: preview('by PR') }
-    const byTask = { questions: [], task: { projectId: 'p', runId: 'r1' }, preview: preview('by task') }
-    const byId = { questions: [], cardId: 'post-466', preview: preview('by id') }
-    expect(knownDrafts(blindCard, [byPr])).toEqual(preview('by PR'))
-    expect(knownDrafts(blindCard, [byTask, byPr])).toEqual(preview('by task'))
-    expect(knownDrafts(blindCard, [byId, byTask, byPr])).toEqual(preview('by id'))
+  it('finds an open card’s drafts by card id or drafting task, the closest match first', () => {
+    const byTask = { questions: [], task: { projectId: 'p', runId: 'r1' }, preview: preview('by task'), open: true }
+    const byId = { questions: [], cardId: 'post-466', preview: preview('by id'), open: true }
+    expect(knownDrafts(blindCard, [byTask])).toEqual(preview('by task'))
+    expect(knownDrafts(blindCard, [byId, byTask])).toEqual(preview('by id'))
+  })
+
+  it('never borrows drafts that only share the pull request, or from a closed or answered card', () => {
+    // Another task's drafts on the same PR are not the ones the manager would post.
+    expect(knownDrafts(blindCard, [{ questions: [], about: [{ pr: 466 }], preview: preview('by PR'), open: true }])).toBeUndefined()
+    expect(knownDrafts(blindCard, [{ questions: [], task: { projectId: 'p', runId: 'r1' }, preview: preview('old'), open: false }])).toBeUndefined()
+    expect(knownDrafts(blindCard, [{ questions: [], cardId: 'post-466', preview: preview('old') }])).toBeUndefined()
   })
 
   it('ignores cards without drafts or about other work', () => {
-    expect(knownDrafts(blindCard, [{ questions: [], about: [{ pr: 466 }] }])).toBeUndefined()
-    expect(knownDrafts(blindCard, [{ questions: [], about: [{ pr: 7 }], task: { projectId: 'p', runId: 'r2' }, preview: preview('other') }])).toBeUndefined()
+    expect(knownDrafts(blindCard, [{ questions: [], about: [{ pr: 466 }], open: true }])).toBeUndefined()
+    expect(knownDrafts(blindCard, [{ questions: [], about: [{ pr: 7 }], task: { projectId: 'p', runId: 'r2' }, preview: preview('other'), open: true }])).toBeUndefined()
   })
 
-  it('reads the Questions list and the workspace chat', () => {
-    const fromChat = { id: 'm', seq: 1, at: 't', kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: '', ask: { id: 'old', questions: [], about: [{ pr: 466 }], preview: preview('chat') } }
-    const candidates = draftsCandidates([], [fromChat as never])
-    expect(knownDrafts(blindCard, candidates)).toEqual(preview('chat'))
+  it('reads the Questions list and the workspace chat, open cards only', () => {
+    const chat = (id: string, extra: object = {}) => ({ id, seq: 1, at: 't', kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: '', ...extra, ask: { id, questions: [], about: [{ task: 'p/r1' }], preview: preview(id) } })
+    expect(knownDrafts(blindCard, draftsCandidates([], [chat('open') as never]))).toEqual(preview('open'))
+    expect(knownDrafts(blindCard, draftsCandidates([], [chat('answered', { askAnswer: 'Post' }) as never]))).toBeUndefined()
+    const item = (closed: boolean) => ({ key: 'k', questions: [], preview: preview(closed ? 'closed' : 'listed'), source: { kind: 'task', projectId: 'p', runId: 'r1', title: 't', status: 'waiting' }, ...(closed ? { closed: { reason: 'answered', at: 't' } } : {}) })
+    expect(knownDrafts(blindCard, draftsCandidates([item(false) as never], []))).toEqual(preview('listed'))
+    expect(knownDrafts(blindCard, draftsCandidates([item(true) as never], []))).toBeUndefined()
   })
 })

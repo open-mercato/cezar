@@ -198,18 +198,7 @@ function threadPreview(preview: QuestionPreview, projectId: string | null | unde
 /** Every answered question only asked for more information: nothing is decided, so nothing is kept. */
 const onlyMoreInfo = (answers: readonly AskQuestionAnswer[]) => answers.every((answer) => answer.moreInfo === true)
 
-/** The chips and their rules, whoever is asking: a task's agent, or a manager. */
-export function AskForm({
-  ask,
-  ownerId,
-  delivery,
-  asker,
-  composerBelow = true,
-  framed = true,
-  versionKey,
-  revise,
-  reviseTarget,
-}: {
+type AskFormProps = {
   ask: Pick<ThreadAsk, 'id' | 'questions'> & { preview?: QuestionPreview | undefined }
   /** Keys the held picks, so they outlive a virtualized row. */
   ownerId: string
@@ -225,13 +214,34 @@ export function AskForm({
   revise?: { askId: string; send: (text: string) => Promise<unknown> } | undefined
   /** Who revises, for the Revising… line ("the task", a task chip). */
   reviseTarget?: ReactNode
-}) {
+}
+
+/**
+ * The chips and their rules, whoever is asking: a task's agent, or a manager. Keyed by the drafts:
+ * revised drafts are a fresh card, so a review state or a skip picked for the old ones never posts them.
+ */
+export function AskForm(props: AskFormProps) {
+  return <AskFormBody key={props.ask.preview ? previewFingerprint(props.ask.preview) : 'plain'} {...props} />
+}
+
+function AskFormBody({
+  ask,
+  ownerId,
+  delivery,
+  asker,
+  composerBelow = true,
+  framed = true,
+  versionKey,
+  revise,
+  reviseTarget,
+}: AskFormProps) {
   const blocked = delivery.blockedBy !== undefined
   const questions = ask.questions
   // A publishing card (a preview with drafts): fixed Post selected / Don't post and the review
   // state replace the task's own options, which only restated them.
   const publish = Boolean(ask.preview?.items?.length) && questions.length === 1
-  const reviewState = publish && (ask.preview?.kind === undefined || ask.preview.kind === 'review')
+  // A review, or a card that recommends a state: a PR body or a comment has no Approve.
+  const reviewState = publish && (ask.preview?.kind === 'review' || ask.preview?.recommendation !== undefined)
   // One-tap only when there is a single single-select question; every other
   // shape needs a combined Send so no question's answer is dropped.
   const oneTap = publish || (questions.length === 1 && questions[0]?.multiSelect !== true)
@@ -248,18 +258,19 @@ export function AskForm({
 
   // A publishing card's drafts: every one is posted unless the user skips it. The skips are held
   // outside the card like the picks (#1247), so a remount never brings a skipped item back.
-  const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask))
+  const fingerprint = ask.preview ? previewFingerprint(ask.preview) : undefined
+  const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask, ask.preview))
   const kept: ReadonlySet<string> = new Set(ask.preview ? previewItemIds(ask.preview).filter((id) => !skipped.includes(id)) : [])
   const toggleKept = (id: string) => setSkipped((prev) => {
     const next = prev.includes(id) ? prev.filter((other) => other !== id) : [...prev, id]
-    writeAskSkipped(ownerId, ask, next)
+    writeAskSkipped(ownerId, ask, next, ask.preview)
     return next
   })
   const [state, setStateRaw] = useState<QuestionReviewState>(
-    () => (readAskState(ownerId, ask) as QuestionReviewState | undefined) ?? ask.preview?.recommendation?.state ?? 'comment',
+    () => (readAskState(ownerId, ask, fingerprint) as QuestionReviewState | undefined) ?? ask.preview?.recommendation?.state ?? 'comment',
   )
   const setState = (next: QuestionReviewState) => {
-    writeAskState(ownerId, ask, next)
+    writeAskState(ownerId, ask, next, fingerprint)
     setStateRaw(next)
   }
   /** The answer, plus the kept subset when the card has drafts: only those are posted. */
@@ -273,7 +284,6 @@ export function AskForm({
   const [foldOpen, setFoldOpen] = useState(() => publish || !phone)
   const fold = publish || phone ? { open: foldOpen, onToggle: () => setFoldOpen((value) => !value) } : undefined
   const key = versionKey ?? `${ownerId}:${ask.id}`
-  const fingerprint = ask.preview ? previewFingerprint(ask.preview) : undefined
   const versions = usePreviewVersions(key, publish ? ask.preview : undefined)
   const current = Math.max(0, versions.findIndex((entry) => previewFingerprint(entry) === fingerprint))
   const [viewing, setViewing] = useState<number | undefined>(undefined)
@@ -298,9 +308,11 @@ export function AskForm({
       .catch((error: unknown) => setReviseError(error instanceof Error ? error.message : String(error)))
       .finally(() => setReviseSending(false))
   }
-  const answer = (text: string) => {
-    if (publish) writeReviseMark(key, undefined)
-    return delivery.send(text)
+  // The mark goes only once the answer is delivered: a failed send keeps the card revising.
+  const answer = async (text: string) => {
+    const failed = await delivery.send(text)
+    if (publish && failed === undefined) writeReviseMark(key, undefined)
+    return failed
   }
   const versionSwitch = publish && versions.length > 1 ? (
     <p data-slot="ask-preview-versions" className="flex flex-wrap items-center gap-1 text-micro text-muted-foreground">
@@ -359,6 +371,7 @@ export function AskForm({
       state={state}
       onState={setState}
       keptCount={keptCount}
+      body={Boolean(ask.preview?.body?.trim())}
       total={ask.preview?.items?.length ?? 0}
       disabled={delivery.isPending || blocked}
       onPost={() => void answer(`${questions[0]!.header}: Post selected\n${formatPreviewKept(ask.preview!, kept, reviewState ? state : undefined)}`)}
@@ -675,11 +688,13 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
  * A publishing card's fixed actions: Post selected (exactly the ticked drafts; an Approve may post
  * none), Don't post, and the review state as one segmented line, preset to the recommendation.
  */
-function PublishActions({ reviewState, state, onState, keptCount, total, disabled, onPost, onDecline }: {
+function PublishActions({ reviewState, state, onState, keptCount, body, total, disabled, onPost, onDecline }: {
   reviewState: boolean
   state: QuestionReviewState
   onState: (state: QuestionReviewState) => void
   keptCount: number
+  /** The preview has a body of its own: it posts even with every draft skipped. */
+  body: boolean
   total: number
   disabled: boolean
   onPost: () => void
@@ -692,7 +707,7 @@ function PublishActions({ reviewState, state, onState, keptCount, total, disable
     onState(next.value)
     group.current?.querySelector<HTMLElement>(`[data-state="${next.value}"]`)?.focus()
   }
-  const postable = keptCount > 0 || (reviewState && state === 'approve')
+  const postable = keptCount > 0 || body || (reviewState && state === 'approve')
   return (
     <div data-slot="ask-publish-actions" className="flex flex-col gap-2.5">
       {reviewState ? (
@@ -745,7 +760,7 @@ function PublishActions({ reviewState, state, onState, keptCount, total, disable
         </Button>
         <span data-slot="ask-post-count" className="text-meta text-muted-foreground">
           {keptCount === 0
-            ? postable ? 'approve without comments' : 'tick a draft to post it'
+            ? body ? 'post the body without comments' : postable ? 'approve without comments' : 'tick a draft to post it'
             : `${keptCount} of ${total} ${total === 1 ? 'draft' : 'drafts'}`}
         </span>
       </div>

@@ -194,11 +194,11 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
 }) {
   const queryClient = useQueryClient()
   const drafts = useDraftsRequest({ decisionId: decision.id, askedSince: decision.at, ask, tasks, onAskManager })
-  // Drafts cezar already holds (an earlier card on the same task or PR): shown at once, no round trip.
+  // Drafts cezar already holds (an open card on the same id or task): shown at once, no round trip.
   const questionList = useQuestions()
   const chat = useManagerChat(ownerId)
   const known = useMemo(
-    () => knownDraftsCard(ask, draftsCandidates([...(questionList.data?.open ?? []), ...(questionList.data?.closed ?? [])], chat.messages)),
+    () => knownDraftsCard(ask, draftsCandidates(questionList.data?.open ?? [], chat.messages)),
     [ask, questionList.data, chat.messages],
   )
   const [showKnown, setShowKnown] = useState(false)

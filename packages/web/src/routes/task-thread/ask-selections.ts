@@ -30,10 +30,16 @@ export interface AskQuestionAnswer {
 export type AskSelections = Record<number, AskQuestionAnswer>
 
 const store = new Map<string, AskSelections>()
-/** A publishing card's skipped preview items, held beside its picks for the same reason. */
-const skippedStore = new Map<string, readonly string[]>()
-/** A publishing card's picked review state (Comment · Approve · Request changes). */
-const stateStore = new Map<string, string>()
+/** A publishing card's skipped preview items, held beside its picks for the same reason. Each skip
+ *  remembers the draft it judged: a revised draft under the same id comes back unjudged. */
+const skippedStore = new Map<string, ReadonlyArray<{ id: string; item: string }>>()
+/** A publishing card's picked review state (Comment · Approve · Request changes), for the drafts it judged. */
+const stateStore = new Map<string, { state: string; preview: string }>()
+
+/** What a publishing card's choice was made on: its drafts, or one draft. */
+export type PreviewItemsOf = { items?: ReadonlyArray<{ id?: string | undefined }> | undefined }
+const itemsOf = (preview: PreviewItemsOf | undefined) =>
+  new Map((preview?.items ?? []).map((item, index) => [item.id ?? String(index + 1), JSON.stringify(item)]))
 
 const keyOf = (runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>) =>
   JSON.stringify([
@@ -50,20 +56,28 @@ export function writeAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'q
   store.set(keyOf(runId, ask), selections)
 }
 
-export function readAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): readonly string[] {
-  return skippedStore.get(keyOf(runId, ask)) ?? []
+/** The skips that still apply: only those whose draft is unchanged in `preview`. */
+export function readAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, preview: PreviewItemsOf | undefined): readonly string[] {
+  const items = itemsOf(preview)
+  return (skippedStore.get(keyOf(runId, ask)) ?? []).filter((entry) => items.get(entry.id) === entry.item).map((entry) => entry.id)
 }
 
-export function writeAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, skipped: readonly string[]): void {
-  skippedStore.set(keyOf(runId, ask), skipped)
+export function writeAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, skipped: readonly string[], preview: PreviewItemsOf | undefined): void {
+  const items = itemsOf(preview)
+  skippedStore.set(keyOf(runId, ask), skipped.flatMap((id) => {
+    const item = items.get(id)
+    return item === undefined ? [] : [{ id, item }]
+  }))
 }
 
-export function readAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): string | undefined {
-  return stateStore.get(keyOf(runId, ask))
+/** The picked review state, only while the drafts it was picked for are the ones shown. */
+export function readAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, previewKey: string | undefined): string | undefined {
+  const held = stateStore.get(keyOf(runId, ask))
+  return held && held.preview === (previewKey ?? '') ? held.state : undefined
 }
 
-export function writeAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, state: string): void {
-  stateStore.set(keyOf(runId, ask), state)
+export function writeAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, state: string, previewKey: string | undefined): void {
+  stateStore.set(keyOf(runId, ask), { state, preview: previewKey ?? '' })
 }
 
 export function forgetAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): void {

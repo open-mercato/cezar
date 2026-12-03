@@ -55,24 +55,15 @@ export function safeQuestions<Q extends ManagerAsk['questions'][number]>(questio
 // ---- drafts cezar already has ---------------------------------------------------------------
 
 /** A card that may carry the drafts: an earlier ask in the chat, or a task's stored ask. */
-export type DraftsCandidate = Pick<ManagerAsk, 'questions' | 'about' | 'preview'> & { cardId?: string | undefined; task?: TaskRef | undefined }
-
-const PR_NUMBER_MARKER = /\[\[pr:[^\]/\s]+\/(\d{1,7})\]\]/g
-
-function prNumbersOf(card: Pick<ManagerAsk, 'questions' | 'about' | 'preview'>): Set<string> {
-  const found = new Set<string>()
-  for (const ref of card.about ?? []) if ('pr' in ref) found.add(String(ref.pr))
-  for (const question of card.questions) for (const match of `${question.header} ${question.question}`.matchAll(PR_NUMBER_MARKER)) found.add(match[1]!)
-  const url = /\/pull\/(\d+)/.exec(card.preview?.prUrl ?? '')
-  if (url) found.add(url[1]!)
-  return found
-}
+export type DraftsCandidate = Pick<ManagerAsk, 'questions' | 'about' | 'preview'> & { cardId?: string | undefined; task?: TaskRef | undefined; open?: boolean | undefined }
 
 const sameTask = (a: TaskRef | undefined, b: TaskRef | undefined) => Boolean(a && b && a.projectId === b.projectId && a.runId === b.runId)
 
 /**
- * The drafts of a blind card when cezar already holds them (#2616): the newest candidate with a
- * preview about the same card id, drafting task or pull request. Show drafts then needs no round trip.
+ * The drafts of a blind card when cezar already holds them (#2616): the newest OPEN candidate with a
+ * preview on the same card id or from the same drafting task. Show drafts then needs no round trip.
+ * A card that only names the same PR, or one already answered or closed, may hold other drafts than
+ * the ones the manager would post, so it is never borrowed.
  */
 export function knownDrafts(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[]): QuestionPreview | undefined {
   return knownDraftsCard(ask, candidates)?.preview
@@ -81,15 +72,13 @@ export function knownDrafts(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>,
 /** The same, with who drafted them and on which card: a revise goes back to that task, on that card. */
 export function knownDraftsCard(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[]): { preview: QuestionPreview; task: TaskRef | undefined; cardId: string | undefined } | undefined {
   const task = draftingTask(ask)
-  const prs = prNumbersOf(ask)
   let best: { candidate: DraftsCandidate & { preview: QuestionPreview }; rank: number } | undefined
   candidates.forEach((candidate) => {
-    if (!candidate.preview) return
+    if (!candidate.preview || candidate.open !== true) return
     const rank = ask.id && candidate.cardId === ask.id ? 3
-      : sameTask(task, candidate.task ?? draftingTask(candidate)) ? 2
-        : [...prNumbersOf(candidate)].some((pr) => prs.has(pr)) ? 1 : 0
+      : sameTask(task, candidate.task ?? draftingTask(candidate)) ? 2 : 0
     // Ties go to the later candidate: lists are oldest first.
-    if (rank > 0 && (!best || rank >= best.rank)) best = { candidate: { ...candidate, preview: candidate.preview }, rank }
+    if (rank >= 2 && (!best || rank >= best.rank)) best = { candidate: { ...candidate, preview: candidate.preview }, rank }
   })
   if (!best) return undefined
   const { candidate } = best
@@ -102,8 +91,11 @@ export function draftsCandidates(items: readonly QuestionItem[], messages: reado
     ...items.map((item) => ({
       questions: item.questions, about: item.about, preview: item.preview, cardId: item.cardId,
       task: item.source.kind === 'task' ? { projectId: item.source.projectId, runId: item.source.runId } : undefined,
+      open: !item.closed,
     })),
-    ...messages.flatMap((message) => (message.kind === 'assistant' && message.ask?.preview ? [{ ...message.ask, cardId: message.ask.id }] : [])),
+    ...messages.flatMap((message) => (message.kind === 'assistant' && message.ask?.preview
+      ? [{ ...message.ask, cardId: message.ask.id, open: message.askAnswer === undefined && message.askClosed === undefined }]
+      : [])),
   ]
 }
 

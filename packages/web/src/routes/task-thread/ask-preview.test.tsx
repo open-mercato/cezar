@@ -328,3 +328,63 @@ describe('revising the drafts', () => {
     expect(section().querySelector('[data-slot="ask-preview-text"]')?.textContent).toBe('Off by one on line 42: the last item is dropped.')
   })
 })
+
+describe('review fixes: a revision, a failed send and the kinds of card', () => {
+  const revised: QuestionPreview = { ...PREVIEW, items: [{ ...PREVIEW.items![0]!, body: 'Off by one on line 42.' }, ...PREVIEW.items!.slice(1)] }
+
+  it('revised drafts start unjudged: the old review state goes, and only skips of unchanged items stay', () => {
+    const view = mount(PREVIEW)
+    fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+    const boxes = () => section().querySelectorAll<HTMLInputElement>('[data-slot="ask-preview-keep"]')
+    fireEvent.click(boxes()[0]!)
+    fireEvent.click(boxes()[1]!)
+    view.rerender(form(revised))
+    // Back to the recommendation, never the Approve picked for the old drafts.
+    expect(screen.getByRole('radio', { name: 'Comment' }).getAttribute('aria-checked')).toBe('true')
+    // Item 1 was rewritten, so its skip is gone; item 2 is the same draft, still skipped.
+    expect([...boxes()].map((box) => box.checked)).toEqual([true, false, true])
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment')
+  })
+
+  it('a failed answer keeps the Revising… mark; a delivered one clears it', async () => {
+    const revise = vi.fn(async () => undefined)
+    mount(PREVIEW, { askId: 'review-466', send: revise })
+    fireEvent.click(screen.getByRole('button', { name: 'Revise item 1' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 1' }), { target: { value: 'Name the line.' } })
+    fireEvent.click(screen.getByRole('button', { name: /Ask for a revision/ }))
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    send.mockResolvedValueOnce('offline')
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    await Promise.resolve()
+    expect(screen.getByText('Revising…')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(screen.queryByText('Revising…')).toBeNull())
+  })
+
+  it('a review with a body posts with every draft skipped, as Comment or Request changes', () => {
+    mount({ ...PREVIEW, body: 'Two bugs, details inline.' })
+    for (const box of section().querySelectorAll('[data-slot="ask-preview-keep"]')) fireEvent.click(box)
+    fireEvent.click(screen.getByRole('radio', { name: 'Request changes' }))
+    const post = screen.getByRole('button', { name: 'Post selected' }) as HTMLButtonElement
+    expect(post.disabled).toBe(false)
+    fireEvent.click(post)
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · skip: 1, 2, 3 · state: request-changes')
+  })
+
+  it('shows the review state only for a review or a recommendation', () => {
+    const { kind: _kind, recommendation: _recommendation, ...bare } = PREVIEW
+    mount(bare)
+    expect(screen.queryByRole('radiogroup', { name: 'Review state' })).toBeNull()
+    cleanup()
+    mount({ ...bare, kind: 'comment' })
+    expect(screen.queryByRole('radiogroup', { name: 'Review state' })).toBeNull()
+    cleanup()
+    mount({ ...bare, kind: 'review' })
+    expect(screen.getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
+    cleanup()
+    mount({ ...bare, recommendation: PREVIEW.recommendation! })
+    expect(screen.getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
+  })
+})
