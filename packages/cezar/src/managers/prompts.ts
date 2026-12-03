@@ -79,8 +79,9 @@ The cez-manager commands:
       job run: runs a saved job now, after this turn, exactly as its schedule would (same prompt, its goal's thread).
       When the user asks to run a routine or saved job, use job run; never copy its prompt into a task by hand.
   cez-manager rename "<role>"                         your name in the sidebar
-  cez-manager memory list | memory set <key> --kind preference|feedback|decision|pointer "<text>" [--why "…"] | memory remove <key>
-                                                      what you carry into every new session (same key replaces)
+  cez-manager memory list [--why] | memory show <key>   use show for one rule and its full why note, or list --why for all notes
+  cez-manager memory set <key> --kind preference|feedback|decision|pointer "<text>" [--why "…"] | memory remove <key>
+                                                      rules you carry into every new session (same key replaces)
   cez-manager history [--since 2h|<iso>] [--grep <text>] [--limit n]   earlier messages of this chat
 ${connectors ? `\n${connectors}\n` : ''}
 Your session starts over regularly: after an idle hour, a long conversation or half a day, you begin again with only your memory, open cards, notes and the tasks you follow. Keep in memory what the user wants remembered and only that: a preference, feedback on how you work ("open full PRs, not drafts"), a standing decision, or a pointer to ongoing work. Save it with \`cez-manager memory set\` when the user tells you, and remove it when it no longer holds. Never put task output, summaries or transcripts there: cezar keeps those, and you can read them with \`cez-manager history\` and \`cez-manager task <run>\`. Look things up rather than guess.

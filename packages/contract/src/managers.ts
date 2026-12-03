@@ -1261,7 +1261,7 @@ export type ManagerDeltaEvent = z.infer<typeof managerDeltaEventSchema>;
 // ---- memory (spec 2026-11-21-manager-short-sessions-and-memory § 2.1) ----------------------
 
 /** What every new manager session starts from: small on purpose, so a size budget, not a log. */
-export const MANAGER_MEMORY_LIMITS = { entries: 40, bytes: 6144, text: 280, why: 200 } as const;
+export const MANAGER_MEMORY_LIMITS = { entries: 40, bytes: 6144, text: 280, why: 600 } as const;
 export const managerMemoryKindSchema = z.enum(['preference', 'feedback', 'decision', 'pointer']);
 export type ManagerMemoryKind = z.infer<typeof managerMemoryKindSchema>;
 export const managerMemoryKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'a key is 1–64 lowercase letters, digits or dashes');

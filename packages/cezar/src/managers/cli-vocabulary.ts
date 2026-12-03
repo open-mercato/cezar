@@ -6,7 +6,7 @@
 export const MANAGER_COMMANDS = ['status', 'attention', 'tasks', 'prs', 'task', 'workflows', 'merge', 'automation', 'job', 'propose-action', 'propose-split', 'propose-handoff', 'rename', 'memory', 'history', 'goal'] as const;
 export const MANAGER_TASK_SUBCOMMANDS = ['create', 'say', 'switch', 'cancel', 'retry', 'follow', 'unfollow'] as const;
 export const MANAGER_JOB_SUBCOMMANDS = ['add', 'list', 'run', 'remove'] as const;
-export const MANAGER_MEMORY_SUBCOMMANDS = ['list', 'set', 'remove'] as const;
+export const MANAGER_MEMORY_SUBCOMMANDS = ['list', 'show', 'set', 'remove'] as const;
 export const MANAGER_GOAL_SUBCOMMANDS = ['list', 'link', 'unlink', 'item', 'color', 'propose-completion'] as const;
 /** `cez automation`'s own subcommands, which `cez-manager automation` passes through. */
 export const MANAGER_AUTOMATION_SUBCOMMANDS = ['create', 'add', 'report', 'run', 'update', 'check', 'list', 'show', 'enable', 'pause', 'delete', 'export', 'import', 'schema'] as const;

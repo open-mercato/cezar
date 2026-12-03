@@ -55,16 +55,17 @@ export function writeMemory(dir: string, file: MemoryFile): void {
   atomicWriteJsonSync(memoryPath(dir), file);
 }
 
-const entryLine = (entry: ManagerMemoryEntry): string =>
-  `- ${entry.text}${entry.why ? ` (why: ${entry.why})` : ''} [${entry.kind}: ${entry.key}]`;
+const entryLine = ({ key, kind, text }: ManagerMemoryEntry): string => `- ${text} [${kind}: ${key}]`;
+const memoryLines = (entries: ManagerMemoryEntry[]): string => entries.map(entryLine).join('\n');
 
 /** The system prompt's block; empty when there is nothing to remember. */
 export function renderMemory(entries: ManagerMemoryEntry[]): string {
   if (entries.length === 0) return '';
-  return `What the user asked you to remember (your memory; keep it current with \`cez-manager memory\`):\n${entries.map(entryLine).join('\n')}`;
+  return `What the user asked you to remember (your memory; keep it current with \`cez-manager memory\`):\n${memoryLines(entries)}`;
 }
 
-export const memoryBytes = (entries: ManagerMemoryEntry[]): number => Buffer.byteLength(renderMemory(entries), 'utf8');
+/** UTF-8 bytes of the joined rule lines, excluding fixed prompt headings. */
+export const memoryBytes = (entries: ManagerMemoryEntry[]): number => Buffer.byteLength(memoryLines(entries), 'utf8');
 
 const normalized = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 

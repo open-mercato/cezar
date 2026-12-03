@@ -843,7 +843,8 @@ describe('cez manager', () => {
 });
 
 describe('memory and history (spec 2026-11-21-manager-short-sessions-and-memory)', () => {
-  const memory = { entries: [{ key: 'full-prs', kind: 'feedback', text: 'Open full PRs', why: 'reviews start sooner', updatedAt: 't', source: 'user' }], limits: { entries: 40, bytes: 6144 }, usedBytes: 120 };
+  const why = 'r'.repeat(599) + '.';
+  const memory = { entries: [{ key: 'full-prs', kind: 'feedback', text: 'Open full PRs', why, updatedAt: 't', source: 'user' }], limits: { entries: 40, bytes: 6144 }, usedBytes: 36 };
   const messages = Array.from({ length: 30 }, (_, i) => ({
     id: `m${i}`, seq: i, at: new Date(Date.parse('2026-11-21T00:00:00Z') + i * 3_600_000).toISOString(),
     ...(i % 2 === 0 ? { kind: 'user', text: `question ${i}` } : { kind: 'assistant', text: `answer ${i}`, turn: 'chat', streaming: false, commands: [] }),
@@ -856,11 +857,47 @@ describe('memory and history (spec 2026-11-21-manager-short-sessions-and-memory)
     return Response.json({ messages: messages.filter((message) => message.seq < before).slice(-200), hasMore: false });
   }) as typeof fetch;
 
-  it('lists, sets and removes memory', async () => {
-    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
-    const { run, logs } = harness({}, {}, [], { fetch: fetchFor(calls) });
+  it('lists rules by default and includes full why notes on request in text or JSON', async () => {
+    const { run, logs } = harness({}, {}, [], { fetch: fetchFor([]) });
     expect(await run('memory', 'list')).toBe(0);
-    expect(logs.at(-1)).toBe('full-prs  [feedback]  Open full PRs  (why: reviews start sooner)');
+    expect(logs.at(-1)).toBe('full-prs  [feedback]  Open full PRs');
+    expect(await run('memory', 'list', '--json')).toBe(0);
+    expect(JSON.parse(logs.at(-1)!)).toEqual({
+      ...memory,
+      entries: [{ key: 'full-prs', kind: 'feedback', text: 'Open full PRs', updatedAt: 't', source: 'user' }],
+    });
+    expect(await run('memory', 'list', '--why')).toBe(0);
+    expect(logs.at(-1)).toBe(`full-prs  [feedback]  Open full PRs  (why: ${why})`);
+    expect(await run('memory', 'list', '--why', '--json')).toBe(0);
+    expect(JSON.parse(logs.at(-1)!)).toEqual(memory);
+  });
+
+  it('shows one key with its full why using the scoped read, including during a watch', async () => {
+    const fetch = fetchFor([]);
+    const { run, logs, errors } = harness({ CEZ_MANAGER_TURN: 'watch', CEZ_MANAGER_TURN_TOKEN: 'turn-token' }, {}, [], { fetch });
+    expect(await run('memory', 'show', 'full-prs')).toBe(0);
+    expect(logs.at(-1)).toBe(`full-prs  [feedback]  Open full PRs  (why: ${why})`);
+    expect(fetch).toHaveBeenLastCalledWith('http://x/api/v1/workspace/managers/m1/memory', {
+      method: 'GET', headers: { [MANAGER_TURN_TOKEN_HEADER]: 'turn-token' },
+    });
+    expect(await run('memory', 'show', 'unknown')).not.toBe(0);
+    expect(errors.at(-1)).toContain('no memory "unknown"');
+  });
+
+  it('documents how to read why notes and their write limit', async () => {
+    const { run, logs, calls } = harness();
+    expect(await run('memory', 'list', '--help')).toBe(0);
+    expect(logs.at(-1)).toContain('memory list [--why] [--json]');
+    expect(await run('memory', 'show', '--help')).toBe(0);
+    expect(logs.at(-1)).toContain('memory show <key>');
+    expect(await run('memory', 'set', '--help')).toBe(0);
+    expect(logs.at(-1)).toContain('600-character limit');
+    expect(calls).toEqual([]);
+  });
+
+  it('sets and removes memory', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const { run } = harness({}, {}, [], { fetch: fetchFor(calls) });
     expect(await run('memory', 'set', 'full-prs', '--kind', 'feedback', '--why', 'reviews start sooner', 'Open', 'full', 'PRs')).toBe(0);
     expect(calls.at(-1)).toMatchObject({ method: 'PUT', url: 'http://x/api/v1/workspace/managers/m1/memory/full-prs', body: { kind: 'feedback', text: 'Open full PRs', why: 'reviews start sooner', source: 'manager' } });
     expect(await run('memory', 'remove', 'full-prs')).toBe(0);
