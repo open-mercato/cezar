@@ -12,7 +12,6 @@ import type { WhatsLeftItem } from './goal-whats-left'
 
 const mocks = vi.hoisted(() => ({
   updateGoal: vi.fn(),
-  addItem: vi.fn(),
   updateItem: vi.fn(),
   removeItem: vi.fn(),
   requestRemoval: vi.fn(),
@@ -23,7 +22,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useUpdateGoal: () => ({ mutate: mocks.updateGoal, mutateAsync: vi.fn(), isPending: false }),
-  useGoalChecklistItems: () => ({ add: { mutate: mocks.addItem }, update: { mutate: mocks.updateItem }, remove: { mutate: mocks.removeItem } }),
+}))
+vi.mock('@/api/goals', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  updateGoalChecklistItem: mocks.updateItem,
+  removeGoalChecklistItem: mocks.removeItem,
 }))
 vi.mock('./goal-checklist-removal', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -117,13 +120,13 @@ const pending = (itemId: string, title: string, over: Partial<GoalItemRemoval> =
 const mine = (id: string, title: string, done: boolean, over: object = {}) => ({ id, title, done, ...over })
 
 describe('GoalChecklistSection', () => {
-  it('lists open items first, then the Done view shortcut, and the add field last', () => {
+  it('lists open items and the Done shortcut without add-item controls', () => {
     const onShowDone = vi.fn()
     renderSection({
       goal: baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false), mine('c', 'Badge overlaps', false)] } }),
       onShowDone,
     })
-    const section = document.querySelector('[data-slot="goal-checklist"]')!
+    const section = screen.getByRole('region', { name: 'TODO Checklist 2 left' })
     expect(screen.getByRole('heading', { name: 'TODO Checklist 2 left' })).toBeTruthy()
     expect(section.querySelector('[data-slot="goal-checklist-count"]')!.textContent).toBe('2 left')
     const open = section.querySelector('[data-slot="whats-left-open"]')!
@@ -134,15 +137,19 @@ describe('GoalChecklistSection', () => {
     fireEvent.click(toggle)
     expect(onShowDone).toHaveBeenCalledOnce()
     expect(section.textContent).not.toContain('Phone rows too small')
-    // Add your own item closes the list.
-    const children = [...section.children]
-    expect(children.indexOf(section.querySelector('form')!)).toBeGreaterThan(children.indexOf(toggle))
-
-    fireEvent.change(section.querySelector('[data-slot="whats-left-add-input"]')!, { target: { value: 'Check metrics' } })
-    fireEvent.click(section.querySelector('[data-slot="whats-left-add-btn"]')!)
-    // Through the item route, so a manager's item added meanwhile is never overwritten.
-    expect(mocks.addItem).toHaveBeenCalledWith({ title: 'Check metrics', addedBy: 'user' }, expect.anything())
+    expect(within(section).queryByRole('textbox')).toBeNull()
+    expect(within(section).queryByRole('button', { name: 'Add' })).toBeNull()
+    expect(section.querySelector('form')).toBeNull()
     expect(mocks.updateGoal).not.toHaveBeenCalled()
+  })
+
+  it('shows the empty checklist without add-item controls', () => {
+    renderSection({ goal: baseGoal(), onShowDone: vi.fn() })
+    const section = screen.getByRole('region', { name: 'TODO Checklist' })
+    expect(within(section).getByText('Nothing on the checklist yet.')).toBeTruthy()
+    expect(within(section).queryByRole('textbox')).toBeNull()
+    expect(within(section).queryByRole('button', { name: 'Add' })).toBeNull()
+    expect(section.querySelector('form')).toBeNull()
   })
 
   it('keeps a completed item and its read-only status while removal is pending in Done', async () => {

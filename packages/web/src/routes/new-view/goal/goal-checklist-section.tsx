@@ -1,5 +1,5 @@
 import { useQueries, useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, ChevronRightIcon, PlusIcon } from 'lucide-react'
+import { CheckIcon, ChevronRightIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -8,7 +8,6 @@ import { runReferenceQuery } from '@/api/new-view-runs'
 import { createWorkspaceTask } from '@/api/managers'
 import { useReferenceStatuses, workspaceQueryKeys } from '@/api/queries'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toaster'
 import { scopeTo } from '@/lib/project-router'
 import { taskState } from '@/lib/task-state'
@@ -19,7 +18,7 @@ import type { ManagerSummary, ProjectsResponse, ReferenceStatus } from '@open-me
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { ChecklistPrChip, ChecklistQuickChips, itemPrKey, itemPullRequests } from './goal-checklist-quick-chips'
 import { GoalChecklistOrderList } from './goal-checklist-order'
-import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
+import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-checklist-removal'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { GoalItemTasks, itemTasks } from './goal-item-tasks'
@@ -36,10 +35,7 @@ import {
   type WhatsLeftItem,
 } from './goal-whats-left'
 
-/**
- * A goal's checklist with its writes (prototype `leftItems`): every item through its own route, so a
- * manager's item added meanwhile is never overwritten.
- */
+/** A goal's checklist, task links and item actions (prototype `leftItems`). */
 export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   manager: ManagerSummary
   goal: GoalSummary
@@ -49,7 +45,6 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
 }) {
   const [startingGapId, setStartingGapId] = useState<string | null>(null)
   const updateGoal = useUpdateGoal(manager.id, goal.id)
-  const checklistItems = useGoalChecklistItems(manager.id, goal.id)
   const requestRemoval = useRequestChecklistRemoval(manager.id, goal.id)
   const queryClient = useQueryClient()
   const { tasks, prStatuses } = view
@@ -100,9 +95,6 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     prStatuses.get(itemPrKey(pr)) ??
     prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status
 
-  const failed = (cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not update checklist.', { tone: 'danger' })
-  const addItem = (title: string) => checklistItems.add.mutate({ title, addedBy: 'user' }, { onError: failed })
-
   const startGapTask = async (item: WhatsLeftItem) => {
     if (!item.gapId || startingGapId) return
     const projectId = goal.projects?.[0] ?? manager.connectedProjectIds[0]
@@ -151,7 +143,6 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     links,
     statusOfPr,
     requestRemoval,
-    addItem,
     startGapTask,
     startingGapId,
   }
@@ -277,7 +268,6 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const checklist = useGoalChecklist({ manager, goal, view, mergeLinks, scope })
   const { openItems, doneItems } = checklist
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const [newItemText, setNewItemText] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
   const checklistKey = `${manager.id}/${goal.id}/${mode}`
   const storedItems = goal.checklist?.mine
@@ -360,13 +350,6 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     )
   }
 
-  const addItem = () => {
-    const title = newItemText.trim()
-    if (!title) return
-    setNewItemText('')
-    checklist.addItem(title)
-  }
-
   if (mode === 'done') {
     const list = <DoneChecklistList checklist={checklist} scope={scope} />
     return onClose ? (
@@ -410,25 +393,6 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
       {(doneItems.length > 0 || doneOpen) && onShowDone
         ? <DoneChecklistToggle count={doneItems.length} open={doneOpen} onClick={onShowDone} />
         : null}
-      <form
-        className="mt-0.5 flex items-center gap-1 px-1"
-        onSubmit={(event) => {
-          event.preventDefault()
-          addItem()
-        }}
-      >
-        <Input
-          value={newItemText}
-          onChange={(event) => setNewItemText(event.target.value)}
-          placeholder="Add your own item"
-          aria-label="Add your own checklist item"
-          data-slot="whats-left-add-input"
-          className="h-7 border-transparent bg-transparent text-meta shadow-none hover:border-border focus-visible:border-border"
-        />
-        <Button type="submit" variant="ghost" size="icon-sm" aria-label="Add" disabled={!newItemText.trim()} data-slot="whats-left-add-btn">
-          <PlusIcon className="size-3.5" aria-hidden="true" />
-        </Button>
-      </form>
       {onMarkDone ? (
         openItems.length === 0 ? (
           <Button type="button" size="sm" className="mx-1 mt-1 self-start" disabled={markingDone} data-slot="whats-left-mark-done" onClick={() => onMarkDone()}>
