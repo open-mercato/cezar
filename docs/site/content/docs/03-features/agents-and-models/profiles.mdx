@@ -46,7 +46,7 @@ Claude Code and Codex accounts can also use an API key instead of a plan sign-in
 
 1. In **Add account**, pick Claude Code or Codex, then choose **Connect with API key**.
 2. Enter the endpoint's base URL and the key. Claude Code needs an Anthropic Messages-compatible endpoint, and Codex needs an OpenAI Responses-compatible one. Use HTTPS, or HTTP for an endpoint on this computer.
-3. cezar checks the key before it saves anything. If the endpoint lists no models, enter a model ID. cezar then sends one short request, which the endpoint bills.
+3. cezar first tries to verify the key through a free model list. If the endpoint provides a public list or the list is unavailable, enter a model ID and confirm a short request that the endpoint may bill for.
 4. If the endpoint is out of credit, you can still save the account and check it again later.
 
 The account row shows **Pay per token**, the endpoint host and the last four characters of the key. You can replace the key or sign out without removing the account. Replacing a key or rechecking a held account requires your confirmation for a short billable model request. The old key stays saved until its replacement passes the check. When the endpoint rejects the key or runs out of credit, cezar can use your configured fallback accounts. For a manager on an API-key account, pick a model from the endpoint's list or enter its model ID.

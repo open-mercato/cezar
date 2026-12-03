@@ -630,7 +630,7 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
             </p>
           ) : null}
           {inferenceRequired ? (
-            <p role="status" className="mt-1 text-label text-muted-foreground">The endpoint does not provide a model list.</p>
+            <p role="status" className="mt-1 text-label text-muted-foreground">The model list couldn’t verify the key.</p>
           ) : null}
         </div>
 

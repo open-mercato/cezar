@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parse } from 'smol-toml';
 import { ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE } from '../core/api-key-endpoint.ts';
+import { mergeWriteAgentAccounts } from './agent-accounts.ts';
 import * as keyVault from './agent-api-keys.ts';
 import * as config from './config.ts';
 
@@ -65,6 +66,111 @@ describe('API-key vault lifecycle', () => {
     await writeFile(recordFile(), JSON.stringify({ ...stored, endpoint: address, models: [legacyModel, model] }));
   };
 
+  it.each(['current', 'legacy vault', 'legacy registry'] as const)('rejects stale launch and paid recheck snapshots (%s)', async (format) => {
+    const previous = { provider: 'codex' as const, id: 'work', path, addedAt: format === 'legacy registry' ? '' : '2026-11-29T12:00:00Z' };
+    const next = { ...previous, addedAt: '2026-11-29T12:01:00Z' };
+    const row = { ...next, configDir: path, label: 'Work', apiKeyAccount: true as const };
+    await mergeWriteAgentAccounts((store) => { store.accounts.push(row); });
+    await keyVault.saveApiKeyAccount(next, { endpoint, key: replacement }, { ...created, models: [model] });
+    if (format !== 'current') {
+      const stored = JSON.parse(await record());
+      delete stored.accountIncarnation;
+      await writeFile(recordFile(), JSON.stringify(stored));
+    }
+
+    const send = vi.fn<typeof fetch>(async () => success());
+    vi.stubGlobal('fetch', send);
+    const staleEnv: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(previous, staleEnv);
+    const check = await keyVault.recheckApiKeyAccount(previous, { allowInference: true, model });
+    expect({ staleEnv, check, requests: send.mock.calls.length }).toEqual({
+      staleEnv: { [ENDPOINT_STATE]: 'signed-out' }, check: 'check-failed', requests: 0,
+    });
+
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(next, env);
+    expect(env[ENDPOINT_KEY]).toBe(replacement);
+    await expect(keyVault.recheckApiKeyAccount(next, { allowInference: true, model })).resolves.toBeUndefined();
+  });
+
+  it('refuses an older vault record left under a newer registry incarnation', async () => {
+    const previous = { provider: 'codex' as const, id: 'work', path, addedAt: '2026-11-29T12:00:00Z' };
+    await keyVault.saveApiKeyAccount(previous, { endpoint, key }, { ...created, models: [model] });
+    const next = { ...previous, addedAt: '2026-11-29T12:01:00Z' };
+    await mergeWriteAgentAccounts((store) => {
+      store.accounts.push({ ...next, configDir: path, label: 'Work', apiKeyAccount: true });
+    });
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(next, env);
+    expect(env).toEqual({ [ENDPOINT_STATE]: 'signed-out' });
+  });
+
+  it('distinguishes API-key incarnations created with the same timestamp', async () => {
+    const previous = {
+      ...account(), provider: 'codex' as const, addedAt: '2026-11-29T12:00:00Z',
+      apiKeyIncarnation: 'c1218533-3605-4975-aa15-1e955b6717aa',
+    };
+    const next = { ...previous, apiKeyIncarnation: '5eb4a489-0fde-4916-9791-ecf20f493511' };
+    await mergeWriteAgentAccounts((store) => {
+      store.accounts.push({ ...next, configDir: path, label: 'Work', apiKeyAccount: true });
+    });
+    await keyVault.saveApiKeyAccount(next, { endpoint, key: replacement }, { ...created, models: [model] });
+    const send = vi.fn<typeof fetch>(async () => success());
+    vi.stubGlobal('fetch', send);
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(previous, env);
+    const check = await keyVault.recheckApiKeyAccount(previous, { allowInference: true, model });
+    expect({ env, check, requests: send.mock.calls.length }).toEqual({
+      env: { [ENDPOINT_STATE]: 'signed-out' }, check: 'check-failed', requests: 0,
+    });
+  });
+
+  it('does not attach a legacy vault record to an account with a new incarnation ID', async () => {
+    await seed();
+    const current = {
+      ...account(), provider: 'codex' as const, addedAt: '2026-11-29T12:00:00Z',
+      apiKeyIncarnation: '5eb4a489-0fde-4916-9791-ecf20f493511',
+    };
+    await mergeWriteAgentAccounts((store) => {
+      store.accounts.push({ ...current, configDir: path, label: 'Work', apiKeyAccount: true });
+    });
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(current, env);
+    expect(env).toEqual({ [ENDPOINT_STATE]: 'signed-out' });
+  });
+
+  it.each(['legacy probe', 'profile model', 'only cached model'] as const)('scrubs old key echoes before selecting a replacement model (%s)', async (source) => {
+    await seedLegacyMetadata();
+    const stored = JSON.parse(await record());
+    if (source === 'legacy probe') stored.probeModel = legacyModel;
+    if (source === 'profile model') await writeFile(join(path, 'config.toml'), `model = "${legacyModel}"\n`);
+    if (source === 'only cached model') stored.models = [legacyModel];
+    await writeFile(recordFile(), JSON.stringify(stored));
+    const send = vi.fn<typeof fetch>(async () => success());
+    vi.stubGlobal('fetch', send);
+    const problem = await keyVault.replaceApiKeyAccount(account(), { endpoint, key: replacement, allowInference: true });
+    expect(send.mock.calls.every(([, options]) => !String(options?.body).includes(legacyShortKey))).toBe(true);
+    expect(problem).toBe(source === 'only cached model' ? 'model-required' : undefined);
+    if (!problem) expect(await record()).not.toContain(legacyShortKey);
+  });
+
+  it('scrubs a legacy tombstone and retries cleanup of its config after revocation', async () => {
+    const address = `https://gateway.example.test/${legacyShortKey}`;
+    const file = join(path, 'settings.json');
+    await keyVault.saveApiKeyAccount(account('claude'), { endpoint: 'https://gateway.example.test', key: legacyShortKey },
+      { ...created, endpoint: 'https://gateway.example.test', models: [model] });
+    const stored = JSON.parse(await record('claude'));
+    delete stored.metadataVerified;
+    await writeFile(recordFile('claude'), JSON.stringify({ ...stored, endpoint: address, models: [legacyModel, model], probeModel: legacyModel }));
+    await writeFile(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: address, UNRELATED: 'keep' } }));
+    await expect(keyVault.signOutApiKeyAccount(account('claude'), { cleanupConfig: false })).resolves.toHaveProperty('warning');
+    expect(await record('claude')).not.toContain(legacyShortKey);
+    expect(JSON.parse(await record('claude'))).not.toHaveProperty('ciphertext');
+    expect(await keyVault.apiKeyAccountInfo(account('claude'))).toEqual({ endpoint: '', models: [model], state: 'signed-out' });
+    await expect(keyVault.signOutApiKeyAccount(account('claude'))).resolves.toEqual({});
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ env: { UNRELATED: 'keep' } });
+  });
+
   it('keeps old credential echoes out of account metadata and launch arguments', async () => {
     await seedLegacyMetadata(`${endpoint}/${legacyShortKey}`);
     const info = await keyVault.apiKeyAccountInfo(account());
@@ -77,7 +183,10 @@ describe('API-key vault lifecycle', () => {
 
   it.each(['paid', 'free'] as const)('drops old credential echoes from the saved model list after a %s check', async (check) => {
     await seedLegacyMetadata();
-    const send = vi.fn<typeof fetch>().mockResolvedValue(check === 'paid' ? success() : Response.json({ data: [{ id: legacyModel }] }));
+    const send = vi.fn<typeof fetch>(async (_url, init) => {
+      if (new Headers(init?.headers).get('authorization') !== `Bearer ${legacyShortKey}`) return new Response(null, { status: 401 });
+      return check === 'paid' ? success() : Response.json({ data: [{ id: legacyModel }] });
+    });
     vi.stubGlobal('fetch', send);
     const input = check === 'paid' ? { allowInference: true as const, model } : undefined;
     await expect(keyVault.recheckApiKeyAccount(account(), input)).resolves.toBeUndefined();

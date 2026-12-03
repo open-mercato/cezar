@@ -11,6 +11,7 @@ import { Toaster, onDangerToast, resetToasts } from '@/components/ui/toaster'
 import { AppRoutes } from '@/routes'
 import { ThemeProvider } from '@/components/theme-provider'
 import { AddAccountProvider } from '@/components/add-account/add-account-host'
+import { ApiKeyForm } from '@/components/add-account/api-key-form'
 import { applyAgentLoginEvent } from '@/api/agent-login'
 
 /**
@@ -374,6 +375,32 @@ describe('API-key account checks', () => {
     })],
   })
 
+  it('asks for confirmation before retrying enrollment with a paid model check', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      return Response.json(body.allowInference ? { profile: gateway('connected').profiles[0] } : { problem: 'no-models' },
+        { status: body.allowInference ? 201 : 422 })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const onSaved = vi.fn()
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <ApiKeyForm provider="codex" onBack={() => {}} onSaved={onSaved} />
+      </QueryClientProvider>,
+    )
+    const key = screen.getByLabelText('API key', { exact: true })
+    fireEvent.change(key, { target: { value: 'fixture-enrollment-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check and connect' }))
+    await screen.findByRole('alert')
+    fireEvent.change(screen.getByLabelText('Model ID'), { target: { value: 'vendor/model-a' } })
+    fireEvent.submit(key.closest('form')!)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Run a short billable model check' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check model and connect' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toMatchObject({ model: 'vendor/model-a', allowInference: true })
+  })
+
   it('discloses billing and requires consent before submitting a replacement key', async () => {
     serve(gateway('connected'), { apiKey: { replaceProblem: 'no-credit' } })
     renderAccounts()
@@ -426,7 +453,7 @@ describe('API-key account checks', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     const paidCheck = await screen.findByRole('button', { name: 'Check with a model' })
     expect(screen.getByText('Signed in · API key')).toBeTruthy()
-    expect(screen.getByText('The endpoint does not provide a model list.')).toBeTruthy()
+    expect(screen.getByText('The model list couldn’t verify the key.')).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(paidCheck)
     const dialog = within(await screen.findByRole('dialog'))

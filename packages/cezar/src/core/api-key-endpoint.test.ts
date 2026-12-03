@@ -7,10 +7,29 @@ const model = 'vendor/model';
 const input = { endpoint, key };
 
 describe('API-key endpoint validation', () => {
+  it.each(['public', 'header-only'] as const)('requires separate consent for inference when the catalog is %s', async (catalog) => {
+    const send = vi.fn<typeof fetch>(async (_url, init) => {
+      if (init?.method === 'POST') return new Response(null, { status: 401 });
+      if (catalog === 'header-only' && !new Headers(init?.headers).has('authorization')) return new Response(null, { status: 401 });
+      return Response.json({ data: [{ id: model }] });
+    });
+    await expect(checkApiKeyEndpoint('codex', input, send)).resolves.toEqual({ problem: 'no-models' });
+    await expect(checkApiKeyEndpoint('codex', { ...input, model }, send)).resolves.toEqual({ problem: 'probe-required' });
+    await expect(checkApiKeyEndpoint('codex', { ...input, model, allowInference: true }, send, { inference: 'disabled' }))
+      .resolves.toEqual({ problem: 'no-models' });
+    expect(send.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+    await expect(checkApiKeyEndpoint('codex', { ...input, model, allowInference: true }, send)).resolves.toEqual({ problem: 'invalid-key' });
+    expect(send.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+  });
+
   it('uses the inexpensive model list for initial setup', async () => {
-    const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [{ id: model }] }));
+    const send = vi.fn<typeof fetch>(async (_url, init) => new Headers(init?.headers).get('authorization') === `Bearer ${key}`
+      ? Response.json({ data: [{ id: model }] })
+      : new Response(null, { status: 401 }));
     await expect(checkApiKeyEndpoint('codex', input, send)).resolves.toMatchObject({ state: 'connected', models: [model] });
-    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${endpoint}/models`, undefined]]);
+    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual(Array(3).fill([`${endpoint}/models`, undefined]));
+    const auth = send.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'));
+    expect(auth).toEqual([`Bearer ${key}`, null, expect.stringMatching(/^Bearer [\da-f-]{36}$/)]);
   });
 
   it.each([
@@ -24,9 +43,9 @@ describe('API-key endpoint validation', () => {
 
   it('filters catalog model IDs containing a short credential and keeps safe IDs', async () => {
     const shortKey = 'Q7';
-    const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
-      data: [{ id: `${model}-${shortKey}` }, { id: shortKey }, { id: model }],
-    }));
+    const send = vi.fn<typeof fetch>(async (_url, init) => new Headers(init?.headers).get('authorization') === `Bearer ${shortKey}`
+      ? Response.json({ data: [{ id: `${model}-${shortKey}` }, { id: shortKey }, { id: model }] })
+      : new Response(null, { status: 401 }));
     await expect(checkApiKeyEndpoint('codex', { ...input, key: shortKey }, send))
       .resolves.toMatchObject({ state: 'connected', models: [model] });
   });

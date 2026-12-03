@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -7,21 +7,24 @@ import { parse, stringify, type TomlTable } from 'smol-toml';
 import { z } from 'zod';
 import { apiKeyAccountSchema, apiKeyModelIdSchema, apiKeyProviderSchema, type ApiKeyAccountState, type ApiKeyConnectionInput, type ApiKeyProblem, type ApiKeyProvider, type ApiKeyRecheckInput } from '@open-mercato/cezar-contract';
 import { apiKeyEndpoint, checkApiKeyEndpoint, CODEX_ENDPOINT_PROVIDER, codexEndpointConfig, ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE, ENDPOINT_URL } from '../core/api-key-endpoint.ts';
-import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from '../paths.ts';
+import { assertCezarHomeWriteIsSandboxed, cezarHomeDir, expandTilde } from '../paths.ts';
 
 const recordSchema = apiKeyAccountSchema.extend({
   revision: z.uuid(),
+  accountIncarnation: z.string().optional(),
   // A verified recovery fences older checks and launches without changing the ciphertext binding.
   observationRevision: z.uuid().optional(),
   auth: z.enum(['bearer', 'x-api-key']),
   ciphertext: z.string().optional(),
   probeModel: z.string().optional(),
   metadataVerified: z.literal(true).optional(),
+  // Encrypted fingerprint of a legacy endpoint that could not safely stay in public metadata.
+  cleanupFingerprint: z.string().optional(),
 });
 type KeyRecord = z.infer<typeof recordSchema>;
-type AccountRef = { provider: string; id: string; path: string; addedAt?: string };
+type AccountRef = { provider: string; id: string; path: string; addedAt?: string; apiKeyIncarnation?: string };
 type KeyAccountRef = AccountRef & { provider: ApiKeyProvider };
-type AccountIdentity = Pick<AccountRef, 'provider' | 'id' | 'addedAt'>;
+type AccountIdentity = Omit<AccountRef, 'path'> & { path?: string };
 type CheckedKey = Exclude<Awaited<ReturnType<typeof checkApiKeyEndpoint>>, { problem: ApiKeyProblem }>;
 
 const RECORD_LIMIT = 1024 * 1024;
@@ -48,21 +51,18 @@ async function readRecord(provider: string, id: string): Promise<KeyRecord | und
   }
 }
 
-export async function apiKeyAccountInfo(account: Pick<AccountRef, 'provider' | 'id'>) {
-  const record = await readRecord(account.provider, account.id);
+export async function apiKeyAccountInfo(account: AccountIdentity) {
+  const record = await readProfileRecord(account);
   if (!record) return { endpoint: '', models: [], state: 'signed-out' as const };
-  const { endpoint, models, state, lastFour } = record;
-  // Older records could contain short keys echoed as model IDs or in the URL.
+  const { state } = record;
   const key = record.metadataVerified ? undefined : await decrypt(account, record);
-  return {
-    endpoint: record.metadataVerified || (key && !endpoint.includes(key)) ? endpoint : '',
-    models: record.metadataVerified ? models : key ? modelsWithoutKey(models, key) : [],
-    state, ...(lastFour ? { lastFour } : {}),
-  };
+  const { endpoint, models } = safeMetadata(record, key);
+  const lastFour = record.metadataVerified ? record.lastFour : key && key.length > 4 ? key.slice(-4) : undefined;
+  return { endpoint, models, state, ...(lastFour ? { lastFour } : {}) };
 }
 
 export async function apiKeyAccountState(account: AccountIdentity): Promise<ApiKeyAccountState> {
-  return (await readRecord(account.provider, account.id))?.state ?? 'signed-out';
+  return (await readProfileRecord(account))?.state ?? 'signed-out';
 }
 
 async function withAccountLock<T>(account: Pick<AccountRef, 'provider' | 'id'>, action: (path: string) => Promise<T>): Promise<T> {
@@ -89,7 +89,9 @@ async function writeToml(path: string, text: string): Promise<void> {
 
 const accountConfigPath = (account: AccountRef) => join(account.path, account.provider === 'claude' ? 'settings.json' : 'config.toml');
 
-async function updateEndpointConfig(account: AccountRef, endpoint: string | undefined, previousEndpoint?: string) {
+async function updateEndpointConfig(
+  account: AccountRef, endpoint: string | undefined, matchesEndpoint?: (endpoint: string) => boolean,
+) {
   const claude = account.provider === 'claude';
   const file = accountConfigPath(account);
   const original = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
@@ -102,7 +104,7 @@ async function updateEndpointConfig(account: AccountRef, endpoint: string | unde
     const env = configObject.parse(settings.env ?? {});
     if (endpoint) env.ANTHROPIC_BASE_URL = endpoint;
     else {
-      if (env.ANTHROPIC_BASE_URL !== previousEndpoint) return;
+      if (typeof env.ANTHROPIC_BASE_URL !== 'string' || !matchesEndpoint?.(env.ANTHROPIC_BASE_URL)) return;
       delete env.ANTHROPIC_BASE_URL;
     }
     if (Object.keys(env).length) settings.env = env;
@@ -130,37 +132,75 @@ async function updateEndpointConfig(account: AccountRef, endpoint: string | unde
 const vault = async () => new (await import('./secrets.ts')).SecretStore();
 const writeRecord = async (path: string, value: unknown) => (await import('./config.ts')).atomicWriteJson(path, value);
 const namespace = 'agent-api-key';
+const cleanupNamespace = 'agent-api-key-endpoint-cleanup';
 const vaultId = (account: Pick<AccountRef, 'provider' | 'id'>) => `${account.provider}:${account.id}`;
 const observationRevision = (record: KeyRecord) => record.observationRevision ?? record.revision;
+const endpointFingerprint = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
+const accountIncarnation = (account: AccountIdentity) => account.apiKeyIncarnation ?? account.addedAt;
 
-/** Call under the vault lock so removal cannot invalidate an admitted account mid-write. */
+/** Call under the vault lock so the registry and a legacy record describe the same account. */
 async function isCurrentKeyAccount(account: AccountIdentity): Promise<boolean> {
-  if (account.addedAt === undefined) return true;
+  if (accountIncarnation(account) === undefined) return true;
   const { loadAgentAccounts } = await import('./agent-accounts.ts');
   const { accounts } = await loadAgentAccounts();
   return accounts.some((entry) => entry.apiKeyAccount && entry.provider === account.provider
-    && entry.id === account.id && entry.addedAt === account.addedAt);
+    && entry.id === account.id && entry.addedAt === account.addedAt
+    && entry.apiKeyIncarnation === account.apiKeyIncarnation
+    && (account.path === undefined || expandTilde(entry.configDir) === account.path));
 }
 
-function signedOutRecord(previous?: KeyRecord): KeyRecord {
-  const revision = randomUUID();
-  if (!previous) return { endpoint: '', models: [], auth: 'bearer', revision, state: 'signed-out' };
-  const { ciphertext: _ciphertext, lastFour: _lastFour, observationRevision: _observationRevision, ...metadata } = previous;
-  return { ...metadata, revision, state: 'signed-out' };
+async function boundRecord(account: AccountIdentity): Promise<KeyRecord | undefined> {
+  const record = await readRecord(account.provider, account.id);
+  if (!record) return undefined;
+  // Only a legacy registry row may use a legacy record opened under the same vault lock.
+  if (record.accountIncarnation === undefined) return account.apiKeyIncarnation === undefined ? record : undefined;
+  return record.accountIncarnation === accountIncarnation(account) ? record : undefined;
+}
+
+async function readProfileRecord(account: AccountIdentity): Promise<KeyRecord | undefined> {
+  return withAccountLock(account, async () => await isCurrentKeyAccount(account) ? boundRecord(account) : undefined)
+    .catch(() => undefined);
+}
+
+function signedOutRecord(account: AccountIdentity, previous?: KeyRecord, key?: string): KeyRecord {
+  const metadata = previous ? safeMetadata(previous, key) : { endpoint: '', models: [] };
+  return {
+    ...metadata, revision: randomUUID(), state: 'signed-out', auth: previous?.auth ?? 'bearer', metadataVerified: true,
+    accountIncarnation: accountIncarnation(account),
+    ...(previous?.cleanupFingerprint ? { cleanupFingerprint: previous.cleanupFingerprint } : {}),
+  };
 }
 
 function modelsWithoutKey(models: string[], key: string): string[] {
   return models.filter((model) => !model.includes(key));
 }
 
+function safeMetadata(record: KeyRecord, key?: string) {
+  // Older records may contain short keys echoed as model IDs or in the endpoint URL.
+  if (!record.metadataVerified && !key) return { endpoint: '', models: [] };
+  const { endpoint, models, probeModel } = record;
+  return {
+    endpoint: key && endpoint.includes(key) ? '' : endpoint,
+    models: key ? modelsWithoutKey(models, key) : models,
+    ...(probeModel && (!key || !probeModel.includes(key)) ? { probeModel } : {}),
+  };
+}
+
 export async function saveApiKeyAccount(
   account: KeyAccountRef,
   input: ApiKeyConnectionInput,
   checked: CheckedKey,
+  register?: () => Promise<void>,
 ): Promise<void> {
   await withAccountLock(account, async (path) => {
     if (await readRecord(account.provider, account.id)) throw new Error('Use API-key replacement for an existing account.');
     await writeAccountCredential(account, path, input, checked);
+    try {
+      await register?.();
+    } catch (error) {
+      await rm(path, { force: true });
+      throw error;
+    }
   });
 }
 
@@ -169,6 +209,7 @@ async function writeAccountCredential(account: KeyAccountRef, path: string, inpu
   const revision = randomUUID();
   const next: KeyRecord = {
     ...checked, models: modelsWithoutKey(checked.models, input.key), revision, metadataVerified: true,
+    accountIncarnation: accountIncarnation(account),
     // Very short keys should never be disclosed in full.
     ...(input.key.length > 4 ? { lastFour: input.key.slice(-4) } : {}),
     ciphertext: await (await vault()).sealManaged(namespace, `${vaultId(account)}:${revision}`, input.key),
@@ -186,15 +227,21 @@ async function writeAccountCredential(account: KeyAccountRef, path: string, inpu
   }
 }
 
-async function probeModel(account: KeyAccountRef, selected: string | undefined, previous: KeyRecord | undefined) {
+async function probeModel(
+  account: KeyAccountRef, selected: string | undefined, previous: KeyRecord | undefined, key: string | undefined,
+  reuseCatalog = true,
+) {
   if (selected) return selected;
-  const profileModel = await readFile(accountConfigPath(account), 'utf8').then((text) => {
+  // A prior key may have been echoed into a profile model. Only use it when the key is available
+  // to check it, or when there is no prior record to inherit anything from.
+  const profileModel = (!previous || key) && await readFile(accountConfigPath(account), 'utf8').then((text) => {
     const config = account.provider === 'claude' ? configObject.parse(JSON.parse(text)) : parse(text);
     return apiKeyModelIdSchema.safeParse(config.model).data;
   }).catch(() => undefined);
-  if (profileModel) return profileModel;
-  return apiKeyModelIdSchema.safeParse(previous?.probeModel).data
-    ?? (previous?.models.length === 1 ? previous.models[0] : undefined);
+  if (profileModel && (!key || !profileModel.includes(key))) return profileModel;
+  const metadata = reuseCatalog && previous ? safeMetadata(previous, key) : undefined;
+  return apiKeyModelIdSchema.safeParse(metadata?.probeModel).data
+    ?? (metadata?.models.length === 1 ? metadata.models[0] : undefined);
 }
 
 function mergeModels(existing: string[], checked: string[]): string[] {
@@ -205,18 +252,25 @@ export async function replaceApiKeyAccount(
   account: KeyAccountRef, input: ApiKeyConnectionInput,
 ): Promise<ApiKeyProblem | undefined> {
   if (input.allowInference !== true) return 'probe-required';
-  const previous = await withAccountLock(account, async (path) => {
+  const snapshot = await withAccountLock(account, async (path) => {
     if (!await isCurrentKeyAccount(account)) return undefined;
-    const record = await readRecord(account.provider, account.id);
-    if (record) return record;
+    let previous = await boundRecord(account);
+    const key = previous && await decrypt(account, previous);
+    const endpoint = apiKeyEndpoint(input.endpoint);
+    if (key && (input.endpoint.includes(key) || endpoint?.includes(key))) return { problem: 'invalid-url' as const };
+    if (key && input.model?.includes(key)) return { problem: 'model-check-failed' as const };
+    const sameEndpoint = Boolean(previous && safeMetadata(previous, key).endpoint === endpoint);
+    const model = await probeModel(account, input.model, previous, key, sameEndpoint);
     // Give even a missing or unreadable record a revision that sign-out or removal can supersede.
-    const signedOut = signedOutRecord();
-    await writeRecord(path, signedOut);
-    return signedOut;
+    if (!previous) {
+      previous = signedOutRecord(account);
+      await writeRecord(path, previous);
+    }
+    return { previous, model, sameEndpoint };
   });
-  if (!previous) return 'check-failed';
-  const sameEndpoint = previous.endpoint === apiKeyEndpoint(input.endpoint);
-  const model = await probeModel(account, input.model, sameEndpoint ? previous : undefined);
+  if (!snapshot) return 'check-failed';
+  if ('problem' in snapshot) return snapshot.problem;
+  const { previous, model, sameEndpoint } = snapshot;
   const connection = { ...input, ...(model ? { model } : {}) };
   const checked = await checkApiKeyEndpoint(account.provider, connection, fetch, {
     inference: 'required',
@@ -224,7 +278,8 @@ export async function replaceApiKeyAccount(
   });
   if ('problem' in checked) return checked.problem;
   return withAccountLock(account, async (path) => {
-    const current = await readRecord(account.provider, account.id);
+    if (!await isCurrentKeyAccount(account)) return 'check-failed';
+    const current = await boundRecord(account);
     if (current?.revision !== previous.revision) return 'check-failed';
     await writeAccountCredential(account, path, connection, checked);
   });
@@ -238,16 +293,25 @@ async function decrypt(account: Pick<AccountRef, 'provider' | 'id'>, record: Key
 export async function recheckApiKeyAccount(
   account: KeyAccountRef, input?: ApiKeyRecheckInput,
 ): Promise<ApiKeyProblem | undefined> {
-  const previous = await readRecord(account.provider, account.id);
-  if (!previous?.ciphertext) return input ? 'invalid-key' : undefined;
-  if (!input && previous.state !== 'connected') return previous.state === 'no-credit' ? 'no-credit' : 'invalid-key';
-  const key = await decrypt(account, previous);
-  const model = input && await probeModel(account, input.model, previous);
+  const snapshot = await withAccountLock(account, async () => {
+    if (!await isCurrentKeyAccount(account)) return { problem: 'check-failed' as const };
+    const previous = await boundRecord(account);
+    if (!previous?.ciphertext) return { problem: input ? 'invalid-key' as const : undefined };
+    if (!input && previous.state !== 'connected') {
+      return { problem: previous.state === 'no-credit' ? 'no-credit' as const : 'invalid-key' as const };
+    }
+    const key = await decrypt(account, previous);
+    const model = input && await probeModel(account, input.model, previous, key);
+    return { previous, key, model };
+  });
+  if ('problem' in snapshot) return snapshot.problem;
+  const { previous, key, model } = snapshot;
   const checked = key ? await checkApiKeyEndpoint(account.provider, {
     endpoint: previous.endpoint, key, allowInference: input?.allowInference === true, ...(model ? { model } : {}),
   }, fetch, { preferredAuth: previous.auth, inference: input ? 'required' : 'disabled' }) : { problem: 'invalid-key' as const };
   return withAccountLock(account, async (path) => {
-    const current = await readRecord(account.provider, account.id);
+    if (!await isCurrentKeyAccount(account)) return 'check-failed';
+    const current = await boundRecord(account);
     if (!current || observationRevision(current) !== observationRevision(previous) || current.state !== previous.state) return 'check-failed';
     if ('problem' in checked) {
       if (current.state === 'connected') {
@@ -264,6 +328,7 @@ export async function recheckApiKeyAccount(
     const probe = model ?? previousProbeModel;
     await writeRecord(path, {
       ...metadata, endpoint: checked.endpoint, auth: checked.auth, state: checked.state, models, metadataVerified: true,
+      accountIncarnation: accountIncarnation(account),
       ...(input ? { observationRevision: randomUUID() } : {}),
       ...(probe && !probe.includes(key) ? { probeModel: probe } : {}),
     });
@@ -275,12 +340,26 @@ export async function signOutApiKeyAccount(
 ): Promise<{ warning?: string }> {
   return withAccountLock(account, async (path) => {
     if (!await isCurrentKeyAccount(account)) return {};
-    const previous = await readRecord(account.provider, account.id);
+    const previous = await boundRecord(account);
+    const key = previous && !previous.metadataVerified ? await decrypt(account, previous) : undefined;
+    const tombstone = signedOutRecord(account, previous, key);
+    const previousEndpoint = previous?.endpoint;
+    if (account.provider === 'claude' && previousEndpoint && !tombstone.endpoint) {
+      tombstone.cleanupFingerprint = await (await vault())
+        .sealManaged(cleanupNamespace, vaultId(account), endpointFingerprint(previousEndpoint)).catch(() => undefined);
+    }
     // Revoke and fence every earlier reconnect before touching the account's config.
-    await writeRecord(path, signedOutRecord(previous));
+    await writeRecord(path, tombstone);
     try {
-      if (cleanupConfig && (previous?.endpoint || account.provider === 'codex')) {
-        await updateEndpointConfig(account, undefined, previous?.endpoint);
+      if (cleanupConfig && (previousEndpoint || tombstone.cleanupFingerprint || account.provider === 'codex')) {
+        const fingerprint = !previousEndpoint && tombstone.cleanupFingerprint && await (await vault())
+          .openManaged(cleanupNamespace, vaultId(account), tombstone.cleanupFingerprint);
+        await updateEndpointConfig(account, undefined, (endpoint) => endpoint === previousEndpoint
+          || (!!fingerprint && endpointFingerprint(endpoint) === fingerprint));
+        if (tombstone.cleanupFingerprint) {
+          delete tombstone.cleanupFingerprint;
+          await writeRecord(path, tombstone);
+        }
         return {};
       }
     } catch {
@@ -313,7 +392,7 @@ export async function recordApiKeyFailure(
  * executable lookup variables come from the normal launch configuration.
  */
 export async function applyEndpointAuth(account: AccountRef, env: Record<string, string>): Promise<void> {
-  const record = await readRecord(account.provider, account.id);
+  const record = await readProfileRecord(account);
   if (!record || record.state !== 'connected') {
     env[ENDPOINT_STATE] = record?.state ?? 'signed-out';
     return;
@@ -343,7 +422,7 @@ export async function applyEndpointAuth(account: AccountRef, env: Record<string,
 }
 
 export async function apiKeyProviderStatus(provider: import('../core/provider-auth.ts').ProviderId, id: string, knownState?: ApiKeyAccountState): Promise<import('../core/provider-auth.ts').ProviderStatus> {
-  const state = knownState ?? await apiKeyAccountState({ provider, id });
+  const state = knownState ?? (await readRecord(provider, id))?.state ?? 'signed-out';
   if (state === 'connected') return { provider, profileId: id, status: 'connected' };
   const hint = state === 'no-credit' ? 'The endpoint is out of credit.'
     : state === 'key-rejected' ? 'The endpoint rejected the API key.'

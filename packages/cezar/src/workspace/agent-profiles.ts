@@ -38,6 +38,7 @@ export interface ResolvedAgentProfile {
   /** No sign-in confirmed yet. */
   pending?: boolean;
   apiKeyAccount?: true;
+  apiKeyIncarnation?: string;
 }
 
 /**
@@ -101,6 +102,7 @@ export function resolveStoredProfile(account: AgentAccount): ResolvedAgentProfil
     ...(account.managed ? { managed: true } : {}),
     ...(account.pending ? { pending: true } : {}),
     ...(account.apiKeyAccount ? { apiKeyAccount: true } : {}),
+    ...(account.apiKeyIncarnation ? { apiKeyIncarnation: account.apiKeyIncarnation } : {}),
   };
 }
 

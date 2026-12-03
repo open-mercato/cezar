@@ -2,9 +2,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentFallbackPolicySchema } from '@open-mercato/cezar-contract';
+import { agentFallbackPolicySchema, agentProfileSchema } from '@open-mercato/cezar-contract';
 import type { AgentAccountStatusResponse, AgentProfilesResponse, AgentProfileResponse } from '@open-mercato/cezar-contract';
 import { agentAccountsPath } from '../paths.ts';
+import { runInRelayScope } from '../relay/scope.ts';
 import { RunStore } from '../runs/store.ts';
 import { RunManager } from '../workflows/run.ts';
 import { loadAgentAccounts, mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
@@ -140,9 +141,11 @@ describe('agent profiles API', () => {
     it('uses the project backup for a held implicit account and honors an explicit pick', async () => {
       const create = (label: string, key: string, saveWithoutCredit = false) =>
         send('POST', route, { provider: 'codex', endpoint, key, label, saveWithoutCredit });
-      fetcher.mockImplementation(async (_url, init) => new Headers(init?.headers).get('authorization') === `Bearer ${key}`
-        ? models()
-        : new Response(null, { status: 402 }));
+      fetcher.mockImplementation(async (_url, init) => {
+        const auth = new Headers(init?.headers).get('authorization');
+        if (auth === `Bearer ${key}`) return models();
+        return new Response(null, { status: auth?.startsWith('Bearer fixture-held-') ? 402 : 401 });
+      });
       const primary = (await create('Primary', 'fixture-held-primary', true)).body.profile;
       const heldBackup = (await create('Held backup', 'fixture-held-backup', true)).body.profile;
       const backup = (await create('Backup', key)).body.profile;
@@ -189,6 +192,7 @@ describe('agent profiles API', () => {
       expect(fetcher.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true);
       const profile = created.body.profile;
       expect(profile.apiKey).toEqual({ endpoint, state: 'connected', lastFour: '-key', models: [model] });
+      expect(agentProfileSchema.parse(profile)).toHaveProperty('endpointModels', [model]);
       expect(profile.status).toMatchObject({ status: 'connected', profileId: profile.id });
       expect(JSON.stringify(await list())).not.toContain(key);
       const file = join(profile.path, 'config.toml');
@@ -292,7 +296,7 @@ describe('agent profiles API', () => {
       }
     });
 
-    it('revokes the key when removing an account whose missing folder cannot be verified', async () => {
+    it.each(['local', 'paired phone'])('revokes the key when %s removes an account whose missing folder cannot be verified', async (client) => {
       const input = { provider: 'codex', endpoint, key, label: 'Gateway' };
       const created = await send('POST', route, input);
       expect(created.status).toBe(201);
@@ -305,7 +309,8 @@ describe('agent profiles API', () => {
         accounts.accounts.find((account) => account.id === id)!.configDir = join(home, 'old-agent-homes', id);
       });
 
-      expect(await send('DELETE', `/api/v1/workspace/agent-profiles/${id}`)).toEqual({
+      const remove = () => send('DELETE', `/api/v1/workspace/agent-profiles/${id}`);
+      expect(await (client === 'paired phone' ? runInRelayScope({ deviceId: 'phone' }, remove) : remove())).toEqual({
         status: 200, body: { removed: true, id },
       });
       expect(existsSync(vaultFile)).toBe(false);
@@ -316,6 +321,34 @@ describe('agent profiles API', () => {
       expect(fetcher).not.toHaveBeenCalled();
       expect(existsSync(vaultFile)).toBe(false);
       expect(await send('POST', route, input)).toMatchObject({ status: 201, body: { profile: { id } } });
+    });
+
+    it('a paired phone can revoke a managed key without deleting an unverified folder', async () => {
+      const created = await send('POST', route, { provider: 'codex', endpoint, key, label: 'Gateway' });
+      const { id } = created.body.profile;
+      const outside = claudeDir('outside-agent-homes');
+      await mergeWriteAgentAccounts((accounts) => {
+        accounts.accounts.find((account) => account.id === id)!.configDir = outside;
+      });
+      const removed = await runInRelayScope({ deviceId: 'phone' }, () => send('DELETE', `/api/v1/workspace/agent-profiles/${id}`));
+      expect(removed).toEqual({ status: 200, body: { removed: true, id } });
+      expect(existsSync(join(outside, 'settings.json'))).toBe(true);
+      expect(existsSync(join(home, 'agent-credentials', `codex-${id}.json`))).toBe(false);
+    });
+
+    it('leaves a pre-existing vault record intact when enrollment collides', async () => {
+      const input = { provider: 'codex', endpoint, key, label: 'Gateway' };
+      const created = await send('POST', route, input);
+      const { id, path } = created.body.profile;
+      const vaultFile = join(home, 'agent-credentials', `codex-${id}.json`);
+      const previous = readFileSync(vaultFile, 'utf8');
+      await mergeWriteAgentAccounts((store) => { store.accounts = []; });
+      rmSync(path, { recursive: true, force: true });
+
+      expect((await send('POST', route, input)).status).toBe(500);
+      expect(existsSync(vaultFile)).toBe(true);
+      expect(readFileSync(vaultFile, 'utf8')).toBe(previous);
+      expect(existsSync(path)).toBe(false);
     });
 
     it('probes no-model-list endpoints only with a model and consent, and can save without credit', async () => {
@@ -338,9 +371,9 @@ describe('agent profiles API', () => {
       expect(saved.body.profile.apiKey).toMatchObject({ state: 'no-credit', models: [model] });
     });
 
-    it('offers confirmed inference when a connected endpoint has no free recheck', async () => {
+    it.each(['missing', 'public'])('offers confirmed inference for a %s catalog', async (catalog) => {
       fetcher.mockImplementation(async (url) => String(url).endsWith('/models')
-        ? new Response(null, { status: 404 })
+        ? catalog === 'public' ? models() : new Response(null, { status: 404 })
         : inference());
       const created = await send('POST', route, {
         provider: 'codex', endpoint, key, model, allowInference: true, label: 'Endpoint',

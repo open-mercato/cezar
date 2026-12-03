@@ -2848,7 +2848,9 @@ export function createAppParts(deps: ServerDeps) {
       // SPREAD, not `status: maybeUndefined`: hono would type the key as always-present while
       // `JSON.stringify` drops it, which is exactly the drift `contract-parity` catches (AGENTS.md
       // names this as one of the two recurring mismatches).
-      ...(apiKey ? { apiKey, status: await apiKeyProviderStatus(profile.provider, profile.id, apiKey.state) } : (() => {
+      ...(apiKey ? {
+        apiKey, endpointModels: apiKey.models, status: await apiKeyProviderStatus(profile.provider, profile.id, apiKey.state),
+      } : (() => {
         const cached = profile.isDefault
           ? providerAuth.peekStatus()?.providers.find((row) => row.provider === profile.provider)
           : providerAuth.peekProfileStatus(profile.provider, profile.id);
@@ -3025,37 +3027,36 @@ export function createAppParts(deps: ServerDeps) {
       const checked = await checkApiKeyEndpoint(input.provider, input);
       if ('problem' in checked) return c.json(checked, 422);
       let dir: string | undefined;
-      let id: string | undefined;
+      let account: AgentAccount;
       try {
         const taken = (await loadAgentAccounts()).accounts.map((account) => account.id);
+        let id = allocateAgentProfileId(input.label || input.provider, taken);
         for (let attempt = 0; dir === undefined; attempt++) {
-          id = allocateAgentProfileId(input.label || input.provider, taken);
           try {
             dir = await createManagedAccountDir(input.provider, id);
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 20) throw error;
             taken.push(id);
+            id = allocateAgentProfileId(input.label || input.provider, taken);
           }
         }
-        if (id === undefined) throw new Error('Account ID unavailable.');
-        const account: AgentAccount = {
+        const apiKeyIncarnation = randomUUID();
+        account = {
           id, provider: input.provider, configDir: dir, label: input.label || id,
-          addedAt: new Date().toISOString(), managed: true, apiKeyAccount: true,
+          addedAt: new Date().toISOString(), managed: true, apiKeyAccount: true, apiKeyIncarnation,
         };
-        await saveApiKeyAccount({ provider: input.provider, id: account.id, path: dir }, input, checked);
-        const profile = await agentProfileBody(resolveStoredProfile(account), { hostPaths: !inRelayScope() });
-        await mergeWriteAgentAccounts((store) => {
-          if (store.accounts.some((entry) => entry.id === account.id)) throw new Error('Account ID already exists.');
-          store.accounts.push(account);
+        await saveApiKeyAccount({ provider: input.provider, id, path: dir, addedAt: account.addedAt, apiKeyIncarnation }, input, checked, async () => {
+          await mergeWriteAgentAccounts((store) => {
+            if (store.accounts.some((entry) => entry.id === id)) throw new Error('Account ID already exists.');
+            store.accounts.push(account);
+          });
         });
-        return c.json({ profile }, 201);
       } catch {
-        if (dir && id) {
-          await removeApiKeyAccount({ provider: input.provider, id }).catch(() => undefined);
-          await removeManagedAccountDir(dir).catch(() => false);
-        }
+        if (dir) await removeManagedAccountDir(dir).catch(() => false);
         return c.json({ error: 'Could not save the API-key account.' }, 500);
       }
+      const profile = await agentProfileBody(resolveStoredProfile(account), { hostPaths: !inRelayScope() });
+      return c.json({ profile }, 201);
     })
     .put('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })),
       jsonZodValidator(apiKeyConnectionInputSchema, { message: 'Enter an endpoint URL and API key.' }), async (c) => {
@@ -3309,20 +3310,21 @@ export function createAppParts(deps: ServerDeps) {
         if (recheck) providerAuth.recheckProfileAuthFailure(account.provider, account.id);
         if (account.apiKeyAccount) {
           const provider = apiKeyProviderSchema.parse(account.provider);
+          const accountStatus = async () => apiKeyProviderStatus(provider, account.id, await apiKeyAccountState(account));
           if (recheck) {
             const problem = await recheckApiKeyAccount({ ...account, provider }).catch(() => 'check-failed' as const);
             if (problem === 'no-models') {
-              return c.json({ status: await apiKeyProviderStatus(provider, account.id), inferenceRequired: true as const }, 200);
+              return c.json({ status: await accountStatus(), inferenceRequired: true as const }, 200);
             } else if (!problem) {
               providerAuth.forgetProfile(provider, account.id);
-              if ((await apiKeyProviderStatus(provider, account.id)).status === 'connected' && await blockedOnAccount(provider, account.id)) {
+              if ((await accountStatus()).status === 'connected' && await blockedOnAccount(provider, account.id)) {
                 void loginSessions.accountConnected(provider, account.id);
               }
             } else if (problem !== 'no-credit' && problem !== 'invalid-key') {
               return c.json({ error: 'Could not verify the API key with the endpoint.' }, 409);
             }
           }
-          return c.json({ status: await apiKeyProviderStatus(provider, account.id) });
+          return c.json({ status: await accountStatus() });
         }
         const status = await providerAuth.profileStatus(account.provider, {
           id: account.id,
@@ -3494,8 +3496,10 @@ export function createAppParts(deps: ServerDeps) {
         }
         // The flag alone is hand-editable: a managed row must also live under agent-homes/.
         const managed = target?.managed === true && await isManagedAccountDir(target);
-        // A phone removes only accounts cezar made; anything else names a host folder.
-        if (!accountsEnabled() && !managed) return c.json(hostedProfileRefusal, 409);
+        // A phone can revoke an app-managed key even when its folder cannot be verified.
+        // Folder cleanup still needs the same proof of ownership as a native account.
+        const managedKey = target?.managed === true && target.apiKeyAccount;
+        if (!accountsEnabled() && !managed && !managedKey) return c.json(hostedProfileRefusal, 409);
         if (target && (managed || target.apiKeyAccount)) loginSessions.cancelAccount?.(target.provider, target.id);
         if (target && managed && !target.apiKeyAccount && process.env.CEZ_DRY_RUN !== '1') await logoutManagedAccount(target);
         let removed = false;
@@ -3505,10 +3509,13 @@ export function createAppParts(deps: ServerDeps) {
         const removeProfile = async () => {
           await mergeWriteAgentAccounts((store) => {
             const current = store.accounts.find((entry) => entry.id === id);
-            if (!current || (current.apiKeyAccount && !target?.apiKeyAccount)) return;
+            if (!current || !target || current.apiKeyAccount !== target.apiKeyAccount) return;
+            if (current.apiKeyAccount && (current.provider !== target.provider || current.addedAt !== target.addedAt
+              || current.apiKeyIncarnation !== target.apiKeyIncarnation || current.configDir !== target.configDir)) return;
             removedProvider = current.provider;
             store.accounts = store.accounts.filter((a) => a.id !== id);
             removed = true;
+            if (store.defaults[current.provider] === id) delete store.defaults[current.provider];
             // Scrub every reference IN THE SAME MUTATOR — the reason selections share this file.
             // A two-call delete-then-scrub can be observed mid-way by another cezar process on
             // this machine, which would then resolve a dangling id; harmless today (it degrades
@@ -3526,8 +3533,10 @@ export function createAppParts(deps: ServerDeps) {
           // cannot install a key between the two. A verified folder is only needed for native logout.
           if (target?.apiKeyAccount) {
             const profile = target;
-            await removeApiKeyAccount(profile, async () => {
-              if (managed) await removeManagedAccountDir(profile.configDir).catch(() => false);
+            await removeApiKeyAccount(resolveStoredProfile(profile), async () => {
+              if (managed && await isManagedAccountDir(profile).catch(() => false)) {
+                await removeManagedAccountDir(profile.configDir).catch(() => false);
+              }
               await removeProfile();
             });
           } else await removeProfile();

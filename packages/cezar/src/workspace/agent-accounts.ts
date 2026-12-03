@@ -1,12 +1,13 @@
 import { realpathSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir, readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import lockfile from 'proper-lockfile';
 import { z } from 'zod';
 import { DEFAULT_AGENT_ACCOUNT_ID, perRunner } from '@open-mercato/cezar-contract';
 import { PROVIDER_IDS, type ProviderId } from '../core/provider-auth.ts';
 import { supportsProfiles } from '../core/agent-profiles.ts';
-import { agentAccountsPath, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
-import { atomicWriteJsonSync } from './config.ts';
+import { agentAccountsPath, assertCezarHomeWriteIsSandboxed, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
+import { atomicWriteJson } from './config.ts';
 
 /**
  * `~/.cezar/agent-accounts.json` — the agent-accounts store (spec `2026-07-29-agent-profiles.md`).
@@ -118,6 +119,8 @@ const agentAccountSchema = z
     /** Added from the cockpit and no sign-in confirmed yet: pickers and selections skip it. */
     pending: z.boolean().optional().catch(undefined),
     apiKeyAccount: z.literal(true).optional().catch(undefined),
+    /** Distinguishes enrollments of the same provider and ID, even in one clock tick. */
+    apiKeyIncarnation: z.uuid().optional(),
   })
   .passthrough();
 
@@ -193,13 +196,34 @@ export function defaultAgentAccountStore(): AgentAccountStore {
  */
 export async function loadAgentAccounts(): Promise<AgentAccountStore> {
   const path = agentAccountsPath();
+  try {
+    const stored = await readAgentAccounts(path);
+    if (stored) return stored;
+  } catch {
+    return defaultAgentAccountStore();
+  }
+  const imported = await readLegacyAccounts(workspaceConfigPath());
+  if (imported.accounts.length === 0) return imported;
+  try {
+    return await withRegistryLock(path, async () => {
+      const current = await readAgentAccounts(path);
+      if (current) return current;
+      await atomicWriteJson(path, imported);
+      return imported;
+    });
+  } catch {
+    // A read-only home can still use the legacy accounts in memory.
+    return (await readAgentAccounts(path).catch(() => undefined)) ?? imported;
+  }
+}
+
+async function readAgentAccounts(path: string): Promise<AgentAccountStore | undefined> {
   let raw: string;
   try {
     raw = await readFile(path, 'utf8');
-  } catch {
-    // Absent — but accounts may predate this file (they lived in config.json on the branch that
-    // introduced them), so give those one chance to come across.
-    return importLegacyAccounts();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
   }
   try {
     const parsed = storeSchema.safeParse(JSON.parse(raw));
@@ -214,18 +238,32 @@ export async function loadAgentAccounts(): Promise<AgentAccountStore> {
 /**
  * Read-modify-write merge: re-read, apply `mutator`, atomic-rename write.
  *
- * Because every writer re-reads immediately before writing, two cezar processes editing different
- * accounts converge instead of dropping each other's — last-writer-wins only inside the tiny
- * read→rename window, which is the same bargain `config.json` makes. Throws on write failure (a
- * read-only home); degrading is the caller's policy.
+ * The registry lock covers every writer, including the legacy import. API-key lifecycle
+ * operations acquire their per-account vault lock first and take this lock only to update the
+ * registry. Keep registry mutators synchronous and free of vault calls.
  */
 export async function mergeWriteAgentAccounts(
   mutator: (store: AgentAccountStore) => AgentAccountStore | void,
 ): Promise<AgentAccountStore> {
-  const current = await loadAgentAccounts();
-  const next = mutator(current) ?? current;
-  atomicWriteJsonSync(agentAccountsPath(), next);
-  return next;
+  const path = agentAccountsPath();
+  const legacyPath = workspaceConfigPath();
+  return withRegistryLock(path, async () => {
+    const current = (await readAgentAccounts(path)) ?? await readLegacyAccounts(legacyPath);
+    const next = mutator(current) ?? current;
+    await atomicWriteJson(path, next);
+    return next;
+  });
+}
+
+async function withRegistryLock<T>(path: string, action: () => Promise<T>): Promise<T> {
+  assertCezarHomeWriteIsSandboxed(path);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const unlock = await lockfile.lock(path, { realpath: false, retries: { retries: 20, minTimeout: 20, maxTimeout: 100 } });
+  try {
+    return await action();
+  } finally {
+    await unlock();
+  }
 }
 
 /**
@@ -237,10 +275,10 @@ export async function mergeWriteAgentAccounts(
  * `config.json`: an older cezar sharing this home keeps reading what it has always read, and this
  * import is idempotent because it only runs while `agent-accounts.json` is absent.
  */
-async function importLegacyAccounts(): Promise<AgentAccountStore> {
+async function readLegacyAccounts(path: string): Promise<AgentAccountStore> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await readFile(workspaceConfigPath(), 'utf8'));
+    parsed = JSON.parse(await readFile(path, 'utf8'));
   } catch {
     return defaultAgentAccountStore();
   }
@@ -257,17 +295,7 @@ async function importLegacyAccounts(): Promise<AgentAccountStore> {
     }
   }
   const imported = storeSchema.safeParse({ accounts: legacy.agentProfiles, selections });
-  if (!imported.success) return defaultAgentAccountStore();
-  // Only worth persisting when there was something to carry over; an empty import must not create
-  // a file, or the zero-config promise ("delete any of them and cezar rebuilds") gains a file that
-  // exists for no reason.
-  if (imported.data.accounts.length === 0) return imported.data;
-  try {
-    atomicWriteJsonSync(agentAccountsPath(), imported.data);
-  } catch {
-    // read-only home: the import stays in memory for this process, which is still correct
-  }
-  return imported.data;
+  return imported.success ? imported.data : defaultAgentAccountStore();
 }
 
 /**
