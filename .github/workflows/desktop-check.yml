@@ -144,9 +144,21 @@ jobs:
         with:
           workspaces: packages/desktop/src-tauri
 
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: lts/*
+
       - name: macOS process boundary tests
         working-directory: packages/desktop/src-tauri
         run: |
           cargo test --locked --lib child_process
-          cargo test --locked --lib sidecar_disclaim
           cargo test --locked --test disclaim_exec
+
+      - name: Start the macOS sidecar through a linked install
+        working-directory: packages/desktop/src-tauri
+        env:
+          CEZAR_ENDPOINT_API_KEY: synthetic-desktop-sidecar-key
+          CEZAR_MANAGED_ANTHROPIC_KEY: '1'
+          ANTHROPIC_AUTH_TOKEN: synthetic-desktop-sidecar-token
+        run: cargo test --locked --lib starts_a_sidecar_and_hears_its_health -- --ignored --test-threads=1
