@@ -179,11 +179,11 @@ describe('subprocess environment boundary', () => {
     }));
   });
 
-  it('uses native npm from PATH when no npm.cmd is on PATH', () => {
+  it.each(['', ';tools'])('uses native npm when no npm.cmd is on PATH (directory suffix %j)', (suffix) => {
     const cwd = mkdtempSync(join(tmpdir(), 'cez-npm-launch-'));
     try {
-      const bin = join(cwd, 'native bin');
-      const batchBin = join(cwd, 'batch bin');
+      const bin = join(cwd, `native bin${suffix}`);
+      const batchBin = join(cwd, `batch bin${suffix}`);
       mkdirSync(bin);
       mkdirSync(batchBin);
       const native = join(bin, 'npm.exe');
@@ -193,7 +193,7 @@ describe('subprocess environment boundary', () => {
       const options = {
         cwd,
         stdio: ['ignore', 'pipe', 'pipe'] satisfies ['ignore', 'pipe', 'pipe'],
-        env: { Path: `;"${bin}";${batchBin}`, CEZAR_ENDPOINT_API_KEY: 'fixture-parent' },
+        env: { Path: `;"${bin}";"${batchBin}"`, CEZAR_ENDPOINT_API_KEY: 'fixture-parent' },
       };
       const args = ['install', '--prefix', 'D:\\A & B %PATH%!\\', ''];
       const child = {} as ChildProcessWithoutNullStreams;

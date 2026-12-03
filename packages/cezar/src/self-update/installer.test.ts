@@ -55,12 +55,12 @@ describe('installing into the managed layout', () => {
   });
 
   it.runIf(process.platform === 'win32')('passes literal update arguments to a native-only npm.exe on PATH', async () => {
-    const bin = join(home, 'npm fixture bin');
+    const bin = join(home, 'npm fixture;bin');
     mkdirSync(bin);
     copyFileSync(process.execPath, join(bin, 'npm.exe'));
     const script = writeNpmFixture(home);
     const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
-    vi.stubEnv(pathKey, bin);
+    vi.stubEnv(pathKey, `"${bin}"`);
     vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-parent');
     vi.stubEnv('npm_execpath', undefined);
     try {

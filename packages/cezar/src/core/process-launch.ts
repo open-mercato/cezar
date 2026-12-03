@@ -212,15 +212,31 @@ function isFile(path: string): boolean {
   try { return statSync(path).isFile(); } catch { return false; }
 }
 
+/** Semicolons separate Windows PATH entries unless quoted as part of a directory name. */
+function* windowsPathEntries(path: string): Iterable<string> {
+  let directory = '';
+  let quoted = false;
+  for (const char of path) {
+    if (char === '"') {
+      quoted = !quoted;
+    } else if (char === ';' && !quoted) {
+      yield directory;
+      directory = '';
+    } else {
+      directory += char;
+    }
+  }
+  yield directory;
+}
+
 /** Use the first npm.exe on PATH only when there is no npm.cmd anywhere on PATH. */
 function windowsNativeNpm(env: NodeJS.ProcessEnv, cwd: string | URL = process.cwd()): string | undefined {
   // Match Node's case-insensitive choice of PATH when the env contains multiple spellings.
   const pathKey = Object.keys(env).sort().find((key) => key.toUpperCase() === 'PATH' && env[key] !== undefined);
-  const dirs = (pathKey ? env[pathKey] : undefined)?.split(';') ?? [];
+  const path = pathKey ? env[pathKey] ?? '' : '';
   const base = typeof cwd === 'string' ? cwd : fileURLToPath(cwd);
   let native: string | undefined;
-  for (const entry of dirs) {
-    const dir = entry.replace(/^"(.*)"$/, '$1');
+  for (const dir of windowsPathEntries(path)) {
     if (!dir) continue;
     if (isFile(resolve(base, dir, 'npm.cmd'))) return undefined;
     const exe = resolve(base, dir, 'npm.exe');
