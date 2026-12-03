@@ -20,6 +20,22 @@ type ReviewTask = { root: string; dataDir: string; run: RunRecord };
 const EVENTS = { approve: 'APPROVE', comment: 'COMMENT', 'request-changes': 'REQUEST_CHANGES' } as const;
 const forgeReview = z.object({ id: z.number().int().positive() });
 const pullRequest = z.object({ html_url: z.string(), state: z.literal('open'), head: z.object({ sha: z.string() }) });
+const threadReadbackQuery = `query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequestReviewThread {
+      id
+      isResolved
+      pullRequest { url headRefOid }
+    }
+  }
+}`;
+const threadReadbackSchema = z.object({
+  data: z.object({ nodes: z.array(z.object({
+    id: z.string(),
+    isResolved: z.boolean(),
+    pullRequest: z.object({ url: z.string(), headRefOid: z.string() }),
+  }).nullable()) }),
+});
 const journalSchema = z.object({
   attemptId: z.uuid(),
   reviewUrl: z.string().optional(),
@@ -141,6 +157,20 @@ export async function resolveReviewPublishTarget(task: ReviewTask, number: numbe
 export function createReviewPublishTask(request: ForgeRequest = forgeRequest, threads = fetchGithubReviewThreads) {
   const verify = (receipt: Receipt, url: string) =>
     verifyPublishedReview(receipt, url, (host, endpoint) => request(host, 'GET', endpoint), receipt.headSha);
+  async function resolvedThreads(receipt: Receipt, ids: string[]): Promise<string[]> {
+    const target = githubReviewPrRef(receipt.prUrl);
+    const head = receipt.headSha?.toLowerCase();
+    if (!target || !head) return [];
+    // GraphQL carries this query in an HTTP POST. It reads only the approved node IDs.
+    const raw = await request(target.host, 'POST', 'graphql', { query: threadReadbackQuery, variables: { ids } });
+    const parsed = threadReadbackSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return [];
+    return ids.filter((id) => parsed.data.data.nodes.some((node) =>
+      node?.id === id && node.isResolved && node.pullRequest.headRefOid.toLowerCase() === head
+        && githubReviewPrRef(node.pullRequest.url)?.url.toLowerCase() === target.url.toLowerCase(),
+    ));
+  }
+
   async function reconcile(task: ReviewTask, receipt: Receipt): Promise<ReviewPostingOutcome | undefined> {
     const path = journalPath(task, receipt);
     const journal = await readJournal(path);
@@ -148,17 +178,10 @@ export function createReviewPublishTask(request: ForgeRequest = forgeRequest, th
     const url = reviewLink(receipt, journal);
     const reviewUrl = url && await verify(receipt, url).catch(() => undefined);
     if (!reviewUrl) return undefined;
-    if (journal.threads?.unconfirmed.length && receipt.prUrl && receipt.headSha) {
-      const earlier = await threads(task.root, task.run, receipt.prUrl).catch(() => undefined);
-      if (earlier && threadsMatch(earlier, receipt.prUrl, receipt.headSha)) {
-        const confirmed = journal.threads.unconfirmed.filter((id) =>
-          earlier.threads.some((thread) => thread.id === id && thread.resolved),
-        );
-        if (confirmed.length) {
-          journal.threads.resolved.push(...confirmed);
-          journal.threads.unconfirmed = journal.threads.unconfirmed.filter((id) => !confirmed.includes(id));
-        }
-      }
+    if (journal.threads?.unconfirmed.length) {
+      const confirmed = await resolvedThreads(receipt, journal.threads.unconfirmed).catch(() => []);
+      journal.threads.resolved.push(...confirmed);
+      journal.threads.unconfirmed = journal.threads.unconfirmed.filter((id) => !confirmed.includes(id));
     }
     return { reviewUrl, ...(journal.threads ? { threads: journal.threads } : {}) };
   }

@@ -53,6 +53,8 @@ function fixture() {
   const task = { root: dir, dataDir, run };
   const authorized = vi.fn(async () => true);
   let state = 'PENDING';
+  let threadResolved = false;
+  let threadHead = head;
   const request = vi.fn(async (_host: string, method: 'GET' | 'POST', path: string, body?: object): Promise<string> => {
     if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
     if (method === 'GET' && path === `${endpoint}/reviews/88`) return JSON.stringify({ id: 88, state, submitted_at: startedAt, commit_id: head, html_url: reviewUrl });
@@ -62,7 +64,16 @@ function fixture() {
       state = 'CHANGES_REQUESTED';
       return JSON.stringify({ id: 88, html_url: reviewUrl });
     }
-    if (method === 'POST' && path === 'graphql') return JSON.stringify({ data: { resolveReviewThread: { thread: { id: threadId, isResolved: true } } } });
+    if (method === 'POST' && path === 'graphql') {
+      if ((body as { query: string }).query.startsWith('query')) {
+        return JSON.stringify({ data: { nodes: [
+          { id: threadId, isResolved: threadResolved, pullRequest: { url: prUrl, headRefOid: threadHead } },
+          { id: 'PRRT_unselected', isResolved: true, pullRequest: { url: prUrl, headRefOid: threadHead } },
+        ] } });
+      }
+      threadResolved = true;
+      return JSON.stringify({ data: { resolveReviewThread: { thread: { id: threadId, isResolved: true } } } });
+    }
     throw new Error('Unexpected forge request');
   });
   const threads = vi.fn(async (): Promise<GithubReviewThreads> => ({
@@ -74,8 +85,10 @@ function fixture() {
   return {
     task, authorized, request, threads,
     posting: createReviewPublishTask(request, threads),
-    posts: () => request.mock.calls.filter(([, method]) => method === 'POST'),
+    posts: () => request.mock.calls.filter(([, method, path, body]) =>
+      method === 'POST' && !(path === 'graphql' && (body as { query: string }).query.startsWith('query'))),
     confirmed: () => { state = 'CHANGES_REQUESTED'; },
+    confirmThread: (sha: string) => { threadResolved = true; threadHead = sha; },
   };
 }
 
@@ -118,19 +131,23 @@ describe('user-approved review posting action', () => {
   });
 
   it('reconciles an exact selected thread after a lost response using only reads', async () => {
-    const { task, authorized, posting, posts, request, threads } = fixture();
+    const { task, authorized, posting, posts, request, confirmThread } = fixture();
     const fallback = request.getMockImplementation()!;
     request.mockImplementation((...args) => {
-      if (args[2] === 'graphql') return Promise.reject(new Error('Synthetic lost thread response'));
+      const [,, path, body] = args;
+      if (path === 'graphql' && (body as { query: string }).query.startsWith('mutation')) {
+        return Promise.reject(new Error('Synthetic lost thread response'));
+      }
       return fallback(...args);
     });
     expect(await posting.run(task, approval, authorized)).toEqual({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
-    const read = await threads();
-    if (!read.available) throw new Error('Expected fixture threads');
-    const resolved = { ...read, threads: read.threads.map((thread) => ({ ...thread, resolved: true, canResolve: false })) };
-    threads.mockResolvedValueOnce({ ...resolved, headSha: 'b'.repeat(40) }).mockResolvedValueOnce(resolved);
+    confirmThread('b'.repeat(40));
     expect(await posting.reconcile(task, approval.receipt)).toMatchObject({ threads: { resolved: [], unconfirmed: [threadId] } });
+    confirmThread(head);
     expect(await posting.reconcile(task, approval.receipt)).toMatchObject({ threads: { resolved: [threadId], unconfirmed: [] } });
+    expect(request).toHaveBeenLastCalledWith('github.com', 'POST', 'graphql', {
+      query: expect.stringMatching(/^query/), variables: { ids: [threadId] },
+    });
     expect(posts()).toHaveLength(3);
   });
 
