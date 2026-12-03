@@ -5,7 +5,7 @@
 
 export const MANAGER_COMMANDS = ['status', 'attention', 'tasks', 'prs', 'task', 'workflows', 'merge', 'automation', 'job', 'propose-action', 'propose-split', 'propose-handoff', 'rename', 'memory', 'history', 'goal'] as const;
 export const MANAGER_TASK_SUBCOMMANDS = ['create', 'say', 'switch', 'cancel', 'retry', 'follow', 'unfollow'] as const;
-export const MANAGER_JOB_SUBCOMMANDS = ['add', 'list', 'remove'] as const;
+export const MANAGER_JOB_SUBCOMMANDS = ['add', 'list', 'run', 'remove'] as const;
 export const MANAGER_MEMORY_SUBCOMMANDS = ['list', 'set', 'remove'] as const;
 export const MANAGER_GOAL_SUBCOMMANDS = ['list', 'link', 'unlink', 'item'] as const;
 /** `cez automation`'s own subcommands, which `cez-manager automation` passes through. */
@@ -31,7 +31,7 @@ export const MANAGER_ROUTES: Partial<Record<Command, true | ReadonlySet<string>>
   'propose-handoff': true,
   rename: true,
   task: new Set(['create', 'say', 'switch', 'follow', 'unfollow', 'cancel', 'retry']),
-  job: new Set(['add', 'remove']),
+  job: new Set(['add', 'run', 'remove']),
   memory: new Set(['set', 'remove']),
   goal: new Set(['link', 'unlink', 'item']),
   automation: new Set(['create', 'add', 'report', 'run', 'update', 'enable', 'pause', 'delete', 'import']),

@@ -90,7 +90,8 @@ const stateSchema = z
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),
     /** Followed-task events the follow-up turn has not taken up yet; `ledger` is the event's identity. */
-    followups: z.array(z.object({ ledger: z.string(), line: z.string() })).catch([]),
+    /** `goalId`: the goal that tracks the task, whose thread takes the turn (#2616 follow-up routing). */
+    followups: z.array(z.object({ ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined) })).catch([]),
     /** The MCP servers the last Claude session reported (spec 2026-11-12-manager-connectors). */
     connectors: z
       .object({
