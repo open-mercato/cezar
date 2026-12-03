@@ -123,6 +123,12 @@ describe('goal routine checklist', () => {
     expect(project([item], current, [receiptMessage({ ...posted, submittedAt })]).routine.items[0]).toMatchObject({
       state: 'done', resultUrl: reviewUrl, doneAt: submittedAt,
     });
+    const commentUrl = `${prUrl}#issuecomment-18`;
+    const comment = { ...posted, publication: 'pr-comment' as const, reviewUrl: commentUrl };
+    expect(project([item], current, [receiptMessage(comment)]).routine.items[0]?.state).toBe('unconfirmed');
+    expect(project([item], current, [receiptMessage({ ...comment, submittedAt })]).routine.items[0]).toMatchObject({
+      state: 'done', resultUrl: commentUrl, doneAt: submittedAt,
+    });
     const again = { ...goal, taskRefs: [linked('review', rerun)] };
     expect(project([item], again, [receiptMessage(posted)]).routine.items[0]?.state).toBe('unconfirmed');
     const receiptSeenAfterDiscard = run('review', { prEnded: { number: 42, state: 'merged', at: rerun } });

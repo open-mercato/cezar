@@ -396,6 +396,8 @@ export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
     preview: questionPreviewSchema.optional(),
   }),
   z.strictObject({ operation: z.literal('retry'), attemptId: z.uuid() }),
+  z.strictObject({ operation: z.literal('redo'), attemptId: z.uuid() }),
+  z.strictObject({ operation: z.literal('post-comment'), attemptId: z.uuid() }),
   z.strictObject({ operation: z.literal('check'), attemptId: z.uuid() }),
   z.strictObject({ operation: z.literal('next') }),
 ]);

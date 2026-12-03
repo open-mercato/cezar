@@ -12,6 +12,7 @@ import {
   type ManagerMessage,
   type QuestionItem,
   type ReviewPublishReceipt,
+  type ReviewPublishFailure,
   type ReviewPublishThreads,
   type ReviewThreadSelection,
 } from '@open-mercato/cezar-contract';
@@ -21,14 +22,23 @@ import { taskDraftReference } from '../runs/task-drafts.ts';
 import { openAsk } from './questions.ts';
 
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
-type Attempt = Exclude<ReviewPublishReceipt, { status: 'discarded' }>;
+type Attempt = Exclude<ReviewPublishReceipt, { status: 'discarded' | 'redone' }>;
+type Failed = Extract<Attempt, { status: 'failed' }>;
 type SettledReview = Extract<ReviewPublishReceipt, { status: 'posted' | 'discarded' }>;
 export type ReviewReceiptScope = { managerId: string; goalId?: string; messageId: string };
 type Scope = ReviewReceiptScope;
 type Refusal = { error: string; status: 404 | 409 };
 type Reply = { message: ManagerMessage } | Refusal;
 type Evidence = { text?: string; error?: string };
-export type ReviewPostingOutcome = { reviewUrl: string; submittedAt?: string; threads?: ReviewPublishThreads } | { error: string; retryable: boolean; forgeReviewId?: number };
+export type ReviewPostingOutcome = { reviewUrl: string; submittedAt?: string; threads?: ReviewPublishThreads } | {
+  error: string;
+  retryable: boolean;
+  failure?: ReviewPublishFailure;
+  forgeReviewId?: number;
+  forgeCommentId?: number;
+  redoHeadSha?: string;
+  canPostComment?: true;
+};
 export type ApprovedReview = { receipt: Attempt; answer: string; preview: QuestionPreview };
 /** Approves just this saved draft and answer. A string is a refusal shown on the receipt. */
 export type AuthorizeReview = (approved: ApprovedReview) => Promise<string | undefined>;
@@ -47,6 +57,7 @@ export interface ReviewPublishDeps {
   pin?(scope: Scope, report: string, prNumber: number, prUrl?: string): Promise<{ prUrl: string; headSha: string } | { error: string }>;
   publish?(scope: Scope, approved: ApprovedReview, exactApproval: () => boolean): Promise<ReviewPostingOutcome>;
   reconcile?(scope: Scope, receipt: Attempt): Promise<ReviewPostingOutcome | undefined>;
+  redo?(scope: Scope, receipt: Failed, exactApproval: () => boolean): Promise<{ headSha: string } | { error: string }>;
   deliver?(scope: Scope, receipt: Attempt, answer: string, instructions: string): Promise<{ refused: string } | undefined>;
   evidence?(scope: Scope, receipt: Attempt): Promise<Evidence>;
   verify?(receipt: Attempt, url: string): Promise<string | undefined>;
@@ -115,9 +126,11 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const current = receiptOf(stored(scope));
     const receipt = current?.reviewPublishReceipt;
     if (!current || !receipt) return { error: 'Review receipt not found.', status: 404 };
-    if (receipt.status === 'discarded' || receipt.attemptId !== attemptId) return { message: current };
+    if (receipt.status === 'discarded' || receipt.status === 'redone' || receipt.attemptId !== attemptId) return { message: current };
     const changed = change(receipt);
-    return { message: changed === receipt ? current : deps.persist(scope, { ...current, reviewPublishReceipt: changed }) };
+    return { message: changed === receipt ? current : deps.persist(scope, {
+      ...current, reviewPublishReceipt: changed, ...(changed.status === 'redone' ? { reviewPublishAdvanced: true as const } : {}),
+    }) };
   }
 
   async function deliver(scope: Scope, receipt: Attempt, answer: string, expectedPreview?: QuestionPreview, authorize?: AuthorizeReview): Promise<Reply> {
@@ -143,9 +156,11 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       };
       const attempt = Promise.resolve().then(async () => {
         if (!exactApproval()) return { error: 'The exact review approval is no longer active.', retryable: false };
-        if (!authorize) return { error: 'The exact review requires user approval in the cockpit.', retryable: true };
+        const authorityFailure = receipt.publication === 'pr-comment' ? { failure: 'closed' as const, canPostComment: true as const }
+          : { failure: 'refused' as const };
+        if (!authorize) return { error: 'The exact review requires user approval in the cockpit.', retryable: true, ...authorityFailure };
         const refusal = await authorize(approved);
-        if (refusal) return { error: refusal, retryable: true };
+        if (refusal) return { error: refusal, retryable: true, ...authorityFailure };
         if (!exactApproval()) return { error: 'The exact review approval is no longer active.', retryable: false };
         return publish(scope, approved, exactApproval);
       })
@@ -209,14 +224,11 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
         };
         return JSON.stringify(changed) === JSON.stringify(current) ? current : changed;
       }
-      const { error: _error, retryable: _retryable, forgeReviewId: _reviewId, ...prior } = {
-        error: undefined, retryable: undefined, forgeReviewId: undefined, ...current,
-      };
       return 'reviewUrl' in outcome
-        ? { ...prior, status: 'posted', reviewUrl: outcome.reviewUrl,
+        ? { ...attemptBase(current), status: 'posted', reviewUrl: outcome.reviewUrl,
             ...(outcome.submittedAt ? { submittedAt: outcome.submittedAt } : {}),
             ...(outcome.threads ? { threads: outcome.threads } : {}) }
-        : { ...prior, status: 'failed', error: outcome.error.slice(0, 600), retryable: outcome.retryable, ...(outcome.forgeReviewId ? { forgeReviewId: outcome.forgeReviewId } : {}) };
+        : { ...attemptBase(current), ...outcome, status: 'failed', error: outcome.error.slice(0, 600) };
     });
     const saved = 'message' in result ? receiptOf(result.message)?.reviewPublishReceipt : undefined;
     return saved?.status === 'posted' && saved.attemptId === receipt.attemptId && saved.taskQuestionKey && !saved.taskQuestionSettled
@@ -411,8 +423,33 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (receipt.attemptId !== input.attemptId) return { message: existing };
     if (input.operation === 'check') return refresh(scope, true);
     if (receipt.status !== 'failed' || !receipt.retryable || existing.askAnswer === undefined) return { message: existing };
-    const { error: _error, retryable: _retryable, forgeReviewId: _reviewId, ...prior } = receipt;
-    const posting = { ...prior, status: 'posting' as const, attemptId: randomUUID(), startedAt: new Date(now()).toISOString() };
+    if (input.operation === 'redo') {
+      const preview = existing.ask?.preview;
+      if (!authorize || !deps.redo || !receipt.redoHeadSha || !preview) {
+        return { error: 'A new head for the exact review task has not been verified.', status: 409 };
+      }
+      const saved = JSON.stringify(existing);
+      const exactApproval = () => JSON.stringify(receiptOf(stored(scope))) === saved;
+      const refusal = await authorize({ receipt, answer: existing.askAnswer, preview });
+      if (refusal) return { error: refusal, status: 409 };
+      if (!exactApproval()) return QUESTION_CLOSED;
+      const result = await deps.redo(scope, receipt, exactApproval);
+      if ('error' in result) return { error: result.error, status: 409 };
+      return update(scope, receipt.attemptId, () => ({ ...attemptBase(receipt), status: 'redone', newHeadSha: result.headSha }));
+    }
+    if (input.operation === 'post-comment') {
+      if (!authorize || !deps.publish || receipt.failure !== 'closed' || !receipt.canPostComment || !existing.ask?.preview) {
+        return { error: 'Posting the selected text as a pull request comment is unavailable.', status: 409 };
+      }
+    } else if (deps.publish || receipt.failure) {
+      // The publisher owns transient retry. Existing failed receipts need explicit reselection;
+      // the old generic Retry request cannot authorize previously undisplayed selections.
+      return { message: existing };
+    }
+    const posting = {
+      ...attemptBase(receipt), status: 'posting' as const, attemptId: randomUUID(), startedAt: new Date(now()).toISOString(),
+      ...(input.operation === 'post-comment' ? { publication: 'pr-comment' as const } : {}),
+    };
     deps.persist(scope, { ...existing, reviewPublishReceipt: posting });
     return deliver(scope, posting, existing.askAnswer, existing.ask?.preview, authorize);
   }
@@ -421,6 +458,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const existing = receiptOf(stored(scope));
     if (!existing) return { error: 'Review receipt not found.', status: 404 };
     const receipt = existing.reviewPublishReceipt;
+    if (receipt.status === 'redone') return { message: existing };
     if (receipt.status === 'discarded') {
       return receipt.attemptId && receipt.taskQuestionKey && !receipt.taskQuestionSettled
         ? settleLinkedAsk(scope, receipt) : { message: existing };
@@ -483,4 +521,11 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     },
     refresh,
   };
+}
+
+function attemptBase(attempt: Exclude<Attempt, { status: 'posted' }>) {
+  if (attempt.status === 'posting') return attempt;
+  const { error: _error, retryable: _retryable, forgeReviewId: _review, forgeCommentId: _comment, failure: _failure,
+    redoHeadSha: _head, canPostComment: _commentAllowed, ...base } = attempt;
+  return base;
 }

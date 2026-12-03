@@ -55,9 +55,12 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
   const closureAttempt = (receipt.status === 'posted' || receipt.status === 'discarded') && receipt.taskQuestionKey
     && !receipt.taskQuestionSettled ? receipt.attemptId : undefined
   const status = receipt.status === 'discarded' ? 'Discarded, nothing posted.'
-    : receipt.status === 'posting' ? `Posting: ${ACTION[receipt.action]}${includes.length ? ` with ${includes.join(' and ')}` : ''}…`
-      : receipt.status === 'posted' ? `Posted ✓ ${POSTED[receipt.action]} on PR ${receipt.prNumber}${includes.length ? ` · ${includes.join(' + ')}` : ''}`
-        : 'Review publish failed'
+    : receipt.status === 'redone' ? 'Review restarted on the new head.'
+      : receipt.status === 'posting' ? receipt.publication ? 'Posting a pull request comment…'
+        : `Posting: ${ACTION[receipt.action]}${includes.length ? ` with ${includes.join(' and ')}` : ''}…`
+        : receipt.status === 'posted' ? receipt.publication ? `Posted ✓ Commented on closed PR ${receipt.prNumber}`
+          : `Posted ✓ ${POSTED[receipt.action]} on PR ${receipt.prNumber}${includes.length ? ` · ${includes.join(' + ')}` : ''}`
+          : 'Review publish failed'
 
   return (
     <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border bg-card px-3 py-2 text-ui">
@@ -78,8 +81,8 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
           {receipt.threads.unconfirmed.length ? (
             <>
               <p>Unconfirmed · {receipt.threads.unconfirmed.join(', ')}</p>
-              <Button size="sm" variant="outline" type="button" disabled={busy}
-                onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check thread status</Button>
+              {receipt.publication ? null : <Button size="sm" variant="outline" type="button" disabled={busy}
+                onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check thread status</Button>}
             </>
           ) : null}
         </details>
@@ -90,15 +93,23 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
       ) : null}
       {receipt.status === 'failed' ? (
         <>
-          <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => void operation({
-            operation: receipt.retryable ? 'retry' : 'check', attemptId: receipt.attemptId,
-          })}>
-            {receipt.retryable ? 'Retry' : 'Check status'}
-          </Button>
+          {receipt.redoHeadSha ? <Button size="sm" variant="outline" type="button" disabled={busy}
+            onClick={() => void operation({ operation: 'redo', attemptId: receipt.attemptId })}>Redo review on the new head</Button> : null}
+          {receipt.canPostComment ? <Button size="sm" variant="outline" type="button" disabled={busy}
+            onClick={() => void operation({ operation: 'post-comment', attemptId: receipt.attemptId })}>Post anyway as a comment</Button> : null}
           {receipt.retryable && onEdit ? <Button size="sm" variant="outline" type="button" disabled={busy} onClick={onEdit}>Edit choices</Button> : null}
         </>
       ) : null}
       {showNext ? <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => void operation({ operation: 'next' })}>Next question →</Button> : null}
+      {receipt.status === 'failed' && !receipt.retryable ? (
+        <Button size="sm" variant="ghost" type="button" disabled={busy}
+          onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check status</Button>
+      ) : null}
+      {receipt.status === 'failed' && !receipt.retryable && receipt.prUrl ? (
+        <a href={receipt.prUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-2">
+          Open pull request <ExternalLinkIcon aria-hidden="true" className="size-3" />
+        </a>
+      ) : null}
       {error ? <span role="alert" className="basis-full text-destructive">{error}</span> : null}
     </div>
   )

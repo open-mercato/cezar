@@ -342,3 +342,60 @@ describe('review publish receipt', () => {
     await expect(verifyPublishedReview(posting, reviewUrl, read)).resolves.toBeUndefined();
   });
 });
+
+describe('review recovery actions', () => {
+  const authorize = vi.fn(async () => undefined);
+  const preset = { operation: 'submit', answer: approval, preview: asked.ask!.preview!, taskQuestionKey: taskKey } as const;
+
+  it('only continues the exact existing task after a proven moved head and current approval', async () => {
+    const { deps, closeTask } = fixture();
+    const headSha = 'b'.repeat(40);
+    const publish = vi.fn(async () => ({ error: 'Synthetic diff unavailable', failure: 'unverified' as const, retryable: true, redoHeadSha: headSha }));
+    const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async (_scope, receipt, exactApproval) => {
+      expect(exactApproval()).toBe(true);
+      expect(receipt).toMatchObject({ report: 'widget/run', taskQuestionKey: taskKey, prUrl, redoHeadSha: headSha });
+      return { headSha };
+    });
+    const service = createReviewPublishReceipts({ ...deps, publish, redo });
+    const current = receiptFrom(await service.mutate(scope, preset, authorize));
+    await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed' }));
+    const op = { operation: 'redo', attemptId: current.attemptId! } as const;
+    expect(await service.mutate(scope, op, async () => 'Synthetic approval refusal')).toMatchObject({ status: 409 });
+    expect(redo).not.toHaveBeenCalled();
+    const replies = await Promise.all([service.mutate(scope, op, authorize), service.mutate(scope, op, authorize)]);
+    expect(replies.map(receiptFrom)).toEqual([expect.objectContaining({ status: 'redone', newHeadSha: headSha }), expect.objectContaining({ status: 'redone' })]);
+    expect(redo).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(closeTask).not.toHaveBeenCalled();
+    expect(deps.goalMessage(scope)).toMatchObject({ reviewPublishAdvanced: true });
+  });
+
+  it('re-approves the saved exact selection for the closed-PR comment and fences repeated clicks', async () => {
+    const { deps, closeTask } = fixture();
+    const result = `${prUrl}#issuecomment-72`;
+    const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async (_scope, exact, current) => {
+      expect(current()).toBe(true);
+      expect(exact.answer).toBe(approval);
+      expect(exact.preview).toEqual(asked.ask!.preview);
+      expect(exact.receipt).toMatchObject({ report: 'widget/run', taskQuestionKey: taskKey, prUrl });
+      return exact.receipt.publication
+        ? { reviewUrl: result, submittedAt: '2026-12-03T10:01:00Z' }
+        : { error: 'The pull request is closed.', retryable: true, failure: 'closed', canPostComment: true };
+    });
+    const service = createReviewPublishReceipts({ ...deps, publish });
+    const first = receiptFrom(await service.mutate(scope, preset, authorize));
+    await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed', canPostComment: true }));
+    await service.mutate(scope, { operation: 'retry', attemptId: first.attemptId! }, authorize);
+    expect(publish).toHaveBeenCalledTimes(1);
+    const op = { operation: 'post-comment', attemptId: first.attemptId! } as const;
+    const fallbackApproval = vi.fn(async () => undefined);
+    await Promise.all([service.mutate(scope, op, fallbackApproval), service.mutate(scope, op, fallbackApproval)]);
+    await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({
+      status: 'posted', publication: 'pr-comment', reviewUrl: result, taskQuestionSettled: true,
+    }));
+    expect(fallbackApproval).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ answer: approval,
+      receipt: expect.objectContaining({ publication: 'pr-comment', attemptId: expect.not.stringMatching(first.attemptId!) }) }));
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(closeTask).toHaveBeenCalledExactlyOnceWith(taskKey);
+  });
+});

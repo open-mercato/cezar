@@ -221,7 +221,8 @@ function verifiedPost(receipt: NonNullable<ReturnType<typeof receiptFor>>, match
     !('headSha' in receipt) || typeof receipt.headSha !== 'string' || receipt.headSha.toLowerCase() !== pin.headSha.toLowerCase()) return undefined;
   if (githubReviewPrRef(receipt.prUrl)?.url.toLowerCase() !== subject.url.toLowerCase()) return undefined;
   const result = httpUrl(receipt.reviewUrl);
-  if (!result || !/^#pullrequestreview-[1-9]\d*$/.test(result.hash)) return undefined;
+  const fragment = receipt.publication === 'pr-comment' ? /^#issuecomment-[1-9]\d*$/ : /^#pullrequestreview-[1-9]\d*$/;
+  if (!result || !fragment.test(result.hash) || (receipt.publication && !receipt.submittedAt)) return undefined;
   result.hash = '';
   return result.href.toLowerCase() === subject.url.toLowerCase() ? receipt.reviewUrl : undefined;
 }

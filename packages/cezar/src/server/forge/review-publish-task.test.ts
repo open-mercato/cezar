@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatPreviewKept, githubReviewPrRef, parsePreviewKept, type GithubReviewThreads } from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../../managers/review-publish-receipts.ts';
 import { reviewPublishDir, RunStore } from '../../runs/store.ts';
-import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget } from './review-publish-task.ts';
+import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget, ReviewForgeHttpError, ReviewForgeNetworkError } from './review-publish-task.ts';
 
 const prUrl = 'https://github.com/fixture-owner/review-fixture/pull/42';
 const reviewUrl = `${prUrl}#pullrequestreview-88`;
@@ -120,7 +120,7 @@ describe('user-approved review posting action', () => {
       return fallback(...args);
     });
     await expect(posting.run(task, approval, authorized)).resolves.toEqual({
-      error: 'Pending review 88. Synthetic connection loss', retryable: false, forgeReviewId: 88,
+      error: 'Pending review 88. Synthetic connection loss', failure: 'ambiguous', retryable: false, forgeReviewId: 88,
     });
     await expect(posting.reconcile(task, approval.receipt)).resolves.toBeUndefined();
     const concurrent = { ...approval, receipt: { ...approval.receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' } };
@@ -197,6 +197,11 @@ describe('user-approved review posting action', () => {
       }
       return fallback(...args);
     });
+    if (change === 'head moved') {
+      expect(await posting.run(task, approval, authorized)).toMatchObject({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
+      expect(posts().map(([, , path]) => path)).toEqual([`${endpoint}/reviews`, `${endpoint}/reviews/88/events`]);
+      return;
+    }
     expect(await posting.run(task, approval, authorized)).toMatchObject({ retryable: false, forgeReviewId: 88, error: expect.stringContaining('Pending review 88') });
     expect(posts().map(([, , path]) => path)).toEqual([`${endpoint}/reviews`]);
     expect(await posting.reconcile(task, approval.receipt)).toBeUndefined();
@@ -242,10 +247,10 @@ describe('user-approved review posting action', () => {
         : fallback(...args));
       const direct = { ...approval, receipt: { ...approval.receipt, action: 'approve' as const }, answer: 'Publish: Post selected\nPost items: one · state: approve · body: skip' };
       const result = await posting.run(task, stage === 'direct create' ? direct : approval, authorized);
-      if (stage === 'direct create') expect(result).toMatchObject({ retryable: true, error: expect.stringContaining('head changed') });
-      if (stage === 'pending submission') expect(result).toMatchObject({ retryable: false, forgeReviewId: 88, error: expect.stringContaining('head changed') });
+      if (stage === 'direct create') expect(result).toMatchObject({ retryable: true, redoHeadSha: 'b'.repeat(40), error: expect.stringContaining('base commit') });
+      if (stage === 'pending submission') expect(result).toMatchObject({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
       if (stage === 'selected thread') expect(result).toMatchObject({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
-      expect(posts()).toHaveLength(before);
+      expect(posts()).toHaveLength(stage === 'pending submission' ? 2 : before);
     },
   );
 
@@ -320,5 +325,126 @@ describe('user-approved review posting action', () => {
     const anotherThread = { ...approval, answer: approval.answer.replace(threadId, 'PRRT_unknown') };
     await expect(posting.run(task, anotherThread, authorized)).resolves.toMatchObject({ error: expect.stringContaining('threads') });
     expect(posts()).toHaveLength(0);
+  });
+});
+
+const newHead = 'b'.repeat(40);
+const base = 'c'.repeat(40);
+const compareEndpoint = `repos/fixture-owner/review-fixture/compare/${base}...${head}`;
+const commentEndpoint = 'repos/fixture-owner/review-fixture/issues/42/comments';
+const commentRead = 'repos/fixture-owner/review-fixture/issues/comments/72';
+const commentUrl = `${prUrl}#issuecomment-72`;
+const movedApproval: ApprovedReview = {
+  ...approval,
+  receipt: { ...approval.receipt, commentCount: 2, includesBody: true },
+  answer: 'Publish: Post selected\nReview draft edits: [{"id":"one","body":"Exact edited body."}]\nPost items: one, two · state: request-changes · body: keep',
+};
+const movedBody = 'Summary the user skipped.\n\nOn sample.ts:15 (outdated)\n\nSkipped draft.';
+const movedRead = { html_url: reviewUrl, id: 88, state: 'CHANGES_REQUESTED', submitted_at: startedAt, commit_id: head, body: movedBody };
+const proof = { files: [{ filename: 'sample.ts', patch: '@@ -9,1 +9,1 @@\n-old\n+new', changes: 2 }] };
+
+describe('moved and closed pull requests', () => {
+  it.each([true, false])('uses the pinned commit and verifies exact inline and folded text (inline returned: %s)', async (readbackComplete) => {
+    const { task, authorized, request, posting, posts } = fixture();
+    request.mockImplementation(async (_host, method, path, body) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', merged: false, head: { sha: newHead }, base: { sha: base } });
+      if (method === 'GET' && path === compareEndpoint) return JSON.stringify(proof);
+      if (method === 'GET' && path.endsWith('/reviews/88')) return JSON.stringify(movedRead);
+      if (method === 'GET' && path.endsWith('/reviews/88/comments?per_page=100')) {
+        return JSON.stringify(readbackComplete ? [{ path: 'sample.ts', original_line: 9, side: 'LEFT', body: 'Exact edited body.' }] : []);
+      }
+      expect(path).toBe(`${endpoint}/reviews`);
+      expect(body).toEqual({ commit_id: head, event: 'REQUEST_CHANGES',
+        comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact edited body.' }], body: movedBody });
+      return JSON.stringify({ id: 88 });
+    });
+    const result = await posting.run(task, movedApproval, authorized);
+    if (readbackComplete) {
+      expect(result).toEqual({ reviewUrl, submittedAt: startedAt });
+      expect(await posting.reconcile(task, movedApproval.receipt)).toEqual(result);
+    } else {
+      expect(result).toMatchObject({ failure: 'ambiguous', retryable: false, forgeReviewId: 88 });
+      expect(await posting.reconcile(task, movedApproval.receipt)).toBeUndefined();
+    }
+    await posting.run(task, movedApproval, authorized);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('only offers redo for the verified moved PR and fences continuation of the same task', async () => {
+    const { task, authorized, request, posting, posts } = fixture();
+    let liveUrl = prUrl;
+    request.mockImplementation(async (_host, _method, path) => path === compareEndpoint
+      ? JSON.stringify({ files: [{ filename: 'sample.ts', changes: 12, patch: '@@ -9,2 +9,2 @@\n-old\n+new' }] })
+      : JSON.stringify({ html_url: liveUrl, state: 'open', head: { sha: newHead }, base: { sha: base } }));
+    const failed = await posting.run(task, movedApproval, authorized);
+    expect(failed).toMatchObject({ failure: 'unverified', redoHeadSha: newHead, retryable: true });
+    const receipt = { ...movedApproval.receipt, status: 'failed' as const, error: 'Synthetic refusal', retryable: true, redoHeadSha: newHead };
+    const resume = vi.fn(() => undefined);
+    liveUrl = prUrl.replace('review-fixture', 'different-fixture');
+    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toHaveProperty('error');
+    expect(resume).not.toHaveBeenCalled();
+    liveUrl = prUrl;
+    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
+    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead });
+    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toHaveProperty('error');
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(posts()).toHaveLength(0);
+  });
+
+  it.each([false, true, undefined])('distinguishes closed from merged or unverified state (%s)', async (merged) => {
+    const { posting, task, authorized, request, posts } = fixture();
+    request.mockImplementation(async (_host, method, path, body) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'closed', merged, head: { sha: newHead } });
+      if (method === 'GET' && path === commentRead) return JSON.stringify({
+        id: 72, html_url: commentUrl, created_at: startedAt,
+        body: 'Summary the user skipped.\n\nOn sample.ts:9 (outdated)\n\nExact edited body.\n\nOn sample.ts:15 (outdated)\n\nSkipped draft.',
+      });
+      expect(path).toBe(commentEndpoint);
+      expect(body).toEqual({ body: 'Summary the user skipped.\n\nOn sample.ts:9 (outdated)\n\nExact edited body.\n\nOn sample.ts:15 (outdated)\n\nSkipped draft.' });
+      return JSON.stringify({ id: 72 });
+    });
+    const result = await posting.run(task, movedApproval, authorized);
+    expect(result).toMatchObject({ failure: merged === true ? 'merged' : merged === false ? 'closed' : 'unverified' });
+    expect(result).not.toHaveProperty('redoHeadSha');
+    expect(posts()).toHaveLength(0);
+    if (merged !== false) {
+      expect(result).not.toHaveProperty('canPostComment');
+      return;
+    }
+    expect(result).toHaveProperty('canPostComment', true);
+    const approvedComment = { ...movedApproval, receipt: { ...movedApproval.receipt,
+      attemptId: '012ecc4b-d0e2-459b-8887-ba543069162e', publication: 'pr-comment' as const } };
+    expect(await posting.run(task, approvedComment, authorized)).toEqual({ reviewUrl: commentUrl, submittedAt: startedAt });
+    expect(await posting.reconcile(task, approvedComment.receipt)).toEqual({ reviewUrl: commentUrl, submittedAt: startedAt });
+    await posting.run(task, approvedComment, authorized);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it.each(['read-network', 'write-rate-limit', 'write-network', 'write-server-error'] as const)('retries only proven-safe failures (%s)', async (failure) => {
+    const { task, authorized, request, posts } = fixture();
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const posting = createReviewPublishTask(request, undefined, sleep);
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) {
+        if (failure === 'read-network') throw new ReviewForgeNetworkError('Synthetic network error');
+        return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+      }
+      if (failure === 'write-rate-limit') throw new ReviewForgeHttpError('Synthetic rate limit', 429, 300);
+      if (failure === 'write-server-error') throw new ReviewForgeHttpError('Synthetic gateway failure', 502);
+      throw new ReviewForgeNetworkError('Synthetic lost write response');
+    });
+    const chosen = { ...movedApproval, receipt: { ...movedApproval.receipt, action: 'approve' as const }, answer: movedApproval.answer.replace('request-changes', 'approve') };
+    const outcome = await posting.run(task, chosen, authorized);
+    if (failure === 'read-network' || failure === 'write-rate-limit') {
+      expect(outcome).toMatchObject({ failure: 'transient', retryable: true });
+      expect(sleep.mock.calls).toEqual([[failure === 'read-network' ? 250 : 300], [500]]);
+      expect(request.mock.calls.filter(([, method]) => method === (failure === 'read-network' ? 'GET' : 'POST'))).toHaveLength(3);
+      if (failure === 'read-network') expect(posts()).toHaveLength(0);
+    } else {
+      expect(outcome).toMatchObject({ failure: 'ambiguous', retryable: false });
+      expect(sleep).not.toHaveBeenCalled();
+      await posting.run(task, chosen, authorized);
+      expect(posts()).toHaveLength(1);
+    }
   });
 });
