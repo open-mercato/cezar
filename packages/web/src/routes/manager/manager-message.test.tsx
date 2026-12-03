@@ -46,14 +46,27 @@ afterEach(() => {
 })
 
 describe('ManagerMessageRow', () => {
-  it('never prints a CEZ:ASK line raw: one quiet row, its JSON behind View source', () => {
+  it('hides an unconverted ask payload from the entire reply', () => {
     renderMessage(assistantMessage(2, { text: 'Ready.\n\nCEZ:ASK {"id":"x","questions":[{"header":"A","question":"Ship `it`?","options":[]}]}' }))
-    const row = document.querySelector('[data-slot="manager-ask-source"]') as HTMLDetailsElement
-    expect(row.textContent).toContain('Couldn’t show this question')
-    expect(row.textContent).toContain('View source')
-    expect(row.open).toBe(false)
-    expect(row.querySelector('code')).toBeNull()
-    expect(document.querySelector('[data-slot="manager-assistant"]')?.textContent).toContain('Ready.')
+    const reply = document.querySelector('[data-slot="manager-assistant"]')!
+    expect(reply.textContent).toContain('Ready.')
+    expect(reply.textContent).not.toMatch(/CEZ:ASK|View source|Ship/)
+  })
+
+  it('filters streamed directives while keeping the settled notification headline and question card', () => {
+    const partial = assistantMessage(2, { text: 'Ready. CEZ:AS', streaming: true })
+    const { rerender } = renderMessage(partial)
+    const body = () => document.querySelector('[data-slot="chat-message-content"]')
+    expect(body()?.textContent).toBe('Ready.')
+    rerender(assistantMessage(2, {
+      text: 'MANAGER:IMPORTANT Deploy ready\nReady.\nCEZ:ASK-CLOSE old replaced\nCEZ:ASK {"questions":[]}',
+      important: true,
+      headline: 'Deploy ready',
+      ask: { questions: [{ header: 'Deploy', question: 'Deploy now?', options: [{ label: 'Proceed' }, { label: 'Wait' }] }] },
+    }))
+    expect(body()?.textContent).toBe('Ready.')
+    expect(document.querySelector('[data-slot="manager-important"]')?.textContent).toBe('Deploy ready')
+    expect(screen.getByRole('button', { name: /Proceed/ })).toBeTruthy()
   })
 
   it('draws a card the server recovered from an old reply as closed, above the live one, with no source row', () => {

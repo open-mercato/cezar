@@ -513,25 +513,20 @@ describe('liveAuthFailures (spec 2026-11-18-inline-account-reconnect)', () => {
 describe('parseManagerText: a CEZ:ASK line no card was made from (PR 4242)', () => {
   const stored = 'The re-review recommends approving.\n\nCEZ:ASK {"id":"pr-4242-final-post","preview":{"items":[{"body":"Core uses `const` (`\\"apiAlias\\": {\\"type\\": \\"string\\"}`)."}]},"questions":[{"header":"4242 post","question":"Approve [[pr:shop/4242]]?","options":[{"label":"Yes"},{"label":"No"}]}]}'
 
-  it('folds it into one ask-source segment, never markdown', () => {
-    const segments = parseManagerText(stored)
-    expect(segments.map((segment) => segment.kind)).toEqual(['markdown', 'ask-source'])
-    expect(segments.some((segment) => segment.kind === 'markdown' && segment.text.includes('CEZ:ASK'))).toBe(false)
-    expect(segments[1]).toMatchObject({ kind: 'ask-source', source: expect.stringMatching(/^CEZ:ASK \{"id":"pr-4242-final-post".*\]\}$/) })
+  it('renders only the stored prose', () => {
+    expect(parseManagerText(stored)).toEqual([{ kind: 'markdown', text: 'The re-review recommends approving.' }])
   })
 
   it('takes a payload wrapped over lines, and keeps prose after it', () => {
     const segments = parseManagerText('Hi.\nCEZ:ASK {"questions":[\n{"header":"A"}]}\nAfter it.')
     expect(segments).toEqual([
-      { kind: 'markdown', text: 'Hi.' },
-      { kind: 'ask-source', source: 'CEZ:ASK {"questions":[\n{"header":"A"}]}' },
-      { kind: 'markdown', text: 'After it.' },
+      { kind: 'markdown', text: 'Hi.\nAfter it.' },
     ])
   })
 
-  it('leaves a mention in a sentence, in fenced code and a CEZ:ASK-CLOSE line as text', () => {
+  it('leaves a mention in a sentence or fenced code and hides a CEZ:ASK-CLOSE directive', () => {
     expect(parseManagerText('I wrote CEZ:ASK {} by mistake.').map((segment) => segment.kind)).toEqual(['markdown'])
     expect(parseManagerText('```\nCEZ:ASK {"a":1}\n```').map((segment) => segment.kind)).toEqual(['markdown'])
-    expect(parseManagerText('CEZ:ASK-CLOSE old done').map((segment) => segment.kind)).toEqual(['markdown'])
+    expect(parseManagerText('CEZ:ASK-CLOSE old done')).toEqual([])
   })
 })

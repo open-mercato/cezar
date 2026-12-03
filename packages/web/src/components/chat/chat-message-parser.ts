@@ -2,38 +2,14 @@ import type { ManagerCommand } from '@open-mercato/cezar-api-client'
 
 import { parseReviewMessage, type ReviewItem } from '@/routes/task-thread/diff-comments'
 
+import { stripChatDirectives } from './chat-protocol'
+
 type ManagerCommandRow = Pick<ManagerCommand, 'summary' | 'output' | 'isError'>
 
 export type ChatMessageSegment =
   | { kind: 'markdown'; text: string }
   | { kind: 'task'; projectId: string; runId: string }
   | { kind: 'review'; items: ReviewItem[] }
-  /** A `CEZ:ASK` line no card was made from: never shown raw, only behind "View source". */
-  | { kind: 'ask-source'; source: string }
-
-/** A protocol line that opens a card; markdown would paint its JSON as prose. */
-const ASK_LINE = /^\s*CEZ:ASK(?:[ \t]|$)/
-
-/** How many lines from `start` the JSON object opened on it spans (string-aware); to the end when it never closes. */
-function askSourceLines(lines: readonly string[], start: number): number {
-  let depth = 0
-  let opened = false
-  let inString = false
-  let escaped = false
-  for (let index = start; index < lines.length; index += 1) {
-    for (const ch of lines[index]!) {
-      if (inString) {
-        if (escaped) escaped = false
-        else if (ch === '\\') escaped = true
-        else if (ch === '"') inString = false
-      } else if (ch === '"') inString = true
-      else if (ch === '{' || ch === '[') { depth += 1; opened = true }
-      else if ((ch === '}' || ch === ']') && depth > 0) depth -= 1
-    }
-    if (!opened || depth === 0) return index - start + 1
-  }
-  return lines.length - start
-}
 
 export const REFERENCE_TOKEN = /\[\[(task|pr|issue):([^\]/\s]+)\/([^\]\s]+)\]\]/g
 /** A reference the stream has only half delivered; shown raw it flickers as literal brackets. */
@@ -121,10 +97,10 @@ export function parseChatMessage(
   text: string,
   commands: readonly ManagerCommandRow[] = [],
   projects: readonly ManagerReferenceProject[] = [],
-  { user = false, askSources = !user, taskCards = true }: { user?: boolean; askSources?: boolean; taskCards?: boolean } = {},
+  { user = false, streaming = false, taskCards = true }: { user?: boolean; streaming?: boolean; taskCards?: boolean } = {},
 ): ChatMessageSegment[] {
   const review = user ? parseReviewMessage(text) : undefined
-  const body = review?.lead ?? text
+  const body = user ? review?.lead ?? text : stripChatDirectives(text, streaming)
   const project = replyProject(body, projects)
   const segments: ChatMessageSegment[] = []
   const carded = new Set<string>()
@@ -146,13 +122,6 @@ export function parseChatMessage(
   const lines = body.split('\n')
   for (let at = 0; at < lines.length; at += 1) {
     const line = lines[at]!
-    if (askSources && !fence && ASK_LINE.test(line)) {
-      flush()
-      const span = askSourceLines(lines, at)
-      segments.push({ kind: 'ask-source', source: lines.slice(at, at + span).join('\n').trim() })
-      at += span - 1
-      continue
-    }
     if (fence) {
       const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line)?.[1]
       if (closing?.startsWith(fence)) fence = undefined

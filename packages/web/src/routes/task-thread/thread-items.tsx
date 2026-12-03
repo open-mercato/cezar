@@ -312,7 +312,7 @@ export function AssistantMessage({ text }: { text: string }) {
       {text.trim() !== '' ? (
         <div className="mb-1 flex justify-end"><CopyMessageButton text={text} /></div>
       ) : null}
-      <ChatMessageBody text={text} askSources={false} />
+      <ChatMessageBody text={text} />
     </div>
   )
 }
