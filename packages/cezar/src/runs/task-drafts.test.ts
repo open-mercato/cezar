@@ -1,12 +1,18 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { questionPreviewSchema, type ManagerAsk, type QuestionPreviewItem, type TaskAskRecord } from '@open-mercato/cezar-contract';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { askWithTaskDrafts, readTaskDrafts, type DraftsRun } from './task-drafts.ts';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 const PR_URL = 'https://github.com/acme/widget/pull/12';
 const CARD: ManagerAsk = {
@@ -63,7 +69,7 @@ function marker(id: string, preview: unknown): string {
 describe('drafts-extract: stored review previews', () => {
   let dataDir: string;
   const run = (extra: Partial<DraftsRun> = {}): DraftsRun => ({
-    id: 'r1', workflow: 'review-pr', referencedPullRequestUrl: PR_URL, ...extra,
+    id: 'r1', createdAt: '2026-01-02T03:04:05.000Z', workflow: 'review-pr', referencedPullRequestUrl: PR_URL, ...extra,
   });
   const put = (path: string, text: string) => {
     const file = join(dataDir, path);
@@ -77,6 +83,7 @@ describe('drafts-extract: stored review previews', () => {
 
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), 'cez-drafts-extract-'));
+    vi.mocked(open).mockClear();
   });
   afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
 
@@ -101,8 +108,8 @@ describe('drafts-extract: stored review previews', () => {
       recommendation: { state: 'request-changes', reason: 'the widget can reset.' },
     });
     expect(preview?.items).toEqual([
-      { file: 'src/widget.ts', line: 42, severity: 'important', body: 'The widget resets on reload.  \n\nMove the read after restoration:\n```ts\n  restoreWidget();\n```', hunk: '@@ -40,3 +40,3 @@\n-const count = 0;' },
-      { file: 'src/counter.ts', line: 12, severity: 'nit', body: 'Keep the saved count.' },
+      { id: expect.any(String), file: 'src/widget.ts', line: 42, severity: 'important', body: 'The widget resets on reload.  \n\nMove the read after restoration:\n```ts\n  restoreWidget();\n```', hunk: '@@ -40,3 +40,3 @@\n-const count = 0;' },
+      { id: expect.any(String), file: 'src/counter.ts', line: 12, severity: 'nit', body: 'Keep the saved count.' },
     ]);
   });
 
@@ -113,6 +120,35 @@ describe('drafts-extract: stored review previews', () => {
     const bodyOnly = { kind: 'review', body: 'Approve with this exact review body.\n' };
     put('runs/r1.ndjson', event(marker('post', bodyOnly), 1));
     expect(await read()).toMatchObject(bodyOnly);
+  });
+
+  it('keeps task-authored positions when relaying an explicit preview', async () => {
+    const preview = { ...PREVIEW, items: ITEMS.map(({ id: _id, ...item }) => item) };
+    put('runs/r1.ndjson', event(marker('post', preview), 1));
+    expect(await read()).toEqual({ ...preview, report: 'acme/r1' });
+    const record = run({ asks: [taskCard({ preview })] });
+    expect(await read(record)).toEqual({ ...preview, report: 'acme/r1' });
+  });
+
+  it('keeps generated IDs across reordering and omissions, including comments at the same line', async () => {
+    const first = { file: 'src/widget.ts', line: 42, body: 'Restore the saved value.' };
+    const second = { ...first, body: 'Check the value on reload.' };
+    const omitted = { ...first, line: 17 };
+    const save = (...items: QuestionPreviewItem[]) => put('artifacts/r1/review.json', JSON.stringify({ items }));
+    save(omitted, first, second, first);
+    const record = run();
+    const original = await read(record);
+    const ids = original?.items?.map((item) => item.id) ?? [];
+    expect(original?.recoveredItems).toBe(true);
+    expect(questionPreviewSchema.safeParse(original).success).toBe(true);
+    expect(ids).toHaveLength(4);
+    expect(ids.every((id) => typeof id === 'string')).toBe(true);
+    expect(new Set(ids).size).toBe(4);
+
+    save(second, first, omitted, first);
+    expect((await read(record))?.items?.map((item) => item.id)).toEqual([ids[2], ids[1], ids[0], ids[3]]);
+    save(first, second);
+    expect((await read(record))?.items?.map((item) => item.id)).toEqual([ids[1], ids[2]]);
   });
 
   it('skips closed and unrelated stored cards, including their legacy markers', async () => {
@@ -166,9 +202,9 @@ describe('drafts-extract: stored review previews', () => {
       comments: [{ path: 'src/widget.ts', line: '9', comment: '  Leave this as written.\n', severity: 'x'.repeat(25), diff_hunk: '@@ -9 +9 @@' }],
     }));
     expect(await read()).toEqual({
-      kind: 'review', report: 'acme/r1', prUrl: PR_URL, summary: 'Looks fine.',
+      kind: 'review', report: 'acme/r1', prUrl: PR_URL, summary: 'Looks fine.', recoveredItems: true,
       recommendation: { state: 'approve', reason: 'Looks fine.' },
-      items: [{ file: 'src/widget.ts', line: 9, body: '  Leave this as written.\n', hunk: '@@ -9 +9 @@' }],
+      items: [{ id: expect.any(String), file: 'src/widget.ts', line: 9, body: '  Leave this as written.\n', hunk: '@@ -9 +9 @@' }],
     });
     put('artifacts/r1/review.json', JSON.stringify({ prUrl: 'https://github.com/acme/widget/pull/23', items: ITEMS }));
     expect((await read())?.items).toHaveLength(2);
@@ -186,17 +222,55 @@ describe('drafts-extract: stored review previews', () => {
     expect(await askWithTaskDrafts(planning, [{ projectId: 'acme', dataDir, runs: () => [record] }])).toBe(planning);
   });
 
-  it('leaves an oversized body or invalid positions out as a set, and sees same-size replacements', async () => {
+  it('rejects oversized bodies or duplicate supplied IDs and preserves valid supplied IDs', async () => {
     const save = (items: unknown[]) => put('artifacts/r1/review.json', JSON.stringify({ items }));
     save([{ file: 'src/widget.ts', line: 42, body: 'x'.repeat(8001) }, ITEMS[0]]);
     expect(await read()).toBeUndefined();
-    save([{ id: '2', body: 'A' }, { body: 'B' }]);
+    save([{ id: 'a', body: 'A' }, { id: 'a', body: 'B' }]);
     expect(await read()).toBeUndefined();
+    save([{ id: '2', body: 'A' }, { body: 'B' }]);
+    expect((await read())?.items?.map((item) => item.id)).toEqual(['2', expect.any(String)]);
+  });
+
+  it('memoizes recovery and invalidates when files, snapshots or cards change', async () => {
     const record = run();
-    save([{ body: 'First body.' }]);
-    expect((await read(record))?.items?.[0]?.body).toBe('First body.');
-    save([{ body: 'Other body.' }]);
-    expect((await read(record))?.items?.[0]?.body).toBe('Other body.');
+    const card = { ...CARD, id: 'post-a' };
+    const report = (body: string) => JSON.stringify({ items: [{ body }] });
+    expect(await read(record, card)).toBeUndefined();
+    const file = put('artifacts/r1/review.json', report('First body.'));
+    const mtime = new Date('2026-01-02T03:04:05.000Z');
+    utimesSync(file, mtime, mtime);
+    const first = await read(record, card);
+    expect(first?.items?.[0]?.body).toBe('First body.');
+    expect(await read(record, card)).toEqual(first);
+    expect(await read({ ...record }, { ...card })).toEqual(first);
+    expect(open).toHaveBeenCalledTimes(1);
+
+    put('artifacts/r1/review.json', report('Other body.'));
+    utimesSync(file, mtime, mtime);
+    expect((await read(record, card))?.items?.[0]?.body).toBe('Other body.');
+    expect(open).toHaveBeenCalledTimes(2);
+    expect((await read({ ...record, createdAt: '2026-01-02T03:04:06.000Z' }, card))?.items?.[0]?.body).toBe('Other body.');
+    expect(open).toHaveBeenCalledTimes(3);
+    expect((await read(record, { ...card, id: 'post-b' }))?.items?.[0]?.body).toBe('Other body.');
+    expect(open).toHaveBeenCalledTimes(4);
+
+    // A later explicit ASK takes precedence over the same files without opening them.
+    record.asks = [taskCard({ preview: { ...PREVIEW, items: ITEMS } })];
+    expect(await read(record, card)).toEqual({ ...PREVIEW, report: 'acme/r1' });
+    expect(open).toHaveBeenCalledTimes(4);
+  });
+
+  it('invalidates on summary changes within the same run and a newer explicit transcript marker', async () => {
+    put('runs/r1.ndjson', event('Done.', 1));
+    const outputs = { judge: { verdict: 'changes' as const, summary: JUDGE } };
+    const record = run({ graphState: { loops: {}, taken: [], outputs } });
+    expect((await read(record))?.items?.[1]?.body).toBe('Keep the saved count.');
+    outputs.judge.summary = JUDGE.replace('Keep the saved count.', 'Restore the saved count.');
+    expect((await read(record))?.items?.[1]?.body).toBe('Restore the saved count.');
+
+    put('runs/r1.ndjson', event('Done.', 1) + event(marker('post', PREVIEW), 2));
+    expect(await read(record)).toEqual({ ...PREVIEW, report: 'acme/r1' });
   });
 
   it('skips symlinks, special files and oversized artifacts', async () => {
@@ -216,7 +290,12 @@ describe('drafts-extract: stored review previews', () => {
     }
     rmSync(join(dir, 'review-report.md'));
     const large = put('artifacts/r1/review-report.md', JUDGE);
+    const record = run();
+    expect((await read(record))?.items).toHaveLength(2);
     truncateSync(large, 2 * 1024 * 1024);
-    expect(await read()).toBeUndefined();
+    expect(await read(record)).toBeUndefined();
+    rmSync(large);
+    symlinkSync(outside, large);
+    expect(await read(record)).toBeUndefined();
   });
 });

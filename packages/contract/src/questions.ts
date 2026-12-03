@@ -97,6 +97,8 @@ export const questionPreviewSchema = z.object({
     (items) => new Set(items.map((item, index) => item.id ?? String(index + 1))).size === items.length,
     { message: 'item ids must be unique' },
   ).optional(),
+  /** Items recovered from stored review output need their selection mapped back to those drafts. */
+  recoveredItems: z.literal(true).optional(),
   /** The pull request the content goes to; the card links its diff. */
   prUrl: previewUrlSchema.optional(),
   /** `<projectId>/<runId>` of the task whose report backs the content; the card links it. */

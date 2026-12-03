@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { formatPreviewKept, previewItemIds, questionKey, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { previewItemIds, questionKey, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -21,6 +21,7 @@ import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
 import { AskPreview } from './ask-preview'
+import { formatDraftSelection } from './draft-selection'
 import { continueExistingPrRun } from '@/routes/new-view/pr-task-reuse'
 import { previewFingerprint, reviseRequest, usePreviewVersions, useReviseMark, writeReviseMark } from './publish-revise'
 import { AskTextContext, PLAIN_ASK_TEXT } from './ask-text'
@@ -275,8 +276,8 @@ function AskFormBody({
   }
   /** The answer, plus the kept subset when the card has drafts: only those are posted. */
   const withKept = (text: string, answers: readonly AskQuestionAnswer[]) => {
-    const line = ask.preview && !onlyMoreInfo(answers) ? formatPreviewKept(ask.preview, kept) : undefined
-    return line ? `${text}\n${line}` : text
+    const selection = ask.preview && !onlyMoreInfo(answers) ? formatDraftSelection(ask.preview, kept) : undefined
+    return selection ? `${text}\n${selection}` : text
   }
 
   const phone = useMediaQuery(PHONE_QUERY)
@@ -374,7 +375,7 @@ function AskFormBody({
       body={Boolean(ask.preview?.body?.trim())}
       total={ask.preview?.items?.length ?? 0}
       disabled={delivery.isPending || blocked}
-      onPost={() => void answer(`${questions[0]!.header}: Post selected\n${formatPreviewKept(ask.preview!, kept, reviewState ? state : undefined)}`)}
+      onPost={() => void answer(`${questions[0]!.header}: Post selected\n${formatDraftSelection(ask.preview!, kept, reviewState ? state : undefined)}`)}
       onDecline={() => void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
     />
   ) : undefined
