@@ -16,6 +16,7 @@ const recordSchema = apiKeyAccountSchema.extend({
   auth: z.enum(['bearer', 'x-api-key']),
   ciphertext: z.string().optional(),
   probeModel: z.string().optional(),
+  metadataVerified: z.literal(true).optional(),
 });
 type KeyRecord = z.infer<typeof recordSchema>;
 type AccountRef = { provider: string; id: string; path: string; addedAt?: string };
@@ -51,7 +52,17 @@ export async function apiKeyAccountInfo(account: Pick<AccountRef, 'provider' | '
   const record = await readRecord(account.provider, account.id);
   if (!record) return { endpoint: '', models: [], state: 'signed-out' as const };
   const { endpoint, models, state, lastFour } = record;
-  return { endpoint, models, state, ...(lastFour ? { lastFour } : {}) };
+  // Older records could contain short keys echoed as model IDs or in the URL.
+  const key = record.metadataVerified ? undefined : await decrypt(account, record);
+  return {
+    endpoint: record.metadataVerified || (key && !endpoint.includes(key)) ? endpoint : '',
+    models: record.metadataVerified ? models : key ? modelsWithoutKey(models, key) : [],
+    state, ...(lastFour ? { lastFour } : {}),
+  };
+}
+
+export async function apiKeyAccountState(account: AccountIdentity): Promise<ApiKeyAccountState> {
+  return (await readRecord(account.provider, account.id))?.state ?? 'signed-out';
 }
 
 async function withAccountLock<T>(account: Pick<AccountRef, 'provider' | 'id'>, action: (path: string) => Promise<T>): Promise<T> {
@@ -138,6 +149,10 @@ function signedOutRecord(previous?: KeyRecord): KeyRecord {
   return { ...metadata, revision, state: 'signed-out' };
 }
 
+function modelsWithoutKey(models: string[], key: string): string[] {
+  return models.filter((model) => !model.includes(key));
+}
+
 export async function saveApiKeyAccount(
   account: KeyAccountRef,
   input: ApiKeyConnectionInput,
@@ -150,13 +165,14 @@ export async function saveApiKeyAccount(
 }
 
 async function writeAccountCredential(account: KeyAccountRef, path: string, input: ApiKeyConnectionInput, checked: CheckedKey) {
+  if (checked.endpoint.includes(input.key)) throw new Error('Invalid API-key endpoint.');
   const revision = randomUUID();
   const next: KeyRecord = {
-    ...checked, revision,
+    ...checked, models: modelsWithoutKey(checked.models, input.key), revision, metadataVerified: true,
     // Very short keys should never be disclosed in full.
     ...(input.key.length > 4 ? { lastFour: input.key.slice(-4) } : {}),
     ciphertext: await (await vault()).sealManaged(namespace, `${vaultId(account)}:${revision}`, input.key),
-    ...(input.model ? { probeModel: input.model } : {}),
+    ...(input.model && !input.model.includes(input.key) ? { probeModel: input.model } : {}),
   };
   const config = await updateEndpointConfig(account, next.endpoint);
   try {
@@ -240,11 +256,16 @@ export async function recheckApiKeyAccount(
       }
       return checked.problem;
     }
-    const models = input ? mergeModels(current.models, checked.models) : checked.models.length ? checked.models : current.models;
+    if (!key) return 'invalid-key';
+    const listed = modelsWithoutKey(checked.models, key);
+    const cached = modelsWithoutKey(current.models, key);
+    const models = input ? mergeModels(cached, listed) : listed.length ? listed : cached;
+    const { probeModel: previousProbeModel, ...metadata } = current;
+    const probe = model ?? previousProbeModel;
     await writeRecord(path, {
-      ...current, auth: checked.auth, state: checked.state, models,
+      ...metadata, endpoint: checked.endpoint, auth: checked.auth, state: checked.state, models, metadataVerified: true,
       ...(input ? { observationRevision: randomUUID() } : {}),
-      ...(model ? { probeModel: model } : {}),
+      ...(probe && !probe.includes(key) ? { probeModel: probe } : {}),
     });
   });
 }
@@ -302,6 +323,10 @@ export async function applyEndpointAuth(account: AccountRef, env: Record<string,
     env[ENDPOINT_STATE] = 'signed-out';
     return;
   }
+  if (record.endpoint.includes(key)) {
+    env[ENDPOINT_STATE] = 'key-rejected';
+    return;
+  }
   env[ENDPOINT_ACCOUNT] = account.id;
   env[ENDPOINT_REVISION] = observationRevision(record);
   env[ENDPOINT_URL] = record.endpoint;
@@ -318,7 +343,7 @@ export async function applyEndpointAuth(account: AccountRef, env: Record<string,
 }
 
 export async function apiKeyProviderStatus(provider: import('../core/provider-auth.ts').ProviderId, id: string, knownState?: ApiKeyAccountState): Promise<import('../core/provider-auth.ts').ProviderStatus> {
-  const state = knownState ?? (await apiKeyAccountInfo({ provider, id })).state;
+  const state = knownState ?? await apiKeyAccountState({ provider, id });
   if (state === 'connected') return { provider, profileId: id, status: 'connected' };
   const hint = state === 'no-credit' ? 'The endpoint is out of credit.'
     : state === 'key-rejected' ? 'The endpoint rejected the API key.'

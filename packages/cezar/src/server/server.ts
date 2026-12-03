@@ -217,7 +217,7 @@ import { dashboardRoutes } from './dashboard.ts';
 import { planUsageRoutes } from './plan-usage.ts';
 import { apiKeyConnectionInputSchema, apiKeyProviderSchema, apiKeyRecheckInputSchema, createApiKeyAccountSchema } from '@open-mercato/cezar-contract';
 import { checkApiKeyEndpoint } from '../core/api-key-endpoint.ts';
-import { apiKeyAccountInfo, apiKeyProviderStatus, recheckApiKeyAccount, removeApiKeyAccount, replaceApiKeyAccount, saveApiKeyAccount, signOutApiKeyAccount } from '../workspace/agent-api-keys.ts';
+import { apiKeyAccountInfo, apiKeyAccountState, apiKeyProviderStatus, recheckApiKeyAccount, removeApiKeyAccount, replaceApiKeyAccount, saveApiKeyAccount, signOutApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { managerAccountLimit } from '../managers/account-limit.ts';
 
 /** Authenticates the manager engine's in-process calls that assign or switch a task's agent. */
@@ -5982,7 +5982,7 @@ export function createAppParts(deps: ServerDeps) {
         const policy = await getAgentFallbackPolicy(repoRoot);
         const accounts = policy.enabled ? await loadFallbackAccounts() : null;
         const primary = accounts && selectProfile(accounts, { provider: fallback, repoRoot });
-        const state = primary?.apiKeyAccount ? (await apiKeyAccountInfo(primary)).state : undefined;
+        const state = primary?.apiKeyAccount ? await apiKeyAccountState(primary) : undefined;
         if (primary && (state === 'no-credit' || state === 'key-rejected')) {
           const attempted = new Set([candidateKey({ provider: fallback, profileId: primary.id })]);
           const { eligible } = eligibleFallbackCandidates(policy, attempted, manager.accountHolds().deadline, accounts, repoRoot, fallback);

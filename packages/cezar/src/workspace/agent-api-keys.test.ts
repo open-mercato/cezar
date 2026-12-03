@@ -56,6 +56,35 @@ describe('API-key vault lifecycle', () => {
     return env[ENDPOINT_REVISION]!;
   };
 
+  const legacyShortKey = 'q8z7x';
+  const legacyModel = `vendor/echo-${legacyShortKey}`;
+  const seedLegacyMetadata = async (address = endpoint) => {
+    await keyVault.saveApiKeyAccount(account(), { endpoint, key: legacyShortKey }, { ...created, models: [model] });
+    const stored = JSON.parse(await record());
+    delete stored.metadataVerified;
+    await writeFile(recordFile(), JSON.stringify({ ...stored, endpoint: address, models: [legacyModel, model] }));
+  };
+
+  it('keeps old credential echoes out of account metadata and launch arguments', async () => {
+    await seedLegacyMetadata(`${endpoint}/${legacyShortKey}`);
+    const info = await keyVault.apiKeyAccountInfo(account());
+    expect(info.endpoint).toBe('');
+    expect(info.models).toEqual([model]);
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(account(), env);
+    expect(env).toEqual({ [ENDPOINT_STATE]: 'key-rejected' });
+  });
+
+  it.each(['paid', 'free'] as const)('drops old credential echoes from the saved model list after a %s check', async (check) => {
+    await seedLegacyMetadata();
+    const send = vi.fn<typeof fetch>().mockResolvedValue(check === 'paid' ? success() : Response.json({ data: [{ id: legacyModel }] }));
+    vi.stubGlobal('fetch', send);
+    const input = check === 'paid' ? { allowInference: true as const, model } : undefined;
+    await expect(keyVault.recheckApiKeyAccount(account(), input)).resolves.toBeUndefined();
+    expect(JSON.parse(await record()).models).toEqual([model]);
+    expect((await keyVault.apiKeyAccountInfo(account())).models).toEqual([model]);
+  });
+
   it('keeps a credit hold during a free recheck of a public model list', async () => {
     await hold();
     const before = await record();
