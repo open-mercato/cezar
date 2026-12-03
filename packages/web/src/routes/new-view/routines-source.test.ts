@@ -12,7 +12,7 @@ import { fromDefinition } from '@/routes/automations/editor-draft'
 
 import { subscribeKeptApart, writeKeptApart } from './routines-model'
 import { routinesNavLabel } from './routines-nav'
-import { applyChange, applyJobChange, editableWhen, routineFromReadModel, useRoutineActions } from './routines-source'
+import { applyChange, applyJobChange, editableWhen, manualStartsOf, routineFromReadModel, useRoutineActions } from './routines-source'
 
 vi.mock('@/api/managers', async (importOriginal) => ({ ...(await importOriginal<object>()), updateManager: vi.fn(async () => ({})) }))
 vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), unlinkRoutineFromGoal: vi.fn(async () => ({})), linkRoutineToGoal: vi.fn(async () => ({})) }))
@@ -178,6 +178,66 @@ describe('useRoutineActions', () => {
     } finally {
       fetchMock.mockRestore()
     }
+  })
+
+  describe('runNow', () => {
+    /** Records [method, path] and answers each route as its server would. */
+    function runServer(answer: (path: string) => Response) {
+      const seen: Array<[string, string]> = []
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const request = input instanceof Request ? input : new Request(new URL(String(input), 'http://cockpit.test'), init)
+        const path = new URL(request.url).pathname
+        seen.push([request.method, path])
+        return answer(path)
+      })
+      return { seen, restore: () => fetchMock.mockRestore() }
+    }
+
+    it('runs a manager job through its run route and remembers the by-hand start', async () => {
+      const server = runServer(() => Response.json({ ok: true }))
+      try {
+        const { runNow } = actions()
+        const routine = routineOf('b')
+        await act(async () => { await runNow(routine) })
+        expect(server.seen[0]).toEqual(['POST', '/api/v1/workspace/managers/m1/jobs/b/run'])
+        expect(manualStartsOf('job:b')).toHaveLength(1)
+        // The run that shows up after the click reads as Manual.
+        const later = new Date(Date.now() + 1000).toISOString()
+        const read = routineFromReadModel(jobRoutine({ id: 'job:b', source: { kind: 'manager-job', managerId: 'm1', jobId: 'b' }, runs: [{ ...doneRun, id: 'r2', at: later }, doneRun] }), withJobs, names)
+        expect(read.runs.map((run) => !!run.manual)).toEqual([true, false])
+      } finally {
+        server.restore()
+      }
+    })
+
+    it('forgets the start when the run was refused', async () => {
+      const server = runServer(() => Response.json({ error: 'a watch turn is running' }, { status: 409 }))
+      try {
+        const { runNow } = actions()
+        await act(async () => { await expect(runNow(routineOf('c'))).rejects.toMatchObject({ status: 409 }) })
+        expect(manualStartsOf('job:c')).toEqual([])
+      } finally {
+        server.restore()
+      }
+    })
+
+    it('launches a schedule and checks an event automation now, as Classic does', async () => {
+      const server = runServer((path) => path.endsWith('/check') ? Response.json({ checkId: 'c1' }, { status: 202 }) : Response.json({ runId: 'r9' }, { status: 202 }))
+      try {
+        const { runNow } = actions()
+        await act(async () => { await runNow(routineFromReadModel(automationRoutine(), withJobs, names)) })
+        await act(async () => { await runNow(routineFromReadModel(automationRoutine({ id: 'automation:p1:a2', source: { kind: 'automation', projectId: 'p1', automationId: 'a2', automationKind: 'github' } as ReadModelRoutine['source'] }), withJobs, names)) })
+        expect(server.seen.filter(([method]) => method === 'POST')).toEqual([['POST', '/api/v1/p/p1/automations/a1/run'], ['POST', '/api/v1/p/p1/automations/a2/check']])
+      } finally {
+        server.restore()
+      }
+    })
+
+    it('marks a run the engine reports as started by hand', () => {
+      const routine = routineFromReadModel(jobRoutine({ runs: [{ ...doneRun, manual: true } as ReadModelRoutine['runs'][number]] }), workspace, names)
+      expect(routine.runs[0]!.manual).toBe(true)
+      expect(routine.canRunNow).toBe(true)
+    })
   })
 
   const DEFINITION: AutomationDefinition = {

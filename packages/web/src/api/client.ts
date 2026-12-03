@@ -2837,6 +2837,32 @@ export async function uploadWorkspaceBrandingLogo(file: File): Promise<string | 
   return result.data.logoUrl ? resolveApiUrl(result.data.logoUrl) : null
 }
 
+/** This server has no manager-job run route yet (an older cezar): Run now says so calmly. */
+export class RunNowUnavailableError extends ApiError {
+  constructor() {
+    super(404, 'Run now isn’t available yet')
+    this.name = 'RunNowUnavailableError'
+  }
+}
+
+/**
+ * Run a manager job now, as its scheduler would (`POST /workspace/managers/:id/jobs/:jobId/run`).
+ * TODO(c04ccfd0): swap the hand check for the contract's schema and the typed client once that
+ * route lands. A 404 with the server's own `{ error }` is an unknown job; a bare 404 is no route.
+ */
+export async function runManagerJobNow(managerId: string, jobId: string): Promise<{ ok: true }> {
+  const path = `/workspace/managers/${encodeURIComponent(managerId)}/jobs/${encodeURIComponent(jobId)}/run`
+  const response = await send(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+  const body = await readBody(response)
+  const parsed = parseJson(body)
+  if (response.status === 404 && !(parsed && typeof parsed === 'object' && typeof (parsed as Json).error === 'string')) throw new RunNowUnavailableError()
+  if (!response.ok) throw errorFor(response.status, response.statusText, body)
+  if (!parsed || typeof parsed !== 'object' || (parsed as Json).ok !== true) {
+    throw new ApiError(response.status, 'the cezar server answered /workspace/managers/:id/jobs/:jobId/run with an unexpected body')
+  }
+  return { ok: true }
+}
+
 /** Remove the workspace logo through the shared API boundary. */
 export async function deleteWorkspaceBrandingLogo(): Promise<string | null> {
   const response = await send('/workspace/branding-logo', { method: 'DELETE' })

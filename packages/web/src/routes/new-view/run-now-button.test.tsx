@@ -1,0 +1,75 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { ApiError, RunNowUnavailableError } from '@/api/client'
+
+import { RunNowButton } from './run-now-button'
+import type { Routine, RoutineRun } from './routines-source'
+
+const job = (runs: RoutineRun[] = []) => ({ id: 'job:j1', pending: false, runs, source: { kind: 'job', managerId: 'm1', job: { id: 'j1' } } }) as unknown as Routine
+const automation = (runs: RoutineRun[] = []) => ({ id: 'automation:p:a1', pending: false, runs, source: { kind: 'automation', projectId: 'p', automationId: 'a1', automationKind: 'schedule' } }) as unknown as Routine
+const run = (state: RoutineRun['state'], at = new Date().toISOString()): RoutineRun => ({ id: `r-${state}`, at, state, text: state, dest: { label: '' } })
+
+const button = () => document.querySelector('[data-slot="run-now-button"]') as HTMLButtonElement
+const note = () => document.querySelector('[data-slot="run-now-note"]')?.textContent
+
+describe('Run now button', () => {
+  afterEach(() => { cleanup(); vi.useRealTimers() })
+
+  it('goes idle → running… → started → idle', async () => {
+    let finish!: () => void
+    const runNow = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    vi.useFakeTimers()
+    render(<RunNowButton routine={job()} actions={{ runNow }} />)
+    expect(button().textContent).toBe('Run now')
+    fireEvent.click(button())
+    expect(runNow).toHaveBeenCalledTimes(1)
+    expect(button().textContent).toBe('Running…')
+    expect(button().disabled).toBe(true)
+    await act(async () => { finish() })
+    expect(button().textContent).toBe('Started')
+    await act(async () => { vi.advanceTimersByTime(7000) })
+    expect(button().textContent).toBe('Run now')
+    expect(button().disabled).toBe(false)
+  })
+
+  it('is disabled as Running while the routine has a live or queued run', () => {
+    const { rerender } = render(<RunNowButton routine={job([run('running')])} actions={{ runNow: vi.fn() }} />)
+    expect(button().textContent).toBe('Running')
+    expect(button().disabled).toBe(true)
+    rerender(<RunNowButton routine={automation([run('queued')])} actions={{ runNow: vi.fn() }} />)
+    expect(button().disabled).toBe(true)
+  })
+
+  it('a job’s 409 is a short "already running" note, not a failure', async () => {
+    render(<RunNowButton routine={job()} actions={{ runNow: vi.fn(async () => { throw new ApiError(409, 'a turn is in progress') }) }} />)
+    await act(async () => { fireEvent.click(button()) })
+    expect(note()).toBe('Already running · a turn is in progress')
+    expect(button().textContent).toBe('Run now')
+  })
+
+  it('shows the error’s reason inline and retries', async () => {
+    const runNow = vi.fn().mockRejectedValueOnce(new ApiError(409, 'this instant was already launched')).mockResolvedValueOnce(undefined)
+    render(<RunNowButton routine={automation()} actions={{ runNow }} />)
+    await act(async () => { fireEvent.click(button()) })
+    expect(note()).toBe('this instant was already launched')
+    expect(button().textContent).toBe('Retry')
+    await act(async () => { fireEvent.click(button()) })
+    expect(runNow).toHaveBeenCalledTimes(2)
+    expect(button().textContent).toBe('Started')
+    expect(note()).toBeUndefined()
+  })
+
+  it('says calmly when this server has no job run route yet', async () => {
+    render(<RunNowButton routine={job()} actions={{ runNow: vi.fn(async () => { throw new RunNowUnavailableError() }) }} />)
+    await act(async () => { fireEvent.click(button()) })
+    expect(note()).toBe('Run now isn’t available yet')
+    expect(button().disabled).toBe(true)
+    expect(screen.queryByText(/error/i)).toBeNull()
+  })
+
+  it('hides for a routine still waiting for its yes', () => {
+    render(<RunNowButton routine={{ ...job(), pending: true }} actions={{ runNow: vi.fn() }} />)
+    expect(button()).toBeNull()
+  })
+})

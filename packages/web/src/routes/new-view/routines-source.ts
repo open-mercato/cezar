@@ -9,7 +9,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef } from 'react'
 
-import { cez, unwrap } from '@/api/client'
+import { cez, runManagerJobNow, unwrap } from '@/api/client'
 import { goalQueryKeys, linkRoutineToGoal, unlinkRoutineFromGoal, useWorkspaceRoutines as useRoutineReadModel } from '@/api/goals'
 import { onWorkspaceEvent } from '@/api/global-events'
 import { managerKeys, updateManager } from '@/api/managers'
@@ -28,7 +28,7 @@ import type {
 } from '@open-mercato/cezar-api-client'
 
 import { goalPath, newViewTaskPath, workspaceChatPath } from './paths'
-import { scheduleOf, whenOf, type When } from './routines-model'
+import { markManual, scheduleOf, whenOf, type When } from './routines-model'
 
 // ---- the shape the page reads ------------------------------------------------------------------
 
@@ -68,6 +68,8 @@ export interface RoutineRun {
   dest: RunDestination
   /** A re-read of an item a run already handled: quiet, and listed once per item. */
   handled?: boolean
+  /** Started by hand (Run now), not by its schedule or events. */
+  manual?: boolean
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -212,8 +214,9 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     ...(routine.nextRunAt ? { nextRunAt: routine.nextRunAt } : {}),
     runs7d: routine.week.runs,
     week: { done: routine.week.done, nothing: routine.week.nothing, cancelled: routine.week.cancelled, failed: routine.week.failed },
-    runs: routine.runs.map((run) => runOf(run, workspace.id)),
-    canRunNow: source.kind === 'automation' && source.automationKind === 'schedule',
+    runs: markManual(routine.runs.map((run) => runOf(run, workspace.id)), manualStartsOf(routine.id)),
+    // Jobs run through the manager, schedules launch, event automations check now (Classic's Run now).
+    canRunNow: true,
   }
 }
 
@@ -222,11 +225,13 @@ const HANDLED_RE = /^(?:Already handled|A durable receipt already exists)/i
 
 function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): RoutineRun {
   const dest = destOf(run.destination, workspaceId)
+  // TODO(c04ccfd0): read the contract's flag once the engine sends one.
+  const manual = (run as { manual?: unknown }).manual === true ? { manual: true } : {}
   // A skip that started no task is a quiet check, not a cancelled run (older servers sent `cancelled`).
   const state: RoutineRunState = run.outcome === 'cancelled' && run.id.startsWith('log:') ? 'nothing' : run.outcome
   if (state === 'nothing' && run.summary && HANDLED_RE.test(run.summary)) {
     const ref = dest.reference
-    return { id: run.id, at: run.at, state, text: `Already handled${ref ? ` · ${ref.kind === 'PR' ? 'PR' : 'Issue'} #${ref.number}` : ''}`, dest, handled: true }
+    return { id: run.id, at: run.at, state, text: `Already handled${ref ? ` · ${ref.kind === 'PR' ? 'PR' : 'Issue'} #${ref.number}` : ''}`, dest, handled: true, ...manual }
   }
   return {
     id: run.id,
@@ -238,6 +243,7 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(run.summary ? { said: run.summary } : {}),
     ...(state === 'failed' || state === 'cancelled' ? { why: run.summary && inlineReferenceText(run.summary) } : {}),
     dest,
+    ...manual,
   }
 }
 
@@ -251,6 +257,23 @@ export function everyText(minutes: number): string {
   if (minutes % 1440 === 0) return minutes === 1440 ? 'Every day' : `Every ${minutes / 1440} days`
   if (minutes % 60 === 0) return minutes === 60 ? 'Every hour' : `Every ${minutes / 60} hours`
   return `Every ${minutes} minutes`
+}
+
+// ---- by-hand starts (until the engine marks them, c04ccfd0) -------------------------------------
+
+const manualStarts = new Map<string, number[]>()
+
+/** When Run now was clicked for this routine, this session. */
+export function manualStartsOf(routineId: string): number[] {
+  return manualStarts.get(routineId) ?? []
+}
+
+/** Exported for tests: note (or, with `undo`, forget) a by-hand start. */
+export function noteManualStart(routineId: string, at: number, undo = false): void {
+  const list = manualStarts.get(routineId) ?? []
+  const next = undo ? list.filter((value) => value !== at) : [...list, at].slice(-20)
+  if (next.length) manualStarts.set(routineId, next)
+  else manualStarts.delete(routineId)
 }
 
 // ---- the hook ----------------------------------------------------------------------------------
@@ -389,9 +412,21 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       await refresh()
     }),
     runNow: (routine) => run(async () => {
-      if (routine.source.kind !== 'automation') return
-      const { projectId, automationId } = routine.source
-      await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].run.$post({ param: { projectId, id: encodeURIComponent(automationId) }, query: {} }), '/automations/:id/run')
+      const at = Date.now()
+      noteManualStart(routine.id, at)
+      try {
+        const from = routine.source
+        if (from.kind === 'job') await runManagerJobNow(from.managerId, from.job.id)
+        else {
+          const param = { projectId: from.projectId, id: encodeURIComponent(from.automationId) }
+          // Classic's Run now: a schedule launches, an event automation checks for matches now.
+          if (from.automationKind === 'schedule') await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].run.$post({ param, query: {} }), '/automations/:id/run')
+          else await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].check.$post({ param, json: { mode: 'execute' } }), '/automations/:id/check')
+        }
+      } catch (error) {
+        noteManualStart(routine.id, at, true)
+        throw error
+      }
       await refresh()
     }),
     remove: (routine) => run(async () => {
