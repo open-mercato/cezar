@@ -5038,8 +5038,9 @@ export class RunManager {
     const target = main ?? entries.find((entry) => entry.role === 'backup' && open(entry.key));
     if (target && target.key !== own) {
       const admitted = policy.candidates.find((candidate) => candidateKey(candidate) === target.key);
-      // The per-account snapshot retains any explicit model the creating request supplied.
-      const model = policy.modelExplicit === false ? target.model : admitted?.model ?? target.model;
+      // Keep a verified override, or validate the current explicit model on a newly added target.
+      const taskModel = admitted ? admitted.model : policy.modelExplicit ? run.model : undefined;
+      const model = (policy.modelExplicit === false ? undefined : taskModel) ?? target.model;
       return { kind: 'move', runner: target.runner, agentProfile: target.key.slice(target.runner.length + 1), key: target.key, model };
     }
     return holds.deadline.has(own) ? { kind: 'stay' } : { kind: 'busy' };
@@ -5050,9 +5051,14 @@ export class RunManager {
     const waiting = new Set<string>();
     if (!this.queue.some((id) => (this.store.getRun(id)?.fallbackPolicy as AgentFallbackPolicy | undefined)?.routed)) return waiting;
     const endpointAccounts = this.accountStore?.accounts.filter((account) => account.apiKeyAccount) ?? [];
-    const endpointHolds = new Set((await Promise.all(endpointAccounts.map(async (account) =>
-      (await apiKeyAccountInfo(account)).state === 'connected' ? undefined : candidateKey({ provider: account.provider, profileId: account.id }),
-    ))).filter((key) => key !== undefined));
+    const modelsLocked = agentModelsLocked(this.repoRoot);
+    const [endpointStates, projectConfig] = await Promise.all([
+      Promise.all(endpointAccounts.map(async (account) =>
+        (await apiKeyAccountInfo(account)).state === 'connected' ? undefined : candidateKey({ provider: account.provider, profileId: account.id }),
+      )),
+      modelsLocked ? undefined : loadConfig(this.repoRoot),
+    ]);
+    const endpointHolds = new Set(endpointStates.filter((key) => key !== undefined));
     if (this.disposed) return waiting;
     const load = this.semaphore.accountLoad();
     for (const id of [...this.queue]) {
@@ -5074,11 +5080,11 @@ export class RunManager {
         continue;
       }
       const from = runAccountKey(run, run.runner ?? 'claude', this.askingAccounts());
-      const modelsLocked = agentModelsLocked(this.repoRoot);
+      const projectModel = projectConfig?.defaultModelsAuto?.[route.runner] ? undefined : projectConfig?.defaultModels?.[route.runner];
       const moved = this.switchAgent(id, {
         runner: route.runner,
         agentProfile: route.agentProfile,
-        model: modelsLocked ? undefined : route.model ?? '',
+        model: modelsLocked ? undefined : route.model ?? projectModel ?? '',
         reasoningEffort: modelsLocked ? undefined : run.reasoningEffort,
         changedBy: 'manager routing',
       });

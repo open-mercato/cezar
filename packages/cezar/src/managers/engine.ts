@@ -3584,7 +3584,7 @@ export class ManagerEngine {
           // The queue may move a routed task to an account that frees up; an explicit --account or
           // --runner stays, since the queue's targets span every agent on the list.
           ...(roles && input.agentProfile === undefined && input.runner === undefined
-            ? { routed: true, modelExplicit: Boolean(requestedModel) }
+            ? { routed: true, modelExplicit: Boolean(requestedModel && carried.model) }
             : {}),
         },
       },

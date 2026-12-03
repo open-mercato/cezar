@@ -992,6 +992,28 @@ describe('automatic agent fallback', () => {
       expect(store.getRun(queued.id)?.model).toBe('gpt-5.3-codex');
     }, 40_000);
 
+    it.each([
+      { modelExplicit: true, expected: 'opus' },
+      { modelExplicit: false, expected: 'haiku' },
+    ])('selects the right model on a newly configured backup ($modelExplicit)', async ({ modelExplicit, expected }) => {
+      registerAccounts(['second']);
+      writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify({ defaultModels: { claude: 'haiku' } }));
+      setManagerTaskAccountsLookup(() => ({
+        agents: [
+          { runner: 'claude', agentProfile: 'default', role: 'main' },
+          { runner: 'claude', agentProfile: 'second', role: 'backup' },
+        ],
+        maxRunning: 1,
+      }));
+      manager = new RunManager(store, repoRoot, { semaphore: fullQueue(1) });
+      const queued = manager.startRun(workflow, {
+        task: 'do the queued task', worktree: false, runner: 'claude', agentProfile: 'default', model: 'opus', startedByManager,
+        managerAgent: { note: 'chosen', routed: true, modelExplicit, fallback: [] },
+      });
+      await until(() => store.getRun(queued.id)?.agentProfile === 'second', 'the available backup to be chosen');
+      expect(store.getRun(queued.id)?.model).toBe(expected);
+    }, 40_000);
+
     it('spreads a burst queued in one sweep across Main accounts instead of piling onto one', async () => {
       registerAccounts(['second']);
       setManagerTaskAccountsLookup(() => ({ agents: [{ runner: 'claude', agentProfile: 'default', role: 'main' }, { runner: 'claude', agentProfile: 'second', role: 'main' }], maxRunning: 1 }));
