@@ -32,7 +32,7 @@ import type { PtyModule } from '../server/terminal/pty-module.ts';
 import { MANAGED_ANTHROPIC_MARKER, stripInheritedEndpointEnv } from './agent-env.ts';
 import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
 
-// The macOS shell recognizes these protocol identifiers in the compiled process-launch.js.
+// The macOS desktop shell advertises support for the provider fd handoff.
 export const PROVIDER_DISCLAIM_CAPABILITY = 'CEZAR_DISCLAIM_PROVIDER_EXEC';
 export const PROVIDER_DISCLAIM_EXEC_FLAG = '--cez-disclaim-provider-exec';
 const PROVIDER_HANDOFF_LIMIT = 64 * 1024;

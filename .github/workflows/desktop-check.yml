@@ -19,7 +19,6 @@ on:
       - 'packages/cezar/src/core/codex-app-server-transport*'
       - 'packages/cezar/src/core/disclaim-spawn*'
       - 'packages/cezar/src/core/process-launch*'
-      - 'packages/cezar/src/core/windows-shim*'
       - 'packages/cezar/src/self-update/**'
       - '.github/workflows/desktop-check.yml'
   push:
@@ -32,7 +31,6 @@ on:
       - 'packages/cezar/src/core/codex-app-server-transport*'
       - 'packages/cezar/src/core/disclaim-spawn*'
       - 'packages/cezar/src/core/process-launch*'
-      - 'packages/cezar/src/core/windows-shim*'
       - 'packages/cezar/src/self-update/**'
       - '.github/workflows/desktop-check.yml'
   workflow_dispatch:
@@ -118,12 +116,11 @@ jobs:
       - name: Self-update layout tests
         run: npm test -- packages/cezar/src/self-update/self-update.test.ts
 
-      - name: Windows launch and updater regressions
+      - name: Windows launch credential boundary
         if: runner.os == 'Windows'
         run: >-
           npm test --
           packages/cezar/src/core/process-launch.test.ts
-          packages/cezar/src/core/windows-shim.test.ts
           packages/cezar/src/self-update/installer.test.ts
 
   macos-trampoline:
