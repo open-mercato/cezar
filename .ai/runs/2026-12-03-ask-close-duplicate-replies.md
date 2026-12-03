@@ -28,6 +28,8 @@ Reproduced on run 619ccfa2 (open-mercato): 3 of 11 messages unmatched, all with 
 
 ## Progress
 
+PR: #2648
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix and regression test
