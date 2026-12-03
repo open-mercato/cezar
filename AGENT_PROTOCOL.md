@@ -295,6 +295,24 @@ from an authoritative v1/v2 authentication error, persists a provider id, opaque
 incident id, and optional `stepId`, and the cockpit renders recovery guidance. It
 does not change backend parity or expose the raw error.
 
+#### Stable codes on step-level run events (#1489)
+
+Cezar's own `lifecycle`/`note`/`step-end` events carry free text in `message` that is
+**not** a contract. Selected events also carry optional, stable machine fields; consumers
+should read these, never parse `message`. Events without `code` (including every event in
+old NDJSON files) are unchanged.
+
+| `code` | On event | Extra fields |
+| --- | --- | --- |
+| `check.failed` | `step-end` of a failed check | `stepId`, `attempt` (1-based run of the check), `max` (retries its `onFail` grants, `0` if none), `exitCode` |
+| `check.retry` | `note` when the loop sends the agent back | `stepId` (the check), `attempt` (attempts made so far), `max` |
+| `usage_limit.reached` | `lifecycle` | `resumeAt` (ISO instant of the scheduled resume) |
+| `usage_limit.reset` | `lifecycle` on the automatic resume | `reason: 'limit'`, `attempt`, `max` |
+| `run.resumed` | `lifecycle` | `reason`: `restart` (cezar restarted) or `transient` (provider failure retry; also `attempt`, `max`) |
+
+A run ending on an exhausted check keeps the `check.failed` step-end of its last attempt
+(`attempt === max + 1`). New codes and new `reason` values may be added; unknown ones must be ignored.
+
 ---
 
 ## 3. v2 `UiEvent` — the normalized protocol (`packages/cezar/src/core/ui-events.ts`)
