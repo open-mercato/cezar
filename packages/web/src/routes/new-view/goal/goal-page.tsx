@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
 import { ApiError } from '@/api/client'
@@ -101,6 +101,7 @@ const byTime = (a: ManagerMessage, b: ManagerMessage) => (a.at < b.at ? -1 : a.a
 const taskOfMerge = (tasks: readonly GoalTask[], message: MergeCard) =>
   message.action.type === 'merge-pr' ? tasks.find((task) => message.action.type === 'merge-pr' && task.projectId === message.action.projectId && task.prNumber === message.action.number) : undefined
 
+const EMPTY_GOAL_HISTORY: readonly ManagerMessage[] = []
 const DECISION_HASH = '#decision-'
 
 /** Where a goal's open question sits, for links such as "Merge? In the chat". */
@@ -131,11 +132,13 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
   const { hash } = useLocation()
   const origin = useMemo(() => ({ id: manager.id, name: manager.name }), [manager.id, manager.name])
   const open = useMemo(() => new Set(decisions.map((decision) => decision.id)), [decisions])
+  // Keep the reply line and pending decisions responsive while React renders history.
+  const history = useDeferredValue(messages, EMPTY_GOAL_HISTORY)
   // A decision may come from the workspace chat (it names this goal's task or PR): it joins the stream by time.
   const stream = useMemo(() => {
-    const shown = new Set([...open, ...messages.map((message) => message.id)])
-    return [...messages.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
-  }, [messages, decisions, merges, open])
+    const shown = new Set([...open, ...history.map((message) => message.id)])
+    return [...history.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
+  }, [history, decisions, merges, open])
   const pendingMerges = useMemo(() => merges.filter((merge) => merge.status === 'pending'), [merges])
   useDismissStaleMerges(pendingMerges, decide)
   useLayoutEffect(() => {
@@ -155,13 +158,13 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
         window.setTimeout(() => target.classList.remove(...ring), 2200)
       }
     } else node.scrollTop = node.scrollHeight
-  }, [messages.length, decisions.length, hash])
+  }, [history.length, decisions.length, hash])
   return (
     <section ref={box} aria-label={`Conversation about ${goal.title}`} tabIndex={0} data-slot="goal-transcript" className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
       <div className="mx-auto flex w-full max-w-[860px] flex-col gap-5 px-4 py-6 md:px-6">
         <HandedFromLine goal={goal} />
         {goal.purpose ? <p className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
-        {stream.length === 0 ? <p className="py-8 text-center text-ui text-muted-foreground">Ask how it is going, or say what to do next.</p> : null}
+        {stream.length === 0 && messages.length === 0 ? <p className="py-8 text-center text-ui text-muted-foreground">Ask how it is going, or say what to do next.</p> : null}
         {stream.map((message) => {
           if (message.kind === 'user' && message.reviewReceiptAnswer) return null
           if (message.kind === 'assistant' && message.reviewPublishReceipt) {
