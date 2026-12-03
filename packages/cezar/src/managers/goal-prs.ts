@@ -19,6 +19,7 @@ export interface GoalRunPr {
   title?: string;
   status?: ReferenceStatus;
   endedAt?: string;
+  headSha?: string;
   basePr?: GithubBranchPr['basePr'];
 }
 
@@ -114,9 +115,12 @@ function withPrStatus(run: RunRecord, source: GoalProjectPrs | undefined, refere
   // Only the branch lookup identified the PR's repository and actual base. A bare stored number
   // can share its status, but is insufficient to attach a link to another PR.
   const basePr = reference.url || 'checkedAt' in reference ? pr.basePr : undefined;
+  // Only an owned, verified head can establish which commit the PR actually merged.
+  const headSha = 'checkedAt' in reference && reference.status === 'merged' ? reference.headSha : undefined;
   return {
     number: pr.number, ...(pr.url ? { url: pr.url } : {}), ...(title ? { title } : {}), status,
     ...(endedAt ? { endedAt } : {}), ...(basePr && status !== 'merged' && status !== 'closed' ? { basePr } : {}),
+    ...(headSha ? { headSha } : {}),
   };
 }
 

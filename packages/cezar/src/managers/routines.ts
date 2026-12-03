@@ -32,7 +32,7 @@ import {
 } from '../automations/types.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { automaticChecklistItemTitle, goalItemWork, taskChecklistOutcome } from './goal-items.ts';
+import { automaticChecklistItemTitle, canFixChecklistItem, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
 import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
@@ -808,15 +808,29 @@ export function withLandedChecklist(
     const item = stored.addedBy === 'manager' && legacyGoalChecklistPrNumber(stored.title) !== undefined
       ? { ...stored, title: automaticChecklistItemTitle(goal, stored, runsByProject, context), finalRole: 'merge' as const }
       : stored;
+    const runs = item.task && runsByProject.get(item.task.projectId);
+    const run = item.task && runs?.get(item.task.runId);
+    if (run && !canFixChecklistItem(run)) {
+      // Old links can include a stale automatic tick. Keep the saved row and any explicit tick.
+      if (item.doneBy === 'landed') {
+        const { fixedIn: _fixedIn, doneAt: _doneAt, doneBy: _doneBy, ...open } = item;
+        return { ...open, done: false };
+      }
+      const { fixedIn, ...withoutFix } = item;
+      return fixedIn ? withoutFix : item;
+    }
     if (item.done || item.reopened) return item;
     if (item.fixedIn) {
       return { ...item, done: true, doneAt: item.fixedIn.at, doneBy: 'landed' as const };
     }
-    if (!item.task) return item;
-    const runs = runsByProject.get(item.task.projectId);
-    const run = runs?.get(item.task.runId);
+    if (!item.task || !run) return item;
     const source = context?.get(item.task.projectId);
-    const at = run && taskWorkLandedAt(run, source, runs);
+    // Dispatched PRs require their exact merged head to pass the same git proof as local merges.
+    // In-place landing already recorded the change's SHA and paths in the engine.
+    const landing = run.landing;
+    const at = run.dispatch?.parentRunId
+      ? landing?.status === 'landed' && landing.sha && landing.files && hasImplementationFiles(landing.files) ? landing.at : undefined
+      : taskWorkLandedAt(run, source, runs);
     if (!at) return item;
     return { ...item, done: true, doneAt: at, doneBy: 'landed' as const };
   });

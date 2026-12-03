@@ -4,13 +4,14 @@ import { fetchBranchPrs } from './github.ts';
 describe('batched PR head lookup', () => {
   it('scopes matching to both the branch name and the head repository', async () => {
     const updatedAt = '2026-12-01T10:00:00Z';
+    const headSha = '0123456789abcdef0123456789abcdef01234567';
     const node = (number: number, headRepo: string, headRefName: string) => ({
       number, url: `https://github.com/upstream/shop/pull/${number}`, title: `Outcome for ${headRepo} (${number})`, state: 'OPEN',
       isDraft: true, headRefName, headRepository: { nameWithOwner: headRepo }, updatedAt, mergedAt: null, closedAt: null,
     });
     const run = vi.fn(async () => JSON.stringify({ data: { repository: {
       open0: { nodes: [node(2610, 'someone-else/shop', 'cez/new-view'), node(2616, 'contributor/shop', 'cez/new-view')] },
-      ended0: { nodes: [{ ...node(2000, 'contributor/shop', 'cez/new-view'), state: 'MERGED', mergedAt: updatedAt }] },
+      ended0: { nodes: [{ ...node(2000, 'contributor/shop', 'cez/new-view'), state: 'MERGED', mergedAt: updatedAt, headRefOid: headSha }] },
       open1: { nodes: [node(2616, 'contributor/shop', 'cez/new-view')] },
       ended1: { nodes: [] },
     } } }));
@@ -18,9 +19,10 @@ describe('batched PR head lookup', () => {
     const result = await fetchBranchPrs(run, repo, 'Contributor/Shop', ['cez/new-view', 'cez/old']);
     expect(run).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('headRefName: "cez/new-view"'), repo);
     expect(run).toHaveBeenCalledWith(expect.stringContaining('number url title state'), repo);
+    expect(run).toHaveBeenCalledWith(expect.stringContaining('headRefName headRefOid'), repo);
     expect(result.get('cez/new-view')).toEqual([
       expect.objectContaining({ number: 2616, title: 'Outcome for contributor/shop (2616)', status: 'draft', updatedAt }),
-      expect.objectContaining({ number: 2000, title: 'Outcome for contributor/shop (2000)', status: 'merged', endedAt: updatedAt }),
+      expect.objectContaining({ number: 2000, title: 'Outcome for contributor/shop (2000)', status: 'merged', endedAt: updatedAt, headSha }),
     ]);
     expect(result.get('cez/old')).toEqual([]);
   });

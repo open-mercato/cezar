@@ -147,18 +147,125 @@ describe('childLandedInParent against a real repository', () => {
     const goal = {
       id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
       createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
-      checklist: { mine: [item('done-child', 'child'), item('running-child', 'running'), item('lead-item', 'lead')] },
+      checklist: { mine: [
+        item('done-child', 'child'), item('running-child', 'running'), item('lead-item', 'lead'),
+        item('no-op', 'idle'), item('reopened', 'child', { reopened: true }),
+      ] },
     } satisfies Goal;
     const runs = new Map([[
       'p1',
       new Map<string, RunRecord>([
         ['lead', lead],
-        ['child', child('child', { status: 'done' })],
+        ['child', child('child', { status: 'done', titleSummary: 'verifying pr ui' })],
         ['running', child('running', { branch: 'cez/child' })],
+        ['idle', child('idle', {
+          status: 'done',
+          dispatch: { rootRunId: 'lead', parentRunId: 'lead', report: { status: 'done', result: 'Done', evidence: [], side_effects: [], errors: [], suggestions: [] } },
+        })],
       ]),
     ]]);
     const found = await detectFixedItems(goal, runs, () => repo);
     expect(found).toEqual([{ itemId: 'done-child', runId: 'child', sha: git('rev-parse', 'cez/lead') }]);
+  });
+
+  it('keeps already-linked verification and read-only children open, even with landed evidence', async () => {
+    git('checkout', '-q', 'cez/child');
+    commitFile('source.ts');
+    git('checkout', '-q', 'cez/lead');
+    git('merge', '-q', '--no-ff', '-m', 'merge child', 'cez/child');
+    const at = lead.createdAt;
+    const fixedIn = { at, sha: git('rev-parse', 'HEAD') };
+    const parentLink = { rootRunId: 'lead', parentRunId: 'lead' };
+    const completed = { branch: 'cez/child', title: 'Update the source', status: 'done' } as const;
+    const runs = [
+      lead,
+      child('review', { ...completed, dispatch: { ...parentLink, kind: 'review' } }),
+      child('verify', { ...completed, dispatch: { ...parentLink, verification: true } }),
+      child('ask', { ...completed, readOnly: true }),
+      child('check', { ...completed, workflowDef: { name: 'quality-gate', source: 'file', steps: [{ id: 'check', command: 'true' }] } }),
+      child('tools', { ...completed, workflowDef: { name: '(planned)', source: 'built-in', steps: [{ id: 'task', allowedTools: ['Read', 'Grep'], prompt: '{{task}}' }] } }),
+      child('verdict', { ...completed, dispatch: { ...parentLink, report: { status: 'done', result: 'Looks good', verdict: 'approve', evidence: [], side_effects: [], errors: [], suggestions: [] } } }),
+    ];
+    const manual = [
+      item('user', 'verify', { done: true, doneBy: 'user', fixedIn }),
+      item('manager', 'review', { done: true, doneBy: 'manager' }),
+    ];
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: at, updatedAt: at,
+      checklist: { mine: [
+        ...runs.slice(1).map((run) => item(run.id, run.id)),
+        item('stamped', 'ask', { fixedIn }),
+        item('old-done', 'review', { done: true, doneBy: 'landed', doneAt: at }),
+        ...manual,
+      ] },
+    } satisfies Goal;
+    const byProject = new Map([['p1', new Map(runs.map((run) => [run.id, run]))]]);
+    expect(await detectFixedItems(goal, byProject, () => repo)).toEqual([]);
+    const mine = withLandedChecklist(goal, byProject).checklist?.mine ?? [];
+    expect(mine.filter(({ done }) => done).map(({ id, doneBy }) => [id, doneBy])).toEqual([['user', 'user'], ['manager', 'manager']]);
+    expect(itemWorkOf(mine.find(({ id }) => id === 'stamped')!, byProject).state).toBe('finished');
+  });
+
+  it.each(['empty', 'test-only', 'already-on-parent', 'merge-discarded'] as const)('rejects landed-looking %s changes', async (scenario) => {
+    git('checkout', '-q', 'cez/child');
+    if (scenario === 'empty') git('commit', '-q', '--allow-empty', '-m', 'done');
+    if (scenario === 'test-only') commitFile('source.test.ts');
+    if (scenario === 'merge-discarded') commitFile('source.ts');
+    git('checkout', '-q', 'cez/lead');
+    if (scenario === 'already-on-parent') {
+      commitFile('unrelated.ts');
+      git('checkout', '-q', 'cez/child');
+      git('merge', '-q', '--ff-only', 'cez/lead');
+    } else {
+      git('merge', '-q', '--no-ff', ...(scenario === 'merge-discarded' ? ['-s', 'ours'] : []), '-m', 'merge child', 'cez/child');
+    }
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead')).toEqual({ landed: false });
+  });
+
+  it('uses the verified merged PR head and ignores work committed after that head', async () => {
+    const fork = git('rev-parse', 'cez/lead');
+    git('checkout', '-q', 'cez/child');
+    commitFile('source.ts');
+    const head = git('rev-parse', 'HEAD');
+    const worker = child('child', { status: 'done', titleSummary: 'verifying pr ui' });
+    const runs = new Map([['p1', new Map([[lead.id, lead], [worker.id, worker]])]]);
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: lead.createdAt, updatedAt: lead.createdAt,
+      checklist: { mine: [item('badge', worker.id)] },
+    } satisfies Goal;
+    const at = new Date().toISOString();
+    const pr = { number: 8, url: 'https://github.com/o/r/pull/8', status: 'merged', checkedAt: 1, updatedAt: at, endedAt: at } as const;
+    const detect = (headSha?: string) => {
+      const context: GoalPrContext = new Map([['p1', { root: repo, prs: new Map([['cez/child', [{ ...pr, ...(headSha ? { headSha } : {}) }]]]) }]]);
+      return detectFixedItems(goal, runs, () => repo, undefined, context);
+    };
+    expect(await detect()).toEqual([]);
+    expect(await detect(fork)).toEqual([]);
+    expect(await detect(head)).toEqual([{ itemId: 'badge', runId: worker.id, at }]);
+  });
+
+  it('keeps equivalent work attributable after rebasing the child', async () => {
+    git('checkout', '-q', 'cez/child');
+    commitFile('source.ts');
+    git('checkout', '-q', 'cez/lead');
+    commitFile('parent.ts');
+    git('checkout', '-q', 'cez/child');
+    git('rebase', '-q', 'cez/lead');
+    const head = git('rev-parse', 'HEAD');
+    git('checkout', '-q', 'cez/lead');
+    git('merge', '-q', '--ff-only', 'cez/child');
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead')).toEqual({ landed: true, sha: head });
+  });
+
+  it('does not attribute commits already on a branch when the run started', async () => {
+    git('checkout', '-q', 'cez/child');
+    commitFile('preexisting.ts');
+    git('checkout', '-q', 'cez/lead');
+    git('merge', '-q', '--ff-only', 'cez/child');
+    const startedLater = new Date(Date.now() + 10_000).toISOString();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', undefined, undefined, startedLater)).toEqual({ landed: false });
   });
 
   it.each([

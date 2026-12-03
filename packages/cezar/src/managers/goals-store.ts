@@ -123,12 +123,18 @@ function sameGoal(a: Goal, b: Goal): boolean {
 function withStoredMine(next: GoalChecklist, stored: GoalChecklist | undefined): GoalChecklist {
   const { mine, ...rest } = next;
   if (mine === undefined) return stored?.mine ? { ...rest, mine: stored.mine } : rest;
+  const previous = new Map(stored?.mine?.map((item) => [item.id, item]));
   return {
     ...rest,
-    mine: mine.map((item) => {
-      if (item.doneBy !== 'landed') return item;
+    mine: mine.map(({ fixedIn: _incoming, ...item }) => {
+      // Landing evidence is server-written and only survives while the worker is the same.
+      const saved = previous.get(item.id);
+      const sameWorker = item.task && saved?.task?.projectId === item.task.projectId && saved.task.runId === item.task.runId;
+      const fixedIn = sameWorker && !item.reopened && saved.fixedIn;
+      const proof = fixedIn ? { fixedIn } : {};
+      if (item.doneBy !== 'landed') return { ...item, ...proof };
       const { doneAt: _doneAt, doneBy: _doneBy, ...open } = item;
-      return { ...open, done: false };
+      return { ...open, ...proof, done: false };
     }),
   };
 }
@@ -589,7 +595,7 @@ export class GoalsStore {
           ...(task ? { task } : {}),
           ...(keepFixed ? { fixedIn } : {}),
           ...(done
-            ? input.done === true && !current.done
+            ? input.done === true && (!current.done || current.doneBy === 'landed')
               ? { doneAt: at, doneBy: input.by ?? 'user' }
               : { ...(current.doneAt ? { doneAt: current.doneAt } : {}), ...(current.doneBy ? { doneBy: current.doneBy } : {}) }
             : {}),
@@ -608,17 +614,17 @@ export class GoalsStore {
    * Records that an item's dispatched child landed in its parent's branch (`goal-items.ts`).
    * Idempotent; skipped once the item was reopened, relinked or already carries a `fixedIn`.
    */
-  markItemFixed(managerId: string, goalId: string, itemId: string, fixedIn: { sha?: string; at: string }, runId: string): boolean {
+  markItemFixed(managerId: string, goalId: string, itemId: string, fixedIn: { sha?: string; at: string }, runId: string, updatedAt = fixedIn.at): boolean {
     let marked = false;
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
         if (goal.id !== goalId) return goal;
         const mine = goal.checklist?.mine ?? [];
         const current = mine.find((item) => item.id === itemId);
-        if (!current || current.fixedIn || current.reopened || current.task?.runId !== runId) return goal;
+        if (!current || current.done || current.fixedIn || current.reopened || current.task?.runId !== runId) return goal;
         marked = true;
         const item: GoalChecklistUserItem = { ...current, fixedIn: { ...(fixedIn.sha ? { sha: fixedIn.sha } : {}), at: fixedIn.at } };
-        return { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt: fixedIn.at };
+        return { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt };
       }),
     );
     return marked;

@@ -62,6 +62,10 @@ function makeRun(over: Partial<RunRecord> = {}): RunRecord {
   } as RunRecord;
 }
 
+function makeFixRun(over: Partial<RunRecord> = {}): RunRecord {
+  return makeRun({ title: 'Fix checkout', workflow: 'quick-task', ...over });
+}
+
 describe('routine read model & goal projections', () => {
   let dataDir: string;
 
@@ -381,7 +385,7 @@ describe('a checklist item ticks itself when its task lands', () => {
         ],
       },
     } satisfies Goal;
-    const runs = new Map([['p1', new Map([['run-1', makeRun({ landing: { status: 'landed', at: '2026-12-01T09:40:00.000Z' } })], ['run-2', makeRun({ id: 'run-2', status: 'running' })]])]]);
+    const runs = new Map([['p1', new Map([['run-1', makeFixRun({ landing: { status: 'landed', at: '2026-12-01T09:40:00.000Z' } })], ['run-2', makeFixRun({ id: 'run-2', status: 'running' })]])]]);
     const mine = withLandedChecklist(goal, runs).checklist?.mine ?? [];
     expect(mine.map((item) => [item.id, item.done, item.doneBy])).toEqual([
       ['item-a', true, 'landed'],
@@ -395,10 +399,10 @@ describe('a checklist item ticks itself when its task lands', () => {
 describe('a child-linked item follows the child, not the lead', () => {
   it('keeps saved ticks, respects reopen, and accepts an explicit in-place landing', () => {
     const at = '2026-12-01T12:00:00.000Z';
-    const parent = makeRun({ id: 'lead', status: 'running', pullRequestUrl: 'https://github.com/o/r/pull/7' });
+    const parent = makeFixRun({ id: 'lead', status: 'running', pullRequestUrl: 'https://github.com/o/r/pull/7' });
     const dispatch = { rootRunId: parent.id, parentRunId: parent.id };
-    const child = makeRun({ id: 'child', dispatch });
-    const landed = makeRun({ id: 'landed', status: 'waiting', dispatch, landing: { status: 'landed', at } });
+    const child = makeFixRun({ id: 'child', dispatch });
+    const landed = makeFixRun({ id: 'landed', status: 'waiting', dispatch, landing: { status: 'landed', at, sha: 'abc1234', files: ['src/fix.ts'] } });
     const runs = new Map([['p1', new Map([parent, child, landed].map((r) => [r.id, r]))]]);
     const entry = (id: string, runId: string, fields: Partial<GoalChecklistUserItem> = {}): GoalChecklistUserItem => ({
       id, title: id, done: false, task: { projectId: 'p1', runId }, ...fields,
@@ -434,9 +438,9 @@ describe('a child-linked item follows the child, not the lead', () => {
     } satisfies Goal;
     const tree = { rootRunId: 'lead', parentRunId: 'lead' };
     const runs = new Map([['p1', new Map([
-      ['lead', makeRun({ id: 'lead' })],
-      ['c1', makeRun({ id: 'c1', status: 'running', dispatch: tree } as Partial<RunRecord>)],
-      ['c2', makeRun({ id: 'c2', dispatch: tree } as Partial<RunRecord>)],
+      ['lead', makeFixRun({ id: 'lead' })],
+      ['c1', makeFixRun({ id: 'c1', status: 'running', dispatch: tree })],
+      ['c2', makeFixRun({ id: 'c2', dispatch: tree })],
     ])]]);
     const mine = withLandedChecklist(goal, runs).checklist!.mine!;
     expect(mine.map((item) => [item.id, item.done])).toEqual([['child-running', false], ['child-done', false], ['child-fixed', true]]);
