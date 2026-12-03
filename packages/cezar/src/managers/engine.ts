@@ -139,7 +139,7 @@ import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
 import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
-import { chatPrompt, followupPrompt, goalChatPrompt, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
+import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
@@ -387,7 +387,12 @@ const connectedTo = (manager: Manager, projectId: string): boolean =>
 const floorAt = (manager: Manager, iso: string | undefined): number =>
   Math.max(msOf(iso ?? manager.createdAt), manager.activeSince ? msOf(manager.activeSince) : 0);
 
-const jobDueAt = (manager: Manager, job: ManagerJob): number => floorAt(manager, job.lastRunAt) + job.everyMinutes * 60_000;
+/** A job that never ran is due at once, but a reactivation still holds it back one interval (spec 2026-11-19). */
+const jobDueAt = (manager: Manager, job: ManagerJob): number => {
+  const every = job.everyMinutes * 60_000;
+  if (job.lastRunAt !== undefined) return floorAt(manager, job.lastRunAt) + every;
+  return Math.max(msOf(manager.createdAt), manager.activeSince ? msOf(manager.activeSince) + every : 0);
+};
 
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
@@ -395,8 +400,8 @@ type QueueItem =
   | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[] }
   | { kind: 'watch'; forced: boolean }
   | { kind: 'job'; jobId: string }
-  /** Acts on followed-task events; reads them from state under the lease, so they coalesce. */
-  | { kind: 'followup' }
+  /** Acts on followed-task events; reads them from state under the lease, so they coalesce. `goalId`: that goal's thread. */
+  | { kind: 'followup'; goalId?: string }
   /** The chat a usage limit cut off; read from state under the lease, so only one cockpit replays it. */
   | { kind: 'resume' };
 
@@ -405,6 +410,8 @@ interface ActiveTurn {
   kind: ManagerTurnKind;
   /** When set, this chat turn belongs to a goal thread and never writes to the Classic manager chat. */
   goalId?: string;
+  /** The saved job this turn runs: a Run now for it is refused meanwhile. */
+  jobId?: string;
   /** Screenshots the user sent with this message, for the model to see. */
   images?: ContentBlock[];
   /** The user messages this chat turn answers, oldest first: `fromMessage: 'last'` is the newest. */
@@ -1218,8 +1225,10 @@ export class ManagerEngine {
         ? {
             jobs: input.jobs.map((job): ManagerJob => {
               const jobId = job.id ?? randomUUID();
-              // Counted from the save, as an approved job is: a new one must not fire on the next tick.
-              return { ...job, id: jobId, lastRunAt: previousJobs.get(jobId)?.lastRunAt ?? this.iso() };
+              // `lastRunAt` is the engine's, never the form's: a saved job keeps it, a new one has none and runs on the next tick.
+              const { lastRunAt: _lastRunAt, ...input } = job as ManagerJob;
+              const lastRunAt = previousJobs.get(jobId)?.lastRunAt;
+              return { ...input, id: jobId, ...(lastRunAt !== undefined ? { lastRunAt } : {}) };
             }),
           }
         : {}),
@@ -1708,7 +1717,8 @@ export class ManagerEngine {
     const turn: ActiveTurn = {
       // A follow-up acts like a chat turn, in the chat's session: it may start and steer tasks.
       kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
-      ...(item.kind === 'chat' && item.goalId ? { goalId: item.goalId } : {}),
+      ...((item.kind === 'chat' || item.kind === 'followup') && item.goalId ? { goalId: item.goalId } : {}),
+      ...(item.kind === 'job' ? { jobId: item.jobId } : {}),
       started: false,
       stopped: false,
       ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
@@ -1785,19 +1795,34 @@ export class ManagerEngine {
         return;
       }
       // Only the session the user talks to needs them, and only a turn that landed has heard them.
-      // Task events still owed a follow-up ride along: the user asking first answers them too.
-      const { notes, followups } = store.state(id);
+      // Task events still owed a follow-up ride along: the user asking first answers them too. A goal's stay for its thread.
+      const notes = store.state(id).notes;
+      const followups = this.followupsFor(id, undefined);
       turn.sourceTasks = [...item.messageIds.flatMap((messageId) => store.message(id, messageId)?.sourceTasks ?? []), ...taskSources([item.text, ...notes, ...followups.map((entry) => entry.line)].join('\n'))];
       const heard = (await this.visibleTurn(id, manager, chatPrompt(item.text, notes, item.paths, item.messageIds, followups.map((entry) => entry.line), this.openCards(id, turn)), 'chat', turn, undefined, item)) === 'heard';
       if (heard) this.consumeNotes(id, notes, followups);
       return;
     }
     if (item.kind === 'followup') {
-      const { notes, followups, resume } = store.state(id);
+      const { resume } = store.state(id);
+      const goal = item.goalId ? this.deps.goalsStore?.get(id, item.goalId) : undefined;
+      // Its goal went away meanwhile: those events now belong to the main chat's follow-up.
+      if (item.goalId && !goal) {
+        this.enqueueFollowups(id);
+        return;
+      }
+      const notes = goal ? [] : store.state(id).notes;
+      const followups = this.followupsFor(id, item.goalId);
       // Nothing left (a chat took them up), or a usage limit holds: `tick` brings it back after.
       if (followups.length === 0 || (resume && msOf(resume.at) > this.now())) return;
-      turn.sourceTasks = taskSources(followups.map((entry) => entry.line).join('\n'));
-      const outcome = await this.visibleTurn(id, manager, followupPrompt(followups.map((entry) => entry.line), notes, this.openCards(id, turn)), 'chat', turn);
+      const lines = followups.map((entry) => entry.line);
+      turn.sourceTasks = taskSources(lines.join('\n'));
+      // A goal's task answers in that goal's thread, where the manager said what it would do next (#2616).
+      const prompt = goal
+        ? goalChatPrompt(await this.withLandedItems(manager, goal), goalFollowupText(lines))
+        : followupPrompt(lines, notes, this.openCards(id, turn));
+      if (goal) turn.goalId = goal.id;
+      const outcome = await this.visibleTurn(id, manager, prompt, 'chat', turn);
       if (outcome === 'heard') this.consumeNotes(id, notes, followups);
       // Failed: no retry that could bill in a loop; the next chat hears them instead.
       else if (outcome === 'failed' && store.get(id)) {
@@ -1819,12 +1844,19 @@ export class ManagerEngine {
       jobs: current.jobs.map((candidate) => (candidate.id === job.id ? { ...candidate, lastRunAt } : candidate)),
     }));
     turn.sourceTasks = taskSources(job.prompt);
+    // A goal's routine runs in that goal's thread: its tasks file under the goal, and their follow-ups come back there.
+    const goal = this.goalOfJob(id, job.id);
+    if (goal) turn.goalId = goal;
     const outcome = await this.visibleTurn(id, manager, jobPrompt(job.name, job.prompt, this.openCards(id)), 'job', turn, job.name);
     // Due again, so it runs as soon as the limit lifts.
     if (outcome === 'limited') {
       store.update(id, (current) => ({
         ...current,
-        jobs: current.jobs.map((candidate) => (candidate.id === job.id ? { ...candidate, lastRunAt: job.lastRunAt } : candidate)),
+        jobs: current.jobs.map((candidate) => {
+          if (candidate.id !== job.id) return candidate;
+          const { lastRunAt: _ran, ...rest } = candidate;
+          return job.lastRunAt !== undefined ? { ...rest, lastRunAt: job.lastRunAt } : rest;
+        }),
       }));
     }
   }
@@ -2614,6 +2646,7 @@ export class ManagerEngine {
     // A manager and a task answering each other is one turn per round: past the bound, the user decides.
     const now = this.now();
     const recent = (store.state(id).follows[follow]?.turns ?? []).filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
+    const goalId = this.goalOfTask(id, projectId, root ? [run.id, root.id] : [run.id]);
     if (recent.length >= FOLLOWUP_TURNS_PER_TASK) {
       this.addNote(id, `Task update, posted to the chat by cezar (no follow-up turn: this task already had ${FOLLOWUP_TURNS_PER_TASK} follow-ups within the hour): ${line}`);
       return true;
@@ -2621,7 +2654,7 @@ export class ManagerEngine {
     store.updateState(id, (current) => ({
       ...current,
       follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], turns: [...recent, this.iso()] } } : current.follows,
-      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup }].slice(-PENDING_FOLLOWUP_LIMIT),
+      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goalId ? { goalId } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
     return true;
@@ -2633,11 +2666,42 @@ export class ManagerEngine {
     const timer = setTimeout(() => {
       this.followupTimers.delete(id);
       const runtime = this.runtime(id);
-      if (runtime.deleted || !this.deps.store.get(id) || runtime.queue.some((item) => item.kind === 'followup')) return;
-      this.enqueue(id, { kind: 'followup' });
+      if (runtime.deleted || !this.deps.store.get(id)) return;
+      this.enqueueFollowups(id);
     }, delay);
     timer.unref?.();
     this.followupTimers.set(id, timer);
+  }
+
+  /** One follow-up turn per thread owed one: the main chat, and each goal whose tasks reported. */
+  private enqueueFollowups(id: string): void {
+    const runtime = this.runtime(id);
+    const threads = new Set(this.deps.store.state(id).followups.map((entry) => this.followupGoal(id, entry)));
+    for (const goalId of threads) {
+      if (runtime.queue.some((item) => item.kind === 'followup' && item.goalId === goalId)) continue;
+      this.enqueue(id, goalId ? { kind: 'followup', goalId } : { kind: 'followup' });
+    }
+  }
+
+  /** The goal thread an event is owed to; a goal deleted since leaves it to the main chat. */
+  private followupGoal(id: string, entry: PendingFollowup): string | undefined {
+    return entry.goalId && this.deps.goalsStore?.get(id, entry.goalId) ? entry.goalId : undefined;
+  }
+
+  private followupsFor(id: string, goalId: string | undefined): PendingFollowup[] {
+    return this.deps.store.state(id).followups.filter((entry) => this.followupGoal(id, entry) === goalId);
+  }
+
+  /** The open goal a saved job is a routine of, if any. */
+  private goalOfJob(id: string, jobId: string): string | undefined {
+    return this.deps.goalsStore?.list(id).find((goal) => goal.status !== 'done'
+      && goal.routineRefs.some((ref) => ref.kind === 'manager-job' && ref.jobId === jobId))?.id;
+  }
+
+  /** The open goal that tracks this task (or the dispatch root it runs under), if any. */
+  private goalOfTask(id: string, projectId: string, runIds: string[]): string | undefined {
+    const tracks = (goal: Goal) => goal.status !== 'done' && goal.taskRefs.some((ref) => ref.projectId === projectId && runIds.includes(ref.runId));
+    return this.deps.goalsStore?.list(id).find(tracks)?.id;
   }
 
   /** Delayed, then skipped if the chat was read meanwhile: an open tab needs no interruption. */
@@ -3193,7 +3257,7 @@ export class ManagerEngine {
       }
       const state = this.deps.store.state(manager.id);
       // Held by a usage limit until now: the turn they were owed.
-      if (resume && state.followups.length > 0) this.enqueue(manager.id, { kind: 'followup' });
+      if (resume && state.followups.length > 0) this.enqueueFollowups(manager.id);
       if (this.watchTimerEnabled(manager) && this.checkDueAt(manager, state) <= now) {
         this.enqueue(manager.id, { kind: 'watch', forced: false });
       }
@@ -5001,6 +5065,21 @@ export class ManagerEngine {
   jobsChanged(id: string): void {
     this.reschedule();
     this.emitChange(id);
+  }
+
+  /**
+   * Run now (`cez manager job run`, the routine's button): the scheduler's own queue item, so the same
+   * prompt, goal thread, report and `lastRunAt` stamp. One at a time: running is refused, queued is a no-op.
+   */
+  async runJob(id: string, jobId: string): Promise<{ ok: true } | ManagerRefusal> {
+    const scope = await this.toolScope(id, undefined, true);
+    if ('error' in scope) return scope;
+    if (scope.manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    if (!scope.manager.jobs.some((job) => job.id === jobId)) return { error: 'job not found', status: 404 };
+    const runtime = this.runtime(id);
+    if (runtime.active?.jobId === jobId) return { error: 'this job is already running', status: 409 };
+    if (!runtime.queue.some((item) => item.kind === 'job' && item.jobId === jobId)) this.enqueue(id, { kind: 'job', jobId });
+    return { ok: true as const };
   }
 
   async removeJob(id: string, jobId: string): Promise<{ ok: true } | ManagerRefusal> {
