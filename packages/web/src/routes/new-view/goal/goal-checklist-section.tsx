@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, ChevronRightIcon, PlusIcon, XIcon } from 'lucide-react'
+import { CheckIcon, ChevronRightIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -17,6 +17,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { goalPath } from '../paths'
 import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
+import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { GoalItemTasks } from './goal-item-tasks'
 import type { GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
@@ -187,74 +188,6 @@ export function ItemStatusDetail({ item, pr, worker, scope, tasks }: { item: Wha
   )
 }
 
-function SidebarItem({ item, expanded, onExpand, onToggle, onDismiss, detail, onStartGap, startingGap }: {
-  item: WhatsLeftItem
-  expanded: boolean
-  onExpand: () => void
-  onToggle: () => void
-  onDismiss: () => void
-  detail: ReactNode
-  onStartGap?: (() => void) | undefined
-  startingGap: boolean
-}) {
-  return (
-    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} className={cn('group rounded-lg', expanded && 'bg-muted/50')}>
-      <div className="flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted">
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={item.done}
-          aria-label={item.done ? `Mark ${item.title} not done` : `Mark ${item.title} done`}
-          onClick={onToggle}
-          className={cn(
-            'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border transition-colors',
-            item.done ? 'border-success-strong bg-success-strong text-background' : 'border-border bg-background hover:border-foreground/50',
-          )}
-        >
-          {item.done ? <CheckIcon className="size-3" aria-hidden="true" /> : null}
-        </button>
-        <button
-          type="button"
-          aria-expanded={expanded}
-          data-slot="checklist-item-expand"
-          onClick={onExpand}
-          title={item.title}
-          className={cn(
-            'min-w-0 flex-1 text-left text-ui text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
-            expanded ? 'break-words' : 'truncate',
-            item.done && 'text-muted-foreground line-through',
-          )}
-        >
-          {item.title}
-        </button>
-        <button
-          type="button"
-          aria-label={`Dismiss ${item.title}`}
-          onClick={onDismiss}
-          className="flex size-5 shrink-0 items-center justify-center rounded text-soft-foreground opacity-0 group-hover:opacity-60 hover:bg-muted hover:text-foreground hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-60"
-        >
-          <XIcon className="size-3" aria-hidden="true" />
-        </button>
-      </div>
-      {expanded ? (
-        <div data-slot="checklist-item-detail" className="flex flex-col gap-1 pr-2 pb-2 pl-8">
-          {detail}
-          {item.href ? (
-            <Link to={item.href} className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">
-              Open
-            </Link>
-          ) : null}
-          {onStartGap && !item.done ? (
-            <Button type="button" variant="outline" size="sm" disabled={startingGap} data-slot={`whats-left-start-${item.gapId}`} onClick={onStartGap} className="h-6 self-start px-2 text-label">
-              {startingGap ? 'Starting…' : 'Start task'}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
 /**
  * The sidebar lists open checklist items. The goal's Done view lists the completed items
  * with the same row actions.
@@ -299,7 +232,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     const open = expanded.has(item.id)
     const detail = open ? (renderItemDetail ? renderItemDetail(item) : <ItemStatusDetail item={item} {...checklist.linksOf(item)} scope={scope} tasks={view.tasks} />) : null
     return (
-      <SidebarItem
+      <ChecklistSidebarItem
         key={item.id}
         item={item}
         expanded={open}
@@ -322,7 +255,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   if (mode === 'done') {
     return (
-      <section aria-label="Done checklist items" data-slot="goal-checklist-done-list" className="flex flex-col gap-1">
+      <section aria-label="Done checklist items" data-slot="goal-checklist-done-list" className="flex flex-col gap-1.5">
         {doneItems.length
           ? doneItems.map(row)
           : <p className="px-2 py-1 text-meta text-muted-foreground">No completed checklist items.</p>}
@@ -347,7 +280,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         <p className="px-2 py-1 text-meta text-muted-foreground">Nothing on the checklist yet.</p>
       ) : null}
       {openItems.length ? (
-        <div className="flex flex-col gap-0.5" data-slot="whats-left-open">
+        <div className="flex flex-col gap-1.5" data-slot="whats-left-open">
           {openItems.map(row)}
         </div>
       ) : null}
