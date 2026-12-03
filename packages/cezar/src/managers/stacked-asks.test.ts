@@ -52,6 +52,12 @@ describe('a reply stored with a stacked CEZ:ASK line (seq 1003)', () => {
     expect(withStackedAsks(broken, new Set())).toBe(broken);
   });
 
+  it('leaves a reply that only mentions CEZ:ASK inside a line alone', () => {
+    const line = stored.text.slice(stored.text.indexOf('CEZ:ASK'));
+    const prose: Assistant = { ...stored, text: `It wrote ${line}` };
+    expect(withStackedAsks(prose, new Set())).toBe(prose);
+  });
+
   it('leaves a streaming reply alone', () => {
     const streaming: Assistant = { ...stored, streaming: true };
     expect(withStackedAsks(streaming, new Set())).toBe(streaming);

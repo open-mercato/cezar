@@ -537,8 +537,13 @@ async function respond(userText, imageCount) {
   // raw JSON. It must now render as exactly one card, and a dispatched child
   // parking on it must still write a run record its index parser can read.
   // `mock:ask-prose` → `CEZ:ASK {…}` mentioned mid-sentence: prose, not a card, so no refusal note.
+  // `mock:ask-stack` → two valid cards with a broken line between them: one merged card, one note.
+  const stackCard = (id, question) =>
+    'CEZ:ASK ' + JSON.stringify({ id, questions: [{ header: id, question, options: [{ label: 'Yes' }, { label: 'No' }] }] });
   const askMarker = userText.includes('mock:ask-prose')
     ? '\n\nLast time I wrote CEZ:ASK {"questions":[]} by mistake; nothing to ask now.'
+    : userText.includes('mock:ask-stack')
+    ? `\n\n${stackCard('scope', 'Ship the scope fix? It says CEZ:ASK in passing.')}\nCEZ:ASK {broken\n${stackCard('docs', 'Update the docs too?')}`
     : userText.includes('mock:ask-many')
     ? '\n\nCEZ:ASK ' +
       JSON.stringify({

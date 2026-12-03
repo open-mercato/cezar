@@ -90,6 +90,10 @@ describe('managerSystemPrompt and publishing questions', () => {
     expect(prompt).toContain('ask again with CEZ:ASK on the SAME card id with the new "preview"');
     expect(prompt).toContain('change only what was asked');
   });
+
+  it('keeps separate cards together at the end, each on its own line', () => {
+    expect(managerSystemPrompt(manager(''), [])).toContain('Separate cards (different ids or subjects) each take their own CEZ:ASK line, all together at the very end of the reply, with no text between or after them.');
+  });
 });
 
 describe('goal checklist items', () => {

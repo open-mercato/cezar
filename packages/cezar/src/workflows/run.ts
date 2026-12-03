@@ -19,11 +19,10 @@ import { assertCezarHomeWriteIsSandboxed, cezarHomeDir, cezBinPath } from '../pa
 import { basename, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import {
   parseAskCloseMarkers,
-  parseAskMarker,
   parseAskMarkerResult,
-  askMarkerAttempted,
+  mergeAskRequests,
+  splitAskMarkers,
   stripAskCloseMarkers,
-  stripAskMarker,
   type AskMarkerParseResult,
   type AskRequest,
 } from '../core/ask.ts';
@@ -525,15 +524,27 @@ type AskTurnOutcome = {
  * is interactive); when false there is no marker to look for. */
 function resolveAskTurn(turnText: string, enabled: boolean): AskTurnOutcome {
   if (!enabled) return { ask: null, notes: [] };
-  const markerText = turnEndMarkerText(turnText);
-  const result = parseAskMarkerResult(markerText);
+  // Every stacked card, not just the last: a run raises one card, so their questions merge.
+  // `splitAskMarkers` reports a refusal only for a card the turn ended on (#2586).
+  const { results } = splitAskMarkers(turnEndMarkerText(turnText));
   const notes: AskTurnOutcome['notes'] = [];
-  // Only a card the turn ended on was refused; `CEZ:ASK` mentioned in prose is not one (#2586).
-  const rejection = askMarkerAttempted(markerText) ? askMarkerRejection(result) : undefined;
-  if (rejection) notes.push({ message: rejection, tone: 'danger' });
-  const recovery = askMarkerRecovery(result);
-  if (recovery) notes.push({ message: recovery, tone: 'danger' });
-  return { ask: result.kind === 'valid' ? result.request : null, notes };
+  for (const result of results) {
+    const rejection = askMarkerRejection(result);
+    if (rejection) notes.push({ message: rejection, tone: 'danger' });
+    const recovery = askMarkerRecovery(result);
+    if (recovery) notes.push({ message: recovery, tone: 'danger' });
+  }
+  return { ask: mergeAskRequests(validAsks(results)), notes };
+}
+const validAsks = (results: readonly AskMarkerParseResult[]): AskRequest[] =>
+  results.flatMap((result) => (result.kind === 'valid' ? [result.request] : []));
+/** The one card a turn's stacked `CEZ:ASK` lines raise, or `null` when none is valid. */
+function turnAskCard(markerText: string): AskRequest | null {
+  return mergeAskRequests(validAsks(splitAskMarkers(markerText).results));
+}
+/** A text event without its `CEZ:ASK` lines, every stacked one (review of #2616). */
+function stripAskMarkers(text: string): string {
+  return splitAskMarkers(text).text;
 }
 /**
  * Did this turn end WITHOUT any explicit cezar marker (#955)? The precondition for the
@@ -556,8 +567,8 @@ function markerlessTurn(turnText: string): boolean {
   // `parseAskMarkerResult`, not `ASK_MARKER_RE`: the strict regex only matches a marker whose
   // payload is a complete `{…}`, so `CEZ:ASK not-json` — a question the user still needs to
   // see — would read as ordinary prose and authorize a continuation. The parser's looser
-  // `none` test is the right question here, and its known over-reach (an earlier PROSE mention
-  // of the keyword also counts as spoken) errs towards parking, which is today's behavior.
+  // `none` test is the right question here, and its known over-reach (an earlier prose line
+  // that OPENS with the keyword also counts as spoken) errs towards parking.
   return parseAskMarkerResult(markerText).kind === 'none';
 }
 /** Periodic "cezar autosave" commit in the task worktree (spec 006). */
@@ -3581,7 +3592,7 @@ export class RunManager {
    */
   private deliverOwnInbox(runId: string, state: ActiveRun, stepId: string, turnText: string): boolean {
     if (!state.autonomous || state.cancelled || !state.session?.open) return false;
-    if (parseAskMarker(turnEndMarkerText(turnText)) !== null) return false;
+    if (turnAskCard(turnEndMarkerText(turnText)) !== null) return false;
     // Same budget split as `tryAutonomousNudge` (spec 2026-09-10-dispatch, A15): while the run
     // supervises progressing children a re-prompt spends the supervised ceiling, not the
     // unattended one.
@@ -6912,7 +6923,7 @@ export class RunManager {
         // `CEZ:TITLE=` lines, so running it first lets the two trailing-marker strippers see a
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
-        const text = stripAskMarker(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text)))));
+        const text = stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text)))));
         if (text) this.store.appendEvent(runId, { type: 'text', text, stepId });
         return;
       }
@@ -9599,7 +9610,7 @@ export class RunManager {
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
         const text = stripVerdictMarker(
-          stripAskMarker(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text))))),
+          stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text))))),
         );
         if (text) emit({ type: 'text', text, stepId: step.id });
         return;
@@ -11231,7 +11242,7 @@ export class RunManager {
       message: `autonomous — continuing without pausing (${this.spendContinue(state, supervising)})`,
     });
     // The nudge deliberately outranks a valid `CEZ:ASK` while budget remains — but
-    // `stripAskMarker` has already removed the question from the turn's visible text, and
+    // `stripAskMarkers` has already removed the question from the turn's visible text, and
     // `resolveAskTurn` only produces notes for a MALFORMED marker. Without this the question
     // an agent actually asked leaves no trace anywhere in the transcript, so whoever opens the
     // run after it parks at the cap cannot see that one was ever asked.

@@ -7,8 +7,11 @@ import {
   ASK_MAX_QUESTIONS,
   ASK_QUESTION_MAX,
   askMarkerAttempted,
+  ASK_MAX_CARDS,
   askVisibleText,
   describeAskIssues,
+  hasAskMarkerLine,
+  mergeAskRequests,
   parseAskMarker,
   parseAskMarkerResult,
   parseAskRequest,
@@ -381,8 +384,9 @@ describe('marker anchoring (last occurrence, trailing control lines)', () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
-  it('still diagnoses prose that trails the keyword as invalid-json', () => {
-    expect(parseAskMarkerResult('I might use CEZ:ASK later on.').kind).toBe('invalid-json');
+  it('reads a keyword inside a line as prose, and one that opens a line as a broken marker', () => {
+    expect(parseAskMarkerResult('I might use CEZ:ASK later on.').kind).toBe('none');
+    expect(parseAskMarkerResult('Done.\nCEZ:ASK later on.').kind).toBe('invalid-json');
   });
 });
 
@@ -424,10 +428,12 @@ describe('a long manager question', () => {
   });
 
   it('leaves a prose mention followed by non-object JSON as written', () => {
-    for (const text of ['It emitted CEZ:ASK "card"', 'Asked CEZ:ASK 2', 'CEZ:ASK null']) {
-      expect(parseAskMarkerResult(text).kind).toBe('invalid-json');
+    for (const text of ['It emitted CEZ:ASK "card"', 'Asked CEZ:ASK 2']) {
+      expect(parseAskMarkerResult(text).kind).toBe('none');
       expect(stripAskMarker(text)).toBe(text);
     }
+    expect(parseAskMarkerResult('CEZ:ASK null').kind).toBe('invalid-json');
+    expect(stripAskMarker('CEZ:ASK null')).toBe('CEZ:ASK null');
     expect(askMarkerAttempted('It emitted CEZ:ASK "card"')).toBe(false);
     expect(askMarkerAttempted('Asked CEZ:ASK 2')).toBe(false);
     // A broken marker line the turn ends on is still a card attempt (the compaction case, #955).
@@ -678,7 +684,7 @@ describe('PR 5700: stacked cards and a preview with an empty body', () => {
 
   it('salvages a preview field by field and item by item', () => {
     expect(salvagePreview({ summary: 'S', body: '', recommendation: { state: 'lgtm', reason: 'Fine.' }, items: [{ body: '' }, { body: 'Keep', line: -1, severity: 'a-very-long-severity-label-here' }] }))
-      .toEqual({ summary: 'S', recommendation: { reason: 'Fine.' }, items: [{ body: 'Keep', severity: 'a-very-long-severity-lab' }] });
+      .toEqual({ summary: 'S', recommendation: { reason: 'Fine.' }, items: [{ id: '2', body: 'Keep', severity: 'a-very-long-severity-lab' }] });
     expect(salvagePreview({ body: '' })).toBeUndefined();
     expect(salvagePreview('nope')).toBeUndefined();
   });
@@ -689,5 +695,88 @@ describe('PR 5700: stacked cards and a preview with an empty body', () => {
     const broken = 'Pick.\nCEZ:ASK {"questions": [}';
     expect(splitAskMarkers(broken)).toMatchObject({ text: broken, results: [{ kind: 'invalid-json' }] });
     expect(splitAskMarkers('No card here.')).toEqual({ text: 'No card here.', results: [] });
+  });
+});
+
+describe('review of #2616: stacked card parsing', () => {
+  const card = (id: string, question = `Question ${id}?`) =>
+    `CEZ:ASK ${JSON.stringify({ id, questions: [{ header: id.slice(0, 12), question, options: [{ label: 'yes' }, { label: 'no' }] }] })}`;
+  const ids = (results: ReturnType<typeof splitAskMarkers>['results']) =>
+    results.map((result) => (result.kind === 'valid' ? result.request.id : result.kind));
+
+  it('keeps reading the cards above a broken middle line, which stays as written', () => {
+    const turn = ['Two questions.', card('a'), 'CEZ:ASK {"questions": [}', card('c')].join('\n');
+    const { text, results } = splitAskMarkers(turn);
+    expect(ids(results)).toEqual(['a', 'invalid-json', 'c']);
+    expect(text).toBe('Two questions.\nCEZ:ASK {"questions": [}');
+  });
+
+  it('splits a card that sits on its own line with prose after it, once the turn ended on a card', () => {
+    const turn = ['Intro.', card('a'), 'Some prose between.', card('c')].join('\n');
+    const { text, results } = splitAskMarkers(turn);
+    expect(ids(results)).toEqual(['a', 'c']);
+    expect(text).toBe('Intro.\n\nSome prose between.');
+    // A turn that ends on prose still has no card (#2586).
+    expect(splitAskMarkers([card('a'), 'Thanks!'].join('\n')).results).toEqual([]);
+    // A card line with prose after its JSON on the same line is not a card.
+    const inline = [`${card('a')} is how I ask.`, card('c')].join('\n');
+    expect(ids(splitAskMarkers(inline).results)).toEqual(['c']);
+  });
+
+  it('refuses the cards past ASK_MAX_CARDS as prose instead of leaving their JSON', () => {
+    const cards = Array.from({ length: ASK_MAX_CARDS + 2 }, (_, index) => card(`k${index}`));
+    const { text, results } = splitAskMarkers(cards.join('\n'));
+    expect(results).toHaveLength(ASK_MAX_CARDS + 2);
+    expect(results.slice(0, 2).map((result) => result.kind)).toEqual(['invalid-structure', 'invalid-structure']);
+    expect(describeAskIssues(results[0]!)).toContain(`at most ${ASK_MAX_CARDS} cards`);
+    expect(results.slice(2).every((result) => result.kind === 'valid')).toBe(true);
+    expect(text).not.toContain('CEZ:ASK');
+    expect(text).toContain('Question k0?');
+  });
+
+  it('anchors only on a CEZ:ASK that opens a line, never one inside a question text', () => {
+    const inner = card('a', 'Should the agent reply with CEZ:ASK {"questions":[]} here?');
+    expect(parseAskMarkerResult(`Pick.\n${inner}`)).toMatchObject({ kind: 'valid', request: { id: 'a' } });
+    expect(splitAskMarkers([inner, card('b')].join('\n')).results.map((result) => result.kind)).toEqual(['valid', 'valid']);
+    expect(askMarkerAttempted(`Pick.\n${inner}`)).toBe(true);
+    expect(stripAskMarker(`Pick.\n${inner}`)).toBe('Pick.');
+    expect(hasAskMarkerLine('Use CEZ:ASK {} for questions.')).toBe(false);
+    expect(hasAskMarkerLine('Use it.\n  CEZ:ASK {}')).toBe(true);
+  });
+});
+
+describe('review of #2616: preview item ids', () => {
+  it('pins each item to its position in the agent list when an earlier item is dropped', () => {
+    const preview = salvagePreview({ items: [{ body: 'One' }, { body: '' }, { body: 'Three' }, { id: 'x', body: 'Four' }] });
+    expect(preview?.items).toEqual([{ body: 'One' }, { id: '3', body: 'Three' }, { id: 'x', body: 'Four' }]);
+  });
+
+  it('replaces only a colliding id, never every id', () => {
+    const preview = salvagePreview({ items: [{ id: 'a', body: 'One' }, { id: 'a', body: 'Two' }, { id: 'b', body: 'Three' }] });
+    expect(preview?.items).toEqual([{ id: 'a', body: 'One' }, { id: '2', body: 'Two' }, { id: 'b', body: 'Three' }]);
+  });
+
+  it('never hands a position that an explicit id already holds', () => {
+    const preview = salvagePreview({ items: [{ id: '2', body: 'One' }, { body: 'Two' }, { id: '2', body: 'Three' }] });
+    const got = preview?.items?.map((item) => item.id);
+    expect(got).toEqual(['2', '2-2', '3']);
+  });
+});
+
+describe('mergeAskRequests (a task run raises one card)', () => {
+  const one = (id: string, questions: AskQuestion[], extra: Partial<AskRequest> = {}): AskRequest => ({ id, questions, ...extra });
+
+  it('keeps every question of every card, the last card naming the merged one', () => {
+    const merged = mergeAskRequests([one('a', [question(1), { ...question(2), id: 'scope' }]), one('b', [{ ...question(3), id: 'scope' }, question(1)])]);
+    expect(merged?.id).toBe('b');
+    expect(merged?.questions.map((q) => q.question)).toEqual(['Question 1?', 'Question 2?', 'Question 3?']);
+    expect(merged?.questions.map((q) => q.id)).toEqual([undefined, 'scope', undefined]);
+    expect(parseAskRequest(merged)).not.toBeNull();
+  });
+
+  it('returns the lone card untouched, and null for none', () => {
+    const lone = one('a', [question(1)]);
+    expect(mergeAskRequests([lone])).toBe(lone);
+    expect(mergeAskRequests([])).toBeNull();
   });
 });

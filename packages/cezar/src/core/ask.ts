@@ -185,13 +185,27 @@ export const ASK_MARKER_RE = /CEZ:ASK[ \t]+(\{[\s\S]*\})\s*$/;
  * as invalid JSON — observed on live unit runs, where the refusal was fatal. The candidate is
  * looser than the strict `*_MARKER_RE` shapes on purpose, so diagnostics can still distinguish a
  * malformed trailing marker from ordinary prose.
+ *
+ * Only a keyword that OPENS a line counts: a card whose own question text says `CEZ:ASK ` used to
+ * anchor the parse inside its JSON and lose the whole card (review of #2616).
  */
-function lastMarkerCandidate(turnText: string, keyword: string): string | null {
-  const re = new RegExp(`${keyword}[ \\t]+`, 'g');
+function lastMarkerCandidate(turnText: string): string | null {
+  const last = lastMarkerLine(turnText);
+  return last ? turnText.slice(last.index + last[0].length) : null;
+}
+
+/** A `CEZ:ASK ` that opens a line (indentation allowed): the only shape that can become a card. */
+const ASK_LINE_RE = /^[ \t]*CEZ:ASK[ \t]+/gm;
+
+/** Does the text hold a line that opens with `CEZ:ASK `? */
+export function hasAskMarkerLine(text: string): boolean {
+  return lastMarkerLine(text) !== null;
+}
+
+function lastMarkerLine(text: string): RegExpExecArray | null {
   let last: RegExpExecArray | null = null;
-  for (const match of turnText.matchAll(re)) last = match;
-  if (!last) return null;
-  return turnText.slice(last.index + last[0].length);
+  for (const match of text.matchAll(ASK_LINE_RE)) last = match;
+  return last;
 }
 
 /**
@@ -225,10 +239,8 @@ function trimTrailingControlMarkers(candidate: string): string {
  * payload, #936, may end short of the closers this module appended). The twin of
  * `lastMarkerCandidate`: an earlier prose mention of the keyword survives the strip.
  */
-function stripLastMarker(text: string, keyword: string): string {
-  const re = new RegExp(`${keyword}[ \\t]+`, 'g');
-  let last: RegExpExecArray | null = null;
-  for (const match of text.matchAll(re)) last = match;
+function stripLastMarker(text: string): string {
+  const last = lastMarkerLine(text);
   if (!last) return text;
   return text.slice(0, last.index).replace(/\s+$/, '');
 }
@@ -260,17 +272,47 @@ export function salvagePreview(value: unknown): QuestionPreview | undefined {
     kept.recommendation = { reason: value.recommendation.reason.trim().slice(0, 800) };
   }
   if (Array.isArray(value.items)) {
-    const items = value.items.flatMap((item) => {
-      const one = salvageItem(item);
-      return one ? [one] : [];
-    }).slice(0, QUESTION_PREVIEW_ITEMS_MAX);
-    // Duplicate ids fall back to positions rather than losing every item.
-    const ids = items.map((item, index) => item.id ?? String(index + 1));
-    const unique = new Set(ids).size === ids.length ? items : items.map(({ id: _id, ...rest }) => rest);
-    if (unique.length > 0) kept.items = unique;
+    const items = pinItemIds(value.items.map((item) => salvageItem(item)));
+    if (items.length > 0) kept.items = items;
   }
   const result = questionPreviewSchema.safeParse(kept);
   return result.success && Object.keys(result.data).length > 0 ? result.data : undefined;
+}
+
+/**
+ * Salvaged items with every id pinned to the item's position in the AGENT's list, before a broken
+ * item drops out: "Post items: 2" must name the agent's own item 2, not whatever slid into that slot.
+ * Only an id that collides is replaced; the rest keep theirs.
+ */
+function pinItemIds(salvaged: ReadonlyArray<QuestionPreviewItem | undefined>): QuestionPreviewItem[] {
+  const explicit = new Set<string>();
+  const firstOwner = new Map<string, number>();
+  salvaged.forEach((item, index) => {
+    if (item?.id === undefined) return;
+    explicit.add(item.id);
+    if (!firstOwner.has(item.id)) firstOwner.set(item.id, index);
+  });
+  const used = new Set<string>(explicit);
+  const pinned: QuestionPreviewItem[] = [];
+  salvaged.forEach((item, index) => {
+    if (!item || pinned.length >= QUESTION_PREVIEW_ITEMS_MAX) return;
+    if (item.id !== undefined && firstOwner.get(item.id) === index) {
+      pinned.push(item);
+      return;
+    }
+    // Nothing dropped above it and its position is free: the position already is its id.
+    if (item.id === undefined && pinned.length === index && !used.has(String(index + 1))) {
+      used.add(String(index + 1));
+      pinned.push(item);
+      return;
+    }
+    // No id, or a duplicate of an earlier one: its position, unless an explicit id already took it.
+    let id = String(index + 1);
+    for (let n = 2; used.has(id); n += 1) id = `${index + 1}-${n}`;
+    used.add(id);
+    pinned.push({ ...item, id });
+  });
+  return pinned;
 }
 
 function salvageItem(value: unknown): QuestionPreviewItem | undefined {
@@ -412,12 +454,8 @@ function issuesOf(error: z.ZodError): AskParseIssue[] {
  */
 export function askMarkerAttempted(turnText: string): boolean {
   const text = turnText.trimEnd();
-  const re = /CEZ:ASK[ \t]+/g;
-  let last: RegExpExecArray | null = null;
-  for (const match of text.matchAll(re)) last = match;
+  const last = lastMarkerLine(text);
   if (!last) return false;
-  const lineStart = text.lastIndexOf('\n', last.index - 1) + 1;
-  if (text.slice(lineStart, last.index).trim() !== '') return false;
   const payload = trimTrailingControlMarkers(text.slice(last.index + last[0].length)).trimStart();
   // `CEZ:ASK not-json` as the turn's last line is a broken card, not prose.
   if (!payload.startsWith('{')) return !payload.includes('\n');
@@ -450,7 +488,7 @@ export function parseAskMarkerResult(turnText: string): AskMarkerParseResult {
 /** The parse result plus what `stripAskMarker` needs: the parsed payload and any clipped question texts. */
 function parseMarker(turnText: string): { result: AskMarkerParseResult; raw?: unknown; clipped: string[] } {
   const clipped: string[] = [];
-  const candidate = lastMarkerCandidate(turnText.trimEnd(), 'CEZ:ASK');
+  const candidate = lastMarkerCandidate(turnText.trimEnd());
   if (candidate === null) return { result: { kind: 'none' }, clipped };
   const payload = trimTrailingControlMarkers(candidate);
   let raw: unknown;
@@ -545,7 +583,7 @@ export function stripAskMarker(text: string): string {
   if (result.kind === 'none' || result.kind === 'invalid-json') return text;
   // A refused payload the turn did not end on is a prose mention: left as written.
   if (result.kind === 'invalid-structure' && !askMarkerAttempted(text)) return text;
-  const before = stripLastMarker(text, 'CEZ:ASK');
+  const before = stripLastMarker(text);
   const after = result.kind === 'valid' ? clipped.join('\n\n') : askFallbackProse(raw);
   return [before, after].filter(Boolean).join('\n\n');
 }
@@ -553,32 +591,106 @@ export function stripAskMarker(text: string): string {
 /** How many stacked `CEZ:ASK` lines one reply may turn into cards. */
 export const ASK_MAX_CARDS = 10;
 
+/** Marker lines one split reads at all; past them the text stays as written (bounds the scan). */
+const ASK_MAX_MARKER_LINES = ASK_MAX_CARDS * 5;
+
+/**
+ * A card that sits on its own line with prose after it, in a stack the turn ended on: the card
+ * text and that prose. `undefined` when the last marker line is not one whole JSON object.
+ */
+function ownLineCard(text: string): { card: string; after: string } | undefined {
+  const last = lastMarkerLine(text);
+  if (!last) return undefined;
+  const start = last.index + last[0].length;
+  if (text[start] !== '{') return undefined;
+  const end = objectEnd(text.slice(start));
+  if (end === undefined) return undefined;
+  const lineEnd = text.indexOf('\n', start + end);
+  if (text.slice(start + end, lineEnd < 0 ? text.length : lineEnd).trim() !== '') return undefined;
+  return { card: text.slice(0, start + end), after: text.slice(start + end).trim() };
+}
+
 /**
  * Every card a turn ends on, oldest first, and the text without them (PR 5700: a manager reply
  * carried two `CEZ:ASK` lines; only the last became a card and the first stayed raw JSON). Each
  * result is read like `stripAskMarker` reads its one: a valid card leaves only its clipped question
  * texts, a refused one its prose, and a payload that is not JSON at all stays as written, for the
- * cockpit to fold behind "View source".
+ * cockpit to fold behind "View source" — and the cards above it are still read.
+ *
+ * Once the turn ended on a card, an earlier card on its own line may have prose after it, and a
+ * card past `ASK_MAX_CARDS` is refused as prose rather than left as JSON (review of #2616).
  */
 export function splitAskMarkers(turnText: string): { text: string; results: AskMarkerParseResult[] } {
   let rest = turnText;
-  const found: Array<{ result: AskMarkerParseResult; tail: string }> = [];
-  while (found.length < ASK_MAX_CARDS) {
-    const { result, raw, clipped } = parseMarker(rest);
+  // `verbatim`: the tail is the original text from `rest`'s end, separator included.
+  const found: Array<{ result: AskMarkerParseResult; tail: string; verbatim?: boolean }> = [];
+  for (let lines = 0; lines < ASK_MAX_MARKER_LINES; lines += 1) {
+    let { result, raw, clipped } = parseMarker(rest);
+    if (result.kind === 'none') break;
+    let source = rest;
+    let after = '';
     // A refused payload the turn did not end on is a prose mention, as in `stripAskMarker`.
-    if (result.kind === 'none' || (result.kind !== 'valid' && !askMarkerAttempted(rest))) break;
-    if (result.kind === 'invalid-json') {
-      // Nothing in it reads safely: it stays where it was, and nothing above it is a card's tail.
-      found.unshift({ result, tail: '' });
-      break;
+    if (result.kind !== 'valid' && !askMarkerAttempted(rest)) {
+      const own = found.length > 0 ? ownLineCard(rest) : undefined;
+      if (!own) break;
+      ({ result, raw, clipped } = parseMarker(own.card));
+      source = own.card;
+      after = own.after;
     }
-    const before = stripLastMarker(rest, 'CEZ:ASK');
-    found.unshift({ result, tail: result.kind === 'valid' ? clipped.join('\n\n') : askFallbackProse(raw) });
+    const before = stripLastMarker(source);
+    if (result.kind === 'invalid-json') {
+      // Nothing in it reads safely: it stays where it was, as written.
+      found.unshift({ result, tail: rest.slice(before.length), verbatim: true });
+    } else if (found.filter((entry) => !entry.verbatim).length >= ASK_MAX_CARDS) {
+      const tooMany: AskMarkerParseResult = {
+        kind: 'invalid-structure',
+        issues: [{ code: 'too_big', path: [], message: `one reply may stack at most ${ASK_MAX_CARDS} cards` }],
+      };
+      found.unshift({ result: tooMany, tail: [askFallbackProse(raw), after].filter(Boolean).join('\n\n') });
+    } else {
+      const shown = result.kind === 'valid' ? clipped.join('\n\n') : askFallbackProse(raw);
+      found.unshift({ result, tail: [shown, after].filter(Boolean).join('\n\n') });
+    }
     rest = before;
   }
+  let text = rest;
+  for (const entry of found) {
+    text = entry.verbatim ? text + entry.tail : [text, entry.tail].filter(Boolean).join('\n\n');
+  }
+  return { text, results: found.map((entry) => entry.result) };
+}
+
+/**
+ * The stacked cards of one task turn as the ONE card a run can raise: every valid card's
+ * questions in order (a repeated question text once), up to `ASK_MAX_QUESTIONS`. The last card's
+ * `id`, `about` and `preview` win, the preview from the last card that has one. `null` for none.
+ */
+export function mergeAskRequests(requests: readonly AskRequest[]): AskRequest | null {
+  if (requests.length <= 1) return requests[0] ?? null;
+  const questions: AskQuestion[] = [];
+  const texts = new Set<string>();
+  const ids = new Set<string>();
+  for (const request of requests) {
+    for (const question of request.questions) {
+      if (texts.has(question.question) || questions.length >= ASK_MAX_QUESTIONS) continue;
+      texts.add(question.question);
+      // Two cards may both name a question `scope`: the second answers by position instead.
+      if (question.id !== undefined && ids.has(question.id)) {
+        const { id: _id, ...rest } = question;
+        questions.push(rest);
+        continue;
+      }
+      if (question.id !== undefined) ids.add(question.id);
+      questions.push(question);
+    }
+  }
+  const last = requests.at(-1)!;
+  const preview = [...requests].reverse().find((request) => request.preview)?.preview;
   return {
-    text: [rest, ...found.map((entry) => entry.tail)].filter(Boolean).join('\n\n'),
-    results: found.map((entry) => entry.result),
+    ...(last.id ? { id: last.id } : {}),
+    ...(last.about ? { about: last.about } : {}),
+    ...(preview ? { preview } : {}),
+    questions,
   };
 }
 

@@ -1,10 +1,7 @@
 import type { ManagerMessage } from '@open-mercato/cezar-contract';
-import { splitAskMarkers } from '../core/ask.ts';
+import { hasAskMarkerLine, splitAskMarkers } from '../core/ask.ts';
 
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
-
-/** A `CEZ:ASK` that opens a line: the only shape `splitAskMarkers` can turn into a card. */
-const ASK_LINE = /(?:^|\n)[ \t]*CEZ:ASK[ \t]/;
 
 /** Every card id a chat already shows as a real card. */
 export function shownAskIds(messages: readonly ManagerMessage[]): Set<string> {
@@ -19,7 +16,7 @@ export function shownAskIds(messages: readonly ManagerMessage[]): Set<string> {
  * closed, read-only card, unless a card with its id is already shown. Display only; never persisted.
  */
 export function withStackedAsks<T extends ManagerMessage>(message: T, shownIds: ReadonlySet<string>): T {
-  if (message.kind !== 'assistant' || message.streaming || !ASK_LINE.test(message.text)) return message;
+  if (message.kind !== 'assistant' || message.streaming || !hasAskMarkerLine(message.text)) return message;
   const { text, results } = splitAskMarkers(message.text);
   const asks = results.flatMap((result) => (result.kind === 'valid' ? [result.request] : []));
   // Nothing valid: the line stays, for the cockpit's "View source" row.
