@@ -65,7 +65,7 @@ describe('Codex app-server transport', () => {
     }
   });
 
-  it('grants the selected key to the provider launch only', () => {
+  it('grants the selected key to the provider and disables shell snapshots for that launch', () => {
     vi.stubEnv('CEZ_DISCLAIM_EXEC', undefined);
     vi.stubEnv(ENDPOINT_KEY, 'fixture-inherited');
     spawnMock.mockReturnValue(fakeChild().child);
@@ -80,6 +80,7 @@ describe('Codex app-server transport', () => {
     const [, args, options] = spawnMock.mock.calls[0]!;
     const flags = args.flatMap((arg, index) => arg === '-c' ? [args[index + 1]!] : []);
     expect(parse(flags.join('\n'))).toMatchObject({
+      features: { shell_snapshot: false, shell_snapshot_v2: false },
       model_providers: { 'cezar-endpoint': { base_url: endpoint, env_key: ENDPOINT_KEY } },
     });
     expect(options.env).toMatchObject({ [ENDPOINT_KEY]: 'fixture-selected', CODEX_HOME: '/fixture/codex', CEZ_TASK_ID: 'ordinary-task' });
