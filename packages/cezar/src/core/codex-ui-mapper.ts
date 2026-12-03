@@ -36,6 +36,7 @@ import type {
   UiReasoningItem,
   UiToolItem,
 } from './ui-events.ts';
+import { stringifyToolPayload } from './agent-runner.ts';
 import { toolDisplay } from './tool-display.ts';
 import { unwrapJsonErrorEnvelope } from './agent-errors.ts';
 
@@ -151,7 +152,7 @@ export function codexSessionStarted(threadId: string, state: CodexUiMapperState,
 }
 
 /** Fold one parsed JSON-RPC frame into v2 events. Never throws. */
-export function mapCodexNotification(frame: unknown, state: CodexUiMapperState): CodexUiMapping {
+export function mapCodexNotification(frame: unknown, state: CodexUiMapperState, stringify = stringifyToolPayload): CodexUiMapping {
   if (!isRecord(frame) || typeof frame.method !== 'string') return { events: [], state };
   // Server requests are answered by CodexSession, not the notification mapper.
   if (frame.id !== undefined) return { events: [], state };
@@ -170,9 +171,9 @@ export function mapCodexNotification(frame: unknown, state: CodexUiMapperState):
     case 'turn/plan/updated':
       return mapTurnPlanUpdated(params, state);
     case 'item/started':
-      return mapItemLifecycle(params, state, 'item.started');
+      return mapItemLifecycle(params, state, 'item.started', stringify);
     case 'item/updated':
-      return mapItemLifecycle(params, state, 'item.updated');
+      return mapItemLifecycle(params, state, 'item.updated', stringify);
     // `contextCompaction` arrives here like any other tool item and is mapped like any
     // other tool item — a `tool`/`other` row titled "Compacted context" (`tool-display.ts`).
     // Deliberately unchanged by #955: the v2 vocabulary is a protected contract
@@ -181,7 +182,7 @@ export function mapCodexNotification(frame: unknown, state: CodexUiMapperState):
     // instead (`codex-app-server-runner.ts`), which is additive and leaves every v2
     // consumer, and every old recording, reading exactly what it read before.
     case 'item/completed':
-      return mapItemLifecycle(params, state, 'item.completed');
+      return mapItemLifecycle(params, state, 'item.completed', stringify);
     case 'item/agentMessage/delta':
       return mapDelta(params, state, 'text');
     case 'item/reasoning/textDelta':
@@ -372,6 +373,7 @@ function mapItemLifecycle(
   params: Record<string, unknown>,
   state: CodexUiMapperState,
   eventType: ItemEventType,
+  stringify: typeof stringifyToolPayload,
 ): CodexUiMapping {
   const raw = isRecord(params.item) ? params.item : undefined;
   if (!raw || typeof raw.type !== 'string') return { events: [], state };
@@ -426,7 +428,7 @@ function mapItemLifecycle(
       ? messageItem(raw, id)
       : type === 'reasoning'
         ? reasoningItem(raw, id, state)
-        : toolItem(raw, id, type, eventType, state);
+        : toolItem(raw, id, type, eventType, state, stringify);
   if (type === 'collabAgentToolCall' || type === 'collabToolCall') {
     return mapCollabToolCall(raw, id, eventType, state);
   }
@@ -699,6 +701,7 @@ function toolItem(
   type: string,
   eventType: ItemEventType,
   state: CodexUiMapperState,
+  stringify: typeof stringifyToolPayload,
 ): UiToolItem {
   const status = toolStatus(raw, eventType);
   let item: UiToolItem;
@@ -744,7 +747,7 @@ function toolItem(
       if (raw.arguments !== undefined) item.input = raw.arguments;
       const result = raw.result;
       if (typeof result === 'string') item.output = result;
-      else if (result !== undefined) item.output = safeStringify(result);
+      else if (result !== undefined) item.output = stringify(result);
       break;
     }
     case 'webSearch': {
@@ -933,12 +936,4 @@ function errorMessage(error: unknown): string | undefined {
   if (typeof error === 'string') return str(error);
   if (isRecord(error)) return str(error.message);
   return undefined;
-}
-
-function safeStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }

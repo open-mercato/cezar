@@ -301,6 +301,14 @@ export interface AgentRunResult {
   sessionId?: string;
 }
 
+export function stringifyToolPayload(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
 export interface SessionOptions {
   /** Close the session shortly after the first turn ends (single-turn
    *  behavior, used for non-interactive workflow steps). Interactive
@@ -310,6 +318,9 @@ export interface SessionOptions {
    *  ALONGSIDE the v1 `AgentEvent`s (additive — v1 keeps flowing unchanged).
    *  RunManager consumption lands in R2 step 2.1. */
   onUiEvent?: (event: UiEvent) => void;
+  /** Format opaque tool data before it becomes display text. Managed sessions
+   *  use this boundary to redact raw keys and values before JSON escaping. */
+  stringifyToolPayload?: typeof stringifyToolPayload;
   /** Can a human answer a backend permission prompt right now? Read when one arrives, so an
    *  Autonomous toggle mid-run counts. Absent = nobody can: the runner answers it itself (#2042). */
   canAskPermission?: () => boolean;

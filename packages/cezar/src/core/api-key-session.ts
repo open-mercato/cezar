@@ -1,7 +1,14 @@
 import { StreamRedaction } from '../runs/stream-redaction.ts';
 import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE } from './api-key-endpoint.ts';
-import type { AgentBackend, AgentEvent, AgentRunResult, AgentRunSpec, SessionOptions } from './agent-runner.ts';
-import { redactAgentEvent, redactAgentResult, redactSecrets } from './secret-redaction.ts';
+import {
+  stringifyToolPayload,
+  type AgentBackend,
+  type AgentEvent,
+  type AgentRunResult,
+  type AgentRunSpec,
+  type SessionOptions,
+} from './agent-runner.ts';
+import { redactAgentEvent, redactAgentResult, redactDeep, redactSecrets } from './secret-redaction.ts';
 import type { UiEvent } from './ui-events.ts';
 
 const KEY_REJECTED = 'API key endpoint: authentication failed. Replace the API key.';
@@ -74,6 +81,7 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
       if (safe.type === 'usage-status') delete safe.status.limits;
       onEvent?.(safe);
     },
+    stringifyToolPayload: (value: unknown) => stringifyToolPayload(redactDeep(value, values)),
     options: stream ? {
       ...options,
       onUiEvent: (event: UiEvent) => {
