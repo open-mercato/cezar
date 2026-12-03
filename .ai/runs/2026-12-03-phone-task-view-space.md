@@ -20,12 +20,12 @@ Non-goals: the workspace window bar ("Chat ▾") and the multi-window switcher; 
 
 ## Progress
 
-> Convention: `- [ ]` pending, `- [ ]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Header fold on phones
 
-- [ ] 1.1 Fold the header, tabs included, on phones
+- [x] 1.1 Fold the header, tabs included, on phones — 0219b8a82
 
 ### Phase 2: Resting composer on phones
 
-- [ ] 2.1 Rest an idle empty composer on one line
+- [x] 2.1 Rest an idle empty composer on one line — a2bfe4280
