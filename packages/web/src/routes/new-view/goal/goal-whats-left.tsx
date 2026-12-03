@@ -93,7 +93,11 @@ export function deriveItemLinks(
   const pr = new Map<string, ItemPr>()
   const worker = new Map<string, ItemWorker>()
   for (const item of items) {
-    const chosen = item.work?.prs?.find((candidate) => prStatus(candidate) !== 'closed')
+    const candidates = item.work?.prs ?? []
+    const chosen = candidates.find((candidate) => {
+      const status = prStatus(candidate)
+      return status !== 'closed' && status !== 'merged'
+    }) ?? candidates.find((candidate) => prStatus(candidate) === 'merged')
     if (chosen) pr.set(item.id, chosen)
     // A settled item's line names its fix; only live work points at the task doing it.
     if (item.work?.worker && LIVE_WORK.has(item.work.state)) worker.set(item.id, item.work.worker)
@@ -113,8 +117,6 @@ export function deriveItemLinks(
   const workers = split(worker, (value) => `${value.projectId}/${value.runId}`)
   return { headerPrs: prs.header, headerWorkers: workers.header, rowPr: prs.row, rowWorker: workers.row }
 }
-
-const TERMINAL_OK = new Set(['done', 'cancelled', 'closed_after_inactivity'])
 
 const PR_STATUS_SUB: Partial<Record<ReferenceStatus, string>> = {
   ready: 'Ready to merge',
@@ -145,36 +147,22 @@ export function deriveWhatsLeftItems(
   const items: WhatsLeftItem[] = []
 
   // 1. Pull requests (grouped by project#prNumber). A task reached only through an item is that item's line.
-  const groups = groupCodeChanges(tasks.filter((task) => !task.viaItem), mergeLinks)
+  const groups = groupCodeChanges(tasks.filter((task) => !task.viaItem), mergeLinks, prStatuses)
   for (const group of groups) {
     const id = `pr:${group.key}`
     if (dismissed[id]) continue
-    const forgeStatus = prStatuses?.get(group.key)
+    const forgeStatus = group.prStatus
     // A PR closed unmerged is nothing left to do and nothing this goal landed in.
     if (forgeStatus === 'closed') continue
-    const forgeDone = forgeStatus === 'merged'
-    const forgeOpen = forgeStatus !== undefined && !forgeDone
-    const derivedDone = forgeDone || (!forgeOpen && !group.mergeLink && TERMINAL_OK.has(group.state))
-    const done = ticked[id] !== undefined ? ticked[id]! : derivedDone
-    const sub = forgeDone
-      ? PR_STATUS_SUB[forgeStatus] ?? 'Merged'
-      : group.mergeLink
-        ? 'Ready to merge · in the chat'
-        : forgeOpen
-          ? PR_STATUS_SUB[forgeStatus] ?? 'Open pull request'
-          : group.state === 'waiting_on_you'
-            ? 'Waiting on you'
-            : group.state === 'in_progress'
-              ? 'Running'
-              : group.state === 'failed'
-                ? 'Failed'
-                : group.state === 'queued'
-                  ? 'Queued'
-                  : 'Done'
+    const merged = forgeStatus === 'merged'
+    const done = ticked[id] ?? merged
+    const sub = group.mergeLink && (!forgeStatus || forgeStatus === 'ready')
+      ? 'Ready to merge · in the chat'
+      : forgeStatus ? PR_STATUS_SUB[forgeStatus] ?? 'Open pull request' : 'Pull request status unavailable'
     const prLabel = `PR ${group.prNumber}`
     items.push({
       id,
-      title: forgeDone ? `Merged ${prLabel}` : derivedDone ? prLabel : `Merge ${prLabel}`,
+      title: merged ? `Merged ${prLabel}` : `Merge ${prLabel}`,
       sub,
       done,
       href: group.mergeLink ?? taskHref(group.main, scope),

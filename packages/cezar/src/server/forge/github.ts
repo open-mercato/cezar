@@ -463,6 +463,7 @@ const CACHE_MS = 60_000;
  *  the login route the moment `gh` exits 0; the signed-in state is the only thing that moves. */
 export function forgetGithubListCache(): void {
   listCache.clear();
+  branchPrCache.clear();
   enterpriseHostByRoot.clear();
 }
 export const GH_MAX_LIMIT = 1000;
@@ -2188,6 +2189,7 @@ export function __seedRefStatusCacheForTests(
  */
 export function forgetRefStatus(repoRoot: string, number: number): void {
   refStatusCache.delete(refStatusKey(repoRoot, number));
+  forgetBranchPrs(repoRoot);
 }
 
 /**
@@ -2233,6 +2235,17 @@ export function readCachedPrEnds(
     out[number] = { state: resolved.status, ...(resolved.endedAt ? { endedAt: resolved.endedAt } : {}) };
   }
   return out;
+}
+
+/** One already-read PR status and its observation time, for consumers with a second forge source. */
+export function readCachedPrStatus(repoRoot: string, number: number): {
+  status: ReferenceStatus; checkedAt: number; endedAt?: string;
+} | undefined {
+  const hit = refStatusCache.get(refStatusKey(repoRoot, number));
+  const resolved = hit?.resolved;
+  const now = Date.now();
+  if (!hit || resolved?.kind !== 'pr' || now - hit.at >= refStatusTtl(resolved, hit.unknownSince, now)) return undefined;
+  return { status: resolved.status, checkedAt: hit.at, ...(resolved.endedAt ? { endedAt: resolved.endedAt } : {}) };
 }
 
 /** The `#N` in a forge URL — `…/pull/774` → 774. Null when the tail is not a number, so a URL
@@ -2357,6 +2370,123 @@ function refStatusGraphql(repoRoot: string): GraphqlRunner {
       throw err;
     }
   };
+}
+
+const branchPrNodeSchema = z.object({
+  number: z.number().int().positive(),
+  url: z.string(),
+  state: z.enum(['OPEN', 'MERGED', 'CLOSED']),
+  isDraft: z.boolean(),
+  headRefName: z.string(),
+  headRepository: z.object({ nameWithOwner: z.string() }).nullable(),
+  updatedAt: z.string(),
+  mergedAt: z.string().nullable(),
+  closedAt: z.string().nullable(),
+});
+const branchPrPageSchema = z.object({ nodes: z.array(branchPrNodeSchema) });
+
+export interface GithubBranchPr {
+  number: number;
+  url: string;
+  status: 'open' | 'draft' | 'merged' | 'closed';
+  updatedAt: string;
+  checkedAt: number;
+  endedAt?: string;
+}
+
+const branchPrCache = new Map<string, { at: number; prs?: GithubBranchPr[] }>();
+const branchPrKey = (repoRoot: string, branch: string) => `${repoRoot}\0${branch}`;
+
+function forgetBranchPrs(repoRoot: string): void {
+  for (const key of branchPrCache.keys()) {
+    if (key.startsWith(`${repoRoot}\0`)) branchPrCache.delete(key);
+  }
+}
+
+function cachedBranchPrs(repoRoot: string, branch: string) {
+  const hit = branchPrCache.get(branchPrKey(repoRoot, branch));
+  return hit && Date.now() - hit.at < CACHE_MS ? hit : undefined;
+}
+
+/** An empty list means the forge found no PR for this head. An absent entry means unknown. */
+export function readCachedGithubBranchPrs(repoRoot: string, branch: string): GithubBranchPr[] | undefined {
+  return cachedBranchPrs(repoRoot, branch)?.prs;
+}
+
+/** Branch ownership requires the head repository as well as the name. A fork can reuse a name. */
+export async function fetchBranchPrs(
+  runGraphql: GraphqlRunner,
+  repo: { owner: string; name: string },
+  headRepo: string,
+  branches: readonly string[],
+): Promise<Map<string, GithubBranchPr[]>> {
+  const out = new Map<string, GithubBranchPr[]>();
+  for (let start = 0; start < branches.length; start += GH_REF_STATUS_MAX) {
+    const chunk = branches.slice(start, start + GH_REF_STATUS_MAX);
+    const fields = 'number url state isDraft headRefName headRepository { nameWithOwner } updatedAt mergedAt closedAt';
+    const aliases = chunk.map((branch, i) => {
+      const args = `first: 8, headRefName: ${JSON.stringify(branch)}, orderBy: {field: UPDATED_AT, direction: DESC}`;
+      return `open${i}: pullRequests(${args}, states: [OPEN]) { nodes { ${fields} } }
+        ended${i}: pullRequests(${args}, states: [MERGED, CLOSED]) { nodes { ${fields} } }`;
+    }).join('\n');
+    try {
+      const raw = JSON.parse(await runGraphql(
+        `query ($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${aliases} } }`, repo,
+      )) as { data?: { repository?: unknown } };
+      const repository = ghRefStatusSchema.parse(raw?.data?.repository);
+      const checkedAt = Date.now();
+      chunk.forEach((branch, i) => {
+        const open = branchPrPageSchema.safeParse(repository[`open${i}`]);
+        const ended = branchPrPageSchema.safeParse(repository[`ended${i}`]);
+        if (!open.success || !ended.success) return;
+        const matches = [...open.data.nodes, ...ended.data.nodes].filter((pr) =>
+          pr.headRefName === branch && pr.headRepository?.nameWithOwner.toLowerCase() === headRepo.toLowerCase());
+        out.set(branch, matches.map((pr) => {
+          const endedAt = pr.mergedAt ?? pr.closedAt;
+          return {
+            number: pr.number, url: pr.url, updatedAt: pr.updatedAt, checkedAt,
+            status: pr.state === 'OPEN' ? (pr.isDraft ? 'draft' : 'open') : pr.state === 'MERGED' ? 'merged' : 'closed',
+            ...(endedAt ? { endedAt } : {}),
+          };
+        }));
+      });
+    } catch { /* Offline, a missing repo or an unavailable forge leaves these heads unknown. */ }
+  }
+  return out;
+}
+
+/** Fill the branch cache once for the goal's distinct heads, alongside the by-number status cache. */
+export async function fetchGithubBranchPrs(repoRoot: string, branches: readonly string[]): Promise<Map<string, GithubBranchPr[]>> {
+  const wanted = [...new Set(branches)];
+  const misses = wanted.filter((branch) => !cachedBranchPrs(repoRoot, branch));
+  if (misses.length && !githubReadsMocked()) {
+    let results: Map<string, GithubBranchPr[]> | undefined;
+    try {
+      const remotes = await taskRemotes(repoRoot);
+      if (remotes.base && remotes.push) {
+        // `get-url` without --push keeps read-only trial clones' intentionally blocked push URL out.
+        const remote = async (name: string) => {
+          const { stdout } = await exec('git', ['remote', 'get-url', name], { cwd: repoRoot, timeout: 5_000 });
+          return parseRemote(stdout);
+        };
+        const target = await remote(remotes.base);
+        const head = remotes.push === remotes.base ? target : await remote(remotes.push);
+        if (target && head?.host === target.host && isGithubHost(target.host)) {
+          const repo = { owner: target.owner, name: target.repo };
+          results = await fetchBranchPrs(refStatusGraphql(repoRoot), repo, `${head.owner}/${head.repo}`, misses);
+        }
+      }
+    } catch { /* Unknown heads retain the goal's stored PR links. */ }
+    for (const branch of misses) {
+      const prs = results?.get(branch);
+      branchPrCache.set(branchPrKey(repoRoot, branch), { at: Date.now(), ...(prs ? { prs } : {}) });
+    }
+    while (branchPrCache.size > REF_STATUS_CACHE_MAX) branchPrCache.delete(branchPrCache.keys().next().value!);
+  }
+  return new Map(wanted.flatMap((branch) => {
+    const prs = readCachedGithubBranchPrs(repoRoot, branch);
+    return prs ? [[branch, prs] as const] : [];
+  }));
 }
 
 /**
@@ -3722,6 +3852,7 @@ export function peekPrHeadSha(repoRoot: string, number: number): string | null |
 }
 
 export function evictGithubProjectCaches(repoRoot: string): void {
+  forgetBranchPrs(repoRoot);
   prHeadCache.forEach((_value, key) => {
     if (key.startsWith(`${repoRoot}\0`)) prHeadCache.delete(key);
   });

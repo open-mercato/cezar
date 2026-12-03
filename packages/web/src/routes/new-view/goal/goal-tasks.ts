@@ -7,6 +7,7 @@ import type { GoalSummary, GoalTask } from './goal-data'
 
 /** `project#pr`, the key both the rail's groups and the header's checklist use. */
 export const goalPrKey = (task: Pick<GoalTask, 'projectId' | 'prNumber'>) => `${task.projectId}#${task.prNumber}`
+export const isEndedGoalPr = (status: ReferenceStatus | undefined) => status === 'merged' || status === 'closed'
 
 /** The goal's tasks as the page shows them everywhere, and the forge statuses they were read against. */
 export interface GoalTasksView {
@@ -22,9 +23,9 @@ export interface GoalTasksView {
 export function withForgeStates(tasks: readonly GoalTask[], prStatuses: ReadonlyMap<string, ReferenceStatus>): GoalTask[] {
   return tasks.map((task) => {
     if (task.prNumber === undefined) return task
-    const status = prStatuses.get(goalPrKey(task))
-    const ended = status === 'merged' || status === 'closed'
-    return ended && (task.taskState === 'waiting_on_you' || task.taskState === 'failed') ? { ...task, taskState: 'done' } : task
+    const prStatus = task.prStatus === 'merged' ? 'merged' : prStatuses.get(goalPrKey(task)) ?? task.prStatus
+    const taskState = isEndedGoalPr(prStatus) && (task.taskState === 'waiting_on_you' || task.taskState === 'failed') ? 'done' : task.taskState
+    return prStatus && (prStatus !== task.prStatus || taskState !== task.taskState) ? { ...task, prStatus, taskState } : task
   })
 }
 
@@ -34,7 +35,7 @@ export function withForgeStates(tasks: readonly GoalTask[], prStatuses: Readonly
  */
 export function useGoalTasks(tasks: readonly GoalTask[]): GoalTasksView {
   const requests = useMemo(
-    () => tasks.flatMap((task) => (task.prNumber !== undefined ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : [])),
+    () => tasks.flatMap((task) => (task.prNumber !== undefined && task.prStatus !== 'merged' ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : [])),
     [tasks],
   )
   const lookup = useReferenceStatuses(requests)
@@ -43,7 +44,10 @@ export function useGoalTasks(tasks: readonly GoalTask[]): GoalTasksView {
     for (const task of tasks) {
       if (task.prNumber === undefined) continue
       const entry = lookup({ projectId: task.projectId, kind: 'PR', number: task.prNumber })
-      if (entry?.status) map.set(goalPrKey(task), entry.status)
+      const key = goalPrKey(task)
+      if (task.prStatus === 'merged') map.set(key, 'merged')
+      else if (entry?.status && map.get(key) !== 'merged') map.set(key, entry.status)
+      else if (task.prStatus && !map.has(key)) map.set(key, task.prStatus)
     }
     return map
   }, [tasks, lookup])

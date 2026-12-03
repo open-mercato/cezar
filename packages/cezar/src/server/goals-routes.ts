@@ -49,11 +49,12 @@ import {
 import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
 import { detectFixedItems } from '../managers/goal-items.ts';
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
+import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext } from '../managers/goal-prs.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
   buildWorkspaceRoutines,
-  effectiveMergeProposals,
+  goalRunRefs,
   resolveGoalTasks,
   summarizeGoal,
   withLandedChecklist,
@@ -123,9 +124,10 @@ async function withFixedItems(
   sources: readonly ProjectRoutineSource[],
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   at: string,
+  prContext: GoalPrContext,
 ): Promise<Goal> {
   const roots = projectRootsOf(sources);
-  const found = await detectFixedItems(goal, runsByProject, (projectId) => roots.get(projectId));
+  const found = await detectFixedItems(goal, runsByProject, (projectId) => roots.get(projectId), undefined, prContext);
   let marked = false;
   for (const fix of found) {
     marked = goalsStore.markItemFixed(managerId, goal.id, fix.itemId, { ...(fix.sha ? { sha: fix.sha } : {}), at }, fix.runId) || marked;
@@ -182,9 +184,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       .filter((goal) => goal.routineRefs.some((ref) => ref.kind === 'automation'))
       .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.automationReport)),
   ];
-  const effectivePriorityMessages = (manager: Manager, goal: Goal) => effectiveMergeProposals(manager, goal) === 'off'
-    ? []
-    : [...deps.managerStore.messages(manager.id), ...deps.goalsStore.allMessages(manager.id, goal.id)];
+  const summarize = (manager: Manager, goal: Goal, sources: readonly ProjectRoutineSource[], runs = runsMapOf(sources)) =>
+    summarizeGoal(manager, goal, deps.goalsStore, runs, cachedGoalPrContext(projectRootsOf(sources)));
   const sendReceipts = new MessageReceipts<GoalMessageResponse>();
   const reorg =
     deps.reorg ??
@@ -236,14 +237,16 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
   /** The workspace goal a run's dispatch root, or the run itself, is filed under. */
   async function goalOfRun(projectId: string, runId: string): Promise<
     | { error: string; status: 404 }
-    | { manager: Manager; goal: Goal | undefined; caller: RunRecord; rootId: string; runs: ReadonlyMap<string, RunRecord> }
+    | { manager: Manager; goal: Goal | undefined; caller: RunRecord; rootId: string; runs: ReadonlyMap<string, RunRecord>; root: string }
   > {
     let caller: RunRecord | undefined;
     let runs: ReadonlyMap<string, RunRecord> | undefined;
     let firstManager: Manager | undefined;
+    let root: string | undefined;
     for (const manager of deps.managerStore.list()) {
       const source = (await deps.projectSources(manager)).find((entry) => entry.projectId === projectId);
       if (!source) continue;
+      root ??= join(source.dataDir, '..', '..');
       runs ??= new Map(source.runs.map((run) => [run.id, run]));
       caller ??= runs.get(runId);
       if (!caller) return { error: `no task ${runId} in project ${projectId}`, status: 404 };
@@ -252,10 +255,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const goal = deps.goalsStore.list(manager.id).find((entry) =>
         entry.taskRefs.some((ref) => ref.projectId === projectId && (ref.runId === rootId || ref.runId === caller!.id)),
       );
-      if (goal) return { manager, goal, caller, rootId, runs };
+      if (goal) return { manager, goal, caller, rootId, runs, root };
     }
-    if (!caller || !runs || !firstManager) return { error: `no workspace sees project ${projectId}`, status: 404 };
-    return { manager: firstManager, goal: undefined, caller, rootId: caller.dispatch?.rootRunId ?? caller.id, runs };
+    if (!caller || !runs || !firstManager || root === undefined) return { error: `no workspace sees project ${projectId}`, status: 404 };
+    return { manager: firstManager, goal: undefined, caller, rootId: caller.dispatch?.rootRunId ?? caller.id, runs, root };
   }
 
   return new Hono()
@@ -273,7 +276,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         ? {
             goal: { managerId: owner.manager.id, id: owner.goal.id, title: owner.goal.title },
             // As the goal reads elsewhere: an item whose task landed shows ticked.
-            items: withLandedChecklist(owner.goal, new Map([[projectId, owner.runs]])).checklist?.mine ?? [],
+            items: withLandedChecklist(owner.goal, new Map([[projectId, owner.runs]]), cachedGoalPrContext(new Map([[projectId, owner.root]]))).checklist?.mine ?? [],
           }
         : { goal: null, items: [] };
       return c.json(body);
@@ -307,11 +310,12 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
       const sources = await deps.projectSources(manager);
       const runsByProject = runsMapOf(sources);
+      const prContext = cachedGoalPrContext(projectRootsOf(sources));
       const at = iso();
       const stored = await Promise.all(
-        deps.goalsStore.list(manager.id).map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, sources, runsByProject, at)),
+        deps.goalsStore.list(manager.id).map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, sources, runsByProject, at, prContext)),
       );
-      const goals = stored.map((goal) => summarizeGoal(manager, goal, deps.goalsStore, runsByProject));
+      const goals = stored.map((goal) => summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext));
       const body: GoalListResponse = { goals };
       return c.json(body);
     })
@@ -325,7 +329,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const created = deps.goalsStore.create(manager.id, c.req.valid('json'), iso());
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
-          goal: summarizeGoal(manager, created, deps.goalsStore, runsMapOf(sources)),
+          goal: summarize(manager, created, sources),
         };
         return c.json(body, 201);
       },
@@ -338,7 +342,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (!found) return c.json(GOAL_NOT_FOUND, 404);
       const sources = await deps.projectSources(manager);
       const runsByProject = runsMapOf(sources);
-      const goal = await withFixedItems(deps.goalsStore, id, found, sources, runsByProject, iso());
+      const prContext = await loadGoalPrContext(projectRootsOf(sources), runsByProject, goalRunRefs(found));
+      const goal = await withFixedItems(deps.goalsStore, id, found, sources, runsByProject, iso(), prContext);
       const routines = buildWorkspaceRoutines({
         manager,
         goals: deps.goalsStore.list(id),
@@ -347,16 +352,12 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         now: deps.now ? deps.now() : new Date(),
         filterGoalId: goalId,
       });
-      const tasks = resolveGoalTasks(goal, runsByProject);
+      const tasks = resolveGoalTasks(goal, runsByProject, prContext);
       const body: GoalDetailResponse = {
-        goal: summarizeGoal(manager, goal, deps.goalsStore, runsByProject),
+        goal: summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext),
         tasks,
         routines,
-        ...(goal.checklistOrder ? { checklistPriorities: goalChecklistPriorities(goal, runsByProject, {
-          tasks,
-          projectRoots: projectRootsOf(sources),
-          messages: effectivePriorityMessages(manager, goal),
-        }) } : {}),
+        ...(goal.checklistOrder ? { checklistPriorities: goalChecklistPriorities(goal, runsByProject, { tasks, prContext }) } : {}),
       };
       return c.json(body);
     })
@@ -376,7 +377,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (input.settings?.mergeProposals !== undefined) deps.withdrawMergeProposals?.(id);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
-          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+          goal: summarize(manager, updated, sources),
         };
         return c.json(body);
       },
@@ -408,7 +409,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       }
       const sources = await deps.projectSources(manager);
       const body: GoalLifecycleResponse = {
-        goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+        goal: summarize(manager, updated, sources),
         pausedRoutineIds,
       };
       return c.json(body);
@@ -428,8 +429,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const sources = await deps.projectSources(manager);
         const runs = runsMapOf(sources);
         const body: MergeGoalResponse = {
-          merged: summarizeGoal(manager, result.merged, deps.goalsStore, runs),
-          target: summarizeGoal(manager, result.target, deps.goalsStore, runs),
+          merged: summarize(manager, result.merged, sources, runs),
+          target: summarize(manager, result.target, sources, runs),
           movedTasks: result.movedTasks,
           movedRoutines: result.movedRoutines,
         };
@@ -449,7 +450,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!target) return c.json(MANAGER_NOT_FOUND, 404);
         const sources = await deps.projectSources(target);
         const body: MoveGoalResponse = {
-          goal: summarizeGoal(target, outcome.goal, deps.goalsStore, runsMapOf(sources)),
+          goal: summarize(target, outcome.goal, sources),
           fromManagerId: outcome.fromManagerId,
           targetManagerId: outcome.targetManagerId,
           addedProjects: outcome.addedProjects,
@@ -470,7 +471,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
         const body: UndoMoveGoalResponse = {
-          goal: summarizeGoal(manager, outcome.goal, deps.goalsStore, runsMapOf(sources)),
+          goal: summarize(manager, outcome.goal, sources),
           managerId: outcome.managerId,
         };
         return c.json(body);
@@ -488,7 +489,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (!updated) return c.json(GOAL_NOT_FOUND, 404);
       const sources = await deps.projectSources(manager);
       const body: GoalLifecycleResponse = {
-        goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+        goal: summarize(manager, updated, sources),
         pausedRoutineIds,
       };
       return c.json(body);
@@ -517,7 +518,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           .filter((ref) => ref.pausedWithGoal === true)
           .map((ref) => routineIdOf(ref));
         const body: GoalLifecycleResponse = {
-          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+          goal: summarize(manager, updated, sources),
           pausedRoutineIds: remainingPaused,
           resumedRoutineIds,
         };
@@ -537,7 +538,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
-          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+          goal: summarize(manager, updated, sources),
         };
         return c.json(body);
       },
@@ -553,7 +554,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
-          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+          goal: summarize(manager, updated, sources),
         };
         return c.json(body);
       },
@@ -588,7 +589,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const added = deps.goalsStore.addChecklistItem(id, goalId, { ...input, ...(fromMessageId ? { fromMessageId } : {}) }, iso());
         if (!added) return c.json(GOAL_NOT_FOUND, 404);
         if ('error' in added) return c.json({ error: added.error }, added.status);
-        const body: GoalChecklistItemResponse = { goal: summarizeGoal(manager, added.goal, deps.goalsStore, runs), item: added.item };
+        const body: GoalChecklistItemResponse = { goal: summarize(manager, added.goal, sources, runs), item: added.item };
         return c.json(body, 201);
       },
     )
@@ -604,15 +605,15 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
         const runs = runsMapOf(sources);
+      const current = deps.goalsStore.get(id, goalId);
+      const prContext = await loadGoalPrContext(projectRootsOf(sources), runs, current ? goalRunRefs(current) : []);
         const currentRefusal = refuseGoalWrite(c, id);
         if (currentRefusal) return currentRefusal;
         const { order } = c.req.valid('json');
-        const updated = deps.goalsStore.reorderChecklist(id, goalId, order, (goal) => reorderableGoalChecklistIds(goal, runs, {
-          projectRoots: projectRootsOf(sources),
-        }), iso());
+      const updated = deps.goalsStore.reorderChecklist(id, goalId, order, (goal) => reorderableGoalChecklistIds(goal, runs, { prContext }), iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === 'done') return c.json({ error: 'a done goal has no open checklist to reorder' }, 409);
-        const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs) };
+      const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs, prContext) };
         return c.json(body);
       },
     )
@@ -635,11 +636,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
         }
         const stored = deps.goalsStore.get(id, goalId);
-        const readLanded = stored ? withLandedChecklist(stored, runs).checklist?.mine?.find((item) => item.id === itemId)?.doneBy === 'landed' : false;
+        const readLanded = stored ? withLandedChecklist(stored, runs, cachedGoalPrContext(projectRootsOf(sources))).checklist?.mine?.find((item) => item.id === itemId)?.doneBy === 'landed' : false;
         const updated = deps.goalsStore.updateChecklistItem(id, goalId, itemId, input, iso(), readLanded);
         if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
-        const goal = summarizeGoal(manager, updated.goal, deps.goalsStore, runs);
+        const goal = summarize(manager, updated.goal, sources, runs);
         const body: GoalChecklistItemResponse = { goal, item: goal.checklist?.mine?.find((item) => item.id === itemId) ?? updated.item };
         return c.json(body);
       },
@@ -657,7 +658,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
-        const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)) };
+        const body: GoalResponse = { goal: summarize(manager, updated, sources) };
         return c.json(body);
       },
     )
@@ -674,7 +675,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
-          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+          goal: summarize(manager, updated, sources),
         };
         return c.json(body);
       },
@@ -690,7 +691,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
-          goal: summarizeGoal(manager, updated, deps.goalsStore, runsMapOf(sources)),
+          goal: summarize(manager, updated, sources),
         };
         return c.json(body);
       },

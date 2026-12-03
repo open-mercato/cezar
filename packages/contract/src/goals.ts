@@ -6,6 +6,7 @@ import {
   workspaceAutonomySchema,
   workspaceNotifyModeSchema,
 } from './managers.ts';
+import { referenceStatusSchema } from './github.ts';
 import { attachmentListSchema, runStatusSchema } from './runs.ts';
 import { taskStateSchema } from './task-state.ts';
 
@@ -255,6 +256,7 @@ export const goalTaskEntrySchema = z.object({
   branch: z.string().optional(),
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),
+  prStatus: referenceStatusSchema.optional(),
   lastActivityAt: z.string(),
   createdAt: z.string(),
   finishedAt: z.string().optional(),
