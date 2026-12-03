@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 
 import type { WhatsLeftItem } from './goal-whats-left'
 
-export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDismiss, detail, onStartGap, startingGap, chips }: {
+export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDismiss, detail, onStartGap, startingGap, chips, orderControl }: {
   item: WhatsLeftItem
   expanded: boolean
   onExpand: () => void
@@ -17,6 +17,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
   onStartGap?: (() => void) | undefined
   startingGap: boolean
   chips?: ReactNode
+  orderControl?: ReactNode
 }) {
   return (
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} className={cn('group rounded-lg', expanded && 'bg-muted/50')}>
@@ -54,6 +55,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
             </div>
           ) : null}
         </div>
+        {orderControl}
         <button
           type="button"
           aria-label={`Dismiss ${item.title}`}

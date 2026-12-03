@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { MANAGER_GLOBAL_INSTRUCTIONS_HEADING } from '../core/global-instructions.ts';
 import { managerBashPromptSection } from './bash-policy.ts';
+import { formatGoalChecklistContext } from './goal-priorities.ts';
 import { recentTasks } from './snapshot.ts';
-import type { Goal, Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot } from '@open-mercato/cezar-contract';
+import type { Goal, GoalChecklistPriorityItem, Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot } from '@open-mercato/cezar-contract';
 
 /** A watch reply meaning "nothing deserves the user"; that turn leaves no message. */
 export const MANAGER_QUIET = 'MANAGER:QUIET';
@@ -146,7 +147,7 @@ const CHECKLIST_GUIDANCE = `When the user raises a new problem in this chat (a b
 const GOAL_FILING_GUIDANCE = `A task you start for the user's message here stays in this goal: create it with no --goal. If it seems to belong to another goal, ask first with cez-manager propose-split; only once the user approves may you file it elsewhere, with --goal <id> --approved <that card's id>. cezar refuses --goal <other>/--no-goal without it.`;
 
 /** `goal` should come through `withLandedChecklist`, so an item whose task landed reads done. */
-export function goalChatPrompt(goal: Goal,text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = []): string {
+export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = [], priorities?: readonly GoalChecklistPriorityItem[]): string {
   const details: string[] = [
     `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
   ];
@@ -162,10 +163,8 @@ export function goalChatPrompt(goal: Goal,text: string, messageIds: string[] = [
         .join(', ')}`,
     );
   }
-  const items = goal.checklist?.mine ?? [];
-  if (items.length > 0) {
-    details.push(`Checklist: ${items.map((item) => `${item.id} ${item.done ? (item.doneBy === 'landed' ? '(done, work landed)' : '(done)') : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}`).join('; ')}`);
-  }
+  const checklist = formatGoalChecklistContext(goal, priorities);
+  if (checklist) details.push(checklist);
   const ids = messageIds.length > 0 ? `(message id${messageIds.length > 1 ? 's, oldest first' : ''}: ${messageIds.join(', ')})\n` : '';
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';

@@ -1683,6 +1683,23 @@ describe('ManagerEngine', () => {
       await settled(engine);
       expect(backend.specs[0]?.userPrompt).toContain(`${added.item.id} (done, work landed) Drafts card [[task:alpha/landed]]; ${open.item.id} (open) Phone row`);
     });
+
+    it('passes the user’s checklist priority order into the goal chat prompt', async () => {
+      const { goals, engine, id, goal } = await setup();
+      const first = goals.addChecklistItem(id, goal.id, { title: 'Tidy labels' }, at);
+      const next = goals.addChecklistItem(id, goal.id, { title: 'Restore checkout' }, at);
+      if (!first || 'error' in first || !next || 'error' in next) throw new Error('item not added');
+      const order = [next.item.id, first.item.id];
+      goals.reorderChecklist(id, goal.id, order, () => new Set(order), at);
+      goals.addChecklistItem(id, goal.id, { title: 'Document the fix' }, at);
+      backend.scripts.push(say('ok'));
+      engine.sendGoalMessage(id, goal.id, 'What is next?');
+      await settled(engine);
+      const prompt = backend.specs[0]?.userPrompt ?? '';
+      expect(prompt).toContain('Checklist (open items in priority order, highest first)');
+      expect(prompt).toMatch(/Restore checkout; [^;]*Tidy labels; [^.]*Document the fix/);
+      expect(prompt).toContain('take the highest-priority open item first and work down the list');
+    });
   });
 
   describe('forwarding a user message', () => {

@@ -63,7 +63,7 @@ import {
   MERGE_PROPOSALS_OFF_RESULT,
   supersedingPrEnd,
 } from '@open-mercato/cezar-contract';
-import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalMessageResponse, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
+import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
 import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
@@ -151,6 +151,7 @@ import type { GoalsStore } from './goals-store.ts';
 import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { isReviewRun, type WorkPr } from './existing-work.ts';
 import { ExistingWorkChat } from './existing-work-chat.ts';
+import { goalChecklistPriorities } from './goal-priorities.ts';
 import { effectiveMergeProposals, withLandedChecklist } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
@@ -1590,11 +1591,22 @@ export class ManagerEngine {
       .filter((other) => other.goals.length > 0);
   }
 
-  /** The goal as `summarizeGoal` shows it: an item whose linked task landed reads ticked. */
-  private async withLandedItems(manager: Manager, goal: Goal): Promise<Goal> {
-    if (!goal.checklist?.mine?.some((item) => item.task && !item.done && !item.reopened)) return goal;
+  /** Include the settled checklist and the user's priority order for goal turns. */
+  private async goalChecklistContext(manager: Manager, goal: Goal): Promise<{ goal: Goal; priorities?: GoalChecklistPriorityItem[] }> {
+    if (!goal.checklistOrder && !goal.checklist?.mine?.some((item) => item.task && !item.done && !item.reopened)) return { goal };
     const sources = await this.sources(manager).catch(() => []);
-    return withLandedChecklist(goal, new Map(sources.map((source) => [source.id, new Map(source.runs().map((run) => [run.id, run]))] as const)));
+    const runs = new Map(sources.map((source) => [source.id, new Map(source.runs().map((run) => [run.id, run]))] as const));
+    const shown = withLandedChecklist(goal, runs);
+    if (!goal.checklistOrder) return { goal: shown };
+    const messages = effectiveMergeProposals(manager, goal) === 'off' ? [] : [
+      ...this.deps.store.messages(manager.id),
+      ...(this.deps.goalsStore?.allMessages(manager.id, goal.id) ?? []),
+    ];
+    const priorities = goalChecklistPriorities(goal, runs, {
+      projectRoots: new Map(sources.map((source) => [source.id, source.root])),
+      messages,
+    });
+    return { goal: shown, priorities };
   }
 
   /** The workspace's goals with their tasks' titles and whether they still run, for the chat's proposals. */
@@ -1890,8 +1902,8 @@ export class ManagerEngine {
         turn.goalId = item.goalId;
         turn.sourceTasks = taskSources(item.text);
         const split = await this.splitNudge(id, manager, goal, item.text);
-        const shown = await this.withLandedItems(manager, goal);
-        await this.visibleTurn(id, manager, goalChatPrompt(shown, item.text, item.messageIds, split, item.paths), 'chat', turn, undefined, item);
+        const shown = await this.goalChecklistContext(manager, goal);
+        await this.visibleTurn(id, manager, goalChatPrompt(shown.goal, item.text, item.messageIds, split, item.paths, shown.priorities), 'chat', turn, undefined, item);
         return;
       }
       // Only the session the user talks to needs them, and only a turn that landed has heard them.
@@ -1918,8 +1930,9 @@ export class ManagerEngine {
       const lines = followups.map((entry) => entry.line);
       turn.sourceTasks = taskSources(lines.join('\n'));
       // A goal's task answers in that goal's thread, where the manager said what it would do next (#2616).
-      const prompt = goal
-        ? goalChatPrompt(await this.withLandedItems(manager, goal), goalFollowupText(lines))
+      const shown = goal ? await this.goalChecklistContext(manager, goal) : undefined;
+      const prompt = shown
+        ? goalChatPrompt(shown.goal, goalFollowupText(lines), [], undefined, [], shown.priorities)
         : followupPrompt(lines, notes, this.openCards(id, turn));
       if (goal) turn.goalId = goal.id;
       const outcome = await this.visibleTurn(id, manager, prompt, 'chat', turn);

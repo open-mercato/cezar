@@ -15,6 +15,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { ChecklistQuickChips } from './goal-checklist-quick-chips'
+import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { GoalItemTasks } from './goal-item-tasks'
@@ -210,7 +211,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
       return next
     })
 
-  const row = (item: WhatsLeftItem) => {
+  const row = (item: WhatsLeftItem, orderControl?: ReactNode) => {
     const open = expanded.has(item.id)
     const pr = checklist.prOf(item)
     const detail = open ? (renderItemDetail ? renderItemDetail(item) : <ItemStatusDetail item={item} scope={scope} tasks={view.tasks} />) : null
@@ -223,6 +224,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         onToggle={() => checklist.toggleItem(item)}
         onDismiss={() => checklist.dismissItem(item)}
         chips={<ChecklistQuickChips item={item} tasks={view.tasks} scope={scope} pr={pr} prStatus={pr && checklist.statusOfPr(pr)} />}
+        orderControl={orderControl}
         detail={detail}
         onStartGap={item.gap ? () => void checklist.startGapTask(item) : undefined}
         startingGap={checklist.startingGapId === item.gapId}
@@ -241,7 +243,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     return (
       <section aria-label="Done checklist items" data-slot="goal-checklist-done-list" className="flex flex-col gap-2.5">
         {doneItems.length
-          ? doneItems.map(row)
+          ? doneItems.map((item) => row(item))
           : <p className="px-2 py-1 text-meta text-muted-foreground">No completed checklist items.</p>}
       </section>
     )
@@ -264,9 +266,14 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         <p className="px-2 py-1 text-meta text-muted-foreground">Nothing on the checklist yet.</p>
       ) : null}
       {openItems.length ? (
-        <div className="flex flex-col gap-2.5" data-slot="whats-left-open">
-          {openItems.map(row)}
-        </div>
+        <GoalChecklistOrderList
+          managerId={manager.id}
+          goalId={goal.id}
+          items={openItems}
+          savedOrder={goal.checklistOrder}
+          className="flex flex-col gap-2.5"
+          renderRow={row}
+        />
       ) : null}
       {doneItems.length > 0 && onShowDone ? (
         <button

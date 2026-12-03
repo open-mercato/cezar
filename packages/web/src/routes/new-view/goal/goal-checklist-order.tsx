@@ -65,7 +65,7 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
       if (over) void order.move(String(active.id), order.ids.indexOf(String(over.id)))
     }}>
       <SortableContext items={order.ids} strategy={verticalListSortingStrategy}>
-        <div className={className}>
+        <div className={className} data-slot="whats-left-open">
           {order.items.map((item, index) => (
             <SortableChecklistRow key={item.id} item={item} index={index} count={order.ids.length} pending={order.pending} phone={phone} move={order.move} renderRow={renderRow} />
           ))}
