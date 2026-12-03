@@ -13,6 +13,7 @@ interface FirstMessage {
   title: string
   text: string
   idempotencyKey: string
+  error?: string
 }
 
 interface FirstMessageState {
@@ -36,7 +37,13 @@ function readState(key: string): FirstMessageState {
     const saved = JSON.parse(readChatDraft(key) || 'null') as Partial<FirstMessage> | null
     if (typeof saved?.goalId === 'string' && typeof saved.title === 'string'
       && typeof saved.text === 'string' && typeof saved.idempotencyKey === 'string') {
-      const restored = { busy: false, pending: { goalId: saved.goalId, title: saved.title, text: saved.text, idempotencyKey: saved.idempotencyKey } }
+      const restored = {
+        busy: false,
+        pending: {
+          goalId: saved.goalId, title: saved.title, text: saved.text, idempotencyKey: saved.idempotencyKey,
+          ...(typeof saved.error === 'string' ? { error: saved.error } : {}),
+        },
+      }
       states.set(key, restored)
       return restored
     }
@@ -89,7 +96,11 @@ export function useGoalFirstMessage(workspaceId: string, entry: 'new-goal' | 'br
         // even while the original request is still in flight.
         await bounded(() => sendGoalMessage(workspaceId, goalId, { text, idempotencyKey }),
           MANAGER_SEND_TIMEOUT_MS, 'Could not confirm delivery of the first message.')
-      } catch {
+      } catch (failure) {
+        if (failure instanceof Error && failure.message) {
+          pending = { ...pending, error: failure.message }
+          writeChatDraft(key, JSON.stringify(pending))
+        }
         return
       }
 
@@ -115,7 +126,10 @@ export function GoalFirstMessageRecovery({ message, busy, onRetry }: { message: 
         <p role="status" className="text-muted-foreground">Sending the first message…</p>
       ) : (
         <>
-          <p role="alert" className="text-danger">The goal was created, but we couldn’t confirm delivery of its first message.</p>
+          <div role="alert" className="text-danger">
+            <p>The goal was created, but we couldn’t confirm delivery of its first message.</p>
+            {message.error ? <p className="wrap-anywhere">{message.error}</p> : null}
+          </div>
           <Button className="self-start" size="sm" onClick={onRetry}>Retry</Button>
         </>
       )}

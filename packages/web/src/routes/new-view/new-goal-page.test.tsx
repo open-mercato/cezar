@@ -92,6 +92,7 @@ describe('the new goal’s first message', () => {
     act(() => { fireEvent.click(create); fireEvent.click(create) })
 
     expect((await screen.findByRole('alert')).textContent).toContain('couldn’t confirm delivery')
+    expect(screen.getByText('503')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
     expect(screen.getByText(text, { normalizer: (value) => value }).textContent).toBe(text)
     page.unmount()

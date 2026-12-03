@@ -4,7 +4,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { useAttention } from '@/api/attention'
-import { createGoal, getGoalDetail, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, sendGoalMessage, useGoals, useWorkspaceRoutines, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
+import { createGoal, getGoalDetail, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, useGoals, useWorkspaceRoutines, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
 import { createWorkspaceTask, getManagers, sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
 import { useSetupPlan } from '@/api/new-view-setup'
 import { useProjects } from '@/api/queries'
@@ -18,6 +18,7 @@ import { Markdown } from '@/routes/task-thread/markdown'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
+import { GoalFirstMessageRecovery, useGoalFirstMessage } from './goal-first-message'
 import { openClosedWorkspacesSection } from './new-view-sidebar'
 import { doneGoalsPath, goalPath, newGoalPath, newViewTaskPath, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { INTERVALS, sayKind, saySuggestions, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
@@ -310,6 +311,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
   const [text, setText] = useState('')
   const [card, setCard] = useState<Card | null>(null)
   const [routing, setRouting] = useState(false)
+  const firstMessage = useGoalFirstMessage(workspace.id, 'brief')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [routineGoalId, setRoutineGoalId] = useState<string>(NEW_RECURRING_GOAL)
@@ -342,7 +344,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
 
   const submit = async () => {
     const said = text.trim()
-    if (!said || routing) return
+    if (!said || routing || firstMessage.busy) return
     setText('')
     const kind = sayKind(said)
     if (kind === 'ask') void ask(said)
@@ -366,7 +368,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
         const fit = findFittingGoalForSay(goals ?? [], nextSpec.routine.name, nextSpec.routine.prompt)
         setRoutineGoalId(fit?.id ?? NEW_RECURRING_GOAL)
       }
-      setCard({ state: 'open', text: said, spec: nextSpec })
+      setCard({ state: 'open', text, spec: nextSpec })
     }
   }
 
@@ -389,9 +391,19 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
 
   const refreshGoals = () => queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
 
+  const finishGoal = (goal: { goalId: string; title: string; text: string }) => {
+    setCard({
+      state: 'done',
+      text: goal.text,
+      result: `Started the goal “${goal.title}”. It has its own chat now.`,
+      open: { to: goalPath(workspace.id, goal.goalId), label: 'Open' },
+    })
+  }
+
   const confirmPreview = async () => {
-    if (card?.state !== 'open') return
-    const { spec, text: said } = card
+    if (card?.state !== 'open' || card.busy || firstMessage.busy || firstMessage.pending) return
+    const { spec } = card
+    const said = card.text.trim()
     if (spec.kind === 'routine' && !card.armed) {
       setOpen({ armed: true })
       return
@@ -399,11 +411,11 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
     setOpen({ busy: true })
     try {
       if (spec.kind === 'goal') {
-        const { goal } = await createGoal(workspace.id, { title: spec.goal.title, kind: spec.goal.kind, purpose: said })
-        // Its manager plans the first step from what the user said (prototype: "It has its own chat now").
-        void sendGoalMessage(workspace.id, goal.id, { text: said }).catch(() => undefined)
-        await refreshGoals()
-        setCard({ state: 'done', text: said, result: `Started the goal “${goal.title}”. It has its own chat now.`, open: { to: goalPath(workspace.id, goal.id), label: 'Open' } })
+        const delivered = await firstMessage.start({
+          input: { title: spec.goal.title, kind: spec.goal.kind, purpose: said },
+          text: card.text,
+        })
+        if (delivered) finishGoal(delivered)
       } else if (spec.kind === 'routine') {
         // The list is replaced whole: build on the server's jobs, not this render's, so a job added meanwhile stays.
         const current = (await getManagers()).managers.find((manager) => manager.id === workspace.id)?.jobs ?? workspace.jobs
@@ -465,9 +477,9 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
 
   const switchKind = (kind: SayKind) => {
     if (card?.state !== 'open') return
-    if (kind === 'ask') void ask(card.text)
+    if (kind === 'ask') void ask(card.text.trim())
     else {
-      const nextSpec = saySpec(card.text, kind, projects)
+      const nextSpec = saySpec(card.text.trim(), kind, projects)
       if (nextSpec.kind === 'routine') {
         const fit = findFittingGoalForSay(goals ?? [], nextSpec.routine.name, nextSpec.routine.prompt)
         setRoutineGoalId(fit?.id ?? NEW_RECURRING_GOAL)
@@ -488,6 +500,21 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
 
   const suggestions = useMemo(() => saySuggestions(goals ?? [], projects, [QUICK_TASKS]), [goals, projects])
   const showExamples = !text && !card && suggestions.length > 0
+
+  if (firstMessage.pending) {
+    return (
+      <div data-slot="ws-say" className="mt-3">
+        <GoalFirstMessageRecovery
+          message={firstMessage.pending}
+          busy={firstMessage.busy}
+          onRetry={async () => {
+            const delivered = await firstMessage.retry()
+            if (delivered) finishGoal(delivered)
+          }}
+        />
+      </div>
+    )
+  }
 
   return (
     <div data-slot="ws-say" className="mt-3">
@@ -516,7 +543,7 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
           <Button asChild variant="ghost" size="sm">
             <Link to={newGoalPath(workspace.id)} data-slot="ws-new-goal" className="whitespace-nowrap">New goal page</Link>
           </Button>
-          <Button size="icon-sm" aria-label="Send" onClick={() => void submit()} disabled={!text.trim() || routing}>
+          <Button size="icon-sm" aria-label="Send" onClick={() => void submit()} disabled={!text.trim() || routing || firstMessage.busy}>
             <SendIcon aria-hidden="true" />
           </Button>
         </div>

@@ -22,7 +22,11 @@ vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: [] } }
 vi.mock('@/api/goals', () => ({
   createGoal: api.createGoal,
   getGoalDetail: vi.fn(),
-  goalQueryKeys: { list: (id: string) => ['goals', id], detail: (id: string, goal: string) => ['goals', id, goal] },
+  goalQueryKeys: {
+    list: (id: string) => ['goals', id],
+    detail: (id: string, goal: string) => ['goals', id, goal],
+    messages: (id: string, goal: string) => ['goals', id, goal, 'messages'],
+  },
   linkRoutineToGoal: api.linkRoutineToGoal,
   linkTaskToGoal: api.linkTaskToGoal,
   sendGoalMessage: api.sendGoalMessage,
@@ -30,6 +34,7 @@ vi.mock('@/api/goals', () => ({
   useWorkspaceRoutines: () => ({ data: api.routines }),
 }))
 vi.mock('@/api/managers', () => ({
+  MANAGER_SEND_TIMEOUT_MS: 30_000,
   createWorkspaceTask: api.createWorkspaceTask,
   getManagers: api.getManagers,
   sendManagerMessage: api.sendManagerMessage,
@@ -115,7 +120,24 @@ describe('the say line’s create flows', () => {
     fireEvent.click(yes()!)
     await waitFor(() => expect(done()).toContain('Started the goal “Faster checkout”'))
     expect(api.createGoal).toHaveBeenCalledWith('ws', expect.objectContaining({ purpose: 'make checkout faster' }))
-    expect(api.sendGoalMessage).toHaveBeenCalledWith('ws', 'g1', { text: 'make checkout faster' })
+    expect(api.sendGoalMessage).toHaveBeenCalledWith('ws', 'g1', { text: 'make checkout faster', idempotencyKey: expect.any(String) })
+  })
+
+  it('retries the exact first message on the same goal after a failed send', async () => {
+    const text = '  make checkout faster\nkeep guest checkout  '
+    api.createGoal.mockResolvedValue({ goal: { id: 'g1', title: 'Faster checkout' } })
+    api.sendGoalMessage.mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce({})
+    renderBrief()
+    await say(text, 'Goal')
+    fireEvent.click(yes()!)
+    expect((await screen.findByRole('alert')).textContent).toContain('couldn’t confirm delivery')
+    expect(screen.getByText(text, { normalizer: (value) => value }).textContent).toBe(text)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(done()).toContain('Started the goal “Faster checkout”'))
+    expect(api.createGoal).toHaveBeenCalledTimes(1)
+    expect(api.sendGoalMessage).toHaveBeenCalledTimes(2)
+    expect(api.sendGoalMessage).toHaveBeenNthCalledWith(1, 'ws', 'g1', { text, idempotencyKey: expect.any(String) })
+    expect(api.sendGoalMessage.mock.calls[1]).toEqual(api.sendGoalMessage.mock.calls[0])
   })
 
   it('a routine needs a second press, and keeps a job added since this render', async () => {
