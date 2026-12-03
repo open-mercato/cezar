@@ -294,6 +294,21 @@ describe('cez manager', () => {
     expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3`, method: 'PATCH', body: { task: { projectId: 'alpha', runId } } });
   });
 
+  it('handles a removal only in the current goal turn and forwards its request id and token', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ ok: true }));
+    const requestId = 'c0d32415-8381-490c-8dcb-4d287b2d0100';
+    const outside = harness({ CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+    expect(await outside.run('goal', 'item', 'complete-removal', requestId)).toBe(1);
+    expect(fetcher).not.toHaveBeenCalled();
+    const scoped = harness({ CEZ_MANAGER_TURN: 'chat', CEZ_MANAGER_TURN_TOKEN: 'turn-test', CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+    expect(await scoped.run('goal', 'item', 'complete-removal', requestId)).toBe(0);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      'http://x/api/v1/workspace/managers/m1/goals/g1/complete-item-removal',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ requestId }) }),
+    );
+    expect(new Headers(fetcher.mock.lastCall?.[1]?.headers).get(MANAGER_TURN_TOKEN_HEADER)).toBe('turn-test');
+  });
+
   it('uses the placement flags for add and move, and rejects invalid flags before writing', async () => {
     const goal = { id: 'g1', title: 'Ship checkout' };
     const fetcher = vi.fn<typeof fetch>(async (_url, init) => {

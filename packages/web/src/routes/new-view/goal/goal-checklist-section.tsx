@@ -1,9 +1,9 @@
 import { useQueries, useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, ChevronRightIcon, PlusIcon, XIcon } from 'lucide-react'
+import { CheckIcon, ChevronRightIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { goalQueryKeys, linkTaskToGoal, type GoalChecklist } from '@/api/goals'
+import { goalQueryKeys, linkTaskToGoal } from '@/api/goals'
 import { runReferenceQuery } from '@/api/new-view-runs'
 import { createWorkspaceTask } from '@/api/managers'
 import { useReferenceStatuses, workspaceQueryKeys } from '@/api/queries'
@@ -20,6 +20,7 @@ import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from 
 import { ChecklistPrChip, ChecklistQuickChips, itemPrKey, itemPullRequests } from './goal-checklist-quick-chips'
 import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
+import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-checklist-removal'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { GoalItemTasks, itemTasks } from './goal-item-tasks'
 import { goalPath } from '../paths'
@@ -49,6 +50,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   const [startingGapId, setStartingGapId] = useState<string | null>(null)
   const updateGoal = useUpdateGoal(manager.id, goal.id)
   const checklistItems = useGoalChecklistItems(manager.id, goal.id)
+  const requestRemoval = useRequestChecklistRemoval(manager.id, goal.id)
   const queryClient = useQueryClient()
   const { tasks, prStatuses } = view
 
@@ -99,18 +101,6 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status
 
   const failed = (cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not update checklist.', { tone: 'danger' })
-  const persistChecklist = (next: GoalChecklist) => updateGoal.mutate({ checklist: next }, { onError: failed })
-
-  const dismissItem = (item: WhatsLeftItem) => {
-    if (item.mine) {
-      checklistItems.remove.mutate(item.id, { onError: failed })
-      return
-    }
-    const next = emptyChecklist(goal.checklist)
-    next.dismissed = { ...(next.dismissed ?? {}), [item.id]: true }
-    persistChecklist(next)
-  }
-
   const addItem = (title: string) => checklistItems.add.mutate({ title, addedBy: 'user' }, { onError: failed })
 
   const startGapTask = async (item: WhatsLeftItem) => {
@@ -160,7 +150,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     doneItems: items.filter((item) => item.done),
     links,
     statusOfPr,
-    dismissItem,
+    requestRemoval,
     addItem,
     startGapTask,
     startingGapId,
@@ -251,9 +241,7 @@ function DoneChecklistList({ checklist, scope }: { checklist: ReturnType<typeof 
       actions: item.routine ? (
         isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null
       ) : (
-        <Button type="button" variant="ghost" size="icon-sm" className="size-6" aria-label={`Dismiss ${item.title}`} onClick={() => checklist.dismissItem(item)}>
-          <XIcon aria-hidden="true" />
-        </Button>
+        <GoalChecklistRemovalControl item={item} onRequest={checklist.requestRemoval} />
       ),
     }
   })
@@ -352,7 +340,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         highlighted={highlighted?.key === checklistKey && highlighted.ids.has(item.id)}
         expanded={open}
         onExpand={() => toggleExpand(item.id)}
-        onDismiss={() => checklist.dismissItem(item)}
+        onRequestRemoval={checklist.requestRemoval}
         chips={(detailId) => (
           <ChecklistQuickChips
             title={item.title}
@@ -366,7 +354,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         )}
         orderControl={orderControl}
         detail={detail}
-        onStartGap={item.gap ? () => void checklist.startGapTask(item) : undefined}
+        onStartGap={item.gap && item.removal?.status !== 'pending' ? () => void checklist.startGapTask(item) : undefined}
         startingGap={checklist.startingGapId === item.gapId}
       />
     )

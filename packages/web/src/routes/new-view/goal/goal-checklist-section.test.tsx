@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
+import type { GoalItemRemoval, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { managerFixture } from '@/routes/manager/manager-fixtures'
 
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   addItem: vi.fn(),
   updateItem: vi.fn(),
   removeItem: vi.fn(),
+  requestRemoval: vi.fn(),
   runs: [] as unknown[],
   prStatus: {} as Record<string, ReferenceStatus>,
 }))
@@ -23,6 +24,10 @@ vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useUpdateGoal: () => ({ mutate: mocks.updateGoal, mutateAsync: vi.fn(), isPending: false }),
   useGoalChecklistItems: () => ({ add: { mutate: mocks.addItem }, update: { mutate: mocks.updateItem }, remove: { mutate: mocks.removeItem } }),
+}))
+vi.mock('./goal-checklist-removal', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useRequestChecklistRemoval: () => mocks.requestRemoval,
 }))
 vi.mock('@/api/queries', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -104,6 +109,11 @@ function renderSection(props: {
   return (goal: GoalSummary) => rendered.rerender(content(goal))
 }
 
+const pending = (itemId: string, title: string, over: Partial<GoalItemRemoval> = {}): GoalItemRemoval => ({
+  itemId, title, kind: 'saved', done: false, tasks: [],
+  attemptId: '23ca2ef0-efa9-4bad-a36b-63912cc0d4c3', status: 'pending', ...over,
+})
+
 const mine = (id: string, title: string, done: boolean, over: object = {}) => ({ id, title, done, ...over })
 
 describe('GoalChecklistSection', () => {
@@ -135,10 +145,11 @@ describe('GoalChecklistSection', () => {
     expect(mocks.updateGoal).not.toHaveBeenCalled()
   })
 
-  it('shows a read-only status for completed items in the Done view', () => {
-    renderSection({
+  it('keeps a completed item and its read-only status while removal is pending in Done', async () => {
+    const goal = baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false)] } })
+    const rerender = renderSection({
       mode: 'done',
-      goal: baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false)] } }),
+      goal,
     })
     expect(screen.queryByText('Drafts card blocks the view')).toBeNull()
     expect(screen.queryByRole('textbox')).toBeNull()
@@ -147,8 +158,19 @@ describe('GoalChecklistSection', () => {
     expect(screen.getByText('Phone rows too small')).toBeTruthy()
     expect(mocks.updateItem).not.toHaveBeenCalled()
     expect(mocks.updateGoal).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Phone rows too small' }))
-    expect(mocks.removeItem).toHaveBeenCalledWith('a', expect.anything())
+    const remove = screen.getByRole('button', { name: 'Remove Phone rows too small' })
+    fireEvent.click(remove)
+    expect(mocks.requestRemoval).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask manager to remove' }))
+    expect(mocks.requestRemoval).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'a', done: true }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    rerender({ ...goal, checklistRemovals: [pending('a', 'Phone rows too small', { done: true })] })
+    expect(screen.getByText('Phone rows too small')).toBeTruthy()
+    expect(screen.getByText('Removal requested').getAttribute('role')).toBe('status')
+    expect((remove as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(remove)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(mocks.removeItem).not.toHaveBeenCalled()
   })
 
   it('uses the task list day groups for actual ticks and keeps undated history at the end', () => {
@@ -228,8 +250,12 @@ describe('GoalChecklistSection', () => {
     fireEvent.click(within(row as HTMLElement).getByRole('img', { name: 'Working' }))
     expect(expand.getAttribute('aria-expanded')).toBe('true')
     expect(mocks.updateItem).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Drafts card blocks the view' }))
-    expect(mocks.removeItem).toHaveBeenCalledWith('item-a', expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Drafts card blocks the view' }))
+    expect(screen.getByText('Work may already have started on it.')).toBeTruthy()
+    expect(mocks.requestRemoval).not.toHaveBeenCalled()
+    expect(mocks.removeItem).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(expand.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('shows the batched PR status even when the checklist PR has no goal task', () => {
@@ -380,10 +406,33 @@ describe('GoalChecklistSection', () => {
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
     fireEvent.click(screen.getByRole('img', { name: 'Awaiting you' }))
     expect(mocks.updateGoal).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Drop old feature flag' }))
-    expect(mocks.updateGoal).toHaveBeenCalledExactlyOnceWith({ checklist: { dismissed: { 'gap:flag': true }, gaps: [{ id: 'flag', title: 'Drop old feature flag' }] } }, expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Drop old feature flag' }))
+    expect(mocks.updateGoal).not.toHaveBeenCalled()
+    expect(mocks.requestRemoval).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     fireEvent.click(screen.getByRole('button', { name: 'Drop old feature flag' }))
     expect(document.querySelector('[data-slot="whats-left-start-flag"]')!.textContent).toBe('Start task')
+  })
+
+  it('shows a failed wake without claiming removal is pending', async () => {
+    mocks.requestRemoval.mockRejectedValueOnce(new Error('The manager is inactive.'))
+    renderSection({ goal: baseGoal({ checklist: { mine: [mine('a', 'Keep the callback', false)] } }) })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Keep the callback' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ask manager to remove' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('The manager is inactive.')
+    expect(screen.queryByText('Removal requested')).toBeNull()
+    expect(screen.getByText('Keep the callback')).toBeTruthy()
+    expect(mocks.removeItem).not.toHaveBeenCalled()
+  })
+
+  it('retains a pending derived task after it stops appearing in current work', () => {
+    const title = 'Review the fixture'
+    renderSection({ goal: baseGoal({
+      checklistRemovals: [pending('task:shop/r1', title, { kind: 'task', tasks: [{ projectId: 'shop', runId: 'r1' }] })],
+    }) })
+    expect(screen.getByRole('button', { name: title })).toBeTruthy()
+    expect(screen.getByText('Removal requested').getAttribute('role')).toBe('status')
+    expect((screen.getByRole('button', { name: `Remove ${title}` }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('on a phone, marks the goal done from the list, anyway with its open titles', () => {

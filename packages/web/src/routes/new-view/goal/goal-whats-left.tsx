@@ -4,7 +4,7 @@ import { useMemo } from 'react'
 import type { GoalChecklist } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
+import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, type GoalItemRemoval, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
 
 import { goalDecisionPath, goalTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
@@ -13,6 +13,7 @@ import type { GoalTasksView } from './goal-tasks'
 
 export interface WhatsLeftItem {
   id: string
+  removal?: GoalItemRemoval
   title: string
   sub?: string
   done: boolean
@@ -143,7 +144,7 @@ const PR_STATUS_SUB: Partial<Record<ReferenceStatus, string>> = {
  * applying persisted `dismissed` and `ticked` overrides from `goal.checklist`.
  */
 export function deriveWhatsLeftItems(
-  goal: Pick<GoalSummary, 'title' | 'checklist' | 'itemWork' | 'routineItems'>,
+  goal: Pick<GoalSummary, 'title' | 'checklist' | 'itemWork' | 'routineItems' | 'checklistRemovals'>,
   tasks: readonly GoalTask[],
   mergeLinks?: ReadonlyMap<string, string>,
   scope?: GoalScope | null,
@@ -283,7 +284,24 @@ export function deriveWhatsLeftItems(
     })
   }
 
-  return items
+  const removals = new Map(goal.checklistRemovals?.map((request) => [request.itemId, request]))
+  const ids = new Set(items.map((item) => item.id))
+  // A derived run can settle or its PR can close while the removal waits for the manager.
+  for (const [id, request] of removals) {
+    if (request.status === 'completed' || request.kind === 'saved' || ids.has(id) || dismissed[id]) continue
+    const linked = tasks.find((task) => request.tasks.some((ref) => task.projectId === ref.projectId && task.runId === ref.runId))
+    items.push({
+      id, title: request.title, done: request.done,
+      ...(linked ? {
+        task: { projectId: linked.projectId, runId: linked.runId },
+        href: taskHref(linked, scope), linkedTaskState: linked.taskState,
+      } : {}),
+    })
+  }
+  return items.map((item) => {
+    const removal = removals.get(item.id)
+    return removal ? { ...item, removal } : item
+  })
 }
 
 /** A goal-level checklist patch; `mine` stays out, so the server keeps its stored items (their own routes write them). */

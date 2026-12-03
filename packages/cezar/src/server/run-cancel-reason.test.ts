@@ -62,6 +62,12 @@ describe('POST /runs/:id/cancel reason', () => {
     expect(store.getRun(id)?.cancelReason).toBeUndefined();
   });
 
+  it('refuses single-run cancellation without the scoped manager forward', async () => {
+    const id = running();
+    expect((await cancel(id, { onlyRun: true })).status).toBe(403);
+    expect(store.getRun(id)?.status).toBe('running');
+  });
+
   it('refuses a body that is not the schema', async () => {
     expect((await cancel(running(), { reason: 42 })).status).toBe(400);
   });

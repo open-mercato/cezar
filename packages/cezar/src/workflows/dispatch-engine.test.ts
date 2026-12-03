@@ -740,6 +740,17 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
     await waitFor(root.id, (r) => r?.status === 'cancelled');
   }, 40_000);
 
+  it('stops only the selected run when requested by scoped checklist removal', async () => {
+    const root = start('mock:monitoring hold', rootOf('removal'));
+    await waitFor(root.id, (run) => run?.activity === 'monitoring');
+    const child = store.createRun({ title: 'Unrelated work', workflow: '(planned)', task: 't', steps: [] });
+    store.updateRun(child.id, { status: 'queued', dispatch: childOf(root.id) });
+    (manager as unknown as { queue: string[] }).queue.push(child.id);
+    expect(manager.cancel(root.id, { onlyRun: true })).toBe(true);
+    await waitFor(root.id, (run) => run?.status === 'cancelled');
+    expect(store.getRun(child.id)?.status).not.toBe('cancelled');
+  }, 40_000);
+
   // ---- the Guard: an autonomous dispatched run never answers its own CEZ:ASK ------------------
 
   describe('the Guard', () => {
