@@ -361,6 +361,12 @@ export function inheritedEndpointEnvFilter(source: NodeJS.ProcessEnv): (name: st
   };
 }
 
+/** Preserve the host environment for non-agent children, except managed endpoint credentials. */
+export function stripInheritedEndpointEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const accountOnly = inheritedEndpointEnvFilter(source);
+  return Object.fromEntries(Object.entries(source).filter(([name]) => !accountOnly(name)));
+}
+
 export interface BuildChildEnvOptions {
   backend: AgentBackend;
   /** Per-run env (CEZ_HANDOFF_FILE etc.) — always applied, wins over host. */

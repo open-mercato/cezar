@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { CODEX_ENDPOINT_PROVIDER } from './api-key-endpoint.ts';
 import { CodexToolPolicyError } from './codex-tool-policy.ts';
 import type { RestrictedCodexHome } from './codex-restricted-home.ts';
 
@@ -77,10 +78,22 @@ export function verifyRestrictedCodexConfig(value: unknown, home: RestrictedCode
     if (!map.success || Object.keys(map.data).length) fail(`native ${key} are present`);
   }
   for (const key of ['hooks', 'apps', 'browser_use', 'computer_use', 'notify']) if (config[key] != null) fail(`native ${key} are present`);
+  const endpoint = home.endpointProvider;
+  if (endpoint) {
+    const providers = object.safeParse(config.model_providers);
+    const provider = object.safeParse(providers.data?.[CODEX_ENDPOINT_PROVIDER]);
+    if (config.model_provider !== CODEX_ENDPOINT_PROVIDER || !provider.success
+      || Object.entries(endpoint).some(([name, value]) => provider.data[name] !== value)) fail('the effective endpoint transport differs from the launch configuration');
+  }
   if (!layers.some(layer => layer.name.type === 'user' && layer.name.file === `${home.path}/config.toml`)) fail('the isolated config layer is missing');
   for (const layer of layers) {
     if (layer.name.type === 'user' && layer.name.file === `${home.path}/config.toml`) {
       if (!isDeepStrictEqual(layer.config, JSON.parse(JSON.stringify(home.config)))) fail('the isolated configuration changed before startup');
+      continue;
+    }
+    if (layer.name.type === 'sessionFlags' && endpoint) {
+      const expected = { model_provider: CODEX_ENDPOINT_PROVIDER, model_providers: { [CODEX_ENDPOINT_PROVIDER]: endpoint } };
+      if (layer.disabledReason || !isDeepStrictEqual(layer.config, expected)) fail('the endpoint transport overrides differ from the launch configuration');
       continue;
     }
     if (layer.name.type === 'project' && layer.disabledReason) continue;
