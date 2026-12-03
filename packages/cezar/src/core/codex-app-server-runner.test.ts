@@ -549,13 +549,21 @@ describe('Codex instruction App Server mapping', () => {
 describe('managed Codex shell environment', () => {
   it.each([
     {
+      label: 'unset shell policy from Codex 0.173.0', methods: ['thread/start'],
+      policy: {
+        exclude: null, experimental_use_profile: null, filters: null, ignore_default_excludes: null,
+        include_only: null, inherit: null, set: null,
+      },
+      expected: { 'shell_environment_policy.exclude': [ENDPOINT_KEY] },
+    },
+    {
       label: 'legacy shell filters on start', methods: ['thread/start'],
-      policy: { exclude: ['PRIVATE_FIXTURE'], include_only: ['*'] },
+      policy: { exclude: ['PRIVATE_FIXTURE'], filters: null, include_only: ['*'] },
       expected: { 'shell_environment_policy.exclude': ['PRIVATE_FIXTURE', ENDPOINT_KEY] },
     },
     {
       label: 'named filters on resume and fork', methods: ['thread/resume', 'thread/fork'],
-      policy: { filters: { PRIVATE_FIXTURE: 'exclude', PATH: 'include' } },
+      policy: { filters: { PRIVATE_FIXTURE: 'exclude', PATH: 'include' }, exclude: null },
       expected: { [`shell_environment_policy.filters.${ENDPOINT_KEY}`]: 'exclude' },
     },
   ])('preserves $label and excludes the managed variable', async ({ methods, policy, expected }) => {
@@ -584,7 +592,11 @@ describe('managed Codex shell environment', () => {
     }
   });
 
-  it('refuses to open a thread when the managed shell policy cannot be read', async () => {
+  it.each([
+    ['missing config', null],
+    ['invalid named filters', { shell_environment_policy: { filters: [] } }],
+    ['invalid legacy exclusions', { shell_environment_policy: { exclude: ['PRIVATE_FIXTURE', 1] } }],
+  ])('refuses to open a managed thread with %s', async (_label, config) => {
     const dir = mkdtempSync(join(tmpdir(), 'cezar-codex-shell-policy-'));
     const file = join(dir, 'requests.ndjson');
     try {
@@ -594,7 +606,7 @@ describe('managed Codex shell environment', () => {
           [ENDPOINT_URL]: 'https://codex.fixture.invalid/v1',
           [ENDPOINT_KEY]: 'fixture-selected',
           CEZ_MOCK_CODEX_REQUESTS_FILE: file,
-          MOCK_CODEX_SHELL_CONFIG: 'null',
+          MOCK_CODEX_SHELL_CONFIG: JSON.stringify(config),
         },
       })).rejects.toThrow('could not protect the managed API key from native shell tools');
       expect(requestsFrom(file).some(({ method }) => method === 'thread/start')).toBe(false);

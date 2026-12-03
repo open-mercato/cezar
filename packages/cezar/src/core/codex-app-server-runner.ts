@@ -116,8 +116,9 @@ function managedShellOverrides(response: Record<string, unknown>): Record<string
   const shellPolicy = configTable(response.config).shell_environment_policy;
   const policy = shellPolicy === undefined ? {} : configTable(shellPolicy);
   // Extend the effective representation. Setting legacy exclude on top of named
-  // filters would erase them. Legacy arrays replace lower arrays as a whole.
-  if (policy.filters !== undefined) {
+  // filters would erase them. Native config/read reports unset fields as null.
+  // Legacy arrays replace lower arrays as a whole.
+  if (policy.filters != null) {
     configTable(policy.filters);
     return { [`shell_environment_policy.filters.${ENDPOINT_KEY}`]: 'exclude' };
   }
