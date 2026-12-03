@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
-import { Link, MemoryRouter, Route, Routes } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Link, MemoryRouter, Route, Routes, useNavigate } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { actionMessage, managerFixture } from '@/routes/manager/manager-fixtures'
 
@@ -415,6 +415,107 @@ describe('the question in the reply box', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Previous question' }))
     expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q1')
     expect(mocks.send).toHaveBeenCalledTimes(sends)
+  })
+})
+
+describe('goal decision links', () => {
+  const third = 'q3'
+  const path = '/ws/ws/goals/g1'
+  const selected = () => document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')
+  const question = (id: string, seq: number) => ({
+    id, seq, at: `2026-12-03T08:0${seq}:00.000Z`, kind: 'assistant', turn: 'chat', streaming: false, commands: [],
+    text: `Words of ${id}.`,
+    ask: { questions: [{ header: 'Pick', question: `Ship ${id}?`, options: [{ label: 'Yes' }, { label: 'No' }] }] },
+  })
+  const stack = [question('q1', 1), question('q2', 2), question(third, 3)]
+
+  function HistoryControls() {
+    const navigate = useNavigate()
+    return (
+      <>
+        <Link to="#decision-q2">Link to second</Link>
+        <Link to="#decision-missing">Link to missing</Link>
+        <button type="button" onClick={() => void navigate(-1)}>History back</button>
+        <button type="button" onClick={() => void navigate(1)}>History forward</button>
+      </>
+    )
+  }
+
+  const page = (hash = '#decision-q3') => (
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+      <MemoryRouter initialEntries={[`${path}${hash}`]}>
+        <HistoryControls />
+        <Routes>
+          <Route path={path} element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+
+  // jsdom does not implement scrolling or CSS.escape.
+  const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+  beforeEach(() => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll)
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+  })
+
+  it('opens the third card from a direct link and lets the pager move away', () => {
+    mocks.decisions = stack
+    render(page('#decision-q%33'))
+    expect(selected()).toBe(third)
+    expect(screen.getByText('Needs your answer · 3 of 3')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
+    expect(selected()).toBe('q1')
+  })
+
+  it('waits for a late card and advances normally when that card closes', () => {
+    mocks.decisions = stack.slice(0, 2)
+    const view = render(page())
+    expect(selected()).toBe('q1')
+    mocks.decisions = stack
+    view.rerender(page())
+    expect(selected()).toBe(third)
+    mocks.decisions = stack.slice(0, 2)
+    view.rerender(page())
+    expect(selected()).toBe('q1')
+  })
+
+  it('selects new hashes on the same goal and on history back and forward', () => {
+    mocks.decisions = stack
+    render(page())
+    fireEvent.click(screen.getByRole('link', { name: 'Link to second' }))
+    expect(selected()).toBe('q2')
+    fireEvent.click(screen.getByRole('link', { name: 'Link to missing' }))
+    expect(selected()).toBe('q2')
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
+    expect(selected()).toBe(third)
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }))
+    expect(selected()).toBe('q2')
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }))
+    expect(selected()).toBe(third)
+    fireEvent.click(screen.getByRole('button', { name: 'History forward' }))
+    expect(selected()).toBe('q2')
+  })
+
+  it('defers a late linked card while the draft is held and keeps paging available on peek', () => {
+    const view = render(page())
+    const draft = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Reply' })
+    fireEvent.change(draft(), { target: { value: 'half a thought' } })
+    mocks.decisions = stack
+    view.rerender(page())
+    expect(selected()).toBeUndefined()
+    expect(draft().value).toBe('half a thought')
+    fireEvent.click(screen.getByRole('button', { name: '3 questions waiting' }))
+    expect(selected()).toBe(third)
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
+    expect(selected()).toBe('q1')
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
+    expect(draft().value).toBe('half a thought')
   })
 })
 
