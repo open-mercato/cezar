@@ -1,9 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
-import { useContext, useState, type ReactNode } from 'react'
+import { useContext, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { answerQuestion, settleQuestion } from '@/api/questions'
+import { useManagerChat } from '@/api/managers'
+import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
@@ -17,7 +18,7 @@ import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalTask, SplitAnswer } from './goal-data'
-import { DraftsMissing, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
+import { DraftsMissing, draftsCandidates, knownDrafts, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
 import type { Decision } from './goal-reply'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
@@ -189,6 +190,14 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
 }) {
   const queryClient = useQueryClient()
   const drafts = useDraftsRequest({ decisionId: decision.id, askedSince: decision.at, ask, tasks, onAskManager })
+  // Drafts cezar already holds (an earlier card on the same task or PR): shown at once, no round trip.
+  const questionList = useQuestions()
+  const chat = useManagerChat(ownerId)
+  const known = useMemo(
+    () => knownDrafts(ask, draftsCandidates([...(questionList.data?.open ?? []), ...(questionList.data?.closed ?? [])], chat.messages)),
+    [ask, questionList.data, chat.messages],
+  )
+  const [showKnown, setShowKnown] = useState(false)
   const [skipping, setSkipping] = useState(false)
   const { reasked, task } = drafts
   const skip = () => {
@@ -219,7 +228,19 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
   )
   return (
     <>
-      {reasked && task ? (
+      {showKnown && known && !(reasked && task) ? (
+        <div data-slot="drafts-known" className="mb-2.5">
+          <ManagerAskText ask={ask}>
+            <AskForm
+              ask={{ id: decision.id, questions: ask.questions, preview: known }}
+              ownerId={ownerId}
+              delivery={deliver((text) => onAnswerAsk(decision, text))}
+              asker="Your decision"
+              framed={false}
+            />
+          </ManagerAskText>
+        </div>
+      ) : reasked && task ? (
         <div data-slot="drafts-arrived" className="mb-2.5">
           <p className="mb-1.5 flex flex-wrap items-center gap-1.5 text-ui text-muted-foreground">
             The drafts are here, from <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} />
@@ -236,7 +257,7 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
         </div>
       ) : (
         <>
-          <DraftsMissing phase={drafts.phase === 'arrived' ? 'pending' : drafts.phase} task={task} error={drafts.error} onRequest={drafts.request} />
+          <DraftsMissing phase={known ? 'idle' : drafts.phase === 'arrived' ? 'pending' : drafts.phase} task={task} error={known ? undefined : drafts.error} onRequest={known ? () => setShowKnown(true) : drafts.request} />
           <ManagerAskText ask={ask}>
             {/* The question in full; only what publishes nothing is a pick until the drafts arrive. */}
             {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}

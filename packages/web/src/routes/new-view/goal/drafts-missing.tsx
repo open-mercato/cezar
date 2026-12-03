@@ -1,4 +1,4 @@
-import type { ManagerAsk, QuestionItem, RunStatus } from '@open-mercato/cezar-api-client'
+import type { ManagerAsk, ManagerMessage, QuestionItem, QuestionPreview, RunStatus } from '@open-mercato/cezar-api-client'
 import { FileSearchIcon, Loader2Icon } from 'lucide-react'
 import { useState } from 'react'
 
@@ -50,6 +50,54 @@ export function safeQuestions<Q extends ManagerAsk['questions'][number]>(questio
     const options = question.options.filter((option) => SAFE_OPTION.test(option.label))
     return options.length > 0 ? [{ ...question, options }] : []
   })
+}
+
+// ---- drafts cezar already has ---------------------------------------------------------------
+
+/** A card that may carry the drafts: an earlier ask in the chat, or a task's stored ask. */
+export type DraftsCandidate = Pick<ManagerAsk, 'questions' | 'about' | 'preview'> & { cardId?: string | undefined; task?: TaskRef | undefined }
+
+const PR_NUMBER_MARKER = /\[\[pr:[^\]/\s]+\/(\d{1,7})\]\]/g
+
+function prNumbersOf(card: Pick<ManagerAsk, 'questions' | 'about' | 'preview'>): Set<string> {
+  const found = new Set<string>()
+  for (const ref of card.about ?? []) if ('pr' in ref) found.add(String(ref.pr))
+  for (const question of card.questions) for (const match of `${question.header} ${question.question}`.matchAll(PR_NUMBER_MARKER)) found.add(match[1]!)
+  const url = /\/pull\/(\d+)/.exec(card.preview?.prUrl ?? '')
+  if (url) found.add(url[1]!)
+  return found
+}
+
+const sameTask = (a: TaskRef | undefined, b: TaskRef | undefined) => Boolean(a && b && a.projectId === b.projectId && a.runId === b.runId)
+
+/**
+ * The drafts of a blind card when cezar already holds them (#2616): the newest candidate with a
+ * preview about the same card id, drafting task or pull request. Show drafts then needs no round trip.
+ */
+export function knownDrafts(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[]): QuestionPreview | undefined {
+  const task = draftingTask(ask)
+  const prs = prNumbersOf(ask)
+  let best: { preview: QuestionPreview; rank: number } | undefined
+  candidates.forEach((candidate) => {
+    if (!candidate.preview) return
+    const rank = ask.id && candidate.cardId === ask.id ? 3
+      : sameTask(task, candidate.task ?? draftingTask(candidate)) ? 2
+        : [...prNumbersOf(candidate)].some((pr) => prs.has(pr)) ? 1 : 0
+    // Ties go to the later candidate: lists are oldest first.
+    if (rank > 0 && (!best || rank >= best.rank)) best = { preview: candidate.preview, rank }
+  })
+  return best?.preview
+}
+
+/** Every candidate cezar has in memory: the Questions list (open and closed) and the workspace chat. */
+export function draftsCandidates(items: readonly QuestionItem[], messages: readonly ManagerMessage[]): DraftsCandidate[] {
+  return [
+    ...items.map((item) => ({
+      questions: item.questions, about: item.about, preview: item.preview, cardId: item.cardId,
+      task: item.source.kind === 'task' ? { projectId: item.source.projectId, runId: item.source.runId } : undefined,
+    })),
+    ...messages.flatMap((message) => (message.kind === 'assistant' && message.ask?.preview ? [{ ...message.ask, cardId: message.ask.id }] : [])),
+  ]
 }
 
 // One short turn (#2616): the drafts exist already, so the task only re-asks with them attached.
