@@ -48,7 +48,7 @@ import {
 } from '../core/task-processes.ts';
 import { isApiKeyAccountFailure } from '../core/api-key-session.ts';
 import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
-import { apiKeyAccountInfo } from '../workspace/agent-api-keys.ts';
+import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
@@ -4505,7 +4505,7 @@ export class RunManager {
     const workspace = await loadWorkspaceConfig().catch(() => undefined);
     if (workspace?.disabledProviders?.includes(provider as ProviderId)) return 'provider is disabled in Settings';
     const named = (await loadAgentAccounts()).accounts.find((entry) => entry.id === profileId && entry.provider === provider);
-    if (named?.apiKeyAccount && (await apiKeyAccountInfo(named)).state !== 'connected') return 'API-key account is unavailable';
+    if (named?.apiKeyAccount && (await apiKeyAccountState(named)) !== 'connected') return 'API-key account is unavailable';
     return fallbackProviderCheck ? fallbackProviderCheck(provider as ProviderId, profileId, this.repoRoot).catch(() => null) : null;
   }
 
@@ -5120,7 +5120,7 @@ export class RunManager {
     const modelsLocked = agentModelsLocked(this.repoRoot);
     const [endpointStates, projectConfig] = await Promise.all([
       Promise.all(endpointAccounts.map(async (account) => {
-        const { state } = await apiKeyAccountInfo(account);
+        const state = await apiKeyAccountState(account);
         return [candidateKey({ provider: account.provider, profileId: account.id }), state] as const;
       })),
       modelsLocked ? undefined : loadConfig(this.repoRoot),
