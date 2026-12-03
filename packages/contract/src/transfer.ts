@@ -135,6 +135,8 @@ export const bundleWorkspaceSchema = z
     agentDefaults: jsonValue.optional(),
     disabledProviders: jsonValue.optional(),
     systemPrompt: jsonValue.optional(),
+    /** Rides with the global instructions it shapes. Absent in an older bundle: the target keeps its own. */
+    responseStyle: jsonValue.optional(),
     modelsLocked: jsonValue.optional(),
     orgSkillsRepos: jsonValue.optional(),
     skillsAutoUpdate: jsonValue.optional(),
