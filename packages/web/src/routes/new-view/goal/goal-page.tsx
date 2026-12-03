@@ -694,8 +694,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 <MergeWaitsNote merge={openMerge} task={taskOfMerge(tasks, openMerge)} href={decisionHref(manager.id, goalId, openMerge.id)} />
               </div>
             ) : null}
-            {/* An open task has its own composer: writing there reaches the task (scenario `goalchat`). */}
-            <div className={cn('mx-auto flex min-h-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
+            {/* An open task has its own composer. A publish card shares the column height with the transcript. */}
+            <div className={cn('mx-auto flex min-h-0 w-full max-w-[860px] flex-col px-3 pb-3 has-[[data-publish-card]]:max-h-[65%] md:px-6', openTask && 'hidden')}>
               <GoalHandoffs goal={goal} />
               {!done && replying && !hold.held ? (
                 <GoalReplyLine
