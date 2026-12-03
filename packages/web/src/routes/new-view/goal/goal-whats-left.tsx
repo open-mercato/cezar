@@ -183,6 +183,7 @@ export function deriveWhatsLeftItems(
       sub,
       done,
       href: group.mergeLink ?? taskHref(group.main, scope),
+      task: { projectId: group.main.projectId, runId: group.main.runId },
     })
   }
 
@@ -487,17 +488,19 @@ export function WorkerChip({ worker, scope, onNavigate }: { worker: ItemWorker; 
 }
 
 /** The PR an item's fix lands in. */
-export function PrChip({ pr }: { pr: ItemPr }) {
+export function PrChip({ pr, state, className }: { pr: ItemPr; state?: 'Open' | 'Merged' | 'Closed' | undefined; className?: string }) {
   const label = `#${pr.number}`
   return pr.url ? (
     <a
       href={pr.url}
       target="_blank"
-      rel="noreferrer"
+      rel="noopener noreferrer"
       data-slot="whats-left-item-pr"
-      className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-label tabular-nums text-foreground hover:bg-muted pointer-coarse:h-7"
+      aria-label={`Pull request ${label}${state ? ` · ${state}` : ''}`}
+      className={cn('inline-flex h-5 items-center gap-0.5 rounded px-1 text-label tabular-nums text-foreground hover:bg-muted pointer-coarse:h-7', className)}
     >
       {label}
+      {state ? ` · ${state}` : null}
       <ArrowUpRightIcon className="size-3" aria-hidden="true" />
     </a>
   ) : (
