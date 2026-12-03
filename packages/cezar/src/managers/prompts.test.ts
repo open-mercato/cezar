@@ -98,4 +98,17 @@ describe('goal checklist items', () => {
     expect(prompt).toContain('Checklist: item-a (open) Drafts card [[task:p1/r1]]');
     expect(prompt).toContain('(message id: msg-9)');
   });
+
+  it('says an item ticked because its task landed is done', () => {
+    const goal: Goal = {
+      id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      checklist: { mine: [
+        { id: 'item-a', title: 'Drafts card', done: true, doneBy: 'landed', doneAt: '2026-12-01T01:00:00.000Z', task: { projectId: 'p1', runId: 'r1' } },
+        { id: 'item-b', title: 'Phone row', done: true, doneBy: 'user', doneAt: '2026-12-01T01:00:00.000Z' },
+      ] },
+    };
+    const prompt = goalChatPrompt(goal, 'How far along?');
+    expect(prompt).toContain('item-a (done, work landed) Drafts card [[task:p1/r1]]; item-b (done) Phone row');
+  });
 });

@@ -144,7 +144,7 @@ import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
-import { effectiveMergeProposals } from './routines.ts';
+import { effectiveMergeProposals, withLandedChecklist } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import { taskAskPreview } from '../runs/task-asks.ts';
@@ -1487,6 +1487,13 @@ export class ManagerEngine {
       .filter((other) => other.goals.length > 0);
   }
 
+  /** The goal as `summarizeGoal` shows it: an item whose linked task landed reads ticked. */
+  private async withLandedItems(manager: Manager, goal: Goal): Promise<Goal> {
+    if (!goal.checklist?.mine?.some((item) => item.task && !item.done && !item.reopened)) return goal;
+    const sources = await this.sources(manager).catch(() => []);
+    return withLandedChecklist(goal, new Map(sources.map((source) => [source.id, new Map(source.runs().map((run) => [run.id, run]))] as const)));
+  }
+
   /** The workspace's goals with their tasks' titles and whether they still run, for the chat's proposals. */
   async workspaceChatGoals(id: string): Promise<WorkspaceChatGoal[]> {
     const manager = this.deps.store.get(id);
@@ -1773,7 +1780,8 @@ export class ManagerEngine {
         turn.goalId = item.goalId;
         turn.sourceTasks = taskSources(item.text);
         const split = await this.splitNudge(id, manager, goal, item.text);
-        await this.visibleTurn(id, manager, goalChatPrompt(goal, item.text, item.messageIds, split, item.paths), 'chat', turn, undefined, item);
+        const shown = await this.withLandedItems(manager, goal);
+        await this.visibleTurn(id, manager, goalChatPrompt(shown, item.text, item.messageIds, split, item.paths), 'chat', turn, undefined, item);
         return;
       }
       // Only the session the user talks to needs them, and only a turn that landed has heard them.
