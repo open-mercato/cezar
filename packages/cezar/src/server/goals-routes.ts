@@ -26,6 +26,7 @@ import {
   mergeGoalInputSchema,
   moveGoalInputSchema,
   putManagerMemoryInputSchema,
+  reorderGoalChecklistInputSchema,
   resumeGoalInputSchema,
   routineIdOf,
   routinesQuerySchema,
@@ -47,10 +48,12 @@ import {
 } from '@open-mercato/cezar-contract';
 import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
 import { detectFixedItems } from '../managers/goal-items.ts';
+import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
   buildWorkspaceRoutines,
+  effectiveMergeProposals,
   resolveGoalTasks,
   summarizeGoal,
   withLandedChecklist,
@@ -105,6 +108,10 @@ function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<st
   return map;
 }
 
+function projectRootsOf(sources: readonly ProjectRoutineSource[]): ReadonlyMap<string, string> {
+  return new Map(sources.map((source) => [source.projectId, join(source.dataDir, '..', '..')]));
+}
+
 /**
  * Stamps `fixedIn` on items whose dispatched child's commits reached its parent's branch, then
  * answers the goal as stored. Read paths only: a git check per finished child, cached 30s.
@@ -117,7 +124,7 @@ async function withFixedItems(
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   at: string,
 ): Promise<Goal> {
-  const roots = new Map(sources.map((source) => [source.projectId, join(source.dataDir, '..', '..')]));
+  const roots = projectRootsOf(sources);
   const found = await detectFixedItems(goal, runsByProject, (projectId) => roots.get(projectId));
   let marked = false;
   for (const fix of found) {
@@ -175,6 +182,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       .filter((goal) => goal.routineRefs.some((ref) => ref.kind === 'automation'))
       .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.automationReport)),
   ];
+  const effectivePriorityMessages = (manager: Manager, goal: Goal) => effectiveMergeProposals(manager, goal) === 'off'
+    ? []
+    : [...deps.managerStore.messages(manager.id), ...deps.goalsStore.allMessages(manager.id, goal.id)];
   const sendReceipts = new MessageReceipts<GoalMessageResponse>();
   const reorg =
     deps.reorg ??
@@ -337,10 +347,16 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         now: deps.now ? deps.now() : new Date(),
         filterGoalId: goalId,
       });
+      const tasks = resolveGoalTasks(goal, runsByProject);
       const body: GoalDetailResponse = {
         goal: summarizeGoal(manager, goal, deps.goalsStore, runsByProject),
-        tasks: resolveGoalTasks(goal, runsByProject),
+        tasks,
         routines,
+        ...(goal.checklistOrder ? { checklistPriorities: goalChecklistPriorities(goal, runsByProject, {
+          tasks,
+          projectRoots: projectRootsOf(sources),
+          messages: effectivePriorityMessages(manager, goal),
+        }) } : {}),
       };
       return c.json(body);
     })
@@ -574,6 +590,30 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if ('error' in added) return c.json({ error: added.error }, added.status);
         const body: GoalChecklistItemResponse = { goal: summarizeGoal(manager, added.goal, deps.goalsStore, runs), item: added.item };
         return c.json(body, 201);
+      },
+    )
+    .patch(
+      '/workspace/managers/:id/goals/:goalId/checklist-order',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(reorderGoalChecklistInputSchema),
+      async (c) => {
+        const { id, goalId } = c.req.valid('param');
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const sources = await deps.projectSources(manager);
+        const runs = runsMapOf(sources);
+        const currentRefusal = refuseGoalWrite(c, id);
+        if (currentRefusal) return currentRefusal;
+        const { order } = c.req.valid('json');
+        const updated = deps.goalsStore.reorderChecklist(id, goalId, order, (goal) => reorderableGoalChecklistIds(goal, runs, {
+          projectRoots: projectRootsOf(sources),
+        }), iso());
+        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === 'done') return c.json({ error: 'a done goal has no open checklist to reorder' }, 409);
+        const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs) };
+        return c.json(body);
       },
     )
     .patch(

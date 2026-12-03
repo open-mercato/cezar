@@ -26,6 +26,7 @@ import {
   type MergeProposalsMode,
   type MoveGoalResponse,
   type PutManagerMemoryInput,
+  type ReorderGoalChecklistInput,
   type ResumeGoalInput,
   type Routine,
   type RoutineOutcome,
@@ -238,6 +239,17 @@ export async function unlinkTaskFromGoal(
 }
 
 // ---- checklist items ------------------------------------------------------------------------
+
+export async function reorderGoalChecklist(
+  managerId: string,
+  goalId: string,
+  input: ReorderGoalChecklistInput,
+): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId']['checklist-order'].$patch({ param: goalParam(managerId, goalId), json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/checklist-order`),
+  )
+}
 
 export async function addGoalChecklistItem(
   managerId: string,

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { routineIdOf } from '@open-mercato/cezar-contract';
+import { routineIdOf, sortGoalChecklistItems } from '@open-mercato/cezar-contract';
 import { GoalsStore } from './goals-store.ts';
 
 describe('GoalsStore', () => {
@@ -60,6 +60,45 @@ describe('GoalsStore', () => {
     expect(store.remove('m1', g1.id)).toBe(true);
     expect(store.get('m1', g1.id)).toBeUndefined();
     expect(store.list('m1')).toHaveLength(1);
+  });
+
+  it('keeps checklist ranks through ordinary edits, completion, reopening and a new store', () => {
+    const at = '2026-12-01T10:00:00Z';
+    const changed: string[] = [];
+    const watched = new GoalsStore(() => {}, (managerId) => changed.push(managerId));
+    const goal = watched.create('m1', { title: 'Ship it' }, at);
+    const add = (title: string) => {
+      const result = watched.addChecklistItem('m1', goal.id, { title }, at);
+      if (!result || 'error' in result) throw new Error('test item was not added');
+      return result.item;
+    };
+    const a = add('A');
+    const b = add('B');
+    const c = add('C');
+    const open = new Set([a.id, b.id, c.id, 'gap:a']);
+    const apply = (ids: string[]) => watched.reorderChecklist('m1', goal.id, ids, () => open, at);
+    expect(goal).not.toHaveProperty('checklistOrder');
+    changed.length = 0;
+    const first = [b.id, a.id, 'gap:a', c.id];
+    expect(apply(first)).toMatchObject({ checklistOrder: first });
+    expect(apply(first)).toMatchObject({ checklistOrder: first });
+    expect(changed).toEqual(['m1']);
+
+    watched.updateChecklistItem('m1', goal.id, b.id, { done: true, by: 'user' }, at);
+    open.delete(b.id);
+    const second = [b.id, c.id, a.id, 'gap:a'];
+    expect(apply([c.id, a.id, b.id, 'gap:a'])).toMatchObject({ checklistOrder: second });
+    watched.update('m1', goal.id, { checklist: { gaps: [{ id: 'a', title: 'Renamed gap' }] } }, at);
+    watched.updateChecklistItem('m1', goal.id, b.id, { title: 'B renamed', done: false }, at);
+    const newest = add('Newest');
+    watched.setLifecycle('m1', goal.id, 'done', at);
+    expect(apply(first)).toBe('done');
+    watched.setLifecycle('m1', goal.id, 'active', at);
+
+    const read = new GoalsStore(() => {}).get('m1', goal.id);
+    expect(read?.checklistOrder).toEqual(second);
+    const visible = read?.checklist?.mine ?? [];
+    expect(sortGoalChecklistItems(visible, read?.checklistOrder).map((item) => item.title)).toEqual(['B renamed', 'C', 'A', newest.title]);
   });
 
   it('stores a goal color, keeps it across other edits, clears it on null, and reads an unknown one as the default', () => {

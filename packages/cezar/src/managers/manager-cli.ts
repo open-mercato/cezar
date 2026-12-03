@@ -7,7 +7,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalChecklistItemResponse, GoalChecklistUserItem, GoalListResponse, GoalResponse,ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import type { GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse,ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
 import { GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
@@ -848,14 +848,16 @@ export async function runManagerCommand(
           };
           const itemPath = (goalId: string, itemId?: string) =>
             `/goals/${encodeURIComponent(goalId)}/items${itemId ? `/${encodeURIComponent(itemId)}` : ''}`;
-          const describe = (item: GoalChecklistUserItem) =>
+          const describe = (item: GoalChecklistPriorityItem) =>
             `${item.id}  ${item.done ? `done${item.doneBy === 'landed' ? ' (its task landed)' : item.doneBy ? ` (by the ${item.doneBy})` : ''}` : 'open'}  ${item.title}`
             + (item.task ? `  [[task:${item.task.projectId}/${item.task.runId}]]` : '')
-            + (item.fromMessageId ? `  raised in message ${item.fromMessageId}` : '');
+            + (item.fromMessageId ? `  raised in message ${item.fromMessageId}` : '')
+            + (item.kind ? '  (derived)' : '');
           if (action === 'list') {
             const { values } = parse('goal item', itemArgs, { goal: { type: 'string' }, json: { type: 'boolean' } });
             const goal = await goalOf(values.goal);
-            const items = goal.checklist?.mine ?? [];
+            const detail = goal.checklistOrder ? await call<GoalDetailResponse>(`/goals/${encodeURIComponent(goal.id)}`) : undefined;
+            const items = detail?.checklistPriorities ?? goal.checklist?.mine ?? [];
             if (values.json) printJson(items);
             else if (items.length === 0) io.log(`goal “${goal.title}” (${goal.id}) has no checklist items. Add one: cez manager goal item add "<short title>"`);
             else for (const item of items) io.log(describe(item));

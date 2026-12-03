@@ -4,7 +4,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
-import type { ManagerMessagesResponse, ManagerSplitChoice, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
+import type { GoalResponse, ManagerMessagesResponse, ManagerSplitChoice, ReorderGoalChecklistInput, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
 
 import { decideManagerAction, managerKeys } from '@/api/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
@@ -17,6 +17,7 @@ import {
   markGoalDone,
   mergeGoal,
   moveGoalToWorkspace,
+  reorderGoalChecklist,
   sendGoalMessage,
   removeGoalChecklistItem,
   undoMoveGoal,
@@ -93,7 +94,7 @@ export function useGoalSplitAnswer(managerId: string, goalId: string) {
     answer === 'keep' ? decide(actionId, 'reject') : decide(actionId, 'approve', { choice: answer }), [decide])
 }
 
-function useGoalWrite<I>(managerId: string, goalId: string, fn: (input: I) => Promise<unknown>) {
+function useGoalWrite<I, O = unknown>(managerId: string, goalId: string, fn: (input: I) => Promise<O>) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: fn,
@@ -111,6 +112,10 @@ export function useGoalChecklistItems(managerId: string, goalId: string) {
     updateGoalChecklistItem(managerId, goalId, itemId, input))
   const remove = useGoalWrite<string>(managerId, goalId, (itemId) => removeGoalChecklistItem(managerId, goalId, itemId))
   return { add, update, remove }
+}
+
+export function useReorderGoalChecklist(managerId: string, goalId: string) {
+  return useGoalWrite<ReorderGoalChecklistInput, GoalResponse>(managerId, goalId, (input) => reorderGoalChecklist(managerId, goalId, input))
 }
 
 export function useMarkGoalDone(managerId: string, goalId: string) {

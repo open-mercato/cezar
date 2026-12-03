@@ -1,0 +1,81 @@
+import { sortGoalChecklistItems, type Goal } from '@open-mercato/cezar-contract';
+import { describe, expect, it } from 'vitest';
+import type { RunRecord } from '../runs/store.ts';
+import { __seedRefStatusCacheForTests, forgetRefStatus } from '../server/forge/github.ts';
+import { formatGoalChecklistContext, goalChecklistPriorities, reorderableGoalChecklistIds } from './goal-priorities.ts';
+
+const at = '2026-12-01T10:00:00Z';
+const ref = (runId: string) => ({ projectId: 'p', runId, linkedAt: at });
+const run = (id: string, title: string, changes: Partial<RunRecord> = {}): RunRecord => ({
+  id, title, createdAt: at, workflow: 'quick-task', task: title, status: 'running', archived: false,
+  steps: [], tokensUsed: 0, ...changes,
+});
+
+describe('goal priority context', () => {
+  it('joins live rows by id and lists the open priorities in the order of the user’s checklist', () => {
+    const runsByProject = new Map([['p', new Map([
+      ['pr', run('pr', '#7: Implement checkout', { pullRequestUrl: 'https://github.com/o/r/pull/7' })],
+      ['task', run('task', 'Investigate retries', { status: 'failed' })],
+      ['merged', run('merged', 'Already merged', { pullRequestUrl: 'https://github.com/o/r/pull/9', prEnded: { number: 9, state: 'merged', at } })],
+      ['covered', run('covered', 'Check the banner')],
+      ['fixed', run('fixed', 'Landing labels', { status: 'done' })],
+      ['finished-pr', run('finished-pr', 'Finished, PR status unresolved', { status: 'done', pullRequestUrl: 'https://github.com/o/r/pull/8' })],
+    ])]]);
+    const goal: Goal = {
+      id: 'g', managerId: 'm', title: 'Release checkout', kind: 'once', status: 'active', createdAt: at, updatedAt: at,
+      taskRefs: ['task', 'pr', 'merged', 'covered', 'finished-pr'].map(ref), routineRefs: [],
+      checklist: {
+        gaps: [{ id: 'acceptance', title: 'Confirm acceptance' }],
+        mine: [
+          { id: 'item-later', title: 'Previously lowest priority', done: false },
+          { id: 'item-urgent', title: 'Fix the banner', done: false, task: { projectId: 'p', runId: 'covered' } },
+          { id: 'item-landed', title: 'Update labels', done: false, task: { projectId: 'p', runId: 'fixed' } },
+          { id: 'item-new', title: 'New addition', done: false },
+          { id: 'item-hidden', title: 'Hidden', done: false },
+        ],
+        dismissed: { 'item-hidden': true },
+      },
+      checklistOrder: ['item-urgent', 'pr:p#7', 'gap:acceptance', 'task:p/task', 'item-hidden', 'item-landed', 'pr:p#9', 'item-later', 'stale'],
+    };
+
+    const priorities = goalChecklistPriorities(goal, runsByProject);
+    expect(priorities.map(({ id }) => id)).toEqual([
+      'item-urgent', 'pr:p#7', 'gap:acceptance', 'task:p/task', 'item-later', 'item-new', 'item-landed',
+    ]);
+    const context = formatGoalChecklistContext(goal, priorities);
+    expect(context).toContain('priority order, highest first');
+    expect(context).toContain('item-urgent (open) Fix the banner [[task:p/covered]]; pr:p#7 (open) Merge #7: Implement checkout [[task:p/pr]]; gap:acceptance (open) Confirm acceptance; task:p/task (open) Failed: Investigate retries');
+    expect(context).toContain('item-landed (done, work landed)');
+    expect(context).toContain('work the user requested');
+    expect(reorderableGoalChecklistIds(goal, runsByProject)).toEqual(new Set([
+      'pr:p#7', 'pr:p#8', 'task:p/task', 'gap:acceptance', 'item-urgent', 'item-later', 'item-new',
+    ]));
+  });
+
+  it('keeps the existing order when the goal has no saved ranks', () => {
+    const rows = [{ id: 'second' }, { id: 'first' }];
+    expect(sortGoalChecklistItems(rows)).toEqual(rows);
+    expect(sortGoalChecklistItems(rows, ['missing', 'first'])).toEqual([rows[1], rows[0]]);
+  });
+
+  it('uses the cached forge status for finished tasks whose PRs are still open or have since closed', () => {
+    const root = '/synthetic/priority-test';
+    const goal: Goal = {
+      id: 'g', managerId: 'm', title: 'Release checkout', kind: 'once', status: 'active', createdAt: at, updatedAt: at,
+      taskRefs: [ref('open'), ref('closed')], routineRefs: [], checklistOrder: ['pr:p#10', 'pr:p#11'],
+    };
+    const runsByProject = new Map([['p', new Map([
+      ['open', run('open', 'Finished, PR still open', { status: 'done', pullRequestUrl: 'https://github.com/o/r/pull/10' })],
+      ['closed', run('closed', 'Closed PR', { pullRequestUrl: 'https://github.com/o/r/pull/11' })],
+    ])]]);
+    __seedRefStatusCacheForTests(root, [[10, { kind: 'pr', status: 'ready' }], [11, { kind: 'pr', status: 'closed' }]]);
+    try {
+      const source = { projectRoots: new Map([['p', root]]) };
+      expect(goalChecklistPriorities(goal, runsByProject, source).map((row) => row.id)).toEqual(['pr:p#10']);
+      expect(reorderableGoalChecklistIds(goal, runsByProject, source)).toEqual(new Set(['pr:p#10']));
+    } finally {
+      forgetRefStatus(root, 10);
+      forgetRefStatus(root, 11);
+    }
+  });
+});

@@ -294,6 +294,30 @@ describe('cez manager', () => {
     expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3`, method: 'PATCH', body: { task: { projectId: 'alpha', runId } } });
   });
 
+  it('lists mixed goal priorities top-down in text and JSON by reading goal detail', async () => {
+    const goalsUrl = 'http://x/api/v1/workspace/managers/m1/goals';
+    const checklistPriorities = [
+      { id: 'gap:acceptance', title: 'Confirm acceptance', done: false, kind: 'gap' },
+      { id: 'item-x', title: 'Fix the banner', done: false },
+      { id: 'pr:alpha#3', title: 'Merge #3: Implement checkout', done: false, kind: 'pr' },
+    ];
+    const goal = { id: 'g1', title: 'Ship checkout', checklistOrder: checklistPriorities.map((item) => item.id) };
+    const fetcher = vi.fn<typeof fetch>(async (url) => String(url) === goalsUrl
+      ? Response.json({ goals: [goal] })
+      : Response.json({ goal, checklistPriorities }));
+    const { run, logs } = harness({ CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+
+    expect(await run('goal', 'item', 'list')).toBe(0);
+    expect(logs).toEqual([
+      'gap:acceptance  open  Confirm acceptance  (derived)',
+      'item-x  open  Fix the banner',
+      'pr:alpha#3  open  Merge #3: Implement checkout  (derived)',
+    ]);
+    expect(fetcher.mock.calls.map(([url, init]) => [String(url), init?.method])).toEqual([[goalsUrl, 'GET'], [`${goalsUrl}/g1`, 'GET']]);
+    expect(await run('goal', 'item', 'list', '--json')).toBe(0);
+    expect(JSON.parse(logs.at(-1)!)).toEqual(checklistPriorities);
+  });
+
   it('says what a waiting task is asking', async () => {
     const { run, logs } = harness();
     expect(await run('attention')).toBe(0);
