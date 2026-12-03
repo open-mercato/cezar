@@ -164,9 +164,23 @@ export const goalSchema = z.object({
 });
 export type Goal =z.infer<typeof goalSchema>;
 
+/** A task an item's linked task dispatched: enough to show and open it without the goal linking it. */
+export const goalItemChildTaskSchema = z.object({
+  projectId: z.string(),
+  runId: z.string(),
+  title: z.string(),
+  status: runStatusSchema,
+  taskState: taskStateSchema,
+  workflow: z.string(),
+  createdAt: z.string(),
+  lastActivityAt: z.string(),
+});
+export type GoalItemChildTask = z.infer<typeof goalItemChildTaskSchema>;
+
 /**
  * Where one checklist item's own work stands (derived, never stored): `worker` is the task doing it,
- * `prs` the pull requests it lands in, best first, known-closed ones left out.
+ * `prs` the pull requests it lands in, best first, known-closed ones left out, and `children` the
+ * tasks `worker` dispatched (descendants, oldest first).
  */
 export const goalItemWorkSchema = z.object({
   state: z.enum(['none', 'queued', 'working', 'waiting', 'failed', 'finished', 'fixed', 'done']),
@@ -178,6 +192,7 @@ export const goalItemWorkSchema = z.object({
     .array(z.object({ projectId: z.string(), number: z.number().int().positive(), url: z.string().optional() }))
     .max(8)
     .optional(),
+  children: z.array(goalItemChildTaskSchema).max(20).optional(),
 });
 export type GoalItemWork = z.infer<typeof goalItemWorkSchema>;
 

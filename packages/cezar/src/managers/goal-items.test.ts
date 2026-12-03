@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Goal, GoalChecklistUserItem } from '@open-mercato/cezar-contract';
+import { goalItemWorkSchema, type Goal, type GoalChecklistUserItem } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { childLandedInParent, clearChildLandedCache, detectFixedItems, itemWorkOf } from './goal-items.ts';
 
@@ -66,6 +66,25 @@ describe('itemWorkOf: an item reads its own work', () => {
 
   it("lands in the nearest ancestor's PR, without the one closed unmerged", () => {
     expect(itemWorkOf(item('b', 'w'), runs).prs).toEqual([{ projectId: 'p1', number: 2616, url: 'https://github.com/o/r/pull/2616' }]);
+  });
+
+  it("lists the linked task's dispatched children, grandchildren included, oldest first; none for a leaf", () => {
+    const tree = new Map([
+      [
+        'p1',
+        new Map<string, RunRecord>([
+          ['lead', lead],
+          ['b2', child('b2', { createdAt: '2026-12-01T09:20:00.000Z' })],
+          ['b1', child('b1', { createdAt: '2026-12-01T09:10:00.000Z', status: 'done', finishedAt: '2026-12-01T10:00:00.000Z' })],
+          ['g1', run({ id: 'g1', title: 'Grandchild', dispatch: { rootRunId: 'lead', parentRunId: 'b1' } as RunRecord['dispatch'] })],
+        ]),
+      ],
+    ]);
+    const work = itemWorkOf(item('a', 'lead'), tree);
+    expect(work.children?.map((c) => [c.runId, c.taskState])).toEqual([['b1', 'done'], ['b2', 'in_progress'], ['g1', 'in_progress']]);
+    expect(goalItemWorkSchema.parse(work)).toEqual(work);
+    expect(work.children?.[0]).toMatchObject({ projectId: 'p1', title: 'Child b1', status: 'done', workflow: 'quick-task' });
+    expect(itemWorkOf(item('b', 'b2'), tree).children).toBeUndefined();
   });
 });
 

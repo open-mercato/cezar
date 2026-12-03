@@ -4,7 +4,8 @@
  * only once its commits reach the parent's branch (`fixedIn`), not when the child or the lead settles.
  */
 import { execFile } from 'node:child_process';
-import { deriveTaskState, type Goal, type GoalChecklistUserItem, type GoalItemWork } from '@open-mercato/cezar-contract';
+import { deriveTaskState, type Goal, type GoalChecklistUserItem, type GoalItemChildTask, type GoalItemWork } from '@open-mercato/cezar-contract';
+import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
 
 type RunsByProject = ReadonlyMap<string, ReadonlyMap<string, RunRecord>>;
@@ -48,14 +49,62 @@ function landingPrs(projectId: string, run: RunRecord, runs: ReadonlyMap<string,
   return undefined;
 }
 
+const MAX_CHILDREN = 20;
+
+/** Runs by their dispatching parent's id, for one project. */
+function childIndex(runs: ReadonlyMap<string, RunRecord>): Map<string, RunRecord[]> {
+  const index = new Map<string, RunRecord[]>();
+  for (const run of runs.values()) {
+    const parentId = run.dispatch?.parentRunId;
+    if (parentId) index.set(parentId, [...(index.get(parentId) ?? []), run]);
+  }
+  return index;
+}
+
+/** Every task `runId` dispatched, recursively, oldest first per level; bounded. */
+function dispatchedChildren(projectId: string, runId: string, index: ReadonlyMap<string, RunRecord[]>): GoalItemChildTask[] {
+  const out: GoalItemChildTask[] = [];
+  const seen = new Set([runId]);
+  let frontier = [runId];
+  for (let depth = 0; frontier.length > 0 && depth < 4 && out.length < MAX_CHILDREN; depth += 1) {
+    const next: string[] = [];
+    for (const parentId of frontier) {
+      const kids = [...(index.get(parentId) ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      for (const kid of kids) {
+        if (seen.has(kid.id) || out.length >= MAX_CHILDREN) continue;
+        seen.add(kid.id);
+        next.push(kid.id);
+        out.push({
+          projectId,
+          runId: kid.id,
+          title: kid.titleSummary ?? kid.title,
+          status: kid.status,
+          taskState: deriveTaskState(kid),
+          workflow: kid.workflow,
+          createdAt: kid.createdAt,
+          lastActivityAt: lastActivityAt(kid),
+        });
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
 /** Where one item's own work stands. */
-export function itemWorkOf(item: GoalChecklistUserItem, runsByProject: RunsByProject): GoalItemWork {
+export function itemWorkOf(
+  item: GoalChecklistUserItem,
+  runsByProject: RunsByProject,
+  childrenOf: (projectId: string) => ReadonlyMap<string, RunRecord[]> = (projectId) => childIndex(runsByProject.get(projectId) ?? new Map()),
+): GoalItemWork {
   const run = item.task ? runsByProject.get(item.task.projectId)?.get(item.task.runId) : undefined;
   const base: GoalItemWork = { state: 'none' };
   if (run && item.task) {
     base.worker = { projectId: item.task.projectId, runId: run.id, title: run.titleSummary ?? run.title, taskState: deriveTaskState(run) };
     const prs = landingPrs(item.task.projectId, run, runsByProject.get(item.task.projectId));
     if (prs) base.prs = prs;
+    const children = dispatchedChildren(item.task.projectId, run.id, childrenOf(item.task.projectId));
+    if (children.length > 0) base.children = children;
   }
   if (item.fixedIn) return { ...base, state: 'fixed', ...(item.fixedIn.sha ? { sha: item.fixedIn.sha } : {}) };
   if (item.done) return { ...base, state: 'done' };
@@ -80,7 +129,14 @@ export function itemWorkOf(item: GoalChecklistUserItem, runsByProject: RunsByPro
 export function goalItemWork(goal: Goal, runsByProject: RunsByProject): Record<string, GoalItemWork> | undefined {
   const mine = goal.checklist?.mine;
   if (!mine?.length) return undefined;
-  return Object.fromEntries(mine.map((item) => [item.id, itemWorkOf(item, runsByProject)]));
+  // One parent→children index per project, built only for projects an item links.
+  const indexes = new Map<string, Map<string, RunRecord[]>>();
+  const childrenOf = (projectId: string) => {
+    let index = indexes.get(projectId);
+    if (!index) indexes.set(projectId, (index = childIndex(runsByProject.get(projectId) ?? new Map())));
+    return index;
+  };
+  return Object.fromEntries(mine.map((item) => [item.id, itemWorkOf(item, runsByProject, childrenOf)]));
 }
 
 // ---- did a child's commits reach its parent's branch? ------------------------------------------
