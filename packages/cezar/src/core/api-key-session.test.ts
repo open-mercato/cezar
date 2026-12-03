@@ -233,6 +233,51 @@ describe('API key session output', () => {
     expect(chunks()).toBe(`Ordinary ${prefix}`);
   });
 
+  it('uses the outstanding occurrence in a completed snapshot with repeated context', () => {
+    const { delta, emit, chunks } = session();
+    const context = 'Repeated context '.repeat(5);
+    const prefix = key.slice(0, 7);
+    delta(`${context}${key}. `);
+    delta(`${context}${prefix}`);
+    const completed = { id: 'a', kind: 'message', role: 'assistant', text: `${context}${key}. ${context}${prefix}.` } as const;
+    emit({ type: 'item.completed', item: completed });
+
+    expect(chunks()).toBe(`${context}[REDACTED]. ${context}${prefix}`);
+  });
+
+  it.each([false, true])('uses the outstanding item in a result with repeated context (joined draft: %s)', async (joined) => {
+    const { wrapper, delta, emit, chunks } = session(key, joined);
+    const context = 'Repeated context ';
+    const prefix = key.slice(0, 7);
+    const earlier = { id: 'a', kind: 'message', role: 'assistant', text: `${context}${key}.` } as const;
+    delta(earlier.text);
+    emit({ type: 'item.completed', item: earlier });
+    delta(`${context}${prefix}`, 'b');
+    await wrapper.settle(Promise.resolve({ ...result, text: `${earlier.text}\n${context}${prefix}.` }));
+
+    expect(chunks('a')).toBe(`${context}[REDACTED].`);
+    expect(chunks('b')).toBe(`${context}${prefix}`);
+  });
+
+  it('keeps a held prefix out of live deltas when a revised snapshot only matches at a different position', () => {
+    const { delta, emit, chunks } = session();
+    const prefix = key.slice(0, 7);
+    delta(`Ordinary ${prefix}`);
+    const item = { id: 'a', kind: 'message', role: 'assistant', text: `Revised: ${key}. Ordinary ${prefix}.` } as const;
+    emit({ type: 'item.completed', item });
+
+    expect(chunks()).toBe('Ordinary ');
+  });
+
+  it('keeps a held prefix masked when the result could put it in a later item', async () => {
+    const { wrapper, delta, chunks } = session(key, true);
+    const prefix = key.slice(0, 7);
+    delta(`Ordinary ${prefix}`);
+    await wrapper.settle(Promise.resolve({ ...result, text: `Ordinary ${prefix}.\nOrdinary ${key}.` }));
+
+    expect(chunks()).toBe('Ordinary [REDACTED]');
+  });
+
   it('drains safe prefixes on success without a terminal frame', async () => {
     const { wrapper, delta, chunks, ui } = session();
     const prefix = key.slice(0, 7);

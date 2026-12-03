@@ -195,7 +195,10 @@ const eventRules: Readonly<Record<string, FieldRules>> = {
 
 export function redactAgentEvent<T extends { type: string }>(event: T, secretValues: readonly string[]): T {
   const fields = Object.hasOwn(eventRules, event.type) ? eventRules[event.type] : undefined;
-  return redactValue(event, secretValues, { type: 'literal', ts: 'literal', ...fields }) as T;
+  const installSkills = event.type === 'note' && 'action' in event && event.action === 'install-skills';
+  return redactValue(event, secretValues, {
+    type: 'literal', ts: 'literal', ...fields, ...(installSkills ? { action: 'literal' } : {}),
+  }) as T;
 }
 
 export function redactAgentResult(result: AgentRunResult, secretValues: readonly string[]): AgentRunResult {

@@ -713,6 +713,22 @@ describe('RunStore — secret redaction before persistence (#427)', () => {
       .toMatchObject([safeCall, safeItem, end]);
   });
 
+  it('preserves the fixed install-skills note action on disk and live while scrubbing its text', () => {
+    delete process.env.CEZ_REDACT_SECRETS;
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const action = 'install-skills';
+    store.registerRunSecrets(run.id, [action]);
+    const live: unknown[] = [];
+    store.on('event', ({ event }) => live.push(event));
+    const note = { type: 'note', action, message: `Example: ${action}`, skillNames: [action] };
+    store.appendEvent(run.id, note);
+
+    const expected = { ...note, message: 'Example: [REDACTED]', skillNames: ['[REDACTED]'] };
+    expect(live).toMatchObject([expected]);
+    expect(JSON.parse(eventsFile(dataDir, run.id).trim())).toMatchObject(expected);
+  });
+
   it('scrubs a token shape even when it never lived in cezar’s env', () => {
     delete process.env.CEZ_REDACT_SECRETS;
     const store = RunStore.open(dataDir);

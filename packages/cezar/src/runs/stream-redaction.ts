@@ -1,11 +1,15 @@
+import { createHash, type Hash } from 'node:crypto';
 import { REDACTED, secretRedactionSpans } from '../core/secret-redaction.ts';
 import type { UiItemDeltaEvent } from '../core/ui-events.ts';
 
 type WireEvent = { type: string; stepId?: string; itemId?: unknown; field?: unknown; delta?: unknown; item?: unknown };
 type DeltaField = UiItemDeltaEvent['field'];
 type Context = { itemId: string; field: DeltaField; stepId?: string };
+type Position = { length: number; hash: Hash };
+type ResultPosition = Context & { before?: Position; through: Position };
 type Pending = Context & {
-  before: string;
+  itemPosition: Position;
+  resultPosition?: Position;
   text: string;
   safeTail: string;
   coveredPrefix: number;
@@ -13,7 +17,6 @@ type Pending = Context & {
   secrets: readonly string[];
 };
 type Delta = UiItemDeltaEvent & { stepId?: string };
-const EVIDENCE_CONTEXT_LENGTH = 64;
 
 function isDeltaField(field: unknown): field is DeltaField {
   return field === 'text' || field === 'reasoning' || field === 'output';
@@ -33,27 +36,62 @@ function prefixLength(text: string, secrets: readonly string[]): number {
   return keep;
 }
 
-function confirmsPrefix(pending: Pending, evidence: string): boolean {
+function observe(text: string, previous?: Position): Position {
+  const hash = previous?.hash.copy() ?? createHash('sha256');
+  // Hash the same code units even when deltas split a surrogate pair.
+  return { length: (previous?.length ?? 0) + text.length, hash: hash.update(text, 'utf16le') };
+}
+
+function resultOffset(text: string, length: number): number | undefined {
+  for (const word of text.matchAll(/\S+/g)) {
+    if (length <= word[0].length) return word.index + length;
+    length -= word[0].length;
+  }
+}
+
+function evidenceEnd(pending: Pending, evidence: string, aggregate: boolean): number | undefined {
+  const position = aggregate ? pending.resultPosition : pending.itemPosition;
+  if (!position) return;
+  let end = position.length;
+  if (aggregate) {
+    // Runners can trim or insert separators between items in their result.
+    const tail = pending.text.trimEnd();
+    if (!tail) return;
+    const offset = resultOffset(evidence, end);
+    if (offset === undefined) return;
+    end = offset + pending.text.length - tail.length;
+  }
+  if (end < pending.text.length || end > evidence.length ||
+      evidence.slice(end - pending.text.length, end) !== pending.text) return;
+  const prefix = evidence.slice(0, end);
+  const aligned = observe(aggregate ? prefix.replace(/\s/g, '') : prefix);
+  if (aligned.hash.digest('hex') === position.hash.copy().digest('hex')) return end;
+}
+
+function confirmsPrefix(pending: Pending, evidence: string, aggregate: boolean): boolean {
   if (!pending.text) return false;
-  const observed = (pending.before + pending.text).trimStart();
-  const aligned = evidence.includes(observed);
+  let end: number | undefined | null = null;
   for (const secret of pending.secrets) {
     if (!evidence.includes(secret)) continue;
     for (let length = Math.min(secret.length - 1, pending.text.length); length > 0; length--) {
       if (!pending.text.endsWith(secret.slice(0, length))) continue;
-      // Some runners aggregate or rewrite text. Without a matching context,
+      if (end === null) end = evidenceEnd(pending, evidence, aggregate);
+      // Some runners aggregate or rewrite text. Without an aligned position,
       // keep masking a possible continuation instead of publishing it.
-      if (!aligned || evidence.includes(observed + secret.slice(length))) return true;
+      if (end === undefined || evidence.startsWith(secret.slice(length), end)) return true;
+      // Aggregate text has no item IDs to disambiguate a later occurrence.
+      if (aggregate && evidence.includes(secret, end - length + 1)) return true;
     }
   }
   return false;
 }
 
-/** Hold unresolved known-secret prefixes and a bounded amount of context.
+/** Hold unresolved known-secret prefixes and track positions without buffering full text.
  * Safe prose keeps streaming. Snapshot replacements reset the field's context.
  */
 export class StreamRedaction {
   private readonly runs = new Map<string, Map<string, Pending>>();
+  private readonly resultPositions = new Map<string, ResultPosition>();
 
   constructor(private readonly options: { joinTextDeltas?: boolean; awaitResultText?: boolean } = {}) {}
 
@@ -61,9 +99,7 @@ export class StreamRedaction {
     if (event.type === 'item.delta' && typeof event.itemId === 'string' &&
         isDeltaField(event.field) && typeof event.delta === 'string') {
       const context = { itemId: event.itemId, field: event.field, ...(event.stepId !== undefined ? { stepId: event.stepId } : {}) };
-      const key = this.key(context);
-      const pending = this.runs.get(runId)?.get(key);
-      return { ...event, delta: this.split(runId, context, (pending?.text ?? '') + event.delta, secrets, pending) };
+      return { ...event, delta: this.split(runId, context, event.delta, secrets, true) };
     }
     if ((event.type === 'item.started' || event.type === 'item.updated') &&
         event.item && typeof event.item === 'object') {
@@ -87,13 +123,18 @@ export class StreamRedaction {
     const item = completed ? event.item as Record<string, unknown> | undefined : undefined;
     const field = item && itemField(item);
     const snapshot = item?.[field === 'output' ? 'output' : 'text'];
+    if (item?.kind === 'message' && typeof item.id === 'string' && typeof snapshot === 'string') {
+      this.observeResult(runId, { itemId: item.id, field: 'text', stepId: event.stepId }, snapshot, false);
+    }
+    if (resultText !== undefined) this.resultPositions.delete(runId);
     const fields = this.runs.get(runId);
     if (!fields) return [];
     const result: Delta[] = [];
     for (const [key, pending] of fields) {
       if (pending.stepId !== event.stepId || (completed && pending.itemId !== item?.id)) continue;
-      const evidence = completed && pending.field === field ? snapshot : pending.field === 'text' ? resultText : undefined;
-      const confirmed = typeof evidence === 'string' && confirmsPrefix(pending, evidence);
+      const useSnapshot = completed && pending.field === field;
+      const evidence = useSnapshot ? snapshot : pending.field === 'text' ? resultText : undefined;
+      const confirmed = typeof evidence === 'string' && confirmsPrefix(pending, evidence, !useSnapshot);
       const keepJoined = this.options.joinTextDeltas && pending.field === 'text' && event.type !== 'session.ended';
       if (keepJoined && !confirmed) continue;
       const awaitingText = this.options.awaitResultText && pending.field === 'text' && pending.text !== '' &&
@@ -120,7 +161,10 @@ export class StreamRedaction {
     return result;
   }
 
-  clear(runId: string): void { this.runs.delete(runId); }
+  clear(runId: string): void {
+    this.runs.delete(runId);
+    this.resultPositions.delete(runId);
+  }
 
   clearText(runId: string): void {
     const fields = this.runs.get(runId);
@@ -135,7 +179,23 @@ export class StreamRedaction {
     return JSON.stringify([context.stepId, this.options.joinTextDeltas && context.field === 'text' ? undefined : context.itemId, context.field]);
   }
 
-  private split(runId: string, context: Context, text: string, secrets: readonly string[], previous?: Pending): string {
+  private observeResult(runId: string, context: Context, text: string, append: boolean): Position | undefined {
+    if (!this.options.awaitResultText || context.field !== 'text') return;
+    const last = this.resultPositions.get(runId);
+    const sameItem = last && last.itemId === context.itemId && last.stepId === context.stepId;
+    const before = sameItem ? last.before : last?.through;
+    const through = observe(text.replace(/\s/g, ''), append && sameItem ? last.through : before);
+    this.resultPositions.set(runId, { ...context, ...(before ? { before } : {}), through });
+    return through;
+  }
+
+  private split(runId: string, context: Context, chunk: string, secrets: readonly string[], append = false): string {
+    const key = this.key(context);
+    let fields = this.runs.get(runId);
+    const previous = append ? fields?.get(key) : undefined;
+    const itemPosition = observe(chunk, previous?.itemId === context.itemId ? previous.itemPosition : undefined);
+    const resultPosition = this.observeResult(runId, context, chunk, append);
+    const text = (previous?.text ?? '') + chunk;
     const previouslyCovered = previous?.coveredPrefix ?? 0;
     const cut = text.length - prefixLength(text, secrets);
     let safe = '', safeTail = '', copied = 0, coveredPrefix = 0;
@@ -157,19 +217,9 @@ export class StreamRedaction {
     if (copied < cut) safe += text.slice(copied, cut);
     safeTail += text.slice(Math.max(copied, cut));
 
-    const key = this.key(context);
-    if (cut < text.length || (this.options.awaitResultText && context.field === 'text')) {
-      // The result may insert a separator between items that the draft joins.
-      const priorContext = previous && previous.itemId === context.itemId ? previous.before : '';
-      const before = (priorContext + text.slice(Math.max(0, cut - EVIDENCE_CONTEXT_LENGTH), cut)).slice(-EVIDENCE_CONTEXT_LENGTH);
-      let fields = this.runs.get(runId);
-      if (!fields) { fields = new Map(); this.runs.set(runId, fields); }
-      fields.set(key, { ...context, before, text: text.slice(cut), safeTail, coveredPrefix, fullyMasked, secrets });
-    } else {
-      const fields = this.runs.get(runId);
-      fields?.delete(key);
-      if (fields?.size === 0) this.runs.delete(runId);
-    }
+    if (!fields) { fields = new Map(); this.runs.set(runId, fields); }
+    fields.set(key, { ...context, itemPosition, ...(resultPosition ? { resultPosition } : {}),
+      text: text.slice(cut), safeTail, coveredPrefix, fullyMasked, secrets });
     return safe;
   }
 }
