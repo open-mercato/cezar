@@ -73,7 +73,7 @@ describe('cez heavy', () => {
     const body = { pid: process.pid, kind: 'test' as const, cwd: dir, startedAt: new Date().toISOString() };
     const release = await acquireHeavyLock(path, body, { pollMs: 10, maxWaitMs: 1000, io: quietIo() });
     expect(readdirSync(dir)).toEqual(['x.lock']);
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(body);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject(body);
     release();
     expect(readdirSync(dir)).toEqual([]);
   });
@@ -96,14 +96,52 @@ describe('cez heavy', () => {
     const path = join(dir, 'x.lock');
     // The first waiter already reclaimed the stale lock and took it; the second still thinks it stale.
     const live = { pid: process.pid, kind: 'test', cwd: dir, startedAt: new Date().toISOString() };
+    const staleText = JSON.stringify({ ...live, pid: 2 ** 22 + 12345 });
     writeFileSync(path, JSON.stringify(live));
-    reclaimStale(path, Date.now(), 60 * 60_000);
+    expect(reclaimStale(path, staleText)).toBe('restored');
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(live);
     expect(readdirSync(dir)).toEqual(['x.lock']);
 
-    writeFileSync(path, JSON.stringify({ ...live, pid: 2 ** 22 + 12345 }));
-    reclaimStale(path, Date.now(), 60 * 60_000);
+    writeFileSync(path, staleText);
+    expect(reclaimStale(path, staleText)).toBe('reclaimed');
     expect(readdirSync(dir)).toEqual([]);
+  });
+
+  // Judged by its text, not by re-checking staleness: a fresh lock of a long-lived pid can look stale.
+  it('links back a lock that changed between the read and the rename, even one that looks stale', () => {
+    const dir = tempDir();
+    const path = join(dir, 'x.lock');
+    const read = JSON.stringify({ pid: 2 ** 22 + 1, kind: 'test', cwd: dir, startedAt: '' });
+    const taken = JSON.stringify({ pid: process.pid, kind: 'test', cwd: dir, startedAt: new Date(Date.now() - 2 * 60 * 60_000).toISOString(), token: 'b' });
+    writeFileSync(path, taken);
+    expect(reclaimStale(path, read)).toBe('restored');
+    expect(readFileSync(path, 'utf8')).toBe(taken);
+  });
+
+  it('reports a displaced holder when a third waiter takes the path before the link-back', () => {
+    const dir = tempDir();
+    const path = join(dir, 'x.lock');
+    const read = JSON.stringify({ pid: 2 ** 22 + 1, kind: 'test', cwd: dir, startedAt: '' });
+    const taken = JSON.stringify({ pid: process.pid, kind: 'test', cwd: dir, startedAt: '', token: 'b' });
+    const third = JSON.stringify({ pid: process.pid, kind: 'test', cwd: dir, startedAt: '', token: 'c' });
+    writeFileSync(path, taken);
+    expect(reclaimStale(path, read, { afterRename: () => writeFileSync(path, third, { flag: 'wx' }) })).toBe('displaced');
+    expect(readFileSync(path, 'utf8')).toBe(third);
+    expect(readdirSync(dir)).toEqual(['x.lock']);
+  });
+
+  it('keeps a held lock fresh past the age bound, so a long run is never taken over', async () => {
+    const dir = tempDir();
+    const path = join(dir, 'x.lock');
+    const body = { pid: process.pid, kind: 'test' as const, cwd: dir, startedAt: new Date().toISOString() };
+    const release = await acquireHeavyLock(path, body, { pollMs: 10, maxWaitMs: 5_000, staleAfterMs: 150, heartbeatMs: 30, io: quietIo() });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(Date.now() - Date.parse(JSON.parse(readFileSync(path, 'utf8')).startedAt)).toBeLessThan(150);
+    const lines: string[] = [];
+    await acquireHeavyLock(path, { ...body, startedAt: new Date().toISOString() }, { pollMs: 10, maxWaitMs: 100, staleAfterMs: 150, heartbeatMs: 30, io: quietIo(lines) });
+    expect(lines.join('\n')).toMatch(/running anyway/);
+    release();
+    expect(existsSync(path)).toBe(false);
   });
 
   it('resolves a relative git common dir from git before 2.31', () => {
