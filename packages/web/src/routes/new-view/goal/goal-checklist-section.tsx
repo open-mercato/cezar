@@ -145,11 +145,13 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
         await continueExistingPrRun(projectId, existing.id, promptText)
         runId = existing.id
         continued = true
+        await linkTaskToGoal(manager.id, goal.id, { projectId, runId })
       } else {
         // The workspace's own task route: the task runs on the workspace's accounts, not the project default.
-        runId = (await createWorkspaceTask(manager.id, { projectId, workflow: 'quick-task', task: promptText })).runId
+        const created = await createWorkspaceTask(manager.id, { projectId, workflow: 'quick-task', task: promptText, goalId: goal.id })
+        if (!created.goal) throw new Error(created.notice ?? 'The task started but could not be filed in this goal.')
+        runId = created.runId
       }
-      await linkTaskToGoal(manager.id, goal.id, { projectId, runId })
       const next = emptyChecklist(goal.checklist)
       const linkedAt = new Date().toISOString()
       next.gaps = (next.gaps ?? []).map((g) => (g.id === item.gapId ? { ...g, taskRef: { projectId, runId, linkedAt } } : g))

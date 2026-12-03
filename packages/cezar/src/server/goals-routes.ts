@@ -90,6 +90,7 @@ export interface GoalsRoutesDeps {
   /** Pause or enable a linked project automation; returns true if its state actually changed. */
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
+  memoryInstructions?: ManagerEngine['memoryInstructions'];
   proposeGoalCompletion?: ManagerEngine['proposeGoalCompletion'];
   settleGoalCompletion?: ManagerEngine['settleGoalCompletion'];
   /** Blind publish cards in a goal's thread take the drafts their task already stored (#2616). */
@@ -885,15 +886,34 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
       return c.json(deps.goalsStore.memory(id, goalId));
     })
+    .get('/workspace/managers/:id/goals/:goalId/memory/compact', paramZodValidator(goalParamSchema), async (c) => {
+      const { id, goalId } = c.req.valid('param');
+      const manager = deps.managerStore.get(id);
+      if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+      const goal = deps.goalsStore.get(id, goalId);
+      if (!goal) return c.json(GOAL_NOT_FOUND, 404);
+      const sources = await deps.memoryInstructions?.(manager, goal);
+      if (deps.goalsStore.get(id, goalId)?.createdAt !== goal.createdAt) return c.json(GOAL_NOT_FOUND, 404);
+      return c.json(deps.goalsStore.compactMemory(id, goalId, sources));
+    })
     .put(
       '/workspace/managers/:id/goals/:goalId/memory/:key',
       paramZodValidator(goalMemoryParamSchema),
       jsonZodValidator(putManagerMemoryInputSchema),
-      (c) => {
+      async (c) => {
         const { id, goalId, key } = c.req.valid('param');
-        if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
-        if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
-        const result = deps.goalsStore.setMemory(id, goalId, key, c.req.valid('json'), iso());
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const goal = deps.goalsStore.get(id, goalId);
+        if (!goal) return c.json(GOAL_NOT_FOUND, 404);
+        const blocked = refuseGoalWrite(c, id);
+        if (blocked) return blocked;
+        const input = c.req.valid('json');
+        const sources = input.source === 'manager' ? await deps.memoryInstructions?.(manager, goal) : undefined;
+        if (deps.goalsStore.get(id, goalId)?.createdAt !== goal.createdAt) return c.json(GOAL_NOT_FOUND, 404);
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const result = deps.goalsStore.setMemory(id, goalId, key, input, iso(), sources);
         return 'error' in result ? c.json({ error: result.error }, result.status) : c.json(result);
       },
     )
@@ -901,6 +921,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const { id, goalId, key } = c.req.valid('param');
       if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
       if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+      const refusal = refuseGoalWrite(c, id);
+      if (refusal) return refusal;
       const result = deps.goalsStore.removeMemory(id, goalId, key);
       return 'error' in result ? c.json({ error: result.error }, result.status) : c.json(result);
     })

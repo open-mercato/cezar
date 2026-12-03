@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BrainIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -64,6 +64,7 @@ import { deriveWhatsLeftItems, GoalWhatsLeftControl } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
+import { MemoryDialog } from '@/routes/manager/manager-memory'
 
 const safeDecode = (value: string) => {
   try {
@@ -295,6 +296,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const { projectId: taskProject, id: taskRun, view: taskViewParam } = useParams()
   // Opened from another new-view page (Tasks, Now, Routines…): Back returns there, not to the chat.
   const location = useLocation()
+  const memoryOpen = settingsOpen && location.hash === '#memory'
+  const moreButton = useRef<HTMLButtonElement>(null)
   const locationState = location.state as GoalLocationState | null
   const taskFrom = locationState?.from
   const goalHref = goalPath(manager.id, goalId)
@@ -661,7 +664,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </Button>
       <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="More for this goal" title="Rename, merge or move" data-slot="goal-more-menu">
+          <Button ref={moreButton} type="button" variant="ghost" size="icon-sm" aria-label="More for this goal" title="More for this goal" data-slot="goal-more-menu">
             <MoreHorizontalIcon aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
@@ -675,6 +678,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           >
             <PencilIcon aria-hidden="true" />
             Rename
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void navigate(goalSettingsHref(manager.id, goalId, 'memory'))}>
+            <BrainIcon aria-hidden="true" />
+            Goal memory
           </DropdownMenuItem>
           {!done && otherActiveGoals.length > 0 ? (
             <>
@@ -726,7 +733,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       <GoalSettingsPopover
         workspace={manager}
         goalId={goalId}
-        open={settingsOpen}
+        open={settingsOpen && !memoryOpen}
         onOpenChange={(next) => void navigate(next ? goalSettingsHref(manager.id, goalId) : goalPath(manager.id, goalId), { replace: true })}
         trigger={
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Goal settings" title="Goal settings" data-slot="goal-settings">
@@ -734,6 +741,20 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           </Button>
         }
       />
+      {memoryOpen ? (
+        <MemoryDialog
+          manager={manager}
+          goal={goal}
+          open
+          onOpenChange={(open) => {
+            if (!open) void navigate(goalHref, { replace: true })
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            moreButton.current?.focus()
+          }}
+        />
+      ) : null}
     </>
   )
 

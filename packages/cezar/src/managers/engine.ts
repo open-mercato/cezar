@@ -156,7 +156,7 @@ import { ExistingWorkChat } from './existing-work-chat.ts';
 import { goalChecklistPriorities } from './goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, withLandedChecklist } from './routines.ts';
-import { claudeAutoMemory, memoryCompaction, memoryResponse, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
+import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import { askWithTaskDrafts, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
@@ -565,7 +565,6 @@ type HandoffAction = Extract<ManagerActionRequest, { type: 'handoff' }>;
 /** A linked task is checked for a split only while it is new to the goal, and only the newest few. */
 const SPLIT_TASK_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const SPLIT_TASKS_CHECKED = 5;
-const MEMORY_DURING_WATCH = 'Memory cannot change while a background check runs (it is read-only). Try again in a moment.';
 const JOB_RUN_FROM_TURN = 'a job or watch turn cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
 const TURN_ENDED = 'this manager turn has ended: a call from it no longer acts.';
 const WATCH_IN_PROGRESS = 'a watch check is running: try again in a moment';
@@ -3247,10 +3246,8 @@ export class ManagerEngine {
     const workspaceMemory = renderMemory(
       this.memoryFor(id, (profile.env as Record<string, string | undefined>).CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR).entries,
     );
-    const goalMemoryText = goalId && goalsStore ? renderMemory(goalsStore.memory(id, goalId).entries) : '';
-    const combinedMemory = [workspaceMemory, goalMemoryText ? `Goal memory (${goal?.title ?? goalId}):\n${goalMemoryText}` : '']
-      .filter(Boolean)
-      .join('\n\n');
+    const goalMemory = goalId ? goalsStore?.renderActiveMemory(id, goalId) : undefined;
+    const combinedMemory = [workspaceMemory, goalMemory].filter(Boolean).join('\n\n');
     const promptManager = this.watchTimerEnabled(manager) ? manager : { ...manager, cronMinutes: 0 as const };
     const base: AgentRunSpec = {
       systemPrompt: managerSystemPrompt(
@@ -3821,11 +3818,7 @@ export class ManagerEngine {
     return file;
   }
 
-  private async memoryInstructions(manager: Manager, token?: string) {
-    const active = this.runtimes.get(manager.id)?.active;
-    const goal = token && active?.token === token && active.goalId
-      ? this.deps.goalsStore?.get(manager.id, active.goalId)
-      : undefined;
+  async memoryInstructions(manager: Manager, goal?: Goal) {
     const [config, context] = await Promise.all([
       loadWorkspaceConfig(),
       goal ? this.goalChecklistContext(manager, goal, true) : undefined,
@@ -3901,40 +3894,41 @@ export class ManagerEngine {
     return memoryResponse(this.memoryFor(id, await this.claudeConfigDir(manager)));
   }
 
-  async compactMemory(id: string, token?: string): Promise<ManagerMemoryCompaction | undefined> {
+  async compactMemory(id: string): Promise<ManagerMemoryCompaction | undefined> {
     const manager = this.deps.store.get(id);
     if (!manager) return undefined;
-    const sources = await this.memoryInstructions(manager, token);
+    const sources = await this.memoryInstructions(manager);
     return memoryCompaction(readMemory(this.deps.store.dir(id)) ?? { entries: [] }, sources);
   }
 
   async setMemory(id: string, key: string, input: PutManagerMemoryInput, token?: string): Promise<ManagerMemoryResponse | ManagerRefusal | undefined> {
     const manager = this.deps.store.get(id);
     if (!manager) return undefined;
+    const blocked = this.goalWriteRefusal(id, token);
+    if (blocked) return blocked;
     const [configDir, sources] = await Promise.all([
       this.claudeConfigDir(manager),
-      input.source === 'manager' ? this.memoryInstructions(manager, token) : [],
+      input.source === 'manager' ? this.memoryInstructions(manager) : [],
     ]);
     if (!this.deps.store.get(id)) return undefined;
-    if (this.watching(id)) return { error: MEMORY_DURING_WATCH, status: 409 };
+    const refusal = this.goalWriteRefusal(id, token);
+    if (refusal) return refusal;
     const dir = this.deps.store.dir(id);
     const next = setMemoryEntry(this.memoryFor(id, configDir), key, input, this.iso(), input.source, sources);
-    if ('error' in next) {
-      if (next.file) writeMemory(dir, next.file);
-      return next;
-    }
-    writeMemory(dir, next);
-    return memoryResponse(next);
+    return persistMemoryResult(dir, next);
   }
 
-  async removeMemory(id: string, key: string): Promise<ManagerMemoryResponse | ManagerRefusal | undefined> {
+  async removeMemory(id: string, key: string, token?: string): Promise<ManagerMemoryResponse | ManagerRefusal | undefined> {
     const manager = this.deps.store.get(id);
     if (!manager) return undefined;
-    if (this.watching(id)) return { error: MEMORY_DURING_WATCH, status: 409 };
-    const next = removeMemoryEntry(this.memoryFor(id, await this.claudeConfigDir(manager)), key);
-    if ('error' in next) return next;
-    writeMemory(this.deps.store.dir(id), next);
-    return memoryResponse(next);
+    const blocked = this.goalWriteRefusal(id, token);
+    if (blocked) return blocked;
+    const configDir = await this.claudeConfigDir(manager);
+    if (!this.deps.store.get(id)) return undefined;
+    const refusal = this.goalWriteRefusal(id, token);
+    if (refusal) return refusal;
+    const next = removeMemoryEntry(this.memoryFor(id, configDir), key);
+    return persistMemoryResult(this.deps.store.dir(id), next);
   }
 
   // ---- connectors (spec 2026-11-12-manager-connectors) --------------------------------------
@@ -4218,19 +4212,22 @@ export class ManagerEngine {
   }
 
   /** `retry`: the task being retried — its pair ranks first while still allowed, and its model and effort stay only on its runner.
-   *  `fileInGoal: false`: a caller that files the task itself (handoffs, workspace-chat proposals). */
-  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }, fileInGoal = true, user?: { attachments: AttachmentInput[] }, turnToken?: string): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
-    const jobTurn = this.callerTurn(id, turnToken) === 'job' ? this.runtimes.get(id)?.active : undefined;
+   *  `fileInGoal: false` lets callers file their task themselves. `explicit` is a cockpit launch that
+   *  uses only the goal the user named. Both still use an explicitly named goal for the brief. */
+  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }, fileInGoal: boolean | 'explicit' = true, user?: { attachments: AttachmentInput[] }, turnToken?: string): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+    const caller = this.callerTurn(id, turnToken);
+    if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
+    const jobTurn = caller === 'job' ? this.runtimes.get(id)?.active : undefined;
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
-    const goal = fileInGoal ? this.taskGoal(id, input) : undefined;
+    const goal = fileInGoal === true ? this.taskGoal(id, input) : input.goalId === undefined ? undefined : this.goalFor(id, input);
     if (goal && 'error' in goal) return goal;
     /** Files the task under the turn's goal; the response names the goal, or why it was not filed. */
     const filed = (runId: string, notice?: string, requestedAt?: string): Pick<ManagerCreateTaskResponse, 'goal' | 'notice'> => {
       const job = jobTurn?.jobId && jobTurn.goalId === goal?.id && requestedAt ? { id: jobTurn.jobId, requestedAt } : undefined;
-      const missed = this.fileUnderGoal(id, goal, input.projectId, runId, job);
+      const missed = fileInGoal ? this.fileUnderGoal(id, goal, input.projectId, runId, job) : undefined;
       const said = [notice, missed].filter(Boolean).join('; ');
-      return { ...(goal && !missed ? { goal: { id: goal.id, title: goal.title } } : {}), ...(said ? { notice: said } : {}) };
+      return { ...(fileInGoal && goal && !missed ? { goal: { id: goal.id, title: goal.title } } : {}), ...(said ? { notice: said } : {}) };
     };
     const readOnly = managerAccessOf(scope.manager, input.projectId) === 'read';
     if (readOnly) {
@@ -4459,7 +4456,11 @@ export class ManagerEngine {
         ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(carried.effort ? { reasoningEffort: carried.effort } : {}),
         ...(dispatch ? { dispatch: {} } : {}),
-        startedByManager: { id: scope.manager.id, name: scope.manager.name },
+        startedByManager: {
+          id: scope.manager.id,
+          name: scope.manager.name,
+          ...(goal ? { goal: { id: goal.id, createdAt: goal.createdAt } } : {}),
+        },
         managerAgent: {
           note: agentNote.slice(0, 500),
           ...(fallback ? { fallback: fallback.slice(0, 10) } : {}),
@@ -5024,7 +5025,7 @@ export class ManagerEngine {
       if (!projectId) return { ok: false, result: 'This workspace has no project to run a task in.' };
       // A pasted failure is the task's evidence, not its instruction.
       const task = action.failure ? `Investigate this failure and fix it:\n\n${said}` : said;
-      const created = await this.createTask(id, { projectId, task, title: action.title }, undefined, false);
+      const created = await this.createTask(id, { projectId, task, title: action.title, goalId: target.id }, undefined, false);
       if ('error' in created) return { ok: false, result: created.error };
       const started = { ...action, projectId, runId: created.runId };
       const linked = goals.linkTask(id, target.id, { projectId, runId: created.runId }, at);

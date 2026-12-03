@@ -42,7 +42,7 @@ import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
 // `dispatch` object and its wire half are literally the same schema, so they cannot drift.
 import type { RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
-import { RUN_TAGS_MAX, routineResultSchema, runTagSchema } from '@open-mercato/cezar-contract';
+import { RUN_TAGS_MAX, routineResultSchema, runStartedByManagerSchema, runTagSchema } from '@open-mercato/cezar-contract';
 import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
 import { foldReportedModel, foldRunModels } from './reported-model.ts';
@@ -378,7 +378,7 @@ export const runRecordSchema = z.object({
    */
   idleClosedAt: z.string().datetime().optional().catch(undefined),
   /** The manager whose `task create` started this run (spec 2026-10-31-managers). */
-  startedByManager: z.object({ id: z.string(), name: z.string() }).optional().catch(undefined),
+  startedByManager: runStartedByManagerSchema.optional().catch(undefined),
   /** Why a `cancelled` run was stopped and who stopped it, when the canceller said (`POST /runs/:id/cancel`). */
   cancelReason: z.string().optional(),
   cancelledBy: z.string().optional(),

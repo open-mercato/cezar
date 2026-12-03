@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagerMessage } from '@open-mercato/cezar-contract';
-import { agentProfileResponseSchema, runnerSchema } from '@open-mercato/cezar-contract';
+import { agentProfileResponseSchema, MANAGER_TURN_TOKEN_HEADER, runnerSchema } from '@open-mercato/cezar-contract';
 import { ClaudeCliRunner } from '../core/claude-cli-runner.ts';
 import type { AgentEvent } from '../core/agent-runner.ts';
 import type { ManagerEngine } from '../managers/engine.ts';
@@ -260,6 +260,59 @@ describe('the managers routes', () => {
     expect(startRun).toHaveBeenCalledOnce();
     // The choice reaches the run's timeline through the real route.
     expect(startRun.mock.calls[0]?.[1]).toMatchObject({ task: 'Fix the login', managerAgent: { note: expect.stringContaining('Agent chosen by manager') } });
+  });
+
+  it('only carries goal memory provenance into runs started under an owned goal', async () => {
+    const body = { name: 'Documentation', instructions: '', projects: 'all', cronMinutes: 0 };
+    const { id, connectedProjectIds: [projectId] } = await createManager(body);
+    const { id: other } = await createManager({ ...body, name: 'Support' });
+    const created = await request(`${BASE}/${id}/goals`, { method: 'POST', body: { title: 'Map tests' } });
+    expect(created.status).toBe(201);
+    const { goal } = await created.json() as { goal: { id: string; createdAt: string } };
+    const goalIdentity = { id: goal.id, createdAt: goal.createdAt };
+    const input = { projectId, task: 'Update the test examples', goalId: goal.id };
+
+    expect((await request(`${BASE}/${other}/tasks`, { method: 'POST', body: input })).status).toBe(404);
+    expect((await request('/api/v1/runs', {
+      method: 'POST',
+      body: { workflow: 'quick-task', task: input.task, startedByManager: { id, name: body.name, goal: goalIdentity } },
+    })).status).toBe(403);
+    expect(startRun).not.toHaveBeenCalled();
+
+    const run = await request(`${BASE}/${id}/tasks`, { method: 'POST', body: input });
+    expect(run.status).toBe(201);
+    expect(await run.json()).toMatchObject({ goal: { id: goal.id }, runId: 'run-1' });
+    expect(startRun.mock.calls[0]?.[1]).toMatchObject({ task: input.task, startedByManager: { id, goal: goalIdentity } });
+    expect((await request(`${BASE}/${id}/tasks`, { method: 'POST', body: { projectId, task: input.task } })).status).toBe(201);
+    expect(startRun.mock.calls[1]?.[1]).not.toHaveProperty('startedByManager.goal');
+  });
+
+  it('guards goal memory writes and reviews only the owned scope', async () => {
+    const body = { instructions: '', projects: 'all', cronMinutes: 0 };
+    const { id } = await createManager({ ...body, name: 'Documentation' });
+    const { id: other } = await createManager({ ...body, name: 'Support' });
+    const rule = { kind: 'preference', text: 'Use amber markers', why: 'Fixture reason', source: 'user' };
+    const response = await request(`${BASE}/${id}/goals`, { method: 'POST', body: { title: 'Map tests', purpose: rule.text } });
+    expect(response.status).toBe(201);
+    const { goal } = await response.json() as { goal: { id: string } };
+    const memory = `${BASE}/${id}/goals/${goal.id}/memory`;
+    const put = { method: 'PUT', body: rule };
+    expect((await request(`${BASE}/${other}/goals/${goal.id}/memory/compact`)).status).toBe(404);
+    expect((await request(`${BASE}/${other}/goals/${goal.id}/memory/marker`, put)).status).toBe(404);
+    expect((await request(`${memory}/marker`, put)).status).toBe(200);
+    const compact = await request(`${memory}/compact`);
+    expect(compact.status).toBe(200);
+    expect(await compact.json()).toMatchObject({
+      duplicates: [{ source: 'goal scope', keys: ['marker'] }],
+      entries: [{ key: 'marker', kind: rule.kind, text: rule.text }],
+    });
+    expect(await (await request(`${BASE}/${id}/memory/compact`)).json()).toMatchObject({ entries: [], duplicates: [] });
+    const headers = { ...JSON_HEADERS, [MANAGER_TURN_TOKEN_HEADER]: 'finished-turn' };
+    for (const path of [`${memory}/marker`, `${BASE}/${id}/memory/marker`]) {
+      expect((await app.request(path, { method: 'PUT', headers, body: JSON.stringify(rule) })).status).toBe(403);
+      expect((await app.request(path, { method: 'DELETE', headers })).status).toBe(403);
+    }
+    expect(await (await request(memory)).json()).toMatchObject({ entries: [expect.objectContaining({ why: rule.why })] });
   });
 
   it('POST /runs refuses a read-only workflow on an incompatible runner before starting a run, and allows antigravity', async () => {

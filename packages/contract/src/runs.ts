@@ -250,6 +250,13 @@ export const runLiveUsageSchema = z.object({
 });
 export type RunLiveUsage = z.infer<typeof runLiveUsageSchema>;
 
+export const runStartedByManagerSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** Launch goal identity for the brief. The rules remain in the goal store. */
+  goal: z.object({ id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), createdAt: z.string() }).optional(),
+});
+
 /**
  * The stored run record, as `runs.json` holds it (`src/runs/store.ts`).
  *
@@ -430,7 +437,7 @@ export const runRecordSchema = z.object({
    *  (older records, dispatched children): it settled the run, and the cockpit shows a quiet "idle". */
   idleClosedAt: z.string().optional(),
   /** The manager that started the task (spec 2026-10-31-managers). */
-  startedByManager: z.object({ id: z.string(), name: z.string() }).optional(),
+  startedByManager: runStartedByManagerSchema.optional(),
   /** Why a `cancelled` run was stopped, and who stopped it, when the canceller said so. */
   cancelReason: z.string().optional(),
   cancelledBy: z.string().optional(),
@@ -1449,7 +1456,7 @@ export const createRunInputBaseSchema = z
     dispatch: dispatchIntentSchema.optional(),
     /** The manager starting this task (spec 2026-10-31-managers): provenance for `task cancel`'s
      *  own-tasks rule and the manager's `startedBy`. Never an authorization by itself. */
-    startedByManager: z.object({ id: z.string().min(1).max(64), name: z.string().min(1).max(80) }).optional(),
+    startedByManager: runStartedByManagerSchema.extend({ id: z.string().min(1).max(64), name: z.string().min(1).max(80) }).optional(),
     /** How the starting manager chose the agent: a timeline note, and the manager's other allowed
      *  accounts a usage limit falls back to. Honored only with `startedByManager`. */
     managerAgent: z.object({

@@ -3009,13 +3009,49 @@ describe('ManagerEngine', () => {
       await settled(engine);
       const prompt = backend.specs.at(-1)?.systemPrompt;
       expect(prompt).toContain('- Use UTC dates [preference: dates]');
-      expect(prompt).toContain('Goal memory (Update the guide):\nWhat the user asked you to remember');
+      expect(prompt).toContain('Goal memory:');
       expect(prompt).toContain('- Use short examples [decision: examples]');
       expect(prompt).not.toContain('Check the slides');
       expect(prompt).not.toContain('rationale');
+      goals.setLifecycle(id, goal.id, 'done', at);
+      backend.scripts.push(reply('Workspace reply.'));
+      engine.send(id, 'Check the workspace');
+      await settled(engine);
+      const workspace = backend.specs.at(-1)?.systemPrompt;
+      expect(workspace).toContain('- Use UTC dates [preference: dates]');
+      expect(workspace).not.toContain('Use short examples');
+      expect(workspace).not.toContain('Check the slides');
     });
 
-    it('compares manager memory with the active goal scope, checklist and priority only in that turn', async () => {
+    it('sends only the selected goal identity with tasks started from the manager turn', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const at = new Date(clock).toISOString();
+      const goal = goals.create(id, { title: 'Update the guide' }, at);
+      const sibling = goals.create(id, { title: 'Plan the workshop' }, at);
+
+      backend.scripts.push({ hold: true });
+      engine.sendGoalMessage(id, goal.id, 'Update the examples');
+      try {
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        const token = backend.specs.at(-1)?.env?.CEZ_MANAGER_TURN_TOKEN;
+        expect(token).toBeTruthy();
+        const input = { projectId: 'alpha', task: 'Update the sample tables' };
+        expect(await engine.createTask(id, input, undefined, true, undefined, token)).toMatchObject({ goal: { id: goal.id } });
+        const runs = () => requests.filter(({ path, method }) => path.endsWith('/runs') && method === 'POST');
+        expect(runs().at(-1)?.body).toMatchObject({ task: input.task, startedByManager: { id, goal: { id: goal.id, createdAt: goal.createdAt } } });
+        expect(await engine.createTask(id, input, undefined, 'explicit')).not.toHaveProperty('goal');
+        expect(runs().at(-1)?.body).not.toHaveProperty('startedByManager.goal');
+        expect(await engine.createTask(id, { ...input, goalId: sibling.id }, undefined, 'explicit')).toMatchObject({ goal: { id: sibling.id } });
+        expect(runs().at(-1)?.body).toMatchObject({ startedByManager: { id, goal: { id: sibling.id, createdAt: sibling.createdAt } } });
+      } finally {
+        backend.open[0]?.finish();
+        await settled(engine);
+      }
+    });
+
+    it('compares goal memory with only the selected goal scope, checklist and priority', async () => {
       const goals = new GoalsStore(() => {});
       const engine = makeEngine({ goalsStore: goals });
       const id = await create(engine, 0);
@@ -3025,29 +3061,22 @@ describe('ManagerEngine', () => {
       const priority = 'Take the highest-priority open item first and work down the list';
       const goal = goals.create(id, { title: 'Help guide', purpose: scope }, at);
       goals.addChecklistItem(id, goal.id, { title: item }, at);
-      await engine.setMemory(id, 'scope-rule', { kind: 'preference', text: scope, source: 'user' });
-      await engine.setMemory(id, 'checklist-rule', { kind: 'preference', text: item, source: 'user' });
-      await engine.setMemory(id, 'priority-rule', { kind: 'preference', text: priority, source: 'user' });
+      for (const [key, text] of [['scope-rule', scope], ['checklist-rule', item], ['priority-rule', priority]] as const) {
+        await engine.setMemory(id, key, { kind: 'preference', text, source: 'user' });
+        goals.setMemory(id, goal.id, key, { kind: 'preference', text, source: 'user' }, at);
+      }
       expect((await engine.compactMemory(id))?.duplicates).toEqual([]);
 
-      backend.scripts.push({ hold: true });
-      engine.sendGoalMessage(id, goal.id, 'Show the next step');
-      try {
-        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
-        const token = backend.specs.at(-1)?.env?.CEZ_MANAGER_TURN_TOKEN;
-        expect(token).toBeTruthy();
-        const compact = await engine.compactMemory(id, token);
-        expect(compact?.duplicates).toEqual(expect.arrayContaining([
-          { source: 'goal scope', keys: ['scope-rule'] },
-          { source: 'goal checklist', keys: ['checklist-rule'] },
-          expect.objectContaining({ source: 'goal priority', keys: expect.arrayContaining(['priority-rule']) }),
-        ]));
-        expect((await engine.compactMemory(id, 'unrelated-token'))?.duplicates).toEqual([]);
-        expect(goals.memory(id, goal.id).entries).toEqual([]);
-      } finally {
-        backend.open[0]?.finish();
-        await settled(engine);
-      }
+      const currentGoal = goals.get(id, goal.id)!;
+      const compact = goals.compactMemory(id, goal.id, await engine.memoryInstructions(store.get(id)!, currentGoal));
+      expect(compact.duplicates).toEqual(expect.arrayContaining([
+        { source: 'goal scope', keys: ['scope-rule'] },
+        { source: 'goal checklist', keys: ['checklist-rule'] },
+        expect.objectContaining({ source: 'goal priority', keys: expect.arrayContaining(['priority-rule']) }),
+      ]));
+      const sibling = goals.create(id, { title: 'Release notes' }, at);
+      goals.setMemory(id, sibling.id, 'scope-rule', { kind: 'preference', text: scope, source: 'user' }, at);
+      expect(goals.compactMemory(id, sibling.id, await engine.memoryInstructions(store.get(id)!, sibling)).duplicates).toEqual([]);
     });
 
     it('memory never changes while a watch runs, whoever claims to write it', async () => {

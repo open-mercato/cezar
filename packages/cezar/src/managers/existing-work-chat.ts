@@ -142,7 +142,7 @@ export class ExistingWorkChat {
     if (!latest || 'owner' in latest || !latest.choices?.some((choice) => 'projectId' in choice && !choice.runId && choice.goalId === goalId && choice.projectId === projectId)) {
       return { error: 'The available work changed. Send the original instruction again to find its owner.', status: 409 };
     }
-    const created = await this.deps.start(workspaceId, { projectId, task: text, workflow: 'quick-task' }, attachments);
+    const created = await this.deps.start(workspaceId, { projectId, task: text, workflow: 'quick-task', goalId }, attachments);
     if ('error' in created) return created;
     const filed = goals!.linkTask(workspaceId, goalId, { projectId, runId: created.runId }, this.deps.now());
     return { workspaceId, goalId, projectId, runId: created.runId, title: 'a quick task', goalTitle: goal.title, started: true, ...(!filed || 'error' in filed ? { unfiled: true as const } : {}) };

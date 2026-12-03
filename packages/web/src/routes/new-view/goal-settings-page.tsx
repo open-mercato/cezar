@@ -2,7 +2,6 @@ import {
   CheckIcon,
   PauseIcon,
   PlayIcon,
-  PlusIcon,
   SettingsIcon,
   Trash2Icon,
 } from 'lucide-react'
@@ -13,18 +12,14 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 
 import {
   deleteGoal,
-  deleteGoalMemory,
   goalQueryKeys,
   markGoalDone,
   pauseGoal,
   resumeGoal,
-  setGoalMemory,
   updateGoal,
   useGoalDetail,
-  useGoalMemory,
   type UpdateGoalInput,
 } from '@/api/goals'
-import { useManagerMemory } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
@@ -55,7 +50,7 @@ import type {
 
 import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { useNewViewPhone } from './new-view-shell'
-import { workspacePath, workspaceSettingsPath } from './paths'
+import { goalPath, workspacePath, workspaceSettingsPath } from './paths'
 import { resolveWorkspaceProjects } from './use-workspace-workflows'
 import {
   AUTONOMY_OPTIONS,
@@ -65,17 +60,6 @@ import {
 } from './workspace-settings-page'
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-function slugifyMemoryKey(text: string): string {
-  const base = text
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48)
-  const suffix = Math.random().toString(36).slice(2, 6)
-  return base ? `${base}-${suffix}` : `note-${suffix}`
-}
 
 /** Compact section wrapper inside the goal settings popover / phone sheet. */
 function PopoverSection({
@@ -107,49 +91,6 @@ function PopoverSection({
       </div>
       {children}
     </section>
-  )
-}
-
-function MemoryEntries({
-  query,
-  emptyMessage,
-  onForget,
-  forgetting,
-}: {
-  query: ReturnType<typeof useGoalMemory>
-  emptyMessage: string
-  onForget?: (key: string) => void
-  forgetting?: boolean
-}) {
-  if (query.isPending) {
-    return <p role="status" className="text-meta text-muted-foreground">Loading memory…</p>
-  }
-  if (query.isError) {
-    return <p role="alert" className="wrap-anywhere text-meta text-danger">{errorMessage(query.error)}</p>
-  }
-  if (query.data.entries.length === 0) {
-    return <p className="text-meta text-muted-foreground">{emptyMessage}</p>
-  }
-
-  return (
-    <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
-      {query.data.entries.map((entry) => (
-        <li key={entry.key} className="flex items-start gap-2 px-2.5 py-2 text-meta">
-          <span className="min-w-0 flex-1 wrap-anywhere text-foreground">{entry.text}</span>
-          {onForget ? (
-            <button
-              type="button"
-              aria-label={`Forget ${entry.text}`}
-              disabled={forgetting}
-              onClick={() => onForget(entry.key)}
-              className="shrink-0 text-micro text-muted-foreground hover:text-foreground disabled:opacity-50"
-            >
-              Forget
-            </button>
-          ) : null}
-        </li>
-      ))}
-    </ul>
   )
 }
 
@@ -240,9 +181,6 @@ function GoalSettingsBody({
   const queryClient = useQueryClient()
   const detailQuery = useGoalDetail(workspace.id, open ? goalId : undefined)
   const goal = detailQuery.data?.goal
-  // Memory can change outside this settings panel. Refresh both scopes on open.
-  const memoryQuery = useGoalMemory(workspace.id, open ? goalId : undefined, { staleTime: 0 })
-  const sharedMemoryQuery = useManagerMemory(workspace.id, open && goal !== undefined, { staleTime: 0 })
   const projectsQuery = useProjects()
   const allProjects = useMemo(
     () => (projectsQuery.data?.projects ?? []).filter((project) => project.status !== 'missing'),
@@ -258,7 +196,6 @@ function GoalSettingsBody({
   const [deleteOpen, setDeleteOpen] = useState(false)
   // A boolean, not the goal: each refetch after a change must not seek and flash again.
   const highlightedSection = useAnchorSeek(open ? anchorTarget(hash) : null, goal !== undefined)
-  const [memoryText, setMemoryText] = useState('')
   const [resumeRoutines, setResumeRoutines] = useState(false)
 
   useEffect(() => {
@@ -287,30 +224,6 @@ function GoalSettingsBody({
     onSuccess: (_data, action) => {
       invalidate()
       toast(action === 'done' ? 'Marked goal as done.' : action === 'pause' ? 'Goal paused.' : 'Goal reopened.')
-    },
-    onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
-  })
-
-  const addMemoryMutation = useMutation({
-    mutationFn: (text: string) =>
-      setGoalMemory(workspace.id, goalId, slugifyMemoryKey(text), {
-        kind: 'preference',
-        text: text.trim(),
-        source: 'user',
-      }),
-    onSuccess: () => {
-      setMemoryText('')
-      invalidate()
-      toast('Saved to goal memory.')
-    },
-    onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
-  })
-
-  const forgetMemoryMutation = useMutation({
-    mutationFn: (key: string) => deleteGoalMemory(workspace.id, goalId, key),
-    onSuccess: () => {
-      invalidate()
-      toast('Forgot.')
     },
     onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
   })
@@ -554,64 +467,14 @@ function GoalSettingsBody({
         />
       </PopoverSection>
 
-      {/* Memory */}
-      <PopoverSection
-        id="memory"
-        highlighted={highlightedSection === 'memory'}
-        title="Memory"
-      >
-        <h4 className="text-meta font-semibold text-foreground">This goal only</h4>
-        <MemoryEntries
-          query={memoryQuery}
-          emptyMessage="Nothing remembered for this goal yet."
-          onForget={(key) => forgetMemoryMutation.mutate(key)}
-          forgetting={forgetMemoryMutation.isPending}
-        />
-        <form
-          className="flex items-center gap-1.5"
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (!memoryText.trim()) return
-            addMemoryMutation.mutate(memoryText)
-          }}
-        >
-          <Input
-            aria-label="Add a fact to goal memory"
-            value={memoryText}
-            maxLength={280}
-            disabled={addMemoryMutation.isPending}
-            onChange={(event) => setMemoryText(event.target.value)}
-            placeholder="Remember something for this goal…"
-            className="h-8 text-meta"
-          />
-          <Button
-            type="submit"
-            variant="outline"
-            size="sm"
-            disabled={!memoryText.trim() || addMemoryMutation.isPending}
-          >
-            <PlusIcon className="size-3.5" aria-hidden="true" />
-            Add
+      <PopoverSection id="memory" title="Memory">
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline" size="sm">
+            <Link to={`${goalPath(workspace.id, goalId)}/settings#memory`}>Open goal memory</Link>
           </Button>
-        </form>
-        <div className="mt-1 flex flex-col gap-2 border-t border-border pt-3">
-          <div className="wrap-anywhere">
-            <h4 className="text-meta font-semibold text-foreground">Shared with {workspace.name}</h4>
-            <p className="mt-0.5 text-meta text-muted-foreground">
-              Every goal in this workspace can use these.
-            </p>
-          </div>
-          <MemoryEntries
-            query={sharedMemoryQuery}
-            emptyMessage="Nothing shared in this workspace yet."
-          />
-          <Link
-            to={`${workspaceSettingsPath(workspace.id)}#memory`}
-            onClick={onClose}
-            className="self-start text-meta font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-          >
-            Manage shared memory
-          </Link>
+          <Button asChild variant="ghost" size="sm">
+            <Link to={`${workspaceSettingsPath(workspace.id)}#memory`}>Manage shared memory</Link>
+          </Button>
         </div>
       </PopoverSection>
 

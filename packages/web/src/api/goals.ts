@@ -44,7 +44,7 @@ import {
   type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 } from '@open-mercato/cezar-api-client'
-import { useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 
 import { forgetGoalDrafts } from '@/lib/chat-drafts'
 
@@ -479,6 +479,19 @@ export function useGoalMemory(
     queryFn: ({ signal }) => getGoalMemory(managerId!, goalId!, { signal }),
     enabled: Boolean(managerId && goalId),
     ...options,
+  })
+}
+
+export function useGoalMemoryWrite(managerId: string, goalId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ key, input }: { key: string; input?: PutManagerMemoryInput }) =>
+      input ? setGoalMemory(managerId, goalId, key, input) : deleteGoalMemory(managerId, goalId, key),
+    onSuccess: (response) => {
+      queryClient.setQueryData(goalQueryKeys.memory(managerId, goalId), response)
+      void queryClient.invalidateQueries({ queryKey: goalQueryKeys.detail(managerId, goalId), exact: true })
+      void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(managerId), exact: true })
+    },
   })
 }
 

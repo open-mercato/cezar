@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import {
   GOAL_CHECKLIST_ORDER_MAX,
-  MANAGER_MEMORY_LIMITS,
   goalSchema,
   managerMessageSchema,
   routineIdOf,
@@ -34,11 +33,14 @@ import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
 import {
-  memoryBytes,
+  memoryCompaction,
+  memoryResponse,
+  persistMemoryResult,
   readMemory,
   removeMemoryEntry,
+  renderMemory,
   setMemoryEntry,
-  writeMemory,
+  type MemoryInstructionSource,
   type MemoryRefusal,
 } from './memory.ts';
 
@@ -763,17 +765,26 @@ export class GoalsStore {
 
   // ---- goal memory (reuses managers/memory.ts) ----------------------------------------------
 
+  private memoryFile(managerId: string, goalId: string) {
+    return readMemory(this.goalDir(managerId, goalId), (message) => this.warnOnce(message)) ?? { entries: [] };
+  }
+
   memoryCount(managerId: string, goalId: string): number {
-    return readMemory(this.goalDir(managerId, goalId), (m) => this.warnOnce(m))?.entries.length ?? 0;
+    return this.memoryFile(managerId, goalId).entries.length;
   }
 
   memory(managerId: string, goalId: string): ManagerMemoryResponse {
-    const file = readMemory(this.goalDir(managerId, goalId), (m) => this.warnOnce(m)) ?? { entries: [] };
-    return {
-      entries: file.entries,
-      limits: { entries: MANAGER_MEMORY_LIMITS.entries, bytes: MANAGER_MEMORY_LIMITS.bytes },
-      usedBytes: memoryBytes(file.entries),
-    };
+    return memoryResponse(this.memoryFile(managerId, goalId));
+  }
+
+  renderActiveMemory(managerId: string, goalId: string, createdAt?: string): string {
+    const goal = this.get(managerId, goalId);
+    if (goal?.status !== 'active' || (createdAt !== undefined && goal.createdAt !== createdAt)) return '';
+    return renderMemory(this.memoryFile(managerId, goalId).entries, 'Goal memory:');
+  }
+
+  compactMemory(managerId: string, goalId: string, sources: readonly MemoryInstructionSource[] = []) {
+    return memoryCompaction(this.memoryFile(managerId, goalId), sources);
   }
 
   setMemory(
@@ -782,32 +793,16 @@ export class GoalsStore {
     key: string,
     input: PutManagerMemoryInput,
     at: string,
+    sources: readonly MemoryInstructionSource[] = [],
   ): ManagerMemoryResponse | MemoryRefusal {
     const dir = this.goalDir(managerId, goalId);
-    const current = readMemory(dir, (m) => this.warnOnce(m)) ?? { entries: [] };
-    const next = setMemoryEntry(current, key, input, at, input.source);
-    if ('error' in next) return next;
-    this.ensureDir(dir);
-    writeMemory(dir, next);
-    return {
-      entries: next.entries,
-      limits: { entries: MANAGER_MEMORY_LIMITS.entries, bytes: MANAGER_MEMORY_LIMITS.bytes },
-      usedBytes: memoryBytes(next.entries),
-    };
+    const next = setMemoryEntry(this.memoryFile(managerId, goalId), key, input, at, input.source, sources);
+    return persistMemoryResult(dir, next);
   }
 
   removeMemory(managerId: string, goalId: string, key: string): ManagerMemoryResponse | MemoryRefusal {
-    const dir = this.goalDir(managerId, goalId);
-    const current = readMemory(dir, (m) => this.warnOnce(m)) ?? { entries: [] };
-    const next = removeMemoryEntry(current, key);
-    if ('error' in next) return next;
-    this.ensureDir(dir);
-    writeMemory(dir, next);
-    return {
-      entries: next.entries,
-      limits: { entries: MANAGER_MEMORY_LIMITS.entries, bytes: MANAGER_MEMORY_LIMITS.bytes },
-      usedBytes: memoryBytes(next.entries),
-    };
+    const next = removeMemoryEntry(this.memoryFile(managerId, goalId), key);
+    return persistMemoryResult(this.goalDir(managerId, goalId), next);
   }
 
   // ---- goal session (isolated from Classic manager session) ---------------------------------

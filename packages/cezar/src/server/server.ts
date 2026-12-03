@@ -5957,8 +5957,8 @@ export function createAppParts(deps: ServerDeps) {
       const parsed = { data: c.req.valid('json') };
       // A manager fallback policy bypasses the project's Automatic fallback setting: only the
       // manager engine's in-process request, which carries this process's token, may set one.
-      if (parsed.data.managerAgent && !managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
-        return c.json({ error: 'managerAgent is set only by a cezar manager' }, 403);
+      if ((parsed.data.managerAgent || parsed.data.startedByManager?.goal) && !managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
+        return c.json({ error: parsed.data.managerAgent ? 'managerAgent is set only by a cezar manager' : 'Only a cezar manager can set a launch goal.' }, 403);
       }
       if (agentModelsLocked(repoRoot) && (parsed.data.model?.trim() || parsed.data.reasoningEffort?.trim())) {
         return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
@@ -10135,7 +10135,7 @@ export function createAppParts(deps: ServerDeps) {
       return memory ? c.json(memory) : c.json(MANAGER_NOT_FOUND, 404);
     })
     .get('/workspace/managers/:id/memory/compact', paramZodValidator(managerIdParamSchema), async (c) => {
-      const review = await managerEngine.compactMemory(c.req.valid('param').id, c.req.header(MANAGER_TURN_TOKEN_HEADER));
+      const review = await managerEngine.compactMemory(c.req.valid('param').id);
       return review ? c.json(review) : c.json(MANAGER_NOT_FOUND, 404);
     })
     .put('/workspace/managers/:id/memory/:key', paramZodValidator(managerMemoryParamSchema), jsonZodValidator(putManagerMemoryInputSchema), async (c) => {
@@ -10146,7 +10146,7 @@ export function createAppParts(deps: ServerDeps) {
     })
     .delete('/workspace/managers/:id/memory/:key', paramZodValidator(managerMemoryParamSchema), async (c) => {
       const { id, key } = c.req.valid('param');
-      const memory = await managerEngine.removeMemory(id, key);
+      const memory = await managerEngine.removeMemory(id, key, c.req.header(MANAGER_TURN_TOKEN_HEADER));
       if (!memory) return c.json(MANAGER_NOT_FOUND, 404);
       return 'error' in memory ? c.json({ error: memory.error }, memory.status) : c.json(memory);
     })
@@ -10169,7 +10169,7 @@ export function createAppParts(deps: ServerDeps) {
     })
     .post('/workspace/managers/:id/tasks', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCreateTaskInputSchema), async (c) => {
       const token = c.req.header(MANAGER_TURN_TOKEN_HEADER);
-      const created = await managerEngine.createTask(c.req.valid('param').id, c.req.valid('json'), undefined, true, undefined, token);
+      const created = await managerEngine.createTask(c.req.valid('param').id, c.req.valid('json'), undefined, token === undefined ? 'explicit' : true, undefined, token);
       return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
     })
     .post('/workspace/managers/:id/task-message', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerTaskMessageInputSchema), async (c) => {
@@ -10314,6 +10314,7 @@ export function createAppParts(deps: ServerDeps) {
     setAutomationEnabled: setGoalAutomationEnabled,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
     goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
+    memoryInstructions: (manager, goal) => managerEngine.memoryInstructions(manager, goal),
     proposeGoalCompletion: (managerId, goalId, evidence, token) => managerEngine.proposeGoalCompletion(managerId, goalId, evidence, token),
     settleGoalCompletion: (managerId, goalId, message, status, result) => managerEngine.settleGoalCompletion(managerId, goalId, message, status, result),
   });
