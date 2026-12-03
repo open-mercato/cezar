@@ -3,7 +3,7 @@ import { initCommand } from './init.ts';
 import { installCrashLogging } from './crash-logging.ts';
 import { guardChildProcessKill } from './core/child-kill-guard.ts';
 import { sweepOrphanedServers } from './core/opencode-server-registry.ts';
-import { primeInstanceTag, takeRestartPredecessor, type RestartPredecessor } from './core/task-processes.ts';
+import { primeInstanceTag, setRestartHandoff, takeRestartPredecessor, type RestartPredecessor } from './core/task-processes.ts';
 import { WebhookCoordinator } from './webhooks/coordinator.ts';
 import { webhooksEnabled } from './webhooks/service.ts';
 import { allocateProjectSlug, listProjects, shouldRegisterProject } from './workspace/projects.ts';
@@ -162,6 +162,7 @@ workflows in .ai/cezar/workflows/.`;
 
 async function main(): Promise<void> {
   const restartPredecessor = takeRestartPredecessor();
+  setRestartHandoff(restartPredecessor);
   if (process.argv[2] === 'tracker') {
     process.exitCode = await runTrackerCommand(process.argv.slice(3));
     return;

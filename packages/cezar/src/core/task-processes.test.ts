@@ -11,10 +11,12 @@ import {
   MAX_REDACT_INPUT,
   ownedByThisInstance,
   ownHomeId,
+  fencedDarwinCommands,
   parsePsEnvOutput,
   primeInstanceTag,
   takeRestartPredecessor,
   ppidFromStat,
+  splitPsStarts,
   reapTaskProcesses,
   redactCommand,
   taskIdFromEnviron,
@@ -65,6 +67,19 @@ describe('task-processes parsers', () => {
     );
     expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '', ppid: 1 }]);
     expect(parents.get(102)).toBe(101);
+  });
+
+  it('labels a macOS note only with the argv of the same process the environment listing saw', () => {
+    const listing = splitPsStarts([
+      '  101     1 Thu Dec  3 13:01:25 2026     /usr/bin/program CEZ_TASK_ID=run-1 SECRET=x',
+      '  102     1 Thu Dec  3 13:01:26 2026     /usr/bin/reused CEZ_TASK_ID=run-1',
+    ].join('\n'), 2);
+    expect(parsePsEnvOutput(listing.text).procs.map((p) => p.ppid)).toEqual([1, 1]);
+    const commands = fencedDarwinCommands(listing.starts, [
+      '  101 Thu Dec  3 13:01:25 2026     /usr/bin/program --flag',
+      '  102 Thu Dec  3 13:09:00 2026     /usr/bin/other-process',
+    ].join('\n'));
+    expect([...commands]).toEqual([[101, '/usr/bin/program --flag']]);
   });
 
   it('masks secret-looking values an argv carries itself', () => {
@@ -247,6 +262,16 @@ describe('instance tags', () => {
     // A live pid is not our gone parent, and a non-orphan never trusts a marker naming someone else.
     await expect(takeRestartPredecessor({ CEZ_RESTARTED_FROM: String(process.pid) }, 1)).resolves.toBeUndefined();
     await expect(takeRestartPredecessor({ CEZ_RESTARTED_FROM: String(exited) }, 4242)).resolves.toBeUndefined();
+  });
+
+  it.runIf(process.platform === 'linux' || process.platform === 'darwin')('takes the desktop supervisor’s marker for the sidecar it reaped', async () => {
+    const reaped = 999_999;
+    const supervised = (marker: number, supervisor: number) =>
+      takeRestartPredecessor({ CEZ_RESTARTED_FROM: String(marker), CEZ_SUPERVISOR_PID: String(supervisor) }, 4242);
+    await expect(supervised(reaped, 4242)).resolves.toEqual({ pid: reaped, start: '' });
+    // A live pid is not the reaped sidecar, and a supervisor that is not our parent proves nothing.
+    await expect(supervised(process.pid, 4242)).resolves.toBeUndefined();
+    await expect(supervised(reaped, 4343)).resolves.toBeUndefined();
   });
 
   it('clears a marker naming a process other than the parent without trusting it', async () => {
