@@ -257,6 +257,10 @@ export const goalTaskEntrySchema = z.object({
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),
   prStatus: referenceStatusSchema.optional(),
+  /** Title of the PR selected for this task, from the project's forge read. */
+  prTitle: z.string().optional(),
+  /** A short task objective for checklist rows when the PR title is unavailable. */
+  taskOutcome: z.string().optional(),
   lastActivityAt: z.string(),
   createdAt: z.string(),
   finishedAt: z.string().optional(),

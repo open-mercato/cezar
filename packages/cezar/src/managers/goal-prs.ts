@@ -16,6 +16,7 @@ export type GoalPrContext = ReadonlyMap<string, GoalProjectPrs>;
 export interface GoalRunPr {
   number: number;
   url?: string;
+  title?: string;
   status?: ReferenceStatus;
   endedAt?: string;
 }
@@ -98,6 +99,7 @@ function withPrStatus(run: RunRecord, source: GoalProjectPrs | undefined, refere
   const seen = source?.byNumber?.get(reference.number);
   const pr = 'checkedAt' in reference || !seen || (reference.url && reference.url !== seen.url) ? reference : seen;
   const cached = source && readCachedPrStatus(source.root, pr.number);
+  const title = pr.title ?? (cached?.url === pr.url ? cached?.title : undefined);
   const storedEnd = run.prEnded?.number === pr.number ? run.prEnded : undefined;
   const isCachedOpen = cached && !['merged', 'closed', 'draft'].includes(cached.status);
   // Keep the richer by-number status unless the head lookup saw a newer state transition.
@@ -106,9 +108,9 @@ function withPrStatus(run: RunRecord, source: GoalProjectPrs | undefined, refere
   const status = pr.status === 'merged' || cached?.status === 'merged'
     ? 'merged'
     : (newerBranch ? pr.status : cached?.status ?? pr.status) ?? storedEnd?.state;
-  if (!status) return pr;
+  if (!status) return title ? { ...pr, title } : pr;
   const endedAt = (pr.status === status ? pr.endedAt : undefined) ?? (cached?.status === status ? cached.endedAt : undefined) ?? (storedEnd?.state === status ? storedEnd.at : undefined);
-  return { number: pr.number, ...(pr.url ? { url: pr.url } : {}), status, ...(endedAt ? { endedAt } : {}) };
+  return { number: pr.number, ...(pr.url ? { url: pr.url } : {}), ...(title ? { title } : {}), status, ...(endedAt ? { endedAt } : {}) };
 }
 
 function storedPrs(run: RunRecord, source: GoalProjectPrs | undefined, onlyCreated: boolean): GoalRunPr[] {

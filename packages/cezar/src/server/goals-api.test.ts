@@ -374,6 +374,69 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((await jsonReq(`${base}/${item.id}`, { method: 'DELETE' })).status).toBe(404);
   });
 
+  it('backfills legacy manager titles, keeps user titles, and persists outcome titles for new automatic items', async () => {
+    const at = '2026-12-01T10:00:00Z';
+    const goal = goalsStore.create('m1', { title: 'Release the storefront' }, at);
+    const path = `/workspace/managers/m1/goals/${goal.id}`;
+    const task = { projectId: 'p1', runId: 'owner' };
+    const child = { projectId: 'p1', runId: 'child' };
+    const url = 'https://github.com/acme/store/pull/42';
+    const prTitle = 'fix(checkout): Retry checkout after a timeout (#42)';
+    const common = { workflow: 'quick-task', status: 'running' as const, archived: false, steps: [], tokensUsed: 0, createdAt: at };
+    const runs: RunRecord[] = [
+      { ...common, id: task.runId, title: 'Change checkout', task: 'Improve checkout retries', branch: 'cez/checkout' },
+      { ...common, id: child.runId, title: 'Task', task: 'Keep focus on the payment form\nExtra instructions', prNumber: 42, branch: 'cez/payment',
+        dispatch: { rootRunId: task.runId, parentRunId: task.runId } as RunRecord['dispatch'] },
+    ];
+    projectSources.mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'repo', '.ai', 'cezar'), runs }]);
+    vi.mocked(fetchGithubBranchPrs).mockResolvedValue(new Map([
+      ['cez/checkout', [{ number: 42, url, title: prTitle, status: 'open', updatedAt: at, checkedAt: Date.now() }]],
+      ['cez/payment', []],
+    ]));
+    goalsStore.linkTask('m1', goal.id, task, at);
+    const initial = [
+      { title: 'Merge PR 42', addedBy: 'manager' },
+      { title: 'Merged PR 42', addedBy: 'manager', task },
+      { title: 'Merge #42: Implement the child fix', addedBy: 'manager', task: child },
+      { title: 'Merge PR 42', addedBy: 'user', task },
+      { title: 'Merged PR 42', addedBy: 'user' },
+      { title: 'Merge #42: Keep my wording', addedBy: 'user' },
+    ] as const;
+    const stored = initial.map((input) => {
+      const added = goalsStore.addChecklistItem('m1', goal.id, input, at);
+      if (!added || 'error' in added) throw new Error('test item was not added');
+      return added.item;
+    });
+    goalsStore.updateChecklistItem('m1', goal.id, stored[1]!.id, { done: true, by: 'manager' }, at);
+
+    const detail = await jsonReq(path);
+    expect(detail).toMatchObject({ status: 200, body: {
+      goal: { checklist: { mine: [
+        { ...stored[0], title: 'Retry checkout after a timeout' },
+        { ...stored[1], title: 'Retry checkout after a timeout', done: true, doneBy: 'manager' },
+        { ...stored[2], title: 'Keep focus on the payment form' },
+        ...stored.slice(3),
+      ] } },
+      tasks: expect.arrayContaining([
+        expect.objectContaining({ runId: task.runId, prNumber: 42, prUrl: url, prTitle }),
+        expect.objectContaining({ runId: child.runId, taskOutcome: 'Keep focus on the payment form' }),
+      ]),
+    } });
+    expect(fetchGithubBranchPrs).toHaveBeenCalledExactlyOnceWith(join(home, 'repo'), ['cez/checkout', 'cez/payment']);
+    expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.map((item) => item.title)).toEqual(initial.map((item) => item.title));
+
+    for (const [input, title] of [
+      [{ title: 'Merge PR 42', addedBy: 'manager' }, 'Retry checkout after a timeout'],
+      [{ title: 'Merge #42: Child task', addedBy: 'manager', task: child }, 'Keep focus on the payment form'],
+      [{ title: 'Merged PR 42', addedBy: 'user', task }, 'Merged PR 42'],
+    ] as const) {
+      expect(await jsonReq(`${path}/items`, { method: 'POST', body: input })).toMatchObject({
+        status: 201, body: { item: { ...input, title } },
+      });
+      expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.at(-1)?.title).toBe(title);
+    }
+  });
+
   it('reorders the current mixed checklist without reviving or overwriting rows edited while reading projects', async () => {
     const at = '2026-12-01T10:00:00Z';
     const goal = goalsStore.create('m1', { title: 'Ship it' }, at);

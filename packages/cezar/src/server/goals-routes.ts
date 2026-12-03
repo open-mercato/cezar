@@ -12,12 +12,14 @@ import {
   completeGoalInputSchema,
   createGoalInputSchema,
   goalChecklistItemParamSchema,
+  goalChecklistOutcome,
   updateGoalChecklistItemInputSchema,
   type GoalChecklistItemResponse,
   goalMemoryParamSchema,
   goalParamSchema,
   goalRoutineLinkParamSchema,
   goalTaskLinkParamSchema,
+  legacyGoalChecklistPrNumber,
   MANAGER_TURN_TOKEN_HEADER,
   linkGoalRoutineInputSchema,
   linkGoalTaskInputSchema,
@@ -47,7 +49,7 @@ import {
   type UndoMoveGoalResponse,
 } from '@open-mercato/cezar-contract';
 import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
-import { detectFixedItems } from '../managers/goal-items.ts';
+import { automaticChecklistItemTitle, detectFixedItems } from '../managers/goal-items.ts';
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext } from '../managers/goal-prs.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -352,9 +354,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         now: deps.now ? deps.now() : new Date(),
         filterGoalId: goalId,
       });
-      const tasks = resolveGoalTasks(goal, runsByProject, prContext);
+      const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext);
+      const tasks = resolveGoalTasks(summary, runsByProject, prContext);
       const body: GoalDetailResponse = {
-        goal: summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext),
+        goal: summary,
         tasks,
         routines,
         ...(goal.checklistOrder ? { checklistPriorities: goalChecklistPriorities(goal, runsByProject, { tasks, prContext }) } : {}),
@@ -569,7 +572,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (refusal) return refusal;
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-        if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+        const goal = deps.goalsStore.get(id, goalId);
+        if (!goal) return c.json(GOAL_NOT_FOUND, 404);
         const input = c.req.valid('json');
         const sources = await deps.projectSources(manager);
         // The manager's turn can change while projects resolve.
@@ -586,7 +590,17 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           if (!found) return c.json({ error: input.fromMessageId === 'last' ? 'this goal chat has no user message yet' : `no user message ${input.fromMessageId} in this goal's chat` }, 400);
           fromMessageId = found.id;
         }
-        const added = deps.goalsStore.addChecklistItem(id, goalId, { ...input, ...(fromMessageId ? { fromMessageId } : {}) }, iso());
+        let title = input.title;
+        if (input.addedBy === 'manager') {
+          let prContext: GoalPrContext | undefined;
+          if (legacyGoalChecklistPrNumber(title) !== undefined || (input.task && !goalChecklistOutcome([title]))) {
+            prContext = await loadGoalPrContext(projectRootsOf(sources), runs, input.task ? [input.task] : goal.taskRefs);
+            const refusal = refuseGoalWrite(c, id);
+            if (refusal) return refusal;
+          }
+          title = automaticChecklistItemTitle(goal, input, runs, prContext);
+        }
+        const added = deps.goalsStore.addChecklistItem(id, goalId, { ...input, title, ...(fromMessageId ? { fromMessageId } : {}) }, iso());
         if (!added) return c.json(GOAL_NOT_FOUND, 404);
         if ('error' in added) return c.json({ error: added.error }, added.status);
         const body: GoalChecklistItemResponse = { goal: summarize(manager, added.goal, sources, runs), item: added.item };

@@ -248,15 +248,16 @@ describe('GoalChecklistSection', () => {
   })
 
   it.each([
-    { status: 'ready', mode: 'sidebar', title: 'Merge PR 2641', label: 'Ready to merge', tone: 'text-success-strong' },
-    { status: 'merged', mode: 'done', title: 'Merged PR 2641', label: 'Merged', tone: 'text-merged' },
-  ] as const)('uses the group URL and forge state in the $mode layout', ({ status, mode, title, label, tone }) => {
+    { status: 'ready', mode: 'sidebar', label: 'Ready to merge', tone: 'text-success-strong' },
+    { status: 'merged', mode: 'done', label: 'Merged', tone: 'text-merged' },
+  ] as const)('uses the group title, URL and forge state in the $mode layout', ({ status, mode, label, tone }) => {
     const url = 'https://github.com/acme/checkout/pull/2641'
+    const title = 'Keep checkout open on retry'
     renderSection({
       goal: baseGoal(),
       mode,
       tasks: [
-        task({ runId: 'review', title: 'Re-review PR #2641 after CI', prNumber: 2641, prUrl: url, workflow: 'review' }),
+        task({ runId: 'review', title: 'Re-review PR #2641 after CI', prNumber: 2641, prUrl: url, prTitle: title, workflow: 'review' }),
         task({ runId: 'lead', title: 'Change checkout', prNumber: 2641 }),
       ],
       prStatuses: new Map([['shop#2641', status]]),

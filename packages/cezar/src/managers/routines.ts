@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   deriveTaskState,
+  goalChecklistOutcome,
+  legacyGoalChecklistPrNumber,
   routineIdOf,
   schedulesOf,
   type AutomationDefinition,
@@ -29,7 +31,7 @@ import {
 } from '../automations/types.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { goalItemWork, landsThroughParent } from './goal-items.ts';
+import { automaticChecklistItemTitle, goalItemWork, landsThroughParent, taskChecklistOutcome } from './goal-items.ts';
 import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 
@@ -658,6 +660,8 @@ export function resolveGoalTasks(
     if (!run) continue;
     const source = context?.get(ref.projectId);
     const pr = goalTaskPr(run, source);
+    const title = run.titleSummary ?? run.title;
+    const taskOutcome = goalChecklistOutcome([title], pr?.number) ? undefined : taskChecklistOutcome(run, pr?.number);
     const branch = goalRunBranch(run, source);
     const items = itemsOf.get(`${ref.projectId}/${ref.runId}`);
     const leadRunId = ref.viaItem ? leadRunIdOf(run, runs, ownByProject.get(ref.projectId) ?? new Set()) : undefined;
@@ -665,7 +669,7 @@ export function resolveGoalTasks(
       projectId: ref.projectId,
       runId: ref.runId,
       linkedAt: ref.linkedAt,
-      title: run.titleSummary ?? run.title,
+      title,
       status: run.status,
       taskState: goalRunTaskState(run, pr),
       workflow: run.workflow,
@@ -673,6 +677,8 @@ export function resolveGoalTasks(
       ...(pr ? { prNumber: pr.number } : {}),
       ...(pr?.url !== undefined ? { prUrl: pr.url } : {}),
       ...(pr?.status !== undefined ? { prStatus: pr.status } : {}),
+      ...(pr?.title ? { prTitle: pr.title } : {}),
+      ...(taskOutcome ? { taskOutcome } : {}),
       lastActivityAt: lastActivityAt(run),
       createdAt: run.createdAt,
       ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
@@ -703,19 +709,20 @@ export function taskWorkLandedAt(run: RunRecord, source?: GoalProjectPrs): strin
   return run.finishedAt ?? lastActivityAt(run);
 }
 
-/** Checklist items whose linked task landed read ticked (`doneBy: 'landed'`) unless the user reopened them. */
+/** Read-time landing ticks and legacy automatic item titles. */
 export function withLandedChecklist(
   goal: Goal,
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   context?: GoalPrContext,
 ): Goal {
   const mine = goal.checklist?.mine;
-  if (!mine?.some((item) => (item.task || item.fixedIn) && !item.done && !item.reopened)) return goal;
-  let changed = false;
-  const next = mine.map((item) => {
+  if (!mine?.length) return goal;
+  const next = mine.map((stored) => {
+    const item = stored.addedBy === 'manager' && legacyGoalChecklistPrNumber(stored.title) !== undefined
+      ? { ...stored, title: automaticChecklistItemTitle(goal, stored, runsByProject, context) }
+      : stored;
     if (item.done || item.reopened) return item;
     if (item.fixedIn) {
-      changed = true;
       return { ...item, done: true, doneAt: item.fixedIn.at, doneBy: 'landed' as const };
     }
     if (!item.task) return item;
@@ -724,10 +731,9 @@ export function withLandedChecklist(
     const source = context?.get(item.task.projectId);
     const at = run && !landsThroughParent(run, source) ? taskWorkLandedAt(run, source) : undefined;
     if (!at) return item;
-    changed = true;
     return { ...item, done: true, doneAt: at, doneBy: 'landed' as const };
   });
-  return changed ? { ...goal, checklist: { ...goal.checklist, mine: next } } : goal;
+  return next.some((item, index) => item !== mine[index]) ? { ...goal, checklist: { ...goal.checklist, mine: next } } : goal;
 }
 
 export function summarizeGoal(

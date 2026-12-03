@@ -4,7 +4,7 @@ import { useMemo } from 'react'
 import type { GoalChecklist } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import type { GoalItemWork, ReferenceStatus, TaskState } from '@open-mercato/cezar-api-client'
+import { goalChecklistTitle, goalPrChecklistTitle, type GoalItemWork, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
 
 import type { GoalSummary, GoalTask } from './goal-data'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
@@ -135,7 +135,7 @@ const PR_STATUS_SUB: Partial<Record<ReferenceStatus, string>> = {
  * applying persisted `dismissed` and `ticked` overrides from `goal.checklist`.
  */
 export function deriveWhatsLeftItems(
-  goal: Pick<GoalSummary, 'checklist' | 'itemWork'>,
+  goal: Pick<GoalSummary, 'title' | 'checklist' | 'itemWork'>,
   tasks: readonly GoalTask[],
   mergeLinks?: ReadonlyMap<string, string>,
   scope?: GoalScope | null,
@@ -159,10 +159,9 @@ export function deriveWhatsLeftItems(
     const sub = group.mergeLink && (!forgeStatus || forgeStatus === 'ready')
       ? 'Ready to merge · in the chat'
       : forgeStatus ? PR_STATUS_SUB[forgeStatus] ?? 'Open pull request' : 'Pull request status unavailable'
-    const prLabel = `PR ${group.prNumber}`
     items.push({
       id,
-      title: merged ? `Merged ${prLabel}` : `Merge ${prLabel}`,
+      title: goalPrChecklistTitle(goal.title, group.main, group.tasks),
       sub,
       done,
       href: group.mergeLink ?? taskHref(group.main, scope),
@@ -181,7 +180,7 @@ export function deriveWhatsLeftItems(
       const done = ticked[id] !== undefined ? ticked[id]! : false
       items.push({
         id,
-        title: `Failed: ${task.title}`,
+        title: goalChecklistTitle([task.taskOutcome, task.title, goal.title]),
         sub: 'Retry it or drop it',
         done,
         href: taskHref(task, scope),
@@ -190,7 +189,7 @@ export function deriveWhatsLeftItems(
       const done = ticked[id] !== undefined ? ticked[id]! : false
       items.push({
         id,
-        title: task.title,
+        title: goalChecklistTitle([task.taskOutcome, task.title, goal.title]),
         sub: task.taskState === 'waiting_on_you' ? 'Waiting on you' : task.taskState === 'queued' ? 'Queued' : 'Running',
         done,
         href: taskHref(task, scope),

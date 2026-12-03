@@ -114,22 +114,47 @@ describe('deriveWhatsLeftItems', () => {
     ])
   })
 
-  it('titles PR rows by their merge work even when the only task is a review', () => {
-    const review = task({ prNumber: 2616, title: 'Review PR #2616 and send the draft', workflow: 'review' })
+  it('uses the PR outcome in both sections even when the only task is a review', () => {
+    const review = task({
+      prNumber: 2616,
+      prTitle: 'fix(checkout): Keep the cart when a payment times out (#2616)',
+      title: 'Review PR #2616 and send the draft',
+      workflow: 'review',
+    })
     const key = 'shop#2616'
     const links = new Map([[key, '/goal#merge']])
+    const title = 'Keep the cart when a payment times out'
     expect(deriveWhatsLeftItems(baseGoal(), [review], links, null, new Map([[key, 'draft']]))[0])
-      .toMatchObject({ title: 'Merge PR 2616', sub: 'Draft pull request', done: false, task: { projectId: 'shop', runId: 'r1' } })
+      .toMatchObject({ id: `pr:${key}`, title, sub: 'Draft pull request', done: false, task: { projectId: 'shop', runId: 'r1' } })
     expect(deriveWhatsLeftItems(baseGoal(), [review], links, null, new Map([[key, 'merged']]))[0])
-      .toMatchObject({ title: 'Merged PR 2616', sub: 'Merged', done: true, href: '/w/tasks/shop/r1/changes' })
+      .toMatchObject({ id: `pr:${key}`, title, sub: 'Merged', done: true, href: '/w/tasks/shop/r1/changes' })
     expect(deriveWhatsLeftItems(baseGoal({ checklist: { ticked: { [`pr:${key}`]: false } } }), [review], links, null, new Map([[key, 'merged']]))[0]?.done).toBe(false)
   })
 
   it('keeps a finished reviewer’s merge item open when forge status is unresolved', () => {
     const review = task({ prNumber: 2616, title: 'Review PR #2616', workflow: 'review' })
     expect(deriveWhatsLeftItems(baseGoal(), [review])[0])
-      .toMatchObject({ title: 'Merge PR 2616', sub: 'Pull request status unavailable', done: false })
+      .toMatchObject({ title: 'Ship checkout', sub: 'Pull request status unavailable', done: false })
     expect(deriveWhatsLeftItems(baseGoal({ checklist: { ticked: { 'pr:shop#2616': true } } }), [review])[0]?.done).toBe(true)
+  })
+
+  it('uses a short task outcome when the forge title is missing or generic', () => {
+    const [item] = deriveWhatsLeftItems(baseGoal(), [task({
+      prNumber: 42, prTitle: 'Merged PR 42', title: 'Task',
+      taskOutcome: 'Retry checkout after a timeout so shoppers can finish their interrupted payment',
+    })])
+    expect(item?.title).toBe('Retry checkout after a timeout so shoppers can finish their')
+  })
+
+  it('omits a bare task reference without borrowing a title from a different repository', () => {
+    const [item] = deriveWhatsLeftItems(baseGoal(), [
+      task({ prNumber: 42, prUrl: 'https://github.com/acme/shop/pull/42', title: '42: Retain checkout form values' }),
+      task({
+        runId: 'review', prNumber: 42, prUrl: 'https://github.com/elsewhere/shop/pull/42',
+        title: 'Review PR #42', workflow: 'review', prTitle: 'An unrelated change',
+      }),
+    ])
+    expect(item?.title).toBe('Retain checkout form values')
   })
 })
 
@@ -174,7 +199,7 @@ describe('GoalWhatsLeftControl', () => {
     // No popover any more: the checklist lives in the sidebar.
     expect(document.querySelector('[data-slot="goal-whats-left-popover"]')).toBeNull()
     fireEvent.click(document.querySelector('[data-slot="goal-mark-done"]')!)
-    expect(onMarkDone).toHaveBeenCalledWith(['Failed: Fix checkout crash', 'Drop old feature flag'])
+    expect(onMarkDone).toHaveBeenCalledWith(['Fix checkout crash', 'Drop old feature flag'])
   })
 
   it('keeps a PR only one item lands in on that row', () => {

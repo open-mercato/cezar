@@ -1,4 +1,6 @@
 import {
+  goalChecklistTitle,
+  goalPrChecklistTitle,
   sortGoalChecklistItems,
   type Goal,
   type GoalChecklistPriorityItem,
@@ -50,13 +52,14 @@ function checklistRows(
     if (status === 'closed') continue;
     const derivedDone = status === 'merged';
     const done = ticked[id] ?? derivedDone;
-    const title = main.title.replace(new RegExp(`^#?${main.prNumber}\\s*[:\\-–—]?\\s*`), '').trim() || main.title;
-    rows.push({ id, title: `${derivedDone ? '' : 'Merge '}#${main.prNumber}: ${title}`, done, kind: 'pr', task: { projectId: main.projectId, runId: main.runId } });
+    const title = goalPrChecklistTitle(goal.title, main, group);
+    rows.push({ id, title, done, kind: 'pr', task: { projectId: main.projectId, runId: main.runId } });
   }
   for (const task of tasks) {
     if (task.prNumber !== undefined || covered.has(taskKey(task)) || !openTaskStates.has(task.taskState)) continue;
     const id = `task:${taskKey(task)}`;
-    rows.push({ id, title: task.taskState === 'failed' ? `Failed: ${task.title}` : task.title, done: ticked[id] ?? false, kind: 'task', task: { projectId: task.projectId, runId: task.runId } });
+    const title = goalChecklistTitle([task.taskOutcome, task.title, goal.title]);
+    rows.push({ id, title, done: ticked[id] ?? false, kind: 'task', task: { projectId: task.projectId, runId: task.runId } });
   }
   for (const gap of goal.checklist?.gaps ?? []) {
     const id = `gap:${gap.id}`;
