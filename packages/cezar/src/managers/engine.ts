@@ -413,6 +413,8 @@ type QueueItem =
 interface ActiveTurn {
   sourceTasks?: ReturnType<typeof taskSources>;
   kind: ManagerTurnKind;
+  /** This turn's `CEZ_MANAGER_TURN_TOKEN`: the server tells its `cez-manager` calls from the cockpit's by it (#2616). */
+  token: string;
   /** When set, this chat turn belongs to a goal thread and never writes to the Classic manager chat. */
   goalId?: string;
   /** The saved job this turn runs: a Run now for it is refused meanwhile. */
@@ -555,6 +557,7 @@ const SPLIT_TASK_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const SPLIT_TASKS_CHECKED = 5;
 const MEMORY_DURING_WATCH = 'Memory cannot change while a background check runs (it is read-only). Try again in a moment.';
 const JOB_RUN_FROM_TURN = 'a job or watch turn cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
+const TURN_ENDED = 'this manager turn has ended: a call from it no longer acts.';
 const WATCH_REFUSAL = 'A watch check is read-only: it may ask the user to act, it may not act. Say what you would do and let the user ask for it.';
 
 const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
@@ -1739,6 +1742,7 @@ export class ManagerEngine {
       kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
       ...((item.kind === 'chat' || item.kind === 'followup') && item.goalId ? { goalId: item.goalId } : {}),
       ...(item.kind === 'job' ? { jobId: item.jobId, ...(item.manual ? { manual: true } : {}) } : {}),
+      token: randomUUID(),
       started: false,
       stopped: false,
       ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
@@ -3150,6 +3154,7 @@ export class ManagerEngine {
         ...profile.env,
         CEZ_MANAGER_ID: id,
         CEZ_MANAGER_TURN: turn.kind,
+        CEZ_MANAGER_TURN_TOKEN: turn.token,
         ...(goalId ? { CEZ_GOAL_ID: goalId } : {}),
         // A chat turn with no user message is a follow-up (a task or routine event): it may file work anywhere.
         CEZ_TURN_TRIGGER: turn.kind === 'chat' ? (turn.messageIds?.length ? 'user' : 'followup') : turn.kind,
@@ -3687,8 +3692,18 @@ export class ManagerEngine {
 
   /** Memory reaches every later system prompt unfenced, and a watch reads untrusted text: no write
    *  lands while one runs. The route cannot tell the cockpit from the agent, so the user's waits too. */
-  private watching(id: string): boolean {
+  watching(id: string): boolean {
     return this.runtimes.get(id)?.active?.kind === 'watch';
+  }
+
+  /**
+   * The turn a request came from, by the token `cez-manager` sends (`MANAGER_TURN_TOKEN_HEADER`): no token is
+   * the cockpit, a token other than the running turn's is a turn that has ended. Never the client's word (#2616).
+   */
+  callerTurn(id: string, token: string | undefined): ManagerTurnKind | 'ended' | undefined {
+    if (token === undefined) return undefined;
+    const active = this.runtimes.get(id)?.active;
+    return active && active.token === token ? active.kind : 'ended';
   }
 
   /** The Claude config dir a turn would import from: the manager's account, not the server's own. */
@@ -5193,23 +5208,23 @@ export class ManagerEngine {
   }
 
   /**
-   * Run now (`cez manager job run`, the routine's button): the scheduler's own queue item, so the same
-   * prompt, goal thread, report and `lastRunAt` stamp. One at a time: running is refused, queued is a no-op.
+   * Run now, from the cockpit (no turn token) or a chat turn's `cez-manager job run`: the scheduler's own queue
+   * item, so the same prompt, goal thread, report and `lastRunAt` stamp. The server decides which turn asks,
+   * from the token (#2616): a job or watch turn may not, jobs triggering jobs would spend tokens unattended. A
+   * paused job runs once on the user's own click and stays paused; the agent is refused, the pause being the
+   * user's. Behind a running turn, a watch check included, it queues and says so.
    */
-  /**
-   * Run now, from the cockpit (`turn` absent) or a chat turn's `cez-manager job run`. A job or watch turn may
-   * not: jobs triggering jobs would spend tokens unattended (#2616). A paused job runs once on the user's
-   * own click and stays paused; the agent is refused, the pause being the user's. Behind a running turn,
-   * a watch check included, it queues and says so.
-   */
-  async runJob(id: string, jobId: string, from: { turn?: ManagerTurnKind } = {}): Promise<ManagerJobRunResponse | ManagerRefusal> {
-    if (from.turn === 'job' || from.turn === 'watch') return { error: JOB_RUN_FROM_TURN, status: 403 };
-    const scope = await this.toolScope(id, undefined, false);
+  async runJob(id: string, jobId: string, from: { token?: string } = {}): Promise<ManagerJobRunResponse | ManagerRefusal> {
+    const caller = this.callerTurn(id, from.token);
+    if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
+    if (caller === 'job') return { error: JOB_RUN_FROM_TURN, status: 403 };
+    // The agent's call is a write, refused during a watch; the user's click queues behind one.
+    const scope = await this.toolScope(id, undefined, caller !== undefined);
     if ('error' in scope) return scope;
     if (scope.manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
     const job = scope.manager.jobs.find((candidate) => candidate.id === jobId);
     if (!job) return { error: 'job not found', status: 404 };
-    if (!job.enabled && from.turn !== undefined) {
+    if (!job.enabled && caller !== undefined) {
       return { error: `job “${job.name}” is paused: the user paused it, so only they run it now. Ask them to, or to resume it`, status: 409 };
     }
     const runtime = this.runtime(id);

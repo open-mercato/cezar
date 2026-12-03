@@ -17,6 +17,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   let goalsStore: GoalsStore;
   let automationEnabled: Record<string, boolean>;
   let app: ReturnType<typeof goalsRoutinesRoutes>;
+  const watching = new Set<string>();
 
   const jsonReq = async (path: string, init?: { method?: string; body?: unknown }) => {
     const res = await app.request(path, {
@@ -86,6 +87,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         automationEnabled[key] = enabled;
         return true;
       },
+      managerWatching: (managerId) => watching.has(managerId),
       now: () => new Date('2026-12-01T12:00:00.000Z'),
     });
   });
@@ -235,10 +237,12 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(ticked.body.item).toMatchObject({ done: true, doneBy: 'manager' });
     expect((await jsonReq(`${base}/item-missing`, { method: 'PATCH', body: { done: true } })).status).toBe(404);
 
-    // A watch check is read-only on the server too, not only in the CLI (#2616 review).
-    expect((await jsonReq(`${base}?turn=watch`, { method: 'POST', body: { title: 'x' } })).status).toBe(409);
-    expect((await jsonReq(`${base}/${item.id}?turn=watch`, { method: 'PATCH', body: { done: false } })).status).toBe(409);
-    expect((await jsonReq(`${base}/${item.id}?turn=watch`, { method: 'DELETE' })).status).toBe(409);
+    // A watch check is read-only on the server too: the engine says one runs, no client query decides (#2616 review).
+    watching.add('m1');
+    expect((await jsonReq(`${base}?turn=chat`, { method: 'POST', body: { title: 'x' } })).status).toBe(409);
+    expect((await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: false } })).status).toBe(409);
+    expect((await jsonReq(`${base}/${item.id}`, { method: 'DELETE' })).status).toBe(409);
+    watching.delete('m1');
     expect(goalsStore.get('m1', goal.id)?.checklist?.mine).toEqual([expect.objectContaining({ id: item.id, done: true })]);
 
     const removed = await jsonReq(`${base}/${item.id}`, { method: 'DELETE' });

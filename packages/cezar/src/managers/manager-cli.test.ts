@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { capped, readManagerFile, runManagerCommand, SANDBOX_BLOCKED_HINT, sinceOf, taskModelLabel, type ManagerCliIo } from './manager-cli.ts';
 import { recentTasks } from './snapshot.ts';
+import { MANAGER_TURN_TOKEN_HEADER } from '@open-mercato/cezar-contract';
 
 const snapshot = {
   generatedAt: '',
@@ -19,7 +20,8 @@ function harness(env: Record<string, string> = {}, manager: Record<string, unkno
     error: (line) => errors.push(line),
     fetch: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-      calls.push({ url: String(url), method: init?.method ?? 'GET', ...(body !== undefined ? { body } : {}) });
+      const token = (init?.headers as Record<string, string> | undefined)?.[MANAGER_TURN_TOKEN_HEADER];
+      calls.push({ url: String(url), method: init?.method ?? 'GET', ...(body !== undefined ? { body } : {}), ...(token ? { token } : {}) });
       if (String(url).endsWith('/snapshot')) return Response.json(snapshot);
       if (String(url).endsWith('/managers/m1')) return Response.json({ id: 'm1', ...manager });
       if (String(url).includes('/messages?pending=1')) return Response.json({ messages: pending, hasMore: false });
@@ -70,10 +72,12 @@ describe('cez manager', () => {
     expect(taskModelLabel('anthropic/claude-opus-5-5', undefined)).toBe('anthropic/claude-opus-5-5');
   });
 
-  it('job run passes its turn, and a job or watch turn may not run a job (#2616)', async () => {
-    const chat = harness({ CEZ_MANAGER_TURN: 'chat' });
+  it('every call carries the turn token, never a turn the server would trust; a job or watch turn may not run a job (#2616)', async () => {
+    const chat = harness({ CEZ_MANAGER_TURN: 'chat', CEZ_MANAGER_TURN_TOKEN: 'tok-1' });
     expect(await chat.run('job', 'run', 'j1')).toBe(0);
-    expect(chat.calls.at(-1)).toMatchObject({ url: 'http://x/api/v1/workspace/managers/m1/jobs/j1/run?turn=chat', method: 'POST' });
+    expect(chat.calls.at(-1)).toEqual({ url: 'http://x/api/v1/workspace/managers/m1/jobs/j1/run', method: 'POST', token: 'tok-1' });
+    expect(await chat.run('status')).toBe(0);
+    expect(chat.calls.at(-1)).toMatchObject({ token: 'tok-1' });
     for (const turn of ['job', 'watch']) {
       const other = harness({ CEZ_MANAGER_TURN: turn });
       expect(await other.run('job', 'run', 'j1')).toBe(1);
@@ -253,11 +257,11 @@ describe('cez manager', () => {
     expect(await watch.run('goal', 'item', 'add', 'x')).toBe(1);
     expect(watch.errors.at(-1)).toContain('read-only');
 
-    // `<project>/<short id>` completes from the snapshot like the bare form; writes name the turn (#2616 review).
+    // `<project>/<short id>` completes from the snapshot like the bare form; the server decides the turn, not a query (#2616 review).
     const chat = harness({ CEZ_MANAGER_TURN: 'chat', CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
     mine = [item];
     expect(await chat.run('goal', 'item', 'link', '--task', 'alpha/ab12cd34', 'item-a1b2c3')).toBe(0);
-    expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3?turn=chat`, method: 'PATCH', body: { task: { projectId: 'alpha', runId } } });
+    expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3`, method: 'PATCH', body: { task: { projectId: 'alpha', runId } } });
   });
 
   it('says what a waiting task is asking', async () => {

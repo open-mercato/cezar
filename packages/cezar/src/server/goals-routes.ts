@@ -5,7 +5,6 @@ import {
   type AttachmentEntry,
   type AttachmentInput,
   addGoalChecklistItemInputSchema,
-  goalChecklistItemWriteQuerySchema,
   linkTaskGoalItemInputSchema,
   taskGoalItemsQuerySchema,
   type LinkTaskGoalItemResponse,
@@ -69,6 +68,8 @@ export interface GoalsRoutesDeps {
   projectSources: (manager: Manager) => Promise<ProjectRoutineSource[]>;
   /** Pause or enable a linked project automation; returns true if its state actually changed. */
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
+  /** A watch check runs for this manager: checklist writes wait, the agent's and the cockpit's alike (#2616). */
+  managerWatching?: (managerId: string) => boolean;
   /** Notify manager scheduler/UI after a manager's jobs were paused or resumed. */
   onManagerJobsChanged?: (managerId: string) => void;
   /** Wake the workspace manager with the goal as context and stream its reply into the goal's thread. */
@@ -535,11 +536,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .post(
       '/workspace/managers/:id/goals/:goalId/items',
       paramZodValidator(goalParamSchema),
-      queryZodValidator(goalChecklistItemWriteQuerySchema),
       jsonZodValidator(addGoalChecklistItemInputSchema),
       async (c) => {
         const { id, goalId } = c.req.valid('param');
-        if (c.req.valid('query').turn === 'watch') return c.json(WATCH_READ_ONLY, 409);
+        if (deps.managerWatching?.(id)) return c.json(WATCH_READ_ONLY, 409);
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
@@ -566,11 +566,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .patch(
       '/workspace/managers/:id/goals/:goalId/items/:itemId',
       paramZodValidator(goalChecklistItemParamSchema),
-      queryZodValidator(goalChecklistItemWriteQuerySchema),
       jsonZodValidator(updateGoalChecklistItemInputSchema),
       async (c) => {
         const { id, goalId, itemId } = c.req.valid('param');
-        if (c.req.valid('query').turn === 'watch') return c.json(WATCH_READ_ONLY, 409);
+        if (deps.managerWatching?.(id)) return c.json(WATCH_READ_ONLY, 409);
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const input = c.req.valid('json');
@@ -592,10 +591,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .delete(
       '/workspace/managers/:id/goals/:goalId/items/:itemId',
       paramZodValidator(goalChecklistItemParamSchema),
-      queryZodValidator(goalChecklistItemWriteQuerySchema),
       async (c) => {
         const { id, goalId, itemId } = c.req.valid('param');
-        if (c.req.valid('query').turn === 'watch') return c.json(WATCH_READ_ONLY, 409);
+        if (deps.managerWatching?.(id)) return c.json(WATCH_READ_ONLY, 409);
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const updated = deps.goalsStore.removeChecklistItem(id, goalId, itemId, iso());

@@ -47,7 +47,7 @@ import {
   managerMemoryParamSchema,
   putManagerMemoryInputSchema,
   managerJobParamSchema,
-  managerJobRunQuerySchema,
+  MANAGER_TURN_TOKEN_HEADER,
   managerMessagesQuerySchema,
   managerProposeActionInputSchema,
   managerTaskDetailQuerySchema,
@@ -10024,9 +10024,10 @@ export function createAppParts(deps: ServerDeps) {
       const proposed = await managerEngine.propose(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })
-    .post('/workspace/managers/:id/jobs/:jobId/run', paramZodValidator(managerJobParamSchema), queryZodValidator(managerJobRunQuerySchema), async (c) => {
+    .post('/workspace/managers/:id/jobs/:jobId/run', paramZodValidator(managerJobParamSchema), async (c) => {
       const { id, jobId } = c.req.valid('param');
-      const queued = await managerEngine.runJob(id, jobId, c.req.valid('query'));
+      const token = c.req.header(MANAGER_TURN_TOKEN_HEADER);
+      const queued = await managerEngine.runJob(id, jobId, token ? { token } : {});
       return 'error' in queued ? c.json({ error: queued.error }, queued.status) : c.json(queued);
     })
     .delete('/workspace/managers/:id/jobs/:jobId', paramZodValidator(managerJobParamSchema), async (c) => {
@@ -10070,6 +10071,7 @@ export function createAppParts(deps: ServerDeps) {
     },
     setAutomationEnabled: setGoalAutomationEnabled,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
+    managerWatching: (managerId) => managerEngine.watching(managerId),
   });
 
   // New view first visit (spec 2026-11-26-manager-workspace, F7): adds goals only, never moves runs.

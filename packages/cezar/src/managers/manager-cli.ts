@@ -8,7 +8,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
 import type { GoalChecklistItemResponse, GoalChecklistUserItem, GoalListResponse, GoalResponse,ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
-import { managerAccessOf, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
+import { managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { parseConnectorTool } from './connectors.ts';
@@ -20,6 +20,8 @@ export interface ManagerCliEnv {
   CEZ_API_URL?: string;
   CEZ_MANAGER_ID?: string;
   CEZ_MANAGER_TURN?: string;
+  /** The turn's token: sent as `MANAGER_TURN_TOKEN_HEADER`, the server's only word on which turn calls. */
+  CEZ_MANAGER_TURN_TOKEN?: string;
   CEZ_TASK_ID?: string;
   /** Set on a goal chat's turns: `propose-split` defaults its goal to it. */
   CEZ_GOAL_ID?: string;
@@ -551,10 +553,13 @@ export async function runManagerCommand(
   }
   const base = `${url}/api/v1/workspace/managers/${encodeURIComponent(env.CEZ_MANAGER_ID)}`;
 
+  const turnHeader: Record<string, string> = env.CEZ_MANAGER_TURN_TOKEN ? { [MANAGER_TURN_TOKEN_HEADER]: env.CEZ_MANAGER_TURN_TOKEN } : {};
   const call = async <T>(path: string, init?: { method: string; body?: unknown }): Promise<T> => {
+    const headers = { ...turnHeader, ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}) };
     const response = await io.fetch(`${base}${path}`, {
       method: init?.method ?? 'GET',
-      ...(init?.body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(init.body) } : {}),
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
     if (!response.ok) {
       const body = (await response.json().catch(() => ({}))) as { error?: unknown };
@@ -835,10 +840,8 @@ export async function runManagerCommand(
             if (matches.length > 1 && !matches.some((task) => task.runId === run)) fail(`${run} matches ${matches.length} tasks in ${projectId}: give more of its id`);
             return { projectId, runId: matches.find((task) => task.runId === run)?.runId ?? matches[0]?.runId ?? run };
           };
-          // Writes name the turn, so the server refuses a watch check too.
           const itemPath = (goalId: string, itemId?: string) =>
-            `/goals/${encodeURIComponent(goalId)}/items${itemId ? `/${encodeURIComponent(itemId)}` : ''}`
-            + (env.CEZ_MANAGER_TURN && ['chat', 'watch', 'job'].includes(env.CEZ_MANAGER_TURN) ? `?${new URLSearchParams({ turn: env.CEZ_MANAGER_TURN })}` : '');
+            `/goals/${encodeURIComponent(goalId)}/items${itemId ? `/${encodeURIComponent(itemId)}` : ''}`;
           const describe = (item: GoalChecklistUserItem) =>
             `${item.id}  ${item.done ? `done${item.doneBy === 'landed' ? ' (its task landed)' : item.doneBy ? ` (by the ${item.doneBy})` : ''}` : 'open'}  ${item.title}`
             + (item.task ? `  [[task:${item.task.projectId}/${item.task.runId}]]` : '')
@@ -973,10 +976,9 @@ export async function runManagerCommand(
         }
         if (sub === 'run') {
           if (!jobArgs[0]) fail('usage: cez manager job run <id>');
-          // Only a chat turn runs a job by hand (#2616); the engine refuses the others too.
-          const turn = env.CEZ_MANAGER_TURN ?? 'chat';
-          if (turn === 'job' || turn === 'watch') fail('a job or watch turn cannot run a job: say it is worth running and let the user click Run now');
-          await call(`/jobs/${encodeURIComponent(jobArgs[0])}/run?${new URLSearchParams({ turn })}`, { method: 'POST' });
+          // Only a chat turn runs a job by hand (#2616); the server decides from the turn token, this only says it sooner.
+          if (env.CEZ_MANAGER_TURN === 'job' || env.CEZ_MANAGER_TURN === 'watch') fail('a job or watch turn cannot run a job: say it is worth running and let the user click Run now');
+          await call(`/jobs/${encodeURIComponent(jobArgs[0])}/run`, { method: 'POST' });
           io.log(`job ${jobArgs[0]} queued: it runs as soon as this turn ends`);
           return 0;
         }

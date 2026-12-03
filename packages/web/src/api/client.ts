@@ -2847,7 +2847,7 @@ export async function uploadWorkspaceBrandingLogo(file: File): Promise<string | 
 export async function runManagerJobNow(managerId: string, jobId: string): Promise<ManagerJobRunResponse> {
   return unwrapValidated(
     await cez.api.v1.workspace.managers[':id'].jobs[':jobId'].run.$post(
-      { param: { id: encodeURIComponent(managerId), jobId: encodeURIComponent(jobId) }, query: {} },
+      { param: { id: encodeURIComponent(managerId), jobId: encodeURIComponent(jobId) } },
       init(),
     ),
     '/workspace/managers/:id/jobs/:jobId/run',

@@ -3138,33 +3138,58 @@ describe('ManagerEngine', () => {
       expect(backend.specs).toHaveLength(3);
     });
 
-    it('Run now from a job or watch turn is refused; a chat turn and the cockpit may (#2616)', async () => {
+    it('Run now decides the asking turn from its token: a job or watch turn is refused, a chat turn and the cockpit may (#2616)', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
       store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true }, { id: 'j2', name: 'Other', prompt: 'y', everyMinutes: 1440, enabled: true }] }));
-      expect(await engine.runJob(id, 'j2', { turn: 'job' })).toMatchObject({ status: 403 });
-      expect(await engine.runJob(id, 'j2', { turn: 'watch' })).toMatchObject({ status: 403 });
-      expect(backend.specs).toHaveLength(0);
-      backend.scripts.push({ hold: true }, say('digest'));
-      engine.send(id, 'run the digest');
+      // A job turn: its own token is refused, whatever its env says it is.
+      backend.scripts.push({ hold: true });
+      await engine.runJob(id, 'j1');
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
-      expect(await engine.runJob(id, 'j1', { turn: 'chat' })).toEqual({ ok: true, queued: true });
+      const jobToken = backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN;
+      expect(jobToken).toMatch(/^[0-9a-f-]{36}$/);
+      expect(await engine.runJob(id, 'j2', { token: jobToken })).toMatchObject({ status: 403 });
       backend.open[0]?.finish();
       await settled(engine);
-      expect(assistants(id).find((message) => message.turn === 'job')).toMatchObject({ jobName: 'Digest', manual: true });
+      // A watch turn: the write refusal in toolScope.
+      backend.scripts.push({ hold: true });
+      engine.check(id);
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      const watchToken = backend.specs[1]?.env?.CEZ_MANAGER_TURN_TOKEN;
+      expect(watchToken).not.toBe(jobToken);
+      expect(await engine.runJob(id, 'j2', { token: watchToken })).toMatchObject({ status: 409 });
+      backend.open[1]?.finish();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(2);
+      // A token of a turn that ended acts no more.
+      expect(await engine.runJob(id, 'j2', { token: jobToken })).toMatchObject({ status: 403 });
+      expect(await engine.runJob(id, 'j2', { token: 'forged' })).toMatchObject({ status: 403 });
+      // A chat turn's token queues it.
+      backend.scripts.push({ hold: true }, say('digest'));
+      engine.send(id, 'run the digest');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(3));
+      expect(await engine.runJob(id, 'j1', { token: backend.specs[2]?.env?.CEZ_MANAGER_TURN_TOKEN })).toEqual({ ok: true, queued: true });
+      backend.open[2]?.finish();
+      await settled(engine);
+      expect(assistants(id).filter((message) => message.turn === 'job').at(-1)).toMatchObject({ jobName: 'Digest', manual: true });
     });
 
     it('a paused job runs once on the user\'s click and stays paused; the agent is refused (#2616)', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
       store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: false }] }));
-      const refused = await engine.runJob(id, 'j1', { turn: 'chat' });
+      backend.scripts.push({ hold: true });
+      engine.send(id, 'run the digest');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      const refused = await engine.runJob(id, 'j1', { token: backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN });
       expect(refused).toMatchObject({ status: 409 });
       expect('error' in refused && refused.error).toContain('paused');
+      backend.open[0]?.finish();
+      await settled(engine);
       backend.scripts.push(say('digest'));
       expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: false });
       await settled(engine);
-      expect(assistants(id)).toEqual([expect.objectContaining({ turn: 'job', jobName: 'Digest', manual: true })]);
+      expect(assistants(id).filter((message) => message.turn === 'job')).toEqual([expect.objectContaining({ turn: 'job', jobName: 'Digest', manual: true })]);
       expect(store.get(id)?.jobs[0]?.enabled).toBe(false);
     });
 

@@ -2,7 +2,6 @@ import { z } from 'zod';
 import {
   managerMemoryKeySchema,
   managerMessageSchema,
-  managerTurnKindSchema,
   mergeProposalsModeSchema,
   workspaceAutonomySchema,
   workspaceNotifyModeSchema,
@@ -262,9 +261,6 @@ export const goalChecklistItemParamSchema = z.object({
   itemId: z.string().min(1).max(80),
 });
 
-/** Item writes' query: `turn`, the manager turn asking (`cez-manager goal item`); a watch turn is refused with 409. */
-export const goalChecklistItemWriteQuerySchema = z.object({ turn: managerTurnKindSchema.optional() });
-export type GoalChecklistItemWriteQuery = z.infer<typeof goalChecklistItemWriteQuerySchema>;
 
 /** `POST …/goals/:goalId/items`: `fromMessageId` is a user message of this goal's chat, or `last`. */
 export const addGoalChecklistItemInputSchema = z.object({

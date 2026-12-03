@@ -851,14 +851,16 @@ export type ManagerActionDecisionInput = z.infer<typeof managerActionDecisionInp
 
 export const managerOkResponseSchema = z.object({ ok: z.literal(true) });
 
-/** Run now's query: `turn`, the agent turn asking (`cez-manager job run`); absent, the cockpit. */
-export const managerJobRunQuerySchema = z.object({ turn: managerTurnKindSchema.optional() });
-export type ManagerJobRunQuery = z.infer<typeof managerJobRunQuerySchema>;
+/**
+ * The header `cez-manager` sends with its turn's `CEZ_MANAGER_TURN_TOKEN`. The server maps it to that turn's
+ * kind; without it the caller is the cockpit (#2616).
+ */
+export const MANAGER_TURN_TOKEN_HEADER = 'x-cez-manager-turn';
 
 /**
  * `POST /workspace/managers/:id/jobs/:jobId/run` (Run now). `queued`: it waits behind another turn (a chat,
- * a watch check) rather than running now. 403 from a job or watch turn; 404 unknown job; 409 `{ error }`
- * already running, manager inactive, or a paused job asked for by the agent.
+ * a watch check) rather than running now. 403 from a job turn or one that ended; 404 unknown job; 409 `{ error }`
+ * from a watch turn, already running, manager inactive, or a paused job asked for by the agent.
  */
 export const managerJobRunResponseSchema = z.object({ ok: z.literal(true), queued: z.boolean() });
 export type ManagerJobRunResponse = z.infer<typeof managerJobRunResponseSchema>;
