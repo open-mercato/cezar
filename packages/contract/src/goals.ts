@@ -131,6 +131,8 @@ export const goalChecklistSchema = z.object({
   gaps: z.array(goalChecklistGapSchema).max(50).optional(),
   mine: z.array(goalChecklistUserItemSchema).max(100).optional(),
   ticked: z.record(z.string().max(120), z.boolean()).optional(),
+  /** Server-stamped ticks on derived rows. Legacy ticks can lack dates. */
+  tickedAt: z.record(z.string().max(120), z.string()).optional(),
   dismissed: z.record(z.string().max(120), z.boolean()).optional(),
 });
 export type GoalChecklist = z.infer<typeof goalChecklistSchema>;
@@ -263,6 +265,7 @@ export const goalRoutineItemSchema = z.object({
     z.object({ kind: z.literal('task-reply') }),
   ]).optional(),
   resultUrl: z.url({ protocol: /^https?$/ }).optional(),
+  doneAt: z.string().optional(),
 });
 export type GoalRoutineItem = z.infer<typeof goalRoutineItemSchema>;
 
@@ -293,10 +296,13 @@ export const goalTaskEntrySchema = z.object({
   workflow: z.string(),
   viaRoutine: z.literal(true).optional(),
   landed: z.literal(true).optional(),
+  landedAt: z.string().optional(),
   branch: z.string().optional(),
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),
   prStatus: referenceStatusSchema.optional(),
+  /** When the selected pull request merged or closed, when known. */
+  prEndedAt: z.string().optional(),
   /** Title of the PR selected for this task, from the project's forge read. */
   prTitle: z.string().optional(),
   /** The unique open PR whose head is this PR's base ref, verified in the same repository. */
@@ -401,7 +407,7 @@ export const updateGoalInputSchema = z.object({
   kind: goalKindSchema.optional(),
   projects: z.array(boundedId).max(200).nullable().optional(),
   settings: goalSettingsSchema.optional(),
-  checklist: goalChecklistSchema.nullable().optional(),
+  checklist: goalChecklistSchema.omit({ tickedAt: true }).nullable().optional(),
   /** `null` goes back to the default color. */
   color: goalColorSchema.nullable().optional(),
 });

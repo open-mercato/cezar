@@ -750,6 +750,7 @@ export function resolveGoalTasks(
     const branch = goalRunBranch(run, source);
     const items = itemsOf.get(`${ref.projectId}/${ref.runId}`);
     const leadRunId = ref.viaItem ? leadRunIdOf(run, runs, ownByProject.get(ref.projectId) ?? new Set()) : undefined;
+    const landedAt = taskWorkLandedAt(run, source, runs);
     entries.push({
       projectId: ref.projectId,
       runId: ref.runId,
@@ -759,11 +760,12 @@ export function resolveGoalTasks(
       taskState: goalRunTaskState(run, pr),
       workflow: run.workflow,
       ...(routineKeys.has(`${ref.projectId}/${ref.runId}`) ? { viaRoutine: true as const } : {}),
-      ...(taskWorkLandedAt(run, source, runs) ? { landed: true as const } : {}),
+      ...(landedAt ? { landed: true as const, landedAt } : {}),
       ...(branch !== undefined ? { branch } : {}),
       ...(pr ? { prNumber: pr.number } : {}),
       ...(pr?.url !== undefined ? { prUrl: pr.url } : {}),
       ...(pr?.status !== undefined ? { prStatus: pr.status } : {}),
+      ...(pr?.endedAt ? { prEndedAt: pr.endedAt } : {}),
       ...(pr?.title ? { prTitle: pr.title } : {}),
       ...(pr?.basePr ? { prBase: pr.basePr } : {}),
       ...(taskOutcome ? { taskOutcome } : {}),

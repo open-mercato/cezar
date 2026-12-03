@@ -31,7 +31,7 @@ export type GoalRoutineTask = TaskRef & { linkedAt: string };
 export type GoalRoutineProjection = { tasks: GoalRoutineTask[]; items: GoalRoutineItem[] };
 
 const keyOf = ({ projectId, runId }: TaskRef) => `${projectId}/${runId}`;
-const after = (at: string | undefined, floor: string) => at !== undefined && Date.parse(at) >= Date.parse(floor);
+const after = (at: string | undefined, floor: string): at is string => at !== undefined && Date.parse(at) >= Date.parse(floor);
 const scoped = (manager: Manager, goal: Goal, projectId: string) =>
   (manager.projects === 'all' || manager.projects.includes(projectId)) &&
   (!goal.projects?.length || goal.projects.includes(projectId));
@@ -234,7 +234,12 @@ function sameArtifact(left: string, right: string) {
   return key(left) === key(right) && key(left) !== undefined;
 }
 
-function verifiedOutcome(match: Matched, subject: Subject | undefined, review: boolean, semiAuto: boolean, runs: GoalRunsByProject, context?: GoalPrContext) {
+interface VerifiedOutcome {
+  resultUrl?: string;
+  doneAt?: string;
+}
+
+function verifiedOutcome(match: Matched, subject: Subject | undefined, review: boolean, semiAuto: boolean, runs: GoalRunsByProject, context?: GoalPrContext): VerifiedOutcome | undefined {
   const { run, ref, requestedAt } = match;
   const source = context?.get(ref.projectId);
   const pin = reviewRunPrPin(run);
@@ -244,20 +249,20 @@ function verifiedOutcome(match: Matched, subject: Subject | undefined, review: b
     return subject?.kind === 'pr' && Boolean(subject.url && pin?.number === subject.number &&
       pin.headSha.toLowerCase() === entry.headSha.toLowerCase());
   });
-  if (!semiAuto && result && (result.kind !== 'pr-merged' || subject?.kind === 'pr')) return { resultUrl: result.url };
+  if (!semiAuto && result && (result.kind !== 'pr-merged' || subject?.kind === 'pr')) return { resultUrl: result.url, doneAt: result.at };
   if (review && semiAuto) return undefined;
   const own = ownedGoalPrs(run, source, runs.get(ref.projectId)).find((pr) => pr.status === 'merged' && after(pr.endedAt, requestedAt));
   if (own) {
     const url = httpUrl(own.url);
-    return url ? { resultUrl: url.href } : {};
+    return { ...(url ? { resultUrl: url.href } : {}), ...(own.endedAt ? { doneAt: own.endedAt } : {}) };
   }
-  if (!review && run.landing?.status === 'landed' && after(run.landing.at, requestedAt)) return {};
+  if (!review && run.landing?.status === 'landed' && after(run.landing.at, requestedAt)) return { doneAt: run.landing.at };
   if (subject?.kind === 'pr' && subject.url) {
     const cached = source && readCachedPrStatus(source.root, subject.number);
     const forgeEnd = cached && cached.url?.toLowerCase() === subject.url.toLowerCase() && cached.endedAt ? cached : undefined;
     const end = forgeEnd ?? (run.prEnded?.number === subject.number ? { status: run.prEnded.state, endedAt: run.prEnded.at } : undefined);
     if (after(end?.endedAt, requestedAt) && (end?.status === 'merged' || (review && end?.status === 'closed'))) {
-      return { resultUrl: subject.url };
+      return { resultUrl: subject.url, doneAt: end.endedAt };
     }
   }
   return undefined;
@@ -298,7 +303,11 @@ export function projectGoalRoutineWork(
     const latest = receipts.find(({ at }) => !newestDraft || after(at, newestDraft))?.receipt;
     const posted = latest && verifiedPost(latest, match, subject);
     const semiAuto = Boolean(latest || asks.some((ask) => ask.preview?.kind === 'review') || goalAsks.some((message) => message.ask?.preview?.kind === 'review'));
-    const outcome = posted ? { resultUrl: posted } : verifiedOutcome(match, subject, review, semiAuto, runs, context);
+    const postedResult = posted && run.routineResults?.find((entry) =>
+      entry.kind === 'review-posted' && entry.url === posted && after(entry.at, requestedAt));
+    const outcome: VerifiedOutcome | undefined = posted
+      ? { resultUrl: posted, ...(postedResult ? { doneAt: postedResult.at } : {}) }
+      : verifiedOutcome(match, subject, review, semiAuto, runs, context);
 
     const chatDecision = goalAsks.findLast((message) => openAsk(message)) ?? approvals.findLast((message) =>
       message.kind === 'action' && after(message.at, requestedAt) &&
@@ -322,6 +331,7 @@ export function projectGoalRoutineWork(
       ...(subject ? { subject } : {}),
       ...(state === 'awaiting-you' && decision ? { decision } : {}),
       ...(outcome?.resultUrl ? { resultUrl: outcome.resultUrl } : {}),
+      ...(outcome?.doneAt ? { doneAt: outcome.doneAt } : {}),
     });
   }
   return { tasks: matches.map(({ ref, linkedAt }) => ({ ...ref, linkedAt })), items: [...items.values()] };

@@ -120,8 +120,14 @@ function sameGoal(a: Goal, b: Goal): boolean {
 }
 
 /** A goal-level checklist patch: `mine` omitted keeps the stored items; a derived `landed` tick reads open again. */
-function withStoredMine(next: GoalChecklist, stored: GoalChecklist | undefined): GoalChecklist {
-  const { mine, ...rest } = next;
+function updateChecklist(next: Omit<GoalChecklist, 'tickedAt'>, stored: GoalChecklist | undefined, at: string): GoalChecklist {
+  const { mine, ...patch } = next;
+  const ticks = Object.entries(patch.ticked ?? {}).flatMap(([id, ticked]) => {
+    if (!ticked) return [];
+    const tickAt = stored?.ticked?.[id] === true ? stored.tickedAt?.[id] : at;
+    return tickAt ? [[id, tickAt] as const] : [];
+  });
+  const rest = { ...patch, ...(ticks.length ? { tickedAt: Object.fromEntries(ticks) } : {}) };
   if (mine === undefined) return stored?.mine ? { ...rest, mine: stored.mine } : rest;
   const previous = new Map(stored?.mine?.map((item) => [item.id, item]));
   return {
@@ -317,7 +323,7 @@ export class GoalsStore {
           input.checklist === null
             ? undefined
             : input.checklist !== undefined
-              ? withStoredMine(input.checklist, goal.checklist)
+              ? updateChecklist(input.checklist, goal.checklist, at)
               : goal.checklist;
         updated = {
           ...base,

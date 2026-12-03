@@ -291,7 +291,7 @@ describe('GoalPage on a phone', () => {
     expect(Boolean(document.querySelector('[data-slot="goal-panel"]'))).toBe(!phone)
   })
 
-  it('switches between All tasks and Done, and clears Done when the goal title or a task opens', () => {
+  it('switches between All tasks and Done, and returns to Done from one of its tasks', () => {
     mocks.phone = false
     mocks.doneChecklist = true
     const page = <GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
@@ -324,11 +324,13 @@ describe('GoalPage on a phone', () => {
 
     fireEvent.click(done)
     const completed = screen.getByRole('region', { name: 'Done checklist items' })
-    fireEvent.click(within(completed).getByRole('button', { name: 'Verify the fix' }))
-    fireEvent.click(within(completed).getByRole('link', { name: 'Fix the thing · Done' }))
+    fireEvent.click(within(completed).getByRole('link', { name: 'Verify the fix' }))
     expect(screen.getByText('The task view')).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Done checklist items' })).toBeNull()
-    fireEvent.click(screen.getByRole('link', { name: 'Back to the goal’s chat' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to done items' }))
+    expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
+    expect(document.activeElement).toBe(within(completed).getByRole('link', { name: 'Verify the fix' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the chat' }))
     expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
   })
 
@@ -353,6 +355,29 @@ describe('GoalPage on a phone', () => {
     fireEvent.click(title)
     expect(screen.queryByText('The task view')).toBeNull()
     expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+  })
+
+  it.each([false, true])('toggles Done twice without moving the original transcript (phone: %s)', (phone) => {
+    mocks.phone = phone
+    mocks.doneChecklist = true
+    const page = <GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes><Route path="/ws/:workspaceId/goals/:goalId" element={page} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const transcript = document.querySelector<HTMLElement>('[data-slot="goal-transcript"]')!
+    transcript.scrollTop = 137
+    if (phone) fireEvent.click(screen.getByRole('button', { name: /^Tasks/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Done (1)' }))
+    expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Done (1)' }))
+    expect(screen.queryByRole('heading', { name: 'Done checklist items' })).toBeNull()
+    expect(document.querySelector('[data-slot="goal-transcript"]')).toBe(transcript)
+    expect(transcript.scrollTop).toBe(137)
+    expect(document.activeElement).toBe(phone ? transcript : screen.getByRole('button', { name: 'Done (1)' }))
   })
 
   it('the header title leaves the full task list for the chat', () => {

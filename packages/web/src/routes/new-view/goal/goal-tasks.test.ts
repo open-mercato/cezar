@@ -62,4 +62,12 @@ describe('the goal page\'s one task source', () => {
     expect(goalRailSections(merged, links).done[0]).toMatchObject({ kind: 'group', group: { prNumber: 2616 } })
     expect(deriveWhatsLeftItems(goal, merged, links, null, new Map([['shop#2616', 'draft']]))[0]?.done).toBe(true)
   })
+
+  it('keeps the end date with its forge state when a closed PR reopens or later merges', () => {
+    const closed = task({ prNumber: 42, prStatus: 'closed', prEndedAt: '2026-11-02T10:00:00.000Z' })
+    expect(withForgeStates([closed], new Map([['shop#42', 'closed']]))[0]?.prEndedAt).toBe(closed.prEndedAt)
+    for (const status of ['ready', 'merged'] as const) {
+      expect(withForgeStates([closed], new Map([['shop#42', status]]))[0]?.prEndedAt).toBeUndefined()
+    }
+  })
 })

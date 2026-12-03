@@ -127,10 +127,10 @@ describe('goal routine checklist', () => {
     const current = { ...goal, taskRefs: [linked('review')] };
     for (const state of ['merged', 'closed'] as const) {
       const match = run('review', { autonomous: true, prEnded: { number: 42, state, at: rerun } });
-      expect(project([match], current).routine.items[0]).toMatchObject({ state: 'done', resultUrl: prUrl });
+      expect(project([match], current).routine.items[0]).toMatchObject({ state: 'done', resultUrl: prUrl, doneAt: rerun });
     }
     const posted = run('review', { autonomous: true, routineResults: [{ kind: 'review-posted', url: reviewUrl, at: rerun, headSha }] });
-    expect(project([posted], current).routine.items[0]).toMatchObject({ state: 'done', resultUrl: reviewUrl });
+    expect(project([posted], current).routine.items[0]).toMatchObject({ state: 'done', resultUrl: reviewUrl, doneAt: rerun });
     const guarded = { ...posted, asks: [ask] };
     expect(project([guarded], current).routine.items[0]?.state).toBe('awaiting-you');
     expect(project([run('review')], current).routine.items[0]?.state).toBe('unconfirmed');

@@ -25,7 +25,10 @@ export function withForgeStates(tasks: readonly GoalTask[], prStatuses: Readonly
     if (task.prNumber === undefined) return task
     const prStatus = task.prStatus === 'merged' ? 'merged' : prStatuses.get(goalPrKey(task)) ?? task.prStatus
     const taskState = isEndedGoalPr(prStatus) && (task.taskState === 'waiting_on_you' || task.taskState === 'failed') ? 'done' : task.taskState
-    return prStatus && (prStatus !== task.prStatus || taskState !== task.taskState) ? { ...task, prStatus, taskState } : task
+    if (!prStatus || (prStatus === task.prStatus && taskState === task.taskState)) return task
+    // The server's end date identifies its state. A newer state still needs its own date.
+    const { prEndedAt, ...rest } = task
+    return { ...rest, prStatus, taskState, ...(prStatus === task.prStatus && prEndedAt ? { prEndedAt } : {}) }
   })
 }
 

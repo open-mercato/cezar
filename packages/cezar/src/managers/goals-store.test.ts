@@ -287,8 +287,16 @@ describe('GoalsStore', () => {
     const added = store.addChecklistItem('m1', goal.id, { title: 'Added by the manager meanwhile', addedBy: 'manager' }, '2026-12-01T10:01:00Z');
     if (!added || 'error' in added) throw new Error('not added');
     const patched = store.update('m1', goal.id, { checklist: { ticked: { 'pr-1': true } } }, '2026-12-01T10:02:00Z');
-    expect(patched?.checklist).toEqual({ ticked: { 'pr-1': true }, mine: [added.item] });
-    const landed = store.update('m1', goal.id, { checklist: { mine: [{ ...added.item, done: true, doneAt: '2026-12-01T09:00:00Z', doneBy: 'landed' }] } }, '2026-12-01T10:03:00Z');
+    expect(patched?.checklist).toEqual({
+      ticked: { 'pr-1': true }, tickedAt: { 'pr-1': '2026-12-01T10:02:00Z' }, mine: [added.item],
+    });
+    const sameTick = store.update('m1', goal.id, { checklist: { ticked: { 'pr-1': true }, dismissed: { 'pr-2': true } } }, '2026-12-01T10:04:00Z');
+    expect(sameTick?.checklist?.tickedAt).toEqual({ 'pr-1': '2026-12-01T10:02:00Z' });
+    const untick = store.update('m1', goal.id, { checklist: { ticked: { 'pr-1': false } } }, '2026-12-01T10:05:00Z');
+    expect(untick?.checklist?.tickedAt).toBeUndefined();
+    const retick = store.update('m1', goal.id, { checklist: { ticked: { 'pr-1': true } } }, '2026-12-01T10:06:00Z');
+    expect(retick?.checklist?.tickedAt).toEqual({ 'pr-1': '2026-12-01T10:06:00Z' });
+    const landed = store.update('m1', goal.id, { checklist: { mine: [{ ...added.item, done: true, doneAt: '2026-12-01T09:00:00Z', doneBy: 'landed' }] } }, '2026-12-01T10:07:00Z');
     expect(landed?.checklist?.mine?.[0]).toMatchObject({ id: added.item.id, done: false });
     expect(landed?.checklist?.mine?.[0]?.doneBy).toBeUndefined();
   });
