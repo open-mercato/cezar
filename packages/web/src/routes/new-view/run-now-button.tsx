@@ -1,11 +1,11 @@
 import { PlayIcon, RotateCwIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
-import { ApiError, RunNowUnavailableError } from '@/api/client'
+import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-import { hasLiveRun, runNowView, startedRunShown, STARTED_MS, type RunNowPhase } from './routines-model'
+import { hasLiveRun, jobRefusalText, runNowView, startedRunShown, STARTED_MS, type RunNowPhase } from './routines-model'
 import type { Routine, RoutineActions } from './routines-source'
 
 /** "Started" stays this long even when the new run is already listed. */
@@ -13,11 +13,10 @@ const STARTED_SHOWN_MS = 1500
 
 const ROW_BUTTON = 'inline-flex items-center gap-1 rounded-full border border-border bg-transparent px-2.5 py-0.5 text-xs text-foreground hover:bg-card disabled:opacity-50'
 
-/** The phase a failed Run now lands in: a job's 409 is a turn already in progress. */
+/** The phase a failed Run now lands in: a job's 409 (running, a watch check, inactive) is a calm note, not a failure. */
 export function phaseOfError(routine: Pick<Routine, 'source'>, error: unknown): RunNowPhase {
-  if (error instanceof RunNowUnavailableError) return { k: 'unavailable' }
   const reason = error instanceof Error && error.message ? error.message : 'Could not start a run'
-  if (error instanceof ApiError && error.status === 409 && routine.source.kind === 'job') return { k: 'busy', reason }
+  if (error instanceof ApiError && error.status === 409 && routine.source.kind === 'job') return { k: 'busy', reason: jobRefusalText(reason) }
   return { k: 'failed', reason }
 }
 
@@ -41,7 +40,7 @@ export function RunNowButton({ routine, actions, variant = 'row', className }: {
     const timer = window.setTimeout(() => setPhase({ k: 'idle' }), shown ? STARTED_SHOWN_MS : STARTED_MS)
     return () => window.clearTimeout(timer)
   }, [startedAt, shown])
-  // An "already running" note lasts as long as that run; with none visible, a few seconds.
+  // A refusal note lasts as long as that run; with none visible, a few seconds.
   useEffect(() => {
     if (phase.k !== 'busy' || live) return
     const timer = window.setTimeout(() => setPhase({ k: 'idle' }), STARTED_MS)

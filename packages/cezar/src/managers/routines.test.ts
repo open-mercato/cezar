@@ -143,6 +143,24 @@ describe('routine read model & goal projections', () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
+  it('marks a job run queued by Run now, and a schedule launched by hand, as manual', () => {
+    const job = (id: string, seq: number, manual: boolean): ManagerMessage => ({
+      id, seq, at: `2026-12-01T11:0${seq}:00.000Z`, kind: 'assistant', turn: 'job', jobName: 'Check #2318',
+      text: 'ok', streaming: false, commands: [], ...(manual ? { manual: true } : {}),
+    });
+    const run = makeRun({ automationTrigger: { automationId: 'a1', automationRevision: 1, receiptId: 'r1', trigger: 'manual', occurrenceAt: '2026-12-01T09:00:00.000Z' } });
+    const routines = buildWorkspaceRoutines({
+      manager: makeManager(),
+      goals: [],
+      messages: [job('m1', 1, false), job('m2', 2, true)],
+      projects: [{ projectId: 'p1', dataDir, runs: [run] }],
+      now: new Date('2026-12-01T12:00:00.000Z'),
+    });
+    expect(routines.find((r) => r.id === 'job:j1')?.runs.map((r) => [r.id, r.manual === true])).toEqual([['m2', true], ['m1', false]]);
+    const auto = routines.find((r) => r.id === 'automation:p1:a1');
+    expect(auto?.runs.find((r) => r.destination.runId === 'run-1')?.manual).toBe(true);
+  });
+
   it('unifies manager jobs and project automations with outcomes, destinations, and goal filtering', () => {
     const manager = makeManager();
     const goal = makeGoal();
@@ -182,6 +200,7 @@ describe('routine read model & goal projections', () => {
     expect(jobRoutine?.runs[0]?.destination.refs).toEqual([
       { kind: 'pr', label: '#2318', projectId: 'p1', number: 2318 },
     ]);
+    expect(jobRoutine?.runs[0]).not.toHaveProperty('manual');
 
     const autoRoutine = all.find((r) => r.id === 'automation:p1:a1');
     expect(autoRoutine).toBeDefined();

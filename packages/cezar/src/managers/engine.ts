@@ -401,7 +401,8 @@ const plural = (count: number, one: string, many = `${one}s`): string => `${coun
 type QueueItem =
   | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[] }
   | { kind: 'watch'; forced: boolean }
-  | { kind: 'job'; jobId: string }
+  /** `manual`: queued by Run now, so its reply reads as a by-hand run. */
+  | { kind: 'job'; jobId: string; manual?: boolean }
   /** Acts on followed-task events; reads them from state under the lease, so they coalesce. `goalId`: that goal's thread. */
   | { kind: 'followup'; goalId?: string }
   /** The chat a usage limit cut off; read from state under the lease, so only one cockpit replays it. */
@@ -414,6 +415,8 @@ interface ActiveTurn {
   goalId?: string;
   /** The saved job this turn runs: a Run now for it is refused meanwhile. */
   jobId?: string;
+  /** This job turn was queued by Run now. */
+  manual?: boolean;
   /** Screenshots the user sent with this message, for the model to see. */
   images?: ContentBlock[];
   /** The user messages this chat turn answers, oldest first: `fromMessage: 'last'` is the newest. */
@@ -1720,7 +1723,7 @@ export class ManagerEngine {
       // A follow-up acts like a chat turn, in the chat's session: it may start and steer tasks.
       kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
       ...((item.kind === 'chat' || item.kind === 'followup') && item.goalId ? { goalId: item.goalId } : {}),
-      ...(item.kind === 'job' ? { jobId: item.jobId } : {}),
+      ...(item.kind === 'job' ? { jobId: item.jobId, ...(item.manual ? { manual: true } : {}) } : {}),
       started: false,
       stopped: false,
       ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
@@ -1899,6 +1902,7 @@ export class ManagerEngine {
     let base = {
       sourceTasks: turn.sourceTasks ?? [], id: randomUUID(), seq: nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
       ...(jobName ? { jobName } : {}),
+      ...(turn.manual ? { manual: true } : {}),
       ...(plan ? { agent: plan.infos[plan.row.slot]!.ref } : {}),
     };
     let sent = publishTurnMessage({ ...base, text: '', streaming: true, commands: [] }, true);
@@ -5140,7 +5144,10 @@ export class ManagerEngine {
     if (!scope.manager.jobs.some((job) => job.id === jobId)) return { error: 'job not found', status: 404 };
     const runtime = this.runtime(id);
     if (runtime.active?.jobId === jobId) return { error: 'this job is already running', status: 409 };
-    if (!runtime.queue.some((item) => item.kind === 'job' && item.jobId === jobId)) this.enqueue(id, { kind: 'job', jobId });
+    const queued = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'job' }> => item.kind === 'job' && item.jobId === jobId);
+    // Already due on its cadence: that run now reads as the by-hand one.
+    if (queued) queued.manual = true;
+    else this.enqueue(id, { kind: 'job', jobId, manual: true });
     return { ok: true as const };
   }
 

@@ -7,7 +7,6 @@ import {
   attentionOf,
   distinctRuns,
   hasLiveRun,
-  markManual,
   runNowView,
   findOverlaps,
   groupRoutines,
@@ -285,9 +284,8 @@ describe('Run now', () => {
     expect(runNowView({ k: 'idle' }, true)).toEqual({ label: 'Running', disabled: true })
     expect(runNowView({ k: 'starting' }, false)).toMatchObject({ label: 'Running…', disabled: true })
     expect(runNowView({ k: 'started', at: 1 }, true)).toMatchObject({ label: 'Started', disabled: true })
-    expect(runNowView({ k: 'busy', reason: 'a turn is running' }, true)).toEqual({ label: 'Running', disabled: true, note: { tone: 'muted', text: 'Already running · a turn is running' } })
+    expect(runNowView({ k: 'busy', reason: 'Already running' }, true)).toEqual({ label: 'Running', disabled: true, note: { tone: 'muted', text: 'Already running' } })
     expect(runNowView({ k: 'failed', reason: 'boom' }, false)).toEqual({ label: 'Retry', disabled: false, note: { tone: 'bad', text: 'boom' } })
-    expect(runNowView({ k: 'unavailable' }, false)).toMatchObject({ disabled: true, note: { text: 'Run now isn’t available yet' } })
   })
 
   it('counts queued and running runs as live', () => {
@@ -295,13 +293,5 @@ describe('Run now', () => {
     expect(hasLiveRun({ runs: [run('queued')] })).toBe(true)
     expect(hasLiveRun({ runs: [run('running')] })).toBe(true)
     expect(hasLiveRun({ runs: [run('done'), run('failed')] })).toBe(false)
-  })
-
-  it('marks the oldest run at or after each click as Manual, once', () => {
-    const at = (minute: number) => new Date(Date.UTC(2026, 11, 1, 10, minute)).toISOString()
-    const runs = [3, 2, 1, 0].map((minute) => ({ id: `r${minute}`, at: at(minute), state: 'done' as const, text: '', dest: { label: '' } }))
-    const marked = markManual(runs, [Date.parse(at(1)) + 30_000])
-    expect(marked.filter((run) => run.manual).map((run) => run.id)).toEqual(['r2'])
-    expect(markManual(runs, []).some((run) => run.manual)).toBe(false)
   })
 })

@@ -2999,7 +2999,25 @@ describe('ManagerEngine', () => {
       expect(backend.specs).toHaveLength(1);
       expect(backend.specs[0]?.userPrompt).toContain('Summarize the week');
       expect(assistants(id)[0]).toMatchObject({ turn: 'job', jobName: 'Digest', text: 'Digest done' });
+      expect(assistants(id)[0]).not.toHaveProperty('manual');
       expect(store.get(id)?.jobs[0]?.lastRunAt).toBeDefined();
+    });
+
+    it('Run now on a job already queued by its schedule marks that run manual', async () => {
+      let now = Date.parse('2026-10-31T12:00:00.000Z');
+      const engine = makeEngine({ now: () => now });
+      const id = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 60, enabled: true, lastRunAt: new Date(now).toISOString() }] }));
+      backend.scripts.push({ hold: true }, say('hi'), say('digest'));
+      engine.send(id, 'hello');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      now += 61 * 60_000;
+      engine.tick();
+      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true });
+      backend.open[0]?.finish();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(2);
+      expect(assistants(id).find((message) => message.turn === 'job')).toMatchObject({ jobName: 'Digest', manual: true });
     });
 
     it('a new job saved in the cockpit runs on the next tick, then waits out its interval', async () => {
@@ -3040,7 +3058,7 @@ describe('ManagerEngine', () => {
       expect(backend.specs[0]?.userPrompt).toContain('Your saved job "Digest" is due');
       expect(backend.specs[0]?.userPrompt).toContain('Summarize the week');
       expect(backend.specs[0]?.env?.CEZ_MANAGER_TURN).toBe('job');
-      expect(assistants(id)[0]).toMatchObject({ turn: 'job', jobName: 'Digest' });
+      expect(assistants(id)[0]).toMatchObject({ turn: 'job', jobName: 'Digest', manual: true });
       expect(store.get(id)?.jobs[0]?.lastRunAt).toBe(new Date(now).toISOString());
 
       // Queued behind a chat: asking twice queues it once.

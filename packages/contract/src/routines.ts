@@ -119,6 +119,8 @@ export const routineRunSchema = z.object({
   outcome: routineOutcomeSchema,
   summary: z.string(),
   destination: routineRunDestinationSchema,
+  /** Started by Run now rather than its schedule (manager jobs only). */
+  manual: z.boolean().optional(),
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 
