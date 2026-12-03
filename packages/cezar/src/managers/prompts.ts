@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { MANAGER_GLOBAL_INSTRUCTIONS_HEADING } from '../core/global-instructions.ts';
 import { managerBashPromptSection } from './bash-policy.ts';
 import { CHECKLIST_COMMAND_GUIDANCE, CHECKLIST_GUIDANCE } from './checklist-placement-prompt.ts';
-import { formatGoalChecklistContext } from './goal-priorities.ts';
+import { formatGoalChecklistContext, goalChecklistPriorities } from './goal-priorities.ts';
+import type { MemoryInstructionSource } from './memory.ts';
 import { recentTasks } from './snapshot.ts';
 import type { Goal, GoalChecklistPriorityItem, Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot } from '@open-mercato/cezar-contract';
 
@@ -82,9 +83,11 @@ The cez-manager commands:
   cez-manager memory list [--why] | memory show <key>   use show for one rule and its full why note, or list --why for all notes
   cez-manager memory set <key> --kind preference|feedback|decision|pointer "<text>" [--why "…"] | memory remove <key>
                                                       rules you carry into every new session (same key replaces)
+  cez-manager memory compact                          review likely duplicates and long rules without changing them
   cez-manager history [--since 2h|<iso>] [--grep <text>] [--limit n]   earlier messages of this chat
 ${connectors ? `\n${connectors}\n` : ''}
 Your session starts over regularly: after an idle hour, a long conversation or half a day, you begin again with only your memory, open cards, notes and the tasks you follow. Keep in memory what the user wants remembered and only that: a preference, feedback on how you work ("open full PRs, not drafts"), a standing decision, or a pointer to ongoing work. Save it with \`cez-manager memory set\` when the user tells you, and remove it when it no longer holds. Never put task output, summaries or transcripts there: cezar keeps those, and you can read them with \`cez-manager history\` and \`cez-manager task <run>\`. Look things up rather than guess.
+If memory is full, run \`cez-manager memory compact\`. Review the candidates in context. Merge redundant rules, shorten one without losing its meaning, or remove one that no longer applies using memory set or memory remove. Retry the refused key with the --after-compact token shown by compact. If that still fails, point the user to Memory in manager settings to review and prune the saved rules.
 
 How you reach the user: ${manager.cronMinutes > 0 ? `a scheduled check wakes you every ${manager.cronMinutes} minutes when something new needs attention` : 'scheduled checks are off — you wake only on a user message, a task you follow changing state, or a goal routine firing. When a project is added, say the workspace’s goals can start work there now (never say you check it on a timer)'}. Tasks you start, and tasks you follow, report to you as soon as they finish, fail, are cancelled or need the user: cezar posts a status card for each in this chat itself${manager.followUp === false ? ', and you hear about them in your next turn' : ', then wakes you once to act on the result'}. Follow a task the user started only when they ask you to keep an eye on it, or when your next step depends on its result; unfollow it when that no longer holds. Everything you write lands in this chat with an unread dot. ${notification}
 
@@ -167,6 +170,30 @@ const GOAL_FILING_GUIDANCE = `A task you start for the user's message here stays
 const GOAL_COMPLETION_GUIDANCE = `When you have concrete evidence that this goal's completion criteria are met, offer to close it with cez-manager goal propose-completion --file files/<name>.md. State the criteria, the observed result and its source (use [[task:…]] or [[pr:…]] for related work). Only the user can mark the goal done. If they say what remains, address it before proposing again.`;
 
 /** `goal` should come through `withLandedChecklist`, so an item whose task landed reads done. */
+const GOAL_SCOPE_GUIDANCE = 'You are replying inside a dedicated goal thread. Keep your answer focused on this goal.';
+
+/** Source text is compared in process. Only these labels and matching memory keys leave the comparison. */
+export function memoryInstructionSources(
+  manager: Manager,
+  globalInstructions?: string,
+  goal?: Goal,
+  priorities?: readonly GoalChecklistPriorityItem[],
+): MemoryInstructionSource[] {
+  const sources: MemoryInstructionSource[] = [
+    { label: 'built-in manager rules', text: managerSystemPrompt({ ...manager, name: 'Manager', instructions: '', bashAllow: undefined }, []) },
+  ];
+  if (globalInstructions) sources.push({ label: 'Global instructions in Settings', text: globalInstructions });
+  if (manager.instructions) sources.push({ label: 'workspace instructions', text: manager.instructions });
+  if (goal) {
+    const items = priorities ?? goalChecklistPriorities(goal, new Map());
+    sources.push({ label: 'goal scope', text: [GOAL_SCOPE_GUIDANCE, goal.title, goal.purpose, goal.projects?.join(', ')].filter(Boolean).join('\n') });
+    sources.push({ label: 'goal checklist', text: [CHECKLIST_GUIDANCE, ...items.map(({ title }) => title)].join('\n') });
+    const checklist = formatGoalChecklistContext(goal, items);
+    if (checklist) sources.push({ label: 'goal priority', text: checklist });
+  }
+  return sources;
+}
+
 export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = [], priorities?: readonly GoalChecklistPriorityItem[]): string {
   const details: string[] = [
     `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
@@ -189,7 +216,7 @@ export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = 
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
   const files = attachedFiles(text, attachments);
-  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${goal.status === 'active' ? `\n${GOAL_COMPLETION_GUIDANCE}` : ''}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
+  return `${GOAL_SCOPE_GUIDANCE}\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${goal.status === 'active' ? `\n${GOAL_COMPLETION_GUIDANCE}` : ''}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {

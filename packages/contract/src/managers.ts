@@ -1279,8 +1279,17 @@ export const managerMemoryResponseSchema = z.object({
   limits: z.object({ entries: z.number().int(), bytes: z.number().int() }),
   /** Size of the block every new session's system prompt carries. */
   usedBytes: z.number().int().nonnegative(),
+  /** A manager retried after reviewing compaction candidates and still needs room. */
+  full: z.literal(true).optional(),
 });
 export type ManagerMemoryResponse = z.infer<typeof managerMemoryResponseSchema>;
+export const managerMemoryCompactionSchema = managerMemoryResponseSchema.extend({
+  entries: z.array(managerMemoryEntrySchema.pick({ key: true, kind: true, text: true })),
+  duplicates: z.array(z.object({ source: z.string(), keys: z.array(managerMemoryKeySchema) })),
+  longest: z.array(z.object({ key: managerMemoryKeySchema, bytes: z.number().int().positive() })),
+  retry: z.object({ key: managerMemoryKeySchema, token: z.uuid() }).optional(),
+});
+export type ManagerMemoryCompaction = z.infer<typeof managerMemoryCompactionSchema>;
 export const managerMemoryParamSchema = z.object({ id: managerIdSchema, key: managerMemoryKeySchema });
 export const putManagerMemoryInputSchema = z.object({
   kind: managerMemoryKindSchema,
@@ -1289,6 +1298,8 @@ export const putManagerMemoryInputSchema = z.object({
   /** Who wrote it: the cockpit sends `user`, `cez-manager memory set` sends `manager`. Required,
    *  so a write is never credited to the user by default. */
   source: z.enum(['user', 'manager']),
+  /** Returned by memory compact for the refused key in this scope. */
+  retryToken: z.uuid().optional(),
 });
 export type PutManagerMemoryInput = z.infer<typeof putManagerMemoryInputSchema>;
 

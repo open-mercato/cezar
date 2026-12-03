@@ -7,7 +7,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import type { GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
 import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
@@ -98,7 +98,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager goal propose-completion (--evidence "…" | --file <path>)
                                                  show the evidence and ask the user to mark this goal done
   cez manager rename "<role>"                    a short role the user recognizes it by
-  cez manager memory list [--why] [--json] | show <key> | set | remove
+  cez manager memory list [--why] [--json] | show <key> | compact | set | remove
                                                  read or edit the rules the manager remembers
 
   Every command and subcommand takes --help.`;
@@ -316,18 +316,19 @@ Takes a task out of a goal; the task itself is untouched.
   --approved <id>    in a goal chat on the user's message, the approved split card or answered
                      question that takes a task out of this goal; refused without it`,
   rename: 'cez manager rename "<role>"\n\nA short role the user recognizes this manager by, e.g. "Coding Manager".',
-  memory: `cez manager memory list | show | set | remove   (each takes --help)
+  memory: `cez manager memory list | show | compact | set | remove   (each takes --help)
 
 Carry the user's preferences, feedback on how you work, standing decisions and pointers to ongoing
 work into every new session. Keep task output and transcripts in chat or tasks. The rules have a
 budget of ${MANAGER_MEMORY_LIMITS.entries} entries and ${MANAGER_MEMORY_LIMITS.bytes} bytes. Read stored why notes with show or list --why.`,
   'memory list': 'cez manager memory list [--why] [--json]\n\nList the stored rules. Add --why to include the full notes in text or JSON.',
   'memory show': 'cez manager memory show <key>\n\nShow one rule and its full why note when present.',
-  'memory set': `cez manager memory set <key> --kind preference|feedback|decision|pointer [--why "…"] "<text>"
+  'memory compact': 'cez manager memory compact [--json]\n\nReview the current rules, likely duplicates and longest candidates without making any changes.',
+  'memory set': `cez manager memory set <key> --kind preference|feedback|decision|pointer [--why "…"] [--after-compact <token>] "<text>"
 
 Saves one entry; the same key replaces it. <key> is lowercase-with-dashes, e.g. full-prs-not-drafts.
 Text up to ${MANAGER_MEMORY_LIMITS.text} characters. Optional why notes have their own ${MANAGER_MEMORY_LIMITS.why}-character limit and are available
-on request. A text another key already says, or a full memory, is refused with what to replace.`,
+on request. Use --why "" to clear the note. Run memory compact after a budget refusal and use its --after-compact token when retrying the same key.`,
   'memory remove': 'cez manager memory remove <key>\n\nDrops an entry that no longer holds.',
   history: `cez manager history [--since 2h|1d|<iso>] [--grep <text>] [--limit <n>]
 
@@ -461,7 +462,7 @@ function historyLine(message: ManagerMessage): string | undefined {
   return undefined;
 }
 
-function memoryEntryLine(entry: ManagerMemoryEntry): string {
+function memoryEntryLine(entry: Pick<ManagerMemoryEntry, 'key' | 'kind' | 'text' | 'why'>): string {
   return `${entry.key}  [${entry.kind}]  ${entry.text}${entry.why ? `  (why: ${entry.why})` : ''}`;
 }
 
@@ -1134,19 +1135,39 @@ export async function runManagerCommand(
           io.log(memoryEntryLine(entry));
           return 0;
         }
+        if (sub === 'compact') {
+          const { values } = parse('memory compact', memoryArgs, { json: { type: 'boolean' } });
+          const review = await call<ManagerMemoryCompaction>('/memory/compact');
+          if (values.json) {
+            printJson(review);
+            return 0;
+          }
+          io.log(`Current rules (${review.entries.length}/${review.limits.entries} entries, ${review.usedBytes}/${review.limits.bytes} bytes)`);
+          for (const entry of review.entries) io.log(memoryEntryLine(entry));
+          for (const { source, keys } of review.duplicates) io.log(`Likely duplicates with ${source}: ${keys.join(', ')}`);
+          if (review.longest.length) io.log(`Longest rules: ${review.longest.map(({ key, bytes }) => `${key} (${bytes} bytes)`).join(', ')}`);
+          if (review.retry) io.log(`After reviewing and editing the rules, retry "${review.retry.key}" with --after-compact ${review.retry.token}.`);
+          return 0;
+        }
         if (sub === 'set' || sub === 'remove') {
           if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
         }
         if (sub === 'set') {
-          const { values, positionals } = parse('memory set', memoryArgs, { kind: { type: 'string' }, why: { type: 'string' } }, true);
+          const { values, positionals } = parse('memory set', memoryArgs, {
+            kind: { type: 'string' }, why: { type: 'string' }, 'after-compact': { type: 'string' },
+          }, true);
           const [key, ...words] = positionals;
           const text = words.join(' ').trim();
           const kind = managerMemoryKindSchema.safeParse(values.kind);
-          if (!key || !text || !kind.success) fail('usage: cez manager memory set <key> --kind preference|feedback|decision|pointer [--why "…"] "<text>"');
+          if (!key || !text || !kind.success) fail('usage: cez manager memory set <key> --kind preference|feedback|decision|pointer [--why "…"] [--after-compact <token>] "<text>"');
           if (!managerMemoryKeySchema.safeParse(key).success) fail(`'${key}' is not a key: use lowercase letters, digits and dashes, e.g. full-prs-not-drafts`);
           const memory = await call<ManagerMemoryResponse>(`/memory/${encodeURIComponent(key)}`, {
             method: 'PUT',
-            body: { kind: kind.data, text, ...(values.why ? { why: values.why } : {}), source: 'manager' },
+            body: {
+              kind: kind.data, text, source: 'manager',
+              ...(values.why !== undefined ? { why: values.why } : {}),
+              ...(values['after-compact'] !== undefined ? { retryToken: values['after-compact'] } : {}),
+            },
           });
           io.log(`remembered ${key} (${memory.entries.length}/${memory.limits.entries} entries, ${memory.usedBytes}/${memory.limits.bytes} bytes)`);
           return 0;

@@ -34,6 +34,13 @@ describe('watchPrompt and the manager goal', () => {
 });
 
 describe('managerSystemPrompt and the manager goal', () => {
+  it('guides manual memory compaction and a retry with the review token', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('cez-manager memory compact');
+    expect(prompt).toContain('Retry the refused key with the --after-compact token shown by compact.');
+    expect(prompt).toContain('Memory in manager settings to review and prune the saved rules.');
+  });
+
   it('uses explicit workspace preferences and retains the approval rules', () => {
     const ask = managerSystemPrompt({ ...manager(GOAL), autonomy: 'ask', notifyMode: 'off' }, []);
     expect(ask).toContain('Ask and wait for the user’s approval before starting or continuing tasks.');

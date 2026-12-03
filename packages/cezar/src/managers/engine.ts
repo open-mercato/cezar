@@ -56,7 +56,7 @@ import {
   type UpdateManagerInput,
   type ManagerMemoryResponse,
   type PutManagerMemoryInput,
-  MANAGER_MEMORY_LIMITS,
+  type ManagerMemoryCompaction,
   supersededAskIds,
   questionCardPartlyReasked,
   questionCardSharedHeaders,
@@ -146,7 +146,7 @@ import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
 import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
-import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
+import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, memoryInstructionSources, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
@@ -156,7 +156,7 @@ import { ExistingWorkChat } from './existing-work-chat.ts';
 import { goalChecklistPriorities } from './goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, withLandedChecklist } from './routines.ts';
-import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
+import { claudeAutoMemory, memoryCompaction, memoryResponse, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import { askWithTaskDrafts, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
@@ -1600,14 +1600,14 @@ export class ManagerEngine {
   }
 
   /** Include the settled checklist and the user's priority order for goal turns. */
-  private async goalChecklistContext(manager: Manager, goal: Goal): Promise<{ goal: Goal; priorities?: GoalChecklistPriorityItem[] }> {
+  private async goalChecklistContext(manager: Manager, goal: Goal, localOnly = false): Promise<{ goal: Goal; priorities?: GoalChecklistPriorityItem[] }> {
     const refs = goalRunRefs(goal);
     if (!refs.length) return { goal };
     const sources = await this.sources(manager).catch(() => []);
     const runs = new Map(sources.map((source) => [source.id, new Map(source.runs().map((run) => [run.id, run]))] as const));
     const roots = new Map(sources.map((source) => [source.id, source.root]));
     const refresh = goal.checklistOrder || goal.checklist?.mine?.some((item) => item.task && !item.done && !item.reopened);
-    const prContext = refresh ? await loadGoalPrContext(roots, runs, refs) : cachedGoalPrContext(roots);
+    const prContext = refresh && !localOnly ? await loadGoalPrContext(roots, runs, refs) : cachedGoalPrContext(roots);
     const shown = withLandedChecklist(goal, runs, prContext);
     const priorities = goalChecklistPriorities(shown, runs, { prContext });
     return { goal: shown, priorities };
@@ -3812,7 +3812,7 @@ export class ManagerEngine {
       if ('error' in next) continue;
       entries = next.entries;
     }
-    const file: MemoryFile = { entries, imported: { at, count: entries.length - current.entries.length } };
+    const file: MemoryFile = { ...current, entries, imported: { at, count: entries.length - current.entries.length } };
     try {
       writeMemory(dir, file);
     } catch (error) {
@@ -3821,8 +3821,16 @@ export class ManagerEngine {
     return file;
   }
 
-  private memoryResponse(file: MemoryFile): ManagerMemoryResponse {
-    return { entries: file.entries, limits: { entries: MANAGER_MEMORY_LIMITS.entries, bytes: MANAGER_MEMORY_LIMITS.bytes }, usedBytes: memoryBytes(file.entries) };
+  private async memoryInstructions(manager: Manager, token?: string) {
+    const active = this.runtimes.get(manager.id)?.active;
+    const goal = token && active?.token === token && active.goalId
+      ? this.deps.goalsStore?.get(manager.id, active.goalId)
+      : undefined;
+    const [config, context] = await Promise.all([
+      loadWorkspaceConfig(),
+      goal ? this.goalChecklistContext(manager, goal, true) : undefined,
+    ]);
+    return memoryInstructionSources(manager, config.systemPrompt, context?.goal, context?.priorities);
   }
 
   /** Memory reaches every later system prompt unfenced, and a watch reads untrusted text: no write
@@ -3890,17 +3898,33 @@ export class ManagerEngine {
   async memory(id: string): Promise<ManagerMemoryResponse | undefined> {
     const manager = this.deps.store.get(id);
     if (!manager) return undefined;
-    return this.memoryResponse(this.memoryFor(id, await this.claudeConfigDir(manager)));
+    return memoryResponse(this.memoryFor(id, await this.claudeConfigDir(manager)));
   }
 
-  async setMemory(id: string, key: string, input: PutManagerMemoryInput): Promise<ManagerMemoryResponse | ManagerRefusal | undefined> {
+  async compactMemory(id: string, token?: string): Promise<ManagerMemoryCompaction | undefined> {
     const manager = this.deps.store.get(id);
     if (!manager) return undefined;
+    const sources = await this.memoryInstructions(manager, token);
+    return memoryCompaction(readMemory(this.deps.store.dir(id)) ?? { entries: [] }, sources);
+  }
+
+  async setMemory(id: string, key: string, input: PutManagerMemoryInput, token?: string): Promise<ManagerMemoryResponse | ManagerRefusal | undefined> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return undefined;
+    const [configDir, sources] = await Promise.all([
+      this.claudeConfigDir(manager),
+      input.source === 'manager' ? this.memoryInstructions(manager, token) : [],
+    ]);
+    if (!this.deps.store.get(id)) return undefined;
     if (this.watching(id)) return { error: MEMORY_DURING_WATCH, status: 409 };
-    const next = setMemoryEntry(this.memoryFor(id, await this.claudeConfigDir(manager)), key, input, this.iso(), input.source);
-    if ('error' in next) return next;
-    writeMemory(this.deps.store.dir(id), next);
-    return this.memoryResponse(next);
+    const dir = this.deps.store.dir(id);
+    const next = setMemoryEntry(this.memoryFor(id, configDir), key, input, this.iso(), input.source, sources);
+    if ('error' in next) {
+      if (next.file) writeMemory(dir, next.file);
+      return next;
+    }
+    writeMemory(dir, next);
+    return memoryResponse(next);
   }
 
   async removeMemory(id: string, key: string): Promise<ManagerMemoryResponse | ManagerRefusal | undefined> {
@@ -3910,7 +3934,7 @@ export class ManagerEngine {
     const next = removeMemoryEntry(this.memoryFor(id, await this.claudeConfigDir(manager)), key);
     if ('error' in next) return next;
     writeMemory(this.deps.store.dir(id), next);
-    return this.memoryResponse(next);
+    return memoryResponse(next);
   }
 
   // ---- connectors (spec 2026-11-12-manager-connectors) --------------------------------------

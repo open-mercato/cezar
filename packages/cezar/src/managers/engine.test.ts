@@ -3015,6 +3015,41 @@ describe('ManagerEngine', () => {
       expect(prompt).not.toContain('rationale');
     });
 
+    it('compares manager memory with the active goal scope, checklist and priority only in that turn', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const at = new Date(clock).toISOString();
+      const scope = 'Document fixture support hours';
+      const item = 'Add a sample intake form';
+      const priority = 'Take the highest-priority open item first and work down the list';
+      const goal = goals.create(id, { title: 'Help guide', purpose: scope }, at);
+      goals.addChecklistItem(id, goal.id, { title: item }, at);
+      await engine.setMemory(id, 'scope-rule', { kind: 'preference', text: scope, source: 'user' });
+      await engine.setMemory(id, 'checklist-rule', { kind: 'preference', text: item, source: 'user' });
+      await engine.setMemory(id, 'priority-rule', { kind: 'preference', text: priority, source: 'user' });
+      expect((await engine.compactMemory(id))?.duplicates).toEqual([]);
+
+      backend.scripts.push({ hold: true });
+      engine.sendGoalMessage(id, goal.id, 'Show the next step');
+      try {
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        const token = backend.specs.at(-1)?.env?.CEZ_MANAGER_TURN_TOKEN;
+        expect(token).toBeTruthy();
+        const compact = await engine.compactMemory(id, token);
+        expect(compact?.duplicates).toEqual(expect.arrayContaining([
+          { source: 'goal scope', keys: ['scope-rule'] },
+          { source: 'goal checklist', keys: ['checklist-rule'] },
+          expect.objectContaining({ source: 'goal priority', keys: expect.arrayContaining(['priority-rule']) }),
+        ]));
+        expect((await engine.compactMemory(id, 'unrelated-token'))?.duplicates).toEqual([]);
+        expect(goals.memory(id, goal.id).entries).toEqual([]);
+      } finally {
+        backend.open[0]?.finish();
+        await settled(engine);
+      }
+    });
+
     it('memory never changes while a watch runs, whoever claims to write it', async () => {
       const engine = makeEngine({ github: readyPrGithub });
       const id = await create(engine);

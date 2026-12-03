@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { delimiter, join } from 'node:path';
@@ -147,6 +147,63 @@ describe('the managers routes', () => {
     expect(await (await request(`${BASE}/${id}/memory`)).json()).toMatchObject({ entries: [{ key: 'full-prs' }] });
     expect((await request(`${BASE}/${id}/memory/Bad Key`, { method: 'PUT', body: { kind: 'feedback', text: 'x', source: 'user' } })).status).toBe(400);
     expect((await request(`${BASE}/${id}/memory/nope`, { method: 'DELETE' })).status).toBe(404);
+  });
+
+  it('explains memory overflow using actual global instructions without echoing them', async () => {
+    const { id } = await createManager({ instructions: '', projects: 'all', cronMinutes: 0 });
+    const root = `${BASE}/${id}/memory`;
+    const rule = 'Publish Tuesday reports in UTC';
+    const privateText = 'Fictional global instruction sentinel';
+    expect((await request('/api/v1/workspace/config', { method: 'PUT', body: { systemPrompt: `- ${rule}\n- ${privateText}` } })).status).toBe(200);
+    expect((await request(`${root}/workflow-choice`, { method: 'PUT', body: { kind: 'preference', text: 'Pick a workflow by what it can do', source: 'user' } })).status).toBe(200);
+    for (let i = 0; i < 39; i++) {
+      expect((await request(`${root}/rule-${i}`, { method: 'PUT', body: { kind: 'preference', text: `Fixture rule number ${i}`, source: 'user' } })).status).toBe(200);
+    }
+
+    const refused = await request(`${root}/report-time`, { method: 'PUT', body: { kind: 'preference', text: rule, source: 'manager' } });
+    expect(refused.status).toBe(409);
+    const { error } = await refused.json() as { error: string };
+    expect(error).toContain('Global instructions in Settings: report-time');
+    expect(error).toContain('built-in manager rules: workflow-choice');
+    expect(error).toContain('Longest rules');
+    expect(error).not.toContain(privateText);
+    expect(error).not.toContain(rule);
+  });
+
+  it('persists full only after a compact retry and clears it when a user edit makes room', async () => {
+    const { id } = await createManager({ instructions: '', projects: 'all', cronMinutes: 0 });
+    const path = `${BASE}/${id}/memory`;
+    const put = (key: string, text: string, source = 'manager', retryToken?: string) =>
+      request(`${path}/${key}`, { method: 'PUT', body: { kind: 'preference', text, source, ...(retryToken ? { retryToken } : {}) } });
+    const read = async () => (await request(path)).json();
+    for (let i = 0; i < 10; i++) {
+      expect((await put(`rule-${i}`, `${i}${'界'.repeat(190)}`)).status).toBe(200);
+    }
+    const rule = '語'.repeat(100);
+    expect((await put('new-rule', rule)).status).toBe(409);
+    expect((await put('new-rule', rule)).status).toBe(409);
+    expect((await put('new-rule', rule, 'manager', '30fdda6a-4c38-40c3-9dd7-c4d76d1a947e')).status).toBe(409);
+    expect(await read()).not.toHaveProperty('full');
+    const file = join(home, 'managers', id, 'memory.json');
+    const before = readFileSync(file, 'utf8');
+    const compact = await request(`${path}/compact`);
+    expect(compact.status).toBe(200);
+    const review = await compact.json() as { entries: unknown[]; retry: { key: string; token: string } };
+    expect(review.entries).toHaveLength(10);
+    expect(review.retry).toEqual({ key: 'new-rule', token: expect.any(String) });
+    expect(await (await request(`${path}/compact`)).json()).toEqual(review);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(await read()).not.toHaveProperty('full');
+
+    expect((await put('new-rule', rule, 'manager', review.retry.token)).status).toBe(409);
+    const persisted = readFileSync(file, 'utf8');
+    expect(JSON.parse(persisted)).toMatchObject({ overflow: { key: 'new-rule' } });
+    expect(await read()).toMatchObject({ full: true });
+
+    expect((await put('rule-0', 'Shortened rule', 'user')).status).toBe(200);
+    expect(await read()).not.toHaveProperty('full');
+    expect((await put('new-rule', rule, 'manager', review.retry.token)).status).toBe(200);
+    expect(await read()).toMatchObject({ entries: expect.arrayContaining([expect.objectContaining({ key: 'new-rule' })]) });
   });
 
   it('persists connector grants and discovers connectors with a dry-run probe', async () => {

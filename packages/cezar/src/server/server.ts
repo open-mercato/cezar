@@ -10134,9 +10134,13 @@ export function createAppParts(deps: ServerDeps) {
       const memory = await managerEngine.memory(c.req.valid('param').id);
       return memory ? c.json(memory) : c.json(MANAGER_NOT_FOUND, 404);
     })
+    .get('/workspace/managers/:id/memory/compact', paramZodValidator(managerIdParamSchema), async (c) => {
+      const review = await managerEngine.compactMemory(c.req.valid('param').id, c.req.header(MANAGER_TURN_TOKEN_HEADER));
+      return review ? c.json(review) : c.json(MANAGER_NOT_FOUND, 404);
+    })
     .put('/workspace/managers/:id/memory/:key', paramZodValidator(managerMemoryParamSchema), jsonZodValidator(putManagerMemoryInputSchema), async (c) => {
       const { id, key } = c.req.valid('param');
-      const memory = await managerEngine.setMemory(id, key, c.req.valid('json'));
+      const memory = await managerEngine.setMemory(id, key, c.req.valid('json'), c.req.header(MANAGER_TURN_TOKEN_HEADER));
       if (!memory) return c.json(MANAGER_NOT_FOUND, 404);
       return 'error' in memory ? c.json({ error: memory.error }, memory.status) : c.json(memory);
     })
