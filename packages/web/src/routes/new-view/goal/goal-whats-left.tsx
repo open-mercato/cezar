@@ -163,7 +163,9 @@ export function deriveWhatsLeftItems(
     const id = `pr:${group.key}`
     if (dismissed[id]) continue
     const forgeStatus = prStatuses?.get(group.key)
-    const forgeDone = forgeStatus === 'merged' || forgeStatus === 'closed'
+    // A PR closed unmerged is nothing left to do and nothing this goal landed in.
+    if (forgeStatus === 'closed') continue
+    const forgeDone = forgeStatus === 'merged'
     const forgeOpen = forgeStatus !== undefined && !forgeDone
     const derivedDone = forgeDone || (!forgeOpen && !group.mergeLink && TERMINAL_OK.has(group.state))
     const done = ticked[id] !== undefined ? ticked[id]! : derivedDone
@@ -476,7 +478,7 @@ export function GoalWhatsLeftControl({
         ) : null}
       </div>
 
-      <div className="max-h-[300px] overflow-y-auto px-2 py-2">
+      <div className="max-h-[min(440px,55vh)] overflow-y-auto px-2 py-2">
         {openItems.length > 0 ? (
           <div className="flex flex-col gap-0.5" data-slot="whats-left-open">
             {openItems.map((item) => (

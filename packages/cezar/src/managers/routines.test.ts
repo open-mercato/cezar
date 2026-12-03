@@ -332,3 +332,22 @@ describe('a child-linked item follows the child, not the lead', () => {
     expect(mine[2]).toMatchObject({ doneBy: 'landed', doneAt: '2026-12-01T12:00:00.000Z' });
   });
 });
+
+describe('a goal task names its live pull request', () => {
+  it('skips the PR closed unmerged when the task has another one', () => {
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', routineRefs: [],
+      taskRefs: [{ projectId: 'p1', runId: 'lead', linkedAt: '2026-12-01T00:00:00.000Z' }],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    } satisfies Goal;
+    const lead = makeRun({
+      id: 'lead',
+      prRefs: [
+        { number: 2597, url: 'https://github.com/o/r/pull/2597', origin: 'created', at: '2026-12-01T00:00:00.000Z' },
+        { number: 2616, url: 'https://github.com/o/r/pull/2616', origin: 'marker', at: '2026-12-01T00:00:00.000Z' },
+      ],
+      prEnded: { number: 2597, state: 'closed', at: '2026-12-01T01:00:00.000Z' },
+    } as Partial<RunRecord>);
+    expect(resolveGoalTasks(goal, new Map([['p1', new Map([['lead', lead]])]]))[0]).toMatchObject({ prNumber: 2616 });
+  });
+});
