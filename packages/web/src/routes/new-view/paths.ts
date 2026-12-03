@@ -7,8 +7,10 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 export const NEW_VIEW_HOME = '/w'
 export const NEW_VIEW_NOW = '/w/now'
+export const NOW_SCOPE_PARAM = 'ws'
 export const NEW_VIEW_TASKS = '/w/tasks'
 export const NEW_VIEW_MORE = '/w/more'
+export const NEW_VIEW_CHAT = '/w/chat'
 /** F7: the first run and the first-visit review (and its undo). */
 export const NEW_VIEW_WELCOME = '/w/welcome'
 export const NEW_VIEW_SETUP = '/w/setup'
@@ -34,6 +36,8 @@ export interface NewGoalDraftState {
 export const routinesPath = (workspaceId: string) => `${workspacePath(workspaceId)}/routines`
 export const routinePath = (workspaceId: string, routineId: string) => `${routinesPath(workspaceId)}?routine=${seg(routineId)}`
 export const workspaceChatPath = (workspaceId: string) => `${workspacePath(workspaceId)}/chat`
+export const workspaceDecisionPath = (workspaceId: string, messageId: string) =>
+  `${workspaceChatPath(workspaceId)}#decision-${seg(messageId)}`
 export const doneGoalsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/done`
 export const workspaceSettingsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/settings`
 

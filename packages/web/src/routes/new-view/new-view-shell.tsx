@@ -1,9 +1,8 @@
-import { BotIcon, ChevronLeftIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon } from 'lucide-react'
+import { ChevronLeftIcon, EllipsisIcon, LayersIcon, MessageSquareIcon } from 'lucide-react'
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { ScopedRunReferences } from '@/api/new-view-runs'
-import { useAttention } from '@/api/attention'
 import { useWorkspaceConfig } from '@/api/queries'
 import { BrandLockup } from '@/components/brand-mark'
 import { useDesktopShell, SidebarFrame, useSidebarWidth } from '@/components/sidebar-frame'
@@ -15,7 +14,8 @@ import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { NewViewSidebar, NewViewSidebarFooter, useWorkspaces } from './new-view-sidebar'
-import { NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, rememberedWorkspace, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
+import { NEW_VIEW_CHAT, NEW_VIEW_HOME, NEW_VIEW_MORE, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
+import { phoneTab } from './phone-navigation'
 
 /** True when mounted inside `NewViewShell` (including shared routes like settings or workflow graph). */
 const InNewViewShellContext = createContext(false)
@@ -234,51 +234,26 @@ const TAB =
   'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-meta font-medium text-muted-foreground outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50'
 const TAB_CURRENT = 'font-semibold text-foreground'
 
-type TabId = 'now' | 'tasks' | 'manager' | 'more'
-
-export function currentTab(pathname: string): TabId {
-  if (pathname === NEW_VIEW_NOW) return 'now'
-  if (pathname === NEW_VIEW_TASKS || pathname.startsWith(`${NEW_VIEW_TASKS}/`)) return 'tasks'
-  if (pathname === NEW_VIEW_MORE) return 'more'
-  return 'manager'
-}
-
-/**
- * Where the Manager tab goes (prototype `phoneTab`): from another tab, back to the workspace you
- * were in; inside a workspace, up to the list of workspaces.
- */
-export function managerTabHref(pathname: string, remembered: string | null): string {
-  return currentTab(pathname) !== 'manager' && remembered ? workspacePath(remembered) : NEW_VIEW_HOME
-}
-
-/** The phone tab bar (prototype `phoneBar()`): Now · Tasks · Manager · More. */
+/** Workspaces opens the active workspace's goals. Chat opens its manager conversation. */
 export function NewViewTabBar() {
   const { pathname } = useLocation()
   const keyboardOpen = useKeyboardOpen()
-  const nowCount = useAttention().data?.counts.total ?? 0
   if (keyboardOpen) return null
-  const tab = currentTab(pathname)
-  const item = (id: TabId, to: string, label: string, Icon: typeof BotIcon, count = 0) => (
+  const tab = phoneTab(pathname)
+  const item = (id: ReturnType<typeof phoneTab>, to: string, label: string, Icon: typeof LayersIcon) => (
     <Link
       to={to}
       aria-current={tab === id ? 'page' : undefined}
-      aria-label={count ? `${label}, ${count} ${count === 1 ? 'thing needs' : 'things need'} you` : undefined}
       className={cn(TAB, tab === id && TAB_CURRENT)}
     >
       <Icon className="size-5" aria-hidden="true" />
       {label}
-      {count ? (
-        <span aria-hidden="true" className="absolute top-1.5 left-[calc(50%+6px)] flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-micro font-semibold text-danger-foreground tabular-nums">
-          {count > 99 ? '99+' : count}
-        </span>
-      ) : null}
     </Link>
   )
   return (
     <nav aria-label="App" data-slot="new-view-tab-bar" className="relative z-50 flex border-t border-border bg-background select-none [-webkit-touch-callout:none]">
-      {item('now', NEW_VIEW_NOW, 'Now', CircleDotIcon, nowCount)}
-      {item('tasks', NEW_VIEW_TASKS, 'Tasks', ListChecksIcon)}
-      {item('manager', managerTabHref(pathname, rememberedWorkspace()), 'Manager', BotIcon)}
+      {item('workspaces', NEW_VIEW_HOME, 'Workspaces', LayersIcon)}
+      {item('chat', NEW_VIEW_CHAT, 'Chat', MessageSquareIcon)}
       {item('more', NEW_VIEW_MORE, 'More', EllipsisIcon)}
     </nav>
   )

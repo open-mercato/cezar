@@ -24,8 +24,8 @@ import { useNeedsYouActions } from '@/routes/now/use-needs-you-actions'
 
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { NowDecisionRow } from './now-decision-row'
-import { NOW_SCOPE_PARAM, isNowManagerDecision, nowDecisionFocusKey, nowItemHref } from './now-decision-target'
-import { NEW_VIEW_WELCOME, routinesPath, workspaceSettingsPath } from './paths'
+import { isNowManagerDecision, nowDecisionFocusKey, nowItemHref } from './now-decision-target'
+import { NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, routinesPath, workspaceSettingsPath } from './paths'
 import { placeOf, placeTasks, useWorkspaceIndex, type TaskPlace } from './workspace-index'
 
 export interface NowEntry {

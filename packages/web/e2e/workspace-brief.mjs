@@ -126,7 +126,7 @@ try {
         assert(dimensions.focused)
         assert(dimensions.top - dimensions.bodyTop <= 24)
         assert(dimensions.width >= 340)
-        await page.getByRole('link', { name: /^Now/ }).waitFor()
+        await page.getByRole('navigation', { name: 'App' }).getByRole('link', { name: 'Workspaces' }).waitFor()
       } else {
         assert(Math.abs((dimensions.top + dimensions.bottom) / 2 - dimensions.bodyMidY) < 30)
         assert(dimensions.width >= 560)

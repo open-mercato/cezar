@@ -15,8 +15,9 @@ import { briefRoute, goalRoute, nowRoute } from './cold-routes'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
 import { PhoneMore } from './phone-more'
+import { activePhoneWorkspace, phoneNowDestination } from './phone-navigation'
 import { PhoneWorkspaces } from './phone-workspaces'
-import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
 const DoneGoalsPage = lazyRoute('new-view/goal/done-goals', () => import('./goal/done-goals').then((module) => ({ default: module.DoneGoalsPage })))
@@ -38,7 +39,8 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
   return base === 'w' ? (
     <Routes>
       <Route index element={<NewViewHome />} />
-      <Route path="now" element={<NowPage />} />
+      <Route path="now" element={<NowEntry />} />
+      <Route path="chat" element={<ActiveWorkspaceChat />} />
       <Route path="tasks" element={<NewViewTasksTab />} />
       <Route path="tasks/:projectId/:id" element={<NewViewTaskRoute />} />
       <Route path="tasks/:projectId/:id/commits/:sha" element={<NewViewTaskRoute />} />
@@ -89,7 +91,21 @@ function MoreTab() {
   return <PhoneMore />
 }
 
-/** `/w`: a phone lists the workspaces (the Manager tab's list); desktop opens the last one. */
+function NowEntry() {
+  const phone = useNewViewPhone()
+  const { search, hash } = useLocation()
+  if (!phone) return <NowPage />
+  return <Navigate to={phoneNowDestination(new URLSearchParams(search).get(NOW_SCOPE_PARAM), hash)} replace />
+}
+
+function ActiveWorkspaceChat() {
+  const { workspaces, loading } = useWorkspaces()
+  if (loading) return <ScreenLoading label="Loading workspace…" />
+  const workspace = activePhoneWorkspace(workspaces)
+  return <Navigate to={workspace ? workspaceChatPath(workspace.id) : NEW_VIEW_HOME} replace />
+}
+
+/** `/w`: a phone opens the active workspace's goals in the list; desktop opens its brief. */
 function NewViewHome() {
   const phone = useNewViewPhone()
   const { workspaces, loading } = useWorkspaces()
@@ -190,7 +206,10 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
   }
   // F5's goal settings popover opens over F1's goal page (preview integration, STACK.md).
   if (page === 'goal' || page === 'goal-settings') return <GoalPage key={goalId} manager={workspace} workspaces={workspaces} goalId={goalId} back={upToWorkspace} settingsOpen={page === 'goal-settings'} />
-  if (page === 'chat') return <WorkspaceChatRoute workspace={workspace} back={upToWorkspace} />
+  if (page === 'chat') {
+    const fromOverview = (location.state as { from?: string } | null)?.from === home
+    return <WorkspaceChatRoute workspace={workspace} back={phone && !fromOverview ? { to: NEW_VIEW_HOME, label: 'Workspaces' } : upToWorkspace} />
+  }
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
   if (page === 'new-goal') return <NewGoalRoute workspace={workspace} back={upToWorkspace} />
   return <RoutinesRoute workspace={workspace} back={upToWorkspace} />
@@ -202,7 +221,7 @@ function WorkspaceChatButton({ workspace, phone }: { workspace: ManagerSummary; 
   // Phone: the icon alone, same dot (prototype 1e5fb8a0d).
   return (
     <Button asChild variant="ghost" size={phone ? 'icon-sm' : 'sm'} className="relative gap-1.5">
-      <Link to={workspaceChatPath(workspace.id)} data-slot="ws-chat-btn" aria-label={unseen ? 'Chat, new messages' : 'Chat'} title="Chat">
+      <Link to={workspaceChatPath(workspace.id)} state={phone ? { from: workspacePath(workspace.id) } : undefined} data-slot="ws-chat-btn" aria-label={unseen ? 'Chat, new messages' : 'Chat'} title="Chat">
         <MessageSquareIcon aria-hidden="true" />
         {phone ? null : 'Chat'}
         {unseen ? <span data-slot="ws-chat-unread" aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-violet" /> : null}

@@ -1,15 +1,16 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { BotIcon, CheckIcon, ChevronRightIcon, ListTodoIcon, MessageSquareIcon, TargetIcon } from 'lucide-react'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
-import { Link } from 'react-router'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { Link, Navigate, useLocation } from 'react-router'
 
-import { goalQueryKeys } from '@/api/goals'
+import { goalQueryKeys, useGoals } from '@/api/goals'
 import { decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
 import { Composer as TaskComposer, type ComposerHandle } from '@/components/composer/composer'
 import type { AttachmentsChangeReason } from '@/components/composer/composer-attachments'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer, type ChatComposerBinding } from '@/components/composer/held-draft'
+import { ScreenLoading } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
@@ -20,14 +21,19 @@ import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
 import { supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
+import { anchorTarget } from './anchor-seek'
 import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
-import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
-import { goalPath, newViewTaskPath } from './paths'
+import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
+import { goalDecisionPath, goalPath, newViewTaskPath } from './paths'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
 export type GoalProposalCard = Action & { action: Extract<Action['action'], { type: 'goal-proposal' }> }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+function decisionIdOf(target: string | null) {
+  return target?.startsWith('decision-') ? target.slice('decision-'.length) : undefined
+}
 
 export const isGoalProposal = (message: ManagerMessage): message is GoalProposalCard =>
   message.kind === 'action' && message.action.type === 'goal-proposal'
@@ -208,16 +214,23 @@ export const WORKSPACE_CHAT_HINT = 'I propose where it goes… Nothing happens u
 export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const queryClient = useQueryClient()
   const connected = useChatProjects(workspace.connectedProjectIds)
-  const { messages, isLoading } = useManagerChat(workspace.id)
+  const { messages, isLoading, hasNextPage, fetchNextPage, isFetching, isFetchNextPageError } = useManagerChat(workspace.id)
+  const location = useLocation()
+  const phone = useNewViewPhone()
+  const target = phone ? anchorTarget(location.hash) : null
+  const navigationKey = target ? location.key : undefined
+  const decisionId = decisionIdOf(target)
   const prTitles = usePrTitles(messages)
   const superseded = useMemo(() => supersededAskIds(messages), [messages])
   const box = useRef<HTMLDivElement>(null)
+  const jumped = useRef<string>(null)
   const composer = useRef<ComposerHandle>(null)
   const replyQuotes = useReplyQuoteActions({ composer })
   const origin = useMemo(() => ({ id: workspace.id, name: workspace.name }), [workspace.id, workspace.name])
   // One question at a time in the reply line, oldest first; ‹ › move through the open ones.
   const proposals = useMemo(() => messages.filter((message): message is GoalProposalCard => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running')), [messages])
-  const cursor = useQuestionCursor(proposals, workspace.id)
+  const linkedProposal = decisionId ?? (target === 'needs-you' ? proposals.find((proposal) => proposal.status === 'pending')?.id : undefined)
+  const cursor = useQuestionCursor(proposals, workspace.id, linkedProposal && navigationKey ? { id: linkedProposal, key: navigationKey } : undefined)
   const open = cursor.current
   // A settled proposal is told by its outcome line; an open one sits in the reply line.
   const stream = useMemo(() => messages.filter((message) => !isGoalProposal(message)), [messages])
@@ -260,10 +273,28 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const pick = (card: GoalProposalCard) => (choice: GoalProposalPick) =>
     choice === 'keep' ? decide(card.id, 'reject') : decide(card.id, 'approve', { proposalChoice: choice })
 
+  // Notification links can point to a card before the latest page of history.
+  useEffect(() => {
+    if (decisionId && hasNextPage && !isFetching && !isFetchNextPageError && !messages.some((message) => message.id === decisionId)) {
+      void fetchNextPage()
+    }
+  }, [decisionId, fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, messages])
+
   useLayoutEffect(() => {
     const node = box.current
-    if (node) node.scrollTop = node.scrollHeight
-  }, [messages.length, open?.id])
+    if (!node) return
+    if (target && navigationKey && jumped.current !== navigationKey) {
+      const card = target === 'needs-you' && !linkedProposal
+        ? node.querySelector('[data-slot="manager-ask"][data-resolved="false"], [data-slot="manager-action"][data-status="pending"]')
+        : document.getElementById(target)
+      if (card && node.contains(card)) {
+        card.scrollIntoView({ block: 'start' })
+        jumped.current = navigationKey
+        return
+      }
+    }
+    node.scrollTop = node.scrollHeight
+  }, [linkedProposal, navigationKey, messages.length, open?.id, target])
 
   return (
     <ChatOriginContext.Provider value={origin}>
@@ -328,8 +359,18 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
 
 export function WorkspaceChatRoute({ workspace, back }: { workspace: ManagerSummary; back: { to: string; label: string } }) {
   const crumb = useWorkspaceCrumb(workspace.id, 'Workspace chat')
+  const phone = useNewViewPhone()
+  const { hash } = useLocation()
+  const decisionId = phone ? decisionIdOf(anchorTarget(hash)) : undefined
+  const goals = useGoals(decisionId ? workspace.id : undefined)
+  // A legacy manager link can name a question that has since been filed in a goal.
+  if (decisionId && goals.isLoading) return <ScreenLoading label="Opening question…" />
+  const owners = decisionId ? goals.data?.goals.filter((goal) => goal.attention?.openCards?.messageIds?.includes(decisionId)) : undefined
+  if (decisionId && owners?.length === 1 && owners[0]) {
+    return <Navigate to={goalDecisionPath(workspace.id, owners[0].id, decisionId)} replace />
+  }
   return (
-    <NewViewPage {...crumb} back={back} fill slot="new-view-workspace-chat-page">
+    <NewViewPage {...crumb} title={phone ? workspace.name : crumb.title} back={back} fill slot="new-view-workspace-chat-page">
       <WorkspaceChat workspace={workspace} />
     </NewViewPage>
   )

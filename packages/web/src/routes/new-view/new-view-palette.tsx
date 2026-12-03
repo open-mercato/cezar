@@ -1,10 +1,11 @@
-import { BotIcon, CircleDotIcon, ListChecksIcon, ListIcon, PlusIcon, RepeatIcon, SettingsIcon } from 'lucide-react'
+import { BotIcon, CircleDotIcon, LayersIcon, ListChecksIcon, ListIcon, PlusIcon, RepeatIcon, SettingsIcon } from 'lucide-react'
 import { GoalIcon } from './goal-icon'
 
 import { CommandGroup, CommandItem } from '@/components/ui/command'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
-import { goalPath, NEW_VIEW_NOW, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, newGoalPath, routinesPath, workspacePath, workspaceSettingsPath } from './paths'
+import { goalPath, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, newGoalPath, routinesPath, workspacePath, workspaceSettingsPath } from './paths'
+import { isNewViewPhoneViewport } from './phone-navigation'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceIndex } from './workspace-index'
 
@@ -19,10 +20,15 @@ export function NewViewPaletteGroups({ searching, go, close }: { searching: bool
   return (
     <>
       <CommandGroup heading="Workspaces">
-        <CommandItem value="view Now what needs you" data-slot="palette-view" onSelect={() => go(NEW_VIEW_NOW)}>
-          <CircleDotIcon aria-hidden="true" />
-          Now
-        </CommandItem>
+        {isNewViewPhoneViewport() ? (
+          <CommandItem value="view workspaces goals" data-slot="palette-view" onSelect={() => go(NEW_VIEW_HOME)}>
+            <LayersIcon aria-hidden="true" />Workspaces
+          </CommandItem>
+        ) : (
+          <CommandItem value="view Now what needs you" data-slot="palette-view" onSelect={() => go(NEW_VIEW_NOW)}>
+            <CircleDotIcon aria-hidden="true" />Now
+          </CommandItem>
+        )}
         <CommandItem value="view Tasks every task" data-slot="palette-view" onSelect={() => go(NEW_VIEW_TASKS)}>
           <ListChecksIcon aria-hidden="true" />
           Tasks

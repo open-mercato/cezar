@@ -21,6 +21,7 @@ vi.mock('@/api/managers', () => ({
 }))
 
 import { chatDraftKey, readChatDraft } from '@/lib/chat-drafts'
+import { NewViewPhoneProvider } from './new-view-shell'
 import { outcomeOf, outcomesOf, WORKSPACE_CHAT_HINT, WorkspaceChat } from './workspace-chat'
 
 beforeEach(() => {
@@ -50,14 +51,16 @@ const proposal = (seq: number, sourceMessageId: string, extra: object = {}) => (
 
 const workspace = { id: 'delivery', name: 'Delivery', connectedProjectIds: [] } as unknown as ManagerSummary
 
-function renderChat(messages: ManagerMessage[], initial: ManagerSummary = workspace) {
+function renderChat(messages: ManagerMessage[], initial: ManagerSummary = workspace, phoneLink?: string) {
   api.messages = messages
   let shown = initial
   const client = createQueryClient()
   const tree = () => (
     <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <WorkspaceChat workspace={shown} />
+      <MemoryRouter initialEntries={phoneLink ? [phoneLink] : undefined}>
+        <NewViewPhoneProvider value={Boolean(phoneLink)}>
+          <WorkspaceChat workspace={shown} />
+        </NewViewPhoneProvider>
       </MemoryRouter>
     </QueryClientProvider>
   )
@@ -95,6 +98,16 @@ describe('outcomeOf', () => {
 })
 
 describe('the workspace chat page', () => {
+  it('opens the exact linked phone proposal when it arrives after the other questions', () => {
+    const first = proposal(2, 'u1')
+    const second = proposal(4, 'u3', { action: { ...('action' in first ? first.action : {}), goalTitle: 'Improve paper samples' } })
+    const view = renderChat([first], workspace, '/ws/delivery/chat#decision-p4')
+    expect(screen.getByText('Add this to “Ship the checkout redesign”?')).toBeTruthy()
+    view.rerenderWith([first, second])
+    expect(screen.getByText('Add this to “Improve paper samples”?')).toBeTruthy()
+    expect(screen.getByText('Where this goes · 2 of 2')).toBeTruthy()
+  })
+
   it('asks the proposal in the reply line and acts only on a pick (#uc=wcj-bug)', async () => {
     renderChat([user('u1', 1, 'The coupon field rejects lowercase codes.'), proposal(2, 'u1')])
     expect(screen.getByText('Where this goes')).toBeTruthy()

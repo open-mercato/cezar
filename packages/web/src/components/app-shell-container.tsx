@@ -37,10 +37,11 @@ import { isManagerPathname, managersAttention } from '@/lib/managers'
 import { MANAGER_NOW_PATH, countLive, managerNowEntries } from '@/routes/manager/manager-now-model'
 import { useManagerModeTelemetry } from '@/lib/manager-telemetry'
 import { pageTitleContext, preloadManagerRoutes } from '@/routes'
-import { NewViewShell } from '@/routes/new-view/new-view-shell'
+import { NewViewShell, useNewViewPhone } from '@/routes/new-view/new-view-shell'
 import { TryNewViewEntry, TryNewViewMenuItem, TryNewViewRailEntry } from '@/routes/new-view/new-view-pill'
 import { PrepBanner, PrepNewViewDialog } from '@/routes/new-view/prep-new-view'
-import { isNewViewPathname, lastNewViewPage, newViewFromClassic, noteShownView, shouldUseNewViewShell } from '@/routes/new-view/paths'
+import { isNewViewPathname, lastNewViewPage, NEW_VIEW_NOW, newViewFromClassic, noteShownView, shouldUseNewViewShell } from '@/routes/new-view/paths'
+import { phoneManagerDestination } from '@/routes/new-view/phone-navigation'
 import { useViewPreferenceSync } from '@/routes/new-view/view-preference'
 import { isSettingsPathname } from '@/lib/settings-path'
 
@@ -125,9 +126,21 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
   useEffect(() => {
     if (!neutral) noteShownView(useNewShell)
   }, [neutral, useNewShell])
-  if (intoNewView) return <Navigate to={intoNewView} replace state={{ from: lastNewViewPage() ?? undefined }} />
-  return useNewShell ? <NewViewShellContainer>{children}</NewViewShellContainer> : <ClassicShellContainer>{children}</ClassicShellContainer>
+  const intoNow = intoNewView?.split('?')[0] === NEW_VIEW_NOW
+  if (intoNewView && !intoNow) return <Navigate to={intoNewView} replace state={{ from: lastNewViewPage() ?? undefined }} />
+  return useNewShell ? (
+    <NewViewShellContainer>
+      <NewViewManagerEntry desktopTarget={intoNow ? intoNewView : null}>{children}</NewViewManagerEntry>
+    </NewViewShellContainer>
+  ) : <ClassicShellContainer>{children}</ClassicShellContainer>
 })
+
+function NewViewManagerEntry({ children, desktopTarget }: { children: ReactNode; desktopTarget: string | null }) {
+  const { pathname, hash } = useLocation()
+  const phone = useNewViewPhone()
+  const target = phone ? phoneManagerDestination(pathname, hash) : desktopTarget
+  return target ? <Navigate to={target} replace state={{ from: lastNewViewPage() ?? undefined }} /> : children
+}
 
 /** The new view's chrome (spec 2026-11-26-manager-workspace) around the same banners and palettes Classic has. */
 function NewViewShellContainer({ children }: { children: ReactNode }) {

@@ -73,6 +73,11 @@ describe('PhoneMore', () => {
     expect(link('New workspace')?.getAttribute('href')).toBe('/w/welcome')
   })
 
+  it('keeps the cross-workspace task list in More', () => {
+    render(<PhoneMore />, { wrapper: MemoryRouter })
+    expect(link('All tasks')?.getAttribute('href')).toBe('/w/tasks')
+  })
+
   it('offers the first-visit setup only while it can run (F7)', () => {
     render(<PhoneMore />, { wrapper: MemoryRouter })
     expect(link('First-visit setup')?.getAttribute('href')).toBe('/w/setup')

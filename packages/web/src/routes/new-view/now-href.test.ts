@@ -31,7 +31,13 @@ describe('Now decision destinations', () => {
   it('uses the goal and exact message id for a goal-linked manager question', () => {
     const goalQuestion = item({ goalId: 'ship-checkout', questionKey: 'm:delivery:message / 28' })
     expect(nowItemHref(goalQuestion)).toBe('/ws/delivery/goals/ship-checkout#decision-message%20%2F%2028')
+    expect(nowItemHref(goalQuestion, true)).toBe('/ws/delivery/goals/ship-checkout#decision-message%20%2F%2028')
     expect(itemHref(goalQuestion)).toBe('/manager/delivery#decision-message%20%2F%2028')
+  })
+
+  it('opens a workspace decision directly in phone chat', () => {
+    expect(nowItemHref(item({}), true)).toBe('/ws/delivery/chat#decision-msg-28')
+    expect(nowItemHref(item({ kind: 'approval', actionId: 'action' }), true)).toBe('/ws/delivery/chat#decision-action')
   })
 
   it.each(['merge-proposal', 'move-proposal'])('uses the approval message id for %s', (actionId) => {

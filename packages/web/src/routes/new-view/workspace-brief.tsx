@@ -55,6 +55,7 @@ function WaitingCards({ workspaceId, goals, answeringId }: {
   goals: readonly GoalSummary[]
   answeringId?: string | undefined
 }) {
+  const phone = useNewViewPhone()
   const attention = useAttention().data
   const goalCards = new Set<string>()
   let count = 0
@@ -84,7 +85,7 @@ function WaitingCards({ workspaceId, goals, answeringId }: {
 
   count += workspaceCards.size
   const workspaceCard = workspaceCards.values().next().value
-  const to = firstGoal ? goalPath(workspaceId, firstGoal) : workspaceCard ? nowItemHref(workspaceCard) : null
+  const to = firstGoal ? goalPath(workspaceId, firstGoal) : workspaceCard ? nowItemHref(workspaceCard, phone) : null
   return count > 0 && to ? (
     <p className={LINE} data-slot="ws-open-questions">
       <Link to={to} className={LINK}>{count} {count === 1 ? 'question' : 'questions'} waiting · open</Link>

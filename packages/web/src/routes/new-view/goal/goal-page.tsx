@@ -760,7 +760,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
 
   return (
     <NewViewPage
-      // Phone (prototype phone goal header): "‹ Goals" back to the Manager tab, the title on up to two
+      // Phone (prototype phone goal header): "‹ Goals" back to the workspace list, the title on up to two
       // lines, its kind underneath instead of a leading icon.
       // The title is the way back to the goal's chat from a task, the full list or the phone panel.
       title={(

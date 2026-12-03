@@ -1,32 +1,38 @@
 import { describe, expect, it } from 'vitest'
 
-import { currentTab, managerTabHref, resolveSidebarMode } from './new-view-shell'
+import { resolveSidebarMode } from './new-view-shell'
+import { phoneManagerDestination, phoneNowDestination, phoneTab } from './phone-navigation'
 
-describe('currentTab', () => {
+describe('phone new-view navigation', () => {
   it.each([
-    ['/w/now', 'now'],
-    ['/w/tasks', 'tasks'],
+    ['/w', 'workspaces'],
+    ['/ws/m1', 'workspaces'],
+    ['/ws/m1/goals/g1', 'workspaces'],
+    ['/ws/m1/goals/g1/tasks/project/run', 'workspaces'],
+    ['/w/chat', 'chat'],
+    ['/ws/m1/chat', 'chat'],
     ['/w/more', 'more'],
-    ['/w', 'manager'],
-    ['/ws/m1', 'manager'],
-    ['/ws/m1/goals/g1', 'manager'],
-  ])('%s is the %s tab', (pathname, tab) => {
-    expect(currentTab(pathname)).toBe(tab)
-  })
-})
-
-describe('managerTabHref', () => {
-  it('goes up to the workspace list from inside a workspace', () => {
-    expect(managerTabHref('/ws/m1/routines', 'm1')).toBe('/w')
+    ['/w/tasks', 'more'],
+    ['/w/tasks/project/run', 'more'],
+  ])('%s is under %s', (pathname, tab) => {
+    expect(phoneTab(pathname)).toBe(tab)
   })
 
-  it('goes back to the remembered workspace from another tab', () => {
-    expect(managerTabHref('/w/now', 'a b')).toBe('/ws/a%20b')
+  it('redirects old Now URLs to the workspace list or the scoped manager chat', () => {
+    expect(phoneNowDestination(null, '')).toBe('/w')
+    expect(phoneNowDestination('m1', '')).toBe('/ws/m1/chat#needs-you')
+    expect(phoneNowDestination('m1', '#now-decision-question%3Am%3Am1%3Amsg%20%2F%201')).toBe('/ws/m1/chat#decision-msg%20%2F%201')
+    expect(phoneNowDestination('m1', '#now-decision-approval%3Am1%3Aaction')).toBe('/ws/m1/chat#decision-action')
+    expect(phoneNowDestination('m1', '#now-decision-question%3Am%3Am2%3Amsg')).toBe('/ws/m1/chat#needs-you')
   })
 
-  it('opens the list from another tab with nothing remembered, and from the list itself', () => {
-    expect(managerTabHref('/w/tasks', null)).toBe('/w')
-    expect(managerTabHref('/w', 'm1')).toBe('/w')
+  it('opens native manager notifications in the owning chat and preserves exact decision links', () => {
+    expect(phoneManagerDestination('/manager/m1', '')).toBe('/ws/m1/chat#needs-you')
+    expect(phoneManagerDestination('/manager/m1', '#decision-message')).toBe('/ws/m1/chat#decision-message')
+    expect(phoneManagerDestination('/manager/now', '')).toBe('/w')
+    expect(phoneManagerDestination('/manager/approvals', '')).toBe('/w')
+    expect(phoneManagerDestination('/manager/questions', '')).toBeNull()
+    expect(phoneManagerDestination('/manager/new', '')).toBeNull()
   })
 })
 

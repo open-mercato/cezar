@@ -3,9 +3,8 @@ import { parseQuestionKey, type AttentionItem } from '@open-mercato/cezar-api-cl
 import { itemHref } from '@/routes/now/now-attention-model'
 
 import { anchorTarget } from './anchor-seek'
-import { NEW_VIEW_NOW, goalDecisionPath, newViewFromClassic } from './paths'
+import { NEW_VIEW_NOW, NOW_SCOPE_PARAM, goalDecisionPath, newViewFromClassic, workspaceDecisionPath } from './paths'
 
-export const NOW_SCOPE_PARAM = 'ws'
 const NOW_DECISION_PREFIX = 'now-decision-'
 
 export const nowDecisionAnchorId = (key: string) => `${NOW_DECISION_PREFIX}${key}`
@@ -34,7 +33,7 @@ export function isNowManagerDecision(item: AttentionItem): item is AttentionItem
   return Boolean(item.managerId) && !(item.projectId && item.runId) && (item.kind === 'approval' || item.kind === 'question')
 }
 
-export function nowItemHref(item: AttentionItem): string {
+export function nowItemHref(item: AttentionItem, phone = false): string {
   if (!isNowManagerDecision(item)) return newViewHref(itemHref(item))
   const source = item.kind === 'question' && item.questionKey ? parseQuestionKey(item.questionKey) : undefined
   const questionId = source?.kind === 'manager' && source.managerId === item.managerId ? source.messageId : undefined
@@ -42,5 +41,6 @@ export function nowItemHref(item: AttentionItem): string {
   if (item.goalId && messageId) {
     return goalDecisionPath(item.managerId, item.goalId, messageId)
   }
+  if (phone && messageId) return workspaceDecisionPath(item.managerId, messageId)
   return `${scopedNow(item.managerId)}#${encodeURIComponent(nowDecisionAnchorId(item.key))}`
 }

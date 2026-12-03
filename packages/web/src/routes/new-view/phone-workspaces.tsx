@@ -1,4 +1,4 @@
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, PlusIcon, SearchIcon } from 'lucide-react'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, LayoutDashboardIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SearchIcon } from 'lucide-react'
 import { GoalIcon } from './goal-icon'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
@@ -15,7 +15,8 @@ import type { GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client
 
 import { NewViewPage } from './new-view-shell'
 import { NewViewPill } from './new-view-pill'
-import { doneGoalsPath, goalPath, NEW_VIEW_WELCOME, rememberedWorkspace, rememberWorkspace, workspacePath } from './paths'
+import { doneGoalsPath, goalPath, NEW_VIEW_WELCOME, rememberWorkspace, routinesPath, workspaceChatPath, workspacePath } from './paths'
+import { activePhoneWorkspace } from './phone-navigation'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, workspaceNeedsCount } from './sidebar-density'
 import { useWorkspaceMenu } from './workspace-merge-menu'
@@ -33,19 +34,15 @@ export function goalRowTime(iso: string, now = new Date()): string {
 }
 
 /**
- * The phone's Manager tab (prototype `phone.js` workspace list): the lockup and search on top, every
+ * The phone's workspace list (prototype `phone.js`): the lockup and search on top, every
  * workspace, and the open one's goals inline with their next step and time. A row opens a workspace's
- * goals here; its chat icon opens the workspace page.
+ * goals here; its chat icon opens the manager conversation.
  */
 export function PhoneWorkspaces({ workspaces }: { workspaces: readonly ManagerSummary[] }) {
   const branding = useWorkspaceConfig().data?.branding
-  const remembered = rememberedWorkspace()
   const activeWorkspaces = useMemo(() => workspaces.filter((workspace) => !workspace.closed), [workspaces])
   const closedWorkspaces = useMemo(() => workspaces.filter((workspace) => Boolean(workspace.closed)), [workspaces])
-  const [open, setOpen] = useState<string | null>(() => {
-    const preferred = activeWorkspaces.find((workspace) => workspace.id === remembered) ?? activeWorkspaces[0] ?? workspaces[0]
-    return preferred?.id ?? null
-  })
+  const [open, setOpen] = useState<string | null>(() => activePhoneWorkspace(workspaces)?.id ?? null)
   const [closedOpen, setClosedOpen] = useState(false)
   return (
     <NewViewPage
@@ -128,7 +125,13 @@ export function PhoneWorkspaces({ workspaces }: { workspaces: readonly ManagerSu
 
 function WorkspaceRow({ workspace, workspaces, open, dense, onToggle }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; open: boolean; dense: boolean; onToggle: () => void }) {
   const menu = useRowMenu()
+  const navigate = useNavigate()
   const { items, dialog } = useWorkspaceMenu(workspace, workspaces)
+  const actions = [
+    { key: 'overview', label: 'Overview', icon: LayoutDashboardIcon, onSelect: () => void navigate(workspacePath(workspace.id)) },
+    { key: 'routines', label: 'Routines', icon: RepeatIcon, onSelect: () => void navigate(routinesPath(workspace.id)) },
+    ...items,
+  ]
   const attention = workspace.closed ? null : managerAttention(workspace)
   const needsYou = attention === 'needs-you'
   const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
@@ -155,10 +158,10 @@ function WorkspaceRow({ workspace, workspaces, open, dense, onToggle }: { worksp
           </span>
         ) : null}
       </button>
-      <Link to={workspacePath(workspace.id)} aria-label={`Open ${workspace.name}`} data-slot="phone-workspace-open" className="flex size-11 shrink-0 items-center justify-center rounded-md text-soft-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+      <Link to={workspaceChatPath(workspace.id)} aria-label={`Chat with ${workspace.name}`} data-slot="phone-workspace-open" className="flex size-11 shrink-0 items-center justify-center rounded-md text-soft-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
         <MessageSquareIcon className="size-4" aria-hidden="true" />
       </Link>
-      <RowMenu label={`More for ${workspace.name}`} title={workspace.name} items={items} open={menu.open} onOpenChange={menu.setOpen} className={PHONE_ROW_ACTION} />
+      <RowMenu label={`More for ${workspace.name}`} title={workspace.name} items={actions} open={menu.open} onOpenChange={menu.setOpen} className={PHONE_ROW_ACTION} />
       {dialog}
     </div>
   )

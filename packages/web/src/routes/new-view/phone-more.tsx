@@ -14,7 +14,8 @@ import { ThemeToggle } from '@/components/theme-toggle'
 
 import { NewViewPage } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
-import { NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_SETUP, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, workspaceSettingsPath } from './paths'
+import { activePhoneWorkspace } from './phone-navigation'
 import { useSwitchView } from './view-preference'
 
 // Prototype `.pmore`: one row per destination, a hairline under each, a chevron on the right
@@ -52,8 +53,7 @@ export function PhoneMore() {
   const paired = (phones?.phones.length ?? 0) > 0
   const phoneState = phoneIconState(phones)
   const { workspaces } = useWorkspaces()
-  const remembered = rememberedWorkspace()
-  const workspace = workspaces.find((candidate) => candidate.id === remembered) ?? workspaces[0]
+  const workspace = activePhoneWorkspace(workspaces)
   return (
     <NewViewPage title="More" slot="new-view-more-tab">
       <Row icon={<ListChecksIcon aria-hidden="true" />} onClick={() => switchView('classic')} slot="more-switch-classic" chevron={false}>
@@ -66,6 +66,7 @@ export function PhoneMore() {
           <PhoneHostUsageWidget />
         </div>
       ) : null}
+      <Row icon={<ListChecksIcon aria-hidden="true" />} to={NEW_VIEW_TASKS}>All tasks</Row>
       <Row icon={<BotIcon aria-hidden="true" />} to="/settings/global/agents">Agents and accounts</Row>
       <Row icon={<SearchIcon aria-hidden="true" />} onClick={() => openCommandPalette()}>Search everything</Row>
       {workspace ? (
