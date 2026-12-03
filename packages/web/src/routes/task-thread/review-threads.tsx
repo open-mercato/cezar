@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState, useSyncExternalStore } from 'react'
 
-import { githubReviewPrRef, type GithubReviewThread, type QuestionPreview, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
+import { githubReviewPrRef, type GithubReviewThread, type GithubReviewThreads, type QuestionPreview, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
 import { getReviewThreads } from '@/api/client'
 
 import { ReviewDraftText } from './review-draft-presentation'
@@ -13,6 +13,8 @@ const subscribe = (listener: () => void) => {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
 }
+const hasReviewThreads = (response: GithubReviewThreads | undefined): response is Extract<GithubReviewThreads, { available: true }> =>
+  response?.available === true
 
 export function useReviewThreads(preview: QuestionPreview | undefined, editing?: { prior?: ReviewThreadSelection | undefined }) {
   const [localIds, setLocalIds] = useState<ReadonlySet<string> | undefined>(() => editing ? new Set(editing.prior?.ids) : undefined)
@@ -29,7 +31,7 @@ export function useReviewThreads(preview: QuestionPreview | undefined, editing?:
     retry: false,
   })
   const data = enabled ? query.data : undefined
-  const available = data?.available === true ? data : undefined
+  const available = hasReviewThreads(data) ? data : undefined
   const mismatched = available && prUrl && available.prUrl.toLowerCase() !== prUrl.toLowerCase()
   const current = !mismatched && !query.isError ? available : undefined
   const key = available && !mismatched && report
