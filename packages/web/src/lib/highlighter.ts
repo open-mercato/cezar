@@ -220,15 +220,28 @@ export function ensureLang(lang: string): Promise<void> {
 
 /** A few lines touching the rules most code hits first: strings, comments, tags, numbers. */
 const WARMUP_SAMPLE = 'const a = "b" // c\n/* d */ <e f="g">{1}</e>\n# h: [i, 2]'
+/** Shorter, language-shaped samples where the C-like one above would barely touch the grammar. */
+const WARMUP_SAMPLES: Record<string, string> = {
+  python: 'def f(a: int = 1) -> str:\n    return f"{a}"  # c',
+  rust: 'fn f(a: &str) -> u8 { let b = 1; b } // c',
+  go: 'func f(a string) int { return 1 } // c',
+  sql: "SELECT a, COUNT(*) FROM t WHERE b = 'c' -- d",
+  yaml: 'a: "b"\nc: [1, d] # e',
+  toml: '[a]\nb = "c" # d',
+  shellscript: 'if [ -n "$a" ]; then echo "${b}"; fi # c',
+  css: '.a > b { color: #fff; margin: 1px; }',
+  markdown: '# a\n- b `c` [d](e)\n```js\nconst f = 1\n```',
+  html: '<a href="b"><script>const c = 1</script><style>.d { e: 1 }</style></a>',
+}
 
 /**
  * The JS regex engine compiles a grammar's rules during their first scan, which cost ~110 ms
- * inside one line's call. Paying that here, unbudgeted, keeps a per-line limit from cutting the
- * first real line short and carrying the cut-off state into the lines after it.
+ * inside one line's call. Paying part of that here, unbudgeted, makes a cut first line unlikely:
+ * rules compile lazily, so a sample warms only the rules it reaches.
  */
 function warmGrammar(highlighter: HighlighterCore, lang: string): void {
   try {
-    highlighter.codeToTokens(WARMUP_SAMPLE, { lang: lang as never, theme: SYN_THEME.name, tokenizeTimeLimit: 0 })
+    highlighter.codeToTokens(WARMUP_SAMPLES[lang] ?? WARMUP_SAMPLE, { lang: lang as never, theme: SYN_THEME.name, tokenizeTimeLimit: 0 })
   } catch {
     // A grammar that cannot tokenize the sample still loads; the real text degrades on its own.
   }

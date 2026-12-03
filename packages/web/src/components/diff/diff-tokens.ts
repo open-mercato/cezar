@@ -91,11 +91,6 @@ export function runDiffTokenize(lines: readonly HunkLine[], freshHighlighter: Li
   return job
 }
 
-/** {@link runDiffTokenize}'s tokens. */
-export function tokenizeDiffLines(lines: readonly HunkLine[], freshHighlighter: LineHighlighterFactory): SynToken[][] | null {
-  return runDiffTokenize(lines, freshHighlighter)?.tokens ?? null
-}
-
 // ---- the token cache ----------------------------------------------------------------------------
 // Shiki was ~80% of the CPU of re-opening the Changes tab (profiled on a 46-file diff): every mount
 // re-highlighted every visible file. Tokens are a pure function of (grammar, lines), so they are
@@ -106,7 +101,7 @@ const TOKEN_CACHE_MAX_CHARS = 2_000_000
 const tokenCache = new Map<string, SynToken[][]>()
 let tokenCacheChars = 0
 
-/** The cache key: everything `tokenizeDiffLines` reads — grammar, side, line numbers, text. */
+/** The cache key: everything `runDiffTokenize` reads — grammar, side, line numbers, text. */
 export function diffTokensKey(lang: string, lines: readonly HunkLine[]): string {
   let key = lang
   for (const line of lines) key += `\n${line.kind[0]}${line.oldLine ?? ''},${line.newLine ?? ''}\t${line.text}`

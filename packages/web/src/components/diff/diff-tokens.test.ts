@@ -10,7 +10,6 @@ import {
   runDiffTokenize,
   scheduleTokenize,
   storeDiffTokens,
-  tokenizeDiffLines,
 } from './diff-tokens'
 import { contextLinesForGap, parsePatch } from './parse-patch'
 
@@ -19,12 +18,12 @@ const ts = () => lineHighlighter('typescript', { tokenizeTimeLimit: 0 })
 
 function tokensOf(patch: string) {
   const lines = parsePatch(patch).hunks.flatMap((hunk) => hunk.lines)
-  return { lines, tokens: tokenizeDiffLines(lines, ts)! }
+  return { lines, tokens: runDiffTokenize(lines, ts)!.tokens }
 }
 
 const colorOf = (line: SynToken[] | undefined, word: string) => line?.find((t) => t.content.includes(word))?.color
 
-describe('tokenizeDiffLines', () => {
+describe('runDiffTokenize', () => {
   beforeAll(() => ensureLang('typescript'))
 
   it('does not carry a comment opened at the end of one hunk into the next', () => {
@@ -61,14 +60,14 @@ describe('tokenizeDiffLines', () => {
     ).hunks
     const gap = contextLinesForGap({ beforeHunk: 1, oldStart: 2, newStart: 2, count: 2 }, ['/**', ' * doc', ' */', 'const c = 4'])
     const lines = [...first!.lines, ...gap, ...second!.lines]
-    const tokens = tokenizeDiffLines(lines, ts)!
+    const tokens = runDiffTokenize(lines, ts)!.tokens
     expect(colorOf(tokens[1], 'doc')).toBe('var(--syn-com)')
     expect(colorOf(tokens[3], 'const')).toBe('var(--syn-key)')
   })
 
   it('returns null while the grammar is not loaded', () => {
     const lines = parsePatch('@@ -1,1 +1,1 @@\n x').hunks[0]!.lines
-    expect(tokenizeDiffLines(lines, () => null)).toBeNull()
+    expect(runDiffTokenize(lines, () => null)?.tokens).toBeUndefined()
   })
 })
 
@@ -85,7 +84,7 @@ describe('diffTokenizeJob', () => {
     let steps = 0
     while (!job.step(0)) steps++
     expect(steps).toBe(39)
-    expect(job.tokens).toEqual(tokenizeDiffLines(lines, ts))
+    expect(job.tokens).toEqual(runDiffTokenize(lines, ts)?.tokens)
   })
 
   it('leaves the rest of a file plain once its CPU budget is spent', () => {
