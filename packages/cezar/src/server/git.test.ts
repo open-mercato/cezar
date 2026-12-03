@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getHeadCommit, getRepoInfo } from './git.ts';
+import { getBranches, getHeadCommit, getRepoInfo } from './git.ts';
 
 /**
  * getRepoInfo remote discovery: the forge seam (and so the GitHub tab) hangs
@@ -27,6 +27,37 @@ describe('getRepoInfo — remote discovery', () => {
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('batches branch locations and absolute dates, preferring a local tip to origin', async () => {
+    const old = g(dir, 'rev-parse', 'HEAD').trim();
+    const date = g(dir, 'show', '-s', '--format=%ct', 'HEAD').trim();
+    g(dir, 'branch', 'local-only');
+    g(dir, 'branch', 'cez/hidden');
+    g(dir, 'branch', 'task-owned');
+    g(dir, 'branch', 'origin/collision');
+    g(dir, 'branch', '__proto__');
+    for (const name of ['origin/main', 'origin/remote-only', 'upstream/main', 'origin/collision', 'origin/cez/hidden', 'origin/task-owned']) {
+      g(dir, 'update-ref', `refs/remotes/${name}`, old);
+    }
+    g(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    execFileSync('git', ['-c', 'user.email=t@test', '-c', 'user.name=t', 'commit', '--allow-empty', '-q', '-m', 'new tip'], {
+      cwd: dir, env: { ...process.env, GIT_COMMITTER_DATE: '2030-01-01T00:00:00Z' },
+    });
+    const result = await getBranches(dir, new Set(['task-owned']));
+    expect(result.branches).toEqual(['__proto__', 'heads/origin/collision', 'local-only', 'main', 'remote-only', 'remotes/origin/collision', 'upstream/main']);
+    expect(result.branchDetails?.main).toEqual({ local: true, remote: true, updatedAt: 1893456000 });
+    expect(result.branchDetails?.['remote-only']).toEqual({ local: false, remote: true, updatedAt: Number(date) });
+    expect(result.branchDetails?.['local-only']).toEqual({ local: true, remote: false, updatedAt: Number(date) });
+    expect(result.branchDetails?.['heads/origin/collision']?.local).toBe(true);
+    expect(result.branchDetails?.['__proto__']?.local).toBe(true);
+    g(dir, 'checkout', '--detach', '-q');
+    expect(await getBranches(dir, new Set(['task-owned']))).toEqual(result);
+  });
+
+  it('supports a remote-less repository and an unavailable repository', async () => {
+    expect((await getBranches(dir)).branchDetails?.main).toMatchObject({ local: true, remote: false });
+    expect(await getBranches(join(dir, 'missing'))).toEqual({ branches: [], branchDetails: {} });
   });
 
   it('reads an HTTPS origin remote', async () => {

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import type { RepoBranchDetails, RepoResponse } from '@open-mercato/cezar-contract';
 import { promisify } from 'node:util';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
@@ -142,31 +143,37 @@ export async function getDiff(root: string, cap = 400_000): Promise<string> {
   return diff;
 }
 
-/** Local + origin branch names, deduped (origin/x counts as x), sorted.
- *  Feeds the Repo tab's base-branch picker. `hide` is the set of branches run records own —
- *  a named task branch (spec 2026-10-11-branch-naming-instructions) has no `cez/` prefix. */
-export async function getBranches(root: string, hide: ReadonlySet<string> = new Set()): Promise<string[]> {
-  const names = new Set<string>();
+/** Keep the existing local/origin deduplication and task-branch hiding for both pickers. */
+export async function getBranches(
+  root: string,
+  hide: ReadonlySet<string> = new Set(),
+): Promise<Pick<Extract<RepoResponse, { info: RepoInfo }>, 'branches' | 'branchDetails'>> {
+  const details = new Map<string, RepoBranchDetails>();
   try {
-    const local = await git(root, ['branch', '--list', '--format=%(refname:short)']);
-    for (const line of local.split('\n')) {
-      const name = line.trim();
-      if (name) names.add(name);
+    const refs = await git(root, [
+      'for-each-ref', '--format=%(refname)%00%(refname:short)%00%(committerdate:unix)', 'refs/heads', 'refs/remotes',
+    ]);
+    for (const line of refs.split('\n')) {
+      const [ref = '', short = '', timestamp = ''] = line.split('\0');
+      const local = ref.startsWith('refs/heads/');
+      if (!short || (!local && (short.includes('HEAD') || ref.endsWith('/HEAD')))) continue;
+      const name = local ? short : short.replace(/^origin\//, '');
+      if (name.startsWith('cez/') || hide.has(name)) continue;
+      const previous = details.get(name);
+      const updatedAt = /^-?\d+$/.test(timestamp) && Number.isSafeInteger(Number(timestamp)) ? Number(timestamp) : null;
+      details.set(name, {
+        local: local || Boolean(previous?.local),
+        remote: !local || Boolean(previous?.remote),
+        updatedAt: previous?.local && !local ? previous.updatedAt : updatedAt,
+      });
     }
   } catch {
-    // no branches — empty list
+    // Missing/unreadable refs degrade to the same empty list as before.
   }
-  try {
-    const remote = await git(root, ['branch', '-r', '--list', '--format=%(refname:short)']);
-    for (const line of remote.split('\n')) {
-      const name = line.trim();
-      if (!name || name.includes('HEAD')) continue;
-      names.add(name.replace(/^origin\//, ''));
-    }
-  } catch {
-    // no remotes — local only
-  }
-  return [...names].filter((n) => !n.startsWith('cez/') && !hide.has(n)).sort((a, b) => a.localeCompare(b));
+  return {
+    branches: [...details.keys()].sort((a, b) => a.localeCompare(b)),
+    branchDetails: Object.fromEntries(details),
+  };
 }
 
 /** One commit — message + stat + patch — for the Repo view's expandable rows. */
