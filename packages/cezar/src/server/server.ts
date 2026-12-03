@@ -3496,8 +3496,9 @@ export function createAppParts(deps: ServerDeps) {
         const managed = target?.managed === true && await isManagedAccountDir(target);
         // A phone removes only accounts cezar made; anything else names a host folder.
         if (!accountsEnabled() && !managed) return c.json(hostedProfileRefusal, 409);
-        // Log out first, so a Keychain item tied to the folder does not outlive it.
-        if (target && managed) {
+        // A vault record is bound to the account ID and provider. Revoke it even when its
+        // folder cannot be verified. Native logout still needs a verified managed folder.
+        if (target && (managed || target.apiKeyAccount)) {
           loginSessions.cancelAccount?.(target.provider, target.id);
           if (target.apiKeyAccount) {
             try { await removeApiKeyAccount(target); }
@@ -5972,6 +5973,7 @@ export function createAppParts(deps: ServerDeps) {
       let replacement: AgentFallbackCandidate | undefined;
       let replacementPolicy: Awaited<ReturnType<typeof getAgentFallbackPolicy>> | undefined;
       let startupFallback: { from: string; to: string } | undefined;
+      let agentProfileAddedAt: string | undefined;
       if (blocked && parsed.data.agentProfile === undefined && !parsed.data.startedByManager && requiredProviders.includes(fallback)) {
         const policy = await getAgentFallbackPolicy(repoRoot);
         const accounts = policy.enabled ? await loadFallbackAccounts() : null;
@@ -5998,6 +6000,7 @@ export function createAppParts(deps: ServerDeps) {
             if (!refusal) {
               replacement = candidate;
               replacementPolicy = policy;
+              agentProfileAddedAt = selected.profile.addedAt;
               startupFallback = {
                 from: `${fallback} · ${primary.label}`,
                 to: `${candidate.provider} · ${selected.profile.label}`,
@@ -6008,13 +6011,12 @@ export function createAppParts(deps: ServerDeps) {
         }
       }
       if (blocked && !replacement) return c.json({ error: blocked }, 409);
-      // A composer override names an account the user just picked, so a stale id (deleted since
-      // the page loaded) is answered honestly instead of quietly running on the default — the
-      // opposite of how RESOLUTION treats a dangling reference, and deliberately so: a run
-      // replaying a stored id has no better answer than the default, a user does.
+      // Bind the account the user picked before queueing. The launcher checks the same
+      // account's creation timestamp, even if the ID has been reused by then.
       if (parsed.data.agentProfile !== undefined) {
         const account = await resolveWorkspaceProfile(fallback, parsed.data.agentProfile);
         if ('error' in account) return c.json({ error: account.error }, 400);
+        agentProfileAddedAt = account.profile.addedAt;
       }
       const variants = parsed.data.variants ?? 1;
       if (variants > 1) {
@@ -6046,8 +6048,9 @@ export function createAppParts(deps: ServerDeps) {
         task: parsed.data.task,
         model: replacement ? replacement.model : parsed.data.model,
         reasoningEffort: replacement ? undefined : parsed.data.reasoningEffort,
-        runner: replacement?.provider ?? parsed.data.runner,
+        runner: replacement?.provider ?? (parsed.data.agentProfile !== undefined ? fallback : parsed.data.runner),
         agentProfile: replacement?.profileId ?? parsed.data.agentProfile,
+        agentProfileAddedAt,
         ...(startupFallback ? { startupFallback } : {}),
         images,
         systemPrompt: parsed.data.systemPrompt,
@@ -6372,7 +6375,11 @@ export function createAppParts(deps: ServerDeps) {
       const blocked = await providerActionError([input.runner], { repoRoot, profileFor: () => account.profile.id });
       if (blocked) return c.json({ error: blocked }, 409);
       const defaultRunner = run.runner ?? (await loadConfig(repoRoot)).defaultRunner;
-      const switched = manager.switchAgent(id, { ...input, agentProfile: account.profile.id }, defaultRunner);
+      const switched = manager.switchAgent(id, {
+        ...input,
+        agentProfile: account.profile.id,
+        agentProfileAddedAt: account.profile.addedAt,
+      }, defaultRunner);
       return 'error' in switched ? c.json({ error: switched.error }, 409) : c.json(switched);
     })
 
@@ -6417,14 +6424,13 @@ export function createAppParts(deps: ServerDeps) {
             ?? (provider === (run.runner ?? 'claude') ? recordedProfileFor(run, provider) : undefined),
         });
         if (blocked) return c.json({ error: blocked }, 409);
-        // The follow-up pill names an account the user just picked, so an id that has been deleted
-        // since the thread loaded is answered honestly — the same asymmetry `POST /runs` keeps: a
-        // USER can act on "unknown account", and reopening the session on another login silently
-        // would cross the very billing boundary accounts exist to draw.
+        // A follow-up can wait in the queue, so carry the admitted account's identity to launch.
+        let agentProfileAddedAt: string | undefined;
         if (parsed.data.agentProfile !== undefined) {
           const provider = providerForExistingRun(run, parsed.data.runner);
           const account = await resolveWorkspaceProfile(provider, parsed.data.agentProfile);
           if ('error' in account) return c.json({ error: account.error }, 400);
+          agentProfileAddedAt = account.profile.addedAt;
         }
         const images = resolveAttachments(parsed.data.images);
         if (typeof images === 'string') return c.json({ error: images }, 400);
@@ -6435,6 +6441,7 @@ export function createAppParts(deps: ServerDeps) {
           model: parsed.data.model,
           reasoningEffort: parsed.data.reasoningEffort,
           agentProfile: parsed.data.agentProfile,
+          agentProfileAddedAt,
           ...(parsed.data.freshContext ? { freshContext: true } : {}),
           // The user's own Continue: answers its card, or flags open cards as replied in chat.
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
@@ -6756,9 +6763,11 @@ export function createAppParts(deps: ServerDeps) {
         profileFor: (provider) => (provider === fallback ? body.agentProfile : undefined),
       });
       if (blocked) return c.json({ error: blocked }, 409);
+      let agentProfileAddedAt: string | undefined;
       if (body.agentProfile !== undefined) {
         const account = await resolveWorkspaceProfile(fallback, body.agentProfile);
         if ('error' in account) return c.json({ error: account.error }, 400);
+        agentProfileAddedAt = account.profile.addedAt;
       }
       const resolved = await resolveImpactSubject(repoRoot, body.subject);
       if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
@@ -6766,8 +6775,9 @@ export function createAppParts(deps: ServerDeps) {
       const run = manager.startRun(workflow, {
         task: launch.task,
         model: body.model,
-        runner: body.runner,
+        runner: body.agentProfile !== undefined ? fallback : body.runner,
         agentProfile: body.agentProfile,
+        agentProfileAddedAt,
         subject: launch.subject,
         ...(launch.forkRef ? { forkRef: launch.forkRef } : {}),
         deviceSid: deviceSid(c.req.header('x-cezar-sid')),

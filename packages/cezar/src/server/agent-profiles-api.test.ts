@@ -167,9 +167,14 @@ describe('agent profiles API', () => {
       expect((await start(primary.id)).status).toBe(409);
       expect(startRun).not.toHaveBeenCalled();
       expect((await start()).status).toBe(201);
+      const agentProfileAddedAt = (await loadAgentAccounts()).accounts.find((account) => account.id === backup.id)!.addedAt;
       expect(startRun).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-        runner: 'codex', agentProfile: backup.id, model: 'backup/model',
+        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, model: 'backup/model',
         startupFallback: { from: 'codex · Primary', to: 'codex · Backup' },
+      }));
+      expect((await start(backup.id)).status).toBe(201);
+      expect(startRun).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, model: 'primary/model',
       }));
     });
 
@@ -284,6 +289,25 @@ describe('agent profiles API', () => {
         expect(out.body).toHaveProperty('warning', expect.any(String));
         expect(readFileSync(config, 'utf8')).toBe('[invalid');
       }
+    });
+
+    it('revokes the key when removing an account whose missing folder cannot be verified', async () => {
+      const input = { provider: 'codex', endpoint, key, label: 'Gateway' };
+      const created = await send('POST', route, input);
+      expect(created.status).toBe(201);
+      const { id, path } = created.body.profile;
+      const vaultFile = join(home, 'agent-credentials', `codex-${id}.json`);
+      expect(existsSync(vaultFile)).toBe(true);
+      rmSync(path, { recursive: true, force: true });
+      await mergeWriteAgentAccounts((accounts) => {
+        accounts.accounts.find((account) => account.id === id)!.configDir = join(home, 'old-agent-homes', id);
+      });
+
+      expect(await send('DELETE', `/api/v1/workspace/agent-profiles/${id}`)).toEqual({
+        status: 200, body: { removed: true, id },
+      });
+      expect(existsSync(vaultFile)).toBe(false);
+      expect(await send('POST', route, input)).toMatchObject({ status: 201, body: { profile: { id } } });
     });
 
     it('probes no-model-list endpoints only with a model and consent, and can save without credit', async () => {
