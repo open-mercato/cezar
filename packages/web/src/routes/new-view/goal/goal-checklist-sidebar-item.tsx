@@ -36,10 +36,12 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
   return (
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} className={cn(
       'rounded-lg transition-colors duration-500 motion-reduce:transition-none',
+      orderControl && '[--checklist-grip-size:30px] max-md:[--checklist-grip-size:--spacing(9)] pointer-coarse:[--checklist-grip-size:--spacing(9)] [--checklist-grip-indent:calc(var(--checklist-grip-size)+--spacing(1.5))]',
       highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
     )}>
       <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg px-2 py-1.5 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
+          {orderControl}
           <button
             type="button"
             role="checkbox"
@@ -71,7 +73,6 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
             <span className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{item.title}</span>
           </button>
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
-            {orderControl}
             {item.routine ? null : <button
               type="button"
               aria-label={`Dismiss ${item.title}`}
@@ -83,7 +84,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
           </div>
         </div>
         {item.routine ? (
-          <div className="relative z-10 ml-7.5 flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot="goal-routine-item-state">
+          <div className="relative z-10 ml-[calc(--spacing(7.5)+var(--checklist-grip-indent,0px))] flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot="goal-routine-item-state">
             <span>{routineStateText[item.routine.state]}</span>
             {item.decisionHref ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
           </div>
@@ -91,7 +92,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
         {chips?.(detailId)}
       </div>
       {expanded ? (
-        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-9.5 flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
+        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-[calc(--spacing(9.5)+var(--checklist-grip-indent,0px))] flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
           {detail}
           {item.routine?.resultUrl ? (
             <a href={item.routine.resultUrl} target="_blank" rel="noreferrer" className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">View result</a>

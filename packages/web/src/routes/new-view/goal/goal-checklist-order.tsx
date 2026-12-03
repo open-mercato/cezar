@@ -1,7 +1,7 @@
-import { DndContext, MouseSensor, pointerWithin, useSensor, useSensors } from '@dnd-kit/core'
-import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
+import { closestCenter, DndContext, KeyboardSensor, PointerSensor, pointerWithin, useSensor, useSensors } from '@dnd-kit/core'
+import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { ArrowDownIcon, ArrowUpIcon, EllipsisIcon, GripVerticalIcon } from 'lucide-react'
+import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon } from 'lucide-react'
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { sortGoalChecklistItems, type GoalChecklistFinalRole } from '@open-mercato/cezar-api-client'
 
@@ -60,13 +60,20 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
   const order = useGoalChecklistOrder(managerId, goalId, items, savedOrder)
   const id = useId()
   const phone = useNewViewPhone()
-  const mouse = useSensor(MouseSensor, { activationConstraint: { distance: 5 } })
-  const sensors = useSensors(mouse)
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
 
   return (
-    <DndContext id={id} sensors={sensors} collisionDetection={pointerWithin} onDragEnd={({ active, over }) => {
-      if (over) void order.move(String(active.id), order.ids.indexOf(String(over.id)))
-    }}>
+    <DndContext
+      id={id}
+      sensors={sensors}
+      collisionDetection={(args) => args.pointerCoordinates ? pointerWithin(args) : closestCenter(args)}
+      onDragEnd={({ active, over }) => {
+        if (over) void order.move(String(active.id), order.ids.indexOf(String(over.id)))
+      }}
+    >
       <SortableContext items={order.ids} strategy={verticalListSortingStrategy}>
         <div className={className} data-slot="whats-left-open">
           {order.items.map((item, index) => (
@@ -90,47 +97,37 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
   move: (id: string, index: number) => Promise<void>
   renderRow: (item: T, control?: ReactNode) => ReactNode
 }) {
-  const { listeners, setActivatorNodeRef, setNodeRef, transform, transition, isDragging } = useSortable({
+  const [menuOpen, setMenuOpen] = useState(false)
+  const { active, attributes, listeners, setActivatorNodeRef, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
-    disabled: phone || pending || count < 2,
+    disabled: pending || count < 2,
   })
-  const control = count < 2 ? undefined : phone ? (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`Reorder ${item.title}`}
-          className="min-h-9 min-w-9 shrink-0 text-muted-foreground"
-          data-slot="goal-checklist-order-handle"
-        >
-          <EllipsisIcon aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem disabled={pending || index === 0} onSelect={() => void move(item.id, index - 1)}>
-          <ArrowUpIcon aria-hidden="true" /> Move up
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={pending || index === count - 1} onSelect={() => void move(item.id, index + 1)}>
-          <ArrowDownIcon aria-hidden="true" /> Move down
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  ) : (
+  const handle = (
     <Button
       ref={setActivatorNodeRef}
+      {...attributes}
       {...listeners}
       type="button"
       variant="ghost"
       size="icon-sm"
       aria-label={`Reorder ${item.title}`}
-      aria-disabled={pending}
-      aria-keyshortcuts="ArrowUp ArrowDown"
-      title="Drag to reorder or press ↑ / ↓"
-      className="shrink-0 cursor-grab text-muted-foreground active:cursor-grabbing"
+      aria-keyshortcuts={phone ? 'Space Enter' : 'Space ArrowUp ArrowDown'}
+      title={phone ? 'Drag to reorder or tap for options' : 'Drag to reorder or press ↑ / ↓'}
+      className="relative z-10 size-[var(--checklist-grip-size,30px)] cursor-grab touch-none text-muted-foreground active:cursor-grabbing"
       data-slot="goal-checklist-order-handle"
+      onClick={phone ? () => setMenuOpen((open) => !open) : undefined}
       onKeyDown={(event) => {
+        if (event.code === 'Space') {
+          listeners?.onKeyDown?.(event)
+          event.preventDefault()
+          return
+        }
+        if (active) {
+          // The keyboard sensor handles drag keys on the document, including keys Radix uses to open the menu.
+          if (phone && (event.key === 'ArrowDown' || event.key === 'Enter')) event.preventDefault()
+          return
+        }
+        if (phone) return
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
         event.preventDefault()
         void move(item.id, index + (event.key === 'ArrowUp' ? -1 : 1))
@@ -139,6 +136,26 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
       <GripVerticalIcon aria-hidden="true" />
     </Button>
   )
+  const control = count < 2 ? undefined : phone ? (
+    <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
+      <DropdownMenuTrigger asChild onPointerDown={(event) => {
+        // A tap opens the menu on click, leaving pointerdown available to start a drag.
+        if (event.button !== 0 || event.ctrlKey) return
+        event.preventDefault()
+        event.currentTarget.focus({ preventScroll: true })
+      }}>
+        {handle}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        <DropdownMenuItem disabled={pending || index === 0} onSelect={() => void move(item.id, index - 1)}>
+          <ArrowUpIcon aria-hidden="true" /> Move up
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={pending || index === count - 1} onSelect={() => void move(item.id, index + 1)}>
+          <ArrowDownIcon aria-hidden="true" /> Move down
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : handle
   return (
     <div
       ref={setNodeRef}

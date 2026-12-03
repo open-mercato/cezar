@@ -46,6 +46,25 @@ describe('ChecklistSidebarItem', () => {
     expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe(item.href)
   })
 
+  it('places the reorder handle before the checkbox and title in reading order', () => {
+    render(<ChecklistSidebarItem
+      item={item}
+      expanded={false}
+      onExpand={vi.fn()}
+      onToggle={vi.fn()}
+      onDismiss={vi.fn()}
+      detail={null}
+      startingGap={false}
+      orderControl={<button type="button">Reorder {item.title}</button>}
+    />, { wrapper: MemoryRouter })
+
+    const handle = screen.getByRole('button', { name: `Reorder ${item.title}` })
+    const checkbox = screen.getByRole('checkbox', { name: `Mark ${item.title} done` })
+    const title = screen.getByRole('button', { name: item.title })
+    expect(handle.compareDocumentPosition(checkbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(checkbox.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('preserves the checkbox, dismiss, and start-task actions', () => {
     const props = {
       item,

@@ -16,6 +16,7 @@ const yesterday = new Date(today)
 yesterday.setDate(yesterday.getDate() - 1)
 const at = today.toISOString()
 const before = yesterday.toISOString()
+const reorder = new URLSearchParams(location.search).has('reorder')
 const manager = managerFixture({ id: 'fixture', name: 'Sample workspace', connectedProjectIds: ['sample'] })
 const projectId = 'sample'
 const ref = (runId: string) => ({ projectId, runId })
@@ -26,7 +27,7 @@ const task = (runId: string, title: string, prNumber: number, lastActivityAt: st
   viaItem: true, items: [{ id: 'rollback', title: 'Verify rollback' }],
 })
 const tasks = [task('fix', 'Guard the rollout', 41, before), task('check', 'Check the rollout', 42, at)]
-const goal: GoalSummary = {
+let goal: GoalSummary = {
   id: 'checkout', managerId: manager.id, title: 'Ship checkout',
   kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
   taskCount: tasks.length, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
@@ -35,7 +36,11 @@ const goal: GoalSummary = {
     { id: 'legacy', title: 'Legacy checklist entry', done: true, addedAt: at },
     { id: 'notes', title: 'Write rollout notes', done: true, fixedIn: { at: before } },
     { id: 'rollback', title: 'Verify rollback', done: true, doneAt: at, task: ref('fix') },
-    { id: 'open', title: 'Review onboarding', done: false },
+    { id: 'open', title: reorder ? 'Read the onboarding guide' : 'Review onboarding', done: false, ...(reorder ? { task: ref('check') } : {}) },
+    ...(reorder ? [
+      { id: 'copy', title: 'Check the confirmation copy', done: false },
+      { id: 'empty', title: 'Try the empty cart', done: false },
+    ] : []),
   ] },
 }
 
@@ -47,7 +52,21 @@ client.setQueryData(goalQueryKeys.messages(manager.id, goal.id), {
 })
 client.setQueryData(workspaceQueryKeys.projects, { projects: [], bootProject: projectId })
 client.setQueryData(workspaceQueryKeys.runsIndex, { runs: [] })
-window.fetch = async () => new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+window.fetch = async (input, init) => {
+  if (reorder) {
+    const request = new Request(input, init)
+    const path = new URL(request.url).pathname
+    const goalsPath = '/api/v1/workspace/managers/fixture/goals'
+    if (path === `${goalsPath}/checkout/checklist-order` && request.method === 'PATCH') {
+      const { order } = await request.json() as { order: string[] }
+      goal = { ...goal, checklistOrder: order }
+      return Response.json({ goal })
+    }
+    if (path === `${goalsPath}/checkout`) return Response.json({ goal, tasks, routines: [] })
+    if (path === goalsPath) return Response.json({ goals: [goal] })
+  }
+  return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+}
 
 const page = <GoalPage manager={manager} goalId={goal.id} back={{ to: '/ws/fixture', label: 'Back' }} />
 createRoot(document.getElementById('root')!).render(
