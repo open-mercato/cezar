@@ -9,7 +9,7 @@
  * beside it (what PowerShell's `Get-Command` names) is read the same way (telemetry 3626ac13), and
  * a `.js` override gets the same treatment.
  */
-import { closeSync, existsSync, openSync, readSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 
 const SHIM_EXTENSIONS = new Set(['.cmd', '.bat', '.ps1']);
@@ -107,32 +107,56 @@ function resolveBareShim(program: string, env: NodeJS.ProcessEnv): string | null
   if (/[\\/]/.test(program) || extname(program) !== '') return null;
   for (const dir of windowsPathDirectories(env)) {
     if ([...NATIVE_EXTENSIONS].some((ext) => existsSync(join(dir, program + ext)))) return null;
-    for (const ext of ['.cmd', '.bat', '.ps1']) if (existsSync(join(dir, program + ext))) return join(dir, program + ext);
+    for (const ext of SHIM_EXTENSIONS) if (existsSync(join(dir, program + ext))) return join(dir, program + ext);
   }
   return null;
 }
 
-/** Stock npm.cmd computes its script in the batch file. Resolve its installed CLI directly. */
-export function npmArgvCommand(args: readonly string[], opts: ShimOptions = {}): [string, string[]] {
-  const command = spawnableCommand('npm', args, opts);
-  if ((opts.platform ?? process.platform) !== 'win32') return command;
-  const unresolvedShim = SHIM_EXTENSIONS.has(extname(command[0]).toLowerCase());
-  if (command[0] !== 'npm' && !unresolvedShim) return command;
+/** Stock npm.cmd computes its target at runtime. Confirm the installed npm package and its bin. */
+function installedNpm(directory: string): string | null {
+  const root = join(directory, 'node_modules', 'npm');
+  const manifest = readHead(join(root, 'package.json'), SHIM_MAX_BYTES);
+  if (!manifest) return null;
+  const script = join(root, 'bin', 'npm-cli.js');
+  try {
+    const pkg = JSON.parse(manifest);
+    if (pkg?.name === 'npm' && (pkg.bin?.npm === 'bin/npm-cli.js' || pkg.bin?.npm === './bin/npm-cli.js')
+      && statSync(script).isFile()) return script;
+  } catch {
+    // An incomplete or unrelated installation cannot replace a shim.
+  }
+  return null;
+}
+
+/**
+ * Resolve npm without entering a shell. A batch-only wrapper may still support the fixed
+ * execNpmGlobalPrefix probe, but cannot take arbitrary arguments through this adapter.
+ */
+export function npmArgvCommand(args: readonly string[], opts: ShimOptions = {}): [string, string[]] | null {
+  if ((opts.platform ?? process.platform) !== 'win32') return ['npm', [...args]];
   const node = opts.nodePath ?? process.execPath;
-  const directories = new Set([
-    ...(unresolvedShim ? [dirname(command[0])] : windowsPathDirectories(opts.env ?? process.env)),
-    dirname(node),
-  ]);
+  const nodeDir = isAbsolute(node) ? dirname(node) : undefined;
+  const directories = new Set(windowsPathDirectories(opts.env ?? process.env).map((directory) => resolve(directory)));
+  if (nodeDir) directories.add(nodeDir);
   for (const directory of directories) {
-    if (!isAbsolute(directory)) continue;
-    if ([...NATIVE_EXTENSIONS].some((ext) => existsSync(join(directory, `npm${ext}`)))) return command;
-    if (!existsSync(join(directory, 'npm.cmd'))) continue;
-    const script = join(directory, 'node_modules', 'npm', 'bin', 'npm-cli.js');
-    if (!existsSync(script)) continue;
+    for (const ext of NATIVE_EXTENSIONS) {
+      const binary = join(directory, `npm${ext}`);
+      if (existsSync(binary)) return [binary, [...args]];
+    }
+    let hasShim = false;
+    for (const ext of SHIM_EXTENSIONS) {
+      const shim = join(directory, `npm${ext}`);
+      if (!existsSync(shim)) continue;
+      hasShim = true;
+      const command = spawnableCommand(shim, args, opts);
+      if (command[0] !== shim) return command;
+    }
+    const script = (hasShim || directory === nodeDir) && installedNpm(directory);
+    if (!script) continue;
     const bundledNode = join(directory, 'node.exe');
     return [existsSync(bundledNode) ? bundledNode : node, [script, ...args]];
   }
-  return command;
+  return null;
 }
 
 /**

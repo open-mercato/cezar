@@ -21,7 +21,7 @@
  * returned untouched (bar a Windows `.cmd` shim, unwrapped by `spawnableCommand`), so a missing
  * binary still fails the spawn with the usual ENOENT and hint.
  */
-import { execFileSync, PROVIDER_DISCLAIM_EXEC_FLAG } from './process-launch.ts';
+import { execFileSync, PROVIDER_DISCLAIM_CAPABILITY, PROVIDER_DISCLAIM_EXEC_FLAG } from './process-launch.ts';
 import { createHash } from 'node:crypto';
 import {
   accessSync,
@@ -75,7 +75,7 @@ export function disclaimedCommand(
   opts: DisclaimOptions = {},
 ): [string, string[]] {
   const hostEnv = opts.hostEnv ?? process.env;
-  if (!disclaimActive(opts) || (opts.managedProvider && hostEnv.CEZAR_DISCLAIM_PROVIDER_EXEC !== '1')) {
+  if (!disclaimActive(opts) || (opts.managedProvider && hostEnv[PROVIDER_DISCLAIM_CAPABILITY] !== '1')) {
     return spawnableCommand(program, args, { platform: opts.platform });
   }
   const flag = opts.managedProvider ? PROVIDER_DISCLAIM_EXEC_FLAG : DISCLAIM_EXEC_FLAG;

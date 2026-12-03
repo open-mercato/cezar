@@ -15,6 +15,11 @@ on:
       - develop
     paths:
       - 'packages/desktop/**'
+      - 'packages/cezar/src/core/claude-cli-runner*'
+      - 'packages/cezar/src/core/codex-app-server-transport*'
+      - 'packages/cezar/src/core/disclaim-spawn*'
+      - 'packages/cezar/src/core/process-launch*'
+      - 'packages/cezar/src/core/windows-shim*'
       - 'packages/cezar/src/self-update/**'
       - '.github/workflows/desktop-check.yml'
   push:
@@ -23,6 +28,11 @@ on:
       - develop
     paths:
       - 'packages/desktop/**'
+      - 'packages/cezar/src/core/claude-cli-runner*'
+      - 'packages/cezar/src/core/codex-app-server-transport*'
+      - 'packages/cezar/src/core/disclaim-spawn*'
+      - 'packages/cezar/src/core/process-launch*'
+      - 'packages/cezar/src/core/windows-shim*'
       - 'packages/cezar/src/self-update/**'
       - '.github/workflows/desktop-check.yml'
   workflow_dispatch:
@@ -108,6 +118,14 @@ jobs:
       - name: Self-update layout tests
         run: npm test -- packages/cezar/src/self-update/self-update.test.ts
 
+      - name: Windows launch and updater regressions
+        if: runner.os == 'Windows'
+        run: >-
+          npm test --
+          packages/cezar/src/core/process-launch.test.ts
+          packages/cezar/src/core/windows-shim.test.ts
+          packages/cezar/src/self-update/installer.test.ts
+
   macos-trampoline:
     name: Desktop trampoline on macOS
     runs-on: macos-latest
@@ -126,6 +144,9 @@ jobs:
         with:
           workspaces: packages/desktop/src-tauri
 
-      - name: macOS trampoline integration tests
+      - name: macOS process boundary tests
         working-directory: packages/desktop/src-tauri
-        run: cargo test --locked --test disclaim_exec
+        run: |
+          cargo test --locked --lib child_process
+          cargo test --locked --lib sidecar_disclaim
+          cargo test --locked --test disclaim_exec

@@ -43,7 +43,7 @@ impl ProviderAuth {
         if mode != libc::S_IFSOCK && mode != libc::S_IFIFO {
             return Err(invalid_handoff());
         }
-        // Own and close the descriptor before returning, including on read or parse failure.
+        // After validating fd 3, take ownership so it closes on success or any read/parse error.
         let mut pipe = File::from(unsafe { OwnedFd::from_raw_fd(FD) });
         let bytes = read_packet(&mut pipe)?;
         Self::decode(&bytes)
