@@ -171,6 +171,7 @@ const WORKSPACE_CONFIG: WorkspaceConfigResponse = {
   effectiveSkillsAutoUpdate: true,
   orgSkillsRepos: [],
   systemPrompt: null,
+  responseStyle: 'short',
   composerDefaults: {
     autonomous: null,
     worktree: null,

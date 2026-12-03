@@ -16,6 +16,7 @@ const CONFIG: WorkspaceConfigResponse = {
   effectiveSkillsAutoUpdate: true,
   orgSkillsRepos: [],
   systemPrompt: 'be brief',
+  responseStyle: 'short',
   composerDefaults: { autonomous: null, worktree: null, inheritedAutonomous: 'source-dependent', inheritedWorktree: true },
   resources: {
     maxParallel: 2,
