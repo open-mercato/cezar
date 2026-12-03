@@ -8,7 +8,7 @@ import { ENDPOINT_REVISION } from '../core/api-key-endpoint.ts';
 import { cezarHomeDir } from '../paths.ts';
 import { RunStore } from '../runs/store.ts';
 import { managerFallbackPolicy, putAgentFallbackPolicy, setManagerTaskAccountsLookup, type AgentFallbackPolicy } from '../workspace/agent-fallback.ts';
-import { applyEndpointAuth, recordApiKeyFailure, saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
+import { applyEndpointAuth, recordApiKeyFailure, removeApiKeyAccount, saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { loadAgentAccounts, mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager, setFallbackProviderCheck } from './run.ts';
@@ -1006,6 +1006,40 @@ describe('automatic agent fallback', () => {
       return semaphore;
     };
 
+    const routingSettled = () => !(manager as unknown as { pumping: boolean }).pumping;
+
+    function pauseNextRoutingSweep(): () => void {
+      const routing = manager as unknown as { routeQueuedManagerTasks(holds: unknown): Promise<unknown> };
+      const sweep = routing.routeQueuedManagerTasks.bind(routing);
+      let resume!: () => void;
+      const gate = new Promise<void>((resolve) => { resume = resolve; });
+      vi.spyOn(routing, 'routeQueuedManagerTasks').mockImplementationOnce(async (holds) => {
+        await gate;
+        return sweep(holds);
+      });
+      return resume;
+    }
+
+    async function queueEndpoint(id: string) {
+      registerAccounts([id]);
+      await mergeWriteAgentAccounts(({ accounts }) => { accounts.find((account) => account.id === id)!.apiKeyAccount = true; });
+      const account = { provider: 'claude' as const, id, path: join(cezarHomeDir(), `claude-${id}`), addedAt: ACCOUNT_ADDED_AT };
+      const endpoint = 'https://gateway.example.test';
+      const connect = () => saveApiKeyAccount(account, { endpoint, key: 'synthetic-queue-credential' }, {
+        endpoint, auth: 'bearer', state: 'connected', models: [],
+      });
+      await connect();
+      const env: Record<string, string> = {};
+      await applyEndpointAuth(account, env);
+      return {
+        hold: (reason: 'no-credit' | 'key-rejected') => recordApiKeyFailure(account, env[ENDPOINT_REVISION]!, reason),
+        reconnect: async () => {
+          await removeApiKeyAccount(account);
+          await connect();
+        },
+      };
+    }
+
     it.each(['removed', 'default'])('skips missing Manager routing entries from %s and uses the next backup model', async (agentProfile) => {
       registerAccounts(['second']);
       setManagerTaskAccountsLookup(() => ({
@@ -1046,28 +1080,18 @@ describe('automatic agent fallback', () => {
       });
       manager = new RunManager(store, repoRoot, { semaphore });
       const beforeFirstSweep = allHeld && primary === 'removed';
-      let finishFirstSweep!: () => void;
-      if (beforeFirstSweep) {
-        const routing = manager as unknown as { routeQueuedManagerTasks(holds: unknown): Promise<unknown> };
-        const sweep = routing.routeQueuedManagerTasks.bind(routing);
-        const gate = new Promise<void>((resolve) => { finishFirstSweep = resolve; });
-        vi.spyOn(routing, 'routeQueuedManagerTasks').mockImplementationOnce(async (holds) => {
-          await gate;
-          return sweep(holds);
-        });
-      }
+      const finishFirstSweep = beforeFirstSweep ? pauseNextRoutingSweep() : undefined;
       const queued = manager.startRun(workflow, {
         task: 'do the queued task', worktree: false, runner: 'claude', agentProfile: primary, model: 'sonnet', startedByManager,
         managerAgent: { note: 'chosen', routed: true, modelExplicit: false, fallback: [{ provider: 'claude', profileId: 'second', model: 'haiku' }] },
       });
-      if (beforeFirstSweep) {
+      if (finishFirstSweep) {
         try {
           expect(await manager.startNow(queued.id)).toBe('held');
         } finally {
           finishFirstSweep();
         }
       }
-      const routingSettled = () => !(manager as unknown as { pumping: boolean }).pumping;
       await until(routingSettled, 'the routing sweep to complete');
       if (allHeld) {
         semaphore.notifyAccountHoldsChanged();
@@ -1085,30 +1109,98 @@ describe('automatic agent fallback', () => {
       expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
     });
 
-    it.each(['no-credit', 'key-rejected'] as const)('reports an API-key hold for a queued %s account without an open backup', async (reason) => {
-      const held = `held-${reason}`;
-      registerAccounts([held]);
-      await mergeWriteAgentAccounts(({ accounts }) => { accounts.find(({ id }) => id === held)!.apiKeyAccount = true; });
-      const endpoint = 'https://gateway.example.test';
-      const account = { provider: 'claude' as const, id: held, path: join(cezarHomeDir(), `claude-${held}`) };
-      await saveApiKeyAccount(account, { endpoint, key: 'synthetic-queue-credential' }, {
-        endpoint, auth: 'bearer', state: 'connected', models: [],
-      });
-      const env: Record<string, string> = {};
-      await applyEndpointAuth(account, env);
-      await recordApiKeyFailure(account, env[ENDPOINT_REVISION]!, reason);
+    it.each([
+      ['no-credit', 'before'],
+      ['key-rejected', 'before'],
+      ['no-credit', 'after'],
+    ] as const)('refuses Start now for a queued API-key account with %s %s routing', async (reason, timing) => {
+      const held = `held-${reason}-${timing}`;
+      const credential = await queueEndpoint(held);
+      await credential.hold(reason);
       setManagerTaskAccountsLookup(() => ({
         agents: [{ runner: 'claude', agentProfile: held, role: 'main' }],
         maxRunning: 1,
       }));
       manager = new RunManager(store, repoRoot);
+      const finishFirstSweep = timing === 'before' ? pauseNextRoutingSweep() : undefined;
       const queued = manager.startRun(workflow, {
         task: 'do the queued task', worktree: false, runner: 'claude', agentProfile: held, startedByManager,
         managerAgent: { note: 'chosen', routed: true, fallback: [] },
       });
+      if (finishFirstSweep) {
+        try {
+          expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+          expect(await manager.startNow(queued.id)).toBe('held');
+        } finally {
+          finishFirstSweep();
+        }
+      }
       await until(() => store.getRun(queued.id)?.queueWaitReason !== undefined, 'the queue reason to be written');
       expect(store.getRun(queued.id)).toMatchObject({ status: 'queued', queueWaitReason: { kind: 'api-key-hold', reason } });
+      expect(await manager.startNow(queued.id)).toBe('held');
     });
+
+    it('drops an accepted Start now when routing discovers an API-key hold', async () => {
+      const primary = 'held-after-acceptance';
+      const credential = await queueEndpoint(primary);
+      setManagerTaskAccountsLookup(() => ({ agents: [{ runner: 'claude', agentProfile: primary, role: 'main' }] }));
+      const semaphore = fullQueue(0);
+      manager = new RunManager(store, repoRoot, { semaphore });
+      const queued = manager.startRun(workflow, {
+        task: 'do the queued task mock:done', worktree: false, runner: 'claude', agentProfile: primary, startedByManager,
+        managerAgent: { note: 'chosen', routed: true, fallback: [] },
+      });
+      await until(routingSettled, 'the first routing sweep to complete');
+      const finishSweep = pauseNextRoutingSweep();
+      try {
+        expect(await manager.startNow(queued.id)).toBe('started');
+        await credential.hold('no-credit');
+      } finally {
+        finishSweep();
+      }
+      await until(routingSettled, 'the routing sweep to discover the hold');
+      expect(store.getRun(queued.id)).toMatchObject({ status: 'queued', queueWaitReason: { kind: 'api-key-hold', reason: 'no-credit' } });
+      expect(store.getRun(queued.id)?.steps[0]?.startedAt).toBeUndefined();
+
+      await credential.reconnect();
+      await semaphore.release();
+      await until(routingSettled, 'the routing sweep after reconnect');
+      expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+      expect(store.getRun(queued.id)?.status).toBe('queued');
+      expect(await manager.startNow(queued.id)).toBe('started');
+      await until(() => store.getRun(queued.id)?.steps[0]?.startedAt !== undefined, 'a fresh Start now to start the step');
+    }, 40_000);
+
+    it.each([0, 1])('starts past an API-key hold only with an available backup (backup load %i)', async (backupLoad) => {
+      const primary = `held-with-backup-${backupLoad}`;
+      const credential = await queueEndpoint(primary);
+      await credential.hold('no-credit');
+      setManagerTaskAccountsLookup(() => ({
+        agents: [
+          { runner: 'claude', agentProfile: primary, role: 'main' },
+          { runner: 'claude', agentProfile: 'default', role: 'backup', model: 'opus' },
+        ],
+        maxRunning: 1,
+      }));
+      manager = new RunManager(store, repoRoot, { semaphore: fullQueue(backupLoad) });
+      const finishFirstSweep = pauseNextRoutingSweep();
+      const queued = manager.startRun(workflow, {
+        task: 'do the queued task mock:done', worktree: false, runner: 'claude', agentProfile: primary, startedByManager,
+        managerAgent: { note: 'chosen', routed: true, modelExplicit: false, fallback: [] },
+      });
+      try {
+        expect(await manager.startNow(queued.id)).toBe(backupLoad === 0 ? 'started' : 'held');
+      } finally {
+        finishFirstSweep();
+      }
+      await until(routingSettled, 'the routing sweep to complete');
+      if (backupLoad > 0) {
+        expect(store.getRun(queued.id)).toMatchObject({ status: 'queued', agentProfile: primary, queueWaitReason: { kind: 'api-key-hold' } });
+      } else {
+        await until(() => store.getRun(queued.id)?.steps[0]?.startedAt !== undefined, 'the backup to start');
+        expect(store.getRun(queued.id)).toMatchObject({ agentProfile: 'default', model: 'opus' });
+      }
+    }, 40_000);
 
     it.each([
       { held: 'held-configured', modelExplicit: false, configured: 'opus', expected: 'opus', effort: 'high' as const },
