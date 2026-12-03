@@ -7,29 +7,59 @@ const model = 'vendor/model';
 const input = { endpoint, key };
 
 describe('API-key endpoint validation', () => {
+  it('requires explicit inference at a gateway that only checks credential format for its catalog', async () => {
+    const send = vi.fn<typeof fetch>(async (_url, init) => {
+      if (init?.method === 'POST') return new Response(null, { status: 401 });
+      return /^Bearer fixture-/.test(new Headers(init?.headers).get('authorization') ?? '')
+        ? Response.json({ data: [{ id: model }] })
+        : new Response(null, { status: 401 });
+    });
+    await expect(checkApiKeyEndpoint('codex', { ...input, model }, send)).resolves.toEqual({ problem: 'probe-required' });
+    expect(send).not.toHaveBeenCalled();
+    await expect(checkApiKeyEndpoint('codex', { ...input, model, allowInference: true }, send)).resolves.toEqual({ problem: 'invalid-key' });
+    expect(send).toHaveBeenCalledExactlyOnceWith(`${endpoint}/responses`, expect.objectContaining({ method: 'POST' }));
+  });
+
   it.each(['public', 'header-only'] as const)('requires separate consent for inference when the catalog is %s', async (catalog) => {
     const send = vi.fn<typeof fetch>(async (_url, init) => {
       if (init?.method === 'POST') return new Response(null, { status: 401 });
       if (catalog === 'header-only' && !new Headers(init?.headers).has('authorization')) return new Response(null, { status: 401 });
       return Response.json({ data: [{ id: model }] });
     });
-    await expect(checkApiKeyEndpoint('codex', input, send)).resolves.toEqual({ problem: 'no-models' });
+    await expect(checkApiKeyEndpoint('codex', input, send)).resolves.toEqual({ problem: 'model-required' });
     await expect(checkApiKeyEndpoint('codex', { ...input, model }, send)).resolves.toEqual({ problem: 'probe-required' });
+    expect(send).not.toHaveBeenCalled();
     await expect(checkApiKeyEndpoint('codex', { ...input, model, allowInference: true }, send, { inference: 'disabled' }))
-      .resolves.toEqual({ problem: 'no-models' });
-    expect(send.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+      .resolves.toEqual({ models: [model] });
+    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${endpoint}/models`, undefined]]);
     await expect(checkApiKeyEndpoint('codex', { ...input, model, allowInference: true }, send)).resolves.toEqual({ problem: 'invalid-key' });
     expect(send.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
   });
 
-  it('uses the inexpensive model list for initial setup', async () => {
+  it.each([
+    ['codex', 'https://api.openai.com/v1', 'https://api.openai.com/v1/models'],
+    ['claude', 'https://api.anthropic.com', 'https://api.anthropic.com/v1/models'],
+  ] as const)('uses the authenticated model list for %s first-party setup', async (provider, endpoint, url) => {
     const send = vi.fn<typeof fetch>(async (_url, init) => new Headers(init?.headers).get('authorization') === `Bearer ${key}`
       ? Response.json({ data: [{ id: model }] })
       : new Response(null, { status: 401 }));
-    await expect(checkApiKeyEndpoint('codex', input, send)).resolves.toMatchObject({ state: 'connected', models: [model] });
-    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual(Array(3).fill([`${endpoint}/models`, undefined]));
-    const auth = send.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'));
-    expect(auth).toEqual([`Bearer ${key}`, null, expect.stringMatching(/^Bearer [\da-f-]{36}$/)]);
+    await expect(checkApiKeyEndpoint(provider, { endpoint: `${endpoint}/`, key }, send))
+      .resolves.toMatchObject({ state: 'connected', models: [model] });
+    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[url, undefined]]);
+  });
+
+  it.each(['https://api.openai.com.example.test/v1', 'https://api.openai.com/v1/proxy', 'https://api.openai.com:8443/v1'])
+    ('requires inference consent for a lookalike endpoint (%s)', async (endpoint) => {
+      const send = vi.fn<typeof fetch>();
+      await expect(checkApiKeyEndpoint('codex', { endpoint, key, model }, send)).resolves.toEqual({ problem: 'probe-required' });
+      expect(send).not.toHaveBeenCalled();
+    });
+
+  it('asks for consent when the first-party model list is unavailable', async () => {
+    const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 404 }));
+    await expect(checkApiKeyEndpoint('codex', { ...input, endpoint: 'https://api.openai.com/v1', model }, send))
+      .resolves.toEqual({ problem: 'probe-required' });
+    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([['https://api.openai.com/v1/models', undefined]]);
   });
 
   it.each([
@@ -46,8 +76,8 @@ describe('API-key endpoint validation', () => {
     const send = vi.fn<typeof fetch>(async (_url, init) => new Headers(init?.headers).get('authorization') === `Bearer ${shortKey}`
       ? Response.json({ data: [{ id: `${model}-${shortKey}` }, { id: shortKey }, { id: model }] })
       : new Response(null, { status: 401 }));
-    await expect(checkApiKeyEndpoint('codex', { ...input, key: shortKey }, send))
-      .resolves.toMatchObject({ state: 'connected', models: [model] });
+    await expect(checkApiKeyEndpoint('codex', { ...input, key: shortKey }, send, { inference: 'disabled' }))
+      .resolves.toEqual({ models: [model] });
   });
 
   it('requires consent and a model before an inference probe', async () => {
@@ -63,7 +93,7 @@ describe('API-key endpoint validation', () => {
     const consent = allowInference === undefined ? {} : { allowInference };
     await expect(checkApiKeyEndpoint('codex', { ...input, model, ...consent }, send))
       .resolves.toEqual({ problem: 'probe-required' });
-    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${endpoint}/models`, undefined]]);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -108,10 +138,9 @@ describe('API-key endpoint validation', () => {
   });
 
   it('keeps the approved no-credit setup for endpoints with no model list', async () => {
-    const send = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response(null, { status: 404 }))
-      .mockResolvedValueOnce(new Response(null, { status: 402 }));
+    const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 402 }));
     await expect(checkApiKeyEndpoint('codex', { ...input, model, allowInference: true, saveWithoutCredit: true }, send))
       .resolves.toMatchObject({ state: 'no-credit', models: [model] });
+    expect(send).toHaveBeenCalledExactlyOnceWith(`${endpoint}/responses`, expect.objectContaining({ method: 'POST' }));
   });
 });

@@ -450,10 +450,10 @@ describe('API-key account checks', () => {
       apiKey: { inferenceRequired: true },
     })
     renderAccounts()
-    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh models' }))
     const paidCheck = await screen.findByRole('button', { name: 'Check with a model' })
     expect(screen.getByText('Signed in · API key')).toBeTruthy()
-    expect(screen.getByText('The model list couldn’t verify the key.')).toBeTruthy()
+    expect(screen.getByText('The endpoint didn’t return a model list.')).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(paidCheck)
     const dialog = within(await screen.findByRole('dialog'))

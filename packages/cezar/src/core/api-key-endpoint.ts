@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { apiKeyModelIdSchema, type ApiKeyConnectionInput, type ApiKeyProblem, type ApiKeyProvider } from '@open-mercato/cezar-contract';
 
@@ -15,9 +14,10 @@ export function codexEndpointConfig(baseUrl: string) {
 }
 
 export type EndpointAuth = 'bearer' | 'x-api-key';
-type EndpointCheck =
-  | { endpoint: string; auth: EndpointAuth; models: string[]; state: 'connected' | 'no-credit' }
-  | { problem: ApiKeyProblem };
+export type CheckedEndpoint = { endpoint: string; auth: EndpointAuth; models: string[]; state: 'connected' | 'no-credit' };
+type CheckProblem = { problem: ApiKeyProblem };
+type CatalogResult = { models: string[] };
+type CheckOptions = { preferredAuth?: EndpointAuth; inference?: 'required' | 'disabled' };
 
 const MODEL_LIST_LIMIT = 1024 * 1024;
 const models = z.object({ data: z.array(z.object({ id: z.string() })) });
@@ -43,6 +43,11 @@ const message = z.object({
 }).refine(({ content, usage }) => (usage?.output_tokens ?? 0) > 0 || content.some((block) => messageText.safeParse(block).success));
 const withoutModels = new Set([404, 405, 501]);
 const rejectsAuth = (response: Response) => response.status === 401 || response.status === 403;
+// These exact APIs document that listing models authenticates the credential.
+const authenticatedCatalogs: Record<ApiKeyProvider, string> = {
+  claude: 'https://api.anthropic.com',
+  codex: 'https://api.openai.com/v1',
+};
 
 export function apiKeyEndpoint(input: string): string | undefined {
   try {
@@ -77,12 +82,24 @@ async function responseJson(response: Response): Promise<unknown> {
   }
 }
 
+export function checkApiKeyEndpoint(
+  provider: ApiKeyProvider,
+  input: ApiKeyConnectionInput,
+  send?: typeof fetch,
+  options?: CheckOptions & { inference?: 'required' },
+): Promise<CheckedEndpoint | CheckProblem>;
+export function checkApiKeyEndpoint(
+  provider: ApiKeyProvider,
+  input: ApiKeyConnectionInput,
+  send: typeof fetch,
+  options: CheckOptions,
+): Promise<CheckedEndpoint | CatalogResult | CheckProblem>;
 export async function checkApiKeyEndpoint(
   provider: ApiKeyProvider,
   input: ApiKeyConnectionInput,
   send: typeof fetch = fetch,
-  options: { preferredAuth?: EndpointAuth; inference?: 'required' | 'disabled' } = {},
-): Promise<EndpointCheck> {
+  options: CheckOptions = {},
+): Promise<CheckedEndpoint | CatalogResult | CheckProblem> {
   const endpoint = apiKeyEndpoint(input.endpoint);
   const containsKey = (text: string) => text.includes(input.key);
   if (!endpoint || containsKey(endpoint)) return { problem: 'invalid-url' };
@@ -93,18 +110,18 @@ export async function checkApiKeyEndpoint(
   const first = options.preferredAuth ?? 'bearer';
   const methods: EndpointAuth[] = claude ? [first, first === 'bearer' ? 'x-api-key' : 'bearer'] : ['bearer'];
   const signal = AbortSignal.timeout(10_000);
-  const request = (path: string, auth?: EndpointAuth, body?: object, key = input.key) => send(`${base}/${path}`, {
+  const request = (path: string, auth: EndpointAuth, body?: object) => send(`${base}/${path}`, {
     redirect: 'manual',
     signal,
     headers: {
-      ...(auth === 'bearer' ? { Authorization: `Bearer ${key}` } : auth === 'x-api-key' ? { 'x-api-key': key } : {}),
+      ...(auth === 'bearer' ? { Authorization: `Bearer ${input.key}` } : { 'x-api-key': input.key }),
       ...(claude ? { 'anthropic-version': '2023-06-01' } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
   });
-  const result = (auth: EndpointAuth, ids: string[], state: 'connected' | 'no-credit' = 'connected'): EndpointCheck => ({
-    endpoint, auth, models: [...new Set(ids)].slice(0, 1000), state,
+  const result = (auth: EndpointAuth, ids: string[], state: 'connected' | 'no-credit' = 'connected'): CheckedEndpoint => ({
+    endpoint, auth, models: ids, state,
   });
   const attempt = async (path: string, body?: object) => {
     for (const auth of methods) {
@@ -114,7 +131,7 @@ export async function checkApiKeyEndpoint(
     }
     return undefined;
   };
-  const infer = async (): Promise<EndpointCheck> => {
+  const infer = async (): Promise<CheckedEndpoint | CheckProblem> => {
     if (input.allowInference !== true) return { problem: 'probe-required' };
     const model = input.model;
     if (!model) return { problem: 'model-required' };
@@ -136,37 +153,33 @@ export async function checkApiKeyEndpoint(
       ? result(checked.auth, [model])
       : { problem: 'model-check-failed' };
   };
-  const withoutVerifiedCatalog = (): Promise<EndpointCheck> | EndpointCheck =>
-    !input.model || options.inference === 'disabled' ? { problem: 'no-models' } : infer();
-  const catalogRejects = async (auth?: EndpointAuth, key?: string) => {
-    const response = await request('models', auth, undefined, key);
-    void response.body?.cancel().catch(() => undefined);
-    return rejectsAuth(response);
-  };
   try {
     if (options.inference === 'required') return await infer();
+    // A compatible gateway's model list can be public or check only the key's format.
+    // Require inference at enrollment. A catalog refresh can still use the saved key.
+    if (options.inference !== 'disabled' && endpoint !== authenticatedCatalogs[provider]) {
+      return input.model ? await infer() : { problem: 'model-required' };
+    }
     const listed = await attempt('models');
     if (!listed) return { problem: 'invalid-key' };
     const { response, auth } = listed;
     if (response.status === 402) {
       void response.body?.cancel().catch(() => undefined);
-      return input.saveWithoutCredit ? result(auth, [], 'no-credit') : { problem: 'no-credit' };
+      return options.inference !== 'disabled' && input.saveWithoutCredit ? result(auth, [], 'no-credit') : { problem: 'no-credit' };
     }
     if (response.ok) {
       const parsed = models.safeParse(await responseJson(response));
       if (!parsed.success) return { problem: 'invalid-url' };
-      // Some gateways publish the list or only check that an auth header exists. Both free
-      // controls must be rejected before the catalog can establish that this key was accepted.
-      if (!await catalogRejects() || !await catalogRejects(auth, randomUUID())) return await withoutVerifiedCatalog();
       const ids = parsed.data.data.flatMap(({ id }) => {
         const parsedId = apiKeyModelIdSchema.safeParse(id);
         return parsedId.success && !containsKey(parsedId.data) ? [parsedId.data] : [];
       });
-      return result(auth, ids);
+      const catalog = [...new Set(ids)].slice(0, 1000);
+      return options.inference === 'disabled' ? { models: catalog } : result(auth, catalog);
     }
     void response.body?.cancel().catch(() => undefined);
     if (!withoutModels.has(response.status)) return { problem: response.status < 400 ? 'invalid-url' : 'check-failed' };
-    return await withoutVerifiedCatalog();
+    return input.model && options.inference !== 'disabled' ? await infer() : { problem: 'no-models' };
   } catch {
     return { problem: 'unreachable' };
   }

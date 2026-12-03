@@ -6,7 +6,8 @@ import lockfile from 'proper-lockfile';
 import { parse, stringify, type TomlTable } from 'smol-toml';
 import { z } from 'zod';
 import { apiKeyAccountSchema, apiKeyModelIdSchema, apiKeyProviderSchema, type ApiKeyAccountState, type ApiKeyConnectionInput, type ApiKeyProblem, type ApiKeyProvider, type ApiKeyRecheckInput } from '@open-mercato/cezar-contract';
-import { apiKeyEndpoint, checkApiKeyEndpoint, CODEX_ENDPOINT_PROVIDER, codexEndpointConfig, ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE, ENDPOINT_URL } from '../core/api-key-endpoint.ts';
+import { apiKeyEndpoint, checkApiKeyEndpoint, CODEX_ENDPOINT_PROVIDER, codexEndpointConfig, ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE, ENDPOINT_URL, type CheckedEndpoint } from '../core/api-key-endpoint.ts';
+import type { ProviderId, ProviderStatus } from '../core/provider-auth.ts';
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir, expandTilde } from '../paths.ts';
 
 const recordSchema = apiKeyAccountSchema.extend({
@@ -20,16 +21,18 @@ const recordSchema = apiKeyAccountSchema.extend({
   metadataVerified: z.literal(true).optional(),
   // Encrypted fingerprint of a legacy endpoint that could not safely stay in public metadata.
   cleanupFingerprint: z.string().optional(),
+  // The vault could not encrypt an ownership match. Retrying may only confirm its absence.
+  cleanupPending: z.literal(true).optional(),
 });
 type KeyRecord = z.infer<typeof recordSchema>;
 type AccountRef = { provider: string; id: string; path: string; addedAt?: string; apiKeyIncarnation?: string };
 type KeyAccountRef = AccountRef & { provider: ApiKeyProvider };
 type AccountIdentity = Omit<AccountRef, 'path'> & { path?: string };
-type CheckedKey = Exclude<Awaited<ReturnType<typeof checkApiKeyEndpoint>>, { problem: ApiKeyProblem }>;
 
 const RECORD_LIMIT = 1024 * 1024;
 const configObject = z.record(z.string(), z.unknown());
 const signOutWarning = 'The saved key was removed, but the endpoint could not be removed from the account config.';
+const unverifiableCleanupWarning = 'The saved key was removed, but cezar could not verify which endpoint to remove from the account config.';
 
 function recordPath(provider: string, id: string): string {
   if (!apiKeyProviderSchema.safeParse(provider).success || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) throw new Error('Invalid API-key account.');
@@ -138,7 +141,7 @@ const observationRevision = (record: KeyRecord) => record.observationRevision ??
 const endpointFingerprint = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
 const accountIncarnation = (account: AccountIdentity) => account.apiKeyIncarnation ?? account.addedAt;
 
-/** Call under the vault lock so the registry and a legacy record describe the same account. */
+/** Legacy records need the vault lock while checking the registry and reading the record. */
 async function isCurrentKeyAccount(account: AccountIdentity): Promise<boolean> {
   if (accountIncarnation(account) === undefined) return true;
   const { loadAgentAccounts } = await import('./agent-accounts.ts');
@@ -158,8 +161,19 @@ async function boundRecord(account: AccountIdentity): Promise<KeyRecord | undefi
 }
 
 async function readProfileRecord(account: AccountIdentity): Promise<KeyRecord | undefined> {
-  return withAccountLock(account, async () => await isCurrentKeyAccount(account) ? boundRecord(account) : undefined)
-    .catch(() => undefined);
+  try {
+    const record = await readRecord(account.provider, account.id);
+    if (!record) return undefined;
+    // A bound, atomically written record can be matched against the registry without writing a lock.
+    if (record.accountIncarnation !== undefined) {
+      if (record.accountIncarnation === accountIncarnation(account) && await isCurrentKeyAccount(account)) return record;
+      return undefined;
+    }
+    if (account.apiKeyIncarnation !== undefined) return undefined;
+    return await withAccountLock(account, async () => await isCurrentKeyAccount(account) ? boundRecord(account) : undefined);
+  } catch {
+    return undefined;
+  }
 }
 
 function signedOutRecord(account: AccountIdentity, previous?: KeyRecord, key?: string): KeyRecord {
@@ -168,6 +182,7 @@ function signedOutRecord(account: AccountIdentity, previous?: KeyRecord, key?: s
     ...metadata, revision: randomUUID(), state: 'signed-out', auth: previous?.auth ?? 'bearer', metadataVerified: true,
     accountIncarnation: accountIncarnation(account),
     ...(previous?.cleanupFingerprint ? { cleanupFingerprint: previous.cleanupFingerprint } : {}),
+    ...(previous?.cleanupPending ? { cleanupPending: true } : {}),
   };
 }
 
@@ -189,7 +204,7 @@ function safeMetadata(record: KeyRecord, key?: string) {
 export async function saveApiKeyAccount(
   account: KeyAccountRef,
   input: ApiKeyConnectionInput,
-  checked: CheckedKey,
+  checked: CheckedEndpoint,
   register?: () => Promise<void>,
 ): Promise<void> {
   await withAccountLock(account, async (path) => {
@@ -204,7 +219,7 @@ export async function saveApiKeyAccount(
   });
 }
 
-async function writeAccountCredential(account: KeyAccountRef, path: string, input: ApiKeyConnectionInput, checked: CheckedKey) {
+async function writeAccountCredential(account: KeyAccountRef, path: string, input: ApiKeyConnectionInput, checked: CheckedEndpoint) {
   if (checked.endpoint.includes(input.key)) throw new Error('Invalid API-key endpoint.');
   const revision = randomUUID();
   const next: KeyRecord = {
@@ -323,13 +338,13 @@ export async function recheckApiKeyAccount(
     if (!key) return 'invalid-key';
     const listed = modelsWithoutKey(checked.models, key);
     const cached = modelsWithoutKey(current.models, key);
-    const models = input ? mergeModels(cached, listed) : listed.length ? listed : cached;
+    const models = 'state' in checked ? mergeModels(cached, listed) : listed.length ? listed : cached;
     const { probeModel: previousProbeModel, ...metadata } = current;
     const probe = model ?? previousProbeModel;
     await writeRecord(path, {
-      ...metadata, endpoint: checked.endpoint, auth: checked.auth, state: checked.state, models, metadataVerified: true,
+      ...metadata, models, metadataVerified: true,
       accountIncarnation: accountIncarnation(account),
-      ...(input ? { observationRevision: randomUUID() } : {}),
+      ...('state' in checked ? { endpoint: checked.endpoint, auth: checked.auth, state: checked.state, observationRevision: randomUUID() } : {}),
       ...(probe && !probe.includes(key) ? { probeModel: probe } : {}),
     });
   });
@@ -345,19 +360,28 @@ export async function signOutApiKeyAccount(
     const tombstone = signedOutRecord(account, previous, key);
     const previousEndpoint = previous?.endpoint;
     if (account.provider === 'claude' && previousEndpoint && !tombstone.endpoint) {
-      tombstone.cleanupFingerprint = await (await vault())
-        .sealManaged(cleanupNamespace, vaultId(account), endpointFingerprint(previousEndpoint)).catch(() => undefined);
+      try {
+        tombstone.cleanupFingerprint = await (await vault())
+          .sealManaged(cleanupNamespace, vaultId(account), endpointFingerprint(previousEndpoint));
+      } catch {
+        // A bare digest would let someone guess an endpoint containing a short credential.
+        tombstone.cleanupPending = true;
+      }
     }
     // Revoke and fence every earlier reconnect before touching the account's config.
     await writeRecord(path, tombstone);
+    const unverifiable = tombstone.cleanupPending && !previousEndpoint && !tombstone.cleanupFingerprint;
     try {
-      if (cleanupConfig && (previousEndpoint || tombstone.cleanupFingerprint || account.provider === 'codex')) {
+      if (cleanupConfig && (previousEndpoint || tombstone.cleanupFingerprint || tombstone.cleanupPending || account.provider === 'codex')) {
         const fingerprint = !previousEndpoint && tombstone.cleanupFingerprint && await (await vault())
           .openManaged(cleanupNamespace, vaultId(account), tombstone.cleanupFingerprint);
-        await updateEndpointConfig(account, undefined, (endpoint) => endpoint === previousEndpoint
-          || (!!fingerprint && endpointFingerprint(endpoint) === fingerprint));
-        if (tombstone.cleanupFingerprint) {
+        await updateEndpointConfig(account, undefined, (endpoint) => {
+          if (unverifiable) throw new Error(unverifiableCleanupWarning);
+          return endpoint === previousEndpoint || (!!fingerprint && endpointFingerprint(endpoint) === fingerprint);
+        });
+        if (tombstone.cleanupFingerprint || tombstone.cleanupPending) {
           delete tombstone.cleanupFingerprint;
+          delete tombstone.cleanupPending;
           await writeRecord(path, tombstone);
         }
         return {};
@@ -365,7 +389,7 @@ export async function signOutApiKeyAccount(
     } catch {
       // The vault entry is already revoked. Keep the existing config available for repair.
     }
-    return { warning: signOutWarning };
+    return { warning: unverifiable ? unverifiableCleanupWarning : signOutWarning };
   });
 }
 
@@ -421,8 +445,9 @@ export async function applyEndpointAuth(account: AccountRef, env: Record<string,
   }
 }
 
-export async function apiKeyProviderStatus(provider: import('../core/provider-auth.ts').ProviderId, id: string, knownState?: ApiKeyAccountState): Promise<import('../core/provider-auth.ts').ProviderStatus> {
-  const state = knownState ?? (await readRecord(provider, id))?.state ?? 'signed-out';
+export async function apiKeyProviderStatus(account: AccountIdentity & { provider: ProviderId }, knownState?: ApiKeyAccountState): Promise<ProviderStatus> {
+  const { provider, id } = account;
+  const state = knownState ?? await apiKeyAccountState(account);
   if (state === 'connected') return { provider, profileId: id, status: 'connected' };
   const hint = state === 'no-credit' ? 'The endpoint is out of credit.'
     : state === 'key-rejected' ? 'The endpoint rejected the API key.'

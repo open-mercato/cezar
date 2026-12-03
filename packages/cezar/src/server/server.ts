@@ -2849,7 +2849,7 @@ export function createAppParts(deps: ServerDeps) {
       // `JSON.stringify` drops it, which is exactly the drift `contract-parity` catches (AGENTS.md
       // names this as one of the two recurring mismatches).
       ...(apiKey ? {
-        apiKey, endpointModels: apiKey.models, status: await apiKeyProviderStatus(profile.provider, profile.id, apiKey.state),
+        apiKey, endpointModels: apiKey.models, status: await apiKeyProviderStatus(profile, apiKey.state),
       } : (() => {
         const cached = profile.isDefault
           ? providerAuth.peekStatus()?.providers.find((row) => row.provider === profile.provider)
@@ -3239,17 +3239,24 @@ export function createAppParts(deps: ServerDeps) {
           if (conflict !== null) return c.json({ error: conflict }, 409);
         }
 
+        const accountChanged = new Error('The account changed. Try again.');
         let updated: AgentAccount | undefined;
         try {
           await mergeWriteAgentAccounts((store) => {
             const entry = store.accounts.find((a) => a.id === id);
             if (!entry) return; // lost a race with a concurrent delete — answered below
+            if ((entry.apiKeyAccount && configDir !== undefined) || entry.provider !== current.provider
+              || entry.addedAt !== current.addedAt || entry.configDir !== current.configDir
+              || entry.apiKeyAccount !== current.apiKeyAccount || entry.apiKeyIncarnation !== current.apiKeyIncarnation) {
+              throw accountChanged;
+            }
             // Mutated in place so `.passthrough()` keys on the row survive.
             if (label !== undefined) entry.label = label.trim() || entry.id;
             if (configDir !== undefined) entry.configDir = configDir;
             updated = entry;
           });
         } catch (err) {
+          if (err === accountChanged) return c.json({ error: accountChanged.message }, 409);
           return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
         }
         if (!updated) return c.json({ error: `unknown account: ${id}` }, 404);
@@ -3302,30 +3309,25 @@ export function createAppParts(deps: ServerDeps) {
           }
           return c.json({ status: row ?? { provider: account.provider, status: 'unknown' as const } });
         }
+        if (account.apiKeyAccount) {
+          const provider = apiKeyProviderSchema.parse(account.provider);
+          const accountStatus = () => apiKeyProviderStatus(account);
+          if (recheck) {
+            const problem = await recheckApiKeyAccount({ ...account, provider }).catch(() => 'check-failed' as const);
+            if (problem === 'no-models') {
+              return c.json({ status: await accountStatus(), inferenceRequired: true as const }, 200);
+            } else if (problem && problem !== 'no-credit' && problem !== 'invalid-key') {
+              return c.json({ error: 'Could not refresh the endpoint’s model list.' }, 409);
+            }
+          }
+          return c.json({ status: await accountStatus() });
+        }
         // "Check again" re-probes THIS account only — the other accounts' warm answers are not
         // invalidated by asking about this one. Only `recheck` (the pane's button) may lift a dead
         // login; New task's verify-before-refuse re-probes with `refresh` alone (telemetry 9e4a95db).
         if (refresh) providerAuth.forgetProfileStatus(account.provider, account.id);
         const hadIncident = recheck && providerAuth.peekProfileStatus(account.provider, account.id)?.authFailureId !== undefined;
         if (recheck) providerAuth.recheckProfileAuthFailure(account.provider, account.id);
-        if (account.apiKeyAccount) {
-          const provider = apiKeyProviderSchema.parse(account.provider);
-          const accountStatus = async () => apiKeyProviderStatus(provider, account.id, await apiKeyAccountState(account));
-          if (recheck) {
-            const problem = await recheckApiKeyAccount({ ...account, provider }).catch(() => 'check-failed' as const);
-            if (problem === 'no-models') {
-              return c.json({ status: await accountStatus(), inferenceRequired: true as const }, 200);
-            } else if (!problem) {
-              providerAuth.forgetProfile(provider, account.id);
-              if ((await accountStatus()).status === 'connected' && await blockedOnAccount(provider, account.id)) {
-                void loginSessions.accountConnected(provider, account.id);
-              }
-            } else if (problem !== 'no-credit' && problem !== 'invalid-key') {
-              return c.json({ error: 'Could not verify the API key with the endpoint.' }, 409);
-            }
-          }
-          return c.json({ status: await accountStatus() });
-        }
         const status = await providerAuth.profileStatus(account.provider, {
           id: account.id,
           configDir: account.path,

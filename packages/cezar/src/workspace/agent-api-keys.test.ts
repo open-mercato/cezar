@@ -2,11 +2,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import lockfile from 'proper-lockfile';
 import { parse } from 'smol-toml';
 import { ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE } from '../core/api-key-endpoint.ts';
 import { mergeWriteAgentAccounts } from './agent-accounts.ts';
 import * as keyVault from './agent-api-keys.ts';
 import * as config from './config.ts';
+import { SecretStore } from './secrets.ts';
 
 const endpoint = 'https://gateway.example.test/v1';
 const key = 'fixture-original-key';
@@ -139,6 +141,24 @@ describe('API-key vault lifecycle', () => {
     expect(env).toEqual({ [ENDPOINT_STATE]: 'signed-out' });
   });
 
+  it('reads and launches a bound credential when the vault directory is read-only', async () => {
+    const current = {
+      ...account(), provider: 'codex' as const, addedAt: '2026-11-29T12:00:00Z',
+      apiKeyIncarnation: '5eb4a489-0fde-4916-9791-ecf20f493511',
+    };
+    await mergeWriteAgentAccounts((store) => {
+      store.accounts.push({ ...current, configDir: path, label: 'Work', apiKeyAccount: true });
+    });
+    await keyVault.saveApiKeyAccount(current, { endpoint, key }, { ...created, models: [model] });
+    const lock = vi.spyOn(lockfile, 'lock').mockRejectedValue(Object.assign(new Error('Read-only vault'), { code: 'EROFS' }));
+    await expect(keyVault.apiKeyAccountInfo(current)).resolves.toMatchObject({ endpoint, state: 'connected' });
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(current, env);
+    expect(env[ENDPOINT_KEY]).toBe(key);
+    expect(lock).not.toHaveBeenCalled();
+    await expect(keyVault.apiKeyAccountState({ ...current, path: join(home, 'elsewhere') })).resolves.toBe('signed-out');
+  });
+
   it.each(['legacy probe', 'profile model', 'only cached model'] as const)('scrubs old key echoes before selecting a replacement model (%s)', async (source) => {
     await seedLegacyMetadata();
     const stored = JSON.parse(await record());
@@ -169,6 +189,45 @@ describe('API-key vault lifecycle', () => {
     expect(await keyVault.apiKeyAccountInfo(account('claude'))).toEqual({ endpoint: '', models: [model], state: 'signed-out' });
     await expect(keyVault.signOutApiKeyAccount(account('claude'))).resolves.toEqual({});
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ env: { UNRELATED: 'keep' } });
+  });
+
+  it.each([true, false])('revokes safely with an unavailable legacy vault key (can clean up now: %s)', async (cleanupConfig) => {
+    const claude = account('claude');
+    const address = `https://gateway.example.test/${legacyShortKey}`;
+    const file = join(path, 'settings.json');
+    await keyVault.saveApiKeyAccount(claude, { endpoint: 'https://gateway.example.test', key: legacyShortKey },
+      { ...created, endpoint: 'https://gateway.example.test', models: [model] });
+    const stored = JSON.parse(await record('claude'));
+    delete stored.metadataVerified;
+    await writeFile(recordFile('claude'), JSON.stringify({ ...stored, endpoint: address }));
+    const oldConfig = JSON.stringify({ env: { ANTHROPIC_BASE_URL: address, UNRELATED: 'keep' } });
+    await writeFile(file, oldConfig);
+    const unavailable = new Error('Vault master key unavailable');
+    const open = vi.spyOn(SecretStore.prototype, 'openManaged').mockRejectedValue(unavailable);
+    const seal = vi.spyOn(SecretStore.prototype, 'sealManaged').mockRejectedValue(unavailable);
+    const signOut = await keyVault.signOutApiKeyAccount(claude, { cleanupConfig });
+    const cleanConfig = JSON.stringify({ env: { UNRELATED: 'keep' } });
+    expect(signOut).toEqual(cleanupConfig ? {} : { warning: expect.any(String) });
+    expect(JSON.parse(await record('claude'))).toEqual({
+      endpoint: '', models: [], revision: expect.any(String), auth: 'bearer', state: 'signed-out',
+      metadataVerified: true, ...(cleanupConfig ? {} : { cleanupPending: true }),
+    });
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(claude, env);
+    expect(env).toEqual({ [ENDPOINT_STATE]: 'signed-out' });
+    open.mockRestore();
+    seal.mockRestore();
+
+    if (cleanupConfig) {
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(JSON.parse(cleanConfig));
+      return;
+    }
+    await expect(keyVault.signOutApiKeyAccount(claude)).resolves.toHaveProperty('warning');
+    expect(await readFile(file, 'utf8')).toBe(oldConfig);
+    await writeFile(file, cleanConfig);
+    await expect(keyVault.signOutApiKeyAccount(claude)).resolves.toEqual({});
+    expect(await readFile(file, 'utf8')).toBe(cleanConfig);
+    expect(JSON.parse(await record('claude'))).not.toHaveProperty('cleanupPending');
   });
 
   it('keeps old credential echoes out of account metadata and launch arguments', async () => {
@@ -202,6 +261,22 @@ describe('API-key vault lifecycle', () => {
     await expect(keyVault.recheckApiKeyAccount(account())).resolves.toBe('no-credit');
     expect(await record()).toBe(before);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a connected gateway’s public catalog without changing its launch credentials', async () => {
+    const launch = await seed('claude');
+    const before = JSON.parse(await record('claude'));
+    const newModel = 'vendor/newly-listed-model';
+    const send = vi.fn<typeof fetch>(async (_url, init) => new Headers(init?.headers).get('x-api-key') === key
+      ? Response.json({ data: [{ id: newModel }] })
+      : new Response(null, { status: 401 }));
+    vi.stubGlobal('fetch', send);
+    await expect(keyVault.recheckApiKeyAccount({ ...account('claude'), provider: 'claude' })).resolves.toBeUndefined();
+    expect(JSON.parse(await record('claude'))).toEqual({ ...before, models: [newModel] });
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(account('claude'), env);
+    expect(env).toEqual(launch);
+    expect(send.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
   });
 
   it('does not drop a credit hold when a late session also reports an auth failure', async () => {
