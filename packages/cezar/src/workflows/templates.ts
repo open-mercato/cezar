@@ -12,16 +12,20 @@ import type { WorkflowDef } from './types.ts';
  *
  * Kept deliberately generic: every agent node leaves the runner to the task's own choice, and the
  * `Run tests` check runs the tests the agent says are related to its change (`RELATED_TESTS_COMMAND`),
- * falling back to `npm test`, the one command most repos answer.
+ * else the tests related to the diff, and the whole suite only when the project has no such mapping.
+ * A repository that wants the whole suite every time saves its own copy with `command: npm test`.
  */
 
 /**
  * The implement agent knows the repo's runner and which tests its change touches; cezar does not.
  * It records that command in `$CEZ_TEST_COMMAND_FILE`, and the check re-runs it for an exit code
- * of its own. No record (or only blanks and comments), the whole suite. The record is trusted
- * input: an agent can narrow it or neuter it, just as it could edit the tests, so the check
- * prints it first and `implement-review-pr`'s gate shows it (`recordedTests`). cezar clears it at
- * every agent round (`clearTestCommandRecord`), so a stale narrow command never outlives its round.
+ * of its own. The record is trusted input: an agent can narrow it or neuter it, just as it could
+ * edit the tests, so the check prints it first and `implement-review-pr`'s gate shows it
+ * (`recordedTests`). cezar clears it at every agent round (`clearTestCommandRecord`), so a stale
+ * narrow command never outlives its round.
+ * No record: when `npm test` is vitest or jest and the fork point (`$CEZ_BASE`) resolves, the tests
+ * related to the diff since it (`--changed` / `--changedSince`); otherwise the whole suite, queued
+ * behind `cez heavy` so parallel tasks of one repo never run it at once (`heavy-cli.ts`).
  * Sourced in a subshell of the outer `bash -lc`, so profile functions such as nvm are there and the
  * profile is loaded once, never under errexit; `-eo pipefail` then makes a failing line or a failing
  * stage of `… | tail` fail the check.
@@ -31,18 +35,27 @@ export const RELATED_TESTS_COMMAND =
   'if [ -n "$f" ] && [ -f "$f" ] && grep -qvE \'^[[:space:]]*(#.*)?$\' "$f"; then ' +
   'echo "Related-tests command recorded by the agent ($f):"; sed \'s/^/  | /\' "$f"; echo; ' +
   '( set -eo pipefail; . "$f" ); ' +
-  'else echo \'No related-tests command recorded in $CEZ_TEST_COMMAND_FILE: running the whole suite (npm test).\'; npm test; fi';
+  'else echo \'No related-tests command recorded in $CEZ_TEST_COMMAND_FILE.\'; ' +
+  'b="${CEZ_BASE:-}"; mb=""; ' +
+  'if [ -n "$b" ]; then mb="$(git merge-base HEAD "origin/$b" 2>/dev/null || git merge-base HEAD "$b" 2>/dev/null || true)"; fi; ' +
+  't="$(grep -E \'"test"[[:space:]]*:\' package.json 2>/dev/null || true)"; ' +
+  'if [ -n "$mb" ] && printf %s "$t" | grep -q vitest; then ' +
+  'echo "Running the tests related to the diff since $mb (vitest --changed)."; npm test -- --changed "$mb" --passWithNoTests; ' +
+  'elif [ -n "$mb" ] && printf %s "$t" | grep -q jest; then ' +
+  'echo "Running the tests related to the diff since $mb (jest --changedSince)."; npm test -- --changedSince="$mb" --passWithNoTests; ' +
+  'else echo \'No related-tests mapping for this project: running the whole suite (npm test).\'; ' +
+  'if [ -n "${CEZ_BIN:-}" ]; then node "$CEZ_BIN" heavy test -- npm test; else npm test; fi; fi; fi';
 
 export const RECORD_TESTS_PROMPT =
   'Run only the tests related to your change. When you are done, write the shell command that runs them ' +
   '(for example `npm test -- path/to/changed.test.ts`) to the file named by $CEZ_TEST_COMMAND_FILE, one command per ' +
   'line, without `&&` or `||` chains; the next step re-runs it to verify your work, and shows it to the reviewer. ' +
-  'cezar empties that file at the start of every agent round, so write it each time. Leave it absent only when the ' +
-  'whole suite is the right check.';
+  'cezar empties that file at the start of every agent round, so write it each time. Left absent, the check runs ' +
+  'the tests related to the diff, or the whole suite when the project has no way to find them.';
 
 const IMPLEMENT_PROMPT = `{{task}}\n\n${RECORD_TESTS_PROMPT}`;
 const UPDATE_TESTS_NOTE =
-  ' cezar emptied $CEZ_TEST_COMMAND_FILE for this round: write the related-tests command there again, or leave it absent to run the whole suite.';
+  ' cezar emptied $CEZ_TEST_COMMAND_FILE for this round: write the related-tests command there again, or leave it absent to run the tests related to the diff.';
 
 function builtIn(name: string, description: string, graph: WorkflowGraph): WorkflowDef {
   const issues = graphIssues(graph);
@@ -112,7 +125,7 @@ export const IMPLEMENT_REVIEW_PR = builtIn(
         session: { continue: 'implement' },
         prompt: 'The reviewer asked for changes:\n\n{{nodes.review.summary}}\n\nMake them.' + UPDATE_TESTS_NOTE,
       },
-      { id: 'gate', type: 'gate.human', name: 'Your review', message: 'Review verdict: {{nodes.review.verdict}}.\n\nRun tests ran the agent\'s related-tests command (blank: the whole suite ran):\n{{nodes.tests.recordedTests}}\n\nOpen a PR for “{{task}}”?' },
+      { id: 'gate', type: 'gate.human', name: 'Your review', message: 'Review verdict: {{nodes.review.verdict}}.\n\nRun tests ran the agent\'s related-tests command (blank: the tests related to the diff ran, or the whole suite where the project has no mapping):\n{{nodes.tests.recordedTests}}\n\nOpen a PR for “{{task}}”?' },
       { id: 'pr', type: 'github.draft-pr', name: 'Draft PR' },
       { id: 'done', type: 'end', name: 'PR opened', status: 'success' },
       { id: 'stopped', type: 'end', name: 'Stopped', status: 'failed' },

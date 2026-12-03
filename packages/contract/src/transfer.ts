@@ -137,6 +137,7 @@ export const bundleWorkspaceSchema = z
     systemPrompt: jsonValue.optional(),
     /** Rides with the global instructions it shapes. Absent in an older bundle: the target keeps its own. */
     responseStyle: jsonValue.optional(),
+    workStyle: jsonValue.optional(),
     modelsLocked: jsonValue.optional(),
     orgSkillsRepos: jsonValue.optional(),
     skillsAutoUpdate: jsonValue.optional(),

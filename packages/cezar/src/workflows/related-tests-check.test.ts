@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,7 +63,8 @@ describe('built-in related-tests check', () => {
 
   it('names the variable, not an empty path, when it falls back', async () => {
     const { output } = await runCheck({});
-    expect(output).toContain('No related-tests command recorded in $CEZ_TEST_COMMAND_FILE: running the whole suite (npm test).');
+    expect(output).toContain('No related-tests command recorded in $CEZ_TEST_COMMAND_FILE.');
+    expect(output).toContain('No related-tests mapping for this project: running the whole suite (npm test).');
   }, 20_000);
 
   it.each([
@@ -76,6 +78,43 @@ describe('built-in related-tests check', () => {
     expect(code).toBe(0);
     expect(output).toContain('WHOLE-SUITE');
   }, 20_000);
+
+  describe('with no record, in a git repo forked from main', () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe', encoding: 'utf8' }).trim();
+    const repoWith = (test: string) => {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', private: true, scripts: { test } }));
+      git('init', '-q', '-b', 'main');
+      git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'base');
+      const base = git('rev-parse', 'HEAD');
+      git('checkout', '-q', '-b', 'task');
+      git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'work');
+      return base;
+    };
+
+    it('runs only the tests vitest relates to the diff since the fork point', async () => {
+      const base = repoWith('echo vitest-run');
+      const { code, output } = await runCheck({ CEZ_BASE: 'main' });
+      expect(code).toBe(0);
+      expect(output).toContain(`vitest-run --changed ${base} --passWithNoTests`);
+      expect(output).not.toContain('whole suite');
+    }, 20_000);
+
+    it('uses jest --changedSince for a jest project', async () => {
+      const base = repoWith('echo jest-run');
+      const { output } = await runCheck({ CEZ_BASE: 'main' });
+      expect(output).toContain(`jest-run --changedSince=${base} --passWithNoTests`);
+    }, 20_000);
+
+    it('runs the whole suite for a runner it cannot map, or without a fork point', async () => {
+      repoWith('echo WHOLE-SUITE');
+      expect((await runCheck({ CEZ_BASE: 'main' })).output).toContain('WHOLE-SUITE');
+      rmSync(join(dir, '.git'), { recursive: true, force: true });
+      repoWith('echo vitest-WHOLE-SUITE');
+      const { output } = await runCheck({});
+      expect(output).toContain('running the whole suite');
+      expect(output).not.toContain('--changed');
+    }, 20_000);
+  });
 
   it('is what both implement templates check with, and their agents are told to record the command', () => {
     for (const [workflow, agents] of [[IMPLEMENT_AND_VERIFY, ['implement', 'fix']], [IMPLEMENT_REVIEW_PR, ['implement', 'fix', 'address']]] as const) {

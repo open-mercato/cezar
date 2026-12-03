@@ -273,6 +273,8 @@ export const workspaceConfigSchema = z
     systemPrompt: z.string().trim().min(1).max(20_000).optional().catch(undefined),
     /** Response style for every agent (`core/global-instructions.ts`); absent = `short`. */
     responseStyle: z.enum(['short', 'native']).optional().catch(undefined),
+    /** Work style for every agent (`core/global-instructions.ts`); absent = `lean`. */
+    workStyle: z.enum(['lean', 'native']).optional().catch(undefined),
     /** A custom phone relay, from Settings. Absent means the default, so a new default reaches
      *  whoever never chose. `CEZ_RELAY_URL` wins over it. Checked where it is
      *  read (`resolveRelayAddress`), not here, so a form a newer cezar accepts survives this one. */

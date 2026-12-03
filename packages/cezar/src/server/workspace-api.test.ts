@@ -99,6 +99,7 @@ describe('the workspace settings API (step 2.7)', () => {
       orgSkillsRepos: [],
       systemPrompt: null,
       responseStyle: 'short',
+      workStyle: 'lean',
       composerDefaults: {
         autonomous: null,
         worktree: null,
@@ -311,6 +312,7 @@ describe('the workspace settings API (step 2.7)', () => {
       orgSkillsRepos: [],
       systemPrompt: null,
       responseStyle: 'short',
+      workStyle: 'lean',
       composerDefaults: {
         autonomous: null,
         worktree: null,

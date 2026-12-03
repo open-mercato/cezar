@@ -4,7 +4,7 @@ import { useId, useRef, useState, type KeyboardEvent } from 'react'
 
 import { putWorkspaceConfig } from '@/api/client'
 import { useWorkspaceConfig, workspaceQueryKeys } from '@/api/queries'
-import type { ResponseStyle, SetWorkspaceConfigInput, WorkspaceConfigResponse } from '@open-mercato/cezar-api-client'
+import type { ResponseStyle, SetWorkspaceConfigInput, WorkStyle, WorkspaceConfigResponse } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
@@ -15,9 +15,20 @@ import { FormRow, SettingsCard, isCommitKey, useSavedFlash } from './form-row'
 /** Mirrors `systemPrompt` in src/workspace/config.ts. */
 const GLOBAL_PROMPT_MAX = 20_000
 
-const RESPONSE_STYLES: Array<{ value: ResponseStyle; label: string; description: string }> = [
+type StyleOption<T extends string> = { value: T; label: string; description: string }
+
+const RESPONSE_STYLES: Array<StyleOption<ResponseStyle>> = [
   { value: 'short', label: 'Short', description: 'To the point; agents elaborate only when you ask.' },
   { value: 'native', label: "Agent's native", description: 'cezar leaves response length to the agent.' },
+]
+
+const WORK_STYLES: Array<StyleOption<WorkStyle>> = [
+  {
+    value: 'lean',
+    label: 'Lean (default)',
+    description: 'Related tests and scoped type checks only, headless browsers, no leftover processes, nothing beyond the request.',
+  },
+  { value: 'native', label: "Agent's native", description: 'cezar adds no work rules; the agent and the repository decide.' },
 ]
 
 /**
@@ -65,6 +76,16 @@ function GlobalInstructionsForm({ config }: { config: WorkspaceConfigResponse })
     onError: (error: Error) => toast(error.message, { tone: 'danger' }),
   })
   const style = saveStyle.isPending ? saveStyle.variables : config.responseStyle
+  const [workSaved, flashWork] = useSavedFlash()
+  const saveWork = useMutation({
+    mutationFn: (workStyle: WorkStyle) => putWorkspaceConfig({ workStyle }),
+    onSuccess: (result) => {
+      queryClient.setQueryData(workspaceQueryKeys.config, result)
+      flashWork()
+    },
+    onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+  })
+  const work = saveWork.isPending ? saveWork.variables : config.workStyle
 
   const stored = config.systemPrompt ?? ''
   const [prompt, setPrompt] = useState(stored)
@@ -119,10 +140,28 @@ function GlobalInstructionsForm({ config }: { config: WorkspaceConfigResponse })
         label="Response style"
         description="How much agents and managers write back to you. A change reaches running tasks from their next session."
       >
-        <ResponseStyleGroup
+        <StyleGroup
+          label="Response style"
+          slot="response-style"
+          options={RESPONSE_STYLES}
           value={style}
           pending={saveStyle.isPending}
           onChange={(next) => saveStyle.mutate(next)}
+        />
+      </FormRow>
+      <FormRow
+        stacked
+        saved={workSaved}
+        label="Work style"
+        description="How much time and machine agents spend checking their work. Lean keeps parallel tasks from running whole test suites and type checks at once. Your global instructions still win. A change reaches running tasks from their next session."
+      >
+        <StyleGroup
+          label="Work style"
+          slot="work-style"
+          options={WORK_STYLES}
+          value={work}
+          pending={saveWork.isPending}
+          onChange={(next) => saveWork.mutate(next)}
         />
       </FormRow>
     </SettingsCard>
@@ -134,37 +173,43 @@ function GlobalInstructionsForm({ config }: { config: WorkspaceConfigResponse })
  * select (WAI-ARIA radio pattern). A save in flight ignores input rather than disabling the
  * buttons, which would drop keyboard focus.
  */
-function ResponseStyleGroup({
+function StyleGroup<T extends string>({
+  label,
+  slot,
+  options,
   value,
   pending,
   onChange,
 }: {
-  value: ResponseStyle | undefined
+  label: string
+  slot: string
+  options: Array<StyleOption<T>>
+  value: T | undefined
   pending: boolean
-  onChange: (value: ResponseStyle) => void
+  onChange: (value: T) => void
 }) {
   const id = useId()
   const refs = useRef<Array<HTMLButtonElement | null>>([])
-  const choose = (next: ResponseStyle) => {
+  const choose = (next: T) => {
     if (!pending && next !== value) onChange(next)
   }
   const onKeyDown = (event: KeyboardEvent, index: number) => {
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
     if (!step) return
     event.preventDefault()
-    const next = (index + step + RESPONSE_STYLES.length) % RESPONSE_STYLES.length
+    const next = (index + step + options.length) % options.length
     refs.current[next]?.focus()
-    choose(RESPONSE_STYLES[next]!.value)
+    choose(options[next]!.value)
   }
   return (
     <div
       role="radiogroup"
-      aria-label="Response style"
+      aria-label={label}
       aria-busy={pending || undefined}
-      data-slot="response-style"
+      data-slot={slot}
       className="flex w-full flex-col gap-1.5"
     >
-      {RESPONSE_STYLES.map((option, index) => {
+      {options.map((option, index) => {
         const checked = option.value === value
         return (
           <button
@@ -187,7 +232,7 @@ function ResponseStyleGroup({
           >
             <span
               aria-hidden="true"
-              data-slot="response-style-indicator"
+              data-slot={`${slot}-indicator`}
               className={cn(
                 'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border',
                 checked ? 'border-foreground' : 'border-muted-foreground/60',

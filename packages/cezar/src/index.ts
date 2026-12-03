@@ -58,6 +58,7 @@ import { runTaskCommand } from './dispatch/task-cli.ts';
 import { runAutomationCommand } from './automations/automation-cli.ts';
 import { runManagerCommand } from './managers/manager-cli.ts';
 import { runHandoffCommand } from './handoff-cli.ts';
+import { runHeavyCommand } from './heavy-cli.ts';
 import { apiOrigin } from './api-origin.ts';
 import { pickStartupPort } from './startup-port.ts';
 import { runTelemetryCommand } from './telemetry-cli.ts';
@@ -95,6 +96,7 @@ Usage:
   cezar automation <add|create|check|run|list|…>  create and manage automations (GitHub polls, schedules) on a running cockpit
   cezar manager <status|tasks|merge|…>  the tools a manager's agent calls on a running cockpit (needs CEZ_MANAGER_ID)
   cezar handoff <log|resume>  update a running task's handoff file (CEZ_HANDOFF_FILE)
+  cezar heavy <test|typecheck> -- <cmd>  run a full test suite or type check one at a time per repository
   cezar runs list           list a running cockpit's tasks from a shell (CEZ_API_URL=http://127.0.0.1:4321)
   cezar worktrees <list|reclaim|prune|remove>  task worktrees on disk: sizes, reclaim idle ones
                             (reclaim [--older-than 7d] [--all-inactive] [--dry-run] · remove <runId> ·
@@ -191,6 +193,11 @@ async function main(): Promise<void> {
   // `cez handoff …`: an agent's own handoff file (CEZ_HANDOFF_FILE), no server involved.
   if (process.argv[2] === 'handoff') {
     process.exitCode = await runHandoffCommand(process.argv.slice(3));
+    return;
+  }
+  // `cez heavy …`: one full test run / type check per repository at a time, machine-wide. No server.
+  if (process.argv[2] === 'heavy') {
+    process.exitCode = await runHeavyCommand(process.argv.slice(3));
     return;
   }
   // `cez versions prune` has its own flags (--keep, --dry-run, --backups); no server, no repo.

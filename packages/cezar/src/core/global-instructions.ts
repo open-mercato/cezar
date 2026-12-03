@@ -78,6 +78,39 @@ export function withResponseStyle(systemPrompt: string | undefined, style: Respo
   return systemPrompt?.trim() ? `${systemPrompt}\n\n---\n\n${SHORT_RESPONSE_INSTRUCTION}` : SHORT_RESPONSE_INSTRUCTION;
 }
 
+/** Settings → Global instructions → Work style. `lean` (the default) asks every agent to spend only
+ *  the time and machine it needs; `native` leaves that to the agent and the repository. */
+export type WorkStyle = 'lean' | 'native';
+export const DEFAULT_WORK_STYLE: WorkStyle = 'lean';
+
+export const WORK_STYLE_HEADING = '## Lean work (cezar setting: lean)';
+export const LEAN_WORK_INSTRUCTION = `${WORK_STYLE_HEADING}
+
+Several tasks share this machine, so spend only the time and resources the change needs:
+- Run only the checks related to your change: the test files that cover it, by path (for example \`npm test -- path/to/changed.test.ts\`), and a type check scoped to the package or project you changed.
+- Never run the whole test suite, a whole-repository type check or a watch mode (\`--watch\`, \`dev\`, \`serve\`) unless the task asks for it. When you must run a full suite or full type check, run it through \`node "$CEZ_BIN" heavy test -- <command>\` or \`node "$CEZ_BIN" heavy typecheck -- <command>\`: it waits while another task in this repository runs one.
+- Browser QA runs headless only; never open a visible browser window or tab.
+- Before you finish, stop every process you started (dev servers, watchers, browsers) by its pid.
+- Do what the request asks and no more: no unrequested refactors, extra features or reports.
+
+These defaults bind every subagent or child task you start too. The user's global rules and an explicit request in the task take precedence over this.`;
+
+/** The saved work style, `lean` when unset or unreadable. Sync and fail-open, like `readGlobalInstructions`. */
+export function readWorkStyle(path: string = workspaceConfigPath()): WorkStyle {
+  try {
+    const value: unknown = (JSON.parse(readFileSync(path, 'utf8')) as { workStyle?: unknown }).workStyle;
+    return value === 'native' ? 'native' : DEFAULT_WORK_STYLE;
+  } catch {
+    return DEFAULT_WORK_STYLE;
+  }
+}
+
+/** `systemPrompt` with the lean-work block appended when the style is `lean`, once. */
+export function withWorkStyle(systemPrompt: string | undefined, style: WorkStyle): string | undefined {
+  if (style !== 'lean' || systemPrompt?.includes(WORK_STYLE_HEADING)) return systemPrompt;
+  return systemPrompt?.trim() ? `${systemPrompt}\n\n---\n\n${LEAN_WORK_INSTRUCTION}` : LEAN_WORK_INSTRUCTION;
+}
+
 /** `systemPrompt` with the global instructions FIRST, unless a composed block is already there. */
 export function withGlobalInstructions(
   systemPrompt: string | undefined,
@@ -91,16 +124,18 @@ export function withGlobalInstructions(
 }
 
 /** A spec as `createRunner` hands it on: instructed, unless it opted out (`globalInstructions: false`);
- *  `'format-bound'` for a helper whose answer is parsed, which never gets the response style. */
+ *  `'format-bound'` for a helper whose answer is parsed, which never gets the response or work style. */
 export function instructSpec(
   spec: AgentRunSpec,
   read: () => string | undefined = readGlobalInstructions,
   readStyle: () => ResponseStyle = readResponseStyle,
+  readWork: () => WorkStyle = readWorkStyle,
 ): AgentRunSpec {
   if (spec.globalInstructions === false) return spec;
   const formatBound = spec.globalInstructions === 'format-bound';
   const heading = formatBound ? FORMAT_BOUND_GLOBAL_HEADING : GLOBAL_INSTRUCTIONS_HEADING;
   const instructed = withGlobalInstructions(spec.systemPrompt, read(), heading);
-  const systemPrompt = formatBound ? instructed : withResponseStyle(instructed, readStyle());
+  // Lean work before the response style, which stays last.
+  const systemPrompt = formatBound ? instructed : withResponseStyle(withWorkStyle(instructed, readWork()), readStyle());
   return systemPrompt === spec.systemPrompt ? spec : { ...spec, systemPrompt };
 }
