@@ -846,6 +846,7 @@ export function summarizeGoal(
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   context?: GoalPrContext,
   routine?: GoalRoutineProjection,
+  workspaceDecisions?: ReturnType<typeof openGoalDecisions>,
 ): GoalSummary {
   let activeTaskCount = 0;
   let waitingTaskCount = 0;
@@ -868,7 +869,7 @@ export function summarizeGoal(
   const mergeStyle = effectiveMergeProposals(manager, goal);
   const attention = goal.status === 'done' ? undefined : projectGoalAttention(
     goal, refs, runsByProject, context, manager.inactive ? [] : openGoalDecisions(goalsStore.allMessages(manager.id, goal.id), mergeStyle),
-    routine,
+    routine, workspaceDecisions && !manager.inactive ? { decisions: workspaceDecisions, mergeStyle, projects: manager.projects } : undefined,
   );
   const landed = withLandedChecklist(goal, runsByProject, context);
   const itemWork = goalItemWork(landed, runsByProject, context);

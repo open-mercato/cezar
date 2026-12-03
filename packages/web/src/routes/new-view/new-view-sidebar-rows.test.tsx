@@ -8,9 +8,23 @@ import { SUB_ROW_SIZE } from './sidebar-density'
 
 afterEach(cleanup)
 
-const goal: ShellGoal = { id: 'g1', title: 'Ship the widget', kind: 'one-off', done: false, attentionReason: null, unread: false }
+const goal: ShellGoal = { id: 'g1', title: 'Ship the widget', kind: 'one-off', done: false, hasOpenCard: false, attentionReason: null, unread: false }
 
 describe('sidebar goal rows', () => {
+  it('shows a quiet, accessible dot for a ready PR and emphasizes only the open card', () => {
+    const row = (hasOpenCard: boolean, attentionReason: string) => (
+      <MemoryRouter><GoalRow goal={{ ...goal, hasOpenCard, attentionReason }} workspaceId="w1" to="/goal" current={false} dense={false} /></MemoryRouter>
+    )
+    const { container, rerender } = render(row(false, 'PR #16 ready to merge'))
+    const link = container.querySelector<HTMLAnchorElement>('[data-slot="new-view-goal"]')!
+    expect(link.className).not.toContain('font-[650]')
+    expect(link.getAttribute('aria-description')).toBe('PR #16 ready to merge')
+    expect(link.querySelector('[data-slot="goal-attention"]')).not.toBeNull()
+    rerender(row(true, '1 question'))
+    expect(link.className).toContain('font-[650]')
+    expect(link.getAttribute('aria-description')).toBe('1 question')
+  })
+
   it('makes the whole goal row one link that holds the icon', () => {
     const { container } = render(<MemoryRouter><GoalRow goal={goal} workspaceId="w1" to="/goal" current={false} dense={false} /></MemoryRouter>)
     const link = container.querySelector<HTMLAnchorElement>('a[data-slot="new-view-goal"]')!

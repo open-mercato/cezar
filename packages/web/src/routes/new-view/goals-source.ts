@@ -3,7 +3,7 @@ import { useMemo } from 'react'
 import { useGoals } from '@/api/goals'
 import type { GoalColor } from '@open-mercato/cezar-api-client'
 
-import { goalAttentionReason, useWorkspaceGoalActions } from './goal-attention'
+import { goalSidebarAttention, useWorkspaceGoalActions } from './goal-attention'
 
 /**
  * What the shell needs to know about a workspace's goals: the sidebar's list and the goal header.
@@ -17,6 +17,7 @@ export interface ShellGoal {
   /** The goal icon's tint; absent is the default. */
   color?: GoalColor | undefined
   done: boolean
+  hasOpenCard: boolean
   attentionReason: string | null
   unread: boolean
 }
@@ -40,10 +41,10 @@ export function useWorkspaceGoals(workspaceId: string | null, showAttention = fa
         kind: goal.kind === 'ongoing' ? 'recurring' : 'one-off',
         ...(goal.color ? { color: goal.color } : {}),
         done: goal.status === 'done',
-        attentionReason: goalAttentionReason(actions.get(goal.id) ?? []),
+        ...goalSidebarAttention(showAttention ? goal.attention : undefined, actions.get(goal.id) ?? []),
         unread: goal.attention?.unread ?? false,
       })),
     }),
-    [actions, data],
+    [actions, data, showAttention],
   )
 }

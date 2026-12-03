@@ -2216,8 +2216,9 @@ export class ManagerEngine {
         this.armResume(id, resetAt, base.id, chat);
         return 'limited';
       }
-    } else if (resetAt) {
-      return 'limited';
+    } else {
+      this.closeMarked(id, judgement.closes, final.id, goalId);
+      if (resetAt) return 'limited';
     }
     const body = alertBody(judgement);
     // `alert` gates on the Classic chat's read state; a goal thread's seq is its own counter.
@@ -2622,16 +2623,19 @@ export class ManagerEngine {
     this.askChanged(id, written, false);
   }
 
-  private closeMarked(id: string, closes: AskCloseMarker[], except?: string): void {
+  private closeMarked(id: string, closes: AskCloseMarker[], except?: string, goalId?: string): void {
     for (const marker of closes) {
-      const matches = this.deps.store.messages(id).filter(openAsk)
+      const messages = goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : this.deps.store.messages(id);
+      const matches = messages.filter(openAsk)
         .filter((message) => message.id !== except && !message.workRouting && closeMarkerMatches(message.ask, marker.id));
       if (matches.length === 0) {
         this.addNote(id, `CEZ:ASK-CLOSE ${marker.id}: none of your open questions has that id, so nothing closed.`);
         continue;
       }
       for (const message of matches) {
-        this.closeCard(id, message, { reason: 'retracted', at: this.iso(), ...(marker.reason ? { detail: marker.reason } : {}) });
+        const closed: QuestionClosed = { reason: 'retracted', at: this.iso(), ...(marker.reason ? { detail: marker.reason.slice(0, 300) } : {}) };
+        if (goalId) this.publishGoal(id, goalId, { ...message, askClosed: closed }, true);
+        else this.closeCard(id, message, closed);
       }
     }
   }

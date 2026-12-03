@@ -68,6 +68,7 @@ import {
 import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
 import { CHECKLIST_FIXER_REQUIRED } from '../dispatch/engine.ts';
 import { automaticChecklistItemTitle, canFixChecklistItem, detectFixedItems } from '../managers/goal-items.ts';
+import { openGoalDecisions } from '../managers/goal-attention.ts';
 import { goalRoutineReads } from '../managers/goal-routine-reads.ts';
 import { projectGoalRoutineWork } from '../managers/goal-routine-checklist.ts';
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
@@ -228,7 +229,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.turn === 'job')),
   ];
   const summarize = (manager: Manager, goal: Goal, sources: readonly ProjectRoutineSource[], runs = runsMapOf(sources)) =>
-    summarizeGoal(manager, goal, deps.goalsStore, runs, cachedGoalPrContext(projectRootsOf(sources)));
+    summarizeGoal(manager, goal, deps.goalsStore, runs, cachedGoalPrContext(projectRootsOf(sources)), undefined,
+      openGoalDecisions(deps.managerStore.messages(manager.id), 'card'));
   const sendReceipts = new MessageReceipts<GoalMessageResponse>();
   const reorg =
     deps.reorg ??
@@ -399,10 +401,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, roots, runsByProject, at, prContext)),
       );
       const routineMatches = routineReads.match(sources, runsByProject);
+      const decisions = openGoalDecisions(deps.managerStore.messages(manager.id), 'card');
       const goals = stored.map((goal) => {
         const match = routineMatches.get(goal.id);
         const routine = match && projectGoalRoutineWork(match.matches, match.input, runsByProject, prContext);
-        return summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine);
+        return summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine, decisions);
       });
       const body: GoalListResponse = { goals };
       return c.json(body);
@@ -444,7 +447,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         filterGoalId: goalId,
       });
       const routine = match && projectGoalRoutineWork(match.matches, match.input, runsByProject, prContext);
-      const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine);
+      const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine,
+        openGoalDecisions(deps.managerStore.messages(id), 'card'));
       const tasks = resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks);
       const checklistRemovals = readGoalItemRemovals(deps.goalsStore, id, goalId);
       const body: GoalDetailResponse = {
@@ -809,7 +813,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === 'done') return c.json({ error: 'a done goal has no open checklist to reorder' }, 409);
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);
-        const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs, prContext, routine) };
+        const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs, prContext, routine,
+          openGoalDecisions(deps.managerStore.messages(id), 'card')) };
         return c.json(body);
       },
     )

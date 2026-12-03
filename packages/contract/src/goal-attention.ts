@@ -15,4 +15,10 @@ export const goalAttentionSchema = z.object({
     kind: z.enum(['question', 'approval']),
     title: z.string(),
   })),
+  /** Open cards belonging to the goal chat, including live task relays. */
+  openCards: z.object({
+    questions: z.number().int().nonnegative(),
+    approvals: z.number().int().nonnegative(),
+    messageIds: z.array(z.string()).optional(),
+  }).optional(),
 });

@@ -858,9 +858,9 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           // the namer had rewritten stayed stale until the next tick, and the tick does not run
           // in a background tab, so coming back to one showed yesterday's rows until a reload.
           runsIndexRefresher.onEvent(parsed.event, parsed.project)
-          // A goal's task panel spans projects too: its goals re-read whichever project the run is in.
-          if (parsed.event.type === 'run' && parsed.project) noteGoalTaskChanged(queryClient, parsed.project, parsed.event.run.id)
           if (parsed.event.type === 'run' || parsed.event.type === 'run-deleted') {
+            // Goal task details and relayed cards span projects too.
+            if (parsed.project) noteGoalTaskChanged(queryClient, parsed.project, parsed.event.type === 'run-deleted' ? parsed.event.id : parsed.event.run.id)
             noteQuestionsMaybeChanged(queryClient)
             noteAttentionMaybeChanged(queryClient)
             stageDashboardRefresh()

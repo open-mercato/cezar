@@ -500,6 +500,8 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     let message = parsed.data.message
     const jobMessage = message.kind === 'assistant' && message.turn === 'job'
     const goalDecision = goalId && (message.kind === 'action' || (message.kind === 'assistant' && (message.ask || message.reviewPublishReceipt)))
+    const workspaceGoalDecision = !goalId && (message.kind === 'assistant' ? message.ask?.about?.some((ref) => 'task' in ref || 'pr' in ref)
+      : message.kind === 'action' && ['split', 'handoff', 'merge-pr'].includes(message.action.type))
     // A job's run is its assistant message (routines read model): its start and its end repaint Routines.
     if (jobMessage) {
       void queryClient.invalidateQueries({ queryKey: ['workspace', 'managers', managerId, 'routines'] })
@@ -510,7 +512,7 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     }
     const routineUpdate = message.kind === 'assistant' &&
       ((goalId && (message.jobStartedTasks || message.automationReport)) || message.reviewPublishReceipt)
-    if (goalDecision || routineUpdate || (goalId && message.kind === 'user' && message.checklistRemoval)) {
+    if (goalDecision || workspaceGoalDecision || routineUpdate || (goalId && message.kind === 'user' && message.checklistRemoval)) {
       applyGoalChange(queryClient, JSON.stringify({ managerId }))
     }
     if (message.kind === 'assistant') {
@@ -541,6 +543,7 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
   refreshInFlightManagerList(queryClient)
   const before = queryClient.getQueryData<ManagerListResponse>(managerKeys.list)?.managers.find((row) => row.id === id)
   queryClient.setQueryData<ManagerListResponse>(managerKeys.list, (list) => applyManagerChange(list, id, manager, deleted))
+  if (before && manager?.inactive !== before.inactive) applyGoalChange(queryClient, JSON.stringify({ managerId: id }))
   if (deleted) {
     queryClient.removeQueries({ queryKey: managerKeys.messages(id) })
     queryClient.removeQueries({ queryKey: managerKeys.approvals(id) })

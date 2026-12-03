@@ -584,8 +584,8 @@ export function applyGoalChange(client: QueryClient, data: string): void {
 export function noteGoalTaskChanged(client: QueryClient, projectId: string, runId: string): void {
   const same = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && ref.runId === runId
   // A checklist item's task (a dispatched child included) need not be in taskRefs; it ticks when that task lands.
-  const names = (goal: Pick<GoalSummary, 'taskRefs' | 'checklist'>) =>
-    goal.taskRefs.some(same) || (goal.checklist?.mine?.some((item) => same(item.task)) ?? false)
+  const names = (goal: Pick<GoalSummary, 'taskRefs' | 'checklist' | 'attention'>) =>
+    goal.taskRefs.some(same) || goal.checklist?.mine?.some((item) => same(item.task)) || goal.attention?.tasks.some(same)
   const keys: QueryKey[] = []
   for (const [key, data] of client.getQueriesData<GoalDetailResponse | GoalListResponse>({ queryKey: ['workspace', 'managers'] })) {
     if (key[3] !== 'goals' || !data) continue

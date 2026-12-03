@@ -1518,6 +1518,22 @@ describe('ManagerEngine', () => {
       ask: { questions: [{ header: 'Where', question: 'Move it?', options: [{ label: 'Here' }, { label: 'Docs' }] }] },
     });
 
+    it('withdraws a named question in its own goal chat and publishes the closure live', async () => {
+      const { goals, engine, id, goal, other } = await setup();
+      const card = askCard(goal.id, 'goal-question', 1);
+      goals.persistMessage(id, goal.id, card);
+      goals.persistMessage(id, other.id, card);
+      store.persistMessage(id, card);
+      backend.scripts.push(say('No decision needed.\nCEZ:ASK-CLOSE where the samples arrived'));
+      engine.sendGoalMessage(id, goal.id, 'Do we still need this?');
+      await settled(engine);
+      const closed = { ...card, askClosed: expect.objectContaining({ reason: 'retracted', detail: 'the samples arrived' }) };
+      expect(goals.message(id, goal.id, card.id)).toMatchObject(closed);
+      expect(goals.message(id, other.id, card.id)).toEqual(card);
+      expect(store.message(id, card.id)).toEqual(card);
+      expect(events).toContainEqual({ event: 'manager-message', data: { managerId: id, goalId: goal.id, message: closed } });
+    });
+
     it('in a turn on the user\'s goal message, --goal <other> and --no-goal are refused unless the user approved the move', async () => {
       const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
       goals.persistMessage(id, goal.id, { id: 'split-open', seq: 90, at, kind: 'action', status: 'pending', action: { type: 'split', goalId: goal.id, title: 'Docs', targetGoalId: other.id, text: 'docs' } });

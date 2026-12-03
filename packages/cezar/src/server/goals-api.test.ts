@@ -133,6 +133,33 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it('projects only open cards for the scoped chat in both goal reads', async () => {
+    const at = '2026-12-01T12:00:00.000Z';
+    const goal = goalsStore.create('m1', { title: 'Print a sample' }, at);
+    const other = goalsStore.create('m1', { title: 'Mix ink' }, at);
+    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'r1' }, at);
+    const approval: ManagerMessage = {
+      id: 'split', seq: 1, at, kind: 'action', status: 'pending', action: { type: 'split', goalId: goal.id, title: 'Sort the samples' },
+    };
+    managerStore.persistMessage('m1', approval);
+    const ask: ManagerMessage = {
+      id: 'stock', seq: 1, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
+      ask: { questions: [{ header: 'Stock', question: 'Which stock?', options: [{ label: 'Matte' }, { label: 'Gloss' }] }] },
+    };
+    goalsStore.persistMessage('m1', goal.id, ask);
+    const path = '/workspace/managers/m1/goals';
+    const list = async () => goalListResponseSchema.parse((await jsonReq(path)).body).goals;
+    const detail = async () => goalDetailResponseSchema.parse((await jsonReq(`${path}/${goal.id}`)).body).goal;
+
+    expect((await list()).find(({ id }) => id === goal.id)?.attention?.openCards).toEqual({ questions: 1, approvals: 1, messageIds: ['stock', 'split'] });
+    expect((await list()).find(({ id }) => id === other.id)?.attention?.openCards).toEqual({ questions: 0, approvals: 0, messageIds: [] });
+    expect((await detail()).attention?.openCards).toEqual({ questions: 1, approvals: 1, messageIds: ['stock', 'split'] });
+    expect((await jsonReq(`${path}/${goal.id}/messages`, { method: 'POST', body: { text: 'Matte', askId: ask.id } })).status).toBe(201);
+    managerStore.persistMessage('m1', { ...approval, status: 'dismissed' });
+    expect((await list()).find(({ id }) => id === goal.id)?.attention?.openCards).toEqual({ questions: 0, approvals: 0, messageIds: [] });
+    expect((await detail()).attention?.openCards).toEqual({ questions: 0, approvals: 0, messageIds: [] });
+  });
+
   it('accepts a user review approval and reads the confirmed receipt in the same transcript slot', async () => {
     const at = '2026-12-01T12:00:00.000Z';
     const goal = goalsStore.create('m1', { title: 'Review receipt' }, at);

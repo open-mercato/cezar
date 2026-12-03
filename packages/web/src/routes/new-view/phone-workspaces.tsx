@@ -19,8 +19,8 @@ import { doneGoalsPath, goalPath, NEW_VIEW_WELCOME, rememberedWorkspace, remembe
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, workspaceNeedsCount } from './sidebar-density'
 import { useWorkspaceMenu } from './workspace-merge-menu'
-import { goalAttentionReason, useWorkspaceGoalActions } from './goal-attention'
-import { GoalUnreadDot } from './goal-attention-dot'
+import { goalSidebarAttention, useWorkspaceGoalActions } from './goal-attention'
+import { GoalAttentionDot } from './goal-attention-dot'
 
 /** The row's time: the clock today, else the short date (prototype `.pgoal .tm`). */
 export function goalRowTime(iso: string, now = new Date()): string {
@@ -185,7 +185,7 @@ function OpenGoals({ workspaceId }: { workspaceId: string }) {
   return (
     <div id={phoneGoalsId(workspaceId)} data-slot="phone-goals" data-dense={dense || undefined} className="mb-1.5 ml-[22px] border-l border-border pl-2">
       {open.map((goal) => (
-        <PhoneGoalRow key={goal.id} goal={goal} reason={goalAttentionReason(actions.get(goal.id) ?? [])} workspaceId={workspaceId} dense={dense} now={now} />
+        <PhoneGoalRow key={goal.id} goal={goal} {...goalSidebarAttention(goal.attention, actions.get(goal.id) ?? [])} workspaceId={workspaceId} dense={dense} now={now} />
       ))}
       {done > 0 ? (
         <Link to={doneGoalsPath(workspaceId)} className={cn(GOAL_ROW, goalRowSize(dense))}>
@@ -199,20 +199,23 @@ function OpenGoals({ workspaceId }: { workspaceId: string }) {
   )
 }
 
-function PhoneGoalRow({ goal, reason, workspaceId, dense, now }: { goal: GoalSummary; reason: string | null; workspaceId: string; dense: boolean; now: Date }) {
+function PhoneGoalRow({ goal, hasOpenCard, attentionReason, workspaceId, dense, now }: {
+  goal: GoalSummary; workspaceId: string; dense: boolean; now: Date;
+} & ReturnType<typeof goalSidebarAttention>) {
   const menu = useRowMenu()
   const navigate = useNavigate()
+  const unread = goal.attention?.unread ?? false
   return (
     <div {...menu.press} className={cn('flex items-center border-b border-border', menu.press.className)}>
-      <Link to={goalPath(workspaceId, goal.id)} data-slot="phone-goal" className={cn(GOAL_ROW, 'min-w-0 flex-1 border-b-0', goalRowSize(dense))}>
+      <Link to={goalPath(workspaceId, goal.id)} aria-description={attentionReason ?? undefined} data-slot="phone-goal" className={cn(GOAL_ROW, 'min-w-0 flex-1 border-b-0', goalRowSize(dense))}>
         <GoalIcon kind={goal.kind} color={goal.color} className="mt-[3px] size-3.5" tone="text-soft-foreground" label={goal.kind === 'ongoing' ? 'Recurring' : 'One-off'} />
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-          <span className={cn('text-body', reason ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
-          {goal.attention?.unread ? <GoalUnreadDot /> : null}
+          <span className={cn('text-body', hasOpenCard ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
+          {unread || (!hasOpenCard && attentionReason) ? <GoalAttentionDot unread={unread} /> : null}
         </span>
         <span className="shrink-0 text-label whitespace-nowrap text-soft-foreground tabular-nums">{goalRowTime(goal.updatedAt, now)}</span>
       </Link>
-      <RowMenu label={`More for ${goal.title}`} title={goal.title} description={reason} items={goalMenuItems((path) => void navigate(path), workspaceId, goal.id)} open={menu.open} onOpenChange={menu.setOpen} className={PHONE_ROW_ACTION} />
+      <RowMenu label={`More for ${goal.title}`} title={goal.title} description={attentionReason} items={goalMenuItems((path) => void navigate(path), workspaceId, goal.id)} open={menu.open} onOpenChange={menu.setOpen} className={PHONE_ROW_ACTION} />
     </div>
   )
 }
