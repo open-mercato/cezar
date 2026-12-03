@@ -139,6 +139,28 @@ describe('automatic agent fallback', () => {
     expect(messages(started.id).join('\n')).toContain('lost access to its API endpoint');
   }, 40_000);
 
+  it('records startup fallback and refuses a backup removed before launch', async () => {
+    registerAccounts(['second']);
+    let occupied = true;
+    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 1 } });
+    semaphore.register({ busySlots: () => occupied ? 1 : 0, oldestQueuedAt: () => null, pump: () => {} });
+    manager = new RunManager(store, repoRoot, { semaphore });
+    const started = manager.startRun(workflow, {
+      task: 'finish the task mock:done', runner: 'claude', agentProfile: 'second', model: 'opus',
+      startupFallback: { from: 'claude · Primary', to: 'claude · Second' }, worktree: false,
+    });
+    expect(store.getRun(started.id)).toMatchObject({ status: 'queued', requireAgentProfile: true });
+    expect(messages(started.id)).toContain(
+      'Automatic fallback: claude · Primary is unavailable. Starting on claude · Second with opus and default reasoning effort.',
+    );
+    await mergeWriteAgentAccounts((accounts) => { accounts.accounts = []; });
+    occupied = false;
+    await semaphore.release();
+    await until(() => settled(started.id), 'the deleted backup to be rejected');
+    expect(store.getRun(started.id)).toMatchObject({ status: 'failed', agentProfile: 'second', error: expect.stringContaining('account no longer exists') });
+    expect(store.getRun(started.id)?.steps.some((step) => step.profileId === 'default')).toBe(false);
+  }, 40_000);
+
   it('returns a fallback successor to the native effort instead of carrying the previous choice', async () => {
     registerAccounts(['second']);
     await enable([{ provider: 'claude', profileId: 'second' }]);
@@ -916,6 +938,57 @@ describe('automatic agent fallback', () => {
       semaphore.register({ busySlots: () => 1, oldestQueuedAt: () => null, pump: () => {}, accountLoad: () => new Map([['claude:default', load]]) });
       return semaphore;
     };
+
+    it.each([
+      { held: 'held-configured', modelExplicit: false, configured: 'opus', expected: 'opus' },
+      { held: 'held-explicit', modelExplicit: true, configured: 'opus', expected: 'haiku' },
+      { held: 'held-unconfigured', modelExplicit: false, configured: undefined, expected: undefined },
+    ])('skips held API-key accounts and selects the destination model ($modelExplicit, $configured)', async ({
+      held, modelExplicit, configured, expected,
+    }) => {
+      registerAccounts([held, 'second']);
+      await mergeWriteAgentAccounts((accounts) => {
+        accounts.accounts.find((account) => account.id === held)!.apiKeyAccount = true;
+      });
+      await saveApiKeyAccount({ provider: 'claude', id: held, path: join(cezarHomeDir(), `claude-${held}`) }, {
+        endpoint: 'https://gateway.example.test', key: 'synthetic-queue-credential',
+      }, { endpoint: 'https://gateway.example.test', auth: 'bearer', state: 'no-credit', models: [] });
+      setManagerTaskAccountsLookup(() => ({
+        agents: [
+          { runner: 'claude', agentProfile: 'default', role: 'main' },
+          { runner: 'claude', agentProfile: held, role: 'main' },
+          { runner: 'claude', agentProfile: 'second', role: 'backup', model: configured },
+        ],
+        maxRunning: 1,
+      }));
+      manager = new RunManager(store, repoRoot, { semaphore: fullQueue(1) });
+      const queued = manager.startRun(workflow, {
+        task: 'do the queued task', worktree: false, runner: 'claude', agentProfile: 'default', model: 'sonnet', startedByManager,
+        managerAgent: {
+          note: 'chosen', routed: true, modelExplicit,
+          fallback: [{ provider: 'claude', profileId: 'second', ...(configured ? { model: 'haiku' } : {}) }],
+        },
+      });
+      await until(() => store.getRun(queued.id)?.agentProfile === 'second', 'the available backup to be chosen');
+      expect(store.getRun(queued.id)?.model).toBe(expected);
+    }, 40_000);
+
+    it('can route to a different runner when the initial model came from settings', async () => {
+      setManagerTaskAccountsLookup(() => ({
+        agents: [
+          { runner: 'claude', agentProfile: 'default', role: 'main' },
+          { runner: 'codex', agentProfile: 'default', role: 'backup', model: 'gpt-5.3-codex' },
+        ],
+        maxRunning: 1,
+      }));
+      manager = new RunManager(store, repoRoot, { semaphore: fullQueue(1) });
+      const queued = manager.startRun(workflow, {
+        task: 'do the queued task', worktree: false, runner: 'claude', agentProfile: 'default', model: 'opus', startedByManager,
+        managerAgent: { note: 'chosen', routed: true, modelExplicit: false, fallback: [] },
+      });
+      await until(() => store.getRun(queued.id)?.runner === 'codex', 'the available runner to be chosen');
+      expect(store.getRun(queued.id)?.model).toBe('gpt-5.3-codex');
+    }, 40_000);
 
     it('spreads a burst queued in one sweep across Main accounts instead of piling onto one', async () => {
       registerAccounts(['second']);

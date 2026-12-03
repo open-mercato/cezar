@@ -250,7 +250,11 @@ export type PutAgentFallbackPolicy = z.infer<typeof putAgentFallbackPolicySchema
 /** `GET /api/v1/workspace/agent-profiles/:id/status` — one account's auth state, probed for real.
  *  `?refresh=1` drops this account's cached answer and re-probes; `?recheck=1` (the pane's Check
  *  again) also lets that probe lift a dead login. Kept off the listing so a cold load pays no CLI spawn. */
-export const agentAccountStatusResponseSchema = z.object({ status: providerStatusSchema });
+export const agentAccountStatusResponseSchema = z.object({
+  status: providerStatusSchema,
+  /** This endpoint has no free model list. A paid recheck requires confirmation. */
+  inferenceRequired: z.literal(true).optional(),
+});
 export type AgentAccountStatusResponse = z.infer<typeof agentAccountStatusResponseSchema>;
 
 /**

@@ -1197,6 +1197,8 @@ export interface StartRunInput {
    *  on `runner`. Unset = the project's own selection. Persisted on the record so the choice
    *  survives into resume and Continue, and so the thread can say which account did the work. */
   agentProfile?: string;
+  /** Automatic pre-launch replacement. Keep the admitted profile bound through the queue. */
+  startupFallback?: { from: string; to: string };
   /** Attachments pasted into the new-task form — persisted when the run is created and
    *  delivered once, with the first agent step's opening message. Images ride along as blocks the
    *  model can view; a file (#950) only ever reaches the agent as the path it was written to. */
@@ -1211,7 +1213,7 @@ export interface StartRunInput {
   inheritedFallbackPolicy?: RunRecord['fallbackPolicy'];
   /** The manager's agent choice: a timeline note, and its other allowed accounts for a usage limit
    *  (absent: the project's own fallback policy). */
-  managerAgent?: { note: string; routed?: true; fallback?: Array<{ provider: RunnerId; profileId: string; model?: string }> };
+  managerAgent?: { note: string; routed?: true; modelExplicit?: boolean; fallback?: Array<{ provider: RunnerId; profileId: string; model?: string }> };
   /** Composer opt-out (#worktree-toggle): `false` runs the task in the repo
    *  working tree instead of an isolated worktree. Undefined/`true` keeps the
    *  default per-task worktree. Ignored for variants (they always isolate). */
@@ -2214,7 +2216,8 @@ export class RunManager {
       ? options.workflowAgent.agentProfile
       : backend === (run?.runner ?? 'claude') ? run?.agentProfile : undefined);
     const resolved = await resolveProfileEnvForRoot(this.repoRoot, backend, profileId);
-    if ((options.workflowAgent?.replaced ?? (run?.agentSwitch && backend === run.runner))
+    const requiresAdmittedAccount = run?.requireAgentProfile && backend === run.runner && profileId === run.agentProfile;
+    if ((requiresAdmittedAccount || (options.workflowAgent?.replaced ?? (run?.agentSwitch && backend === run.runner)))
       && profileId !== undefined && profileId !== resolved.profile.id) {
       throw new AgentAccountUnavailableError(`The selected ${backend} account no longer exists (${profileId}). Switch the task to an available account.`);
     }
@@ -2387,7 +2390,7 @@ export class RunManager {
       // An allowed-accounts list never falls back outside itself, so `[]` means no fallback at all.
       fallbackPolicy: input.startedByManager && input.inheritedFallbackPolicy?.source === 'manager' ? input.inheritedFallbackPolicy
         : input.startedByManager && input.managerAgent?.fallback
-        ? managerFallbackPolicy(input.managerAgent.fallback, input.startedByManager.id, input.managerAgent.routed === true)
+        ? managerFallbackPolicy(input.managerAgent.fallback, input.startedByManager.id, input.managerAgent.routed === true, input.managerAgent.modelExplicit)
         : ((policy) => (policy.enabled ? policy : undefined))(getAgentFallbackPolicySync(this.repoRoot)),
       // The global inbox is the ceiling on the per-run flag (#471). Enforced here rather than
       // at the HTTP route because `cezar run`, the inbox's own "▶ Run" and variants all reach
@@ -2412,6 +2415,7 @@ export class RunManager {
     this.store.updateRun(run.id, {
       workflowDef: workflow,
       ...(input.startedByManager ? { startedByManager: input.startedByManager } : {}),
+      ...(input.startupFallback ? { requireAgentProfile: true as const } : {}),
     });
     // On the record, not only the input: restart recovery rebuilds the run from it.
     if (run.worktree === false && input.newBranch) {
@@ -2423,6 +2427,14 @@ export class RunManager {
     if (input.subject) this.store.updateRun(run.id, { subject: input.subject });
     if (input.startedByManager && input.managerAgent) {
       this.store.appendEvent(run.id, { type: 'lifecycle', tone: 'info', message: input.managerAgent.note });
+    }
+    if (input.startupFallback) {
+      const { from, to } = input.startupFallback;
+      this.store.appendEvent(run.id, {
+        type: 'lifecycle',
+        tone: 'info',
+        message: `Automatic fallback: ${from} is unavailable. Starting on ${to} with ${effectiveInput.model ?? 'the default model'} and default reasoning effort.`,
+      });
     }
     // A pull-request head run (spec 2026-10-06-agentic-e2e-checks Phase 3): the fetched sha is
     // recorded as the fork point BEFORE the run is queued, so `execute` — and a restart that
@@ -2756,7 +2768,8 @@ export class RunManager {
         const holds = this.queue.length > 0 && !forced ? this.semaphore.accountHolds() : NO_HOLDS;
         // A manager's routed task moves to an account that opened up, or waits while all are busy
         // (spec 2026-11-25-manager-task-routing). Before `anyHold`: a move can lift its hold.
-        const routedBusy = forced ? new Set<string>() : this.routeQueuedManagerTasks(holds);
+        const routedBusy = forced ? new Set<string>() : await this.routeQueuedManagerTasks(holds);
+        if (this.disposed) return;
         const anyHold = holds.deadline.size > 0 || holds.inFlight.size > 0;
         // Only pay for the config read when something is actually held: a queued record may name
         // no runner, and then the account it would use is the configured default.
@@ -4999,8 +5012,9 @@ export class RunManager {
    * open Backup; with none open, `busy` (wait) unless it is out of limits (the hold already waits).
    * Only tasks the manager's roles placed: an explicit `--account` never moves.
    */
-  private managerRoute(run: RunRecord, holds: AccountHolds, load: Map<string, number>):
-    { kind: 'stay'; key?: string } | { kind: 'busy' } | { kind: 'move'; runner: RunnerId; agentProfile: string; key: string } {
+  private managerRoute(run: RunRecord, holds: AccountHolds, load: Map<string, number>, endpointHolds: ReadonlySet<string>):
+    { kind: 'stay'; key?: string } | { kind: 'busy' }
+    | { kind: 'move'; runner: RunnerId; agentProfile: string; key: string; model?: string } {
     const policy = run.fallbackPolicy as AgentFallbackPolicy | undefined;
     if (run.status !== 'queued' || policy?.source !== 'manager' || !policy.routed) return { kind: 'stay' };
     const routing = currentManagerRouting(policy);
@@ -5008,12 +5022,12 @@ export class RunManager {
     const accounts = this.askingAccounts();
     const keyOf = (runner: RunnerId, agentProfile: string | undefined) => runAccountKey({ runner, agentProfile }, runner, accounts);
     const busy = (key: string) => routing.maxRunning !== undefined && (load.get(key) ?? 0) >= routing.maxRunning;
-    const open = (key: string) => !holds.deadline.has(key) && !busy(key);
+    const open = (key: string) => !holds.deadline.has(key) && !endpointHolds.has(key) && !busy(key);
     const ownRunner = run.runner ?? 'claude';
     const own = keyOf(ownRunner, run.agentProfile);
     if (open(own)) return { kind: 'stay', key: own };
     // A pinned model or effort belongs to its runner: such a task moves only between its accounts.
-    const pinned = run.model !== undefined || run.reasoningEffort !== undefined;
+    const pinned = (policy.modelExplicit ?? run.model !== undefined) || run.reasoningEffort !== undefined;
     const compatible = (runner: RunnerId) => run.enforceReadOnly || workflowSupportsBackend(run.workflowDef, runner);
     const entries = routing.agents
       .filter((agent): agent is typeof agent & { runner: RunnerId } =>
@@ -5022,14 +5036,24 @@ export class RunManager {
     const main = entries.filter((entry) => entry.role !== 'backup' && open(entry.key))
       .sort((a, b) => (load.get(a.key) ?? 0) - (load.get(b.key) ?? 0) || a.index - b.index)[0];
     const target = main ?? entries.find((entry) => entry.role === 'backup' && open(entry.key));
-    if (target && target.key !== own) return { kind: 'move', runner: target.runner, agentProfile: target.key.slice(target.runner.length + 1), key: target.key };
+    if (target && target.key !== own) {
+      const admitted = policy.candidates.find((candidate) => candidateKey(candidate) === target.key);
+      // The per-account snapshot retains any explicit model the creating request supplied.
+      const model = policy.modelExplicit === false ? target.model : admitted?.model ?? target.model;
+      return { kind: 'move', runner: target.runner, agentProfile: target.key.slice(target.runner.length + 1), key: target.key, model };
+    }
     return holds.deadline.has(own) ? { kind: 'stay' } : { kind: 'busy' };
   }
 
   /** Moves routed queued tasks that can start elsewhere; answers the ones that must wait for a free account. */
-  private routeQueuedManagerTasks(holds: AccountHolds): Set<string> {
+  private async routeQueuedManagerTasks(holds: AccountHolds): Promise<Set<string>> {
     const waiting = new Set<string>();
     if (!this.queue.some((id) => (this.store.getRun(id)?.fallbackPolicy as AgentFallbackPolicy | undefined)?.routed)) return waiting;
+    const endpointAccounts = this.accountStore?.accounts.filter((account) => account.apiKeyAccount) ?? [];
+    const endpointHolds = new Set((await Promise.all(endpointAccounts.map(async (account) =>
+      (await apiKeyAccountInfo(account)).state === 'connected' ? undefined : candidateKey({ provider: account.provider, profileId: account.id }),
+    ))).filter((key) => key !== undefined));
+    if (this.disposed) return waiting;
     const load = this.semaphore.accountLoad();
     for (const id of [...this.queue]) {
       const run = this.store.getRun(id);
@@ -5037,7 +5061,7 @@ export class RunManager {
       // Only before it ever starts: a Continue, auto-resume or requeue resumes where it ran, under
       // the manager's mid-task setting instead.
       const fresh = this.pendingJobs.has(id) && !this.pendingContinuations.has(id) && !run.steps.some((step) => step.startedAt);
-      const route = fresh ? this.managerRoute(run, holds, load) : { kind: 'stay' as const };
+      const route = fresh ? this.managerRoute(run, holds, load, endpointHolds) : { kind: 'stay' as const };
       if (route.kind === 'busy') {
         waiting.add(id);
         if (run.queueWaitReason?.kind !== 'account-busy') this.store.updateRun(id, { queueWaitReason: { kind: 'account-busy' } });
@@ -5050,7 +5074,12 @@ export class RunManager {
         continue;
       }
       const from = runAccountKey(run, run.runner ?? 'claude', this.askingAccounts());
-      const moved = this.switchAgent(id, { runner: route.runner, agentProfile: route.agentProfile, changedBy: 'manager routing' });
+      const moved = this.switchAgent(id, {
+        runner: route.runner,
+        agentProfile: route.agentProfile,
+        model: agentModelsLocked(this.repoRoot) ? undefined : route.model ?? '',
+        changedBy: 'manager routing',
+      });
       if ('error' in moved) {
         // Its own account is busy and the move was refused: wait rather than start there anyway.
         waiting.add(id);
@@ -5060,7 +5089,9 @@ export class RunManager {
       // Counted as started there, so the next queued task spreads to another account.
       load.set(route.key, (load.get(route.key) ?? 0) + 1);
       this.store.updateRun(id, { queueWaitReason: undefined });
-      this.store.appendEvent(id, { type: 'note', message: `Routed to ${route.key.replace(':', ' · ')}: ${from.replace(':', ' · ')} ${holds.deadline.has(from) ? 'is out of usage limits' : 'is busy'}` });
+      const reason = endpointHolds.has(from) ? 'needs credit or a valid API key'
+        : holds.deadline.has(from) ? 'is out of usage limits' : 'is busy';
+      this.store.appendEvent(id, { type: 'note', message: `Routed to ${route.key.replace(':', ' · ')}: ${from.replace(':', ' · ')} ${reason}` });
     }
     return waiting;
   }

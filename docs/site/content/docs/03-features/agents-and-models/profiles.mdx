@@ -52,3 +52,5 @@ Claude Code and Codex accounts can also use an API key instead of a plan sign-in
 The account row shows **Pay per token**, the endpoint host and the last four characters of the key. You can replace the key or sign out without removing the account. Replacing a key or rechecking a held account requires your confirmation for a short billable model request. The old key stays saved until its replacement passes the check. When the endpoint rejects the key or runs out of credit, cezar can use your configured fallback accounts. For a manager on an API-key account, pick a model from the endpoint's list or enter its model ID.
 
 > The key is stored encrypted in `~/.cezar/agent-credentials/` and redacted from task output. Claude Code receives its key in the process environment, where commands it runs can read it. cezar strips inherited managed keys before starting another account or a workflow check.
+
+Start and resume API-key sessions in the cockpit. Native terminal handoff would require passing the saved credential to the terminal.

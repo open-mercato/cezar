@@ -169,6 +169,7 @@ describe('agent profiles API', () => {
       expect((await start()).status).toBe(201);
       expect(startRun).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
         runner: 'codex', agentProfile: backup.id, model: 'backup/model',
+        startupFallback: { from: 'codex · Primary', to: 'codex · Backup' },
       }));
     });
 
@@ -285,7 +286,7 @@ describe('agent profiles API', () => {
       }
     });
 
-    it('probes no-model-list endpoints only after a model is provided and can save an account without credit', async () => {
+    it('probes no-model-list endpoints only with a model and consent, and can save without credit', async () => {
       fetcher.mockImplementation(async (url, init) => {
         if (String(url).endsWith('/models')) return new Response(null, { status: 404 });
         expect(String(url)).toBe(`${endpoint}/responses`);
@@ -295,10 +296,34 @@ describe('agent profiles API', () => {
       const input = { provider: 'codex', endpoint, key, label: 'Endpoint' };
       expect((await send('POST', route, input)).body).toEqual({ problem: 'no-models' });
       expect(fetcher).toHaveBeenCalledTimes(1);
-      expect((await send('POST', route, { ...input, model })).body).toEqual({ problem: 'no-credit' });
+      for (const allowInference of [undefined, false]) {
+        expect((await send('POST', route, { ...input, model, allowInference })).body).toEqual({ problem: 'probe-required' });
+      }
+      expect(fetcher.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true);
+      expect((await send('POST', route, { ...input, model, allowInference: true })).body).toEqual({ problem: 'no-credit' });
       expect((await loadAgentAccounts()).accounts).toHaveLength(0);
-      const saved = await send('POST', route, { ...input, model, saveWithoutCredit: true });
+      const saved = await send('POST', route, { ...input, model, allowInference: true, saveWithoutCredit: true });
       expect(saved.body.profile.apiKey).toMatchObject({ state: 'no-credit', models: [model] });
+    });
+
+    it('offers confirmed inference when a connected endpoint has no free recheck', async () => {
+      fetcher.mockImplementation(async (url) => String(url).endsWith('/models')
+        ? new Response(null, { status: 404 })
+        : inference());
+      const created = await send('POST', route, {
+        provider: 'codex', endpoint, key, model, allowInference: true, label: 'Endpoint',
+      });
+      expect(created).toMatchObject({ status: 201, body: { profile: { apiKey: { state: 'connected' } } } });
+
+      fetcher.mockClear();
+      const { id } = created.body.profile;
+      const status = await apiRequest(makeApp(), `/api/v1/workspace/agent-profiles/${id}/status?recheck=1`);
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({ status: { status: 'connected' }, inferenceRequired: true });
+      expect(fetcher.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true);
+      const paid = await send('POST', `/api/v1/workspace/agent-profiles/${id}/api-key/recheck`, { allowInference: true });
+      expect(paid).toMatchObject({ status: 200, body: { profile: { apiKey: { state: 'connected' } } } });
+      expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
     });
 
     it('refuses invalid URLs and does not send keys across redirects', async () => {

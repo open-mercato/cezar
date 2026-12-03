@@ -2446,12 +2446,20 @@ export function createAppParts(deps: ServerDeps) {
   const handoffEnv = async (
     provider: ProviderId,
     profileId: string | undefined,
+    /** A fresh CLI follows the current project selection. A resume uses the recorded id. */
+    repoRoot?: string,
   ): Promise<{ env: Record<string, string> } | { error: string }> => {
-    const resolved = await resolveWorkspaceProfile(provider, profileId);
+    const accounts = repoRoot === undefined ? undefined : await loadAgentAccounts().catch(() => undefined);
+    const resolved = accounts
+      ? { profile: selectProfile(accounts, { provider, repoRoot }) }
+      : await resolveWorkspaceProfile(provider, profileId);
     if ('error' in resolved) {
       return { error: `this session belongs to an account that no longer exists (${profileId})` };
     }
     const { profile } = resolved;
+    // Terminal handoff serializes env values into shell source. A config directory alone
+    // could also let a resume pick up ambient credentials for the managed endpoint.
+    if (profile.apiKeyAccount) return { error: 'API-key accounts run in the cockpit. Continue the task here.' };
     return { env: profile.isDefault ? {} : profileEnv(provider, profile.path) };
   };
 
@@ -3063,6 +3071,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'Could not save the API key.' }, 500);
         }
         providerAuth.forgetProfile(account.provider, account.id);
+        void deps.semaphore?.release();
         void loginSessions.accountConnected(account.provider, account.id);
         return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) }, 200);
       })
@@ -3081,8 +3090,9 @@ export function createAppParts(deps: ServerDeps) {
         }
         providerAuth.forgetProfile(account.provider, account.id);
         const profile = await agentProfileBody(account, { hostPaths: !inRelayScope() });
-        if ('apiKey' in profile && profile.apiKey?.state === 'connected' && await blockedOnAccount(account.provider, account.id)) {
-          void loginSessions.accountConnected(account.provider, account.id);
+        if ('apiKey' in profile && profile.apiKey?.state === 'connected') {
+          void deps.semaphore?.release();
+          if (await blockedOnAccount(account.provider, account.id)) void loginSessions.accountConnected(account.provider, account.id);
         }
         return c.json({ profile }, 200);
       })
@@ -3095,6 +3105,7 @@ export function createAppParts(deps: ServerDeps) {
           cleanupConfig: await isManagedAccountDir(account).catch(() => false),
         });
         providerAuth.forgetProfile(account.provider, account.id);
+        void deps.semaphore?.release();
         return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }), ...result }, 200);
       } catch {
         return c.json({ error: 'Could not sign out of the API-key account.' }, 500);
@@ -3300,7 +3311,9 @@ export function createAppParts(deps: ServerDeps) {
           const provider = apiKeyProviderSchema.parse(account.provider);
           if (recheck) {
             const problem = await recheckApiKeyAccount({ ...account, provider }).catch(() => 'check-failed' as const);
-            if (!problem) {
+            if (problem === 'no-models') {
+              return c.json({ status: await apiKeyProviderStatus(provider, account.id), inferenceRequired: true as const }, 200);
+            } else if (!problem) {
               providerAuth.forgetProfile(provider, account.id);
               if ((await apiKeyProviderStatus(provider, account.id)).status === 'connected' && await blockedOnAccount(provider, account.id)) {
                 void loginSessions.accountConnected(provider, account.id);
@@ -5958,6 +5971,7 @@ export function createAppParts(deps: ServerDeps) {
       });
       let replacement: AgentFallbackCandidate | undefined;
       let replacementPolicy: Awaited<ReturnType<typeof getAgentFallbackPolicy>> | undefined;
+      let startupFallback: { from: string; to: string } | undefined;
       if (blocked && parsed.data.agentProfile === undefined && !parsed.data.startedByManager && requiredProviders.includes(fallback)) {
         const policy = await getAgentFallbackPolicy(repoRoot);
         const accounts = policy.enabled ? await loadFallbackAccounts() : null;
@@ -5967,6 +5981,8 @@ export function createAppParts(deps: ServerDeps) {
           const attempted = new Set([candidateKey({ provider: fallback, profileId: primary.id })]);
           const { eligible } = eligibleFallbackCandidates(policy, attempted, manager.accountHolds().deadline, accounts, repoRoot, fallback);
           for (const candidate of eligible) {
+            const selected = await resolveWorkspaceProfile(candidate.provider, candidate.profileId);
+            if ('error' in selected) continue;
             if (parsed.data.enforceReadOnly && !canEnforceReadOnly(candidate.provider)) continue;
             const providers = providersRequiredByWorkflow(workflow, candidate.provider);
             if (!providers.includes(candidate.provider)) continue;
@@ -5982,6 +5998,10 @@ export function createAppParts(deps: ServerDeps) {
             if (!refusal) {
               replacement = candidate;
               replacementPolicy = policy;
+              startupFallback = {
+                from: `${fallback} · ${primary.label}`,
+                to: `${candidate.provider} · ${selected.profile.label}`,
+              };
               break;
             }
           }
@@ -6028,6 +6048,7 @@ export function createAppParts(deps: ServerDeps) {
         reasoningEffort: replacement ? undefined : parsed.data.reasoningEffort,
         runner: replacement?.provider ?? parsed.data.runner,
         agentProfile: replacement?.profileId ?? parsed.data.agentProfile,
+        ...(startupFallback ? { startupFallback } : {}),
         images,
         systemPrompt: parsed.data.systemPrompt,
         ...(parsed.data.startedByManager ? { startedByManager: parsed.data.startedByManager } : {}),
@@ -6581,7 +6602,7 @@ export function createAppParts(deps: ServerDeps) {
         // hands the user a different subscription than every task in the same project uses.
         const account = resume
           ? await handoffEnv(cliRunner, sessionStep?.profileId)
-          : { env: (await resolveProfileEnvForRoot(repoRoot, cliRunner)).env };
+          : await handoffEnv(cliRunner, undefined, repoRoot);
         if ('error' in account) return c.json({ error: account.error }, 409);
         const fallback = handoffFallbackCommand(dir, command, account.env);
         if (fallback === null) {

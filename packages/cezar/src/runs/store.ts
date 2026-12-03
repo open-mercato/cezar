@@ -244,6 +244,8 @@ export const runRecordSchema = z.object({
    *  own selection — an override for Claude says nothing about which Codex account a mixed
    *  workflow's codex step should use. Absent = follow the project. */
   agentProfile: z.string().optional(),
+  /** The admitted startup backup must still resolve to the recorded account at launch. */
+  requireAgentProfile: z.literal(true).optional().catch(undefined),
   /** Task tags, id plus a display snapshot (spec 2026-11-23-task-tags). `.catch` so a hand-edited
    *  value drops only the tags, never the run. Omitted, never `[]`, when the run has none. */
   tags: z.array(runTagSchema).max(RUN_TAGS_MAX).optional().catch(undefined),
@@ -255,6 +257,7 @@ export const runRecordSchema = z.object({
     managerId: z.string().optional().catch(undefined),
     /** Placed by the manager's roles, not an explicit account (spec 2026-11-25-manager-task-routing). */
     routed: z.boolean().optional().catch(undefined),
+    modelExplicit: z.boolean().optional().catch(undefined),
   }).optional().catch(undefined),
   /** Echo of the extra system prompt this run actually used (R2): the
    *  `POST /api/runs` override, or the `config.json` default it fell back to.

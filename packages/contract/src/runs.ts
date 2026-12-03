@@ -277,6 +277,8 @@ export const runRecordSchema = z.object({
   /** The composer's per-task agent account (spec 2026-07-29-agent-profiles), applying to steps
    *  on `runner`. Absent = the run follows the project's own selection. */
   agentProfile: z.string().optional(),
+  /** The admitted startup backup must still resolve to the recorded account at launch. */
+  requireAgentProfile: z.literal(true).optional(),
   /** Task tags: id plus a display snapshot (spec 2026-11-23-task-tags D4). Omitted, never `[]`,
    *  when the run has none. */
   tags: z.array(runTagSchema).max(RUN_TAGS_MAX).optional(),
@@ -293,6 +295,8 @@ export const runRecordSchema = z.object({
     source: z.literal('manager').optional(),
     /** The manager whose current list a `manager` policy is checked against at fallback time. */
     managerId: z.string().optional(),
+    routed: z.boolean().optional(),
+    modelExplicit: z.boolean().optional(),
   }).optional(),
   /** Echo of the extra system prompt the run used (POST override or config default). */
   systemPrompt: z.string().optional(),
@@ -1430,6 +1434,7 @@ export const createRunInputBaseSchema = z
       note: z.string().min(1).max(500),
       /** Chosen by the manager's roles: the queue may move it to an account that frees up. */
       routed: z.literal(true).optional(),
+      modelExplicit: z.boolean().optional(),
       fallback: z.array(z.object({
         provider: runnerSchema,
         profileId: z.string().min(1).max(64),
