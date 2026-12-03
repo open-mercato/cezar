@@ -110,7 +110,9 @@ describe('managerSystemPrompt and publishing questions', () => {
 
 describe('goal checklist items', () => {
   it('lists the item commands and tells a goal chat to add an item per problem the user raises', () => {
-    expect(managerSystemPrompt(manager(''), [])).toContain('cez-manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>] "<short title>"');
+    const system = managerSystemPrompt(manager(''), []);
+    expect(system).toContain('cez-manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>] [--before <item> | --after <item> | --top | --position <n>]');
+    expect(system).toContain('cez-manager goal item move [--goal <id>] (--before <item> | --after <item> | --top | --position <n> | --bottom)');
     const goal: Goal = {
       id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
       createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
@@ -119,6 +121,10 @@ describe('goal checklist items', () => {
     const prompt = goalChatPrompt(goal, 'The phone row is too small', ['msg-9']);
     expect(prompt).toContain('When the user raises a new problem in this chat');
     expect(prompt).toContain('cez-manager goal item add --from-message <message id>');
+    expect(prompt).toContain('above the final verify (including audit), review and merge gates');
+    expect(prompt).toContain('urgent or emphatic requests ("totally unacceptable", "now", "first") at or near the top');
+    expect(prompt).toContain('Put review follow-ups just before the final gates with --before <item>');
+    expect(prompt).toContain('Briefly say where you placed the item in your reply');
     expect(prompt).toContain('dispatch each child with --goal-item <goalId>/<itemId>');
     expect(prompt).toContain('Checklist: item-a (open) Drafts card [[task:p1/r1]]');
     expect(prompt).toContain('(message id: msg-9)');

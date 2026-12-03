@@ -412,9 +412,9 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const detail = await jsonReq(path);
     expect(detail).toMatchObject({ status: 200, body: {
       goal: { checklist: { mine: [
-        { ...stored[0], title: 'Retry checkout after a timeout' },
-        { ...stored[1], title: 'Retry checkout after a timeout', done: true, doneBy: 'manager' },
-        { ...stored[2], title: 'Keep focus on the payment form' },
+        { ...stored[0], title: 'Retry checkout after a timeout', finalRole: 'merge' },
+        { ...stored[1], title: 'Retry checkout after a timeout', finalRole: 'merge', done: true, doneBy: 'manager' },
+        { ...stored[2], title: 'Keep focus on the payment form', finalRole: 'merge' },
         ...stored.slice(3),
       ] } },
       tasks: expect.arrayContaining([

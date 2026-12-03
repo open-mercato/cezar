@@ -362,7 +362,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         goal: summary,
         tasks,
         routines,
-        checklistPriorities: goalChecklistPriorities(goal, runsByProject, { tasks, prContext }),
+        checklistPriorities: goalChecklistPriorities(summary, runsByProject, { tasks, prContext }),
       };
       return c.json(body);
     })

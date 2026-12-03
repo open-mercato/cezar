@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { MANAGER_GLOBAL_INSTRUCTIONS_HEADING } from '../core/global-instructions.ts';
 import { managerBashPromptSection } from './bash-policy.ts';
+import { CHECKLIST_COMMAND_GUIDANCE, CHECKLIST_GUIDANCE } from './checklist-placement-prompt.ts';
 import { formatGoalChecklistContext } from './goal-priorities.ts';
 import { recentTasks } from './snapshot.ts';
 import type { Goal, GoalChecklistPriorityItem, Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot } from '@open-mercato/cezar-contract';
@@ -45,7 +46,7 @@ The cez-manager commands:
   cez-manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out. A task of the user's goal chat leaves it only with --approved, as above
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
-  cez-manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>] "<short title>" | goal item link [--goal <id>] --task <projectId>/<runId> <item> | goal item done|remove [--goal <id>] <item> | goal item list [--goal <id>] [--json]
+  ${CHECKLIST_COMMAND_GUIDANCE}
       a goal's checklist; in a goal chat --goal defaults to it. An item linked to a task ticks itself when that task's work lands
   cez-manager task cancel --project <id> <run> [--reason "…"]   stop a task you started and everything it dispatched
   cez-manager task retry --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
@@ -141,9 +142,6 @@ If it fits this goal after all, propose nothing and do not mention the check. On
 
 /** #uc=handoff: a fix this workspace cannot write goes to one that can, only through the user's card. */
 const HANDOFF_GUIDANCE = `When this goal needs a fix in a project this workspace cannot write to (read-only, or not connected), offer it to a workspace that can, as part of your reply: cez-manager propose-handoff --project <id> --file files/<name>.md (what you found and what the fix is) --title "<a short goal title>" [--task <run that found it>] [--to <workspace id>] --reason "<one line>". The user approves it on the card; you cannot. When cezar refuses because no workspace can write there, say so in this chat instead; when it refuses because this workspace can, do the fix yourself.`;
-
-/** The user's problems become the goal's checklist, so "N left" tracks when each is solved. */
-const CHECKLIST_GUIDANCE = `When the user raises a new problem in this chat (a bug, a finding, something still wrong), add it to this goal's checklist as part of your reply, one short item per problem, linked to their message: cez-manager goal item add --from-message <message id> "<short title>". Once a task works on it, link the task doing that item's work, never a lead task for every item: add it with --task <projectId>/<runId>, or cez-manager goal item link --task <projectId>/<runId> <item>. When you ask a lead to split the work, tell it to dispatch each child with --goal-item <goalId>/<itemId> so the item follows that child. A linked item ticks itself when the task's work lands (a dispatched child's once its parent merges it); tick one by hand with cez-manager goal item done <item> only when it is solved another way. Do not add an item that is already on the checklist.`;
 
 /** The user's work stays in the goal they asked in; a move needs their answer first. */
 const GOAL_FILING_GUIDANCE = `A task you start for the user's message here stays in this goal: create it with no --goal. If it seems to belong to another goal, ask first with cez-manager propose-split; only once the user approves may you file it elsewhere, with --goal <id> --approved <that card's id>. cezar refuses --goal <other>/--no-goal without it.`;

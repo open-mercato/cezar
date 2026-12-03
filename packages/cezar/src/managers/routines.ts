@@ -721,7 +721,7 @@ export function withLandedChecklist(
   if (!mine?.length) return goal;
   const next = mine.map((stored) => {
     const item = stored.addedBy === 'manager' && legacyGoalChecklistPrNumber(stored.title) !== undefined
-      ? { ...stored, title: automaticChecklistItemTitle(goal, stored, runsByProject, context) }
+      ? { ...stored, title: automaticChecklistItemTitle(goal, stored, runsByProject, context), finalRole: 'merge' as const }
       : stored;
     if (item.done || item.reopened) return item;
     if (item.fixedIn) {
