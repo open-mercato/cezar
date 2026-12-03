@@ -55,7 +55,12 @@ export function spawnCodexAppServer(
       '-c', `model_provider=${JSON.stringify(CODEX_ENDPOINT_PROVIDER)}`,
       ...Object.entries(codexEndpointConfig(endpoint)).flatMap(([name, value]) => ['-c', `model_providers.${CODEX_ENDPOINT_PROVIDER}.${name}=${JSON.stringify(value)}`]),
     ] : [];
-    const args = [...provider, 'app-server', ...(isolatedEnv ? ['--strict-config'] : [])];
+    // Login-shell snapshots can inherit the app-server environment before thread shell
+    // exclusions apply. Restricted launches already gate snapshots through preflight.
+    const snapshotPolicy = key && !isolatedEnv
+      ? ['-c', 'features.shell_snapshot=false', '-c', 'features.shell_snapshot_v2=false']
+      : [];
+    const args = [...provider, ...snapshotPolicy, 'app-server', ...(isolatedEnv ? ['--strict-config'] : [])];
     const [file, argv] = disclaimedCommand(bin, args, env, { managedProvider: Boolean(key) });
     return spawnProvider(file, argv, { cwd, env }, key ? { provider: 'codex', key } : undefined);
   } catch (error) {
