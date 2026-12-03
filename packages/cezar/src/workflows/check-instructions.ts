@@ -306,7 +306,9 @@ export async function resolveCheckCommand(input: {
     let result: Awaited<ReturnType<typeof runner.run>> | undefined;
     try {
       result = await runner.run({
-        // Named here so the call is self-contained; `createRunner` sees the block and adds none.
+        // Named here so the call is self-contained; `createRunner` sees the block and adds none, and
+        // `format-bound` keeps the response and work style off a JSON answer.
+        globalInstructions: 'format-bound',
         systemPrompt: `${FORMAT_BOUND_GLOBAL_HEADING}\n\n${instructions}\n\n---\n\n${CHECK_INSTRUCTIONS_SYSTEM_PROMPT}`,
         userPrompt: buildCheckInstructionsPrompt(input.command, changedFiles),
         cwd: input.repoRoot,

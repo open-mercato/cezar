@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FORMAT_BOUND_GLOBAL_HEADING, GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, LEAN_WORK_INSTRUCTION, RESPONSE_STYLE_HEADING, SHORT_RESPONSE_INSTRUCTION, WORK_STYLE_HEADING, instructSpec, readGlobalInstructions, readResponseStyle, readWorkStyle, withGlobalInstructions } from './global-instructions.ts';
+import { FORMAT_BOUND_GLOBAL_HEADING, GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, LEAN_WORK_INSTRUCTION, RESPONSE_STYLE_HEADING, SHORT_RESPONSE_INSTRUCTION, WORK_STYLE_HEADING, instructSpec, readGlobalInstructions, readInstructionSettings, readResponseStyle, readWorkStyle, withGlobalInstructions } from './global-instructions.ts';
 import { AntigravityRunner } from './antigravity-runner.ts';
 import { ClaudeCliRunner } from './claude-cli-runner.ts';
 import { CodexAppServerRunner } from './codex-app-server-runner.ts';
@@ -119,7 +119,36 @@ describe('lean work for every model call', () => {
     expect(LEAN_WORK_INSTRUCTION).toMatch(/test files that cover it, by path/);
     expect(LEAN_WORK_INSTRUCTION).toMatch(/headless only/);
     expect(LEAN_WORK_INSTRUCTION).toMatch(/node "\$CEZ_BIN" heavy typecheck --/);
-    expect(LEAN_WORK_INSTRUCTION).toMatch(/global rules and an explicit request in the task take precedence/);
+    expect(LEAN_WORK_INSTRUCTION).toMatch(/an explicit request in the task or in this step's own instructions/);
+  });
+
+  it('lean: words its rules without contradicting itself', () => {
+    // A dev server is allowed for QA, not banned by the watch-mode rule and then assumed started.
+    expect(LEAN_WORK_INSTRUCTION).not.toMatch(/`dev`|`serve`/);
+    expect(LEAN_WORK_INSTRUCTION).toMatch(/Start a dev server only when browser QA needs it/);
+    // Child tasks already get the block; only in-process subagents need it passed on.
+    expect(LEAN_WORK_INSTRUCTION).toMatch(/child tasks cezar runs get them already/);
+    // The order against the repository's own validation rules is stated.
+    expect(LEAN_WORK_INSTRUCTION).toMatch(/Precedence, highest first: the user's global rules, .*this block, then the repository's own validation instructions/);
+    // A `heavy` wait outlasts a Bash tool's default timeout.
+    expect(LEAN_WORK_INSTRUCTION).toMatch(/up to 30 minutes.*long timeout or run it in the background/);
+    expect(SHORT_RESPONSE_INSTRUCTION).toMatch(/an explicit request in the task or in this step's own instructions take precedence/);
+  });
+
+  it('a manager turn gets the response style but no Lean block', () => {
+    const turn = instructSpec({ systemPrompt: 'Manager prompt', userPrompt: 'x', cwd: '/', env: { CEZ_MANAGER_ID: 'm1' } }, () => undefined, () => 'short', () => 'lean');
+    expect(turn.systemPrompt).toBe(`Manager prompt\n\n---\n\n${SHORT_RESPONSE_INSTRUCTION}`);
+  });
+
+  it('reads config.json once per spawn', () => {
+    const readSettings = vi.fn(() => ({ global: RULE, responseStyle: 'short' as const, workStyle: 'lean' as const }));
+    const spec = instructSpec({ systemPrompt: 'Step prompt', userPrompt: 'x', cwd: '/' }, undefined, undefined, undefined, readSettings);
+    expect(readSettings).toHaveBeenCalledTimes(1);
+    expect(spec.systemPrompt).toContain(LEAN_WORK_INSTRUCTION);
+    expect(spec.systemPrompt).toContain(RULE);
+    expect(readInstructionSettings(configWith({ systemPrompt: ` ${RULE} `, workStyle: 'native', responseStyle: 'bogus' })))
+      .toEqual({ global: RULE, responseStyle: 'short', workStyle: 'native' });
+    expect(readInstructionSettings(join(tmpdir(), 'cez-no-such-dir', 'config.json'))).toEqual({ global: undefined, responseStyle: 'short', workStyle: 'lean' });
   });
 
   it('native: adds nothing; a parsed helper or an opted-out spec never gets it', () => {

@@ -65,7 +65,7 @@ describe('Settings → Agents → Global instructions', () => {
       </QueryClientProvider>,
     )
     const group = screen.getByRole('radiogroup', { name: 'Response style' })
-    const short = within(group).getByRole('radio', { name: 'Short' })
+    const short = within(group).getByRole('radio', { name: 'Short (default)' })
     const native = within(group).getByRole('radio', { name: "Agent's native" })
     expect(group.contains(short)).toBe(true)
     expect(short.getAttribute('aria-checked')).toBe('true')

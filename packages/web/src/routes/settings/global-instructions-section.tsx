@@ -18,7 +18,7 @@ const GLOBAL_PROMPT_MAX = 20_000
 type StyleOption<T extends string> = { value: T; label: string; description: string }
 
 const RESPONSE_STYLES: Array<StyleOption<ResponseStyle>> = [
-  { value: 'short', label: 'Short', description: 'To the point; agents elaborate only when you ask.' },
+  { value: 'short', label: 'Short (default)', description: 'To the point; agents elaborate only when you ask.' },
   { value: 'native', label: "Agent's native", description: 'cezar leaves response length to the agent.' },
 ]
 
