@@ -30,7 +30,18 @@ import {
   type PrivateMcpServer,
 } from '../core/private-mcp.ts';
 import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
+<<<<<<< HEAD
 import { describeReaped, reapTaskProcesses, taskProcessReapEnabled } from '../core/task-processes.ts';
+=======
+import {
+  describeReaped,
+  primeInstanceTag,
+  reapTaskProcesses,
+  taskProcessReapEnabled,
+  taskProcessTags,
+  type RestartPredecessor,
+} from '../core/task-processes.ts';
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
@@ -2083,6 +2094,7 @@ export class RunManager {
         attributionDisabled = true;
       }
     } : undefined;
+    await primeInstanceTag();
     return {
       env: { ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv },
       ...(trackerContext ? { trackerContext } : {}),
@@ -2656,7 +2668,11 @@ export class RunManager {
    *    session via the Continue path, pointing the agent at its handoff file.
    * Call once, before the server starts taking requests.
    */
+<<<<<<< HEAD
   async recover(): Promise<void> {
+=======
+  async recover(restartPredecessor?: RestartPredecessor): Promise<void> {
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
     await this.lifecycle.reconcile();
     this.noteDeferredLostInRestart();
     const live = this.store
@@ -2668,6 +2684,7 @@ export class RunManager {
     // per-run directory here — bounded to `<dataDir>/tmp`, never a sibling.
     sweepAgentTmpDirs(this.dataDir, live.map((r) => r.id));
     // Same moment for processes (#1411): a run that settled while cezar was down, or whose
+<<<<<<< HEAD
     // session crashed, never reached `dropActive`'s reap.
     const liveIds = new Set(live.map((r) => r.id));
     this.reapLeftoverProcesses(
@@ -2675,6 +2692,12 @@ export class RunManager {
       0,
       'left running by a settled task (found at startup)',
     );
+=======
+    // session crashed, never reached `dropActive`'s reap. A LIVE run's process is the previous
+    // cezar's agent, orphaned mid-turn: it must be gone before the resume below starts a second
+    // session in the same worktree, so this one is awaited.
+    await this.stopPreviousProcessSessions(new Set(live.map((r) => r.id)), restartPredecessor);
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
     for (const run of live) {
       if (this.lifecycle.isBlocked(run.id)) {
         this.store.updateRun(run.id, {status: 'waiting', error: 'Worktree scripts need an explicit recovery action'});
@@ -3093,6 +3116,34 @@ export class RunManager {
   }
 
   /**
+<<<<<<< HEAD
+=======
+   * Recover owned processes carrying this store's run ids before any of its sessions start.
+   * Only the boot project can inherit a verified self-update handoff.
+   */
+  private async stopPreviousProcessSessions(liveIds: Set<string>, predecessor?: RestartPredecessor): Promise<void> {
+    if (!taskProcessReapEnabled()) return;
+    const ids = new Set(this.store.listRuns().map((r) => r.id));
+    if (ids.size === 0) return;
+    const reaped = await reapTaskProcesses({
+      match: (id) => ids.has(id),
+      stillSettled: (id) => !this.active.has(id),
+      ownership: { predecessor, legacyTaskIds: liveIds },
+    }).catch(() => []);
+    for (const runId of ids) {
+      const mine = reaped.filter((p) => p.taskId === runId);
+      if (mine.length === 0) continue;
+      this.store.appendEvent(runId, {
+        type: 'lifecycle',
+        message: liveIds.has(runId)
+          ? `stopped ${describeReaped(mine)} — left running by the previous cezar process; stopped before resuming so two sessions never share the worktree`
+          : `stopped ${describeReaped(mine)} — left running by a task that was not running (found at startup)`,
+      });
+    }
+  }
+
+  /**
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
    * Stop every process still carrying one of these runs' `CEZ_TASK_ID` (#1411) after `graceMs`,
    * skipping any run that became live again, and note what was stopped on the run.
    * Fire-and-forget: never delays or throws into the lifecycle.

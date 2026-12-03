@@ -3,8 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+<<<<<<< HEAD
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { listTaskProcesses } from '../core/task-processes.ts';
+=======
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { listTaskProcesses, ownHomeId, takeRestartPredecessor } from '../core/task-processes.ts';
+import { processStarts } from '../runtime/process-identity.ts';
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
 import { RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from './run.ts';
@@ -33,12 +39,52 @@ describe.runIf(process.platform === 'linux')('recover() reaps processes left by 
     }
     spawned.length = 0;
     delete process.env.CEZ_TASK_PROCESS_REAP;
+<<<<<<< HEAD
     rmSync(dataRoot, { recursive: true, force: true });
   });
 
   const leave = async (taskId: string): Promise<void> => {
     spawned.push(taskId);
     spawn('setsid', ['sleep', '100000'], { env: { ...process.env, CEZ_TASK_ID: taskId }, detached: true, stdio: 'ignore' }).unref();
+=======
+    delete process.env.CEZ_RESTARTED_FROM;
+    rmSync(dataRoot, { recursive: true, force: true });
+  });
+
+  // The previous cezar of a same-home restart: a pid that has exited.
+  let deadCezarPid = 0;
+  beforeAll(async () => {
+    const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+    await new Promise((r) => gone.once('exit', r));
+    deadCezarPid = gone.pid!;
+  });
+
+  /** `null` leaves the tag out, as a cezar older than the tags did. */
+  type Owner = { home?: string | null; pid?: number | null; start?: string | null; orphan?: boolean };
+  const LEFTOVER = ['-e', 'setTimeout(() => {}, 1e8)', MARKER];
+  const SYNTHETIC_VALUE = 'cez-test-env-canary';
+  /** Default owner: this home, started by a cezar process that is gone — a restart. */
+  const leave = async (taskId: string, owner: Owner = {}): Promise<void> => {
+    spawned.push(taskId);
+    const env: NodeJS.ProcessEnv = { CEZ_TEST_CREDENTIAL: SYNTHETIC_VALUE, CEZ_TASK_ID: taskId };
+    const home = owner.home === undefined ? ownHomeId() : owner.home;
+    const pid = owner.pid === undefined ? deadCezarPid : owner.pid;
+    if (home !== null) env.CEZ_HOME_ID = home;
+    if (pid !== null) env.CEZ_INSTANCE_PID = String(pid);
+    if (owner.start != null) env.CEZ_INSTANCE_START = owner.start;
+    if (owner.orphan) {
+      // An intermediate that exits at once: the leftover is re-parented, as when cezar dies.
+      const script = `require('child_process').spawn(process.execPath, ${JSON.stringify(LEFTOVER)}, { detached: true, stdio: 'ignore' }).unref()`;
+      const mid = spawn(process.execPath, ['-e', script], { env, stdio: 'ignore' });
+      await new Promise((r) => mid.once('exit', r));
+    } else {
+      // `detached` is a `setsid()` on its own; Linux re-parents through the `setsid` binary as in the issue.
+      // Node, not `sleep`: macOS `ps -E` hides the environment of SIP platform binaries.
+      const leftover = [process.execPath, ...LEFTOVER];
+      const [cmd, ...args] = process.platform === 'linux' && home !== null ? ['setsid', ...leftover] : leftover;
+      spawn(cmd!, args, { argv0: 'cez-test-node', env, detached: true, stdio: 'ignore' }).unref();
+    }
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
     await until(async () => await running(taskId));
   };
   const running = async (taskId: string): Promise<boolean> =>
@@ -85,6 +131,106 @@ describe.runIf(process.platform === 'linux')('recover() reaps processes left by 
     expect(await running(foreign)).toBe(true);
   });
 
+<<<<<<< HEAD
+=======
+  it('records only the leftover command and pid in the timeline', async () => {
+    const settled = makeRun('done');
+    await leave(settled);
+
+    await manager().recover();
+
+    expect(lifecycle(settled)).toContainEqual(expect.stringMatching(/cez-leftover-marker \(pid \d+\)/));
+    const events = readFileSync(join(dataRoot, '.ai/cezar/runs', `${settled}.ndjson`), 'utf8');
+    expect(events.includes('CEZ_TEST_CREDENTIAL')).toBe(false);
+    expect(events.includes(SYNTHETIC_VALUE)).toBe(false);
+  });
+
+  it('stops the previous process’s agent of a live run BEFORE resuming it, so two sessions never share a worktree', async () => {
+    const interrupted = makeRun('running');
+    const queued = makeRun('queued');
+    await leave(interrupted);
+    await leave(queued);
+
+    await manager().recover();
+
+    // Awaited, not eventual: by the time recover() resumes the run, the old session is gone.
+    expect(await running(interrupted)).toBe(false);
+    expect(await running(queued)).toBe(false);
+    const notes = lifecycle(interrupted);
+    const stopped = notes.findIndex((m) => m.startsWith('stopped 1 process: ') && m.includes(MARKER) && m.includes('previous cezar process'));
+    const resumed = notes.findIndex((m) => m.startsWith('cezar restarted'));
+    expect(stopped).toBeGreaterThanOrEqual(0);
+    expect(resumed).toBeGreaterThan(stopped);
+  });
+
+  // A benchmark or preview with its own CEZ_HOME but a copy of the real runs.json shares every
+  // task id with the real cockpit: its boot reap killed the real cockpit's live agents.
+  it('leaves another instance’s agents alone, even with the same task ids', async () => {
+    const otherHome = makeRun('running');
+    const otherLiveCezar = makeRun('running');
+    // Untagged (an older cezar) and still hanging off its live parent: not an orphan.
+    const untagged = makeRun('running');
+    const liveStart = await startOf(process.ppid);
+    await leave(otherHome, { home: ownHomeId({ CEZ_HOME: join(dataRoot, 'real-home') }), pid: process.ppid, start: liveStart });
+    // Same home, but its cezar is still running (`cezar run` beside `serve`).
+    await leave(otherLiveCezar, { pid: process.ppid, start: liveStart });
+    await leave(untagged, { home: null, pid: null });
+
+    await manager().recover();
+
+    expect(await running(otherHome)).toBe(true);
+    expect(await running(otherLiveCezar)).toBe(true);
+    expect(await running(untagged)).toBe(true);
+    expect(lifecycle(otherHome).some((m) => m.startsWith('stopped'))).toBe(false);
+  });
+
+  // A self-update restart (restart.ts) exits ~300 ms after spawning its successor: the boot reap
+  // can run while it is still alive, and its agents must not survive that.
+  it('stops the agents of the self-update predecessor even while it is still exiting', async () => {
+    const interrupted = makeRun('running');
+    await leave(interrupted, { pid: process.ppid, start: await startOf(process.ppid) });
+    process.env.CEZ_RESTARTED_FROM = String(process.ppid);
+
+    await manager().recover(await takeRestartPredecessor());
+
+    expect(await running(interrupted)).toBe(false);
+    expect(process.env.CEZ_RESTARTED_FROM).toBeUndefined();
+  });
+
+  it('treats a live pid with another start time as a reused pid, so the dead cezar’s agent is stopped', async () => {
+    const interrupted = makeRun('running');
+    await leave(interrupted, { pid: process.ppid, start: '1' });
+
+    await manager().recover();
+
+    expect(await running(interrupted)).toBe(false);
+  });
+
+  it('leaves PID 1’s untagged orphans alone without a verified store handoff', async () => {
+    const interrupted = makeRun('running');
+    await leave(interrupted, { home: null, pid: null, orphan: true });
+
+    await manager().recover();
+
+    expect(await running(interrupted)).toBe(true);
+  });
+
+  it('reaps a live task’s untagged orphans after a verified store handoff', async (ctx) => {
+    const interrupted = makeRun('running');
+    const settled = makeRun('done');
+    await leave(interrupted, { home: null, pid: null, orphan: true });
+    await leave(settled, { home: null, pid: null, orphan: true });
+    const ppids = (await listTaskProcesses()).filter((p) => p.taskId === interrupted).map((p) => p.ppid);
+    // A subreaper (systemd --user, a container init) adopts orphans instead of pid 1.
+    if (ppids.some((ppid) => ppid !== 1)) ctx.skip();
+
+    await manager().recover(await takeRestartPredecessor({ CEZ_RESTARTED_FROM: String(process.ppid) }));
+
+    expect(await running(interrupted)).toBe(false);
+    expect(await running(settled)).toBe(true);
+  });
+
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
   it('reaps nothing with CEZ_TASK_PROCESS_REAP=0', async () => {
     process.env.CEZ_TASK_PROCESS_REAP = '0';
     const settled = makeRun('done');

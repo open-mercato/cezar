@@ -5,12 +5,18 @@ import {
   describeReaped,
   listTaskProcesses,
   parsePsEnvOutput,
+<<<<<<< HEAD
+=======
+  primeInstanceTag,
+  takeRestartPredecessor,
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
   ppidFromStat,
   reapTaskProcesses,
   taskIdFromEnviron,
   taskProcessReapEnabled,
   type TaskProcess,
 } from './task-processes.ts';
+import { processStarts } from '../runtime/process-identity.ts';
 
 function alive(pid: number): boolean {
   try {
@@ -43,7 +49,7 @@ describe('task-processes parsers', () => {
     expect(ppidFromStat('1 (systemd) S 0 1 1')).toBe(0);
   });
 
-  it('parses macOS ps -E rows, keeping only marked processes but every parent link', () => {
+  it('reads macOS markers and parent links without copying the environment into commands', () => {
     const { procs, parents } = parsePsEnvOutput(
       [
         '  101     1 /usr/bin/program --flag PATH=/bin CEZ_TASK_ID=run-1 HOME=/h',
@@ -51,6 +57,7 @@ describe('task-processes parsers', () => {
         'garbage',
       ].join('\n'),
     );
+<<<<<<< HEAD
     expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '/usr/bin/program --flag PATH=/bin' }]);
     expect(parents.get(102)).toBe(101);
   });
@@ -65,10 +72,142 @@ describe('task-processes parsers', () => {
     const p = (pid: number): TaskProcess => ({ pid, taskId: 't', command: `cmd${pid}` });
     expect(describeReaped([p(1)])).toBe('1 process: cmd1 (pid 1)');
     expect(describeReaped([1, 2, 3, 4, 5, 6].map(p))).toMatch(/^6 processes: .*cmd5 \(pid 5\), \+1 more$/);
+=======
+    expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '', ppid: 1 }]);
+    expect(parents.get(102)).toBe(101);
+  });
+
+  it('reads the home and instance tags from macOS ps -E rows', () => {
+    const { procs } = parsePsEnvOutput('  101     1 claude CEZ_TASK_ID=run-1 CEZ_HOME_ID=abc123 CEZ_INSTANCE_PID=4242 CEZ_INSTANCE_START=99 HOME=/h');
+    expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '', homeId: 'abc123', instancePid: 4242, instanceStart: '99', ppid: 1 }]);
+  });
+
+  it('takes the LAST tag of a ps -E row: the command line may spell the same key before the env', () => {
+    const { procs } = parsePsEnvOutput(
+      "  101     7 bash -c CEZ_TASK_ID=fake CEZ_HOME_ID=fake CEZ_INSTANCE_PID=1 run CEZ_TASK_ID=run-1 CEZ_HOME_ID=real CEZ_INSTANCE_PID=4242",
+    );
+    expect(procs[0]).toMatchObject({ taskId: 'run-1', homeId: 'real', instancePid: 4242 });
+  });
+});
+
+describe('ownedByThisInstance', () => {
+  const home = 'h0me';
+  const proc = (over: Partial<TaskProcess>): TaskProcess =>
+    ({ pid: 10, taskId: 'a', command: 'claude', homeId: home, instancePid: 999_999, instanceStart: 's1', ppid: 1, ...over });
+  /** `processStarts` stand-ins: every pid gone, or every pid alive with start `s1`. */
+  const dead = async () => new Map<number, string>();
+  const live = async (pids: number[]) => new Map(pids.map((pid) => [pid, 's1'] as const));
+  const owns = async (p: TaskProcess, opts: Parameters<typeof ownedByThisInstance>[1] = {}, all = [p]) =>
+    (await ownedByThisInstance(all, { homeId: home, starts: dead, ...opts }))(p);
+
+  it('owns a same-home process whose cezar is gone (a restart) or is this process', async () => {
+    expect(await owns(proc({}))).toBe(true);
+    expect(await owns(proc({ instancePid: process.pid }), { starts: live })).toBe(true);
+  });
+
+  it('never owns another home, a live other cezar, or a probe it cannot verify', async () => {
+    expect(await owns(proc({ homeId: 'other' }))).toBe(false);
+    expect(await owns(proc({}), { starts: live })).toBe(false);
+    expect(await owns(proc({ instancePid: undefined }))).toBe(false);
+    expect(await owns(proc({}), { starts: () => Promise.reject(new Error('probe failed')) })).toBe(false);
+  });
+
+  it('owns a live pid whose start differs: the pid was reused, its cezar is gone', async () => {
+    expect(await owns(proc({ instanceStart: 's0' }), { starts: live })).toBe(true);
+    // No start recorded: a live pid cannot be told apart from its cezar, so it is left alone.
+    expect(await owns(proc({ instanceStart: undefined }), { starts: live })).toBe(false);
+  });
+
+  it('owns a live predecessor’s agents only while its verified identity matches', async () => {
+    const predecessor = { pid: 999_999, start: 's1' };
+    expect(await owns(proc({}), { starts: live, predecessor })).toBe(true);
+    expect(await owns(proc({}), { starts: live, predecessor: { ...predecessor, start: 's0' } })).toBe(false);
+    expect(await owns(proc({}), { starts: live, predecessor: { ...predecessor, pid: 4 } })).toBe(false);
+    expect(await owns(proc({}), { starts: () => Promise.reject(new Error('probe failed')), predecessor })).toBe(false);
+  });
+
+  it('owns an untagged tree only after a store handoff and when every root is orphaned', async () => {
+    const legacy = (over: Partial<TaskProcess>) => proc({ homeId: undefined, instancePid: undefined, instanceStart: undefined, ...over });
+    const root = legacy({ pid: 20 });
+    const child = legacy({ pid: 21, ppid: 20 });
+    const predecessor = { pid: 500, start: 's1' };
+    const legacyTaskIds = new Set(['a']);
+    const handoff = { legacyTaskIds, predecessor };
+    expect(await owns(root, { legacyTaskIds }, [root, child])).toBe(false);
+    expect(await owns(root, { predecessor }, [root, child])).toBe(false);
+    expect(await owns(root, handoff, [root, child])).toBe(true);
+    expect(await owns(child, handoff, [root, child])).toBe(true);
+    const attached = legacy({ pid: 22, ppid: 501 });
+    expect(await owns(root, handoff, [root, attached])).toBe(false);
+    const exiting = legacy({ pid: 22, ppid: predecessor.pid });
+    expect(await owns(exiting, { ...handoff, starts: live }, [exiting])).toBe(true);
+    expect(await owns(exiting, { ...handoff, starts: live, predecessor: { ...predecessor, start: 's0' } }, [exiting])).toBe(false);
+    // A predecessor that had already exited at entry: handed off while its pid stays free.
+    const exited = { legacyTaskIds, predecessor: { pid: 500, start: '' } };
+    expect(await owns(root, exited, [root, child])).toBe(true);
+    expect(await owns(root, { ...exited, starts: live }, [root, child])).toBe(false);
+  });
+});
+
+describe('instance tags', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('derives the home tag from the resolved, symlink-free CEZ_HOME', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-home-id-'));
+    dirs.push(root);
+    mkdirSync(join(root, 'real'));
+    symlinkSync(join(root, 'real'), join(root, 'link'));
+    expect(ownHomeId({ CEZ_HOME: join(root, 'link') })).toBe(ownHomeId({ CEZ_HOME: join(root, 'real') }));
+    expect(ownHomeId({ CEZ_HOME: join(root, 'real') + '/' })).toBe(ownHomeId({ CEZ_HOME: join(root, 'real') }));
+    expect(ownHomeId({ CEZ_HOME: '/tmp/a' })).not.toBe(ownHomeId({ CEZ_HOME: '/tmp/b' }));
+  });
+
+  it('tags this pid and its start without a recovery call', async () => {
+    const env = { CEZ_HOME: '/tmp/a' };
+    await primeInstanceTag();
+    expect(taskProcessTags(env)).toEqual({
+      CEZ_HOME_ID: ownHomeId(env),
+      CEZ_INSTANCE_PID: String(process.pid),
+      CEZ_INSTANCE_START: process.platform === 'linux' || process.platform === 'darwin' ? expect.stringMatching(/^\d+$/) : '',
+    });
+  });
+
+  it.runIf(process.platform === 'linux' || process.platform === 'darwin')('consumes and verifies the restart marker even with reaping disabled', async () => {
+    const pid = process.ppid;
+    const env = { CEZ_RESTARTED_FROM: String(pid), CEZ_TASK_PROCESS_REAP: '0' };
+    const start = (await processStarts([pid])).get(pid);
+    await expect(takeRestartPredecessor(env)).resolves.toEqual({ pid, start });
+    expect(env.CEZ_RESTARTED_FROM).toBeUndefined();
+    await expect(takeRestartPredecessor(env)).resolves.toBeUndefined();
+  });
+
+  it.runIf(process.platform === 'linux' || process.platform === 'darwin')('keeps the handoff when the restarting parent exited before the marker was read', async () => {
+    // The restarting cezar exits 300 ms after spawning us — often before `main()` runs — and pid 1 adopts us.
+    const exited = 999_999;
+    const env = { CEZ_RESTARTED_FROM: String(exited) };
+    await expect(takeRestartPredecessor(env, 1)).resolves.toEqual({ pid: exited, start: '' });
+    expect(env.CEZ_RESTARTED_FROM).toBeUndefined();
+    // A live pid is not our gone parent, and a non-orphan never trusts a marker naming someone else.
+    await expect(takeRestartPredecessor({ CEZ_RESTARTED_FROM: String(process.pid) }, 1)).resolves.toBeUndefined();
+    await expect(takeRestartPredecessor({ CEZ_RESTARTED_FROM: String(exited) }, 4242)).resolves.toBeUndefined();
+  });
+
+  it('clears a marker naming a process other than the parent without trusting it', async () => {
+    const env = { CEZ_RESTARTED_FROM: String(process.pid) };
+    await expect(takeRestartPredecessor(env)).resolves.toBeUndefined();
+    expect(env.CEZ_RESTARTED_FROM).toBeUndefined();
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
   });
 });
 
 describe('reapTaskProcesses', () => {
+<<<<<<< HEAD
+=======
+  const tags = { homeId: ownHomeId(), instancePid: process.pid };
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
   const procs: TaskProcess[] = [
     { pid: 10, taskId: 'a', command: 'sleep' },
     { pid: 11, taskId: 'b', command: 'sleep' },
@@ -86,6 +225,25 @@ describe('reapTaskProcesses', () => {
     });
     expect(killed.map((p) => p.pid)).toEqual([10]);
     expect(sent).toEqual(['10:SIGTERM', '10:SIGKILL']);
+  });
+
+  it('signals an orphaned legacy agent’s child even before it is reparented', async () => {
+    const sent: string[] = [];
+    const root = { pid: 20, ppid: 1, taskId: 'a', command: 'agent' };
+    const child = { pid: 21, ppid: 20, taskId: 'a', command: 'dev server' };
+    let listed = 0;
+    await reapTaskProcesses({
+      match: () => true,
+      killGraceMs: 1,
+      ownership: {
+        predecessor: { pid: 500, start: 's1' },
+        legacyTaskIds: new Set(['a']),
+        starts: async () => new Map(),
+      },
+      list: async () => listed++ === 0 ? [root, child] : [{ ...child, ppid: 1 }],
+      kill: (pid, sig) => void sent.push(`${pid}:${sig}`),
+    });
+    expect(sent).toEqual(['20:SIGTERM', '21:SIGTERM', '21:SIGKILL']);
   });
 
   it('signals nothing once the task is live again', async () => {
@@ -120,9 +278,15 @@ describe.runIf(process.platform === 'linux')('reaping real processes (linux)', (
   it('finds and stops a re-parented setsid process carrying the marker, and nothing else', async () => {
     const taskId = randomUUID();
     const other = randomUUID();
+    await primeInstanceTag();
+    const ownTags = taskProcessTags();
     // `setsid` forks when it already leads a group, so the sleep's pid comes from the listing.
     const spawnSleep = (id: string): void =>
+<<<<<<< HEAD
       spawn('setsid', ['sleep', '100000'], { env: { ...process.env, CEZ_TASK_ID: id }, detached: true, stdio: 'ignore' }).unref();
+=======
+      spawn('setsid', ['sleep', '100000'], { env: { CEZ_TASK_ID: id, ...ownTags }, detached: true, stdio: 'ignore' }).unref();
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
     spawnSleep(taskId);
     spawnSleep(other);
     const pidOf = async (id: string): Promise<number | undefined> =>

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { initCommand } from './init.ts';
 import { sweepOrphanedServers } from './core/opencode-server-registry.ts';
+import { primeInstanceTag, takeRestartPredecessor, type RestartPredecessor } from './core/task-processes.ts';
 import { WebhookCoordinator } from './webhooks/coordinator.ts';
 import { webhooksEnabled } from './webhooks/service.ts';
 import { allocateProjectSlug, listProjects, shouldRegisterProject } from './workspace/projects.ts';
@@ -142,6 +143,7 @@ Skills live in .ai/skills/, .ai/cezar/skills/ and your team skills repo
 workflows in .ai/cezar/workflows/.`;
 
 async function main(): Promise<void> {
+  const restartPredecessor = takeRestartPredecessor();
   if (process.argv[2] === 'tracker') {
     process.exitCode = await runTrackerCommand(process.argv.slice(3));
     return;
@@ -235,12 +237,30 @@ async function main(): Promise<void> {
 
   const command = positionals[0] ?? 'serve';
   const cwd = resolve(values.repo ?? process.cwd());
-  const repoInfo = await getRepoInfo(cwd);
+  const [repoInfo] = await Promise.all([
+    getRepoInfo(cwd),
+    command === 'serve' || command === 'run' ? primeInstanceTag() : undefined,
+  ]);
   const repoRoot = repoInfo?.root ?? cwd;
 
   switch (command) {
+<<<<<<< HEAD
     case 'serve':
       await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host']);
+=======
+    case 'serve': {
+      let previewUrl: string | undefined;
+      if (values['preview-url'] !== undefined) {
+        const parsed = parsePreviewUrl(values['preview-url']);
+        if ('error' in parsed) {
+          console.error(`cezar: ${parsed.error}`);
+          process.exitCode = 1;
+          return;
+        }
+        previewUrl = parsed.url;
+      }
+      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl, await restartPredecessor);
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
       return;
     case 'run':
       await runCommand(repoRoot, positionals.slice(1).join(' ').trim(), values.workflow, values.model, values.effort);
@@ -314,6 +334,11 @@ async function serveCommand(
   preferredPort: number,
   openBrowser: boolean,
   bindHost?: string,
+<<<<<<< HEAD
+=======
+  previewUrl?: string,
+  restartPredecessor?: RestartPredecessor,
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
 ): Promise<void> {
   const runtimeId = newRuntimeId();
   let cockpitLease: CockpitLease | undefined;
@@ -476,7 +501,7 @@ async function serveCommand(
     .filter((r) => ['queued', 'waiting', 'running'].includes(r.status)).length;
   await recoverWithProviderRuntimeAuthObservation(
     store,
-    () => manager.recover(),
+    () => manager.recover(restartPredecessor),
     providerRuntimeAuth,
   );
   if (recovered > 0) console.log(`  recovered ${recovered} run(s) from the previous session`);

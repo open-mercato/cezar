@@ -259,6 +259,12 @@ describe('RunManager agent-profile resolution', () => {
       'CEZ_ARTIFACTS_DIR',
       'CEZ_BIN',
       'CEZ_HANDOFF_FILE',
+<<<<<<< HEAD
+=======
+      'CEZ_HOME_ID',
+      'CEZ_INSTANCE_PID',
+      'CEZ_INSTANCE_START',
+>>>>>>> 283d4bc (fix(runs): harden restart process cleanup (#2636))
       'CEZ_TASK_ID',
       'CEZ_TODOS_FILE',
       'TEMP',
@@ -285,6 +291,9 @@ describe('RunManager agent-profile resolution', () => {
     expect(env.CLAUDE_CONFIG_DIR).toBe(join(home, 'claude-klaudiusz'));
     // The handoff plumbing still rides along — the account is additive, not a replacement.
     expect(env.CEZ_TASK_ID).toBe(run.id);
+    if (process.platform === 'linux' || process.platform === 'darwin') {
+      expect(env.CEZ_INSTANCE_START).toMatch(/^\d+$/);
+    }
   });
 
   it('resolves each step of a MIXED-backend workflow against its own provider', async () => {
