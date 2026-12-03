@@ -1,67 +1,83 @@
-import { QueryClientContext } from '@tanstack/react-query'
-import type { ProjectsResponse, ReferenceStatus } from '@open-mercato/cezar-api-client'
-import { useContext } from 'react'
-import { Link } from 'react-router'
+import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
-import { workspaceQueryKeys } from '@/api/queries'
 import { ReferenceChip } from '@/components/reference-chip'
-import { scopeTo } from '@/lib/project-router'
+import { cn } from '@/lib/utils'
 
 import type { GoalTask } from './goal-data'
-import { directItemTask, ItemTaskChip } from './goal-item-tasks'
-import type { GoalScope } from './goal-panel'
-import { goalPrKey, GoalPrStatusesContext } from './goal-tasks'
+import { goalPrKey } from './goal-tasks'
 import type { ItemPr, WhatsLeftItem } from './goal-whats-left'
 
-export function ChecklistQuickChips({ item, tasks, scope, pr, prStatus, onNavigate }: {
-  item: WhatsLeftItem
-  tasks: readonly GoalTask[]
-  scope: GoalScope
-  pr?: ItemPr | undefined
-  prStatus?: ReferenceStatus | undefined
-  onNavigate?: (() => void) | undefined
-}) {
-  const task = directItemTask(item, tasks)
-  const taskPr = task?.prNumber === undefined ? undefined : {
-    projectId: task.projectId,
-    number: task.prNumber,
-    url: task.prUrl,
+export const itemPrKey = (pr: ItemPr) => goalPrKey({ projectId: pr.projectId, prNumber: pr.number })
+
+/** The item's resolved PRs take precedence over a related task's own reference. Older goal data
+ * falls back to the linked tasks, newest activity first. A matching task can supply a missing URL. */
+export function itemPullRequests(item: WhatsLeftItem, tasks: readonly GoalTask[]): ItemPr[] {
+  const taskPrs = new Map<string, ItemPr>()
+  for (const task of [...tasks].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))) {
+    if (task.prNumber === undefined) continue
+    const key = goalPrKey(task)
+    const previous = taskPrs.get(key)
+    if (!previous || (!previous.url && task.prUrl)) {
+      taskPrs.set(key, { projectId: task.projectId, number: task.prNumber, url: task.prUrl })
+    }
   }
-  const reference = pr ?? taskPr
-  const prUrl = reference?.url ?? (taskPr?.projectId === reference?.projectId && taskPr?.number === reference?.number ? taskPr?.url : undefined)
-  const projectId = task?.projectId ?? reference?.projectId
+  const resolved = [...(item.pr ? [item.pr] : []), ...(item.work?.prs ?? [])]
+  const refs = resolved.length ? resolved : taskPrs.values()
+  const byKey = new Map<string, ItemPr>()
+  for (const pr of refs) {
+    const key = itemPrKey(pr)
+    const previous = byKey.get(key)
+    if (!previous || (!previous.url && pr.url)) {
+      byKey.set(key, { ...pr, url: pr.url ?? taskPrs.get(key)?.url })
+    }
+  }
+  return [...byKey.values()]
+}
 
-  // The goal loads the registry and batches PR statuses. Rows only read those results.
-  const queryClient = useContext(QueryClientContext)
-  const projects = projectId ? queryClient?.getQueryData<ProjectsResponse>(workspaceQueryKeys.projects)?.projects : undefined
-  const projectName = projects?.find((project) => project.id === projectId)?.name ?? projectId
-  const goalStatuses = useContext(GoalPrStatusesContext)
-  const status = reference ? goalStatuses.get(goalPrKey({ projectId: reference.projectId, prNumber: reference.number })) ?? prStatus : undefined
-
-  if (!projectId) return null
+export function ChecklistPrChip({ pr, status, title, compact = false }: {
+  pr: ItemPr
+  status: ReferenceStatus | undefined
+  title: string
+  compact?: boolean
+}) {
   return (
-    <div data-slot="goal-checklist-quick-chips" className="flex min-w-0 flex-wrap items-center gap-1.5">
-      {task ? <ItemTaskChip task={task} scope={scope} onNavigate={onNavigate} showState /> : null}
-      {reference ? (
-        <ReferenceChip
-          reference={{ kind: 'PR', number: reference.number, ...(prUrl ? { url: prUrl } : {}) }}
-          projectId={reference.projectId}
-          taskTitle={item.title}
-          {...(status ? { status } : {})}
-          compact
-          className="shrink-0 bg-background px-1.5 text-label"
-        />
+    <ReferenceChip
+      reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }}
+      projectId={pr.projectId}
+      taskTitle={title}
+      {...(status ? { status } : {})}
+      compact={compact}
+      className={cn('shrink-0 bg-background text-label pointer-coarse:h-7', compact && 'px-1.5')}
+    />
+  )
+}
+
+export function ChecklistQuickChips({ title, pr, prStatus, remaining, expanded, detailId, onShowAll }: {
+  title: string
+  pr: ItemPr | undefined
+  prStatus: ReferenceStatus | undefined
+  remaining: number
+  expanded: boolean
+  detailId: string
+  onShowAll: () => void
+}) {
+  if (!pr && remaining === 0) return null
+  return (
+    <div data-slot="goal-checklist-quick-chips" className="relative z-10 ml-7.5 flex min-w-0 flex-nowrap items-center gap-1">
+      {pr ? <ChecklistPrChip pr={pr} status={prStatus} title={title} compact /> : null}
+      {remaining > 0 ? (
+        <button
+          type="button"
+          data-slot="goal-checklist-more"
+          aria-label={`Show all work for ${title}, ${remaining} more`}
+          aria-expanded={expanded}
+          aria-controls={expanded ? detailId : undefined}
+          onClick={onShowAll}
+          className="shrink-0 rounded-full px-1 text-meta font-medium tabular-nums text-soft-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-7 pointer-coarse:min-w-7"
+        >
+          +{remaining}
+        </button>
       ) : null}
-      <Link
-        to={scopeTo(projectId, '/tasks')}
-        onClick={onNavigate}
-        aria-label={`Tasks in ${projectName}`}
-        title={`Tasks in ${projectName}`}
-        data-slot="goal-checklist-project"
-        className="inline-flex h-5 max-w-[12rem] min-w-0 items-center rounded border border-border bg-background px-1.5 text-label text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:h-7"
-      >
-        <span className="truncate">{projectName}</span>
-      </Link>
     </div>
   )
 }

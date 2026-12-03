@@ -1,5 +1,5 @@
 import { CheckIcon, XIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -16,57 +16,59 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
   detail: ReactNode
   onStartGap?: (() => void) | undefined
   startingGap: boolean
-  chips?: ReactNode
+  chips?: (detailId: string) => ReactNode
   orderControl?: ReactNode
 }) {
+  const detailId = useId()
   return (
-    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} className={cn('group rounded-lg', expanded && 'bg-muted/50')}>
-      <div className="flex items-start gap-2 rounded-lg px-2 py-3.5 hover:bg-muted/50">
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={item.done}
-          aria-label={item.done ? `Mark ${item.title} not done` : `Mark ${item.title} done`}
-          onClick={onToggle}
-          className={cn(
-            'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border transition-colors',
-            item.done ? 'border-success-strong bg-success-strong text-background' : 'border-border bg-background hover:border-foreground/50',
-          )}
-        >
-          {item.done ? <CheckIcon className="size-3" aria-hidden="true" /> : null}
-        </button>
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} className={cn('rounded-lg', expanded && 'bg-muted/50')}>
+      <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg px-2 py-1.5 hover:bg-muted/50">
+        <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={item.done}
+            aria-label={item.done ? `Mark ${item.title} not done` : `Mark ${item.title} done`}
+            onClick={onToggle}
+            className="group/check relative z-10 flex size-6 shrink-0 items-center justify-center rounded"
+          >
+            <span className={cn(
+              'flex size-4 items-center justify-center rounded border transition-colors',
+              item.done ? 'border-success-strong bg-success-strong text-background' : 'border-border bg-background group-hover/check:border-foreground/50',
+            )}>
+              {item.done ? <CheckIcon className="size-3" aria-hidden="true" /> : null}
+            </span>
+          </button>
           <button
             type="button"
             aria-expanded={expanded}
+            aria-controls={expanded ? detailId : undefined}
             data-slot="checklist-item-expand"
             onClick={onExpand}
             title={item.title}
             className={cn(
-              'rounded-sm text-left text-ui leading-5 text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+              'min-w-0 flex-1 text-left text-ui leading-5 text-foreground outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
               item.done && 'text-muted-foreground line-through',
             )}
           >
-            <span className={cn('wrap-anywhere', expanded ? 'block' : 'line-clamp-2')}>{item.title}</span>
+            <span className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{item.title}</span>
           </button>
-          {chips ? (
-            <div className="min-w-0 empty:hidden [&_:is(a,button)]:min-h-8 [&_:is(a,button)]:min-w-8">
-              {chips}
-            </div>
-          ) : null}
+          <div className="relative z-10 flex shrink-0 items-center gap-0.5">
+            {orderControl}
+            <button
+              type="button"
+              aria-label={`Dismiss ${item.title}`}
+              onClick={onDismiss}
+              className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <XIcon className="size-3" aria-hidden="true" />
+            </button>
+          </div>
         </div>
-        {orderControl}
-        <button
-          type="button"
-          aria-label={`Dismiss ${item.title}`}
-          onClick={onDismiss}
-          className="flex size-5 shrink-0 items-center justify-center rounded text-soft-foreground opacity-0 group-hover:opacity-60 hover:bg-muted hover:text-foreground hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-60"
-        >
-          <XIcon className="size-3" aria-hidden="true" />
-        </button>
+        {chips?.(detailId)}
       </div>
       {expanded ? (
-        <div data-slot="checklist-item-detail" className="flex flex-col gap-1.5 pr-2 pb-3 pl-8">
+        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-9.5 flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
           {detail}
           {item.href ? (
             <Link to={item.href} className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">

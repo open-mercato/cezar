@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -37,7 +37,7 @@ function renderRow(props: Parameters<typeof GoalItemTasks>[0]) {
   )
   return document.querySelector('[data-slot="goal-item-tasks"]')
 }
-const chipTitles = () => [...document.querySelectorAll('[data-slot="goal-item-task"]')].map((el) => el.textContent)
+const taskLabels = () => [...document.querySelectorAll('[data-slot="goal-item-task"]')].map((el) => el.getAttribute('aria-label'))
 
 describe('itemTasks', () => {
   it('lists the linked task first, then the tasks it dispatched, once each', () => {
@@ -65,42 +65,34 @@ describe('itemTasks', () => {
 })
 
 describe('GoalItemTasks', () => {
-  it('shows each task as a chip with its state dot, opening it in the goal', () => {
+  it('shows the task title and state with a link to the goal task', () => {
     renderRow({ item: item({ task: { projectId: 'acme', runId: 'lead' } }), tasks: [task('lead', { title: 'Widget lead', taskState: 'waiting_on_you' })], scope })
     const chip = document.querySelector('[data-slot="goal-item-task"]')!
-    expect(chip.textContent).toBe('Widget lead')
+    expect(chip.textContent).toContain('Waiting on you')
     expect(chip.getAttribute('href')).toMatch(/\/goals\/g1\/tasks\/acme\/lead$/)
     expect(chip.getAttribute('aria-label')).toBe('Widget lead · Waiting on you')
     expect(chip.querySelector('[data-slot="task-state-dot"]')!.getAttribute('data-task-state')).toBe('waiting_on_you')
     expect(document.querySelector('[data-slot="goal-item-no-task"]')).toBeNull()
   })
 
-  it('shows two chips, then "+n" that expands in place', () => {
-    const linked = item({ task: { projectId: 'acme', runId: 'lead' }, work: { state: 'working', children: [child('c1'), child('c2'), child('c3')] } })
-    renderRow({ item: linked, tasks: [task('lead')], scope })
-    expect(chipTitles()).toEqual(['Task lead', 'Child c1'])
-    const more = document.querySelector('[data-slot="goal-item-tasks-more"]')!
-    expect(more.textContent).toBe('+2')
-    fireEvent.click(more)
-    expect(chipTitles()).toEqual(['Task lead', 'Child c1', 'Child c2', 'Child c3'])
+  it('lists every supplied task in the preview without a second overflow', () => {
+    const tasks = [task('lead'), task('c1'), task('c2'), task('c3', { taskState: 'queued', status: 'queued' })]
+    renderRow({ item: item(), tasks, scope })
+    expect(taskLabels()).toEqual(['Task lead · In progress', 'Task c1 · In progress', 'Task c2 · In progress', 'Task c3 · Queued'])
     expect(document.querySelector('[data-slot="goal-item-tasks-more"]')).toBeNull()
-    // In place: no popover or dialog opened.
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('says "No task yet" when nothing works on the item, and keeps "Raised in the chat"', () => {
-    const row = renderRow({ item: item({ fromMessageId: 'msg 1' }), tasks: [task('unrelated')], scope })!
+    const row = renderRow({ item: item({ fromMessageId: 'msg 1' }), tasks: [], scope })!
     expect(row.querySelector('[data-slot="goal-item-no-task"]')!.textContent).toBe('No task yet')
     const raised = row.querySelector('[data-slot="whats-left-item-message"]')!
     expect(raised.textContent).toBe('Raised in the chat')
     expect(raised.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
   })
 
-  it('still shows a done item’s tasks, dimmed', () => {
-    const row = renderRow({ item: item({ done: true, task: { projectId: 'acme', runId: 'lead' } }), tasks: [task('lead', { taskState: 'done', status: 'done' })], scope, dimmed: true })!
-    expect(chipTitles()).toEqual(['Task lead'])
-    expect(row.getAttribute('data-dimmed')).toBe('true')
-    expect(row.className).toContain('opacity-60')
+  it('still shows a done item’s tasks and their actual task states', () => {
+    renderRow({ item: item({ done: true }), tasks: [task('lead')], scope })
+    expect(taskLabels()).toEqual(['Task lead · In progress'])
   })
 
   it('leaves a gap item to its own "Start task" instead of "No task yet"', () => {

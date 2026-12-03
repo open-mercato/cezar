@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
@@ -146,12 +146,15 @@ describe('GoalChecklistSection', () => {
     })
     const row = document.querySelector('[data-slot="whats-left-item-item-a"]')!
     expect(row.querySelector('[data-slot="checklist-item-detail"]')).toBeNull()
-    expect(row.querySelector('[data-slot="goal-checklist-task"]')?.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/child-1')
+    expect(row.querySelector('[data-slot="goal-item-task"]')).toBeNull()
+    expect(row.querySelector('[data-slot="goal-checklist-project"]')).toBeNull()
+    expect(row.querySelector('[data-slot="goal-checklist-more"]')?.textContent).toBe('+1')
     const expand = row.querySelector('[data-slot="checklist-item-expand"]')!
     fireEvent.click(expand)
     expect(expand.getAttribute('aria-expanded')).toBe('true')
     expect(row.querySelector('[data-slot="whats-left-item-status-text"]')!.textContent).toBe('Being worked on')
     expect(row.querySelector('[data-slot="goal-item-task"]')!.getAttribute('href')).toMatch(/\/goals\/g1\/tasks\/shop\/child-1$/)
+    expect(within(row as HTMLElement).getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
     const message = row.querySelector('[data-slot="whats-left-item-message"]')!
     expect(message.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
     expect(message.textContent).toBe('Raised in the chat')
@@ -173,7 +176,75 @@ describe('GoalChecklistSection', () => {
     })
     expect(screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Merged' }).getAttribute('href')).toBe(url)
     fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
-    expect(document.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
+    expect(document.querySelector('[data-slot="goal-checklist-preview-prs"]')?.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
+  })
+
+  it('shows only the latest unmerged PR plus the distinct remaining work, with every link in the same preview', () => {
+    const url = (number: number) => `https://github.com/acme/checkout/pull/${number}`
+    const pr = (number: number) => ({ projectId: 'shop', number, url: url(number) })
+    const title = 'Badge overlaps the long checkout title and presses against the compact row actions'
+    const lead = task({ runId: 'lead', title: 'Update checkout', prNumber: 70, taskState: 'in_progress', status: 'running', viaItem: true })
+    const child = task({ runId: 'review', title: 'Review checkout', prNumber: 72, viaItem: true })
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', title, false, { task: { projectId: 'shop', runId: 'lead' } })] },
+        itemWork: { a: { state: 'working', prs: [pr(73), pr(72), pr(71), pr(72)], children: [child, child] } },
+      }),
+      tasks: [lead, child],
+      prStatuses: new Map([['shop#73', 'merged'], ['shop#72', 'draft'], ['shop#71', 'open']]),
+    })
+    const row = document.querySelector<HTMLElement>('[data-slot="whats-left-item-a"]')!
+    const button = within(row).getByRole('button', { name: title, exact: true })
+    const primary = within(row).getByRole('link')
+    expect(button.getAttribute('title')).toBe(title)
+    expect(primary.getAttribute('href')).toBe(url(72))
+    expect(primary.getAttribute('data-status')).toBe('draft')
+    const more = within(row).getByRole('button', { name: /4 more/ })
+    expect(more.textContent).toBe('+4')
+    expect(within(row).queryByText('In progress')).toBeNull()
+    expect(button.closest('[data-slot="checklist-item-title-line"]')?.nextElementSibling?.contains(primary)).toBe(true)
+
+    fireEvent.click(more)
+    const details = document.getElementById(more.getAttribute('aria-controls')!)!
+    expect(button.getAttribute('aria-controls')).toBe(details.id)
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect([...details.querySelectorAll('[data-slot="pr-chip"]')].map((link) => link.getAttribute('href'))).toEqual([url(73), url(72), url(71)])
+    expect(within(details).getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
+    expect(within(details).getByRole('link', { name: 'Update checkout · In progress' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
+    expect(within(details).getByRole('link', { name: 'Review checkout · Done' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/review')
+    expect(within(details).queryByText('#70')).toBeNull()
+    fireEvent.click(button)
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    expect(document.getElementById(details.id)).toBeNull()
+  })
+
+  it('shows the latest worked-on PR when every associated PR is merged or closed', () => {
+    const pr = (number: number) => ({ projectId: 'shop', number })
+    mocks.prStatus = { 'shop#9': 'merged', 'shop#11': 'closed' }
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Check checkout', false)] },
+        itemWork: { a: { state: 'finished', prs: [pr(9), pr(11)] } },
+      }),
+    })
+    const row = document.querySelector<HTMLElement>('[data-slot="whats-left-item-a"]')!
+    expect(within(row).getByText('#9').getAttribute('data-status')).toBe('merged')
+    expect(within(row).queryByText('#11')).toBeNull()
+    expect(within(row).getByText('+1')).toBeTruthy()
+  })
+
+  it('uses the confirmed open PR when a newer PR has no forge status', () => {
+    const pr = (number: number) => ({ projectId: 'shop', number })
+    mocks.prStatus = { 'shop#11': 'open' }
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Check checkout', false)] },
+        itemWork: { a: { state: 'working', prs: [pr(12), pr(11)] } },
+      }),
+    })
+    const row = document.querySelector<HTMLElement>('[data-slot="whats-left-item-a"]')!
+    expect(within(row).getByText('#11').getAttribute('data-status')).toBe('open')
+    expect(within(row).queryByText('#12')).toBeNull()
   })
 
   it.each([
@@ -194,9 +265,12 @@ describe('GoalChecklistSection', () => {
     const pr = screen.getByRole('link', { name: `Open the pull request for ${title} — ${label}` })
     expect(pr.getAttribute('href')).toBe(url)
     expect(pr.classList.contains(tone)).toBe(true)
+    expect(screen.queryByRole('link', { name: 'Tasks in shop' })).toBeNull()
+    expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: title, exact: true }))
     expect(screen.getByRole('link', { name: 'Change checkout · Done' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
     expect(screen.getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
-    expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
+    expect(screen.getByText('Re-review PR #2641 after CI')).toBeTruthy()
   })
 
   it('keeps a closed PR chip on a stored item with explicit PR work', () => {
