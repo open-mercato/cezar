@@ -266,10 +266,13 @@ function outcomeFromRun(run: RunRecord): RoutineOutcome {
 }
 
 function prInfoOfRun(run: RunRecord): { number?: number; url?: string } {
+  // A PR closed unmerged never speaks for a task that has another one.
+  const live = run.prRefs?.filter((ref) => !(run.prEnded?.state === 'closed' && run.prEnded.number === ref.number));
+  const refs = live?.length ? live : run.prRefs;
   const primary =
-    run.prRefs?.find((ref) => ref.origin === 'created') ??
-    run.prRefs?.find((ref) => ref.origin === 'marker') ??
-    run.prRefs?.[0];
+    refs?.find((ref) => ref.origin === 'created') ??
+    refs?.find((ref) => ref.origin === 'marker') ??
+    refs?.[0];
   const url = primary?.url ?? run.pullRequestUrl;
   const number =
     primary?.number ??

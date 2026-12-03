@@ -116,6 +116,13 @@ describe('deriveWhatsLeftItems', () => {
   })
 })
 
+describe('deriveWhatsLeftItems: closed pull requests', () => {
+  it('drops a PR closed unmerged instead of listing it', () => {
+    const items = deriveWhatsLeftItems(baseGoal(), [task({ runId: 'r1', prNumber: 2597, taskState: 'in_progress' })], undefined, null, new Map([['shop#2597', 'closed']]))
+    expect(items).toEqual([])
+  })
+})
+
 describe('GoalWhatsLeftControl', () => {
   it('omits the checklist on recurring goals', () => {
     renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [task({ taskState: 'in_progress' })] })
