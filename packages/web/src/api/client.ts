@@ -182,6 +182,8 @@ import type {
   TodoItem,
   UiState,
   WorkflowsResponse,
+  RunForecast,
+  RunForecastQuery,
   WorkspaceConfigResponse,
   WorkspaceUiState,
   SkillsUpdateState,
@@ -822,6 +824,19 @@ export async function getUiState(opts?: ReadOptions): Promise<UiState> {
       init(opts),
     ),
     '/ui-state',
+  )
+}
+
+/** Spec 2026-11-30-run-forecast: the project's history says what a task like this costs. */
+export async function getRunForecast(query: RunForecastQuery, opts?: ReadOptions): Promise<RunForecast> {
+  const q: Record<string, string> = {}
+  for (const [key, value] of Object.entries(query)) if (value !== undefined) q[key] = String(value)
+  return unwrap(
+    await cez.api.v1.p[':projectId']['run-forecast'].$get(
+      { param: { projectId: queryScope() }, query: q },
+      init(opts),
+    ),
+    '/run-forecast',
   )
 }
 

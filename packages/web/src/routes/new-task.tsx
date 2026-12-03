@@ -36,6 +36,7 @@ import {
   useWorkspaceConfig,
   useWorkspaceUiState,
   useWorkflows,
+  useRunForecast,
 } from '@/api/queries'
 import {
   DEFAULT_AGENT_ACCOUNT_ID,
@@ -59,6 +60,7 @@ import { AddTagButton, TaskTagChip, TaskTagPicker, type TagRowState } from '@/co
 import { useActiveProjectId, useTaskTags } from '@/api/task-tags'
 import { applyTagDelta, resolveRunTags } from '@/lib/task-tags'
 import { SourcePill } from '@/components/source-pill'
+import { RunForecastChip } from '@/components/run-forecast-chip'
 import {
   Command,
   CommandEmpty,
@@ -336,6 +338,16 @@ export function NewTaskRoute() {
   const reasoningEfforts = runner === null
     ? []
     : reasoningEffortsForModel(runner, model, catalog.data)
+  // Spec 2026-11-30-run-forecast: what this project's history says a task like this costs.
+  const forecast = useRunForecast(
+    {
+      ...(source ? { source: source.source === 'skill' ? 'skill' : 'workflow', ref: source.ref } : {}),
+      ...(runner ? { runner } : {}),
+      ...(model ? { model } : {}),
+      chars: draft.text.trim().length,
+    },
+    sourcesReady && draft.text.trim().length > 0,
+  )
   // Agent accounts (spec 2026-07-29-agent-profiles). These are rows of the RUNNER pill rather than
   // a pill of their own — `claude · Default` / `claude · Klaudiusz` / `codex` — so what will run is
   // readable at a glance instead of assembled from two controls. An agent with a single login stays
@@ -1170,6 +1182,7 @@ export function NewTaskRoute() {
           }
           footerEnd={
             <>
+              {!startChoice && draft.text.trim().length > 0 ? <RunForecastChip forecast={forecast.data} /> : null}
               {startChoice && scheduleLabel && !scheduleBlocked ? (
                 <button type="button" data-slot="schedule-summary" title={scheduleLabel.title}
                   onClick={openSchedule}
