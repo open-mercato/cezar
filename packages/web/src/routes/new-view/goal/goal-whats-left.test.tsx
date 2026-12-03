@@ -1,8 +1,9 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { applyGoalChange, goalQueryKeys } from '@/api/goals'
 import { managerFixture } from '@/routes/manager/manager-fixtures'
 
 import type { GoalSummary, GoalTask } from './goal-data'
@@ -192,5 +193,41 @@ describe('GoalWhatsLeftControl', () => {
     expect(trigger.getAttribute('aria-label')).toContain('1 left')
     expect(trigger.textContent).toContain('1')
     expect(screen.queryByText('Mark goal as done')).toBeNull()
+  })
+
+  it('ticks a landed item live when the server announces a goal change, with no reload', async () => {
+    const open = baseGoal({ checklist: { mine: [{ id: 'i1', title: 'Fix the badge', done: false, task: { projectId: 'shop', runId: 'r9' } }] } })
+    const landed = baseGoal({
+      checklist: { mine: [{ id: 'i1', title: 'Fix the badge', done: true, doneBy: 'landed', task: { projectId: 'shop', runId: 'r9' } }] },
+    })
+    const read = vi.fn().mockResolvedValueOnce({ goal: open, tasks: [] }).mockResolvedValue({ goal: landed, tasks: [] })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    function LiveGoal() {
+      const { data } = useQuery({ queryKey: goalQueryKeys.detail('ws', 'g1'), queryFn: read })
+      if (!data) return null
+      return (
+        <GoalWhatsLeftControl
+          manager={managerFixture({ id: 'ws', connectedProjectIds: ['shop'] })}
+          goal={data.goal}
+          view={{ tasks: data.tasks, prStatuses: new Map() }}
+          scope={{ workspaceId: 'ws', goalId: 'g1' }}
+          phone={false}
+          markingDone={false}
+          onMarkDone={vi.fn()}
+        />
+      )
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <LiveGoal />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const trigger = () => document.querySelector('[data-slot="goal-whats-left-trigger"]')
+    await waitFor(() => expect(trigger()?.textContent).toContain('1 left'))
+    applyGoalChange(client, JSON.stringify({ managerId: 'ws' }))
+    await waitFor(() => expect(trigger()?.textContent).toContain('Nothing left'))
+    expect(read).toHaveBeenCalledTimes(2)
   })
 })
