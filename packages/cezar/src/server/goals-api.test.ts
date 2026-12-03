@@ -1,14 +1,14 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Manager, ManagerMessage } from '@open-mercato/cezar-contract';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MANAGER_TURN_TOKEN_HEADER, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { AgentRunner, AgentRunSpec } from '../core/agent-runner.ts';
 import { ManagerEngine } from '../managers/engine.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { goalsRoutinesRoutes } from './goals-routes.ts';
+import { goalsRoutinesRoutes, type GoalsRoutesDeps } from './goals-routes.ts';
 
 describe('goalsRoutinesRoutes HTTP API', () => {
   let home: string;
@@ -17,13 +17,13 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   let goalsStore: GoalsStore;
   let automationEnabled: Record<string, boolean>;
   let app: ReturnType<typeof goalsRoutinesRoutes>;
-  /** Live turn tokens by kind, as the engine's `callerTurn` would map them. */
-  const turns = new Map<string, 'chat' | 'watch' | 'job'>();
+  const goalWriteRefusal = vi.fn<GoalsRoutesDeps['goalWriteRefusal']>();
+  const projectSources = vi.fn<GoalsRoutesDeps['projectSources']>();
 
   const jsonReq = async (path: string, init?: { method?: string; body?: unknown; token?: string }) => {
     const headers: Record<string, string> = {
       ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}),
-      ...(init?.token ? { 'x-cez-manager-turn': init.token } : {}),
+      ...(init?.token !== undefined ? { [MANAGER_TURN_TOKEN_HEADER]: init.token } : {}),
     };
     const res = await app.request(path, {
       method: init?.method ?? 'GET',
@@ -78,20 +78,22 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       } as RunRecord,
     ];
 
+    goalWriteRefusal.mockReset();
+    projectSources.mockReset().mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }]);
     app = goalsRoutinesRoutes({
       requireManagers: async (_c, next) => {
         await next();
       },
       managerStore,
       goalsStore,
-      projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
+      projectSources,
       setAutomationEnabled: async (projectId, automationId, enabled) => {
         const key = `${projectId}:${automationId}`;
         if (automationEnabled[key] === enabled) return false;
         automationEnabled[key] = enabled;
         return true;
       },
-      callerTurn: (_managerId, token) => (token === undefined ? undefined : turns.get(token) ?? 'ended'),
+      goalWriteRefusal,
       now: () => new Date('2026-12-01T12:00:00.000Z'),
     });
   });
@@ -114,6 +116,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       goalsStore,
       projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
       setAutomationEnabled: async () => false,
+      goalWriteRefusal,
       now: () => new Date('2026-12-01T12:00:00.000Z'),
     });
     const goal = goalsStore.create('m1', { title: 'Shepherd telemetry PRs' }, '2026-12-01T09:00:00.000Z');
@@ -136,6 +139,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       goalsStore,
       projectSources: async () => [],
       setAutomationEnabled: async () => false,
+      goalWriteRefusal,
       readAttachments: (entries) => entries.map((entry) => ('data' in entry ? entry : { mediaType: 'image/png', data: 'staged' })),
       sendGoalMessage: (_managerId, _goalId, text, _askId, attachments) => {
         handed.push(attachments);
@@ -234,19 +238,50 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(goalsStore.get('m1', goal.id)).not.toHaveProperty('color');
   });
 
-  it('refuses a goal PATCH carrying a watch turn\'s token and keeps the cockpit\'s (#2616)', async () => {
-    const goal = goalsStore.create('m1', { title: 'Tint me' }, '2026-12-01T10:00:00Z');
-    const path = `/workspace/managers/m1/goals/${goal.id}`;
-    turns.set('watch-token', 'watch');
-    try {
-      const refused = await jsonReq(path, { method: 'PATCH', body: { color: 'teal' }, token: 'watch-token' });
-      expect(refused.status).toBe(409);
-      expect(goalsStore.get('m1', goal.id)).not.toHaveProperty('color');
-      expect((await jsonReq(path, { method: 'PATCH', body: { color: 'teal' } })).status).toBe(200);
-      expect(goalsStore.get('m1', goal.id)?.color).toBe('teal');
-    } finally {
-      turns.clear();
+  it.each([
+    { method: 'PATCH', suffix: '', body: { title: 'Updated goal' }, success: 200 },
+    { method: 'POST', suffix: '/items', body: { title: 'New item' }, success: 201 },
+    { method: 'PATCH', suffix: '/items/:itemId', body: { done: true }, success: 200 },
+    { method: 'DELETE', suffix: '/items/:itemId', body: undefined, success: 200 },
+  ])('guards goal writes at $method …$suffix (#2616)', async ({ method, suffix, body, success }) => {
+    const at = '2026-12-01T10:00:00Z';
+    const goal = goalsStore.create('m1', { title: 'Ship it' }, at);
+    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Existing item' }, at);
+    if (!added || 'error' in added) throw new Error('test item was not added');
+    const path = `/workspace/managers/m1/goals/${goal.id}${suffix.replace(':itemId', added.item.id)}?turn=chat`;
+    const write = (token?: string) => jsonReq(path, { method, body, ...(token !== undefined ? { token } : {}) });
+    const refused = [
+      { token: undefined, status: 409, error: 'a watch check is running: try again in a moment' },
+      { token: 'watch-token', status: 409, error: 'a watch check is read-only' },
+      { token: 'ended-token', status: 403, error: 'this manager turn has ended' },
+      { token: '', status: 403, error: 'this manager turn has ended' },
+    ] as const;
+    for (const { token, status, error } of refused) {
+      goalWriteRefusal.mockReturnValueOnce({ error, status });
+      expect(await write(token)).toEqual({ status, body: { error } });
+      expect(goalWriteRefusal).toHaveBeenLastCalledWith('m1', token);
     }
+    expect(goalsStore.get('m1', goal.id)).toEqual(added.goal);
+    expect((await write('chat-token')).status).toBe(success);
+    expect(goalWriteRefusal).toHaveBeenLastCalledWith('m1', 'chat-token');
+  });
+
+  it.each(['POST', 'PATCH'] as const)('rechecks a checklist %s after reading projects (#2616)', async (method) => {
+    const at = '2026-12-01T10:00:00Z';
+    const goal = goalsStore.create('m1', { title: 'Ship it' }, at);
+    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Existing item' }, at);
+    if (!added || 'error' in added) throw new Error('test item was not added');
+    const base = `/workspace/managers/m1/goals/${goal.id}/items`;
+    const error = 'a watch check is running: try again in a moment';
+    projectSources.mockImplementationOnce(async () => {
+      goalWriteRefusal.mockReturnValue({ error, status: 409 });
+      return [];
+    });
+    const response = method === 'POST'
+      ? await jsonReq(base, { method, body: { title: 'New item' } })
+      : await jsonReq(`${base}/${added.item.id}`, { method, body: { done: true } });
+    expect(response).toEqual({ status: 409, body: { error } });
+    expect(goalsStore.get('m1', goal.id)).toEqual(added.goal);
   });
 
   it('adds checklist items linked to a task and the message that raised them, ticks and removes them', async () => {
@@ -269,18 +304,9 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(ticked.body.item).toMatchObject({ done: true, doneBy: 'manager' });
     expect((await jsonReq(`${base}/item-missing`, { method: 'PATCH', body: { done: true } })).status).toBe(404);
 
-    // A watch turn's token is read-only on the server too; the cockpit (no token) still writes (#2616 review).
-    turns.set('watch-token', 'watch');
-    turns.set('chat-token', 'chat');
-    expect((await jsonReq(`${base}?turn=chat`, { method: 'POST', body: { title: 'x' }, token: 'watch-token' })).status).toBe(409);
-    expect((await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: false }, token: 'watch-token' })).status).toBe(409);
-    expect((await jsonReq(`${base}/${item.id}`, { method: 'DELETE', token: 'watch-token' })).status).toBe(409);
-    expect(goalsStore.get('m1', goal.id)?.checklist?.mine).toEqual([expect.objectContaining({ id: item.id, done: true })]);
     const untick = await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: false } });
     expect(untick.status).toBe(200);
     expect(untick.body.item).toMatchObject({ done: false });
-    expect((await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: true, by: 'manager' }, token: 'chat-token' })).status).toBe(200);
-    turns.clear();
 
     const removed = await jsonReq(`${base}/${item.id}`, { method: 'DELETE' });
     expect(removed.status).toBe(200);
@@ -302,6 +328,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       goalsStore,
       projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
       setAutomationEnabled: async () => false,
+      goalWriteRefusal,
       now: () => new Date('2026-12-01T12:00:00.000Z'),
     });
     const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
@@ -340,6 +367,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       goalsStore,
       projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
       setAutomationEnabled: async () => false,
+      goalWriteRefusal,
       now: () => new Date('2026-12-01T12:00:00.000Z'),
     });
     const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
@@ -432,6 +460,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       goalsStore,
       projectSources: async () => [],
       setAutomationEnabled: async () => false,
+      goalWriteRefusal: (managerId, token) => engine.goalWriteRefusal(managerId, token),
       sendGoalMessage: (managerId, goalId, text) => engine.sendGoalMessage(managerId, goalId, text),
       now: () => new Date('2026-12-01T12:00:00.000Z'),
     });

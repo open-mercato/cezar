@@ -10079,7 +10079,7 @@ export function createAppParts(deps: ServerDeps) {
     },
     setAutomationEnabled: setGoalAutomationEnabled,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
-    callerTurn: (managerId, token) => managerEngine.callerTurn(managerId, token),
+    goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
   });
 
   // New view first visit (spec 2026-11-26-manager-workspace, F7): adds goals only, never moves runs.

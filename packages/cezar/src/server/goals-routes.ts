@@ -19,7 +19,6 @@ import {
   goalRoutineLinkParamSchema,
   goalTaskLinkParamSchema,
   MANAGER_TURN_TOKEN_HEADER,
-  type ManagerTurnKind,
   linkGoalRoutineInputSchema,
   linkGoalTaskInputSchema,
   managerIdParamSchema,
@@ -46,6 +45,7 @@ import {
   type RoutinesResponse,
   type UndoMoveGoalResponse,
 } from '@open-mercato/cezar-contract';
+import type { ManagerEngine } from '../managers/engine.ts';
 import { detectFixedItems } from '../managers/goal-items.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
@@ -70,8 +70,7 @@ export interface GoalsRoutesDeps {
   projectSources: (manager: Manager) => Promise<ProjectRoutineSource[]>;
   /** Pause or enable a linked project automation; returns true if its state actually changed. */
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
-  /** The manager turn a request's token belongs to (`MANAGER_TURN_TOKEN_HEADER`); no token is the cockpit (#2616). */
-  callerTurn?: (managerId: string, token: string | undefined) => ManagerTurnKind | 'ended' | undefined;
+  goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
   /** Blind publish cards in a goal's thread take the drafts their task already stored (#2616). */
   withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
   /** Notify manager scheduler/UI after a manager's jobs were paused or resumed. */
@@ -96,7 +95,6 @@ export interface GoalsRoutesDeps {
 const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
 const GOAL_NOT_FOUND = { error: 'goal not found' } as const;
 const ITEM_NOT_FOUND = { error: 'checklist item not found' } as const;
-const WATCH_READ_ONLY = { error: 'a watch check is read-only: ask the user instead' } as const;
 
 function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<string, RunRecord>> {
   const map = new Map<string, Map<string, RunRecord>>();
@@ -165,8 +163,10 @@ export async function resumePausedRoutines(deps: RoutineToggleDeps, manager: Man
  */
 export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
   const iso = () => (deps.now ? deps.now() : new Date()).toISOString();
-  // A watch turn's own token is refused; the cockpit (no token) writes even while a check runs (#2616).
-  const watchTurnCalls = (c: Context, id: string) => deps.callerTurn?.(id, c.req.header(MANAGER_TURN_TOKEN_HEADER) || undefined) === 'watch';
+  const refuseGoalWrite = (c: Context, id: string) => {
+    const refusal = deps.goalWriteRefusal(id, c.req.header(MANAGER_TURN_TOKEN_HEADER));
+    return refusal ? c.json({ error: refusal.error }, refusal.status) : undefined;
+  };
   // A goal routine reports in its goal's chat (#uc=goal-routines): its runs link that message too.
   const routineMessages = (id: string) => [
     ...deps.managerStore.messages(id),
@@ -349,7 +349,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(updateGoalInputSchema),
       async (c) => {
         const { id, goalId } = c.req.valid('param');
-        if (watchTurnCalls(c, id)) return c.json(WATCH_READ_ONLY, 409);
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const input = c.req.valid('json');
@@ -546,12 +547,16 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(addGoalChecklistItemInputSchema),
       async (c) => {
         const { id, goalId } = c.req.valid('param');
-        if (watchTurnCalls(c, id)) return c.json(WATCH_READ_ONLY, 409);
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const input = c.req.valid('json');
         const sources = await deps.projectSources(manager);
+        // The manager's turn can change while projects resolve.
+        const currentRefusal = refuseGoalWrite(c, id);
+        if (currentRefusal) return currentRefusal;
         const runs = runsMapOf(sources);
         if (input.task && !runs.get(input.task.projectId)?.has(input.task.runId)) {
           return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
@@ -576,11 +581,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(updateGoalChecklistItemInputSchema),
       async (c) => {
         const { id, goalId, itemId } = c.req.valid('param');
-        if (watchTurnCalls(c, id)) return c.json(WATCH_READ_ONLY, 409);
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const input = c.req.valid('json');
         const sources = await deps.projectSources(manager);
+        const currentRefusal = refuseGoalWrite(c, id);
+        if (currentRefusal) return currentRefusal;
         const runs = runsMapOf(sources);
         if (input.task && !runs.get(input.task.projectId)?.has(input.task.runId)) {
           return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
@@ -600,7 +608,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       paramZodValidator(goalChecklistItemParamSchema),
       async (c) => {
         const { id, goalId, itemId } = c.req.valid('param');
-        if (watchTurnCalls(c, id)) return c.json(WATCH_READ_ONLY, 409);
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const updated = deps.goalsStore.removeChecklistItem(id, goalId, itemId, iso());

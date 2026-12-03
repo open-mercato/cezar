@@ -558,7 +558,7 @@ const SPLIT_TASKS_CHECKED = 5;
 const MEMORY_DURING_WATCH = 'Memory cannot change while a background check runs (it is read-only). Try again in a moment.';
 const JOB_RUN_FROM_TURN = 'a job or watch turn cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
 const TURN_ENDED = 'this manager turn has ended: a call from it no longer acts.';
-const RUN_DURING_WATCH = 'a watch check is running: try again in a moment';
+const WATCH_IN_PROGRESS = 'a watch check is running: try again in a moment';
 const RUN_DURING_JOB = 'another job is running: try again in a moment';
 const WATCH_REFUSAL = 'A watch check is read-only: it may ask the user to act, it may not act. Say what you would do and let the user ask for it.';
 
@@ -3724,13 +3724,22 @@ export class ManagerEngine {
   }
 
   /**
-   * The turn a request came from, by the token `cez-manager` sends (`MANAGER_TURN_TOKEN_HEADER`): no token is
-   * the cockpit, a token other than the running turn's is a turn that has ended. Never the client's word (#2616).
+   * Resolve the caller from the token `cez-manager` sends (`MANAGER_TURN_TOKEN_HEADER`). A missing token
+   * leaves the caller unattributed, and a token that doesn't match the running turn is treated as ended (#2616).
    */
   callerTurn(id: string, token: string | undefined): ManagerTurnKind | 'ended' | undefined {
     if (token === undefined) return undefined;
     const active = this.runtimes.get(id)?.active;
     return active && active.token === token ? active.kind : 'ended';
+  }
+
+  /** Goal writes accept chat and job turns. During a watch, an unattributed caller also has to wait. */
+  goalWriteRefusal(id: string, token: string | undefined): { error: string; status: 403 | 409 } | undefined {
+    const caller = this.callerTurn(id, token);
+    if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
+    if (caller === 'watch') return { error: WATCH_REFUSAL, status: 409 };
+    if (caller === undefined && this.watching(id)) return { error: WATCH_IN_PROGRESS, status: 409 };
+    return undefined;
   }
 
   /** The Claude config dir a turn would import from: the manager's account, not the server's own. */
@@ -5257,7 +5266,7 @@ export class ManagerEngine {
     }
     const runtime = this.runtime(id);
     if (runtime.active?.jobId === jobId) return { error: 'this job is already running', status: 409 };
-    if (caller === undefined && runtime.active?.kind === 'watch') return { error: RUN_DURING_WATCH, status: 409 };
+    if (caller === undefined && runtime.active?.kind === 'watch') return { error: WATCH_IN_PROGRESS, status: 409 };
     if (caller === undefined && runtime.active?.kind === 'job') return { error: RUN_DURING_JOB, status: 409 };
     const queued = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'job' }> => item.kind === 'job' && item.jobId === jobId);
     // Already due on its cadence: that run now reads as the by-hand one.

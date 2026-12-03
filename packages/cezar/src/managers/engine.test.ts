@@ -2386,6 +2386,7 @@ describe('ManagerEngine', () => {
           goalsStore,
           projectSources: async () => [],
           setAutomationEnabled: async () => false,
+          goalWriteRefusal: (managerId, token) => engine.goalWriteRefusal(managerId, token),
           withStoredDrafts: (managerId, messages) => engine.withStoredDrafts(managerId, messages),
         });
         const response = await routes.request(`/workspace/managers/${id}/goals/${goal.id}/messages`);
@@ -3141,6 +3142,57 @@ describe('ManagerEngine', () => {
       await engine.decide(id, proposed.actionId, 'approve');
       expect(backend.specs.length).toBe(before);
       expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('not granted') });
+    });
+  });
+
+  describe('goal write authorization', () => {
+    it('refuses watch, unknown, and ended tokens and waits only for the target manager (#2616)', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const otherId = await create(engine, 0);
+      expect(engine.goalWriteRefusal(id, undefined)).toBeUndefined();
+
+      backend.scripts.push({ hold: true });
+      engine.check(id);
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      const token = backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN;
+      expect(token).toEqual(expect.any(String));
+      expect(engine.goalWriteRefusal(id, token)).toEqual({ status: 409, error: expect.stringContaining('read-only') });
+      expect(engine.goalWriteRefusal(id, undefined)).toEqual({ status: 409, error: 'a watch check is running: try again in a moment' });
+      expect(engine.goalWriteRefusal(id, 'unknown')).toMatchObject({ status: 403 });
+      expect(engine.goalWriteRefusal(id, '')).toMatchObject({ status: 403 });
+      expect(engine.goalWriteRefusal(otherId, token)).toMatchObject({ status: 403 });
+      expect(engine.goalWriteRefusal(otherId, undefined)).toBeUndefined();
+
+      backend.open[0]?.finish();
+      await settled(engine);
+      expect(engine.goalWriteRefusal(id, token)).toEqual({ status: 403, error: expect.stringContaining('has ended') });
+      expect(engine.goalWriteRefusal(id, undefined)).toBeUndefined();
+    });
+
+    it('allows active chat and job tokens and tokenless writes during those turns (#2616)', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true }] }));
+      backend.scripts.push({ hold: true }, { hold: true });
+      engine.send(id, 'Update the goal');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      const chatToken = backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN;
+      expect(chatToken).toEqual(expect.any(String));
+      expect(engine.goalWriteRefusal(id, chatToken)).toBeUndefined();
+      expect(engine.goalWriteRefusal(id, undefined)).toBeUndefined();
+      backend.open[0]?.finish();
+      await settled(engine);
+
+      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: false });
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      const jobToken = backend.specs[1]?.env?.CEZ_MANAGER_TURN_TOKEN;
+      expect(jobToken).toEqual(expect.any(String));
+      expect(engine.goalWriteRefusal(id, jobToken)).toBeUndefined();
+      expect(engine.goalWriteRefusal(id, undefined)).toBeUndefined();
+      expect(engine.goalWriteRefusal(id, chatToken)).toMatchObject({ status: 403 });
+      backend.open[1]?.finish();
+      await settled(engine);
     });
   });
 
