@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { parse, stringify, type TomlTable } from 'smol-toml';
 import { z } from 'zod';
-import { apiKeyAccountSchema, apiKeyProviderSchema, type ApiKeyAccountState, type ApiKeyConnectionInput, type ApiKeyProblem, type ApiKeyProvider } from '@open-mercato/cezar-contract';
-import { checkApiKeyEndpoint, CODEX_ENDPOINT_PROVIDER, codexEndpointConfig, ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE, ENDPOINT_URL } from '../core/api-key-endpoint.ts';
+import { apiKeyAccountSchema, apiKeyModelIdSchema, apiKeyProviderSchema, type ApiKeyAccountState, type ApiKeyConnectionInput, type ApiKeyProblem, type ApiKeyProvider, type ApiKeyRecheckInput } from '@open-mercato/cezar-contract';
+import { apiKeyEndpoint, checkApiKeyEndpoint, CODEX_ENDPOINT_PROVIDER, codexEndpointConfig, ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE, ENDPOINT_URL } from '../core/api-key-endpoint.ts';
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from '../paths.ts';
 
 const recordSchema = apiKeyAccountSchema.extend({
@@ -17,8 +17,12 @@ const recordSchema = apiKeyAccountSchema.extend({
 });
 type KeyRecord = z.infer<typeof recordSchema>;
 type AccountRef = { provider: string; id: string; path: string };
+type KeyAccountRef = AccountRef & { provider: ApiKeyProvider };
+type CheckedKey = Exclude<Awaited<ReturnType<typeof checkApiKeyEndpoint>>, { problem: ApiKeyProblem }>;
 
 const RECORD_LIMIT = 1024 * 1024;
+const configObject = z.record(z.string(), z.unknown());
+const signOutWarning = 'The saved key was removed, but the endpoint could not be removed from the account config.';
 
 function recordPath(provider: string, id: string): string {
   if (!apiKeyProviderSchema.safeParse(provider).success || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) throw new Error('Invalid API-key account.');
@@ -69,30 +73,35 @@ async function writeToml(path: string, text: string): Promise<void> {
   }
 }
 
-async function configured(account: AccountRef, next: KeyRecord, previous: KeyRecord | undefined, save: () => Promise<void>): Promise<void> {
+const accountConfigPath = (account: AccountRef) => join(account.path, account.provider === 'claude' ? 'settings.json' : 'config.toml');
+
+async function updateEndpointConfig(account: AccountRef, endpoint: string | undefined, previousEndpoint?: string) {
   const claude = account.provider === 'claude';
-  const file = join(account.path, claude ? 'settings.json' : 'config.toml');
+  const file = accountConfigPath(account);
   const original = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   });
-  const active = next.state !== 'signed-out';
+  if (!endpoint && original === undefined) return;
   if (claude) {
-    const jsonObject = z.record(z.string(), z.unknown());
-    const settings = jsonObject.parse(original === undefined ? {} : JSON.parse(original));
-    const env = jsonObject.parse(settings.env ?? {});
-    if (active) env.ANTHROPIC_BASE_URL = next.endpoint;
-    else if (env.ANTHROPIC_BASE_URL === previous?.endpoint) delete env.ANTHROPIC_BASE_URL;
+    const settings = configObject.parse(original === undefined ? {} : JSON.parse(original));
+    const env = configObject.parse(settings.env ?? {});
+    if (endpoint) env.ANTHROPIC_BASE_URL = endpoint;
+    else {
+      if (env.ANTHROPIC_BASE_URL !== previousEndpoint) return;
+      delete env.ANTHROPIC_BASE_URL;
+    }
     if (Object.keys(env).length) settings.env = env;
     else delete settings.env;
     await writeRecord(file, settings);
   } else {
     const config = parse(original ?? '');
-    const providers = z.record(z.string(), z.unknown()).parse(config.model_providers ?? {}) as TomlTable;
-    if (active) {
+    const providers = configObject.parse(config.model_providers ?? {}) as TomlTable;
+    if (endpoint) {
       config.model_provider = CODEX_ENDPOINT_PROVIDER;
-      config.model_providers = { ...providers, [CODEX_ENDPOINT_PROVIDER]: codexEndpointConfig(next.endpoint) };
+      config.model_providers = { ...providers, [CODEX_ENDPOINT_PROVIDER]: codexEndpointConfig(endpoint) };
     } else {
+      if (config.model_provider !== CODEX_ENDPOINT_PROVIDER && !Object.hasOwn(providers, CODEX_ENDPOINT_PROVIDER)) return;
       if (config.model_provider === CODEX_ENDPOINT_PROVIDER) delete config.model_provider;
       delete providers[CODEX_ENDPOINT_PROVIDER];
       if (Object.keys(providers).length) config.model_providers = providers;
@@ -100,13 +109,7 @@ async function configured(account: AccountRef, next: KeyRecord, previous: KeyRec
     }
     await writeToml(file, stringify(config));
   }
-  try {
-    await save();
-  } catch (error) {
-    if (original === undefined) await rm(file, { force: true });
-    else await writeToml(file, original);
-    throw error;
-  }
+  return { file, original };
 }
 
 // Keep process configuration and the keychain out of the runner's import graph.
@@ -116,21 +119,72 @@ const namespace = 'agent-api-key';
 const vaultId = (account: Pick<AccountRef, 'provider' | 'id'>) => `${account.provider}:${account.id}`;
 
 export async function saveApiKeyAccount(
-  account: AccountRef & { provider: ApiKeyProvider },
+  account: KeyAccountRef,
   input: ApiKeyConnectionInput,
-  checked: Exclude<Awaited<ReturnType<typeof checkApiKeyEndpoint>>, { problem: ApiKeyProblem }>,
+  checked: CheckedKey,
 ): Promise<void> {
   await withAccountLock(account, async (path) => {
-    const previous = await readRecord(account.provider, account.id);
-    const revision = randomUUID();
-    const next: KeyRecord = {
-      ...checked, revision,
-      // Very short keys should never be disclosed in full.
-      ...(input.key.length > 4 ? { lastFour: input.key.slice(-4) } : {}),
-      ciphertext: await (await vault()).sealManaged(namespace, `${vaultId(account)}:${revision}`, input.key),
-      ...(input.model ? { probeModel: input.model } : {}),
-    };
-    await configured(account, next, previous, () => writeRecord(path, next));
+    if (await readRecord(account.provider, account.id)) throw new Error('Use API-key replacement for an existing account.');
+    await writeAccountCredential(account, path, input, checked);
+  });
+}
+
+async function writeAccountCredential(account: KeyAccountRef, path: string, input: ApiKeyConnectionInput, checked: CheckedKey) {
+  const revision = randomUUID();
+  const next: KeyRecord = {
+    ...checked, revision,
+    // Very short keys should never be disclosed in full.
+    ...(input.key.length > 4 ? { lastFour: input.key.slice(-4) } : {}),
+    ciphertext: await (await vault()).sealManaged(namespace, `${vaultId(account)}:${revision}`, input.key),
+    ...(input.model ? { probeModel: input.model } : {}),
+  };
+  const config = await updateEndpointConfig(account, next.endpoint);
+  try {
+    await writeRecord(path, next);
+  } catch (error) {
+    if (config) {
+      if (config.original === undefined) await rm(config.file, { force: true });
+      else await writeToml(config.file, config.original);
+    }
+    throw error;
+  }
+}
+
+async function probeModel(account: KeyAccountRef, selected: string | undefined, configured: string | undefined, previous: KeyRecord | undefined) {
+  if (selected) return selected;
+  const managerModel = apiKeyModelIdSchema.safeParse(configured);
+  if (managerModel.success) return managerModel.data;
+  const profileModel = await readFile(accountConfigPath(account), 'utf8').then((text) => {
+    const config = account.provider === 'claude' ? configObject.parse(JSON.parse(text)) : parse(text);
+    return apiKeyModelIdSchema.safeParse(config.model).data;
+  }).catch(() => undefined);
+  if (profileModel) return profileModel;
+  return apiKeyModelIdSchema.safeParse(previous?.probeModel).data
+    ?? (previous?.models.length === 1 ? previous.models[0] : undefined);
+}
+
+function mergeModels(existing: string[], checked: string[]): string[] {
+  return [...new Set([...checked, ...existing])].slice(0, 1000);
+}
+
+export async function replaceApiKeyAccount(
+  account: KeyAccountRef, input: ApiKeyConnectionInput, configuredModel?: string,
+): Promise<ApiKeyProblem | undefined> {
+  if (input.allowInference !== true) return 'probe-required';
+  const previous = await readRecord(account.provider, account.id);
+  const sameEndpoint = previous?.endpoint === apiKeyEndpoint(input.endpoint);
+  const model = await probeModel(account, input.model, configuredModel, sameEndpoint ? previous : undefined);
+  const connection = { ...input, ...(model ? { model } : {}) };
+  const checked = await checkApiKeyEndpoint(account.provider, connection, fetch, {
+    inference: 'required',
+    ...(sameEndpoint && previous ? { preferredAuth: previous.auth } : {}),
+  });
+  if ('problem' in checked) return checked.problem;
+  return withAccountLock(account, async (path) => {
+    const current = await readRecord(account.provider, account.id);
+    if (current?.revision !== previous?.revision) return 'check-failed';
+    const models = sameEndpoint && current ? mergeModels(current.models, checked.models) : checked.models;
+    await writeAccountCredential(account, path, connection, { ...checked, models });
   });
 }
 
@@ -139,38 +193,59 @@ async function decrypt(account: Pick<AccountRef, 'provider' | 'id'>, record: Key
   return (await vault()).openManaged(namespace, `${vaultId(account)}:${record.revision}`, record.ciphertext).catch(() => undefined);
 }
 
-export async function recheckApiKeyAccount(account: AccountRef & { provider: ApiKeyProvider }): Promise<ApiKeyProblem | undefined> {
+export async function recheckApiKeyAccount(
+  account: KeyAccountRef, input?: ApiKeyRecheckInput, configuredModel?: string,
+): Promise<ApiKeyProblem | undefined> {
   const previous = await readRecord(account.provider, account.id);
-  if (!previous?.ciphertext) return;
+  if (!previous?.ciphertext) return input ? 'invalid-key' : undefined;
+  if (!input && previous.state !== 'connected') return previous.state === 'no-credit' ? 'no-credit' : 'invalid-key';
   const key = await decrypt(account, previous);
+  const model = input && await probeModel(account, input.model, configuredModel, previous);
   const checked = key ? await checkApiKeyEndpoint(account.provider, {
-    endpoint: previous.endpoint, key, saveWithoutCredit: true, ...(previous.probeModel ? { model: previous.probeModel } : {}),
-  }, fetch, previous.auth) : { problem: 'invalid-key' as const };
-  await withAccountLock(account, async (path) => {
+    endpoint: previous.endpoint, key, allowInference: input?.allowInference === true, ...(model ? { model } : {}),
+  }, fetch, { preferredAuth: previous.auth, inference: input ? 'required' : 'disabled' }) : { problem: 'invalid-key' as const };
+  return withAccountLock(account, async (path) => {
     const current = await readRecord(account.provider, account.id);
-    if (!current || current.revision !== previous.revision) return;
+    if (!current || current.revision !== previous.revision || current.state !== previous.state) return 'check-failed';
     if ('problem' in checked) {
-      if (checked.problem === 'invalid-key') await writeRecord(path, { ...current, state: 'key-rejected' });
-    } else {
-      await writeRecord(path, { ...current, auth: checked.auth, state: checked.state, models: checked.models.length ? checked.models : current.models });
+      if (current.state === 'connected') {
+        if (checked.problem === 'invalid-key') await writeRecord(path, { ...current, state: 'key-rejected' });
+        if (checked.problem === 'no-credit') await writeRecord(path, { ...current, state: 'no-credit' });
+      }
+      return checked.problem;
     }
+    const models = input ? mergeModels(current.models, checked.models) : checked.models.length ? checked.models : current.models;
+    await writeRecord(path, { ...current, auth: checked.auth, state: checked.state, models, ...(model ? { probeModel: model } : {}) });
   });
-  return 'problem' in checked ? checked.problem : checked.state === 'no-credit' ? 'no-credit' : undefined;
 }
 
-export async function signOutApiKeyAccount(account: AccountRef): Promise<void> {
-  await withAccountLock(account, async (path) => {
+export async function signOutApiKeyAccount(
+  account: AccountRef, { cleanupConfig = true }: { cleanupConfig?: boolean } = {},
+): Promise<{ warning?: string }> {
+  return withAccountLock(account, async (path) => {
     const previous = await readRecord(account.provider, account.id);
-    if (!previous?.ciphertext) return;
-    const { ciphertext: _ciphertext, lastFour: _lastFour, ...metadata } = previous;
-    const next = { ...metadata, revision: randomUUID(), state: 'signed-out' as const };
-    // If the account folder was removed externally, the credential must still be removable.
-    try {
-      await configured(account, next, previous, () => writeRecord(path, next));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      await writeRecord(path, next);
+    if (!previous) {
+      try {
+        await unlink(path);
+        return { warning: signOutWarning };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+        throw error;
+      }
     }
+    if (previous.ciphertext) {
+      const { ciphertext: _ciphertext, lastFour: _lastFour, ...metadata } = previous;
+      await writeRecord(path, { ...metadata, revision: randomUUID(), state: 'signed-out' });
+    }
+    try {
+      if (cleanupConfig) {
+        await updateEndpointConfig(account, undefined, previous.endpoint);
+        return {};
+      }
+    } catch {
+      // The vault entry is already revoked. Keep the existing config available for repair.
+    }
+    return { warning: signOutWarning };
   });
 }
 
@@ -183,7 +258,7 @@ export async function recordApiKeyFailure(
 ): Promise<void> {
   await withAccountLock(account, async (path) => {
     const record = await readRecord(account.provider, account.id);
-    if (!record || record.revision !== revision || record.state === state) return;
+    if (!record || record.revision !== revision || record.state === state || record.state === 'no-credit') return;
     await writeRecord(path, { ...record, state });
   });
 }

@@ -11,18 +11,41 @@ export function supportsApiKey(provider: string): provider is ApiKeyProvider {
   return provider === 'claude' || provider === 'codex'
 }
 
-const problemCopy: Record<ApiKeyProblem, string> = {
+export const apiKeyProblemCopy: Record<ApiKeyProblem, string> = {
   'invalid-url': 'Enter the base URL of a compatible API. Use HTTPS, or HTTP for a local endpoint.',
   'unreachable': 'Couldn’t reach the endpoint. Check the URL and try again.',
   'invalid-key': 'The endpoint didn’t accept that key.',
   'no-credit': 'The endpoint is out of credit. You can save the account and check again after adding credit.',
   'no-models': 'This endpoint has no model list. Enter a model ID to check the key with a short request billed by the endpoint.',
+  'probe-required': 'Confirm the billable model check to continue.',
+  'model-required': 'Enter the ID of a model available at this endpoint.',
   'model-check-failed': 'The endpoint couldn’t run that model. Check the model ID and try again.',
   'check-failed': 'The endpoint couldn’t verify the key. Try again.',
 }
 
 export function endpointHost(endpoint: string): string {
   try { return new URL(endpoint).host } catch { return '' }
+}
+
+export function ApiKeyProbeModelField({ models = [], required, disabled }: {
+  models?: string[]
+  required: boolean
+  disabled: boolean
+}) {
+  const listId = useId()
+  return (
+    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+      Model ID
+      <Input name="model" autoComplete="off" spellCheck={false} maxLength={200} required={required}
+        disabled={disabled} list={models.length ? listId : undefined}
+        placeholder={required ? undefined : 'Use the account’s default for the check'} />
+      {models.length ? <datalist id={listId}>{models.map((model) => <option key={model} value={model} />)}</datalist> : null}
+    </label>
+  )
+}
+
+export function apiKeyProbeCost(provider: string): string {
+  return `The endpoint may bill for a short request with up to ${provider === 'claude' ? '1 output token' : '16 output tokens'}.`
 }
 
 export function ApiKeyForm({ provider, label, account, onSaved, onBack, onBusy }: {
@@ -40,8 +63,11 @@ export function ApiKeyForm({ provider, label, account, onSaved, onBack, onBusy }
   const [problem, setProblem] = useState<ApiKeyProblem>()
   const [error, setError] = useState(false)
   const [askModel, setAskModel] = useState(false)
-  const describedBy = useId()
+  const costId = useId()
   const defaultEndpoint = provider === 'claude' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'
+  const problemMessage = problem === 'no-credit' && account
+    ? `The endpoint is out of credit. ${account.apiKey?.state === 'signed-out' ? 'No key was saved.' : 'The saved key is unchanged.'}`
+    : problem ? apiKeyProblemCopy[problem] : 'Could not save the API key. Try again.'
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (running.current || !keyInput.current) return
@@ -50,7 +76,14 @@ export function ApiKeyForm({ provider, label, account, onSaved, onBack, onBusy }
     const model = String(fields.get('model') ?? '').trim()
     const submitter = (event.nativeEvent as SubmitEvent).submitter
     const saveWithoutCredit = submitter?.getAttribute('value') === 'save-without-credit'
-    const connection = { endpoint, key: keyInput.current.value.trim(), ...(model ? { model } : {}), ...(saveWithoutCredit ? { saveWithoutCredit } : {}) }
+    if (account && !fields.has('allowInference')) return
+    const connection = {
+      endpoint,
+      key: keyInput.current.value.trim(),
+      ...(model ? { model } : {}),
+      ...(account || askModel ? { allowInference: true } : {}),
+      ...(saveWithoutCredit ? { saveWithoutCredit } : {}),
+    }
     if (!connection.key || !endpoint) return
     running.current = true
     setBusy(true)
@@ -61,7 +94,7 @@ export function ApiKeyForm({ provider, label, account, onSaved, onBack, onBusy }
       const result = await connectApiKeyAccount(account ? { id: account.id, connection } : { ...connection, provider, ...(label ? { label } : {}) })
       if ('problem' in result) {
         setProblem(result.problem)
-        if (result.problem === 'no-models') setAskModel(true)
+        if (result.problem === 'no-models' || result.problem === 'model-required') setAskModel(true)
         if (result.problem === 'invalid-key' && keyInput.current) keyInput.current.value = ''
         return
       }
@@ -94,21 +127,26 @@ export function ApiKeyForm({ provider, label, account, onSaved, onBack, onBusy }
         <Input ref={keyInput} type="password" autoComplete="new-password" spellCheck={false} required maxLength={8192}
           disabled={busy} onChange={() => setProblem(undefined)} className="text-base md:text-sm" />
       </label>
-      {askModel ? (
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          Model ID
-          <Input name="model" autoComplete="off" spellCheck={false} maxLength={200} required disabled={busy} aria-describedby={describedBy} />
-          <span id={describedBy}>Checking this model makes one short, billable request.</span>
-        </label>
+      {account || askModel ? (
+        <div className="flex flex-col gap-2">
+          <ApiKeyProbeModelField models={account?.apiKey?.models ?? []} required={askModel} disabled={busy} />
+          <p id={costId} className="text-xs text-muted-foreground">{apiKeyProbeCost(provider)}</p>
+          {account ? (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" name="allowInference" required disabled={busy} aria-describedby={costId} />
+              Run a short billable model check
+            </label>
+          ) : null}
+        </div>
       ) : null}
       {problem || error ? (
-        <p role="alert" className="text-sm text-danger">{problem === 'no-credit' && account ? 'The endpoint is out of credit. The saved key is unchanged.' : problem ? problemCopy[problem] : 'Could not save the API key. Try again.'}</p>
+        <p role="alert" className="text-sm text-danger">{problemMessage}</p>
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="ghost" disabled={busy} onClick={onBack}>{account ? 'Cancel' : 'Back'}</Button>
         {problem === 'no-credit' && !account ? <Button type="submit" variant="outline" value="save-without-credit">Save anyway</Button> : null}
         <Button type="submit" variant="contrast" disabled={busy}>
-          {busy ? <><Spinner className="size-3" /> Checking…</> : askModel ? 'Check model and connect' : account ? 'Check and save key' : 'Check and connect'}
+          {busy ? <><Spinner className="size-3" /> Checking…</> : account ? 'Check and save key' : askModel ? 'Check model and connect' : 'Check and connect'}
         </Button>
       </div>
     </form>

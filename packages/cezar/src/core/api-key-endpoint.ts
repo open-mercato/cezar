@@ -20,8 +20,26 @@ type EndpointCheck =
 
 const MODEL_LIST_LIMIT = 1024 * 1024;
 const models = z.object({ data: z.array(z.object({ id: z.string() })) });
-const completion = z.object({ output: z.array(z.unknown()) });
-const message = z.object({ content: z.array(z.unknown()) });
+const usage = z.object({ output_tokens: z.number().nonnegative() }).nullish();
+const outputText = z.object({ type: z.literal('output_text'), text: z.string().min(1) });
+const responseMessage = z.object({ type: z.literal('message'), content: z.array(z.unknown()) })
+  .refine(({ content }) => content.some((block) => outputText.safeParse(block).success));
+const messageText = z.object({ type: z.literal('text'), text: z.string().min(1) });
+const completion = z.object({
+  output: z.array(z.unknown()),
+  status: z.enum(['completed', 'incomplete']).optional(),
+  incomplete_details: z.object({ reason: z.string() }).nullish(),
+  error: z.null().optional(),
+  usage,
+}).refine(({ status, incomplete_details, output, usage }) =>
+  (status !== 'incomplete' || incomplete_details?.reason === 'max_output_tokens')
+  && ((usage?.output_tokens ?? 0) > 0 || output.some((item) => responseMessage.safeParse(item).success)));
+const message = z.object({
+  content: z.array(z.unknown()),
+  type: z.literal('message').optional(),
+  error: z.null().optional(),
+  usage,
+}).refine(({ content, usage }) => (usage?.output_tokens ?? 0) > 0 || content.some((block) => messageText.safeParse(block).success));
 const withoutModels = new Set([404, 405, 501]);
 
 export function apiKeyEndpoint(input: string): string | undefined {
@@ -61,15 +79,16 @@ export async function checkApiKeyEndpoint(
   provider: ApiKeyProvider,
   input: ApiKeyConnectionInput,
   send: typeof fetch = fetch,
-  preferredAuth?: EndpointAuth,
+  options: { preferredAuth?: EndpointAuth; inference?: 'required' | 'disabled' } = {},
 ): Promise<EndpointCheck> {
   const endpoint = apiKeyEndpoint(input.endpoint);
   const containsKey = (text: string) => text === input.key || (input.key.length >= 8 && text.includes(input.key));
   if (!endpoint || containsKey(endpoint)) return { problem: 'invalid-url' };
+  if (input.model && containsKey(input.model)) return { problem: 'model-check-failed' };
   const claude = provider === 'claude';
   const base = claude ? `${endpoint}/v1` : endpoint;
   // Anthropic's own API uses x-api-key, while gateways may require Bearer.
-  const first = preferredAuth ?? 'bearer';
+  const first = options.preferredAuth ?? 'bearer';
   const methods: EndpointAuth[] = claude ? [first, first === 'bearer' ? 'x-api-key' : 'bearer'] : ['bearer'];
   const signal = AbortSignal.timeout(10_000);
   const request = (path: string, auth: EndpointAuth, body?: object) => send(`${base}/${path}`, {
@@ -93,7 +112,31 @@ export async function checkApiKeyEndpoint(
     }
     return undefined;
   };
+  const infer = async (model: string): Promise<EndpointCheck> => {
+    const checked = claude
+      ? await attempt('messages', { model, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] })
+      : await attempt('responses', { model, max_output_tokens: 16, input: 'Hi', store: false });
+    if (!checked) return { problem: 'invalid-key' };
+    if (!checked.response.ok) {
+      void checked.response.body?.cancel().catch(() => undefined);
+      if (checked.response.status === 402) {
+        return input.saveWithoutCredit && options.inference !== 'required'
+          ? result(checked.auth, [model], 'no-credit')
+          : { problem: 'no-credit' };
+      }
+      return { problem: 'model-check-failed' };
+    }
+    const shape = claude ? message : completion;
+    return shape.safeParse(await responseJson(checked.response)).success
+      ? result(checked.auth, [model])
+      : { problem: 'model-check-failed' };
+  };
   try {
+    if (options.inference === 'required') {
+      if (input.allowInference !== true) return { problem: 'probe-required' };
+      if (!input.model) return { problem: 'model-required' };
+      return await infer(input.model);
+    }
     const listed = await attempt('models');
     if (!listed) return { problem: 'invalid-key' };
     const { response, auth } = listed;
@@ -104,30 +147,16 @@ export async function checkApiKeyEndpoint(
     if (response.ok) {
       const parsed = models.safeParse(await responseJson(response));
       if (!parsed.success) return { problem: 'invalid-url' };
-      const ids = parsed.data.data.flatMap(({ id }) =>
-        apiKeyModelIdSchema.safeParse(id).success && !containsKey(id) ? [id] : []);
+      const ids = parsed.data.data.flatMap(({ id }) => {
+        const parsedId = apiKeyModelIdSchema.safeParse(id);
+        return parsedId.success && !containsKey(parsedId.data) ? [parsedId.data] : [];
+      });
       return result(auth, ids);
     }
     void response.body?.cancel().catch(() => undefined);
     if (!withoutModels.has(response.status)) return { problem: response.status < 400 ? 'invalid-url' : 'check-failed' };
-    if (!input.model) return { problem: 'no-models' };
-    if (containsKey(input.model)) return { problem: 'model-check-failed' };
-    const checked = claude
-      ? await attempt('messages', { model: input.model, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] })
-      : await attempt('responses', { model: input.model, max_output_tokens: 16, input: 'Hi', store: false });
-    if (!checked) return { problem: 'invalid-key' };
-    if (checked.response.status === 402) {
-      void checked.response.body?.cancel().catch(() => undefined);
-      return input.saveWithoutCredit ? result(checked.auth, [input.model], 'no-credit') : { problem: 'no-credit' };
-    }
-    if (!checked.response.ok) {
-      void checked.response.body?.cancel().catch(() => undefined);
-      return { problem: 'model-check-failed' };
-    }
-    const shape = claude ? message : completion;
-    return shape.safeParse(await responseJson(checked.response)).success
-      ? result(checked.auth, [input.model])
-      : { problem: 'model-check-failed' };
+    if (!input.model || options.inference === 'disabled') return { problem: 'no-models' };
+    return await infer(input.model);
   } catch {
     return { problem: 'unreachable' };
   }
