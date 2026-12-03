@@ -340,7 +340,7 @@ export function NewTaskRoute() {
   const displayRunner = runner ?? preferredRunner
   const providersReady = providers.isSuccess && runner !== null
   const selectedAccount = agentProfile ?? repoAccount?.[displayRunner] ?? DEFAULT_AGENT_ACCOUNT_ID
-  const endpointModels = profiles.find((profile) => profile.provider === displayRunner && profile.id === selectedAccount)?.apiKey?.models
+  const endpointModels = profiles.find((profile) => profile.provider === displayRunner && profile.id === selectedAccount)?.endpointModels
   const catalog = useRunnerModels(displayRunner, endpointModels === undefined)
   const refreshModels = useModelRefreshAction(displayRunner)
   const runnerCatalog = endpointModels === undefined ? catalog.data : undefined
@@ -812,7 +812,7 @@ export function NewTaskRoute() {
   const modelLabel = models.find((m) => m.id === model)?.label ?? 'auto'
   const pickAgent = (next: Runner, picked: string | null) => {
     const nextAccount = picked ?? repoAccount?.[next] ?? DEFAULT_AGENT_ACCOUNT_ID
-    const nextUsesEndpoint = profiles.some((profile) => profile.provider === next && profile.id === nextAccount && profile.apiKey)
+    const nextUsesEndpoint = profiles.some((profile) => profile.provider === next && profile.id === nextAccount && profile.endpointModels !== undefined)
     // Native logins on the same runner share a catalog. Each endpoint has its own.
     const resetModel = next !== displayRunner || (nextAccount !== selectedAccount && (endpointModels !== undefined || nextUsesEndpoint))
     update({ runner: next, agentProfile: picked, ...(resetModel ? { model: null, reasoningEffort: null } : {}) })

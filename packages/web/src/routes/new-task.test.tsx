@@ -2098,6 +2098,7 @@ function endpointProfiles(state: 'connected' | 'no-credit' | 'key-rejected', mod
       ...profile,
       status: { provider: 'claude', profileId: profile.id, status: state === 'connected' ? 'connected' : 'disconnected' },
       apiKey: { endpoint: 'https://gateway.example.test', state, models },
+      endpointModels: models,
     }),
   }
 }
@@ -2907,6 +2908,48 @@ it('gates scheduling while unchecked, checking, unavailable and changed, includi
 
 
 describe('lost schedule response recovery', () => {
+  it('stores the public endpoint model in the frozen schedule request', async () => {
+    const profiles = endpointProfiles('connected', ['catalog/model'])
+    serve({
+      health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
+      agentProfiles: {
+        ...profiles,
+        profiles: profiles.profiles.map((profile) => profile.apiKey
+          ? { ...profile, apiKey: { ...profile.apiKey, models: ['older/catalog-model'] } }
+          : profile),
+      },
+      deferredPreview: async () => Response.json({
+        available: true, notBefore: '2099-01-01T09:00:00Z', timeZone: 'UTC', previewRevision: 'r1',
+      }),
+    })
+    const originalFetch = globalThis.fetch
+    let responseLost = false
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/deferred-start') && !responseLost) {
+        responseLost = true
+        throw new Error('Accepted, but response lost')
+      }
+      return originalFetch(input, init)
+    })
+    writeDraft({ ...readDraft(), text: 'Schedule the endpoint task', runner: 'claude', agentProfile: 'klaudiusz' })
+    renderNewTask()
+    await pillReady()
+    await openScheduleMenu()
+    fireEvent.click(screen.getByLabelText('Pick date & time'))
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2099-01-01' } })
+    const schedule = screen.getByRole('button', { name: 'Schedule task' }) as HTMLButtonElement
+    await waitFor(() => expect(schedule.disabled).toBe(false))
+    fireEvent.click(schedule)
+    await screen.findByRole('button', { name: 'Recover original schedule' })
+
+    const saved = sessionStorage.getItem('cez-pending-schedule:default')
+    expect(saved).not.toBeNull()
+    expect(JSON.parse(saved!)).toMatchObject({ task: { agentProfile: 'klaudiusz', model: 'catalog/model' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Recover original schedule' }))
+    await waitFor(() => expect(location()).toBe('/'))
+    expect(sessionStorage.getItem('cez-pending-schedule:default')).toBeNull()
+  })
+
   it.each(['preview', 'settings', 'now', 'remount', 'retry-error', 'server-error', 'disabled-replay'])('replays only the frozen creation after changing %s', async (change) => {
     let revision = 'r1'
     serve({ health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
