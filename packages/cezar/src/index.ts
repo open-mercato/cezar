@@ -3,6 +3,7 @@ import { initCommand } from './init.ts';
 import { installCrashLogging } from './crash-logging.ts';
 import { guardChildProcessKill } from './core/child-kill-guard.ts';
 import { sweepOrphanedServers } from './core/opencode-server-registry.ts';
+import { primeInstanceTag, takeRestartPredecessor, type RestartPredecessor } from './core/task-processes.ts';
 import { WebhookCoordinator } from './webhooks/coordinator.ts';
 import { webhooksEnabled } from './webhooks/service.ts';
 import { allocateProjectSlug, listProjects, shouldRegisterProject } from './workspace/projects.ts';
@@ -160,6 +161,7 @@ Skills live in .ai/skills/, .ai/cezar/skills/ and your team skills repo
 workflows in .ai/cezar/workflows/.`;
 
 async function main(): Promise<void> {
+  const restartPredecessor = takeRestartPredecessor();
   if (process.argv[2] === 'tracker') {
     process.exitCode = await runTrackerCommand(process.argv.slice(3));
     return;
@@ -276,7 +278,10 @@ async function main(): Promise<void> {
 
   const command = positionals[0] ?? 'serve';
   const cwd = resolve(values.repo ?? process.cwd());
-  const repoInfo = await getRepoInfo(cwd);
+  const [repoInfo] = await Promise.all([
+    getRepoInfo(cwd),
+    command === 'serve' || command === 'run' ? primeInstanceTag() : undefined,
+  ]);
   const repoRoot = repoInfo?.root ?? cwd;
 
   switch (command) {
@@ -291,7 +296,7 @@ async function main(): Promise<void> {
         }
         previewUrl = parsed.url;
       }
-      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl);
+      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl, await restartPredecessor);
       return;
     }
     case 'run':
@@ -367,6 +372,7 @@ async function serveCommand(
   openBrowser: boolean,
   bindHost?: string,
   previewUrl?: string,
+  restartPredecessor?: RestartPredecessor,
 ): Promise<void> {
   bootMark('modules');
   // A failing request or task must not take the whole cockpit down, and must leave a trace.
@@ -549,7 +555,7 @@ async function serveCommand(
     .filter((r) => ['queued', 'waiting', 'running'].includes(r.status) && !isIdleParked(r)).length;
   await recoverWithProviderRuntimeAuthObservation(
     store,
-    () => manager.recover(),
+    () => manager.recover(restartPredecessor),
     providerRuntimeAuth,
   );
   if (recovered > 0) console.log(`  recovered ${recovered} run(s) from the previous session`);

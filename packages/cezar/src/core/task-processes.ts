@@ -5,7 +5,7 @@
  * user's own shell in the worktree. Only processes tagged with this cezar's home, and started by
  * this process, its restart predecessor or a dead one, are stopped (`ownedByThisInstance`): a
  * second instance on copied task data must never kill the real one's agents. Untagged processes
- * (an older cezar) are stopped only at boot, for a live task whose whole tree is orphaned.
+ * (an older cezar) need a verified self-update handoff and a wholly orphaned task tree.
  *
  * Linux reads `/proc/<pid>/environ`; macOS parses `ps -E`; anything else finds nothing. Every
  * failure degrades to "found nothing" — this must never affect a run.
@@ -58,10 +58,17 @@ export function ownHomeId(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 let ownStart: string | undefined;
-/** Learn this process's start token once, before it spawns agents (`taskProcessTags` is sync). */
+let ownStartPending: Promise<void> | undefined;
+
+/** Learn the start token before spawning any task processes on platforms that reap them. */
 export async function primeInstanceTag(): Promise<void> {
-  if (ownStart !== undefined) return;
-  ownStart = await processStarts([process.pid]).then((m) => m.get(process.pid)).catch(() => undefined);
+  if (ownStart === undefined && (process.platform === 'linux' || process.platform === 'darwin')) {
+    ownStartPending ??= processStarts([process.pid])
+      .then((starts) => { ownStart = starts.get(process.pid); })
+      .catch(() => undefined)
+      .finally(() => { ownStartPending = undefined; });
+    await ownStartPending;
+  }
 }
 
 /** The tags every agent process gets beside `CEZ_TASK_ID`, so only its own cezar reaps it. */
@@ -69,37 +76,35 @@ export function taskProcessTags(env: NodeJS.ProcessEnv = process.env): Record<st
   return {
     [HOME_TAG]: ownHomeId(env),
     [INSTANCE_PID_TAG]: String(process.pid),
-    ...(ownStart ? { [INSTANCE_START_TAG]: ownStart } : {}),
+    [INSTANCE_START_TAG]: ownStart ?? '',
   };
 }
 
-let predecessor: number | undefined | null = null;
-/**
- * The cezar this one replaced in a self-update restart (`CEZ_RESTARTED_FROM`, restart.ts): it
- * exits a moment after spawning us, so its agents are ours even while it is still alive. Read once
- * and removed from the env, so no agent — or a cezar an agent starts — inherits the claim.
- */
-export function restartPredecessorPid(env: NodeJS.ProcessEnv = process.env): number | undefined {
-  if (predecessor !== null) return predecessor;
-  const pid = Number(env.CEZ_RESTARTED_FROM);
-  delete env.CEZ_RESTARTED_FROM;
-  predecessor = Number.isInteger(pid) && pid > 1 && pid !== process.pid ? pid : undefined;
-  return predecessor;
+export interface RestartPredecessor {
+  pid: number;
+  start: string;
 }
 
-/** Test-only: forget the cached predecessor and start token. */
-export function resetInstanceTagForTests(): void {
-  predecessor = null;
-  ownStart = undefined;
+/**
+ * Consume the reexec marker before launching subprocesses. Only the actual parent can hand off
+ * ownership, and its start token fences later probes against a reused pid.
+ */
+export async function takeRestartPredecessor(env: NodeJS.ProcessEnv = process.env): Promise<RestartPredecessor | undefined> {
+  const pid = Number(env.CEZ_RESTARTED_FROM);
+  delete env.CEZ_RESTARTED_FROM;
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return undefined;
+  if (pid <= 1 || pid !== process.ppid) return undefined;
+  const start = await processStarts([pid]).then((starts) => starts.get(pid)).catch(() => undefined);
+  return start !== undefined && pid === process.ppid ? { pid, start } : undefined;
 }
 
 export interface OwnershipOptions {
   homeId?: string;
-  /** Boot only: this cezar's restart predecessor (`restartPredecessorPid`). */
-  predecessorPid?: number;
+  /** Boot project only: verified parent that restarted cezar with the same project arguments. */
+  predecessor?: RestartPredecessor;
   /**
    * Boot only: live task ids whose UNTAGGED processes (a cezar older than the tags) may be stopped
-   * — when re-parented to pid 1 and no process of the task still hangs off a live parent.
+   * — when a verified predecessor handed over the store and the whole task tree is orphaned.
    */
   legacyTaskIds?: Set<string>;
   /** Injection seam: `processStarts`. */
@@ -117,17 +122,20 @@ export async function ownedByThisInstance(
 ): Promise<(p: TaskProcess) => boolean> {
   const homeId = opts.homeId ?? ownHomeId();
   const others = [...new Set(procs.flatMap((p) =>
-    p.homeId === homeId && p.instancePid !== undefined && p.instancePid !== process.pid && p.instancePid !== opts.predecessorPid
+    p.homeId === homeId && p.instancePid !== undefined && p.instancePid !== process.pid
       ? [p.instancePid] : []))];
+  if (opts.predecessor && !others.includes(opts.predecessor.pid)) others.push(opts.predecessor.pid);
   let starts: Map<number, string> | undefined = new Map();
   if (others.length > 0) starts = await (opts.starts ?? processStarts)(others).catch(() => undefined);
-  // A restart predecessor still exiting counts as gone, like pid 1.
-  const goneParent = (ppid: number | undefined): boolean => ppid === 1 || (ppid !== undefined && ppid === opts.predecessorPid);
-  const orphanedLegacy = legacyOrphanTasks(procs, opts.legacyTaskIds, goneParent);
+  const predecessor = opts.predecessor;
+  const predecessorStart = predecessor && starts?.get(predecessor.pid);
+  const exitingPid = predecessor && predecessorStart === predecessor.start ? predecessor.pid : undefined;
+  const storeHandedOff = starts && predecessor && (predecessorStart === undefined || exitingPid !== undefined);
+  const orphanedLegacy = legacyOrphanTasks(procs, storeHandedOff ? opts.legacyTaskIds : undefined, exitingPid);
   return (p) => {
-    if (p.homeId === undefined && p.instancePid === undefined) return orphanedLegacy.has(p.taskId) && goneParent(p.ppid);
+    if (p.homeId === undefined && p.instancePid === undefined && p.instanceStart === undefined) return orphanedLegacy.has(p.taskId);
     if (p.homeId !== homeId || p.instancePid === undefined) return false;
-    if (p.instancePid === process.pid || p.instancePid === opts.predecessorPid) return true;
+    if (p.instancePid === process.pid || p.instancePid === exitingPid) return true;
     if (!starts) return false;
     const start = starts.get(p.instancePid);
     if (start === undefined) return true;
@@ -143,20 +151,20 @@ export async function ownedByThisInstance(
 function legacyOrphanTasks(
   procs: TaskProcess[],
   candidates: Set<string> | undefined,
-  goneParent: (ppid: number | undefined) => boolean,
+  predecessorPid: number | undefined,
 ): Set<string> {
   const out = new Set<string>();
   if (!candidates?.size) return out;
-  const pidsByTask = new Map<string, Set<number>>();
+  const byTask = new Map<string, TaskProcess[]>();
   for (const p of procs) {
-    const set = pidsByTask.get(p.taskId) ?? new Set<number>();
-    set.add(p.pid);
-    pidsByTask.set(p.taskId, set);
+    if (!candidates.has(p.taskId)) continue;
+    const task = byTask.get(p.taskId) ?? [];
+    task.push(p);
+    byTask.set(p.taskId, task);
   }
-  for (const [taskId, pids] of pidsByTask) {
-    if (!candidates.has(taskId)) continue;
-    const mine = procs.filter((p) => p.taskId === taskId);
-    if (mine.every((p) => goneParent(p.ppid) || (p.ppid !== undefined && pids.has(p.ppid)))) out.add(taskId);
+  for (const [taskId, task] of byTask) {
+    const pids = new Set(task.map((p) => p.pid));
+    if (task.every(({ ppid }) => ppid !== undefined && (ppid === 1 || ppid === predecessorPid || pids.has(ppid)))) out.add(taskId);
   }
   return out;
 }
@@ -192,10 +200,10 @@ function tagsOf(get: (key: string) => string | undefined): Pick<TaskProcess, 'ho
 
 /** The LAST `KEY=value` in a `ps -E` row: the environment follows the command line, which may
  *  spell the same key itself (`bash -c 'CEZ_TASK_ID=x …'`). */
-function lastPsValue(row: string, key: string): { value: string; index: number } | undefined {
-  let last: { value: string; index: number } | undefined;
+function lastPsValue(row: string, key: string): string | undefined {
+  let last: string | undefined;
   for (const m of row.matchAll(new RegExp(`(?:^|\\s)${key}=(\\S+)`, 'g'))) {
-    if (m[1]) last = { value: m[1], index: m.index };
+    if (m[1]) last = m[1];
   }
   return last;
 }
@@ -219,8 +227,8 @@ export function parsePsEnvOutput(text: string): { procs: TaskProcess[]; parents:
     const rest = match[3] ?? '';
     const marker = lastPsValue(rest, MARKER);
     if (!marker) continue;
-    const tags = tagsOf((key) => lastPsValue(rest, key)?.value);
-    procs.push({ pid, taskId: marker.value, command: capCommand(rest.slice(0, marker.index)), ...tags, ppid: Number(match[2]) });
+    const tags = tagsOf((key) => lastPsValue(rest, key));
+    procs.push({ pid, taskId: marker, command: '', ...tags, ppid: Number(match[2]) });
   }
   return { procs, parents };
 }
@@ -287,15 +295,26 @@ async function listLinux(): Promise<TaskProcess[]> {
   return found.filter((p) => !excluded.has(p.pid));
 }
 
-function listDarwin(): Promise<TaskProcess[]> {
+function darwinPs(args: string[]): Promise<string> {
   return new Promise((resolve) => {
-    execFile('ps', ['-axwwE', '-o', 'pid=,ppid=,command='], { maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
-      if (err) return resolve([]);
-      const { procs, parents } = parsePsEnvOutput(stdout);
-      const excluded = excludedPids((p) => parents.get(p));
-      resolve(procs.filter((p) => !excluded.has(p.pid)));
+    execFile('/bin/ps', args, { maxBuffer: 64 * 1024 * 1024, timeout: 5_000 }, (err, stdout) => {
+      resolve(err ? '' : stdout);
     });
   });
+}
+
+async function listDarwin(): Promise<TaskProcess[]> {
+  const { procs, parents } = parsePsEnvOutput(await darwinPs(['-axwwE', '-o', 'pid=,ppid=,command=']));
+  const excluded = excludedPids((pid) => parents.get(pid));
+  const found = procs.filter(({ pid }) => !excluded.has(pid));
+  if (found.length === 0) return found;
+  // The environment listing has no reliable argv boundary. Only argv-only output can reach a note.
+  const commands = new Map<number, string>();
+  for (const line of (await darwinPs(['-axww', '-o', 'pid=,command='])).split('\n')) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (match?.[2]) commands.set(Number(match[1]), capCommand(match[2]));
+  }
+  return found.map((p) => ({ ...p, command: commands.get(p.pid) ?? '' }));
 }
 
 /** Every live process carrying a `CEZ_TASK_ID`, cezar's own ancestry excluded. Never throws. */

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { listTaskProcesses, ownHomeId, resetInstanceTagForTests } from '../core/task-processes.ts';
+import { listTaskProcesses, ownHomeId, takeRestartPredecessor } from '../core/task-processes.ts';
 import { processStarts } from '../runtime/process-identity.ts';
 import { RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
@@ -37,7 +37,6 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     spawned.length = 0;
     delete process.env.CEZ_TASK_PROCESS_REAP;
     delete process.env.CEZ_RESTARTED_FROM;
-    resetInstanceTagForTests();
     rmSync(dataRoot, { recursive: true, force: true });
   });
 
@@ -52,13 +51,11 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
   /** `null` leaves the tag out, as a cezar older than the tags did. */
   type Owner = { home?: string | null; pid?: number | null; start?: string | null; orphan?: boolean };
   const LEFTOVER = ['-e', 'setTimeout(() => {}, 1e8)', MARKER];
+  const SYNTHETIC_VALUE = 'cez-test-env-canary';
   /** Default owner: this home, started by a cezar process that is gone — a restart. */
   const leave = async (taskId: string, owner: Owner = {}): Promise<void> => {
     spawned.push(taskId);
-    const env: NodeJS.ProcessEnv = { ...process.env, CEZ_TASK_ID: taskId };
-    delete env.CEZ_HOME_ID;
-    delete env.CEZ_INSTANCE_PID;
-    delete env.CEZ_INSTANCE_START;
+    const env: NodeJS.ProcessEnv = { CEZ_TEST_CREDENTIAL: SYNTHETIC_VALUE, CEZ_TASK_ID: taskId };
     const home = owner.home === undefined ? ownHomeId() : owner.home;
     const pid = owner.pid === undefined ? deadCezarPid : owner.pid;
     if (home !== null) env.CEZ_HOME_ID = home;
@@ -74,7 +71,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
       // Node, not `sleep`: macOS `ps -E` hides the environment of SIP platform binaries.
       const leftover = [process.execPath, ...LEFTOVER];
       const [cmd, ...args] = process.platform === 'linux' && home !== null ? ['setsid', ...leftover] : leftover;
-      spawn(cmd!, args, { env, detached: true, stdio: 'ignore' }).unref();
+      spawn(cmd!, args, { argv0: 'cez-test-node', env, detached: true, stdio: 'ignore' }).unref();
     }
     await until(async () => await running(taskId));
   };
@@ -119,6 +116,18 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     expect(await running(settled)).toBe(false);
     expect(lifecycle(settled).some((m) => m.startsWith('stopped 1 process: ') && m.includes(MARKER))).toBe(true);
     expect(await running(foreign)).toBe(true);
+  });
+
+  it('records only the leftover command and pid in the timeline', async () => {
+    const settled = makeRun('done');
+    await leave(settled);
+
+    await manager().recover();
+
+    expect(lifecycle(settled)).toContainEqual(expect.stringMatching(/cez-leftover-marker \(pid \d+\)/));
+    const events = readFileSync(join(dataRoot, '.ai/cezar/runs', `${settled}.ndjson`), 'utf8');
+    expect(events.includes('CEZ_TEST_CREDENTIAL')).toBe(false);
+    expect(events.includes(SYNTHETIC_VALUE)).toBe(false);
   });
 
   it('stops the previous process’s agent of a live run BEFORE resuming it, so two sessions never share a worktree', async () => {
@@ -166,9 +175,8 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     const interrupted = makeRun('running');
     await leave(interrupted, { pid: process.ppid, start: await startOf(process.ppid) });
     process.env.CEZ_RESTARTED_FROM = String(process.ppid);
-    resetInstanceTagForTests();
 
-    await manager().recover();
+    await manager().recover(await takeRestartPredecessor());
 
     expect(await running(interrupted)).toBe(false);
     expect(process.env.CEZ_RESTARTED_FROM).toBeUndefined();
@@ -183,7 +191,16 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     expect(await running(interrupted)).toBe(false);
   });
 
-  it('stops an untagged agent of an older cezar only when its task is live and its tree was orphaned', async (ctx) => {
+  it('leaves PID 1’s untagged orphans alone without a verified store handoff', async () => {
+    const interrupted = makeRun('running');
+    await leave(interrupted, { home: null, pid: null, orphan: true });
+
+    await manager().recover();
+
+    expect(await running(interrupted)).toBe(true);
+  });
+
+  it('reaps a live task’s untagged orphans after a verified store handoff', async (ctx) => {
     const interrupted = makeRun('running');
     const settled = makeRun('done');
     await leave(interrupted, { home: null, pid: null, orphan: true });
@@ -192,7 +209,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     // A subreaper (systemd --user, a container init) adopts orphans instead of pid 1.
     if (ppids.some((ppid) => ppid !== 1)) ctx.skip();
 
-    await manager().recover();
+    await manager().recover(await takeRestartPredecessor({ CEZ_RESTARTED_FROM: String(process.ppid) }));
 
     expect(await running(interrupted)).toBe(false);
     expect(await running(settled)).toBe(true);
