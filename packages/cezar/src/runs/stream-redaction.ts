@@ -4,11 +4,15 @@ import type { UiItemDeltaEvent } from '../core/ui-events.ts';
 type WireEvent = { type: string; stepId?: string; itemId?: unknown; field?: unknown; delta?: unknown; item?: unknown };
 type DeltaField = UiItemDeltaEvent['field'];
 type Context = { itemId: string; field: DeltaField; stepId?: string };
-type Pending = Context & { text: string; safeTail: string; coveredPrefix: number };
+type Pending = Context & { text: string; safeTail: string; coveredPrefix: number; secrets: readonly string[] };
 type Delta = UiItemDeltaEvent & { stepId?: string };
 
 function isDeltaField(field: unknown): field is DeltaField {
   return field === 'text' || field === 'reasoning' || field === 'output';
+}
+
+function itemField(item: Record<string, unknown>): DeltaField {
+  return item.kind === 'tool' ? 'output' : item.kind === 'reasoning' ? 'reasoning' : 'text';
 }
 
 function prefixLength(text: string, secrets: readonly string[]): number {
@@ -42,7 +46,7 @@ export class StreamRedaction {
         event.item && typeof event.item === 'object') {
       const item = event.item as Record<string, unknown>;
       if (typeof item.id !== 'string') return event;
-      const field = item.kind === 'tool' ? 'output' : item.kind === 'reasoning' ? 'reasoning' : 'text';
+      const field = itemField(item);
       // The Manager draft is append-only until a v1 text block replaces it.
       if (this.joinTextDeltas && field === 'text') return event;
       const property = field === 'output' ? 'output' : 'text';
@@ -54,20 +58,36 @@ export class StreamRedaction {
   }
 
   /** Drain the sanitized tail before the terminal event receives its sequence number. */
-  drain(runId: string, event: WireEvent): Delta[] {
+  drain(runId: string, event: WireEvent, resultText?: string): Delta[] {
     const completed = event.type === 'item.completed';
     if (!completed && event.type !== 'turn.completed' && event.type !== 'session.ended') return [];
-    const item = event.item as { id?: unknown } | undefined;
+    const item = completed ? event.item as Record<string, unknown> | undefined : undefined;
+    const field = item && itemField(item);
+    const snapshot = item?.[field === 'output' ? 'output' : 'text'];
     const fields = this.runs.get(runId);
     if (!fields) return [];
     const result: Delta[] = [];
     for (const [key, pending] of fields) {
-      if (this.joinTextDeltas && pending.field === 'text' && event.type !== 'session.ended') continue;
       if (pending.stepId !== event.stepId || (completed && pending.itemId !== item?.id)) continue;
-      fields.delete(key);
-      if (pending.safeTail) {
+      const evidence = completed && pending.field === field ? snapshot : pending.field === 'text' ? resultText : undefined;
+      const confirmed = typeof evidence === 'string' &&
+        prefixLength(pending.text, pending.secrets.filter(secret => evidence.includes(secret))) > 0;
+      const keepJoined = this.joinTextDeltas && pending.field === 'text' && event.type !== 'session.ended';
+      if (keepJoined && !confirmed) continue;
+      let delta = pending.safeTail;
+      if (confirmed) {
+        // A replacement snapshot carries its own marker. An append-only draft
+        // or a result without a snapshot needs a marker in the live stream.
+        delta = pending.coveredPrefix === 0 && (!completed || keepJoined) ? REDACTED : '';
+      }
+      if (keepJoined) {
+        // Retain the match across item IDs so a later delta can extend it.
+        pending.coveredPrefix = pending.text.length;
+        pending.safeTail = '';
+      } else fields.delete(key);
+      if (delta) {
         result.push({ type: 'item.delta', itemId: pending.itemId, field: pending.field,
-          ...(pending.stepId !== undefined ? { stepId: pending.stepId } : {}), delta: pending.safeTail });
+          ...(pending.stepId !== undefined ? { stepId: pending.stepId } : {}), delta });
       }
     }
     if (fields.size === 0) this.runs.delete(runId);
@@ -112,7 +132,7 @@ export class StreamRedaction {
     if (cut < text.length) {
       let fields = this.runs.get(runId);
       if (!fields) { fields = new Map(); this.runs.set(runId, fields); }
-      fields.set(key, { ...context, text: text.slice(cut), safeTail, coveredPrefix });
+      fields.set(key, { ...context, text: text.slice(cut), safeTail, coveredPrefix, secrets });
     } else {
       const fields = this.runs.get(runId);
       fields?.delete(key);

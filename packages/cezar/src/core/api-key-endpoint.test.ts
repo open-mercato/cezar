@@ -13,6 +13,24 @@ describe('API-key endpoint validation', () => {
     expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${endpoint}/models`, undefined]]);
   });
 
+  it.each([
+    [{ key: 'Q', endpoint: `${endpoint}/tenant-Q` }, 'invalid-url'],
+    [{ ...input, key: 'Q', model: `${model}-Q` }, 'model-check-failed'],
+  ] as const)('rejects a short credential embedded in metadata (%j)', async (connection, problem) => {
+    const send = vi.fn<typeof fetch>();
+    await expect(checkApiKeyEndpoint('codex', connection, send)).resolves.toEqual({ problem });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('filters catalog model IDs containing a short credential and keeps safe IDs', async () => {
+    const shortKey = 'Q7';
+    const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      data: [{ id: `${model}-${shortKey}` }, { id: shortKey }, { id: model }],
+    }));
+    await expect(checkApiKeyEndpoint('codex', { ...input, key: shortKey }, send))
+      .resolves.toMatchObject({ state: 'connected', models: [model] });
+  });
+
   it('requires consent and a model before an inference probe', async () => {
     const send = vi.fn<typeof fetch>();
     const options = { inference: 'required' } as const;

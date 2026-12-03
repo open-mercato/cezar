@@ -136,11 +136,7 @@ export function redactSecrets(text: string, secretValues: readonly string[]): st
   return copied ? out + text.slice(copied) : text;
 }
 
-/**
- * Deep-copy `value`, redacting every string leaf. Structure/keys are
- * preserved; only string values (and string keys are left untouched — keys are
- * event field names, never secrets) are scrubbed.
- */
+/** Deep-copy `value`, redacting string leaves and object property names. */
 export function redactDeep<T>(value: T, secretValues: readonly string[]): T {
   if (typeof value === 'string') {
     return redactSecrets(value, secretValues) as unknown as T;
@@ -149,11 +145,15 @@ export function redactDeep<T>(value: T, secretValues: readonly string[]): T {
     return value.map((v) => redactDeep(v, secretValues)) as unknown as T;
   }
   if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
+    const out = new Map<string, unknown>();
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = redactDeep(v, secretValues);
+      const name = redactSecrets(k, secretValues);
+      // Give original names priority, then keep the first redacted name on collision.
+      if (name !== k && (Object.hasOwn(value, name) || out.has(name))) continue;
+      out.set(name, redactDeep(v, secretValues));
     }
-    return out as T;
+    // fromEntries creates own data properties, including for __proto__.
+    return Object.fromEntries(out) as T;
   }
   return value;
 }

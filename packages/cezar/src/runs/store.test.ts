@@ -668,6 +668,26 @@ describe('RunStore — secret redaction before persistence (#427)', () => {
     expect(raw).toContain('[REDACTED]');
   });
 
+  it('scrubs managed credentials in nested tool input property names on disk and live', () => {
+    delete process.env.CEZ_REDACT_SECRETS;
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const key = 'synthetic-managed-credential-for-store';
+    store.registerRunSecrets(run.id, [key]);
+    const live: unknown[] = [];
+    store.on('event', (event) => live.push(event));
+    store.appendEvent(run.id, {
+      type: 'item.started',
+      item: { id: 'tool', kind: 'tool', input: { entries: [{ [`header-${key}`]: 'value', ordinary: true }] } },
+    });
+
+    const expected = { item: { input: { entries: [{ 'header-[REDACTED]': 'value', ordinary: true }] } } };
+    const raw = eventsFile(dataDir, run.id);
+    expect(raw).not.toContain(key);
+    expect(JSON.parse(raw.trim())).toMatchObject(expected);
+    expect(live).toEqual([{ runId: run.id, event: expect.objectContaining({ item: expect.objectContaining(expected.item) }) }]);
+  });
+
   it('scrubs a token shape even when it never lived in cezar’s env', () => {
     delete process.env.CEZ_REDACT_SECRETS;
     const store = RunStore.open(dataDir);

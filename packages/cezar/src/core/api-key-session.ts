@@ -36,9 +36,9 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
     failed = true;
     stream?.clear(id);
   };
-  const drain = (boundary: Pick<UiEvent, 'type'> | UiEvent) => {
+  const drain = (boundary: Pick<UiEvent, 'type'> | UiEvent, resultText?: string) => {
     if (failed) return;
-    for (const tail of stream?.drain(id, boundary) ?? []) {
+    for (const tail of stream?.drain(id, boundary, resultText) ?? []) {
       options?.onUiEvent?.(redactDeep(tail, values));
     }
   };
@@ -89,8 +89,9 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
     startError,
     async settle(result: Promise<AgentRunResult>) {
       try {
-        const safe = redactDeep(await result, values);
-        drain({ type: 'session.ended' });
+        const completed = await result;
+        const safe = redactDeep(completed, values);
+        drain({ type: 'session.ended' }, completed.text);
         return safe;
       } catch (error) {
         throw startError(error);

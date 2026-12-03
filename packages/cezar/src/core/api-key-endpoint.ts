@@ -82,7 +82,7 @@ export async function checkApiKeyEndpoint(
   options: { preferredAuth?: EndpointAuth; inference?: 'required' | 'disabled' } = {},
 ): Promise<EndpointCheck> {
   const endpoint = apiKeyEndpoint(input.endpoint);
-  const containsKey = (text: string) => text === input.key || (input.key.length >= 8 && text.includes(input.key));
+  const containsKey = (text: string) => text.includes(input.key);
   if (!endpoint || containsKey(endpoint)) return { problem: 'invalid-url' };
   if (input.model && containsKey(input.model)) return { problem: 'model-check-failed' };
   const claude = provider === 'claude';

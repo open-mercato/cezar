@@ -102,6 +102,32 @@ describe('API key session output', () => {
     expect(ui.at(-1)).toEqual({ type: 'item.completed', item: { ...message, text: 'before [REDACTED]' } });
   });
 
+  it('keeps a held key prefix out of live deltas when the completed snapshot contains the key', () => {
+    const { emit, delta, ui, chunks } = session();
+    const message = { id: 'a', kind: 'message', role: 'assistant' } as const;
+    const prefix = key.slice(0, -1);
+    delta(`before ${prefix}`);
+    emit({ type: 'item.completed', item: { ...message, text: `before ${key} after` } });
+
+    expect(chunks()).toBe('before ');
+    expect(ui.at(-1)).toEqual({ type: 'item.completed', item: { ...message, text: 'before [REDACTED] after' } });
+    expect(JSON.stringify(ui)).not.toContain(prefix);
+  });
+
+  it('masks a joined draft prefix confirmed by the completed snapshot and still joins subsequent deltas', () => {
+    const { emit, delta, ui, chunks } = session(key, true);
+    const prefix = key.slice(0, -1);
+    const message = { id: 'a', kind: 'message', role: 'assistant' } as const;
+    delta(`before ${prefix}`);
+    emit({ type: 'item.completed', item: { ...message, text: `before ${key}` } });
+    expect(chunks()).toBe('before [REDACTED]');
+    delta(`${key.slice(-1)} after`, 'b');
+    emit({ type: 'session.ended', reason: 'end_turn' });
+
+    expect(ui.flatMap((event) => event.type === 'item.delta' ? [event.delta] : []).join('')).toBe('before [REDACTED] after');
+    expect(JSON.stringify(ui)).not.toContain(prefix);
+  });
+
   it('drains ordinary prefixes before their lifecycle boundaries and clears the item context', () => {
     const { emit, delta, ui, chunks } = session();
     const prefix = key.slice(0, 7);
@@ -149,12 +175,26 @@ describe('API key session output', () => {
     expect(chunks()).toBe('before [REDACTED]');
   });
 
-  it('drains on success without a terminal frame', async () => {
+  it('does not release a held prefix on success when the result contains the complete key', async () => {
+    const { wrapper, delta, chunks, ui } = session();
+    const prefix = key.slice(0, -1);
+    delta(`before ${prefix}`);
+    delta(prefix, 'tool', 'output');
+    await expect(wrapper.settle(Promise.resolve({ ...result, text: `before ${key} after` })))
+      .resolves.toEqual({ ...result, text: 'before [REDACTED] after' });
+    expect(chunks()).toBe('before [REDACTED]');
+    expect(chunks('tool', 'output')).toBe(prefix);
+    expect(ui.filter((event) => event.type === 'item.delta' && event.field === 'text').map((event) => event.delta))
+      .toEqual(['before ', '[REDACTED]']);
+  });
+
+  it('drains safe prefixes on success without a terminal frame', async () => {
     const { wrapper, delta, chunks, ui } = session();
     const prefix = key.slice(0, 7);
     delta(`ordinary ${prefix}`);
     expect(chunks()).toBe('ordinary ');
-    await expect(wrapper.settle(Promise.resolve({ ...result, text: key }))).resolves.toEqual({ ...result, text: '[REDACTED]' });
+    await expect(wrapper.settle(Promise.resolve({ ...result, text: `ordinary ${prefix}` })))
+      .resolves.toEqual({ ...result, text: `ordinary ${prefix}` });
     expect(chunks()).toBe(`ordinary ${prefix}`);
     expect(ui.at(-1)).toEqual({ type: 'item.delta', itemId: 'a', field: 'text', delta: prefix });
   });
