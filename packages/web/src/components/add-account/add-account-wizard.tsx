@@ -25,6 +25,7 @@ import { toast } from '@/components/ui/toaster'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { AccountPlanUsage } from '@/routes/settings/account-plan-usage'
+import { ApiKeyForm, supportsApiKey } from './api-key-form'
 
 /**
  * Add an agent account from the cockpit (spec 2026-11-24-add-account-in-cockpit): pick an agent
@@ -42,18 +43,21 @@ export interface AddAccountWizardProps {
   onAdvanced?: (() => void) | undefined
   /** Finish the sign-in of an account added earlier that is still pending. */
   resume?: AgentProfile | undefined
+  editApiKey?: AgentProfile | undefined
   /** Called once the new account is signed in. */
   onAdded?: ((profile: AgentProfile) => void) | undefined
 }
 
-type Step = 'pick' | 'signing' | 'ready'
+type Step = 'pick' | 'signing' | 'api-key' | 'ready'
 
-export function AddAccountWizard({ open, onOpenChange, providers, initialProvider, onAdvanced, resume, onAdded }: AddAccountWizardProps) {
+export function AddAccountWizard({ open, onOpenChange, providers, initialProvider, onAdvanced, resume, editApiKey, onAdded }: AddAccountWizardProps) {
   const narrow = useMediaQuery(NARROW_QUERY)
-  const [provider, setProvider] = useState<ProviderId>(resume?.provider ?? (initialProvider && providers.includes(initialProvider) ? initialProvider : providers[0] ?? 'claude'))
+  const [provider, setProvider] = useState<ProviderId>(editApiKey?.provider ?? resume?.provider ?? (initialProvider && providers.includes(initialProvider) ? initialProvider : providers[0] ?? 'claude'))
   const [label, setLabel] = useState('')
+  const [method, setMethod] = useState<'plan' | 'api-key'>('plan')
+  const apiKeyBusy = useRef(false)
   const [account, setAccount] = useState<AgentProfile | null>(resume ?? null)
-  const [step, setStep] = useState<Step>(resume ? 'signing' : 'pick')
+  const [step, setStep] = useState<Step>(editApiKey ? 'api-key' : resume ? 'signing' : 'pick')
   const [confirmCancel, setConfirmCancel] = useState(false)
   const create = useCreateAgentProfile()
   const remove = useRemoveAgentProfile()
@@ -61,6 +65,7 @@ export function AddAccountWizard({ open, onOpenChange, providers, initialProvide
   const close = () => onOpenChange(false)
   /** Signing in: closing asks first, because it deletes what was made. */
   const requestClose = () => {
+    if (apiKeyBusy.current) return
     if (step === 'signing' && account) setConfirmCancel(true)
     else close()
   }
@@ -77,6 +82,10 @@ export function AddAccountWizard({ open, onOpenChange, providers, initialProvide
 
   const begin = () => {
     if (create.isPending) return
+    if (method === 'api-key' && supportsApiKey(provider)) {
+      setStep('api-key')
+      return
+    }
     create.mutate(
       { provider, managed: true, ...(label.trim() ? { label: label.trim() } : {}) },
       {
@@ -88,12 +97,12 @@ export function AddAccountWizard({ open, onOpenChange, providers, initialProvide
     )
   }
 
-  const stepIndex = step === 'pick' ? 0 : step === 'signing' ? 1 : 2
+  const stepIndex = step === 'pick' ? 0 : step === 'ready' ? 2 : 1
   const header = (
     <>
       <span className="flex items-center gap-2">
         <RunnerMark provider={account?.provider ?? provider} />
-        Add agent account
+        {editApiKey ? `Connect API key · ${editApiKey.label}` : 'Add agent account'}
       </span>
     </>
   )
@@ -103,7 +112,9 @@ export function AddAccountWizard({ open, onOpenChange, providers, initialProvide
       <PickStep
         providers={providers}
         provider={provider}
-        onProvider={(next) => { setProvider(next); create.reset() }}
+        onProvider={(next) => { setProvider(next); setMethod('plan'); create.reset() }}
+        method={method}
+        onMethod={setMethod}
         label={label}
         onLabel={(next) => { setLabel(next); create.reset() }}
         error={create.error ? createError(create.error) : null}
@@ -114,6 +125,12 @@ export function AddAccountWizard({ open, onOpenChange, providers, initialProvide
         onAdvanced={onAdvanced}
       />
     )
+  } else if (step === 'api-key' && supportsApiKey(provider)) {
+    body = <ApiKeyForm provider={provider} label={label.trim()} account={editApiKey} onBusy={(busy) => { apiKeyBusy.current = busy }}
+      onBack={() => editApiKey ? close() : setStep('pick')} onSaved={(profile) => {
+        if (editApiKey) { onAdded?.(profile); close() }
+        else { setAccount(profile); setStep('ready') }
+      }} />
   } else if (account && step === 'signing') {
     body = confirmCancel ? (
       <ConfirmCancel account={account} busy={remove.isPending} onKeep={() => setConfirmCancel(false)} onDiscard={discard} narrow={narrow} />
@@ -142,7 +159,7 @@ export function AddAccountWizard({ open, onOpenChange, providers, initialProvide
 
   const content = (
     <>
-      <Stepper index={stepIndex} />
+      {!editApiKey ? <Stepper index={stepIndex} /> : null}
       {body}
     </>
   )
@@ -199,10 +216,12 @@ function Footer({ narrow, children }: { narrow: boolean; children: ReactNode }) 
   return <div className={cn('mt-2 flex gap-2', narrow ? 'flex-col-reverse items-stretch' : 'items-center justify-end')}>{children}</div>
 }
 
-function PickStep({ providers, provider, onProvider, label, onLabel, error, pending, narrow, onCancel, onContinue, onAdvanced }: {
+function PickStep({ providers, provider, onProvider, method, onMethod, label, onLabel, error, pending, narrow, onCancel, onContinue, onAdvanced }: {
   providers: readonly ProviderId[]
   provider: ProviderId
   onProvider: (provider: ProviderId) => void
+  method: 'plan' | 'api-key'
+  onMethod: (method: 'plan' | 'api-key') => void
   label: string
   onLabel: (label: string) => void
   error: string | null
@@ -242,6 +261,19 @@ function PickStep({ providers, provider, onProvider, label, onLabel, error, pend
           </button>
         ))}
       </div>
+      {supportsApiKey(provider) ? (
+        <fieldset className="grid gap-2">
+          <legend className="mb-1 text-xs text-muted-foreground">How it signs in</legend>
+          <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui">
+            <input type="radio" name="sign-in-method" checked={method === 'plan'} onChange={() => onMethod('plan')} />
+            Sign in with your plan (browser)
+          </label>
+          <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui">
+            <input type="radio" name="sign-in-method" checked={method === 'api-key'} onChange={() => onMethod('api-key')} />
+            <span>Connect with API key <span className="text-xs text-muted-foreground">· Pay per token</span></span>
+          </label>
+        </fieldset>
+      ) : null}
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
         Account name
         <Input
@@ -384,7 +416,7 @@ function ReadyStep({ account, narrow, removing, onDone, onRemove }: {
   const hostPaths = profiles?.hostPaths !== false
   const others = (profiles?.profiles ?? []).filter((row) => row.provider === account.provider && row.id !== account.id && !row.pending)
   const otherDetails = useQueries({
-    queries: others.map((row) => ({
+    queries: (account.apiKey ? [] : others).map((row) => ({
       queryKey: workspaceQueryKeys.agentAccountDetails(agentAccountRouteId(row)),
       queryFn: ({ signal }: { signal: AbortSignal }) => getAgentAccountDetails(agentAccountRouteId(row), { signal }),
       staleTime: 0,
@@ -409,10 +441,12 @@ function ReadyStep({ account, narrow, removing, onDone, onRemove }: {
 
   return (
     <div data-slot="add-account-ready" className="flex flex-col gap-3">
-      <div role="status" className="flex items-center gap-2 rounded-lg border border-success/30 bg-success/5 px-3 py-2 text-ui">
+      {account.apiKey?.state === 'no-credit' ? (
+        <p role="status" className="rounded-lg border border-pending/35 bg-pending/5 px-3 py-2 text-ui"><b>{name}</b> was saved. The endpoint is out of credit.</p>
+      ) : <div role="status" className="flex items-center gap-2 rounded-lg border border-success/30 bg-success/5 px-3 py-2 text-ui">
         <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-success-strong" />
-        <span><b className="font-semibold">{name}</b> is signed in and ready.</span>
-      </div>
+        <span><b className="font-semibold">{name}</b> is signed in{account.apiKey ? ' · API key' : ' and ready'}.</span>
+      </div>}
       {twin ? (
         <div data-slot="add-account-duplicate" className="rounded-lg border border-pending/35 bg-pending/5 px-3 py-2 text-ui">
           <b className="font-semibold">This is the same login as “{twin.label}”</b>{' '}
@@ -433,10 +467,10 @@ function ReadyStep({ account, narrow, removing, onDone, onRemove }: {
       ) : details.data?.reason ? (
         <p className="text-label text-muted-foreground">{details.data.reason}</p>
       ) : null}
-      {account.provider === 'claude' || account.provider === 'codex' ? (
+      {!account.apiKey && (account.provider === 'claude' || account.provider === 'codex') ? (
         <AccountPlanUsage provider={account.provider} accountId={account.id} />
       ) : null}
-      {hostPaths ? (
+      {hostPaths && account.apiKey?.state !== 'no-credit' ? (
         <label className="flex items-center gap-2 text-ui">
           <input type="checkbox" data-slot="add-account-default" checked={makeDefault} onChange={(event) => setMakeDefault(event.target.checked)} />
           Use it for projects that have not picked a {agentName(account.provider)} account

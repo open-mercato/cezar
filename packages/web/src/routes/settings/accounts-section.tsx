@@ -3,7 +3,7 @@ import { ExternalLinkIcon, IdCardIcon } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
 
-import { ApiError, putWorkspaceConfig } from '@/api/client'
+import { ApiError, putWorkspaceConfig, signOutApiKeyAccount } from '@/api/client'
 
 import {
   useAgentAccountDetails,
@@ -58,6 +58,7 @@ import { DefaultAgentPicker, agentPickerRows } from '@/components/default-agent-
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
 import { modelCatalogStatus, modelsForRunner, RUNNERS } from '@/routes/new-task-form'
 import { useAddAccount } from '@/components/add-account/add-account-host'
+import { endpointHost } from '@/components/add-account/api-key-form'
 import { CursorConnection } from './cursor-connection'
 import { CardNote, FormRow, SavedIndicator, SettingsCard, useSavedFlash } from './form-row'
 import { AccountPlanUsage } from './account-plan-usage'
@@ -562,6 +563,13 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
   // is the normal case. Only ask for a probe when it does not. Either way the row renders at once.
   const probed = useAgentAccountStatus(routeId, account.status === undefined)
   const status = account.status ?? probed.data?.status
+  const apiKey = account.apiKey
+  const keyLabel = apiKey && ({
+    connected: 'Signed in · API key',
+    'no-credit': 'No credit',
+    'key-rejected': 'Key rejected',
+    'signed-out': 'Signed out',
+  } satisfies Record<string, string>)[apiKey.state]
   const presentation = status ? STATUS_PRESENTATION[status.status] : undefined
 
   return (
@@ -599,16 +607,18 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
             {/* "Checking…" is a real, distinct state from any probe RESULT: the answer is not in
                 yet. Showing `unknown` here would claim a verification that never ran. */}
             <StatusDot tone={presentation?.tone ?? 'neutral'} pulse={presentation === undefined} />
-            <span data-slot="account-status">{presentation?.label ?? 'Checking…'}</span>
-            {!account.exists ? (
+            <span data-slot="account-status">{keyLabel ?? presentation?.label ?? 'Checking…'}</span>
+            {!apiKey && !account.exists ? (
               <span data-slot="account-missing">— folder not created yet; Connect will make it</span>
-            ) : !account.looksValid ? (
+            ) : !apiKey && !account.looksValid ? (
               <span data-slot="account-unrecognised">
                 — this folder does not look like {PROVIDER_LABEL[account.provider]} config yet
               </span>
             ) : null}
           </div>
-          {status?.status !== 'connected' && status?.hint ? (
+          {apiKey ? (
+            <p className="mt-1 text-label text-muted-foreground">Pay per token{endpointHost(apiKey.endpoint) ? ` · ${endpointHost(apiKey.endpoint)}` : ''}</p>
+          ) : status?.status !== 'connected' && status?.hint ? (
             <p data-slot="account-install-hint" className="mt-1 text-label text-muted-foreground">
               {status.hint}
             </p>
@@ -620,7 +630,11 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
         <div className="flex shrink-0 items-center gap-2">
           {/* No Connect for a CLI that is not installed: the login it opens cannot run, and the
               server only answers its install hint (telemetry 23976d8d) — the row shows that. */}
-          {account.pending && addAccount ? (
+          {apiKey ? (addAccount && apiKey.state !== 'connected' ? (
+            <Button type="button" size="sm" onClick={() => addAccount.open({ editApiKey: account })}>
+              {apiKey.state === 'signed-out' ? 'Connect API key' : 'Replace key'}
+            </Button>
+          ) : null) : account.pending && addAccount ? (
             <Button type="button" size="sm" data-action="account-finish-sign-in" onClick={() => addAccount.open({ resume: account })}>
               Finish signing in
             </Button>
@@ -651,7 +665,7 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
               Connect
             </Button>
           ) : null}
-          <Button
+          {apiKey?.state !== 'signed-out' ? <Button
             type="button"
             variant="ghost"
             size="sm"
@@ -667,7 +681,7 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
             }
           >
             {account.provider === 'cursor' ? (recheck.isPending ? 'Verifying…' : 'Verify connection') : 'Check again'}
-          </Button>
+          </Button> : null}
           {/* Identity is opt-in: nothing is requested until this is pressed, so an email is absent
               from the page rather than merely unrendered. */}
           <Button
@@ -705,6 +719,19 @@ function AccountDetails({
   onRemove: () => void
 }) {
   const health = useHealth()
+  const addAccount = useAddAccount()
+  const query = useQueryClient()
+  const [confirmSignOut, setConfirmSignOut] = useState(false)
+  const signOut = useMutation({
+    mutationFn: () => signOutApiKeyAccount(account.id),
+    onSuccess: () => {
+      setConfirmSignOut(false)
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentProfiles })
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountStatus(routeId) })
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountDetails(routeId) })
+    },
+    onError: (error) => toast(error.message, { tone: 'danger' }),
+  })
   const details = useAgentAccountDetails(routeId, true)
   const open = useOpenAgentAccountFile()
   const targets = useOpenTargets()
@@ -761,8 +788,32 @@ function AccountDetails({
         </p>
       )}
 
-      {account.provider === 'claude' || account.provider === 'codex' ? (
+      {!account.apiKey && (account.provider === 'claude' || account.provider === 'codex') ? (
         <AccountPlanUsage provider={account.provider} accountId={account.id} />
+      ) : null}
+
+      {account.apiKey && account.apiKey.state !== 'signed-out' ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {account.apiKey.state === 'connected' && addAccount ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => addAccount.open({ editApiKey: account })}>Replace key</Button>
+          ) : null}
+          <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmSignOut(true)}>Sign out</Button>
+          <AlertDialog open={confirmSignOut} onOpenChange={(open) => { if (!signOut.isPending) setConfirmSignOut(open) }}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Sign out of {account.label}?</AlertDialogTitle>
+                <AlertDialogDescription>The saved key is removed. You can connect another key to this account later.</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={signOut.isPending}>Cancel</AlertDialogCancel>
+                <AlertDialogAction disabled={signOut.isPending} onClick={(event) => {
+                  event.preventDefault()
+                  signOut.mutate()
+                }}>Sign out</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
       ) : null}
 
       {localHandoff ? (

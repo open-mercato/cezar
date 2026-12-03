@@ -46,6 +46,8 @@ import {
   taskProcessReapEnabled,
   taskProcessTags,
 } from '../core/task-processes.ts';
+import { isApiKeyAccountFailure } from '../core/api-key-session.ts';
+import { apiKeyAccountInfo } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
@@ -172,7 +174,7 @@ import { extractTaskRefs, refineTaskRefs, titleRefNumber } from '../runs/task-re
 import { parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
 import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEOUT_MS, postValidateTitle } from '../runs/auto-name.ts';
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
-import { resolveAccountId, resolveProfileEnvForRoot } from '../workspace/agent-profiles.ts';
+import { resolveAccountId, resolveProfileEnvForRoot, selectProfile } from '../workspace/agent-profiles.ts';
 import { recordedProfileFor } from '../server/recorded-profile.ts';
 import { DEFAULT_AGENT_ACCOUNT_ID, defaultAgentAccountStore, loadAgentAccounts, type AgentAccountStore } from '../workspace/agent-accounts.ts';
 import {
@@ -2201,7 +2203,7 @@ export class RunManager {
     runId: string,
     backend: RunnerId,
     options: { generateFollowups?: boolean; recordedProfileId?: string; namingOnly?: boolean; workflowAgent?: { agentProfile?: string; replaced: boolean } } = {},
-  ): Promise<{ env: Record<string, string>; trackerContext?: string; profileId: string; onUsageWindows?: (observation: UsageWindowsObservation) => void; planUsageAccount?: PlanUsageAccountRef }> {
+  ): Promise<{ env: Record<string, string>; trackerContext?: string; profileId: string; apiKeyAccount?: true; onUsageWindows?: (observation: UsageWindowsObservation) => void; planUsageAccount?: PlanUsageAccountRef }> {
     const run = this.store.getRun(runId);
     const owner = this.active.get(runId);
     const ownsTrackerContext = () => this.active.get(runId) === owner
@@ -2293,10 +2295,10 @@ export class RunManager {
       }
       trackerContext = trackerPrompt({ binding, ...(context && contextFile ? { context, contextFile } : {}), ...(unavailable ? { unavailable } : {}), commands });
     }
-    const usageProvider = backend === 'claude' ? 'claude' : boundIdentity ? 'codex' : undefined;
+    const usageProvider = resolved.profile.apiKeyAccount ? undefined : backend === 'claude' ? 'claude' : boundIdentity ? 'codex' : undefined;
     // The plan-usage ledger reads every Claude/Codex account (design rev 3); the reset store
     // above stays limited to accounts whose identity it can bind.
-    const ledgerProvider = backend === 'claude' || backend === 'codex' ? backend : undefined;
+    const ledgerProvider = !resolved.profile.apiKeyAccount && (backend === 'claude' || backend === 'codex') ? backend : undefined;
     const planUsageAccount = ledgerProvider
       ? await ledgerAccountRef(ledgerProvider, { id: resolved.profile.id, label: resolved.profile.label, path: profilePath }).catch(() => undefined)
       : undefined;
@@ -2329,6 +2331,7 @@ export class RunManager {
       env: { ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv },
       ...(trackerContext ? { trackerContext } : {}),
       profileId: resolved.profile.id,
+      ...(resolved.profile.apiKeyAccount ? { apiKeyAccount: true } : {}),
       ...(onUsageWindows ? { onUsageWindows } : {}),
       ...(planUsageAccount ? { planUsageAccount } : {}),
     };
@@ -4290,7 +4293,7 @@ export class RunManager {
     const successorFailedToStart = episode?.current?.stepId === failed.id
       && !isUsageExhaustion(run.error)
       && !this.stepProducedOutput(run.id, failed.id);
-    if (!successorFailedToStart && !isUsageExhaustion(run.error)) return undefined;
+    if (!successorFailedToStart && !isUsageExhaustion(run.error) && !isApiKeyAccountFailure(run.error)) return undefined;
     if (!failed.id.startsWith('continue-')) {
       const defined = run.workflowDef?.steps ?? [];
       const index = defined.findIndex((step) => step.id === failed.id);
@@ -4458,6 +4461,8 @@ export class RunManager {
   private async fallbackProviderRefusal(provider: RunnerId, profileId: string): Promise<string | null> {
     const workspace = await loadWorkspaceConfig().catch(() => undefined);
     if (workspace?.disabledProviders?.includes(provider as ProviderId)) return 'provider is disabled in Settings';
+    const named = (await loadAgentAccounts()).accounts.find((entry) => entry.id === profileId && entry.provider === provider);
+    if (named?.apiKeyAccount && (await apiKeyAccountInfo(named)).state !== 'connected') return 'API-key account is unavailable';
     return fallbackProviderCheck ? fallbackProviderCheck(provider as ProviderId, profileId, this.repoRoot).catch(() => null) : null;
   }
 
@@ -4536,7 +4541,7 @@ export class RunManager {
       this.store.appendEvent(runId, {
         type: 'lifecycle',
         tone: 'info',
-        message: `${label(fromKey)} ${startFailure !== undefined ? 'could not start' : 'reached its usage limit'} — ${label(key)} · ${model ?? 'auto model'} continues this task`,
+        message: `${label(fromKey)} ${startFailure !== undefined ? 'could not start' : isApiKeyAccountFailure(run.error) ? 'lost access to its API endpoint' : 'reached its usage limit'} — ${label(key)} · ${model ?? 'auto model'} continues this task`,
       });
       void this.pump();
       return;
@@ -6237,6 +6242,11 @@ export class RunManager {
     return parts;
   }
 
+  private apiKeyRunAccount(runner: RunnerId, profileId: string | undefined): boolean {
+    return this.accountStore !== undefined
+      && selectProfile(this.accountStore, { provider: runner, repoRoot: this.repoRoot, profileId }).apiKeyAccount === true;
+  }
+
   /** Switch the queued job or hand the live run over after its current owner releases the tree. */
   switchAgent(runId: string, input: SwitchRunAgentInput & { agentProfile: string }, defaultRunner?: RunnerId): { summary: string } | { error: string } {
     const run = this.store.getRun(runId);
@@ -6247,7 +6257,7 @@ export class RunManager {
     if (!preparingContinue && this.lifecycle.isBlocked(runId)) return { error: 'Resolve the worktree lifecycle operation first' };
     const modelsLocked = agentModelsLocked(this.repoRoot);
     if (modelsLocked && (input.model || input.reasoningEffort)) return { error: AGENT_MODELS_LOCKED_ERROR };
-    if (input.model && modelConflictsWithRunner(input.model, input.runner)) return { error: `model '${input.model}' is not a ${input.runner} model` };
+    if (input.model && !this.apiKeyRunAccount(input.runner, input.agentProfile) && modelConflictsWithRunner(input.model, input.runner)) return { error: `model '${input.model}' is not a ${input.runner} model` };
     if (input.reasoningEffort && !runnerSupportsReasoningEffort(input.runner)) return { error: REASONING_EFFORT_UNSUPPORTED_ERROR };
     const refusal = run.enforceReadOnly ? undefined : readOnlyWorkflowRefusal(run.workflowDef, input.runner);
     if (refusal) return { error: refusal };
@@ -6426,7 +6436,7 @@ export class RunManager {
         && (unwinding.cancelled ? run.status === 'cancelled' : unwinding.turnSettled === true);
       if (!settledTurn) return { ok: false, error: 'run is still active' };
       const runner = opts.runner ?? run.runner ?? 'claude';
-      if (opts.model && modelConflictsWithRunner(opts.model, runner)) {
+      if (opts.model && !this.apiKeyRunAccount(runner, opts.agentProfile ?? recordedProfileFor(run, runner)) && modelConflictsWithRunner(opts.model, runner)) {
         return { ok: false, error: `model '${opts.model}' is not a ${runner} model` };
       }
       unwinding.continueOnDrop = { opts, deferForCapacity, ...(unwinding.cancelled ? { afterCancel: true } : {}) };
@@ -6488,7 +6498,7 @@ export class RunManager {
       // this continuation will actually use (`opts.runner ?? record.runner ?? 'claude'` — the
       // same resolution `runContinuation` reads off the record). A model that is recognizably
       // another runner's preset would corrupt the run; free-form/custom ids pass untouched.
-      if (opts.model && modelConflictsWithRunner(opts.model, targetRunner)) {
+      if (opts.model && !this.apiKeyRunAccount(targetRunner, targetAccount ?? (resume ? sessionAccount : undefined)) && modelConflictsWithRunner(opts.model, targetRunner)) {
         return { ok: false, error: `model '${opts.model}' is not a ${targetRunner} model` };
       }
       // A runner switch that carries NO explicit model must not leave the previous backend's pin
@@ -7169,39 +7179,6 @@ export class RunManager {
       }
       if (refusal) { failBeforeSpawn(refusal); return; }
     }
-    // Apply the SAME canonical-identity gate the first spawn applies (#405, review M1).
-    // A follow-up may switch both runner and model (#401), so without this the record keeps
-    // asserting the identity the run STARTED with while a different model serves the turn —
-    // the exact defect that PR existed to remove — and the raw record string reaches the CLI
-    // in the un-normalised wire form the first step already converted away (`anthropic/opus`
-    // instead of `opus`). Fail loud here too rather than let the backend pick a default.
-    let continueModel: string | undefined;
-    try {
-      // The step that owns the session keeps its own model across Continue, auto-resume and
-      // restart recovery (#1488); every path lands here, so this is the one place to resolve it.
-      const modelsLocked = agentModelsLocked(this.repoRoot);
-      const turnModel = modelsLocked
-        ? undefined
-        : resolveContinuationModel(record, stepId, sessionId, continueBackend);
-      const normalized = normalizeModelForBackend(
-        continueBackend,
-        turnModel,
-        { configuredProvider: await configuredModelProvider(continueBackend, state.cwd) },
-      );
-      continueModel = normalized?.backendModel;
-      // A locked turn records nothing, so unlocking later falls back to the step/run pin.
-      if (!modelsLocked) this.store.updateStep(runId, stepId, { model: turnModel ?? '' });
-      this.store.updateRun(runId, {
-        modelIdentity: normalized ? formatModelIdentity(normalized.identity) : undefined,
-      });
-      if (normalized) {
-        this.store.updateStep(runId, stepId, { modelIdentity: formatModelIdentity(normalized.identity) });
-      }
-    } catch (err) {
-      if (!(err instanceof ModelIdentityError)) throw err;
-      failBeforeSpawn(err.message);
-      return;
-    }
     // Resuming reattaches to a session that lives inside ONE account's config dir, so the
     // continuation must run under the account that created it — not whatever the project has
     // been switched to since. The owning step is the one carrying this session id.
@@ -7257,6 +7234,40 @@ export class RunManager {
       return;
     }
     this.store.updateStep(runId, stepId, { profileId: continueProfile.profileId });
+
+    // Apply the SAME canonical-identity gate the first spawn applies (#405, review M1).
+    // A follow-up may switch both runner and model (#401), so without this the record keeps
+    // asserting the identity the run STARTED with while a different model serves the turn —
+    // the exact defect that PR existed to remove — and the raw record string reaches the CLI
+    // in the un-normalised wire form the first step already converted away (`anthropic/opus`
+    // instead of `opus`). Fail loud here too rather than let the backend pick a default.
+    let continueModel: string | undefined;
+    try {
+      // The step that owns the session keeps its own model across Continue, auto-resume and
+      // restart recovery (#1488); every path lands here, so this is the one place to resolve it.
+      const modelsLocked = agentModelsLocked(this.repoRoot);
+      const turnModel = modelsLocked
+        ? undefined
+        : resolveContinuationModel(record, stepId, sessionId, continueBackend);
+      const normalized = normalizeModelForBackend(
+        continueBackend,
+        turnModel,
+        continueProfile.apiKeyAccount ? { apiKeyAccount: true } : { configuredProvider: await configuredModelProvider(continueBackend, state.cwd) },
+      );
+      continueModel = normalized?.backendModel;
+      // A locked turn records nothing, so unlocking later falls back to the step/run pin.
+      if (!modelsLocked) this.store.updateStep(runId, stepId, { model: turnModel ?? '' });
+      this.store.updateRun(runId, {
+        modelIdentity: normalized ? formatModelIdentity(normalized.identity) : undefined,
+      });
+      if (normalized) {
+        this.store.updateStep(runId, stepId, { modelIdentity: formatModelIdentity(normalized.identity) });
+      }
+    } catch (err) {
+      if (!(err instanceof ModelIdentityError)) throw err;
+      failBeforeSpawn(err.message);
+      return;
+    }
 
     if (!state.enforceReadOnly) {
       const refusal = readOnlyWorkflowRefusal(record?.workflowDef, continueBackend);
@@ -9880,6 +9891,25 @@ export class RunManager {
     };
 
     const stepBackend = step.runner ?? taskBackend;
+    // Which agent account this step spawns under, and — recorded on the step before the spawn —
+    // which one its session belongs to. `sessionId` and `profileId` are a pair: a resume that
+    // reads the wrong account's config dir finds no session and silently starts a fresh one.
+    // Resolved together with the temp-directory preflight (#785): the step fails with a named,
+    // actionable error instead of spawning a backend whose shell would return empty output.
+    let stepProfile: Awaited<ReturnType<RunManager['agentEnvForStep']>>;
+    try {
+      stepProfile = await this.agentEnvForStep(runId, stepBackend, {
+        generateFollowups: followupsEnabled() && input.generateFollowups !== false,
+        workflowAgent: graphHooks?.workflowAgent,
+        ...(resumeStep ? { recordedProfileId: resumeStep.profileId ?? DEFAULT_AGENT_ACCOUNT_ID } : {}),
+      });
+    } catch (err) {
+      if (err instanceof AgentTempDirError || err instanceof TrackerAgentBindingError || err instanceof AgentAccountUnavailableError) return err.message;
+      throw err;
+    }
+    if (state.cancelled) return 'cancelled';
+    this.store.updateStep(runId, step.id, { profileId: stepProfile.profileId });
+
     // Normalise the selected model to canonical `provider/model` and back to the
     // backend's own wire form via the ONE shared mapper (#405). Fail-loud: an
     // unresolvable model (e.g. a bare id on opencode) returns the step error
@@ -9904,7 +9934,7 @@ export class RunManager {
       const normalized = normalizeModelForBackend(
         stepBackend,
         stepModel,
-        { configuredProvider: await configuredModelProvider(stepBackend, state.cwd) },
+        stepProfile.apiKeyAccount ? { apiKeyAccount: true } : { configuredProvider: await configuredModelProvider(stepBackend, state.cwd) },
       );
       if (state.cancelled) return 'cancelled';
       backendModel = normalized?.backendModel;
@@ -9922,25 +9952,6 @@ export class RunManager {
       if (err instanceof ModelIdentityError) return err.message;
       throw err;
     }
-    // Which agent account this step spawns under, and — recorded on the step before the spawn —
-    // which one its session belongs to. `sessionId` and `profileId` are a pair: a resume that
-    // reads the wrong account's config dir finds no session and silently starts a fresh one.
-    // Resolved together with the temp-directory preflight (#785): the step fails with a named,
-    // actionable error instead of spawning a backend whose shell would return empty output.
-    let stepProfile: Awaited<ReturnType<RunManager['agentEnvForStep']>>;
-    try {
-      stepProfile = await this.agentEnvForStep(runId, stepBackend, {
-        generateFollowups: followupsEnabled() && input.generateFollowups !== false,
-        workflowAgent: graphHooks?.workflowAgent,
-        ...(resumeStep ? { recordedProfileId: resumeStep.profileId ?? DEFAULT_AGENT_ACCOUNT_ID } : {}),
-      });
-    } catch (err) {
-      if (err instanceof AgentTempDirError || err instanceof TrackerAgentBindingError || err instanceof AgentAccountUnavailableError) return err.message;
-      throw err;
-    }
-    if (state.cancelled) return 'cancelled';
-    this.store.updateStep(runId, step.id, { profileId: stepProfile.profileId });
-
     // A read-only workflow is only as read-only as the backend holding its tool limits.
     const stepDef = this.store.getRun(runId)?.workflowDef;
     if (!state.enforceReadOnly) {

@@ -364,7 +364,15 @@ export interface BuildChildEnvOptions {
  */
 export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
   const source = opts.source ?? process.env;
-  const extra = opts.extraEnv ?? {};
+  const extra = Object.fromEntries(Object.entries(opts.extraEnv ?? {}).filter(([name]) => name === 'CEZAR_ENDPOINT_API_KEY' || !name.startsWith('CEZAR_ENDPOINT_')));
+  const endpointSession = opts.extraEnv?.CEZAR_ENDPOINT_ACCOUNT !== undefined;
+  const accountOnly = (name: string) => {
+    const key = name.toUpperCase();
+    return key.startsWith('CEZAR_ENDPOINT_')
+      || (source.CEZAR_MANAGED_ANTHROPIC_KEY === '1' && (key === 'ANTHROPIC_AUTH_TOKEN' || key === 'ANTHROPIC_API_KEY' || key === 'ANTHROPIC_BASE_URL'))
+      || key === 'CEZAR_MANAGED_ANTHROPIC_KEY';
+  };
+  if (endpointSession && isClaudeBackend(opts.backend)) extra.CEZAR_MANAGED_ANTHROPIC_KEY = '1';
 
   // Names `extra` is about to define, normalized. The host copy of a var the
   // per-run env overrides must be DROPPED, not merely shadowed: env names are
@@ -383,7 +391,7 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
     const full: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(source)) {
       // Task authority is per-launch even when full host inheritance is requested.
-      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY') continue;
+      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY' || accountOnly(name)) continue;
       if (!overridden.has(name.toUpperCase())) full[name] = value;
     }
     return { ...full, ...extra };
@@ -419,7 +427,7 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
 
   const out: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(source)) {
-    if (value === undefined) continue;
+    if (value === undefined || accountOnly(name)) continue;
     if (overridden.has(name.toUpperCase())) continue; // the per-run value replaces it, whatever the spelling
     if (allow(name)) out[name] = value;
   }

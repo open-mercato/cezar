@@ -149,7 +149,7 @@ dl.id dt{color:var(--soft-foreground)}dl.id dd{margin:0}
 <body>
 <div class="wrap">
 <h1>Connect an agent account with an API key</h1>
-<p class="lead">A second way to sign an agent account in, beside the plan's browser login: paste an <b>endpoint URL</b> and an <b>API key</b>. cezar checks them, keeps the key encrypted, and creates a new account with its own settings, exactly like a new browser login does. Any Anthropic- or OpenAI-compatible endpoint works: the vendor's own API, a company proxy, or a gateway such as Requesty. No gateway is named in the UI. Everything below is clickable; the bars switch theme, device, variant and state.</p>
+<p class="lead">A second way to sign an agent account in, beside the plan's browser login: paste an <b>endpoint URL</b> and an <b>API key</b>. cezar checks them, keeps the key encrypted, and creates a new account with its own settings, exactly like a new browser login does. The endpoint must speak the agent’s API: the vendor's own API, a company proxy, or a gateway such as Requesty. No gateway is named in the UI. Everything below is clickable; the bars switch theme, device, variant and state.</p>
 <div class="grad-rule"></div>
 
 <div class="note"><b>Recommendation</b> — <b>Variant A</b>: Add account's first step asks "How it signs in": <i>Sign in with your plan (browser)</i> or <i>Connect with API key</i>. Step 2 is then URL + key. Scope: <b>Claude Code</b> (Anthropic-compatible) and <b>Codex</b> (OpenAI-compatible), the two agents with a per-account folder. The key is encrypted in cezar's home; the account folder holds only the endpoint.</div>
@@ -186,8 +186,8 @@ dl.id dt{color:var(--soft-foreground)}dl.id dd{margin:0}
 <h2>4 · How it works</h2>
 <table>
 <tr><th>Agent</th><th>Endpoint kind</th><th>What cezar writes in the account folder</th><th>Secret, injected at spawn for this account only</th></tr>
-<tr><td>Claude Code</td><td>Anthropic-compatible (Messages API). Default URL <code>https://api.anthropic.com</code></td><td><code>settings.json</code> → <code>env.ANTHROPIC_BASE_URL</code> (merged; other keys untouched). Omitted when the URL is the default.</td><td><code>ANTHROPIC_AUTH_TOKEN</code> (Bearer) or <code>ANTHROPIC_API_KEY</code> (<code>x-api-key</code>) — whichever the endpoint accepted during the check</td></tr>
-<tr><td>Codex</td><td>OpenAI-compatible (Responses or Chat Completions). Default URL <code>https://api.openai.com/v1</code></td><td><code>config.toml</code> → <code>model_provider = "cezar-endpoint"</code> + <code>[model_providers.cezar-endpoint]</code> with <code>base_url</code> and <code>env_key = "CEZAR_ENDPOINT_API_KEY"</code>. Default URL: the built-in <code>openai</code> provider instead.</td><td><code>CEZAR_ENDPOINT_API_KEY</code> (or <code>OPENAI_API_KEY</code> for the default URL)</td></tr>
+<tr><td>Claude Code</td><td>Anthropic-compatible (Messages API). Default URL <code>https://api.anthropic.com</code></td><td><code>settings.json</code> → <code>env.ANTHROPIC_BASE_URL</code> (merged with the other settings).</td><td><code>ANTHROPIC_AUTH_TOKEN</code> (Bearer) or <code>ANTHROPIC_API_KEY</code> (<code>x-api-key</code>) — whichever the endpoint accepted during the check</td></tr>
+<tr><td>Codex</td><td>OpenAI-compatible (Responses API). Default URL <code>https://api.openai.com/v1</code></td><td><code>config.toml</code> → <code>model_provider = "cezar-endpoint"</code> + <code>[model_providers.cezar-endpoint]</code> with <code>base_url</code> and <code>env_key = "CEZAR_ENDPOINT_API_KEY"</code>.</td><td><code>CEZAR_ENDPOINT_API_KEY</code></td></tr>
 <tr><td>pi, OpenCode, others</td><td colspan="3">Not in this change: cezar has no per-account folder for them, and the only route today is the computer-wide <code>OPENAI_*</code>/<code>ANTHROPIC_*</code> pass-through in <code>agent-env.ts</code>, which this deliberately does not widen.</td></tr>
 </table>
 
@@ -199,7 +199,7 @@ dl.id dt{color:var(--soft-foreground)}dl.id dd{margin:0}
 <tr><td>2xx with a model list</td><td colspan="2">Valid. The ids are saved with the account and feed the model picker. No tokens spent.</td></tr>
 <tr><td>401 / 403</td><td colspan="2"><i>Invalid key</i>: "The endpoint didn't accept that key."</td></tr>
 <tr><td>402</td><td colspan="2"><i>No credit</i>: the key works but has no balance. "Save anyway" keeps the account and the picker skips it until a later check passes.</td></tr>
-<tr><td>404 / 405 / 501 (no models list)</td><td colspan="2"><i>No models list</i>: a model id field appears; cezar sends one 1-token request (<code>POST /v1/messages</code> or <code>/chat/completions</code>, <code>max_tokens: 1</code>) with that model. Same answer table applies. Costs a fraction of a cent, and the UI says so.</td></tr>
+<tr><td>404 / 405 / 501 (no models list)</td><td colspan="2"><i>No models list</i>: a model id field appears; cezar sends one short billable request using that model. Claude uses <code>POST /v1/messages</code> with <code>max_tokens: 1</code>. Codex uses <code>POST /responses</code> with <code>max_output_tokens: 16</code>. The endpoint sets the price.</td></tr>
 <tr><td>DNS / TLS / timeout (10 s)</td><td colspan="2"><i>Unreachable</i>: "Couldn't reach the endpoint." Nothing saved.</td></tr>
 <tr><td>2xx that isn't JSON</td><td colspan="2"><i>Invalid URL</i>: "That address doesn't look like an Anthropic-compatible (or OpenAI-compatible) API."</td></tr>
 </table>
@@ -242,7 +242,7 @@ function keyFields(st){
     nocredit:['warn','The key works, but the endpoint says there is no credit left. Top up with your provider, or save now and cezar uses your other accounts until it has credit.',''],
   }[st];
   const line=msg?`<div class="err-line" ${msg[0]==='warn'?'style="color:var(--pending-strong)"':''}>${msg[1]}</div>`:'';
-  const model=st==='nomodels'?`<div class="field">Model to check with<input class="in" placeholder="${a==='claude'?'claude-sonnet-5-5':'gpt-5.5'}" value=""></div><div class="calm">ⓘ <span>This endpoint doesn't list its models, so cezar checks the key with one 1-token request to this model (a fraction of a cent).</span></div>`:'';
+  const model=st==='nomodels'?`<div class="field">Model to check with<input class="in" placeholder="${a==='claude'?'claude-sonnet-5-5':'gpt-5.5'}" value=""></div><div class="calm">ⓘ <span>This endpoint doesn't list its models, so cezar checks the key with one short billable request to this model.</span></div>`:'';
   return `<div class="field">Endpoint URL
    <input class="in ${msg&&msg[2]==='url'?'err':''}" value="${url}" ${dis} spellcheck="false">
    <span class="soft xs">${KIND[a]}. Leave as is for an ${a==='claude'?'Anthropic':'OpenAI'} API key, or paste your gateway's or proxy's URL.</span>

@@ -1,3 +1,4 @@
+import { codexEndpointConfig, ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
 import { createHash } from 'node:crypto';
 import { constants, openSync, closeSync, fstatSync, ftruncateSync, fchmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -98,7 +99,10 @@ export function prepareRestrictedCodexHome(
   try { text = readFileSync(join(nativeHome, 'config.toml'), 'utf8'); } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
-  const model = restrictedCodexModelConfig(text);
+  const endpoint = spec.env?.[ENDPOINT_URL];
+  const model = endpoint
+    ? { config: { model_provider: 'cezar-endpoint', model_providers: { 'cezar-endpoint': codexEndpointConfig(endpoint) } }, authEnv: [ENDPOINT_KEY] }
+    : restrictedCodexModelConfig(text);
   const config: Record<string, unknown> = {
     ...model.config,
     cli_auth_credentials_store: 'file',
