@@ -82,6 +82,13 @@ describe('task-processes parsers', () => {
     expect(redactCommand('curl https://x.test/a?access_token=sk-s5&page=2')).toBe('curl https://x.test/a?access_token=[redacted]&page=2');
   });
 
+  it('masks a quoted value whole and keeps its quotes', () => {
+    expect(redactCommand('x API_KEY="sk-s9" y')).toBe('x API_KEY="[redacted]" y');
+    expect(redactCommand(`bash -c export GITHUB_TOKEN='sk s10'; run`)).toBe(`bash -c export GITHUB_TOKEN='[redacted]'; run`);
+    expect(redactCommand('tool --password "sk s11" --verbose')).toBe('tool --password "[redacted]" --verbose');
+    expect(redactCommand('x TOKEN="sk-s12')).toBe('x TOKEN="[redacted]');
+  });
+
   it('masks Authorization and Cookie header values', () => {
     expect(redactCommand('curl -H Authorization: Bearer sk-s6 https://x.test')).toBe('curl -H Authorization: Bearer [redacted] https://x.test');
     expect(redactCommand('curl -H Proxy-Authorization:Basic dXNlcjpw')).toBe('curl -H Proxy-Authorization: Basic [redacted]');

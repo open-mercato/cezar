@@ -237,7 +237,13 @@ export function parsePsEnvOutput(text: string): { procs: TaskProcess[]; parents:
 const SECRET_NAME = '[\\w.-]{0,64}(?:key|token|secret|passw(?:or)?d|pwd|credential|auth|cookie|session)[\\w.-]{0,64}';
 /** Where a name starts: argv spaces, shell separators, quotes, or a query string's `?`/`&`. */
 const NAME_START = `(^|[\\s;&|?'"])`;
-const VALUE = `[^\\s;&|'"]{1,1024}`;
+/** A quoted value whole (it may hold spaces), else an unquoted run; a lone quote still opens one. */
+const VALUE = `("[^"]{0,1024}"|'[^']{0,1024}'|['"]?[^\\s;&|'"]{1,1024})`;
+/** Keep the value's quotes so the note still reads as the shell line it came from. */
+const masked = (value: string): string => {
+  const quote = /^["']/.exec(value)?.[0] ?? '';
+  return `${quote}[redacted]${quote && value.length > 1 && value.endsWith(quote) ? quote : ''}`;
+};
 /** `NAME=value` whose name looks secret: an argv may carry one itself. */
 const SECRET_ASSIGNMENT = new RegExp(`${NAME_START}(-{0,2}${SECRET_NAME})=${VALUE}`, 'gi');
 /** `--name value`: the secret word must END the flag, and `--no-…` is a switch, so `--author Bot`,
@@ -266,8 +272,8 @@ const SECRET_USER_FLAG = /(^|\s)(-u|--user)\s{1,8}([^\s:'"-][^\s:'"]{0,255}):[^\
  */
 export function redactCommand(command: string): string {
   return command
-    .replace(SECRET_ASSIGNMENT, '$1$2=[redacted]')
-    .replace(SECRET_FLAG, '$1$2 [redacted]')
+    .replace(SECRET_ASSIGNMENT, (_m, start: string, name: string, value: string) => `${start}${name}=${masked(value)}`)
+    .replace(SECRET_FLAG, (_m, start: string, name: string, value: string) => `${start}${name} ${masked(value)}`)
     .replace(SECRET_AUTH_HEADER, (_m, name: string, scheme?: string) => `${name}: ${scheme ? `${scheme} ` : ''}[redacted]`)
     .replace(SECRET_COOKIE_HEADER, '$1: [redacted]')
     .replace(SECRET_HEADER, '$1: [redacted]')
