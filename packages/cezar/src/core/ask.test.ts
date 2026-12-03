@@ -743,6 +743,23 @@ describe('review of #2616: stacked card parsing', () => {
     expect(hasAskMarkerLine('Use CEZ:ASK {} for questions.')).toBe(false);
     expect(hasAskMarkerLine('Use it.\n  CEZ:ASK {}')).toBe(true);
   });
+
+  it('still reads a card the turn ends on after prose on the same line, as main did', () => {
+    const line = card('m');
+    const text = `Some prose. ${line}`;
+    expect(parseAskMarkerResult(text)).toMatchObject({ kind: 'valid', request: { id: 'm' } });
+    expect(askMarkerAttempted(text)).toBe(true);
+    expect(stripAskMarker(text)).toBe('Some prose.');
+    expect(parseAskMarkerResult(`${text}\nCEZ:DONE`)).toMatchObject({ kind: 'valid', request: { id: 'm' } });
+    // A failing line-start marker above it does not hide it, and the stack above still splits.
+    const split = splitAskMarkers(`${card('a')}\nThen, more. ${card('b')}`);
+    expect(split.results.map((result) => (result.kind === 'valid' ? result.request.id : result.kind))).toEqual(['a', 'b']);
+    // Its own question text quoting `CEZ:ASK {` never anchors the parse.
+    const quoting = card('q', 'Reply with CEZ:ASK {"questions":[]} here?');
+    expect(parseAskMarkerResult(`Prose. ${quoting}`)).toMatchObject({ kind: 'valid', request: { id: 'q' } });
+    // A mid-line mention the text does not end on stays prose.
+    expect(parseAskMarkerResult('Use CEZ:ASK {} for questions.').kind).toBe('none');
+  });
 });
 
 describe('review of #2616: preview item ids', () => {
@@ -759,7 +776,13 @@ describe('review of #2616: preview item ids', () => {
   it('never hands a position that an explicit id already holds', () => {
     const preview = salvagePreview({ items: [{ id: '2', body: 'One' }, { body: 'Two' }, { id: '2', body: 'Three' }] });
     const got = preview?.items?.map((item) => item.id);
-    expect(got).toEqual(['2', '2-2', '3']);
+    // Each item that needs an id keeps its own position when free (Three is the agent's item 3).
+    expect(got).toEqual(['2', '4', '3']);
+  });
+
+  it('gives an id-less item that collides with an explicit id the next free number, never `1-2`', () => {
+    const preview = salvagePreview({ items: [{ body: 'One' }, { id: '1', body: 'Two' }] });
+    expect(preview?.items?.map((item) => item.id)).toEqual(['2', '1']);
   });
 });
 
@@ -772,6 +795,21 @@ describe('mergeAskRequests (a task run raises one card)', () => {
     expect(merged?.questions.map((q) => q.question)).toEqual(['Question 1?', 'Question 2?', 'Question 3?']);
     expect(merged?.questions.map((q) => q.id)).toEqual([undefined, 'scope', undefined]);
     expect(parseAskRequest(merged)).not.toBeNull();
+  });
+
+  it('keeps every card\'s about, so the merged card still closes when an earlier card\'s work ends', () => {
+    const merged = mergeAskRequests([
+      one('a', [question(1)], { about: [{ pr: 1 }, { issue: 2 }] }),
+      one('b', [question(2)], { about: [{ pr: 1 }, { pr: 3 }] }),
+    ]);
+    expect(merged?.about).toEqual([{ issue: 2 }, { pr: 1 }, { pr: 3 }]);
+    expect(parseAskRequest(merged)).not.toBeNull();
+    const many = mergeAskRequests([
+      one('a', [question(1)], { about: [1, 2, 3, 4, 5].map((pr) => ({ pr })) }),
+      one('b', [question(2)], { about: [{ pr: 9 }] }),
+    ]);
+    expect(many?.about).toHaveLength(5);
+    expect(many?.about).toContainEqual({ pr: 9 });
   });
 
   it('returns the lone card untouched, and null for none', () => {

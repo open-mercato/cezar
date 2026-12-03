@@ -14,6 +14,7 @@
  */
 import { z } from 'zod';
 import {
+  QUESTION_ABOUT_MAX,
   QUESTION_PREVIEW_ITEMS_MAX,
   questionAboutSchema,
   questionCardIdSchema,
@@ -190,8 +191,50 @@ export const ASK_MARKER_RE = /CEZ:ASK[ \t]+(\{[\s\S]*\})\s*$/;
  * anchor the parse inside its JSON and lose the whole card (review of #2616).
  */
 function lastMarkerCandidate(turnText: string): string | null {
-  const last = lastMarkerLine(turnText);
+  const last = lastMarker(turnText);
   return last ? turnText.slice(last.index + last[0].length) : null;
+}
+
+/**
+ * The marker a turn's card is read from: the last line-opening `CEZ:ASK `, unless its payload is no
+ * JSON object, or there is none; then a mid-line `Some prose. CEZ:ASK {…}` whose object runs to
+ * end-of-text, the shape `main` accepted before #2616.
+ */
+function lastMarker(text: string): RegExpExecArray | null {
+  const line = lastMarkerLine(text);
+  if (line && payloadIsObject(text.slice(line.index + line[0].length))) return line;
+  return midLineMarker(text) ?? line;
+}
+
+function payloadIsObject(candidate: string): boolean {
+  const payload = trimTrailingControlMarkers(candidate);
+  for (const source of [payload, closeUnbalancedJson(payload)]) {
+    if (source === null) continue;
+    try {
+      return isRecord(JSON.parse(source));
+    } catch {
+      // try the repaired payload (#936)
+    }
+  }
+  return false;
+}
+
+/** Mid-line markers examined at most, from the end (bounds the scan). */
+const ASK_MAX_MID_LINE_MARKERS = 50;
+const ASK_MID_LINE_RE = /CEZ:ASK[ \t]+(?=\{)/g;
+
+/**
+ * The EARLIEST of the last mid-line markers whose JSON object closes exactly at end-of-text
+ * (control markers after it aside). Earliest, so a `CEZ:ASK {` quoted inside the card's own text
+ * never anchors the parse inside it.
+ */
+function midLineMarker(text: string): RegExpExecArray | null {
+  const matches = [...text.matchAll(ASK_MID_LINE_RE)].slice(-ASK_MAX_MID_LINE_MARKERS);
+  for (const match of matches) {
+    const payload = trimTrailingControlMarkers(text.slice(match.index + match[0].length));
+    if (objectEnd(payload) === payload.length) return match;
+  }
+  return null;
 }
 
 /** A `CEZ:ASK ` that opens a line (indentation allowed): the only shape that can become a card. */
@@ -240,7 +283,7 @@ function trimTrailingControlMarkers(candidate: string): string {
  * `lastMarkerCandidate`: an earlier prose mention of the keyword survives the strip.
  */
 function stripLastMarker(text: string): string {
-  const last = lastMarkerLine(text);
+  const last = lastMarker(text);
   if (!last) return text;
   return text.slice(0, last.index).replace(/\s+$/, '');
 }
@@ -293,6 +336,8 @@ function pinItemIds(salvaged: ReadonlyArray<QuestionPreviewItem | undefined>): Q
     if (!firstOwner.has(item.id)) firstOwner.set(item.id, index);
   });
   const used = new Set<string>(explicit);
+  // The positions of every item that will need one: a collision skips them, so each keeps its own.
+  const positions = new Set(salvaged.flatMap((item, index) => (item && (item.id === undefined || firstOwner.get(item.id) !== index) ? [index + 1] : [])));
   const pinned: QuestionPreviewItem[] = [];
   salvaged.forEach((item, index) => {
     if (!item || pinned.length >= QUESTION_PREVIEW_ITEMS_MAX) return;
@@ -306,9 +351,11 @@ function pinItemIds(salvaged: ReadonlyArray<QuestionPreviewItem | undefined>): Q
       pinned.push(item);
       return;
     }
-    // No id, or a duplicate of an earlier one: its position, unless an explicit id already took it.
-    let id = String(index + 1);
-    for (let n = 2; used.has(id); n += 1) id = `${index + 1}-${n}`;
+    // No id, or a duplicate of an earlier one: its position, unless taken; then the next free number
+    // no other such item sits at, never a made-up `1-2` the agent cannot map back (review of #2616).
+    let n = index + 1;
+    while (used.has(String(n)) || (n !== index + 1 && positions.has(n))) n += 1;
+    const id = String(n);
     used.add(id);
     pinned.push({ ...item, id });
   });
@@ -454,7 +501,7 @@ function issuesOf(error: z.ZodError): AskParseIssue[] {
  */
 export function askMarkerAttempted(turnText: string): boolean {
   const text = turnText.trimEnd();
-  const last = lastMarkerLine(text);
+  const last = lastMarker(text);
   if (!last) return false;
   const payload = trimTrailingControlMarkers(text.slice(last.index + last[0].length)).trimStart();
   // `CEZ:ASK not-json` as the turn's last line is a broken card, not prose.
@@ -662,8 +709,12 @@ export function splitAskMarkers(turnText: string): { text: string; results: AskM
 
 /**
  * The stacked cards of one task turn as the ONE card a run can raise: every valid card's
- * questions in order (a repeated question text once), up to `ASK_MAX_QUESTIONS`. The last card's
- * `id`, `about` and `preview` win, the preview from the last card that has one. `null` for none.
+ * questions in order (a repeated question text once), up to `ASK_MAX_QUESTIONS`. `about` is the
+ * union of every card's (the last card's first when it overflows `QUESTION_ABOUT_MAX`), so the merged
+ * card still closes when any of their work ends. The preview is the last card's that has one.
+ *
+ * The `id` is the LAST card's alone: a run holds one card, so an earlier card's id names nothing
+ * once merged, and a later `CEZ:ASK-CLOSE` or re-ask with it does not reach the merged card.
  */
 export function mergeAskRequests(requests: readonly AskRequest[]): AskRequest | null {
   if (requests.length <= 1) return requests[0] ?? null;
@@ -685,10 +736,17 @@ export function mergeAskRequests(requests: readonly AskRequest[]): AskRequest | 
     }
   }
   const last = requests.at(-1)!;
-  const preview = [...requests].reverse().find((request) => request.preview)?.preview;
+  const newestFirst = [...requests].reverse();
+  const preview = newestFirst.find((request) => request.preview)?.preview;
+  const refs = new Map<string, NonNullable<AskRequest['about']>[number]>();
+  for (const ref of newestFirst.flatMap((request) => [...(request.about ?? [])].reverse())) {
+    const key = JSON.stringify(ref);
+    if (!refs.has(key)) refs.set(key, ref);
+  }
+  const about = [...refs.values()].slice(0, QUESTION_ABOUT_MAX).reverse();
   return {
     ...(last.id ? { id: last.id } : {}),
-    ...(last.about ? { about: last.about } : {}),
+    ...(about.length > 0 ? { about } : {}),
     ...(preview ? { preview } : {}),
     questions,
   };
