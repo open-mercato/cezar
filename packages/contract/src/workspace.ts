@@ -8,6 +8,10 @@ import { MAX_SAVED_WORKSPACE_LAYOUTS, savedWorkspaceLayoutSchema } from './works
 export const responseStyleSchema = z.enum(['short', 'native']);
 export type ResponseStyle = z.infer<typeof responseStyleSchema>;
 
+/** Settings → Global instructions → Work style: `lean` (default) asks agents to run only related checks; `native` adds nothing. */
+export const workStyleSchema = z.enum(['lean', 'native']);
+export type WorkStyle = z.infer<typeof workStyleSchema>;
+
 /**
  * The workspace + settings families: `~/.cezar/config.json`'s settings slice, both GUI-pref bags
  * (per-repo and workspace), the per-repo agent knobs, provider auth status, the host model
@@ -53,6 +57,8 @@ export const workspaceConfigResponseSchema = z.object({
   systemPrompt: z.string().nullable(),
   /** How verbose agents are: `short` (the default) adds a concise-response rule to every prompt. */
   responseStyle: responseStyleSchema,
+  /** How much machine agents spend: `lean` (the default) adds a related-checks-only rule to every prompt. */
+  workStyle: workStyleSchema,
   composerDefaults: z.object({
     autonomous: z.boolean().nullable(),
     worktree: z.boolean().nullable(),
@@ -114,6 +120,7 @@ export const setWorkspaceConfigInputSchema = z.object({
   /** Clears on `null` or `''`, like the project `systemPrompt`. */
   systemPrompt: z.string().trim().max(20_000).nullable().optional(),
   responseStyle: responseStyleSchema.optional(),
+  workStyle: workStyleSchema.optional(),
   composerDefaults: z
     .object({
       autonomous: z.boolean().nullable().optional(),

@@ -157,9 +157,9 @@ describe('systemPrompt end-to-end (dry run)', () => {
 
   beforeAll(async () => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-sysprompt-'));
-    // The goldens are the base composition; the default short response style is pinned in core/global-instructions.test.ts.
+    // The goldens are the base composition; the default short response style and lean work are pinned in core/global-instructions.test.ts.
     mkdirSync(join(workspaceConfigPath(), '..'), { recursive: true });
-    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, responseStyle: 'native' }));
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, responseStyle: 'native', workStyle: 'native' }));
     argsFile = join(repoRoot, 'mock-args.ndjson');
     inheritedTodos = join(repoRoot, 'inherited-todos.json');
     savedEnv.CEZ_DRY_RUN = process.env.CEZ_DRY_RUN;
@@ -631,9 +631,9 @@ describe('the global follow-up gate (dry run)', () => {
 
   beforeAll(async () => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-followup-gate-'));
-    // The goldens are the base composition; the default short response style is pinned in core/global-instructions.test.ts.
+    // The goldens are the base composition; the default short response style and lean work are pinned in core/global-instructions.test.ts.
     mkdirSync(join(workspaceConfigPath(), '..'), { recursive: true });
-    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, responseStyle: 'native' }));
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, responseStyle: 'native', workStyle: 'native' }));
     argsFile = join(repoRoot, 'mock-args.ndjson');
     inheritedTodos = join(repoRoot, 'inherited-todos.json');
     savedEnv.CEZ_DRY_RUN = process.env.CEZ_DRY_RUN;
