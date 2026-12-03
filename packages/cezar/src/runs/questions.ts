@@ -20,6 +20,9 @@ import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREAD
 
 export interface TaskQuestionDeps {
   contexts: ProjectContexts;
+  /** The live context for a project id. Server passes one that maps the boot project to its own
+   *  context: building a second one would run recovery again and stop the boot manager's agents. */
+  context?: (projectId: string) => Promise<ProjectContext>;
   /** Registered projects (id, root). Default: the workspace registry, read without probing. */
   listProjects?: () => Promise<ReadonlyArray<{ id: string; root: string }>>;
   /** A cold project's runs, read-only. Default: `readRunIndexFromDisk`. */
@@ -49,6 +52,7 @@ const sourceStatus = (run: RunRecord): string =>
 
 export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProvider & { dispose(): void } {
   const { contexts } = deps;
+  const resolveContext = deps.context ?? ((projectId: string) => contexts.context(projectId));
   const now = deps.now ?? Date.now;
   const readRuns = deps.readRuns ?? readRunIndexFromDisk;
   const listProjects = deps.listProjects ?? (async () => (await loadWorkspaceConfig()).projects);
@@ -210,7 +214,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
   /** The project's live context, built if needed: acting on a question is a reason to open it. */
   const contextFor = async (projectId: string): Promise<ProjectContext | QuestionResult> => {
     try {
-      const ctx = await contexts.context(projectId);
+      const ctx = await resolveContext(projectId);
       attach(ctx);
       return ctx;
     } catch (err) {

@@ -9623,6 +9623,9 @@ export function createAppParts(deps: ServerDeps) {
   // managers off the manager provider is gated out and the inbox serves task questions only.
   const taskQuestions = createTaskQuestionProvider({
     contexts,
+    // Same mapping as `resolveProjectScope`: the boot project is never built a second time.
+    context: async (projectId) =>
+      projectId === 'default' || projectId === (await resolveBootProject()) ? bootContext : contexts.context(projectId),
     // The gate the messages and Continue routes meet before an answer reaches the agent.
     providerBlocked: (ctx, run) => {
       const live = ['running', 'waiting'].includes(run.status) && run.idleClosedAt === undefined && run.awaitingAnswerSince === undefined;
