@@ -594,19 +594,19 @@ describe('AskForm — phones, screen readers and a pending send', () => {
 
   it('a send in flight says so', () => {
     const delivery = { mode: 'live' as const, isPending: true, send: vi.fn() }
-    render(<MemoryRouter><AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="Your decision" /></MemoryRouter>)
+    render(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="Your decision" />))
     expect(screen.getByRole('status').textContent).toBe('Sending…')
     expect(document.querySelector('[data-slot="ask-card"]')?.getAttribute('aria-busy')).toBe('true')
   })
 
   it('unframed (a manager card, a Questions row) draws no box, no asker and no stray dot, but still says Sending…', () => {
     const delivery = { mode: 'live' as const, isPending: false, send: vi.fn() }
-    const { rerender } = render(<MemoryRouter><AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="Your decision" framed={false} /></MemoryRouter>)
+    const { rerender } = render(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="Your decision" framed={false} />))
     const card = document.querySelector<HTMLElement>('[data-slot="ask-card"]')!
     expect(card.className).toBe('')
     expect(card.querySelector('[data-slot="status-dot"]')).toBeNull()
     expect(card.querySelector('[data-slot="ask-asker"]')).toBeNull()
-    rerender(<MemoryRouter><AskForm ask={singleAsk} ownerId="m1" delivery={{ ...delivery, isPending: true }} asker="Your decision" framed={false} /></MemoryRouter>)
+    rerender(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={{ ...delivery, isPending: true }} asker="Your decision" framed={false} />))
     expect(screen.getByRole('status').textContent).toBe('Sending…')
     expect(card.querySelector('[data-slot="status-dot"]')).toBeNull()
   })
@@ -615,7 +615,7 @@ describe('AskForm — phones, screen readers and a pending send', () => {
 describe('the ask card wears the attention tone for "waiting on a person" (redesign 2026-11)', () => {
   it('its dot and tint are deriveAttention(waiting) — blue, pulsing — never the accent', () => {
     const delivery = { mode: 'live' as const, blockedBy: undefined, reason: undefined, isPending: false, error: undefined, send: vi.fn() }
-    render(<MemoryRouter><AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="The agent is asking" /></MemoryRouter>)
+    render(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="The agent is asking" />))
     const expected = deriveAttention({ status: 'waiting' })
     const card = document.querySelector<HTMLElement>('[data-slot="ask-card"]')!
     expect(card.dataset.tone).toBe(expected.tone)
@@ -625,6 +625,17 @@ describe('the ask card wears the attention tone for "waiting on a person" (redes
     expect(dot.dataset.tone).toBe(expected.tone)
     expect(dot.className.includes('animate-pulse')).toBe(expected.pulse)
   })
+})
+
+it('shows the chat alternative for native review drafts without offering to publish in the task', () => {
+  renderAsk({
+    ...singleAsk,
+    preview: { kind: 'review', body: 'Exact synthetic review.' },
+  }, { ...activeRun, workflow: 'review-pr', enforceReadOnly: true })
+  expect(screen.getByText(/Publish this review from its card in goal or manager chat/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Comment with summary/ })).toBeNull()
+  expect(mutateAsync).not.toHaveBeenCalled()
+  expect(continueAsync).not.toHaveBeenCalled()
 })
 
 describe('latestOpenAskCard / revealAskCard (#2297)', () => {

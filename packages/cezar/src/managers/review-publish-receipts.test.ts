@@ -158,6 +158,56 @@ describe('review publish receipt', () => {
     expect(deliver).not.toHaveBeenCalled();
   });
 
+  it('refuses a second open question on the linked task for both post and discard', async () => {
+    const { deps, deliver, closeTask } = fixture();
+    const [original] = await deps.taskQuestions(scope.managerId);
+    const unrelated = { ...original!, key: 'r:widget:run:unrelated', cardId: 'unrelated' };
+    deps.taskQuestions = async () => [original!, unrelated];
+    const service = createReviewPublishReceipts(deps);
+    for (const answer of [approval, discard]) {
+      expect(await service.mutate(scope, { operation: 'submit', answer, taskQuestionKey: unrelated.key }))
+        .toMatchObject({ status: 409, error: expect.stringContaining('not the linked review') });
+    }
+    expect(deliver).not.toHaveBeenCalled();
+    expect(closeTask).not.toHaveBeenCalled();
+    deps.confirmSuccessor = async (_scope, report, linked, picked) => report === 'widget/run' && linked === 'ask' && picked === unrelated.key;
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer: discard, taskQuestionKey: unrelated.key }))).toMatchObject({ status: 'discarded' });
+    expect(closeTask).toHaveBeenCalledExactlyOnceWith(unrelated.key);
+  });
+
+  it('does not rebind an identical displayed draft to a changed head', async () => {
+    const { deps, deliver } = fixture();
+    const headA = 'a'.repeat(40);
+    const headB = 'b'.repeat(40);
+    const preview = { ...asked.ask!.preview!, reviewHeadSha: headA };
+    deps.decorate = async (_id, message) => ({ ...message, ask: { ...message.ask!, preview } });
+    deps.pin = async () => ({ prUrl, headSha: headB });
+    const service = createReviewPublishReceipts(deps);
+    expect(await service.mutate(scope, { operation: 'submit', answer: approval, preview }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('reviewed commit changed') });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('settles the linked ask on late success and checks unconfirmed posted threads without publishing again', async () => {
+    const { deps, closeTask } = fixture();
+    const preview = asked.ask!.preview!;
+    const publish = vi.fn(async () => ({ error: 'Synthetic lost response', retryable: false }));
+    const reconcile = vi.fn<NonNullable<ReviewPublishDeps['reconcile']>>(async () => undefined);
+    const service = createReviewPublishReceipts({ ...deps, publish, reconcile });
+    const first = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval, preview }));
+    if (first.status !== 'posting') throw new Error('Expected posting');
+    await vi.waitFor(() => expect(deps.goalMessage(scope)).toMatchObject({ reviewPublishReceipt: { status: 'failed' } }));
+    expect(closeTask).not.toHaveBeenCalled();
+    reconcile.mockResolvedValueOnce({ reviewUrl, threads: { resolved: [], unconfirmed: ['PRRT_one'] } });
+    expect(receiptFrom(await service.refresh(scope))).toMatchObject({ status: 'posted', reviewUrl });
+    expect(closeTask).toHaveBeenCalledExactlyOnceWith(taskKey);
+    reconcile.mockResolvedValueOnce({ reviewUrl, threads: { resolved: ['PRRT_one'], unconfirmed: [] } });
+    const checked = receiptFrom(await service.mutate(scope, { operation: 'check', attemptId: first.attemptId }));
+    expect(checked).toMatchObject({ status: 'posted', threads: { resolved: ['PRRT_one'], unconfirmed: [] } });
+    expect(closeTask).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   it('verifies a specific submitted review on the selected PR and rejects stale or pending reviews', async () => {
     const { service } = fixture();
     const posting = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval }));

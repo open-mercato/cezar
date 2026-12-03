@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { hasReviewDraftBody, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { REVIEW_CHAT_REQUIRED, hasReviewDraftBody, isReviewPreview, parseQuestionKey, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -176,8 +176,14 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   // A typed reply flags the card on the run record rather than closing it (Questions inbox spec).
   const stale = run.asks?.find((record) => record.requestId === ask.id && !record.closed)?.stale
   const projectId = useActiveProjectId()
-  const recovered = useQuestions(!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`)).data?.open.find((item) => item.key === key)?.preview
-  const preview = ask.preview ?? recovered
+  const questions = useQuestions(isReviewPreview(ask.preview) || (!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`))).data
+  const listed = key ? questions?.open.find((item) => item.key === key || item.linked?.key === key) : undefined
+  const preview = ask.preview ?? listed?.preview
+  const managerQuestion = listed?.source.kind === 'manager' ? listed : listed?.linked
+  const reviewChat = managerQuestion && parseQuestionKey(managerQuestion.key)
+  const reviewRefusal = reviewChat?.kind === 'manager' ? (
+    <>Publish this review from its card in <Link to={`/manager/${encodeURIComponent(reviewChat.managerId)}#decision-${encodeURIComponent(reviewChat.messageId)}`} className="underline underline-offset-2">manager chat</Link>.</>
+  ) : REVIEW_CHAT_REQUIRED
   // The card's own id survives a re-ask, so a revised card is the next version of this one.
   const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId ?? ask.id
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
@@ -192,6 +198,7 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
         delivery={delivery}
         asker={ask.fromWorkflow ? 'The workflow is asking' : 'The agent is asking'}
         versionKey={cardId !== ask.id ? `${run.id}:${cardId}` : undefined}
+        reviewPublishRefusal={reviewRefusal}
         {...(projectId && !ask.fromWorkflow ? { revise: { askId: cardId, send: (text: string) => continueExistingPrRun(projectId, run.id, text) } } : {})}
       />
     </>
@@ -218,6 +225,7 @@ type AskFormProps = {
   /** Who revises, for the Revising… line ("the task", a task chip). */
   reviseTarget?: ReactNode
   initialReviewAnswer?: string | undefined
+  reviewPublishRefusal?: ReactNode
 }
 
 /**
@@ -240,6 +248,7 @@ function AskFormBody({
   revise,
   reviseTarget,
   initialReviewAnswer,
+  reviewPublishRefusal,
 }: AskFormProps) {
   const blocked = delivery.blockedBy !== undefined
   const questions = ask.questions
@@ -442,7 +451,8 @@ function AskFormBody({
     setPublishError(undefined)
     void answer(postText).then((error) => { if (error) setPublishError(error) })
   }
-  const fixed = publish && preview ? (
+  const reviewRefusal = review ? reviewPublishRefusal : undefined
+  const fixed = publish && preview && !reviewRefusal ? (
     <PublishActions
       review={review}
       reviewState={reviewState}
@@ -607,7 +617,10 @@ function AskFormBody({
             framed ? 'bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]' : 'bg-card',
           )}
         >
-          {fixed}
+          {review && preview?.reviewHeadSha && !reviewRefusal ? (
+            <p className="mb-1.5 text-label text-muted-foreground" title={preview.reviewHeadSha}>Reviewed commit <code>{preview.reviewHeadSha.slice(0, 12)}</code></p>
+          ) : null}
+          {reviewRefusal ? <p data-slot="review-chat-required" className="text-label text-muted-foreground">{reviewRefusal}</p> : fixed}
           {publishError ? <p role="alert" className="mt-2 text-label text-danger">{publishError}</p> : null}
         </div>
       ) : null}

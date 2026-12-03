@@ -47,6 +47,8 @@ import {
   managerAccessOf,
   goalReviewReceiptInputSchema,
   managerReviewReceiptParamSchema,
+  REVIEW_CHAT_REQUIRED,
+  reviewChoiceNeedsChat,
   reviewPublishChoice,
   reviewRunPrPin,
   type GoalReviewReceiptResponse,
@@ -82,6 +84,7 @@ import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/sna
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
+import { createReviewApproval } from './review-approval.ts';
 import { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { createReviewPublishTask, resolveReviewPublishTarget } from './forge/review-publish-task.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
@@ -95,8 +98,9 @@ import { newViewSetupRoutes } from './new-view-setup-routes.ts';
 import { watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
+import { readTaskDrafts } from '../runs/task-drafts.ts';
 import { createTaskQuestionProvider } from '../runs/questions.ts';
-import { askAlreadyClosed, QUESTION_ALREADY_CLOSED } from '../runs/task-asks.ts';
+import { askAlreadyClosed, QUESTION_ALREADY_CLOSED, reviewAskIsSuccessor } from '../runs/task-asks.ts';
 import { createQuestionInbox } from '../questions/inbox.ts';
 import { questionsTopic } from '../questions/topic.ts';
 import type { QuestionProvider } from '../questions/types.ts';
@@ -1967,6 +1971,14 @@ export function createAppParts(deps: ServerDeps) {
   // what check 1 stops.
   const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
   const isHostedMode = () => !capabilities().localHandoff;
+  const isManagerRequest = (c: Context) =>
+    c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || c.req.header(MANAGER_AGENT_HEADER) !== undefined;
+  const reviewApproval = createReviewApproval(isManagerRequest, (c, url) => {
+    const host = c.req.header('host');
+    return Boolean(authorityOfHost(host)) && authorityOfOrigin(url) === authorityOfHost(host)
+      || (isLoopbackHostHeader(hostnameOfOrigin(url) ?? '') && isLoopbackHostHeader(hostnameOfHost(host)));
+  });
+
   app.use('/api/*', async (c, next) => {
     const hostName = hostnameOfHost(c.req.header('host'));
     // Strict twin of `isLoopbackHost`: a *missing* Host is untrusted here (an
@@ -2077,6 +2089,13 @@ export function createAppParts(deps: ServerDeps) {
       throw err;
     }
     return next();
+  };
+
+  const refusesTaskReviewReply = async (project: ProjectContext, run: RunRecord, requestId: string | undefined, text: string) => {
+    if (!requestId || !reviewPublishChoice(text)) return false;
+    const ask = run.asks?.find((row) => row.requestId === requestId);
+    const preview = ask?.preview ?? (ask ? await readTaskDrafts(project.id, project.dataDir, run, ask) : undefined);
+    return reviewChoiceNeedsChat(text, preview);
   };
 
   // ---- static GUI ----------------------------------------------------------
@@ -6214,6 +6233,9 @@ export function createAppParts(deps: ServerDeps) {
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       const parsed = { data: c.req.valid('json') };
+      if (await refusesTaskReviewReply(c.get('project'), run, parsed.data.askRequestId, parsed.data.text ?? '')) {
+        return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      }
       // A retried POST whose first attempt already landed answers as it did (message-receipts.ts).
       const receipt = parsed.data.idempotencyKey ? await messageReceipts.claim(`${id}:${parsed.data.idempotencyKey}`) : undefined;
       if (receipt && 'prior' in receipt) return c.json(receipt.prior);
@@ -6388,6 +6410,9 @@ export function createAppParts(deps: ServerDeps) {
       // Bounded resume text (#429); an empty/absent body still just re-runs on the
       // run's current backend, and a runner/model override reopens on that engine (#401).
       const parsed = { data: c.req.valid('json') };
+      if (await refusesTaskReviewReply(c.get('project'), run, parsed.data.askRequestId, parsed.data.text ?? '')) {
+        return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      }
       // A re-posted Continue whose first attempt landed — possibly as a Continue queued behind the
       // run's teardown, which adds no step yet — answers as it did instead of continuing twice.
       const receipt = parsed.data.idempotencyKey ? await continueReceipts.claim(`${id}:${parsed.data.idempotencyKey}`) : undefined;
@@ -9945,6 +9970,11 @@ export function createAppParts(deps: ServerDeps) {
     .get('/workspace/questions', async (c) => c.json(await questionInbox.list()))
     .post('/workspace/questions/:key/answer', paramZodValidator(questionKeyParamSchema), jsonZodValidator(answerQuestionInputSchema), async (c) => {
       const { text, reactivate } = c.req.valid('json');
+      const key = c.req.valid('param').key;
+      if (reviewPublishChoice(text)) {
+        const card = (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key);
+        if (reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      }
       const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true });
       return result.ok ? c.json({ ok: true as const, item: result.item }) : c.json({ error: result.error }, result.status);
     })
@@ -10078,9 +10108,10 @@ export function createAppParts(deps: ServerDeps) {
     .get('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), queryZodValidator(managerMessagesQuerySchema), async (c) => {
       const { id } = c.req.valid('param');
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+      reviewApproval.open(c);
       const page = managerEngine.messages(id, c.req.valid('query'));
       const messages = await Promise.all(page.messages.map(async (message) => {
-        if (message.kind !== 'assistant' || message.reviewPublishReceipt?.status !== 'posting') return message;
+        if (message.kind !== 'assistant' || !message.reviewPublishReceipt) return message;
         const refreshed = await reviewReceipts.refresh({ managerId: id, messageId: message.id });
         return 'message' in refreshed ? refreshed.message : message;
       }));
@@ -10088,8 +10119,8 @@ export function createAppParts(deps: ServerDeps) {
     })
     .post('/workspace/managers/:id/review-receipts/:messageId', paramZodValidator(managerReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
       const { id, messageId } = c.req.valid('param');
-      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || c.req.header(MANAGER_AGENT_HEADER) !== undefined) {
-        return c.json({ error: 'Only the user can publish or retry a review.' }, 403);
+      if (!reviewApproval.permits(c)) {
+        return c.json({ error: 'Open the review in the cockpit to approve it or check its status.' }, 403);
       }
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
       const result = await reviewReceipts.mutate({ managerId: id, messageId }, c.req.valid('json'));
@@ -10113,7 +10144,10 @@ export function createAppParts(deps: ServerDeps) {
         if (askId !== undefined && managerStore.get(id)) {
           const card = managerStore.message(id, askId);
           if (card && !openAsk(card)) return c.json({ error: 'question already closed' }, 409);
-          if (card && reviewPublishChoice(text)) return c.json({ error: 'Use the review card’s post or discard controls.' }, 409);
+          if (card?.kind === 'assistant' && card.ask && reviewPublishChoice(text)) {
+            const [decorated] = await managerEngine.withStoredDrafts(id, [card]);
+            if (reviewChoiceNeedsChat(text, decorated?.ask?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+          }
         }
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
         const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
@@ -10242,12 +10276,12 @@ export function createAppParts(deps: ServerDeps) {
 
   const reviewTaskQuestions = deps.questionProviders?.task ?? taskQuestions;
   const reviewPostingTask = deps.reviewPublishTask ?? createReviewPublishTask();
-  const reviewTask = async (managerId: string, report: string | undefined) => {
+  const reviewTask = async (managerId: string, report: string | undefined, requireWrite = true) => {
     const [projectId, runId] = (report ?? '').split('/');
     const manager = managerStore.get(managerId);
     if (!manager || !projectId || !runId || report !== `${projectId}/${runId}`
       || (manager.projects !== 'all' && !manager.projects.includes(projectId))
-      || managerAccessOf(manager, projectId) !== 'write') return undefined;
+      || (requireWrite && managerAccessOf(manager, projectId) !== 'write')) return undefined;
     const project = (await workspaceProjectSources()).find((source) => source.id === projectId && source.available);
     const run = project?.runs().find((row) => row.id === runId);
     return project && run ? { root: project.root, dataDir: project.dataDir ?? join(project.root, '.ai', 'cezar'), run } : undefined;
@@ -10259,6 +10293,12 @@ export function createAppParts(deps: ServerDeps) {
     taskQuestions: async (id) => {
       const projects = managerStore.get(id)?.projects;
       return (await reviewTaskQuestions.list()).filter((item) => item.source.kind === 'task' && (projects === 'all' || projects?.includes(item.source.projectId)));
+    },
+    confirmSuccessor: async ({ managerId }, report, linked, picked, linkedAt) => {
+      const key = parseQuestionKey(picked);
+      if (key?.kind !== 'task' || `${key.projectId}/${key.runId}` !== report) return false;
+      const task = await reviewTask(managerId, report, false);
+      return task !== undefined && reviewAskIsSuccessor(task.run.asks ?? [], linked, key.requestId, linkedAt);
     },
     nextSeq: ({ managerId, goalId }) => goalsStore.nextSeq(managerId, goalId),
     persist: (scope, message) => {
@@ -10293,19 +10333,15 @@ export function createAppParts(deps: ServerDeps) {
       const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
       const stillApproved = async () => {
         const current = await reviewTask(managerId, receipt.report);
-        if (!current || current.run.archived || reviewRunPrPin(current.run)?.headSha !== reviewRunPrPin(task.run)?.headSha) return false;
+        if (!current || current.run.archived || reviewRunPrPin(current.run)?.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return false;
         return receipt.taskQuestionKey === undefined
           || (key?.kind === 'task' && `${key.projectId}/${key.runId}` === receipt.report
             && current.run.asks?.some((ask) => ask.requestId === key.requestId && !ask.closed) === true);
       };
-      const outcome = await reviewPostingTask.run(task, approval, stillApproved);
-      if ('reviewUrl' in outcome && receipt.taskQuestionKey) {
-        await reviewTaskQuestions.close(receipt.taskQuestionKey, { reason: 'answered', at: new Date().toISOString() }).catch(() => undefined);
-      }
-      return outcome;
+      return reviewPostingTask.run(task, approval, stillApproved);
     },
     reconcile: async ({ managerId }, receipt) => {
-      const task = await reviewTask(managerId, receipt.report);
+      const task = await reviewTask(managerId, receipt.report, false);
       return task ? reviewPostingTask.reconcile(task, receipt) : undefined;
     },
   });
@@ -10313,6 +10349,7 @@ export function createAppParts(deps: ServerDeps) {
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
     reviewReceipts,
     isManagerAgent: (c) => c.req.header(MANAGER_AGENT_HEADER) !== undefined,
+    reviewApproval,
     requireManagers,
     managerStore,
     goalsStore,

@@ -189,3 +189,27 @@ export function taskAskPreview(
 }
 
 const httpUrl = (url: string | undefined): string | undefined => (url && /^https?:\/\/\S+$/.test(url) ? url : undefined);
+
+/** Follow only the run's persisted replacement chain to the selected, still-open request. */
+export function reviewAskIsSuccessor(asks: readonly TaskAskRecord[], linked: string, selected: string, linkedAt: string): boolean {
+  const directlyNamed = asks.find((ask) => ask.requestId === linked);
+  const initial = directlyNamed ?? asks.findLast((ask) => ask.cardId === linked && Date.parse(ask.askedAt) <= Date.parse(linkedAt));
+  if (!initial) return false;
+  let index = asks.indexOf(initial);
+  while (index >= 0 && index < asks.length) {
+    const current = asks[index]!;
+    if (current.requestId === selected) return isOpenAsk(current);
+    const closed = current.closed;
+    if (closed?.reason !== 'replaced') return false;
+    const successors = asks.flatMap((ask, next) => {
+      if (next <= index) return [];
+      const matches = closed.replacedByRequestId
+        ? ask.requestId === closed.replacedByRequestId
+        : closed.replacedBy !== undefined && (ask.requestId === closed.replacedBy || ask.cardId === closed.replacedBy);
+      return matches ? [next] : [];
+    });
+    if (successors.length !== 1) return false;
+    index = successors[0]!;
+  }
+  return false;
+}

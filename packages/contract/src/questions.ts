@@ -36,6 +36,8 @@ export const questionClosedSchema = z.object({
   detail: z.string().max(300).optional(),
   /** The newer card's id in the same chat or run (`replaced`). */
   replacedBy: z.string().optional(),
+  /** Exact task request that replaced this ask, even when both share a stable card id. */
+  replacedByRequestId: z.string().optional(),
   /** The answer, when `answered`. */
   answer: z.string().max(4000).optional(),
   /** Answered on the linked copy: `task:<projectId>/<runId>` or `manager:<managerId>`. */
@@ -116,6 +118,8 @@ export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
     ...reviewPublishBase,
     status: z.literal('failed'),
     error: z.string().max(600),
+    /** A forge response named this review before a later step failed. Readback only. */
+    forgeReviewId: z.number().int().positive().optional(),
     /** True only when the posting action establishes that no review was created. */
     retryable: z.boolean(),
   }),
@@ -171,11 +175,25 @@ export const questionPreviewSchema = z.object({
   recoveredItems: z.literal(true).optional(),
   /** The pull request the content goes to; the card links its diff. */
   prUrl: previewUrlSchema.optional(),
+  /** Reviewed commit shown with this draft and required for a publish approval. */
+  reviewHeadSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
   /** `<projectId>/<runId>` of the task whose report backs the content; the card links it. */
   report: z.string().min(3).max(300).regex(/^[^/\s]+\/[^/\s]+$/).optional(),
   links: z.array(z.object({ label: z.string().min(1).max(80), url: previewUrlSchema })).max(8).optional(),
 });
 export type QuestionPreview = z.infer<typeof questionPreviewSchema>;
+
+export const REVIEW_CHAT_REQUIRED = 'Publish this review from its card in goal or manager chat. Ask the workspace manager to show this task’s review drafts if the card is missing.';
+
+export function isReviewPreview(preview: QuestionPreview | undefined): boolean {
+  return preview?.kind === 'review' || (preview?.kind === undefined && preview?.recommendation?.state !== undefined);
+}
+
+export function reviewChoiceNeedsChat(answer: string, preview: QuestionPreview | undefined) {
+  const choice = reviewPublishChoice(answer);
+  return choice !== undefined && (isReviewPreview(preview) || (preview?.kind === undefined && choice.action !== 'discard'));
+}
+
 
 type PreviewItemsShape = {
   readonly kind?: string | undefined;

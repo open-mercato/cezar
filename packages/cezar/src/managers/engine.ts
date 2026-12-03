@@ -5,6 +5,7 @@ import lockfile from 'proper-lockfile';
 import {
   isImageMediaType,
   managerAccessOf,
+  isReviewPreview,
   managerConnectorToolMode,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_ATTACHMENTS_TOTAL_BASE64,
@@ -2472,7 +2473,7 @@ export class ManagerEngine {
 
   private async relayedPreview(id: string, ask: ManagerAsk): Promise<ManagerAsk> {
     const manager = this.deps.store.get(id);
-    if (!manager || !taskDraftReference(ask)) return ask;
+    if (!manager || (!isReviewPreview(ask.preview) && !taskDraftReference(ask))) return ask;
     try {
       return await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
     } catch {
@@ -2488,7 +2489,8 @@ export class ManagerEngine {
       && message.askClosed?.reason === 'expired' && /^Task finished(?:, ready for review)?$/.test(message.askClosed.detail ?? '')
       && !message.ask.about?.some((ref) => 'task' in ref && ref.ask);
     const needsDrafts = (message: ManagerMessage): message is AskMessage =>
-      (openAsk(message) && !message.streaming && taskDraftReference(message.ask) !== undefined) || expiredReport(message);
+      (openAsk(message) && !message.streaming && (taskDraftReference(message.ask) !== undefined
+        || (isReviewPreview(message.ask.preview) && !message.ask.preview?.reviewHeadSha))) || expiredReport(message);
     if (!manager || !messages.some(needsDrafts)) return [...messages];
     try {
       const sources = draftsSources(await this.sources(manager));

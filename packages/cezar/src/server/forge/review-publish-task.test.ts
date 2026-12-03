@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GithubReviewThreads } from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../../managers/review-publish-receipts.ts';
-import { RunStore } from '../../runs/store.ts';
+import { reviewPublishDir, RunStore } from '../../runs/store.ts';
 import { createReviewPublishTask, resolveReviewPublishTarget } from './review-publish-task.ts';
 
 const prUrl = 'https://github.com/fixture-owner/review-fixture/pull/42';
@@ -106,7 +106,7 @@ describe('user-approved review posting action', () => {
       return fallback(...args);
     });
     await expect(posting.run(task, approval, authorized)).resolves.toEqual({
-      error: 'Pending review 88. Synthetic connection loss', retryable: false,
+      error: 'Pending review 88. Synthetic connection loss', retryable: false, forgeReviewId: 88,
     });
     await expect(posting.reconcile(task, approval.receipt)).resolves.toBeUndefined();
     const concurrent = { ...approval, receipt: { ...approval.receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' } };
@@ -115,6 +115,58 @@ describe('user-approved review posting action', () => {
     confirmed();
     await expect(posting.reconcile(task, approval.receipt)).resolves.toEqual({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
     await expect(posting.reconcile(task, concurrent.receipt)).resolves.toBeUndefined();
+  });
+
+  it('reconciles an exact selected thread after a lost response using only reads', async () => {
+    const { task, authorized, posting, posts, request, threads } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[2] === 'graphql') return Promise.reject(new Error('Synthetic lost thread response'));
+      return fallback(...args);
+    });
+    expect(await posting.run(task, approval, authorized)).toEqual({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
+    const read = await threads();
+    if (!read.available) throw new Error('Expected fixture threads');
+    const resolved = { ...read, threads: read.threads.map((thread) => ({ ...thread, resolved: true, canResolve: false })) };
+    threads.mockResolvedValueOnce({ ...resolved, headSha: 'b'.repeat(40) }).mockResolvedValueOnce(resolved);
+    expect(await posting.reconcile(task, approval.receipt)).toMatchObject({ threads: { resolved: [], unconfirmed: [threadId] } });
+    expect(await posting.reconcile(task, approval.receipt)).toMatchObject({ threads: { resolved: [threadId], unconfirmed: [] } });
+    expect(posts()).toHaveLength(3);
+  });
+
+  it('keeps the authoritative ID from a partial response and never repeats the write', async () => {
+    const { task, authorized, posting, posts, request, confirmed } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'POST' && args[2].endsWith('/events')) {
+        confirmed();
+        return Promise.resolve(JSON.stringify({ id: 88 }));
+      }
+      return fallback(...args);
+    });
+    expect(await posting.run(task, approval, authorized)).toMatchObject({ reviewUrl });
+    expect(await posting.reconcile(task, approval.receipt)).toMatchObject({ reviewUrl });
+    expect(posts().filter(([, , path]) => path.endsWith('/reviews') || path.endsWith('/events'))).toHaveLength(2);
+  });
+
+  it('can reconcile the receipt’s known review ID if the journal stage update was lost', async () => {
+    const { task, authorized, posting, posts, request, confirmed } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[2].endsWith('/events')) return Promise.reject(new Error('Synthetic connection loss'));
+      return fallback(...args);
+    });
+    const result = await posting.run(task, approval, authorized);
+    expect(result).toHaveProperty('forgeReviewId', 88);
+    const directory = reviewPublishDir(task.dataDir, task.run.id);
+    const file = join(directory, readdirSync(directory)[0]!);
+    const { pendingId: _pending, ...claim } = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    // The durable claim survived but the later stage did not.
+    writeFileSync(file, JSON.stringify(claim));
+    confirmed();
+    await expect(posting.reconcile(task, { ...approval.receipt, status: 'failed', error: 'Synthetic response loss', retryable: false, forgeReviewId: 88 }))
+      .resolves.toMatchObject({ reviewUrl });
+    expect(posts()).toHaveLength(2);
   });
 
   it('refuses another repository, reviewed head or thread ID before any write', async () => {

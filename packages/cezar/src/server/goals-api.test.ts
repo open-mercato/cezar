@@ -10,6 +10,7 @@ import { GoalsStore } from '../managers/goals-store.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { createReviewPublishReceipts, type ReviewPublishDeps } from '../managers/review-publish-receipts.ts';
 import type { RunRecord } from '../runs/store.ts';
+import { relayDeviceId, runInRelayScope } from '../relay/scope.ts';
 import { goalsRoutinesRoutes, type GoalsRoutesDeps } from './goals-routes.ts';
 import { fetchGithubBranchPrs } from './forge/github.ts';
 
@@ -30,16 +31,17 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   const deliverReview = vi.fn<NonNullable<ReviewPublishDeps['deliver']>>();
   const reviewEvidence = vi.fn<NonNullable<ReviewPublishDeps['evidence']>>();
 
-  const jsonReq = async (path: string, init?: { method?: string; body?: unknown; token?: string }) => {
+  const jsonReq = async (path: string, init?: { method?: string; body?: unknown; token?: string; paired?: boolean }) => {
     const headers: Record<string, string> = {
       ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}),
       ...(init?.token !== undefined ? { [MANAGER_TURN_TOKEN_HEADER]: init.token } : {}),
     };
-    const res = await app.request(path, {
+    const request = () => app.request(path, {
       method: init?.method ?? 'GET',
       ...(Object.keys(headers).length > 0 ? { headers } : {}),
       ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
+    const res = await (init?.paired ? runInRelayScope({ deviceId: 'fixture-phone' }, request) : request());
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
 
@@ -106,6 +108,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         return true;
       },
       goalWriteRefusal,
+      reviewApproval: { open: () => undefined, permits: () => relayDeviceId() !== undefined },
       reviewReceipts: createReviewPublishReceipts({
         goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
         workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
@@ -145,8 +148,9 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const path = `${base}/review-receipts/review`;
     const body = { operation: 'submit', answer: 'Publish: Post selected\nPost items: none · state: approve · body: keep' };
     expect(await jsonReq(path, { method: 'POST', body, token: 'agent' })).toMatchObject({ status: 403 });
+    expect(await jsonReq(path, { method: 'POST', body })).toMatchObject({ status: 403 });
     expect(deliverReview).not.toHaveBeenCalled();
-    const submitted = await jsonReq(path, { method: 'POST', body });
+    const submitted = await jsonReq(path, { method: 'POST', body, paired: true });
     expect(submitted.status).toBe(200);
     const { message } = goalReviewReceiptResponseSchema.parse(submitted.body);
     const receipt = message.kind === 'assistant' && message.reviewPublishReceipt;
@@ -157,8 +161,27 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     reviewEvidence.mockResolvedValue({ text: `CEZ:REVIEW-RESULT ${receipt.attemptId} ${reviewUrl}` });
     const page = await jsonReq(`${base}/messages`);
     expect(page.body.messages).toMatchObject([{ id: 'review', seq: 2, reviewPublishReceipt: { status: 'posted', reviewUrl } }]);
-    expect(await jsonReq(path, { method: 'POST', body })).toMatchObject({ status: 200, body: { message: { reviewPublishReceipt: { status: 'posted', reviewUrl } } } });
+    expect(await jsonReq(path, { method: 'POST', body, paired: true })).toMatchObject({ status: 200, body: { message: { reviewPublishReceipt: { status: 'posted', reviewUrl } } } });
     expect(deliverReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('delivers the shared discard choice for non-review proposals through ordinary goal chat', async () => {
+    const at = '2026-12-01T12:00:00.000Z';
+    const goal = goalsStore.create('m1', { title: 'Release notes fixture' }, at);
+    for (const [seq, kind] of (['release-note', 'pr-body', 'comment'] as const).entries()) {
+      goalsStore.persistMessage('m1', goal.id, {
+        id: kind, at, seq, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
+        ask: {
+          questions: [{ header: 'Publish', question: 'Publish the draft?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+          preview: { kind, body: 'Proposed text.' },
+        },
+      });
+      const text = 'Publish: Don’t post. Publish nothing; keep the drafts local.';
+      expect(await jsonReq(`/workspace/managers/m1/goals/${goal.id}/messages`, {
+        method: 'POST', body: { text, askId: kind },
+      })).toMatchObject({ status: 201 });
+      expect(goalsStore.message('m1', goal.id, kind)).toMatchObject({ askAnswer: text });
+    }
   });
 
   it('resolves a checklist lead against its actual worktree head before stale refs or child PRs', async () => {

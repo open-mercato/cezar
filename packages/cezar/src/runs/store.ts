@@ -1,4 +1,4 @@
-import { RUN_PR_REF_RANK, runPrEndedSchema, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
+import { RUN_PR_REF_RANK, isReviewPreview, reviewRunPrPin, runPrEndedSchema, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { EventEmitter } from 'node:events';
 import { runLifecycleSnapshot, type RunLifecycleObserver, type RunLifecycleSnapshot } from './lifecycle.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1998,6 +1998,8 @@ export class RunStore extends EventEmitter {
   recordTaskAsk(runId: string, ask: TaskAskRecord): TaskAskRecord[] {
     const run = this.runs.get(runId);
     if (!run) return [];
+    const head = reviewRunPrPin(run)?.headSha;
+    const reviewHeadSha = head && /^[a-f0-9]{40}$/i.test(head) && isReviewPreview(ask.preview) ? head : undefined;
     const redacted: TaskAskRecord = {
       ...ask,
       questions: ask.questions.map((question) => ({
@@ -2009,14 +2011,16 @@ export class RunStore extends EventEmitter {
           ...(option.description ? { description: this.redactText(option.description, runId) } : {}),
         })),
       })),
-      ...(ask.preview ? { preview: redactPreview(ask.preview, (text) => this.redactText(text, runId)) } : {}),
+      ...(ask.preview ? { preview: redactPreview({
+        ...ask.preview, ...(isReviewPreview(ask.preview) ? { reviewHeadSha } : {}),
+      }, (text) => this.redactText(text, runId)) } : {}),
     };
     const replaced = new Set(asksReplacedBy(run.asks, redacted).map((old) => old.requestId));
     const at = new Date().toISOString();
     const closed: TaskAskRecord[] = [];
     const asks = (run.asks ?? []).map((old) => {
       if (!replaced.has(old.requestId)) return old;
-      const next = { ...withoutPreview(old), closed: { reason: 'replaced' as const, at, replacedBy: ask.cardId ?? ask.requestId } };
+      const next = { ...withoutPreview(old), closed: { reason: 'replaced' as const, at, replacedBy: ask.cardId ?? ask.requestId, replacedByRequestId: ask.requestId } };
       closed.push(next);
       return next;
     });

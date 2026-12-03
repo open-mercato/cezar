@@ -1,7 +1,7 @@
 /**
  * Isolated headless QA. Run with node --import tsx tests/review-publish.browser.ts.
- * REVIEW_QA_ORIGIN points at an optional compiled cockpit. Every API request is intercepted
- * before it leaves Chromium and is served by this process's disposable Hono instance.
+ * REVIEW_QA_ORIGIN points at an optional compiled cockpit. An isolated loopback proxy serves
+ * its static files and routes API traffic to this process's disposable Hono instance.
  * REVIEW_QA_CHROMIUM can select a locally installed Chromium executable.
  */
 import assert from 'node:assert/strict';
@@ -17,6 +17,7 @@ import { build, preview as servePreview } from 'vite';
 import { MANAGER_TURN_TOKEN_HEADER, questionKey, type Manager, type ManagerMessage, type QuestionPreview } from '@open-mercato/cezar-contract';
 import { GoalsStore } from '../packages/cezar/src/managers/goals-store.ts';
 import { ManagerStore } from '../packages/cezar/src/managers/store.ts';
+import { runInRelayScope } from '../packages/cezar/src/relay/scope.ts';
 import { artifactsDir, RunStore } from '../packages/cezar/src/runs/store.ts';
 import { createReviewPublishTask } from '../packages/cezar/src/server/forge/review-publish-task.ts';
 import { connectedProviderAuth } from '../packages/cezar/src/server/provider-auth.testkit.ts';
@@ -109,12 +110,16 @@ async function main() {
     });
     if (linked) reviewStore.updateRun(run.id, { idleClosedAt: at });
     const draft: QuestionPreview = {
-      kind: 'review', prUrl: pr, report, body: 'Exact synthetic summary.',
+      kind: 'review', prUrl: pr, report, reviewHeadSha: head, body: 'Exact synthetic summary.',
       recommendation: { state: 'request-changes', reason: 'Four synthetic findings.' },
       items: ['one', 'two', 'three', 'four'].map((id, i) => ({ id, file: 'sample.ts', side: 'RIGHT', line: 2 + i, body: `Exact finding ${i + 1}.` })),
     };
     if (linked) {
       reviewStore.recordTaskAsk(run.id, { cardId: 'draft', requestId: 'ask', askedAt: at, questions, preview: draft });
+      reviewStore.recordTaskAsk(run.id, {
+        cardId: 'unrelated', requestId: 'unrelated', askedAt: at,
+        questions: [{ ...questions[0]!, header: 'Unrelated review' }], preview: draft,
+      });
     } else {
       const artifact = artifactsDir(otherData, run.id);
       mkdirSync(artifact, { recursive: true });
@@ -195,11 +200,19 @@ async function main() {
   disposers.push(() => { api.closeAllConnections(); api.close(); });
   const backend = `http://${host}:${(api.address() as AddressInfo).port}`;
   function request(path: string, body?: unknown, headers: Record<string, string> = {}) {
-    return fetch(`${backend}${path}`, {
+    return forward(new URL(path, backend), {
       signal: AbortSignal.timeout(10_000), headers,
       ...(body === undefined ? {} : { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) }),
     });
   }
+
+  const phoneRequest = (path: string, body: unknown, headers: HeadersInit = {}) =>
+    runInRelayScope({ deviceId: 'fixture-paired-device' }, () => {
+      const requestHeaders = new Headers(headers);
+      requestHeaders.set('host', 'relay.invalid');
+      requestHeaders.set('content-type', 'application/json');
+      return app.request(path, { method: 'POST', headers: requestHeaders, body: JSON.stringify(body) });
+    });
 
   let origin = process.env.REVIEW_QA_ORIGIN;
   if (!origin) {
@@ -209,7 +222,42 @@ async function main() {
     disposers.push(() => { preview.httpServer.closeAllConnections(); preview.httpServer.close(); });
     origin = `http://${host}:${(preview.httpServer.address() as AddressInfo).port}`;
   }
-  const front = new URL(origin).origin;
+  const staticOrigin = new URL(origin).origin;
+  const approvals = new Map<string, string[]>();
+  // Forward real Chromium requests through a loopback proxy. Playwright's interception sees
+  // requests before Chromium adds Fetch Metadata and cannot stand in for the browser principal.
+  const forward = async (target: URL, init: RequestInit = {}) => {
+    const response = await fetch(target, { ...init, redirect: 'manual', signal: AbortSignal.timeout(12_000) });
+    const headers = new Headers(response.headers);
+    if (headers.has('content-encoding')) {
+      // Node fetch delivers decoded bytes.
+      headers.delete('content-encoding');
+      headers.delete('content-length');
+    }
+    headers.delete('transfer-encoding');
+    return new Response(response.body, { status: response.status, headers });
+  };
+  const proxy = serve({
+    hostname: host, port: 0,
+    fetch: async (req) => {
+      const current = new URL(req.url);
+      const path = `${current.pathname}${current.search}`;
+      if (!current.pathname.startsWith('/api/')) return forward(new URL(path, staticOrigin));
+      if (req.headers.get('accept')?.includes('text/event-stream') || /\/events$/.test(current.pathname)) return new Response(null, { status: 503 });
+      const clicked = approvals.get(current.pathname);
+      if (clicked && req.method === 'POST') {
+        const incoming = await req.clone().json().catch(() => undefined) as { operation?: string; answer?: string } | undefined;
+        if (incoming?.operation === 'submit' && incoming.answer) clicked.push(incoming.answer);
+      }
+      return fetch(`${backend}${path}`, {
+        method: req.method, headers: req.headers,
+        ...(req.body ? { body: req.body, duplex: 'half' } : {}),
+      } as RequestInit);
+    },
+  });
+  if (!proxy.listening) await once(proxy, 'listening');
+  disposers.push(() => { proxy.closeAllConnections(); proxy.close(); });
+  const front = `http://${host}:${(proxy.address() as AddressInfo).port}`;
   const executablePath = process.env.REVIEW_QA_CHROMIUM;
   const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   disposers.push(() => browser.close());
@@ -218,33 +266,38 @@ async function main() {
     const context = await browser.newContext({ viewport: sample.size, isMobile: sample.size.width === 390, hasTouch: sample.size.width === 390, serviceWorkers: 'block' });
     context.setDefaultTimeout(12_000);
     const clickedAnswers: string[] = [];
+    approvals.set(sample.receipts, clickedAnswers);
     await context.routeWebSocket('**/*', (socket) => socket.close());
-    await context.route('**/*', async (route) => {
-      const url = new URL(route.request().url());
-      if (url.origin !== front) return route.abort();
-      if (!url.pathname.startsWith('/api/')) return route.continue();
-      if (route.request().headers().accept?.includes('text/event-stream') || /\/events$/.test(url.pathname)) return route.abort();
-      if (url.pathname === sample.receipts && route.request().method() === 'POST') {
-        const input = route.request().postDataJSON() as { operation?: string; answer?: string };
-        if (input.operation === 'submit' && input.answer) clickedAnswers.push(input.answer);
-      }
-      const headers = { ...route.request().headers(), host: new URL(backend).host, origin: backend };
-      const response = await route.fetch({ url: `${backend}${url.pathname}${url.search}`, headers, maxRedirects: 0, timeout: 12_000 });
-      await route.fulfill({ response });
-    });
+    await context.route('**/*', (route) => new URL(route.request().url()).origin === front ? route.continue() : route.abort());
     const view = sample.surface === 'goal' ? 'new' : 'classic';
     assert.equal((await fetch(`${backend}/api/v1/workspace/ui-state`, {
       method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ view }),
     })).status, 200);
     await context.addInitScript((value) => localStorage.setItem('cez-view', value), view);
     const page = await context.newPage();
-    await page.goto(`${front}${sample.path}`);
+    await page.goto(`${front}${sample.path}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
     const box = sample.surface === 'goal' ? page.locator('[data-slot="goal-reply"][data-decision="publish"]') : page.locator('[data-message-id="publish"]').first();
     const status = () => box.getByText(matchesPosting, { exact: true });
     const sign = { operation: 'submit', preview: sample.draft, answer: approveText };
-    assert.equal((await request(sample.receipts, sign, { [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' })).status, 403);
-    assert.equal((await request(sample.receipts, { ...sign, preview: { ...sample.draft, prUrl: pr.replace('review-fixture', 'different-fixture') } })).status, 409);
-    assert.equal((await request(sample.receipts, { ...sign, taskQuestionKey: questionKey({ kind: 'task', projectId: bootProject.id, runId: 'wrong', requestId: 'ask' }) })).status, 409);
+    assert.equal((await request(sample.receipts, sign)).status, 403);
+    assert.equal((await phoneRequest(sample.receipts, sign, { [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' })).status, 403);
+    assert.equal((await phoneRequest(sample.receipts, { ...sign, preview: { ...sample.draft, prUrl: pr.replace('review-fixture', 'different-fixture') } })).status, 409);
+    assert.equal((await phoneRequest(sample.receipts, { ...sign, preview: { ...sample.draft, reviewHeadSha: 'b'.repeat(40) } })).status, 409);
+    assert.equal((await phoneRequest(sample.receipts, { ...sign, taskQuestionKey: questionKey({ kind: 'task', projectId: bootProject.id, runId: 'wrong', requestId: 'ask' }) })).status, 409);
+    if (sample.surface === 'goal') {
+      const [projectId, runId] = sample.report.split('/') as [string, string];
+      const otherAsk = questionKey({ kind: 'task', projectId, runId, requestId: 'unrelated' });
+      const unrelated = await phoneRequest(sample.receipts, { ...sign, taskQuestionKey: otherAsk });
+      assert.equal(unrelated.status, 409);
+      assert.match(await unrelated.text(), /not the linked review/);
+      assert.equal((await phoneRequest(sample.receipts, {
+        operation: 'submit', answer: 'Publish: Don’t post. Publish nothing; keep the drafts local.', taskQuestionKey: otherAsk,
+      })).status, 409);
+      const taskKey = questionKey({ kind: 'task', projectId, runId, requestId: 'ask' });
+      const inbox = await request(`/api/v1/workspace/questions/${encodeURIComponent(taskKey)}/answer`, { text: approveText });
+      assert.equal(inbox.status, 409);
+      assert.match(await inbox.text(), /goal or manager chat/);
+    }
 
     const before = delivery.length;
     const failFirst = next;
@@ -256,6 +309,7 @@ async function main() {
       throw error;
     }
     await status().waitFor();
+    await box.getByText('Reviewed commit').waitFor();
     assert.equal(await box.getByRole('button', { name: initial, exact: true }).isDisabled(), true);
     assert.equal(delivery.length, before + 1);
     const clicked = clickedAnswers[0]!;
@@ -273,7 +327,7 @@ async function main() {
     await status().waitFor();
     assert.equal(delivery.length, before + 1);
     const attempt = delivery.at(-1)!.attempt;
-    assert.equal((await request(sample.receipts, { ...sign, answer: clicked })).status, 200);
+    assert.equal((await phoneRequest(sample.receipts, { ...sign, answer: clicked })).status, 200);
     assert.equal(delivery.length, before + 1);
 
     if (sample.mode === 'retry') {
@@ -288,7 +342,7 @@ async function main() {
     if (sample.mode === 'retry') {
       await receipt.getByRole('button', { name: 'Retry', exact: true }).click();
       await receipt.getByText(matchesPosting, { exact: true }).waitFor();
-      await request(sample.receipts, { operation: 'retry', attemptId: attempt });
+      await phoneRequest(sample.receipts, { operation: 'retry', attemptId: attempt });
       assert.equal(delivery.at(-1)?.answer, clicked);
     } else {
       await receipt.getByRole('button', { name: 'Edit choices', exact: true }).click();

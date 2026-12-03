@@ -7,7 +7,7 @@ import { TASK_ASKS_MAX, type TaskAskRecord } from '@open-mercato/cezar-contract'
 
 import { RunStore, TASK_ASK_NOTES_MAX } from './store.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
-import { asksNamedBy, asksReplacedBy, openAsksBlock } from './task-asks.ts';
+import { asksNamedBy, asksReplacedBy, openAsksBlock, reviewAskIsSuccessor } from './task-asks.ts';
 
 const q = (header: string) => ({ header, question: `${header}?`, options: [{ label: 'A' }, { label: 'B' }] });
 const ask = (requestId: string, headers: string[], extra: Partial<TaskAskRecord> = {}): TaskAskRecord => ({
@@ -21,6 +21,21 @@ describe('task ask rules (Questions inbox spec § Close rules)', () => {
   it('replaces by the same card id, and never across different ids', () => {
     const asks = [ask('r1', ['Scope'], { cardId: 'plan' }), ask('r2', ['Scope'], { cardId: 'other' })];
     expect(asksReplacedBy(asks, ask('r3', ['Renamed'], { cardId: 'plan' })).map((a) => a.requestId)).toEqual(['r1']);
+  });
+
+  it('follows the exact stored successor for a linked review and refuses a reused retracted id', () => {
+    const originalAt = '2026-12-03T10:00:00Z';
+    const linkedAt = '2026-12-03T10:01:00Z';
+    const closedAt = '2026-12-03T10:02:00Z';
+    const original = ask('r1', ['Review'], { cardId: 'draft', askedAt: originalAt });
+    const first = ask('r2', ['Review'], { cardId: 'draft', askedAt: closedAt });
+    const later = ask('r3', ['Unrelated'], { cardId: 'different', askedAt: closedAt });
+    const originalClosed = { ...original, closed: {
+      reason: 'replaced' as const, at: closedAt, replacedBy: 'draft', replacedByRequestId: first.requestId,
+    } };
+    expect(reviewAskIsSuccessor([originalClosed, first, later], 'draft', first.requestId, linkedAt)).toBe(true);
+    expect(reviewAskIsSuccessor([originalClosed, first, later], 'r1', later.requestId, linkedAt)).toBe(false);
+    expect(reviewAskIsSuccessor([{ ...original, closed: { reason: 'retracted', at: closedAt } }, first], 'draft', first.requestId, linkedAt)).toBe(false);
   });
 
   it('without ids, replaces a card whose headers are all covered; partial overlap stays open', () => {
@@ -86,7 +101,7 @@ describe('RunStore task asks', () => {
     store.on('asks', (change) => changes.push(change));
     const closed = store.recordTaskAsk(runId, ask('r2', ['Renamed'], { cardId: 'plan' }));
     expect(closed.map((a) => a.requestId)).toEqual(['r1']);
-    expect(asks()[0]?.closed).toMatchObject({ reason: 'replaced', replacedBy: 'plan' });
+    expect(asks()[0]?.closed).toMatchObject({ reason: 'replaced', replacedBy: 'plan', replacedByRequestId: 'r2' });
     expect(asks()[1]?.closed).toBeUndefined();
     expect(closedEvents()).toEqual([expect.objectContaining({ requestId: 'r1', reason: 'replaced', replacedBy: 'plan' })]);
     expect(changes).toHaveLength(1);

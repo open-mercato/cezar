@@ -4,6 +4,8 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 import {
+  isReviewPreview,
+  reviewRunPrPin,
   QUESTION_PREVIEW_ITEMS_MAX,
   questionPreviewItemSchema,
   questionPreviewSchema,
@@ -22,7 +24,7 @@ type TaskRef = { projectId: string; runId: string };
 type PrRef = { projectId?: string; number: number };
 type Card = Pick<ManagerAsk, 'id' | 'questions' | 'about' | 'preview'>
   & Partial<Pick<TaskAskRecord, 'cardId' | 'requestId' | 'askedAt'>>;
-export type DraftsRun = Pick<RunRecord, 'id' | 'asks' | 'workflow' | 'graphState' | 'pullRequestUrl' | 'referencedPullRequestUrl' | 'prRefs' | 'markerRefs'>
+export type DraftsRun = Pick<RunRecord, 'id' | 'asks' | 'workflow' | 'graphState' | 'subject' | 'prHead' | 'pullRequestUrl' | 'referencedPullRequestUrl' | 'prRefs' | 'markerRefs'>
   & Partial<Pick<RunRecord, 'createdAt'>>;
 
 export interface DraftsSource {
@@ -540,11 +542,30 @@ export async function readTaskDrafts(projectId: string, dataDir: string, run: Dr
   }
 }
 
+/** Attach the reviewed commit to the displayed draft before the user can approve it. */
+export function bindReviewDraftHead<P extends QuestionPreview>(preview: P, run: DraftsRun): P {
+  if (!isReviewPreview(preview) || preview.reviewHeadSha) return preview;
+  const head = reviewRunPrPin(run)?.headSha;
+  return head && /^[a-f0-9]{40}$/i.test(head) ? { ...preview, reviewHeadSha: head } : preview;
+}
+
+export function bindReviewAskHead<A extends Card>(ask: A, sources: readonly DraftsSource[]): A {
+  if (!ask.preview || !isReviewPreview(ask.preview) || ask.preview.reviewHeadSha) return ask;
+  const about = ask.about?.flatMap((ref) => 'task' in ref ? [ref.task] : []) ?? [];
+  const refs = new Set([...(ask.preview.report ? [ask.preview.report] : []), ...about, ...taskRefs(ask)]);
+  if (refs.size !== 1) return ask;
+  const [projectId, runId] = [...refs][0]!.split('/');
+  const run = sources.find((source) => source.projectId === projectId)?.runs().find((candidate) => candidate.id === runId);
+  if (!run) return ask;
+  const preview = bindReviewDraftHead(ask.preview, run);
+  return preview !== ask.preview ? { ...ask, preview } : ask;
+}
+
 export async function askWithTaskDrafts<A extends Card>(ask: A, sources: readonly DraftsSource[]): Promise<A> {
   const task = taskDraftReference(ask);
-  if (!task) return ask;
+  if (!task) return bindReviewAskHead(ask, sources);
   const source = sources.find((candidate) => candidate.projectId === task.projectId);
   const run = source?.runs().find((candidate) => candidate.id === task.runId);
   const preview = source && run ? await readTaskDrafts(task.projectId, source.dataDir, run, ask) : undefined;
-  return preview ? { ...ask, preview } : ask;
+  return preview && run ? { ...ask, preview: bindReviewDraftHead(preview, run) } : ask;
 }

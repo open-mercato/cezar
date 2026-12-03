@@ -3,6 +3,9 @@ import { join } from 'node:path';
 
 import {
   parseQuestionKey,
+  REVIEW_CHAT_REQUIRED,
+  reviewChoiceNeedsChat,
+  reviewPublishChoice,
   QUESTIONS_CLOSED_WINDOW_DAYS,
   questionKey,
   type QuestionClosed,
@@ -16,7 +19,7 @@ import { loadWorkspaceConfig } from '../workspace/config.ts';
 import type { QuestionChange, QuestionProvider, QuestionResult } from '../questions/types.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
 import type { RunRecord, RunStore } from './store.ts';
-import { taskDraftReference, readTaskDrafts } from './task-drafts.ts';
+import { bindReviewDraftHead, taskDraftReference, readTaskDrafts } from './task-drafts.ts';
 import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREADY_CLOSED, taskAskPreview } from './task-asks.ts';
 
 export interface TaskQuestionDeps {
@@ -92,7 +95,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
     askedAt: ask.askedAt,
     questions: ask.questions,
     ...(ask.about ? { about: ask.about } : {}),
-    ...(ask.preview && !ask.closed ? { preview: taskAskPreview(projectId, run, ask)! } : {}),
+    ...(ask.preview && !ask.closed ? { preview: bindReviewDraftHead(taskAskPreview(projectId, run, ask)!, run) } : {}),
     ...(ask.stale ? { stale: ask.stale } : {}),
     older: false,
     ...(ask.closed ? { closed: ask.closed } : {}),
@@ -108,7 +111,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
         const task = ask.closed ? undefined : taskDraftReference(ask, `${projectId}/${run.id}`);
         if (task?.projectId === projectId && task.runId === run.id) {
           const preview = await readTaskDrafts(projectId, dataDir, run, ask);
-          if (preview) row.preview = preview;
+          if (preview) row.preview = bindReviewDraftHead(preview, run);
         }
         out.push(row);
       }
@@ -273,6 +276,10 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       if ('ok' in found) return found;
       if (found.ask.closed) return alreadyClosed;
       const { ctx, runId, requestId } = found;
+      if (reviewPublishChoice(text)) {
+        const preview = found.ask.preview ?? await readTaskDrafts(ctx.id, ctx.dataDir, found.run, found.ask);
+        if (reviewChoiceNeedsChat(text, preview)) return { ok: false, status: 409, error: REVIEW_CHAT_REQUIRED };
+      }
       const blocked = await deps.providerBlocked?.(ctx, found.run);
       if (blocked) return { ok: false, status: 409, error: blocked };
       // Another cockpit surface may answer while the provider gate is resolving.

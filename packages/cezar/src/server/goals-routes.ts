@@ -23,6 +23,8 @@ import {
   goalParamSchema,
   goalReviewReceiptParamSchema,
   goalReviewReceiptInputSchema,
+  REVIEW_CHAT_REQUIRED,
+  reviewChoiceNeedsChat,
   reviewPublishChoice,
   goalRoutineLinkParamSchema,
   goalTaskLinkParamSchema,
@@ -94,6 +96,7 @@ export interface GoalsRoutesDeps {
   withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
   reviewReceipts?: ReturnType<typeof createReviewPublishReceipts>;
   isManagerAgent?: (c: Context) => boolean;
+  reviewApproval?: { open(c: Context): void; permits(c: Context): boolean };
   /** Notify manager scheduler/UI after a manager's jobs were paused or resumed. */
   onManagerJobsChanged?: (managerId: string) => void;
   /** Wake the workspace manager with the goal as context and stream its reply into the goal's thread. */
@@ -868,6 +871,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const { id, goalId } = c.req.valid('param');
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+        deps.reviewApproval?.open(c);
         const query = c.req.valid('query');
         const page = deps.goalsStore.messages(id, goalId, query);
         const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)).map((message) => [message.id, message]));
@@ -890,8 +894,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(goalReviewReceiptInputSchema),
       async (c) => {
         const { id, goalId, messageId } = c.req.valid('param');
-        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
-          return c.json({ error: 'Only the user can publish or retry a review.' }, 403);
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c) || !deps.reviewApproval?.permits(c)) {
+          return c.json({ error: 'Open the review in the cockpit to approve it or check its status.' }, 403);
         }
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
@@ -918,7 +922,12 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           // A card answered elsewhere takes no second answer (#2179).
           const card = askId === undefined ? undefined : deps.goalsStore.message(id, goalId, askId);
           if (card?.kind === 'assistant' && card.ask && !openAsk(card)) return c.json({ error: 'question already closed' }, 409);
-          if (card?.kind === 'assistant' && card.ask && reviewPublishChoice(text)) return c.json({ error: 'Use the review card’s post or discard controls.' }, 409);
+          if (card?.kind === 'assistant' && card.ask && reviewPublishChoice(text)) {
+            const [decorated] = await deps.withStoredDrafts?.(id, [card]) ?? [card];
+            if (reviewChoiceNeedsChat(text, decorated?.kind === 'assistant' ? decorated.ask?.preview : undefined)) {
+              return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+            }
+          }
           const attachments = images?.length ? deps.readAttachments?.(images) ?? 'this cezar cannot take attachments in a goal chat' : [];
           if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
           if (deps.sendGoalMessage) {

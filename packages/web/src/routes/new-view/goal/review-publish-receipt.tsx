@@ -73,7 +73,13 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
         <details className="basis-full break-all text-muted-foreground" open={receipt.threads.unconfirmed.length > 0}>
           <summary className="cursor-pointer">Earlier review threads</summary>
           {receipt.threads.resolved.length ? <p>Resolved · {receipt.threads.resolved.join(', ')}</p> : null}
-          {receipt.threads.unconfirmed.length ? <p>Unconfirmed · {receipt.threads.unconfirmed.join(', ')}</p> : null}
+          {receipt.threads.unconfirmed.length ? (
+            <>
+              <p>Unconfirmed · {receipt.threads.unconfirmed.join(', ')}</p>
+              <Button size="sm" variant="outline" type="button" disabled={busy}
+                onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check thread status</Button>
+            </>
+          ) : null}
         </details>
       ) : null}
       {receipt.status === 'failed' ? (
