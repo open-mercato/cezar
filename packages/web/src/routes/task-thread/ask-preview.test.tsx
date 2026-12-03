@@ -123,3 +123,34 @@ describe('the task thread keeps the ask.requested preview', () => {
     expect(ask).toMatchObject({ kind: 'ask', id: 'q1', preview: PREVIEW })
   })
 })
+
+describe('on a phone the question comes first and the drafts fold under it', () => {
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', media: query, addEventListener: () => {}, removeEventListener: () => {} }))
+  })
+
+  it('places the options before a collapsed "Show 3 drafts" with the kept count in sight', () => {
+    mount(PREVIEW)
+    const card = document.querySelector('[data-slot="ask-card"]') as HTMLElement
+    const option = within(card).getByRole('button', { name: /Comment only, inline/ })
+    expect(option.compareDocumentPosition(section()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(section().dataset.collapsed).toBe('true')
+    const toggle = within(section()).getByRole('button', { name: /Show 3 drafts/ })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(section().querySelector('[data-slot="ask-preview-kept"]')?.textContent).toBe('3 of 3 kept')
+    expect(section().querySelector('[data-slot="ask-preview-items"]')).toBeNull()
+  })
+
+  it('expands to tickable items, and a tick survives folding and unfolding', () => {
+    mount(PREVIEW)
+    fireEvent.click(within(section()).getByRole('button', { name: /Show 3 drafts/ }))
+    expect(section().dataset.collapsed).toBe('false')
+    fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
+    fireEvent.click(within(section()).getByRole('button', { name: /Hide drafts/ }))
+    expect(section().querySelector('[data-slot="ask-preview-kept"]')?.textContent).toBe('2 of 3 kept')
+    fireEvent.click(within(section()).getByRole('button', { name: /Show 3 drafts/ }))
+    expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: /Comment only, inline/ }))
+    expect(send).toHaveBeenCalledWith(expect.stringContaining('Post items: 1, 3 · skip: 2'))
+  })
+})

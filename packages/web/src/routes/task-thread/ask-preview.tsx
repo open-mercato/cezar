@@ -1,5 +1,5 @@
-import { ExternalLinkIcon } from 'lucide-react'
-import { useId } from 'react'
+import { ChevronDownIcon, ExternalLinkIcon } from 'lucide-react'
+import { useId, useState } from 'react'
 import { Link } from 'react-router'
 
 import { previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
@@ -11,16 +11,43 @@ import { taskPath } from '@/routes/manager/manager-session-card'
  * finding, the recommended state and why, the exact body, and each draft item with file:line, its
  * text, severity and the hunk it sits on. Items are kept by default; a skipped one is left out of
  * the answer's `Post items:` line, so only the kept subset is posted.
+ *
+ * `collapsible` (a phone): the drafts fold under the question behind "Show N drafts", the kept
+ * count stays in sight, and the ticks live with the caller so folding never resets them.
  */
-export function AskPreview({ preview, kept, onToggle, disabled }: {
+export function AskPreview({ preview, kept, onToggle, disabled, collapsible = false }: {
   preview: QuestionPreview
   kept: ReadonlySet<string>
   onToggle: (id: string) => void
   disabled: boolean
+  collapsible?: boolean
 }) {
+  const [open, setOpen] = useState(false)
   const ids = previewItemIds(preview)
   const items = preview.items ?? []
   const keptCount = ids.filter((id) => kept.has(id)).length
+  const disclosure = collapsible ? (
+    <button
+      type="button"
+      data-slot="ask-preview-toggle"
+      aria-expanded={open}
+      onClick={() => setOpen((value) => !value)}
+      className="flex w-full items-center gap-2 text-left text-label pointer-coarse:min-h-11"
+    >
+      <ChevronDownIcon aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} />
+      <span className="font-semibold text-foreground">
+        {open ? 'Hide drafts' : items.length > 0 ? `Show ${items.length} ${items.length === 1 ? 'draft' : 'drafts'}` : 'Show the draft'}
+      </span>
+      {items.length > 0 ? <span data-slot="ask-preview-kept" className="ml-auto shrink-0 text-soft-foreground">{keptCount} of {items.length} kept</span> : null}
+    </button>
+  ) : null
+  if (collapsible && !open) {
+    return (
+      <section data-slot="ask-preview" data-collapsed="true" aria-label="What would be posted" className="mt-3 rounded-md border border-border bg-card px-3 py-1.5">
+        {disclosure}
+      </section>
+    )
+  }
   const report = preview.report?.split('/')
   const links = [
     ...(preview.prUrl ? [{ label: 'PR diff', href: `${preview.prUrl.replace(/\/+$/, '')}/files`, external: true }] : []),
@@ -28,7 +55,8 @@ export function AskPreview({ preview, kept, onToggle, disabled }: {
     ...(preview.links ?? []).map((link) => ({ label: link.label, href: link.url, external: true })),
   ]
   return (
-    <section data-slot="ask-preview" aria-label="What would be posted" className="mb-3 flex flex-col gap-2 rounded-md border border-border bg-card px-3 py-2.5 text-label">
+    <section data-slot="ask-preview" data-collapsed={collapsible ? 'false' : undefined} aria-label="What would be posted" className={cn('flex flex-col gap-2 rounded-md border border-border bg-card px-3 py-2.5 text-label', collapsible ? 'mt-3 pt-1.5' : 'mb-3')}>
+      {disclosure}
       <p className="flex flex-wrap items-baseline gap-x-2 text-soft-foreground">
         <span className="font-semibold text-foreground">What would be posted</span>
         {items.length > 0 ? (
