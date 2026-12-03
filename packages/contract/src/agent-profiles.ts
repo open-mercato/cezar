@@ -70,6 +70,7 @@ export const apiKeyConnectionInputSchema = z.object({
   endpoint: z.string().trim().min(1).max(2048),
   key: z.string().trim().min(1).max(8192).regex(/^[!-~]+$/),
   model: apiKeyModelIdSchema.optional(),
+  allowInference: z.boolean().optional(),
   saveWithoutCredit: z.boolean().optional(),
 });
 export type ApiKeyConnectionInput = z.infer<typeof apiKeyConnectionInputSchema>;
@@ -79,7 +80,16 @@ export const createApiKeyAccountSchema = apiKeyConnectionInputSchema.extend({
 });
 export type CreateApiKeyAccountInput = z.infer<typeof createApiKeyAccountSchema>;
 
-export const apiKeyProblemSchema = z.enum(['invalid-url', 'unreachable', 'invalid-key', 'no-credit', 'no-models', 'model-check-failed', 'check-failed']);
+export const apiKeyRecheckInputSchema = z.object({
+  allowInference: z.literal(true),
+  model: apiKeyModelIdSchema.optional(),
+});
+export type ApiKeyRecheckInput = z.infer<typeof apiKeyRecheckInputSchema>;
+
+export const apiKeyProblemSchema = z.enum([
+  'invalid-url', 'unreachable', 'invalid-key', 'no-credit', 'no-models',
+  'probe-required', 'model-required', 'model-check-failed', 'check-failed',
+]);
 export type ApiKeyProblem = z.infer<typeof apiKeyProblemSchema>;
 export const apiKeyProblemResponseSchema = z.object({ problem: apiKeyProblemSchema });
 
@@ -314,6 +324,8 @@ export type CreateAgentProfileInput = z.infer<typeof createAgentProfileInputSche
  */
 export const agentProfileResponseSchema = z.object({ profile: agentProfileSchema });
 export type AgentProfileResponse = z.infer<typeof agentProfileResponseSchema>;
+export const signOutApiKeyAccountResponseSchema = agentProfileResponseSchema.extend({ warning: z.string().optional() });
+export type SignOutApiKeyAccountResponse = z.infer<typeof signOutApiKeyAccountResponseSchema>;
 
 /** `PATCH /api/v1/workspace/agent-profiles/:id` — partial; absent keys stay untouched. */
 export const updateAgentProfileInputSchema = z.object({
