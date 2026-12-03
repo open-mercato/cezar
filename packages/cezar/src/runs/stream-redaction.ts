@@ -1,9 +1,10 @@
 import { createHash, type Hash } from 'node:crypto';
-import { REDACTED, secretRedactionSpans } from '../core/secret-redaction.ts';
+import { CredentialPublication, REDACTED, secretPrefixLength, secretRedactionSpans } from '../core/secret-redaction.ts';
 import type { UiItemDeltaEvent } from '../core/ui-events.ts';
 
 type WireEvent = { type: string; stepId?: string; itemId?: unknown; field?: unknown; delta?: unknown; item?: unknown };
 type DeltaField = UiItemDeltaEvent['field'];
+type Secrets = readonly string[] | CredentialPublication;
 type Context = { itemId: string; field: DeltaField; stepId?: string };
 type Position = { length: number; hash: Hash };
 type ResultPosition = Context & { before?: Position; through: Position };
@@ -14,7 +15,7 @@ type Pending = Context & {
   safeTail: string;
   coveredPrefix: number;
   fullyMasked: boolean;
-  secrets: readonly string[];
+  secrets: Secrets;
 };
 type Delta = UiItemDeltaEvent & { stepId?: string };
 
@@ -24,16 +25,6 @@ function isDeltaField(field: unknown): field is DeltaField {
 
 function itemField(item: Record<string, unknown>): DeltaField {
   return item.kind === 'tool' ? 'output' : item.kind === 'reasoning' ? 'reasoning' : 'text';
-}
-
-function prefixLength(text: string, secrets: readonly string[]): number {
-  let keep = 0;
-  for (const secret of secrets) {
-    for (let length = Math.min(secret.length - 1, text.length); length > keep; length--) {
-      if (text.endsWith(secret.slice(0, length))) { keep = length; break; }
-    }
-  }
-  return keep;
 }
 
 function observe(text: string, previous?: Position): Position {
@@ -70,6 +61,14 @@ function evidenceEnd(pending: Pending, evidence: string, aggregate: boolean): nu
 
 function confirmsPrefix(pending: Pending, evidence: string, aggregate: boolean): boolean {
   if (!pending.text) return false;
+  if (pending.secrets instanceof CredentialPublication) {
+    const end = evidenceEnd(pending, evidence, aggregate);
+    for (const span of pending.secrets.spans(evidence)) {
+      if (end === undefined || (span.start < end && span.end > end) ||
+          (aggregate && span.start >= end - pending.text.length + 1)) return true;
+    }
+    return false;
+  }
   let end: number | undefined | null = null;
   for (const secret of pending.secrets) {
     if (!evidence.includes(secret)) continue;
@@ -95,7 +94,7 @@ export class StreamRedaction {
 
   constructor(private readonly options: { joinTextDeltas?: boolean; awaitResultText?: boolean } = {}) {}
 
-  transform<T extends WireEvent>(runId: string, event: T, secrets: readonly string[]): T {
+  transform<T extends WireEvent>(runId: string, event: T, secrets: Secrets): T {
     if (event.type === 'item.delta' && typeof event.itemId === 'string' &&
         isDeltaField(event.field) && typeof event.delta === 'string') {
       const context = { itemId: event.itemId, field: event.field, ...(event.stepId !== undefined ? { stepId: event.stepId } : {}) };
@@ -189,7 +188,7 @@ export class StreamRedaction {
     return through;
   }
 
-  private split(runId: string, context: Context, chunk: string, secrets: readonly string[], append = false): string {
+  private split(runId: string, context: Context, chunk: string, secrets: Secrets, append = false): string {
     const key = this.key(context);
     let fields = this.runs.get(runId);
     const previous = append ? fields?.get(key) : undefined;
@@ -197,10 +196,13 @@ export class StreamRedaction {
     const resultPosition = this.observeResult(runId, context, chunk, append);
     const text = (previous?.text ?? '') + chunk;
     const previouslyCovered = previous?.coveredPrefix ?? 0;
-    const cut = text.length - prefixLength(text, secrets);
+    const credentialAware = secrets instanceof CredentialPublication;
+    const prefix = credentialAware ? secrets.pendingPrefixLength(text) : secretPrefixLength(text, secrets);
+    const cut = text.length - prefix;
     let safe = '', safeTail = '', copied = 0, coveredPrefix = 0;
     let fullyMasked = false;
-    for (const { start, end } of secretRedactionSpans(text, secrets, previouslyCovered)) {
+    const spans = credentialAware ? secrets.spans(text, previouslyCovered) : secretRedactionSpans(text, secrets, previouslyCovered);
+    for (const { start, end } of spans) {
       const alreadyMasked = start === 0 && previouslyCovered > 0;
       if (start < cut || alreadyMasked) {
         safe += text.slice(copied, start) + (alreadyMasked ? '' : REDACTED);

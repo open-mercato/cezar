@@ -20,6 +20,7 @@
  *                 Kimi Code (both ACP over stdio).
  */
 
+import type { CredentialPublication } from './secret-redaction.ts';
 import {
   REASONING_EFFORT_RUNNERS,
   runnerSchema,
@@ -120,6 +121,8 @@ export interface AgentRunSpec {
   /** Extra env vars for the agent process (merged over `process.env`) —
    *  e.g. CEZ_HANDOFF_FILE / CEZ_TODOS_FILE / CEZ_TASK_ID (spec 007). */
   env?: Record<string, string>;
+  /** In-memory publication context shared with the state/event sinks for this run. */
+  publication?: CredentialPublication;
   /** The project's private MCP servers (`.ai/cezar/mcp.local.json`), injected at launch through
    *  each backend's own channel — never written into `cwd` (spec 2026-10-07-private-project-mcp). */
   mcpServers?: PrivateMcpServer[];
@@ -253,9 +256,8 @@ export type AgentEvent =
   /** Live session gauges (context fill, plan usage windows) for the run header. Folded onto the
    *  run record, never persisted as a transcript line. Each field is the latest reading. */
   | { type: 'usage-status'; status: AgentUsageStatus }
-  /** The backend's real session id, once known — codex threads and opencode
-   *  sessions mint their own id, so the run manager persists this to enable
-   *  resume ("Continue") and "open in CLI". Claude's equals `spec.sessionId`. */
+  /** Session reference for event consumers. With managed credentials this can
+   *  be an opaque alias. Continue uses the internal onResumeSession callback. */
   | { type: 'session'; sessionId: string }
   /** The MCP servers and tool names the session loaded (Claude's `system/init`). Claude only; a
    *  manager reads it for connectors (spec 2026-11-12-manager-connectors), a task ignores it. */
@@ -298,14 +300,21 @@ export interface AgentRunResult {
   toolCalls: AgentToolCallRecord[];
   /** Cost-weighted token usage; 0 when the backend surfaced no telemetry. */
   tokensUsed: number;
+  /** Public session reference, following the same policy as the v1 session event. */
   sessionId?: string;
 }
 
-export function stringifyToolPayload(value: unknown): string {
+/** Backend identity used by the internal resume path. */
+export interface AgentResumeHandle {
+  sessionId: string;
+}
+
+export function stringifyToolPayload(value: unknown, publication?: CredentialPublication): string {
+  const safe = publication ? publication.redactValue(value) : value;
   try {
-    return JSON.stringify(value);
+    return JSON.stringify(safe);
   } catch {
-    return String(value);
+    return String(safe);
   }
 }
 
@@ -318,9 +327,8 @@ export interface SessionOptions {
    *  ALONGSIDE the v1 `AgentEvent`s (additive — v1 keeps flowing unchanged).
    *  RunManager consumption lands in R2 step 2.1. */
   onUiEvent?: (event: UiEvent) => void;
-  /** Format opaque tool data before it becomes display text. Managed sessions
-   *  use this boundary to redact raw keys and values before JSON escaping. */
-  stringifyToolPayload?: typeof stringifyToolPayload;
+  /** Internal-only notification when the backend confirms its real resume ID. */
+  onResumeSession?: (handle: AgentResumeHandle) => void;
   /** Can a human answer a backend permission prompt right now? Read when one arrives, so an
    *  Autonomous toggle mid-run counts. Absent = nobody can: the runner answers it itself (#2042). */
   canAskPermission?: () => boolean;

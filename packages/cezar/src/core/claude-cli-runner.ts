@@ -313,7 +313,7 @@ export class ClaudeCliRunner implements AgentRunner {
           try {
             msg = JSON.parse(line) as ClaudeStreamMessage;
           } catch {
-            onEvent?.({ type: 'note', message: `claude: skipped unparseable stream line: ${truncate(line)}` });
+            onEvent?.({ type: 'note', message: `claude: skipped unparseable stream line: ${truncate(spec.publication?.redactText(line) ?? line)}` });
             continue;
           }
 
@@ -327,10 +327,13 @@ export class ClaudeCliRunner implements AgentRunner {
           const normalized = normalizeIntentionalTeardownResult(msg, terminatedByCezar || receivedOwnSignalSince(startedAt));
           const raw = normalized as { type?: unknown; subtype?: unknown; model?: unknown; session_id?: unknown };
           const isInit = raw.type === 'system' && raw.subtype === 'init';
-          if (isInit && typeof raw.session_id === 'string') sessionCost.identify(raw.session_id);
+          if (isInit && typeof raw.session_id === 'string') {
+            sessionCost.identify(raw.session_id);
+            opts.onResumeSession?.({ sessionId: raw.session_id });
+          }
           // Both v1 and v2 read this turn's own cost, never the session's running total.
           const mappedMessage = raw.type === 'result' ? sessionCost.result(normalized) : normalized;
-          emitUi((state) => mapClaudeMessage(mappedMessage, state, opts.stringifyToolPayload));
+          emitUi((state) => mapClaudeMessage(mappedMessage, state, spec.publication));
 
           if (isInit && typeof raw.model === 'string') initModel = raw.model;
           if (isInit) {
@@ -348,7 +351,7 @@ export class ClaudeCliRunner implements AgentRunner {
           let delta = 0;
           try {
             delta = handleClaudeMessage(mappedMessage, {
-              toolCalls, textChunks, onEvent, stringifyToolPayload: opts.stringifyToolPayload,
+              toolCalls, textChunks, onEvent, publication: spec.publication,
             });
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
@@ -718,7 +721,7 @@ function handleClaudeMessage(
     toolCalls: AgentToolCallRecord[];
     textChunks: string[];
     onEvent?: (e: AgentEvent) => void;
-    stringifyToolPayload?: SessionOptions['stringifyToolPayload'];
+    publication?: AgentRunSpec['publication'];
   },
 ): number {
   if (msg.type === 'assistant' && msg.message?.content) {
@@ -747,7 +750,7 @@ function handleClaudeMessage(
         ctx.onEvent?.({
           type: 'tool-result',
           toolCallId: b.tool_use_id,
-          result: stringifyToolResultContent(b.content, ctx.stringifyToolPayload),
+          result: stringifyToolResultContent(b.content, ctx.publication),
           isError: b.is_error === true,
         });
         // Screenshots and other images inside the result get their own

@@ -223,3 +223,133 @@ describe('createRunner redacts structured tool results for managed API keys', ()
     ]);
   });
 });
+
+
+describe('managed agent publication', () => {
+  const credential = 'SYNTHETIC-fixture/for"test\\only';
+  const encoded = String.raw`\u0053YNTHETIC-fixture\/for\u0022test\u005conly`;
+  const jsonOutput = `{ "before": "${encoded}", "${encoded}": "after" }`;
+  const safeJson = '{ "before": "[REDACTED]", "[REDACTED]": "after" }';
+  const command = 'x'.repeat(112) + credential;
+
+  async function replay(backend: 'claude' | 'codex', stub: string, key: string, sessionId?: string) {
+    const cwd = mkdtempSync(join(tmpdir(), 'cez-managed-publication-'));
+    const bin = join(cwd, 'stub.mjs');
+    const events: AgentEvent[] = [];
+    const ui: UiEvent[] = [];
+    const onResumeSession = vi.fn<(handle: { sessionId: string }) => void>();
+    try {
+      writeFileSync(bin, `#!/usr/bin/env node\n${stub}`, { mode: 0o700 });
+      vi.stubEnv(backend === 'claude' ? 'CEZ_CLAUDE_BIN' : 'CEZ_CODEX_BIN', bin);
+      const runner = createRunner(backend);
+      const agent = runner.startSession({
+        userPrompt: 'test', cwd, timeoutMs: 3000, globalInstructions: false,
+        ...(sessionId ? { sessionId, resume: true } : {}),
+        env: {
+          [ENDPOINT_ACCOUNT]: 'test-account', [ENDPOINT_REVISION]: 'test-revision', [ENDPOINT_KEY]: key,
+          CLAUDE_CONFIG_DIR: cwd, CODEX_HOME: cwd,
+        },
+      }, (event) => events.push(event), {
+        autoEndAfterFirstTurn: true, onResumeSession, onUiEvent: (event) => ui.push(event),
+      });
+      return { result: await agent.result, events, ui, onResumeSession };
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }
+
+  it('sanitizes Claude tool titles and malformed lines before truncation, and preserves preformatted JSON', async () => {
+    const frames = [
+      { type: 'system', subtype: 'init', session_id: 'session' },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool-a', name: 'Bash', input: { command } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool-a', content: jsonOutput }] } },
+      { type: 'result', subtype: 'success', result: '' },
+    ];
+    const malformed = 'x'.repeat(194) + credential;
+    const stub = `console.log(${JSON.stringify([malformed, ...frames.map((frame) => JSON.stringify(frame))].join('\n'))});`;
+    const { events, ui } = await replay('claude', stub, credential);
+    expect(ui).toContainEqual({ type: 'item.started', item: expect.objectContaining({ title: `Ran ${'x'.repeat(112)}[REDACT…` }) });
+    expect(events).toContainEqual({ type: 'note', message: `claude: skipped unparseable stream line: ${'x'.repeat(194)}[REDAC…` });
+    expect(events).toContainEqual({ type: 'tool-result', toolCallId: 'tool-a', isError: false, result: safeJson });
+    expect(ui).toContainEqual({ type: 'item.completed', item: expect.objectContaining({ id: 'tool-a', output: safeJson }) });
+  });
+
+  function codexStub(threadId: string, frames: unknown[]): string {
+    return `
+      import { createInterface } from 'node:readline';
+      const activeThread = ${JSON.stringify(threadId)};
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) continue;
+        if (method === 'thread/resume' && params.threadId !== activeThread) {
+          console.log(JSON.stringify({ id, error: { code: -32602, message: 'Unexpected resume handle' } }));
+          continue;
+        }
+        const result = method.startsWith('thread/') ? { thread: { id: activeThread } }
+          : method === 'turn/start' ? { turn: { id: 'turn-a' } } : {};
+        console.log(JSON.stringify({ id, result }));
+        if (method === 'turn/start') {
+          console.log(${JSON.stringify(frames.map((frame) => JSON.stringify(frame)).join('\n'))});
+        }
+      }`;
+  }
+
+  it('sanitizes Codex tool titles before truncation and preformatted JSON output', async () => {
+    const { events, ui } = await replay('codex', codexStub('thread', [
+      { method: 'item/started', params: { item: { type: 'commandExecution', id: 'cmd', command } } },
+      { method: 'item/completed', params: { item: { type: 'mcpToolCall', id: 'mcp', result: jsonOutput } } },
+      { method: 'turn/completed', params: { turn: { id: 'turn-a', status: 'completed' } } },
+    ]), credential);
+    expect(ui).toContainEqual({ type: 'item.started', item: expect.objectContaining({ title: `Ran ${'x'.repeat(112)}[REDACT…` }) });
+    expect(ui).toContainEqual({ type: 'item.completed', item: expect.objectContaining({ id: 'mcp', output: safeJson }) });
+    const output = events.find((event) => event.type === 'tool-result');
+    expect(output?.type === 'tool-result' && JSON.parse(output.result).result).toBe(safeJson);
+  });
+
+  it('does not publish an escaped credential split across Codex text deltas', async () => {
+    const itemId = 'message';
+    const { events, result, ui } = await replay('codex', codexStub('thread', [
+      { method: 'item/agentMessage/delta', params: { itemId, delta: 'before ' + encoded.slice(0, 3) } },
+      { method: 'item/agentMessage/delta', params: { itemId, delta: encoded.slice(3, -2) } },
+      { method: 'item/agentMessage/delta', params: { itemId, delta: encoded.slice(-2) + ' after' } },
+      { method: 'item/completed', params: { item: { type: 'agentMessage', id: itemId, text: `before ${encoded} after` } } },
+      { method: 'turn/completed', params: { turn: { id: 'turn-a', status: 'completed' } } },
+    ]), credential);
+    expect(ui.flatMap((event) => event.type === 'item.delta' ? [event.delta] : []).join('')).toBe('before [REDACTED] after');
+    expect(events).toContainEqual({ type: 'text', text: 'before [REDACTED] after' });
+    expect(result.text).toBe('before [REDACTED] after');
+  });
+
+  it('keeps the Codex resume handle and public references distinct with a short key', async () => {
+    const threadId = 'thread-qqq-one';
+    const item1 = 'x-qqq-qq';
+    const item2 = 'x-qq-qqq';
+    const stub = codexStub(threadId, [
+      { method: 'item/started', params: { item: { type: 'commandExecution', id: item1, command: 'list' } } },
+      { method: 'item/started', params: { item: { type: 'commandExecution', id: item2, command: 'list' } } },
+      { method: 'item/commandExecution/outputDelta', params: { itemId: item1, delta: 'ready ' } },
+      { method: 'item/completed', params: { item: { type: 'commandExecution', id: item1, command: 'list' } } },
+      { method: 'turn/completed', params: { turn: { id: 'turn-a', status: 'completed' } } },
+    ]);
+    const first = await replay('codex', stub, 'qq');
+    expect(first.onResumeSession).toHaveBeenCalledExactlyOnceWith({ sessionId: threadId });
+    const publicId = first.events.find((event) => event.type === 'session')?.sessionId;
+    expect(publicId).toBeTruthy();
+    expect(publicId).not.toContain('qq');
+    expect(first.result.sessionId).toBe(publicId);
+    expect(first.ui).toContainEqual(expect.objectContaining({ type: 'session.started', sessionId: publicId }));
+    const ids = first.ui.flatMap((event) => event.type === 'item.started' ? [event.item.id] : []);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids.every((id) => !id.includes('qq'))).toBe(true);
+    expect(first.ui).toContainEqual(expect.objectContaining({ type: 'item.delta', itemId: ids[0] }));
+    expect(first.ui).toContainEqual(expect.objectContaining({ type: 'item.completed', item: expect.objectContaining({ id: ids[0] }) }));
+    expect(first.events).toContainEqual(expect.objectContaining({ type: 'tool-call', id: ids[0] }));
+    expect(first.events).toContainEqual(expect.objectContaining({ type: 'tool-result', toolCallId: ids[0] }));
+    const handle = first.onResumeSession.mock.calls[0]![0];
+    const second = await replay('codex', stub, 'qq', handle.sessionId);
+    expect(second.onResumeSession).toHaveBeenCalledExactlyOnceWith(handle);
+    expect(second.result.sessionId).toBe(publicId);
+  });
+});

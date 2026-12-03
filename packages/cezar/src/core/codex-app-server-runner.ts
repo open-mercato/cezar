@@ -22,6 +22,7 @@ import {
   DEFAULT_RUN_TIMEOUT_MS,
   KILL_GRACE_MS,
 } from './claude-cli-runner.ts';
+import type { UiAskRequestedEvent } from './ui-events.ts';
 import { ASK_MAX_QUESTIONS, parseAskRequest, type AskQuestion } from './ask.ts';
 import { readNdjson } from './ndjson.ts';
 import { skippedServersNote, toCodexConfigOverrides } from './private-mcp.ts';
@@ -142,6 +143,7 @@ export class CodexAppServerRunner implements AgentRunner {
 interface PendingUserInput {
   readonly rpcId: number | string;
   readonly questions: AskQuestion[];
+  readonly publishedQuestions: UiAskRequestedEvent['questions'];
 }
 
 /** One live `codex app-server` process driving a single thread. */
@@ -294,7 +296,7 @@ class CodexSession implements AgentSession {
             if (this.isForeignTurnLifecycle(msg)) continue;
             // The thread RPC result supplies the model and identifies the main thread.
             // Its notification can arrive first, so bootstrap alone publishes the session.
-            if (msg.method !== 'thread/started') this.emitUi((state) => mapCodexNotification(msg, state, opts.stringifyToolPayload));
+            if (msg.method !== 'thread/started') this.emitUi((state) => mapCodexNotification(msg, state, spec.publication));
             this.dispatch(msg);
           }
         };
@@ -396,7 +398,7 @@ class CodexSession implements AgentSession {
     if (this.pendingUserInput) {
       const pending = this.pendingUserInput;
       this.pendingUserInput = undefined;
-      this.rpc.respond({ id: pending.rpcId, result: { answers: userInputAnswers(pending.questions, text) } });
+      this.rpc.respond({ id: pending.rpcId, result: { answers: userInputAnswers(pending.questions, text, pending.publishedQuestions) } });
       return true;
     }
     // Wait for the thread to exist, then steer the live turn or start a new one.
@@ -547,9 +549,10 @@ class CodexSession implements AgentSession {
     }
     if (!this.stdinOpen) throw new Error('codex: startup was interrupted');
     if (this.threadId) {
-      this.emit({ type: 'session', sessionId: this.threadId });
-      const threadId = this.threadId;
-      this.emitUi((state) => codexSessionStarted(threadId, state, model));
+      const sessionId = this.threadId;
+      this.opts.onResumeSession?.({ sessionId });
+      this.emit({ type: 'session', sessionId });
+      this.emitUi((state) => codexSessionStarted(sessionId, state, model));
     }
 
     // Native developerInstructions replaces config guidance and stays stale on resume/fork.
@@ -705,8 +708,10 @@ class CodexSession implements AgentSession {
     if (this.pendingUserInput) this.rejectPendingUserInput('superseded by a newer requestUserInput');
     // A native ask IS the user owning the next action, whatever happened before it (#955).
     this.compactionEndedTurn = false;
-    this.pendingUserInput = { rpcId, questions };
-    this.opts.onUiEvent?.({ type: 'ask.requested', requestId: `codex-${String(rpcId)}`, questions });
+    const event: UiAskRequestedEvent = { type: 'ask.requested', requestId: `codex-${String(rpcId)}`, questions };
+    const published = this.spec.publication?.redactEvent(event) ?? event;
+    this.pendingUserInput = { rpcId, questions, publishedQuestions: published.questions };
+    this.opts.onUiEvent?.(published);
   }
 
   private rejectPendingUserInput(message: string): void {
@@ -792,7 +797,7 @@ class CodexSession implements AgentSession {
           this.emit({
             type: 'tool-result',
             toolCallId: id,
-            result: (this.opts.stringifyToolPayload ?? stringifyToolPayload)(item),
+            result: stringifyToolPayload(item, this.spec.publication),
             isError: /error|failed/i.test(stringField(item, 'status') ?? ''),
           });
         }
@@ -910,22 +915,27 @@ function codexAskQuestions(value: unknown): AskQuestion[] | null {
 
 /** Read the ask card's `Header: answer` lines back into Codex's per-question answers. Only a
  *  multi-select answer is a comma list — a single-select one may be the user's own text, and
- *  "Use X, but only for Y" is one answer, not two. */
-export function userInputAnswers(questions: AskQuestion[], text: string): Record<string, { answers: string[] }> {
+ *  "Use X, but only for Y" is one answer, not two. Match the displayed card
+ *  but send the backend's original question IDs and option values. */
+export function userInputAnswers(
+  questions: AskQuestion[],
+  text: string,
+  publishedQuestions: UiAskRequestedEvent['questions'] = questions,
+): Record<string, { answers: string[] }> {
   const lines = text.split(/\r?\n/);
-  const hasStructuredAnswer = questions.some((question) => lines.some((line) => line.startsWith(`${question.header}:`)));
+  const hasStructuredAnswer = publishedQuestions.some((question) => lines.some((line) => line.startsWith(`${question.header}:`)));
   const answers: Record<string, { answers: string[] }> = {};
   for (const [index, question] of questions.entries()) {
-    const prefix = `${question.header}:`;
+    const published = publishedQuestions[index] ?? question;
+    const prefix = `${published.header}:`;
     const matching = lines.find((line) => line.startsWith(prefix));
     const raw = matching?.slice(prefix.length).trim() ?? (!hasStructuredAnswer && index === 0 ? text.trim() : '');
+    const selected = raw === '' ? [] : question.multiSelect ? raw.split(',').map((answer) => answer.trim()).filter(Boolean) : [raw];
     answers[question.id ?? String(index)] = {
-      answers:
-        raw === ''
-          ? []
-          : question.multiSelect === true
-            ? raw.split(',').map((answer) => answer.trim()).filter(Boolean)
-            : [raw],
+      answers: selected.map((answer) => {
+        const optionIndex = published.options.findIndex((option) => option.label === answer);
+        return question.options[optionIndex]?.label ?? answer;
+      }),
     };
   }
   return answers;
