@@ -141,15 +141,19 @@ describe('API-key vault lifecycle', () => {
     expect(env).toEqual({ [ENDPOINT_STATE]: 'signed-out' });
   });
 
-  it('reads and launches a bound credential when the vault directory is read-only', async () => {
+  it.each(['bound', 'legacy'] as const)('reads and launches a %s credential when the vault directory is read-only', async (format) => {
     const current = {
       ...account(), provider: 'codex' as const, addedAt: '2026-11-29T12:00:00Z',
-      apiKeyIncarnation: '5eb4a489-0fde-4916-9791-ecf20f493511',
+      ...(format === 'bound' ? { apiKeyIncarnation: '5eb4a489-0fde-4916-9791-ecf20f493511' } : {}),
     };
     await mergeWriteAgentAccounts((store) => {
       store.accounts.push({ ...current, configDir: path, label: 'Work', apiKeyAccount: true });
     });
     await keyVault.saveApiKeyAccount(current, { endpoint, key }, { ...created, models: [model] });
+    if (format === 'legacy') {
+      const { accountIncarnation: _accountIncarnation, ...legacy } = JSON.parse(await record());
+      await writeFile(recordFile(), JSON.stringify(legacy));
+    }
     const lock = vi.spyOn(lockfile, 'lock').mockRejectedValue(Object.assign(new Error('Read-only vault'), { code: 'EROFS' }));
     await expect(keyVault.apiKeyAccountInfo(current)).resolves.toMatchObject({ endpoint, state: 'connected' });
     const env: Record<string, string> = {};
@@ -277,6 +281,20 @@ describe('API-key vault lifecycle', () => {
     await keyVault.applyEndpointAuth(account('claude'), env);
     expect(env).toEqual(launch);
     expect(send.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+  });
+
+  it.each([401, 403, 402])('keeps a working key connected when a free catalog refresh returns HTTP %s', async (status) => {
+    await seed();
+    const before = await record();
+    const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status }));
+    vi.stubGlobal('fetch', send);
+
+    await expect(keyVault.recheckApiKeyAccount(account())).resolves.toBe(status === 402 ? 'no-credit' : 'invalid-key');
+    expect(await record()).toBe(before);
+    expect(send.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+    const env: Record<string, string> = {};
+    await keyVault.applyEndpointAuth(account(), env);
+    expect(env[ENDPOINT_KEY]).toBe(key);
   });
 
   it('does not drop a credit hold when a late session also reports an auth failure', async () => {

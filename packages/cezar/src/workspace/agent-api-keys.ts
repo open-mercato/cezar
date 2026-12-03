@@ -141,7 +141,6 @@ const observationRevision = (record: KeyRecord) => record.observationRevision ??
 const endpointFingerprint = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
 const accountIncarnation = (account: AccountIdentity) => account.apiKeyIncarnation ?? account.addedAt;
 
-/** Legacy records need the vault lock while checking the registry and reading the record. */
 async function isCurrentKeyAccount(account: AccountIdentity): Promise<boolean> {
   if (accountIncarnation(account) === undefined) return true;
   const { loadAgentAccounts } = await import('./agent-accounts.ts');
@@ -155,22 +154,18 @@ async function isCurrentKeyAccount(account: AccountIdentity): Promise<boolean> {
 async function boundRecord(account: AccountIdentity): Promise<KeyRecord | undefined> {
   const record = await readRecord(account.provider, account.id);
   if (!record) return undefined;
-  // Only a legacy registry row may use a legacy record opened under the same vault lock.
+  // Only legacy registry rows can read legacy records. Every new enrollment
+  // has an incarnation on both sides, including before the registry write.
   if (record.accountIncarnation === undefined) return account.apiKeyIncarnation === undefined ? record : undefined;
   return record.accountIncarnation === accountIncarnation(account) ? record : undefined;
 }
 
 async function readProfileRecord(account: AccountIdentity): Promise<KeyRecord | undefined> {
   try {
-    const record = await readRecord(account.provider, account.id);
-    if (!record) return undefined;
-    // A bound, atomically written record can be matched against the registry without writing a lock.
-    if (record.accountIncarnation !== undefined) {
-      if (record.accountIncarnation === accountIncarnation(account) && await isCurrentKeyAccount(account)) return record;
-      return undefined;
-    }
-    if (account.apiKeyIncarnation !== undefined) return undefined;
-    return await withAccountLock(account, async () => await isCurrentKeyAccount(account) ? boundRecord(account) : undefined);
+    // Open the immutable record snapshot first, then confirm the account is still
+    // current. A replacement's record cannot match a stale row. Reads need no lock.
+    const record = await boundRecord(account);
+    if (record && await isCurrentKeyAccount(account)) return record;
   } catch {
     return undefined;
   }
@@ -321,21 +316,22 @@ export async function recheckApiKeyAccount(
   });
   if ('problem' in snapshot) return snapshot.problem;
   const { previous, key, model } = snapshot;
-  const checked = key ? await checkApiKeyEndpoint(account.provider, {
+  if (!key) return 'check-failed';
+  const checked = await checkApiKeyEndpoint(account.provider, {
     endpoint: previous.endpoint, key, allowInference: input?.allowInference === true, ...(model ? { model } : {}),
-  }, fetch, { preferredAuth: previous.auth, inference: input ? 'required' : 'disabled' }) : { problem: 'invalid-key' as const };
+  }, fetch, { preferredAuth: previous.auth, inference: input ? 'required' : 'disabled' });
   return withAccountLock(account, async (path) => {
     if (!await isCurrentKeyAccount(account)) return 'check-failed';
     const current = await boundRecord(account);
     if (!current || observationRevision(current) !== observationRevision(previous) || current.state !== previous.state) return 'check-failed';
     if ('problem' in checked) {
-      if (current.state === 'connected') {
+      // A catalog can reject a key that still works for inference.
+      if (input && current.state === 'connected') {
         if (checked.problem === 'invalid-key') await writeRecord(path, { ...current, state: 'key-rejected' });
         if (checked.problem === 'no-credit') await writeRecord(path, { ...current, state: 'no-credit' });
       }
       return checked.problem;
     }
-    if (!key) return 'invalid-key';
     const listed = modelsWithoutKey(checked.models, key);
     const cached = modelsWithoutKey(current.models, key);
     const models = 'state' in checked ? mergeModels(cached, listed) : listed.length ? listed : cached;
