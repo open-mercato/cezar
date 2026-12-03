@@ -52,7 +52,7 @@ const splitQuestion = (action: { runId?: string | undefined; title: string }) =>
   action.runId ? `Move “${action.title}” out of this goal?` : 'Where should this go?'
 
 /** The quiet line where a question was asked; its choices sit in the reply line (prototype `msgHTML` `dec`). */
-export function AskedLine({ decision }: { decision: Decision }) {
+export function AskedLine({ decision, held = false }: { decision: Decision; held?: boolean }) {
   const what = decision.kind === 'assistant'
     ? decision.ask?.questions[0]?.question ?? 'A question'
     : decision.action.type === 'merge-pr'
@@ -61,7 +61,7 @@ export function AskedLine({ decision }: { decision: Decision }) {
         : decision.action.type === 'handoff' ? handoffQuestion(decision.action) : actionTitle(decision.action)
   return (
     <p data-slot="goal-asked" data-decision={decision.id} id={`decision-${decision.id}`} className="text-center text-meta text-muted-foreground">
-      Asked you: <b className="font-semibold text-foreground"><ManagerReferenceText text={what} /></b> · in the reply box
+      Asked you: <b className="font-semibold text-foreground"><ManagerReferenceText text={what} /></b> · {held ? 'waits until you send your draft' : 'in the reply box'}
     </p>
   )
 }

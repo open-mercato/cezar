@@ -296,7 +296,7 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     expect(card()).toBeNull()
     expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
     // The stream still says it was asked.
-    expect(document.querySelector('[data-slot="goal-asked"][data-decision="q1"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-asked"][data-decision="q1"]')?.textContent).toContain('waits until you send your draft')
   })
 
   it('shows the card once the reply is sent', () => {
