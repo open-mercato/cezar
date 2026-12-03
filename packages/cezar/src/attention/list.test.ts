@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ManagerMessage, QuestionItem } from '@open-mercato/cezar-contract';
+import { attentionResponseSchema, type Goal, type ManagerMessage, type QuestionItem } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount, type AttentionSources, type PrEnd } from './list.ts';
 
@@ -35,6 +35,49 @@ const sources = (patch: Partial<AttentionSources> = {}): AttentionSources => ({
 });
 
 describe('buildAttentionList', () => {
+  it('keeps goal locations on the wire for linked asks, merge and move approvals', () => {
+    const first = { id: 'release', taskRefs: [{ projectId: 'app', runId: 'ship', linkedAt: ago(60) }] };
+    const other = { id: 'docs', taskRefs: [{ projectId: 'docs', runId: 'edit', linkedAt: ago(60) }] };
+    const response = buildAttentionList(sources({
+      projects: [
+        { id: 'app', runs: [run('ship', { status: 'done', pullRequestUrl: 'https://github.com/x/app/pull/12' })] },
+        { id: 'docs', runs: [run('edit', { status: 'done', pullRequestUrl: 'https://github.com/x/docs/pull/12' })] },
+      ],
+      goals: (managerId) => managerId === 'mgr' ? [other, first] as Goal[] : [],
+      questions: [
+        question('m:mgr:run-ask', { cardId: 'replaceable', about: [{ task: 'app/ship' }] }),
+        question('m:mgr:workspace-ask'),
+        question('m:mgr:ambiguous-pr', { about: [{ pr: 12 }] }),
+        question('m:another:unowned', { source: { kind: 'manager', managerId: 'another', name: 'Another manager' }, about: [{ task: 'app/ship' }] }),
+      ],
+      approvals: [
+        { managerId: 'mgr', title: 'Merge app', message: action('merge-app') },
+        { managerId: 'mgr', title: 'Move a task', message: { ...action('move'), action: { type: 'split', goalId: 'docs', targetGoalId: 'release', title: 'Move', projectId: 'docs', runId: 'edit' } } },
+        { managerId: 'mgr', title: 'Add a job', message: { ...action('job'), action: { type: 'add-job', name: 'Brief', everyMinutes: 30, prompt: 'Summarize' } } },
+      ],
+    }));
+    const items = attentionResponseSchema.parse(response).items;
+    expect(Object.fromEntries(items.map((item) => [item.actionId ?? item.questionKey, item.goalId]))).toEqual({
+      'm:mgr:run-ask': 'release',
+      'm:mgr:workspace-ask': undefined,
+      'm:mgr:ambiguous-pr': undefined,
+      'm:another:unowned': undefined,
+      'merge-app': 'release',
+      move: 'docs',
+      job: undefined,
+    });
+    expect(response.counts).toMatchObject({ total: 7, question: 4, approval: 3 });
+  });
+
+  it('uses a unique declared PR when no linked task is named', () => {
+    const response = buildAttentionList(sources({
+      projects: [{ id: 'app', runs: [run('ship', { status: 'done', markerRefs: { pr: 12 } })] }],
+      goals: () => [{ id: 'release', taskRefs: [{ projectId: 'app', runId: 'ship', linkedAt: ago(60) }] }] as Goal[],
+      questions: [question('m:mgr:pr-ask', { about: [{ pr: 12 }] })],
+    }));
+    expect(response.items[0]?.goalId).toBe('release');
+  });
+
   it('lists every kind, each with the manager or project it belongs to', () => {
     const list = buildAttentionList(sources({
       questions: [question('m:mgr:q1')],
