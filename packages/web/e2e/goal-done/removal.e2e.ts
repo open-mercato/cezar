@@ -6,7 +6,7 @@ test('only explicit confirmation requests removal and keeps the open and Done ro
   await app.open('/ws/fixture/goals/checkout?removal')
   const phone = await browser.evaluate(() => innerWidth < 768)
   const openSidebar = async () => {
-    if (phone) await screen.getByRole('button', /^Tasks/).tap()
+    if (phone) await screen.getByRole('button', 'Checklist').tap()
   }
   const writes = () => browser.evaluate(() => document.documentElement.dataset.goalWrites ?? '0')
   await openSidebar()

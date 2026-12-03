@@ -42,6 +42,11 @@ export function phoneQuestions(
   }
 
   const byKey = new Map(attention.map((item) => [item.questionKey ?? item.key, item]))
+  const unavailableQuestion = (key: string) => {
+    const reason = byKey.get(key)?.settled?.why
+    // Older is a triage category. It leaves the original question open for an answer.
+    return hidden.has(`question:${key}`) || (reason !== undefined && reason !== 'quiet')
+  }
   const askedAt = new Map(open?.map((item) => [item.key, item.askedAt]))
   const closedKeys = new Set(closed.flatMap((item) => [item.key, ...(item.linked ? [item.linked.key] : [])]))
   const cards = new Map<string, PhoneQuestion>()
@@ -68,12 +73,12 @@ export function phoneQuestions(
     if (!hidden.has(key) && !byKey.get(key)?.settled) decision(key, messageId, goalId)
   }
   for (const item of attention) {
-    if (item.settled || item.managerId !== workspace.id || item.kind !== 'approval' || !item.actionId) continue
+    if (item.settled || hidden.has(item.key) || item.managerId !== workspace.id || item.kind !== 'approval' || !item.actionId) continue
     decision(item.key, item.actionId, projections.get(item.actionId) ?? item.goalId)
   }
   if (open !== undefined) {
     for (const item of open) {
-      if (item.closed || item.stale || byKey.get(item.key)?.settled || (item.linked && byKey.get(item.linked.key)?.settled)) continue
+      if (item.closed || item.stale || unavailableQuestion(item.key) || (item.linked && unavailableQuestion(item.linked.key))) continue
       const source = parseQuestionKey(item.key)
       const keepsReceipt = isReviewPreview(item.preview)
       const relay = item.linked && parseQuestionKey(item.linked.key)
@@ -91,7 +96,7 @@ export function phoneQuestions(
   } else {
     // Older or transiently unavailable inbox reads still have exact attention targets.
     for (const item of attention) {
-      if (item.kind !== 'question' || item.settled || !item.questionKey || closedKeys.has(item.questionKey)) continue
+      if (item.kind !== 'question' || !item.questionKey || closedKeys.has(item.questionKey) || unavailableQuestion(item.questionKey)) continue
       const source = parseQuestionKey(item.questionKey)
       if (source?.kind === 'manager' && source.managerId === workspace.id) {
         decision(item.questionKey, source.messageId, projections.get(source.messageId) ?? item.goalId, true)
@@ -102,7 +107,7 @@ export function phoneQuestions(
       const direct = goal?.attention?.decisions.find((card) => card.messageId === messageId)
       if (!direct || direct.kind !== 'question') continue
       const key = questionKey({ kind: 'manager', managerId: workspace.id, messageId })
-      if (!closedKeys.has(key) && !byKey.get(key)?.settled) decision(key, messageId, goalId, true)
+      if (!closedKeys.has(key) && !unavailableQuestion(key)) decision(key, messageId, goalId, true)
     }
   }
 
@@ -120,7 +125,7 @@ export function phoneGoals(goals: readonly GoalSummary[], cards: readonly PhoneQ
   return goals.flatMap((goal) => {
     if (goal.status === 'done') return []
     const { checklist } = goal
-    const left = (checklist?.mine?.filter((item) => !item.done).length ?? 0)
+    const left = (checklist?.mine?.filter((item) => !item.done && !checklist.dismissed?.[item.id]).length ?? 0)
       + (checklist?.gaps?.filter((gap) => !checklist.ticked?.[`gap:${gap.id}`] && !checklist.dismissed?.[`gap:${gap.id}`]).length ?? 0)
       + (goal.routineItems?.filter((item) => item.state !== 'done' && !checklist?.ticked?.[item.id]).length ?? 0)
     const working = goal.activeTaskCount > 0 || goal.waitingTaskCount > 0
@@ -129,7 +134,6 @@ export function phoneGoals(goals: readonly GoalSummary[], cards: readonly PhoneQ
       ? [{ goal, left, working, hasQuestion }]
       : []
   }).sort((a, b) => Number(b.hasQuestion) - Number(a.hasQuestion)
-    || Number(b.working || b.left > 0) - Number(a.working || a.left > 0)
     || b.goal.updatedAt.localeCompare(a.goal.updatedAt)).slice(0, all ? undefined : 5)
 }
 
@@ -142,8 +146,7 @@ export function usePhoneQuestions(workspace: ManagerSummary) {
   const items = attention.data?.items ?? []
   const hidden = new Set(attention.data?.overrides.filter((override) => override.mode === 'dismiss'
     && (!override.until || Date.parse(override.until) > Date.now())).map((override) => override.key))
-  const open = questions.data ? visibleOpen(questions.data, dismissals).filter((item) => !hidden.has(`question:${item.key}`)
-    && (!item.linked || !hidden.has(`question:${item.linked.key}`))) : undefined
+  const open = questions.data ? visibleOpen(questions.data, dismissals) : undefined
   return {
     goals: goals.data?.goals ?? [],
     cards: goals.isPending || (enabled && questions.isPending && !questions.isError) ? [] : phoneQuestions(workspace, goals.data?.goals ?? [], items, open, questions.data?.closed, hidden),

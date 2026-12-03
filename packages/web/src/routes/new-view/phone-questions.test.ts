@@ -44,14 +44,23 @@ describe('phone Questions', () => {
     const other = { ...question('other'), key: 'm:other:other' }
     expect(phoneQuestions(workspace, [], [settled], [question('settled'), closedRelay, other])).toEqual([])
   })
+
+  it('keeps quiet but open questions and excludes dismissed cards from exact fallback targets', () => {
+    const quiet = { ...ambient('question'), questionKey: 'm:m:quiet', settled: { why: 'quiet' as const, detail: 'Older question' } }
+    const approval = { ...ambient('approval'), key: 'approval:m:action', actionId: 'action' }
+    const dismissed = new Set([approval.key])
+    const hrefs = (open?: QuestionItem[]) => phoneQuestions(workspace, [], [quiet, approval], open, [], dismissed).map((card) => card.href)
+    expect(hrefs([{ ...question('quiet'), older: true }])).toEqual(['/ws/m/chat#decision-quiet'])
+    expect(hrefs()).toEqual(['/ws/m/chat#decision-quiet'])
+  })
 })
 
 describe('phone home goals', () => {
-  it('puts questions first, then open work, then recent activity, and omits old empty and done goals', () => {
+  it('puts questions first, then sorts by activity, including older work that remains open', () => {
     const current = [goal('recent'), goal('open-work', { updatedAt: '2025-01-01', checklist: { gaps: [{ id: 'proof', title: 'Proof' }] } }),
       goal('question', { updatedAt: '2025-01-01' }), goal('old', { updatedAt: '2025-01-01' }), goal('done', { status: 'done' })]
     expect(phoneGoals(current, [{ id: 'ask', href: '/x', goalId: 'question' }], Date.parse(at)).map(({ goal }) => goal.id))
-      .toEqual(['question', 'open-work', 'recent'])
+      .toEqual(['question', 'recent', 'open-work'])
     expect(phoneGoals(current, [], Date.parse(at), true).map(({ goal }) => goal.id)).toContain('old')
   })
 })

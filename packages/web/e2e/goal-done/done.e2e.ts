@@ -10,11 +10,11 @@ test('Done shares task rows and restores chat through both kinds of Back, its to
   await app.open(goal)
   const phone = await browser.evaluate(() => innerWidth < 768)
   const transcript = screen.getByRole('region', 'Conversation about Ship checkout')
-  const tasks = screen.getByRole('button', /^Tasks/)
+  const checklist = screen.getByRole('button', 'Checklist')
   const toggle = screen.getByRole('button', 'Done (3)')
   const heading = screen.getByRole('heading', 'Done checklist items')
   const openDone = async () => {
-    if (phone) await tasks.tap()
+    if (phone) await checklist.tap()
     await toggle.tap()
     await expect(browser).toHaveURL(done)
     await expect(heading).toBeVisible()

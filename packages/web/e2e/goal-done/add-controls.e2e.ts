@@ -6,7 +6,7 @@ for (const state of ['populated', 'empty']) {
     await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
     await app.open(`/ws/fixture/goals/checkout?checklist=${state}`)
     const { width, height } = await browser.evaluate(() => ({ width: innerWidth, height: innerHeight }))
-    if (width < 768) await screen.getByRole('button', /^Tasks/).tap()
+    if (width < 768) await screen.getByRole('button', 'Checklist').tap()
 
     const checklist = screen.getByRole('region', /TODO Checklist/)
     if (state === 'empty') {

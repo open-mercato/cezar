@@ -3,13 +3,14 @@ import { ChevronLeftIcon, ChevronRightIcon, EllipsisIcon, PlusIcon } from 'lucid
 import { createContext, Suspense, useContext, useEffect, useRef, useState, type ContextType } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
+import { openCommandPalette } from '@/components/command-palette'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
 
 import { briefRoute } from './cold-routes'
 import { useQuestionCursor } from './goal/question-nav'
-import { doneGoalsPath, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, workspacePath, workspaceSettingsPath } from './paths'
+import { doneGoalsPath, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
 import { useSwitchView } from './view-preference'
 
@@ -34,7 +35,12 @@ function WorkspaceMenu({ active, all }: NonNullable<ContextType<typeof PhoneWork
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="max-h-[65dvh] w-56 overflow-y-auto [&_[role=menuitem]]:min-h-11">
         <DropdownMenuItem asChild><Link to={NEW_VIEW_TASKS}>All tasks</Link></DropdownMenuItem>
-        {active ? <DropdownMenuItem asChild><Link to={doneGoalsPath(active.id)}>Done goals</Link></DropdownMenuItem> : null}
+        {active ? <>
+          <DropdownMenuItem asChild><Link to={doneGoalsPath(active.id)}>Done goals</Link></DropdownMenuItem>
+          <DropdownMenuItem asChild><Link to={workspaceChatPath(active.id)}>Workspace chat</Link></DropdownMenuItem>
+          <DropdownMenuItem asChild><Link to={routinesPath(active.id)}>Routines</Link></DropdownMenuItem>
+        </> : null}
+        <DropdownMenuItem onSelect={() => openCommandPalette()}>Search everything</DropdownMenuItem>
         <DropdownMenuItem asChild><Link to={active ? workspaceSettingsPath(active.id) : '/settings/global'}>Settings</Link></DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Switch workspace</DropdownMenuLabel>

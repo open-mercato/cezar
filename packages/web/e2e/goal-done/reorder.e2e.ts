@@ -9,10 +9,15 @@ test('the left grip reorders TODO rows with mouse and keyboard', async ({ app, s
   await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
   await app.open('/ws/fixture/goals/checkout?reorder')
   const phone = await browser.evaluate(() => innerWidth < 768)
-  if (phone) await screen.getByRole('button', /^Tasks/).tap()
+  if (phone) await screen.getByRole('button', 'Checklist').tap()
 
   const handle = screen.getByRole('button', `Reorder ${first}`)
   await expect(handle).toBeVisible()
+  if (phone) await browser.evaluate(async () => {
+    const sheet = document.querySelector('[data-slot="sheet-content"]')
+    await Promise.all(sheet?.getAnimations().map((animation) => animation.finished.catch(() => {})) ?? [])
+    return true
+  })
   const order = () => browser.evaluate(() => [...document.querySelectorAll('[data-slot="whats-left-open"] [data-slot="checklist-item-expand"]')].map((node) => node.textContent))
   expect(await order()).toEqual([first, second, third])
   const geometry = await browser.evaluate(() => {
@@ -72,7 +77,7 @@ test('the left grip reorders TODO rows with mouse and keyboard', async ({ app, s
 test('checklist status is read-only and the title still opens its preview', async ({ app, screen, browser }) => {
   await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
   await app.open('/ws/fixture/goals/checkout?reorder')
-  if (await browser.evaluate(() => innerWidth < 768)) await screen.getByRole('button', /^Tasks/).tap()
+  if (await browser.evaluate(() => innerWidth < 768)) await screen.getByRole('button', 'Checklist').tap()
 
   const checklist = screen.getByRole('region', /TODO Checklist/)
   const indicator = checklist.getByRole('image', 'Open')
