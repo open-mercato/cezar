@@ -1,8 +1,9 @@
-import { ChevronDownIcon, ExternalLinkIcon, PencilIcon } from 'lucide-react'
-import { type ReactNode, useId, useState } from 'react'
+import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, PencilIcon, RotateCcwIcon } from 'lucide-react'
+import { type ReactNode, useId, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
 import { previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { Diff, type DiffFileChange } from '@/components/diff'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
@@ -18,49 +19,68 @@ export interface PreviewRevise {
   sending: boolean
 }
 
+/** A folded drafts section's one line: "5 comments · 2 important · 3 nits". */
+export function severitySummary(items: readonly { severity?: string | undefined }[]): string {
+  const counts = new Map<string, number>()
+  for (const item of items) {
+    const severity = item.severity?.trim().toLowerCase()
+    if (severity) counts.set(severity, (counts.get(severity) ?? 0) + 1)
+  }
+  const parts = [`${items.length} ${items.length === 1 ? 'comment' : 'comments'}`]
+  for (const [severity, count] of counts) parts.push(`${count} ${count > 1 && !ADJECTIVE.test(severity) ? `${severity}s` : severity}`)
+  return parts.join(' · ')
+}
+
+/** Severities that read as adjectives take no plural ("2 important", but "3 nits"). */
+const ADJECTIVE = /^(important|critical|major|minor|optional|high|medium|low|blocking|pre[-_ ]?existing)$/
+
+/** The drafts section's fold, held by the caller so a remount or a new version keeps it. */
+export interface PreviewFold {
+  open: boolean
+  onToggle: () => void
+}
+
 /**
  * What a publishing question would publish, shown before the user picks: the review's one-line
  * finding, the recommended state and why, the exact body, and each draft item with file:line, its
  * text, severity and the hunk it sits on. Items are kept by default; a skipped one is left out of
  * the answer's `Post items:` line, so only the kept subset is posted.
  *
- * `collapsible` (a phone): the drafts fold under the question behind "Show N drafts", the kept
- * count stays in sight, and the ticks live with the caller so folding never resets them.
+ * `fold` (a publishing card): the whole drafts section folds to one line with the severity counts;
+ * the ticks live with the caller so folding never resets them.
  */
-export function AskPreview({ preview, kept, onToggle, disabled, collapsible = false, revise, header }: {
+export function AskPreview({ preview, kept, onToggle, disabled, fold, revise, header }: {
   preview: QuestionPreview
   kept: ReadonlySet<string>
   onToggle: (id: string) => void
   disabled: boolean
-  collapsible?: boolean
+  fold?: PreviewFold | undefined
   /** Revise single drafts or the whole set (a publishing card whose drafting task can be asked). */
   revise?: PreviewRevise | undefined
   /** Sits under the title: the "v1 · v2" switch, the Revising… line. */
   header?: ReactNode
 }) {
-  const [open, setOpen] = useState(false)
   const ids = previewItemIds(preview)
   const items = preview.items ?? []
   const keptCount = ids.filter((id) => kept.has(id)).length
-  const disclosure = collapsible ? (
-    <button
-      type="button"
-      data-slot="ask-preview-toggle"
-      aria-expanded={open}
-      onClick={() => setOpen((value) => !value)}
-      className="flex w-full items-center gap-2 text-left text-label pointer-coarse:min-h-11"
-    >
-      <ChevronDownIcon aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} />
-      <span className="font-semibold text-foreground">
-        {open ? 'Hide drafts' : items.length > 0 ? `Show ${items.length} ${items.length === 1 ? 'draft' : 'drafts'}` : 'Show the draft'}
-      </span>
-      {items.length > 0 ? <span data-slot="ask-preview-kept" className="ml-auto shrink-0 text-soft-foreground">{keptCount} of {items.length} kept</span> : null}
-    </button>
-  ) : null
-  if (collapsible && !open) {
+  const count = items.length > 0
+    ? keptCount === items.length ? `${items.length} ${items.length === 1 ? 'comment' : 'comments'}` : `${keptCount} of ${items.length} comments kept`
+    : undefined
+  if (fold && !fold.open) {
     return (
-      <section data-slot="ask-preview" data-collapsed="true" aria-label="What would be posted" className="mt-3 rounded-md border border-border bg-card px-3 py-1.5">
-        {disclosure}
+      <section data-slot="ask-preview" data-collapsed="true" aria-label="What would be posted" className="rounded-md border border-border bg-card text-label">
+        <button
+          type="button"
+          data-slot="ask-preview-fold"
+          aria-expanded={false}
+          onClick={fold.onToggle}
+          className="flex w-full items-center gap-2 px-3 py-2 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+        >
+          <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="shrink-0 font-semibold text-foreground">What would be posted</span>
+          <span data-slot="ask-preview-fold-summary" className="min-w-0 truncate text-soft-foreground">{items.length > 0 ? severitySummary(items) : 'the draft'}</span>
+          {items.length > 0 && keptCount < items.length ? <span data-slot="ask-preview-kept" className="ml-auto shrink-0 text-soft-foreground">{keptCount} of {items.length} kept</span> : null}
+        </button>
       </section>
     )
   }
@@ -71,14 +91,26 @@ export function AskPreview({ preview, kept, onToggle, disabled, collapsible = fa
     ...(preview.links ?? []).map((link) => ({ label: link.label, href: link.url, external: true })),
   ]
   return (
-    <section data-slot="ask-preview" data-collapsed={collapsible ? 'false' : undefined} aria-label="What would be posted" className={cn('flex flex-col gap-2 rounded-md border border-border bg-card px-3 py-2.5 text-label', collapsible ? 'mt-3 pt-1.5' : 'mb-3')}>
-      {disclosure}
-      <p className="flex flex-wrap items-baseline gap-x-2 text-soft-foreground">
-        <span className="font-semibold text-foreground">What would be posted</span>
-        {items.length > 0 ? (
-          <span data-slot="ask-preview-count">{keptCount === items.length ? `${items.length} ${items.length === 1 ? 'comment' : 'comments'}` : `${keptCount} of ${items.length} comments kept`}</span>
-        ) : null}
-      </p>
+    <section data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex flex-col gap-2 rounded-md border border-border bg-card px-3 py-2.5 text-label', !fold && 'mb-3')}>
+      {fold ? (
+        <button
+          type="button"
+          data-slot="ask-preview-fold"
+          aria-expanded={true}
+          onClick={fold.onToggle}
+          className="-mx-1.5 flex items-center gap-2 rounded px-1.5 py-0.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+        >
+          <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="font-semibold text-foreground">What would be posted</span>
+          {count ? <span data-slot="ask-preview-count" className="text-soft-foreground">{count}</span> : null}
+          <span className="ml-auto shrink-0 text-micro font-medium text-muted-foreground">Fold</span>
+        </button>
+      ) : (
+        <p className="flex flex-wrap items-baseline gap-x-2 text-soft-foreground">
+          <span className="font-semibold text-foreground">What would be posted</span>
+          {count ? <span data-slot="ask-preview-count">{count}</span> : null}
+        </p>
+      )}
       {header}
       {preview.summary ? <p data-slot="ask-preview-summary" className="break-words text-foreground">{preview.summary}</p> : null}
       {preview.recommendation ? (
@@ -130,18 +162,18 @@ function ReviseNote({ id, revise, label, placeholder, slot }: { id: string; revi
   )
 }
 
-/** "Revise all", and the one Send that carries every note at once. */
+/** "Redo drafts" (a note for the whole set), and the one Send that carries every note at once. */
 function ReviseAll({ revise }: { revise: PreviewRevise }) {
   const [open, setOpen] = useState(() => (revise.notes[REVISE_ALL] ?? '') !== '')
   const ready = hasReviseNotes(revise.notes)
   const count = Object.entries(revise.notes).filter(([, note]) => note.trim() !== '').length
   return (
     <div data-slot="ask-preview-revise" className="flex flex-col gap-2">
-      {open ? <ReviseNote id={REVISE_ALL} revise={revise} slot="ask-preview-revise-all-note" label="A revision note for all drafts" placeholder="What should change across all drafts?" /> : null}
+      {open ? <ReviseNote id={REVISE_ALL} revise={revise} slot="ask-preview-revise-all-note" label="A revision note for all drafts" placeholder="What should change across all drafts? The task redoes them." /> : null}
       <div className="flex flex-wrap items-center gap-2">
         {open ? null : (
-          <Button type="button" size="sm" variant="ghost" data-slot="ask-preview-revise-all" className="text-muted-foreground" onClick={() => setOpen(true)}>
-            <PencilIcon aria-hidden="true" />Revise all
+          <Button type="button" size="sm" variant="outline" data-slot="ask-preview-revise-all" onClick={() => setOpen(true)}>
+            <RotateCcwIcon aria-hidden="true" />Redo drafts
           </Button>
         )}
         {ready ? (
@@ -189,7 +221,7 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
             aria-expanded={revising}
             aria-label={`Revise item ${id}`}
             onClick={() => setRevising((value) => !value)}
-            className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-micro font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+            className="ml-auto inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-micro font-medium text-muted-foreground outline-none hover:text-foreground aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
           >
             <PencilIcon aria-hidden="true" className="size-3" />Revise
           </button>
@@ -199,10 +231,31 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
       {item.hunk ? (
         <details data-slot="ask-preview-hunk">
           <summary className="cursor-pointer text-muted-foreground">Diff hunk</summary>
-          <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted px-2 py-1.5 text-micro">{item.hunk}</pre>
+          <HunkDiff hunk={item.hunk} file={item.file} line={item.line} />
         </details>
       ) : null}
       {revise && revising ? <ReviseNote id={id} revise={revise} slot="ask-preview-revise-note" label={`What should change in item ${id}`} placeholder="What should change in this comment?" /> : null}
     </li>
   )
+}
+
+/**
+ * A draft's hunk through the Changes tab's renderer: gutters, green/red rows and syntax colour. A
+ * bare hunk without its `@@` header gets one at the item's line, so the parser keeps every row.
+ */
+function HunkDiff({ hunk, file, line }: { hunk: string; file?: string | undefined; line?: number | undefined }) {
+  const files = useMemo<DiffFileChange[]>(() => [hunkFile(hunk, file, line)], [hunk, file, line])
+  return <Diff files={files} wrap className="mt-1 text-micro [&_[data-slot=diff-totals]]:hidden" />
+}
+
+export function hunkFile(hunk: string, file: string | undefined, line: number | undefined): DiffFileChange {
+  const lines = hunk.replace(/\n+$/, '').split('\n')
+  const body = lines.filter((text) => !/^(diff --git|index |--- |\+\+\+ |@@ )/.test(text))
+  const adds = body.filter((text) => text.startsWith('+')).length
+  const dels = body.filter((text) => text.startsWith('-')).length
+  const start = Math.max(1, line ?? 1)
+  const patch = lines.some((text) => text.startsWith('@@ '))
+    ? hunk
+    : `@@ -${start},${body.length - adds} +${start},${body.length - dels} @@\n${lines.join('\n')}`
+  return { path: file ?? 'diff', status: 'modified', adds, dels, patch }
 }
