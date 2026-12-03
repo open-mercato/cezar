@@ -25,8 +25,9 @@ import type { WorkflowDef } from './types.ts';
  * narrow command never outlives its round.
  * No record: when `npm test` is one vitest or jest command (`$CEZ_TEST_RUNNER`, `npmTestRunner`) and the
  * task's diff base resolves (`$CEZ_DIFF_BASE`, `resolveTaskDiffBase`), the tests related to that diff
- * (`--changed` / `--changedSince`). When none relate (a docs or fixture change), or there is no such
- * mapping, the whole suite, queued behind `cez heavy` so parallel tasks of one repo never run it at
+ * (`--changed` / `--changedSince`). Those follow imports only, so when the diff (committed or not) also
+ * touches a file outside the import graph — a fixture, `.env.example`, a doc a test reads; anything
+ * but JS/TS and stylesheets — or when no test relates, or there is no such mapping, the whole suite, queued behind `cez heavy` so parallel tasks of one repo never run it at
  * once (`heavy-cli.ts`); plain `npm test` when `$CEZ_BIN` cannot load (`heavy --probe`).
  * Sourced in a subshell of the outer `bash -lc`, so profile functions such as nvm are there and the
  * profile is loaded once, never under errexit; `-eo pipefail` then makes a failing line or a failing
@@ -40,8 +41,13 @@ export const RELATED_TESTS_COMMAND =
   'else echo \'No related-tests command recorded in $CEZ_TEST_COMMAND_FILE.\'; ' +
   'full() { echo "$1"; ' +
   'if [ -n "${CEZ_BIN:-}" ] && node "$CEZ_BIN" heavy --probe >/dev/null 2>&1; then node "$CEZ_BIN" heavy test -- "npm test"; else npm test; fi; }; ' +
-  'mb="${CEZ_DIFF_BASE:-}"; r="${CEZ_TEST_RUNNER:-}"; ' +
-  'if [ -n "$mb" ] && { [ "$r" = vitest ] || [ "$r" = jest ]; }; then ' +
+  'mb="${CEZ_DIFF_BASE:-}"; r="${CEZ_TEST_RUNNER:-}"; m=; nc=; ' +
+  'if [ -n "$mb" ] && { [ "$r" = vitest ] || [ "$r" = jest ]; }; then m=1; ' +
+  'nc="$( { git diff --name-only "$mb" -- 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | ' +
+  'grep -vE \'\\.[cm]?[jt]sx?$|\\.(vue|svelte|css|scss|sass|less)$\' | grep -v \'^$\' | head -n 3 | tr \'\\n\' \' \')"; fi; ' +
+  'if [ -n "$m" ] && [ -n "$nc" ]; then ' +
+  'full "The diff since $mb changes files no import graph traces (${nc% }): running the whole suite (npm test)."; ' +
+  'elif [ -n "$m" ]; then ' +
   'if [ "$r" = vitest ]; then echo "Running the tests related to the diff since $mb (vitest --changed)."; set -- --changed "$mb"; ' +
   'else echo "Running the tests related to the diff since $mb (jest --changedSince)."; set -- "--changedSince=$mb"; fi; ' +
   'o="$(mktemp)"; ( set -o pipefail; npm test -- "$@" --passWithNoTests 2>&1 | tee "$o" ); s=$?; ' +

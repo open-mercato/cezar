@@ -86,6 +86,7 @@ describe('built-in related-tests check', () => {
     const repoWith = (test: string) => {
       writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', private: true, scripts: { test } }));
       git('init', '-q', '-b', 'main');
+      git('add', 'package.json');
       git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'base');
       const base = git('rev-parse', 'HEAD');
       git('checkout', '-q', '-b', 'task');
@@ -122,6 +123,31 @@ describe('built-in related-tests check', () => {
       const base = repoWith('echo vitest-run');
       const { code, output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest' });
       expect(code).toBe(0);
+      expect(output).toContain(`vitest-run --changed ${base} --passWithNoTests`);
+      expect(output).not.toContain('whole suite');
+    }, 20_000);
+
+    // A test that reads a fixture or `.env.example` through fs is not in the import graph `--changed` follows.
+    it('runs the whole suite through heavy when the diff also changes a file no import graph traces', async () => {
+      const base = repoWith('echo vitest-run');
+      writeFileSync(join(dir, 'widget.ts'), 'export const widget = 1;\n');
+      git('add', 'widget.ts');
+      git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'code');
+      writeFileSync(join(dir, '.env.example'), 'ACME_FLAG=1\n');
+      const { code, output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest', CEZ_BIN: fakeBin() });
+      expect(code).toBe(0);
+      expect(output).toContain(`The diff since ${base} changes files no import graph traces (.env.example): running the whole suite (npm test).`);
+      expect(output).toContain('HEAVY ["heavy","test","--","npm test"]');
+      expect(output).not.toContain('--changed');
+    }, 20_000);
+
+    it('keeps to the related tests when the diff changes only code, committed or not', async () => {
+      const base = repoWith('echo vitest-run');
+      writeFileSync(join(dir, 'widget.ts'), 'export const widget = 1;\n');
+      git('add', 'widget.ts');
+      git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'code');
+      writeFileSync(join(dir, 'gadget.tsx'), 'export const gadget = 2;\n');
+      const { output } = await runCheck({ CEZ_DIFF_BASE: base, CEZ_TEST_RUNNER: 'vitest' });
       expect(output).toContain(`vitest-run --changed ${base} --passWithNoTests`);
       expect(output).not.toContain('whole suite');
     }, 20_000);
