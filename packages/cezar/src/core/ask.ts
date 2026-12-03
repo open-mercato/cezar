@@ -13,7 +13,15 @@
  * is always available via the composer, so it is never an explicit option.
  */
 import { z } from 'zod';
-import { questionAboutSchema, questionCardIdSchema, questionPreviewSchema } from '@open-mercato/cezar-contract';
+import {
+  QUESTION_PREVIEW_ITEMS_MAX,
+  questionAboutSchema,
+  questionCardIdSchema,
+  questionPreviewItemSchema,
+  questionPreviewSchema,
+  type QuestionPreview,
+  type QuestionPreviewItem,
+} from '@open-mercato/cezar-contract';
 
 /**
  * How many questions one card may carry, and how many options one question may
@@ -234,6 +242,54 @@ function hasOwn(record: Record<string, unknown>, key: string): boolean {
 }
 
 /**
+ * A preview with every field that validates on its own, and every item that does: an empty `body`,
+ * an over-long severity or one bad item drops only that part. `undefined` when nothing survives.
+ */
+export function salvagePreview(value: unknown): QuestionPreview | undefined {
+  const whole = questionPreviewSchema.safeParse(value);
+  if (whole.success) return whole.data;
+  if (!isRecord(value)) return undefined;
+  const shape = questionPreviewSchema.shape;
+  const kept: Record<string, unknown> = {};
+  for (const key of Object.keys(shape) as Array<keyof typeof shape>) {
+    if (key === 'items' || !hasOwn(value, key)) continue;
+    const field = shape[key].safeParse(value[key]);
+    if (field.success && field.data !== undefined) kept[key] = field.data;
+  }
+  if (isRecord(value.recommendation) && kept.recommendation === undefined && typeof value.recommendation.reason === 'string' && value.recommendation.reason.trim()) {
+    kept.recommendation = { reason: value.recommendation.reason.trim().slice(0, 800) };
+  }
+  if (Array.isArray(value.items)) {
+    const items = value.items.flatMap((item) => {
+      const one = salvageItem(item);
+      return one ? [one] : [];
+    }).slice(0, QUESTION_PREVIEW_ITEMS_MAX);
+    // Duplicate ids fall back to positions rather than losing every item.
+    const ids = items.map((item, index) => item.id ?? String(index + 1));
+    const unique = new Set(ids).size === ids.length ? items : items.map(({ id: _id, ...rest }) => rest);
+    if (unique.length > 0) kept.items = unique;
+  }
+  const result = questionPreviewSchema.safeParse(kept);
+  return result.success && Object.keys(result.data).length > 0 ? result.data : undefined;
+}
+
+function salvageItem(value: unknown): QuestionPreviewItem | undefined {
+  const whole = questionPreviewItemSchema.safeParse(value);
+  if (whole.success) return whole.data;
+  if (!isRecord(value) || typeof value.body !== 'string' || !value.body.trim()) return undefined;
+  const shape = questionPreviewItemSchema.shape;
+  const kept: Record<string, unknown> = { body: value.body.slice(0, 8000) };
+  for (const key of Object.keys(shape) as Array<keyof typeof shape>) {
+    if (key === 'body' || !hasOwn(value, key)) continue;
+    const field = shape[key].safeParse(value[key]);
+    if (field.success && field.data !== undefined) kept[key] = field.data;
+  }
+  if (kept.severity === undefined && typeof value.severity === 'string' && value.severity.trim()) kept.severity = value.severity.trim().slice(0, 24);
+  const result = questionPreviewItemSchema.safeParse(kept);
+  return result.success ? result.data : undefined;
+}
+
+/**
  * Recover only presentation drift that cannot change the user's available
  * choices. Unknown keys are discarded, and the display-only header and option
  * description are clipped to their documented bounds. Counts, required text,
@@ -246,9 +302,9 @@ function normalizeAskRequest(value: unknown, clipped: string[] = []): unknown {
   // An invalid id or about is dropped, never the card: they only help close it later.
   if (questionCardIdSchema.safeParse(value.id).success) request.id = value.id;
   if (questionAboutSchema.safeParse(value.about).success) request.about = value.about;
-  // A malformed preview is dropped, never the card: the question still reaches the user.
-  const preview = questionPreviewSchema.safeParse(value.preview);
-  if (preview.success) request.preview = preview.data;
+  // A malformed preview is salvaged field by field, never the card: `"body":""` once cost PR 5700 its drafts.
+  const preview = salvagePreview(value.preview);
+  if (preview) request.preview = preview;
   if (!hasOwn(value, 'questions')) return request;
   request.questions = Array.isArray(value.questions)
     ? value.questions.map((question) => {
@@ -492,6 +548,38 @@ export function stripAskMarker(text: string): string {
   const before = stripLastMarker(text, 'CEZ:ASK');
   const after = result.kind === 'valid' ? clipped.join('\n\n') : askFallbackProse(raw);
   return [before, after].filter(Boolean).join('\n\n');
+}
+
+/** How many stacked `CEZ:ASK` lines one reply may turn into cards. */
+export const ASK_MAX_CARDS = 10;
+
+/**
+ * Every card a turn ends on, oldest first, and the text without them (PR 5700: a manager reply
+ * carried two `CEZ:ASK` lines; only the last became a card and the first stayed raw JSON). Each
+ * result is read like `stripAskMarker` reads its one: a valid card leaves only its clipped question
+ * texts, a refused one its prose, and a payload that is not JSON at all stays as written, for the
+ * cockpit to fold behind "View source".
+ */
+export function splitAskMarkers(turnText: string): { text: string; results: AskMarkerParseResult[] } {
+  let rest = turnText;
+  const found: Array<{ result: AskMarkerParseResult; tail: string }> = [];
+  while (found.length < ASK_MAX_CARDS) {
+    const { result, raw, clipped } = parseMarker(rest);
+    // A refused payload the turn did not end on is a prose mention, as in `stripAskMarker`.
+    if (result.kind === 'none' || (result.kind !== 'valid' && !askMarkerAttempted(rest))) break;
+    if (result.kind === 'invalid-json') {
+      // Nothing in it reads safely: it stays where it was, and nothing above it is a card's tail.
+      found.unshift({ result, tail: '' });
+      break;
+    }
+    const before = stripLastMarker(rest, 'CEZ:ASK');
+    found.unshift({ result, tail: result.kind === 'valid' ? clipped.join('\n\n') : askFallbackProse(raw) });
+    rest = before;
+  }
+  return {
+    text: [rest, ...found.map((entry) => entry.tail)].filter(Boolean).join('\n\n'),
+    results: found.map((entry) => entry.result),
+  };
 }
 
 /** One `CEZ:ASK-CLOSE <id> [reason]` line: the agent withdraws its own card (Questions inbox spec). */

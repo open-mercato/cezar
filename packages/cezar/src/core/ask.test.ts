@@ -12,10 +12,13 @@ import {
   parseAskMarker,
   parseAskMarkerResult,
   parseAskRequest,
+  salvagePreview,
+  splitAskMarkers,
   stripAskMarker,
   type AskQuestion,
   type AskRequest,
 } from './ask.ts';
+import { PR_466_CARD, PR_5700_CARD, PR_5700_REPLY } from './__fixtures__/ask-pr-5700.ts';
 
 /** A distinct, well-formed question — so a count test can only fail on the count. */
 function question(index: number): AskQuestion {
@@ -649,5 +652,42 @@ describe('a CEZ:ASK preview (what a publishing question would publish)', () => {
     const result = parseAskMarkerResult(card(undefined));
     expect(result).toMatchObject({ kind: 'valid', normalized: false });
     if (result.kind === 'valid') expect(result.request.preview).toBeUndefined();
+  });
+});
+
+describe('PR 5700: stacked cards and a preview with an empty body', () => {
+  it('turns both stacked CEZ:ASK lines into cards and leaves no JSON in the text', () => {
+    const { text, results } = splitAskMarkers(PR_5700_REPLY);
+    expect(text).toBe('The re-review of [[pr:shop/5700]] recommends approving.');
+    expect(results.map((result) => (result.kind === 'valid' ? result.request.id : result.kind))).toEqual(['pr-5700-final-post', 'pr-466-rereview-post']);
+  });
+
+  it('keeps the review preview of the 5700 card: summary, recommendation, every item, the PR link', () => {
+    const [first] = splitAskMarkers(PR_5700_REPLY).results;
+    expect(first?.kind).toBe('valid');
+    if (first?.kind !== 'valid') return;
+    const { body: _empty, ...rest } = PR_5700_CARD.preview;
+    expect(first.request.preview).toEqual(rest);
+    expect(first.request.questions[0]?.options).toHaveLength(4);
+  });
+
+  it('a lone 5700 line parses as before, with its preview salvaged', () => {
+    const result = parseAskMarkerResult(`Ready.\nCEZ:ASK ${JSON.stringify(PR_5700_CARD)}`);
+    expect(result.kind === 'valid' && result.request.preview?.items).toHaveLength(3);
+  });
+
+  it('salvages a preview field by field and item by item', () => {
+    expect(salvagePreview({ summary: 'S', body: '', recommendation: { state: 'lgtm', reason: 'Fine.' }, items: [{ body: '' }, { body: 'Keep', line: -1, severity: 'a-very-long-severity-label-here' }] }))
+      .toEqual({ summary: 'S', recommendation: { reason: 'Fine.' }, items: [{ body: 'Keep', severity: 'a-very-long-severity-lab' }] });
+    expect(salvagePreview({ body: '' })).toBeUndefined();
+    expect(salvagePreview('nope')).toBeUndefined();
+  });
+
+  it('one stacked card leaves the text exactly as stripAskMarker does', () => {
+    const one = `Pick.\nCEZ:ASK ${JSON.stringify(PR_466_CARD)}`;
+    expect(splitAskMarkers(one).text).toBe(stripAskMarker(one));
+    const broken = 'Pick.\nCEZ:ASK {"questions": [}';
+    expect(splitAskMarkers(broken)).toMatchObject({ text: broken, results: [{ kind: 'invalid-json' }] });
+    expect(splitAskMarkers('No card here.')).toEqual({ text: 'No card here.', results: [] });
   });
 });
