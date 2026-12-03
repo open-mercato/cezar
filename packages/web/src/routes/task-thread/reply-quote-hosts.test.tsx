@@ -145,6 +145,40 @@ it.each([['Classic manager', classic], ['workspace', workspacePage], ['goal', go
   },
 )
 
+it('quotes a goal reply selected from the blank space after its timestamp into that goal’s composer', () => {
+  goalPage()
+  const box = textarea()
+  fireEvent.change(box, { target: { value: 'Follow up' } })
+  const paragraph = screen.getByText(passage)
+  const timestamp = paragraph.closest('article')!.querySelector('time')!.firstChild!
+  const range = document.createRange()
+  // A native drag from after the timestamp starts at the end of its text node.
+  range.setStart(timestamp, timestamp.textContent!.length)
+  range.setEnd(paragraph.firstChild!, passage.length)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+  fireEvent.keyUp(paragraph, { key: 'Shift' })
+  fireEvent.click(quote())
+
+  expect(box.value).toBe(`Follow up\n\n> ${passage}\n\n`)
+  expect(document.activeElement).toBe(box)
+  expect(box.selectionStart).toBe(box.value.length)
+  expect(posted()).toHaveLength(0)
+})
+
+it('ignores a stale goal quote shortcut after the selection moves outside that chat', () => {
+  goalPage()
+  const other = workspacePage([assistantMessage(2, { text: 'A different workspace reply.' })])
+  selectReply()
+  expect(quote()).toBeTruthy()
+  select(screen.getByText('A different workspace reply.'))
+  fireEvent.keyDown(document, { key: 'L', ctrlKey: !isApplePlatform(), metaKey: isApplePlatform(), shiftKey: true })
+
+  expect(screen.queryByRole('toolbar')).toBeNull()
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Write about Checkout' }).value).toBe('')
+  expect(other.container.querySelector('textarea')?.value).toBe('')
+})
+
 it('keeps a touch selection available across the browser’s native-menu collapse and operates only on the originating chat', async () => {
   goalPage()
   const other = workspacePage([assistantMessage(2, { text: 'A different workspace reply.' })])
