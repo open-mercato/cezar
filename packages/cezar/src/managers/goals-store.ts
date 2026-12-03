@@ -444,7 +444,9 @@ export class GoalsStore {
           result = null;
           return goal;
         }
-        const { task: _task, doneAt: _doneAt, doneBy: _doneBy, reopened: _reopened, ...base } = current;
+        const { task: _task, doneAt: _doneAt, doneBy: _doneBy, reopened: _reopened, fixedIn, ...base } = current;
+        // A relink or an untick starts the work over; a rename keeps where it landed.
+        const keepFixed = fixedIn && input.task === undefined && input.done !== false;
         const done = input.done ?? current.done;
         const task = input.task === null ? undefined : input.task ?? current.task;
         const item: GoalChecklistUserItem = {
@@ -452,6 +454,7 @@ export class GoalsStore {
           ...(input.title !== undefined ? { title: input.title.trim() } : {}),
           done,
           ...(task ? { task } : {}),
+          ...(keepFixed ? { fixedIn } : {}),
           ...(done
             ? input.done === true
               ? { doneAt: at, doneBy: input.by ?? 'user' }
@@ -466,6 +469,26 @@ export class GoalsStore {
       }),
     );
     return result;
+  }
+
+  /**
+   * Records that an item's dispatched child landed in its parent's branch (`goal-items.ts`).
+   * Idempotent; skipped once the item was reopened, relinked or already carries a `fixedIn`.
+   */
+  markItemFixed(managerId: string, goalId: string, itemId: string, fixedIn: { sha?: string; at: string }, runId: string): boolean {
+    let marked = false;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const mine = goal.checklist?.mine ?? [];
+        const current = mine.find((item) => item.id === itemId);
+        if (!current || current.fixedIn || current.reopened || current.task?.runId !== runId) return goal;
+        marked = true;
+        const item: GoalChecklistUserItem = { ...current, fixedIn: { ...(fixedIn.sha ? { sha: fixedIn.sha } : {}), at: fixedIn.at } };
+        return { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt: fixedIn.at };
+      }),
+    );
+    return marked;
   }
 
   /** Drops one item; `null` when the goal has no such item. */

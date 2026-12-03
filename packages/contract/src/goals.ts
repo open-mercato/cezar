@@ -105,6 +105,8 @@ export const goalChecklistUserItemSchema = z.object({
   doneAt: z.string().optional(),
   doneBy: z.enum(['user', 'manager', 'landed']).optional(),
   reopened: z.literal(true).optional(),
+  /** A dispatched child's work reached its parent's branch: the commit that brought it in, when known. */
+  fixedIn: z.object({ sha: z.string().regex(/^[0-9a-f]{7,64}$/).optional(), at: z.string() }).optional(),
 });
 export type GoalChecklistUserItem = z.infer<typeof goalChecklistUserItemSchema>;
 
@@ -161,6 +163,23 @@ export const goalSchema = z.object({
 });
 export type Goal =z.infer<typeof goalSchema>;
 
+/**
+ * Where one checklist item's own work stands (derived, never stored): `worker` is the task doing it,
+ * `prs` the pull requests it lands in, best first, known-closed ones left out.
+ */
+export const goalItemWorkSchema = z.object({
+  state: z.enum(['none', 'queued', 'working', 'waiting', 'failed', 'finished', 'fixed', 'done']),
+  sha: z.string().optional(),
+  worker: z
+    .object({ projectId: z.string(), runId: z.string(), title: z.string(), taskState: taskStateSchema })
+    .optional(),
+  prs: z
+    .array(z.object({ projectId: z.string(), number: z.number().int().positive(), url: z.string().optional() }))
+    .max(8)
+    .optional(),
+});
+export type GoalItemWork = z.infer<typeof goalItemWorkSchema>;
+
 /** A goal plus derived counts and effective settings for lists and headers. */
 export const goalSummarySchema = goalSchema.extend({
   taskCount: z.number().int().min(0),
@@ -169,6 +188,8 @@ export const goalSummarySchema = goalSchema.extend({
   routineCount: z.number().int().min(0),
   memoryCount: z.number().int().min(0),
   effectiveMergeProposals: mergeProposalsModeSchema,
+  /** Per checklist item (`checklist.mine`), keyed by item id. */
+  itemWork: z.record(z.string(), goalItemWorkSchema).optional(),
 });
 export type GoalSummary = z.infer<typeof goalSummarySchema>;
 
@@ -374,3 +395,32 @@ export const goalMessageResponseSchema = z.object({
   message: managerMessageSchema,
 });
 export type GoalMessageResponse = z.infer<typeof goalMessageResponseSchema>;
+
+// ---- a task's own goal items (`cez task items`, `cez task item link`, `cez task create --goal-item`) ----
+
+/** `GET /workspace/goal-items`: the goal the run's dispatch root is filed under, and its items. */
+export const taskGoalItemsQuerySchema = z.object({ projectId: boundedId, runId: boundedId });
+export const taskGoalItemsResponseSchema = z.object({
+  goal: z.object({ managerId: z.string(), id: z.string(), title: z.string() }).nullable(),
+  items: z.array(goalChecklistUserItemSchema),
+});
+export type TaskGoalItemsResponse = z.infer<typeof taskGoalItemsResponseSchema>;
+
+/**
+ * `POST /workspace/goal-items/link`: run `callerRunId` links an item of its root's goal to
+ * `runId`, itself or a task of its own dispatch tree.
+ */
+export const linkTaskGoalItemInputSchema = z.object({
+  projectId: boundedId,
+  callerRunId: boundedId,
+  goalId: goalIdSchema,
+  itemId: z.string().min(1).max(80),
+  runId: boundedId,
+});
+export type LinkTaskGoalItemInput = z.infer<typeof linkTaskGoalItemInputSchema>;
+export const linkTaskGoalItemResponseSchema = z.object({
+  managerId: z.string(),
+  goalId: z.string(),
+  item: goalChecklistUserItemSchema,
+});
+export type LinkTaskGoalItemResponse = z.infer<typeof linkTaskGoalItemResponseSchema>;
