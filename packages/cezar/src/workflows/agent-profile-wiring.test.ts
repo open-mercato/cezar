@@ -261,6 +261,7 @@ describe('RunManager agent-profile resolution', () => {
       'CEZ_HANDOFF_FILE',
       'CEZ_HOME_ID',
       'CEZ_INSTANCE_PID',
+      'CEZ_INSTANCE_START',
       'CEZ_TASK_ID',
       'CEZ_TEST_COMMAND_FILE',
       'CEZ_TODOS_FILE',

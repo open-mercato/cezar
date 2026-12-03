@@ -45,6 +45,8 @@ export const DATA_GITIGNORE_ENTRIES = [
   'tracker.json.*.tmp',
   'tracker-association.lock/',
   'launch-key',
+  'runtime-owner.json', // the cezar process that last recovered this data dir (task-processes.ts)
+  'runtime-owner.json.tmp',
   'automations.json',
   'automations.json.tmp',
   'automation-state.json',

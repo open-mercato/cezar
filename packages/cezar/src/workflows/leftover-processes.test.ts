@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -50,12 +50,30 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
   });
 
   /** `null` leaves the tag out, as a cezar older than the tags did. */
-  type Owner = { home?: string | null; pid?: number | null; start?: string | null; orphan?: boolean };
-  const LEFTOVER = ['-e', 'setTimeout(() => {}, 1e8)', MARKER];
+  type Owner = {
+    home?: string | null;
+    pid?: number | null;
+    start?: string | null;
+    orphan?: boolean;
+    /** The leftover starts a child of its own, like an agent running `npm test`. */
+    withChild?: boolean;
+    env?: NodeJS.ProcessEnv;
+    args?: string[];
+  };
+  const IDLE = 'setTimeout(() => {}, 1e8)';
+  const leftoverArgs = (owner: Owner): string[] => [
+    '-e',
+    owner.withChild
+      ? `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(IDLE)}, '${MARKER}-child'], { stdio: 'ignore' }); ${IDLE}`
+      : IDLE,
+    MARKER,
+    ...(owner.args ?? []),
+  ];
   /** Default owner: this home, started by a cezar process that is gone — a restart. */
   const leave = async (taskId: string, owner: Owner = {}): Promise<void> => {
     spawned.push(taskId);
-    const env: NodeJS.ProcessEnv = { ...process.env, CEZ_TASK_ID: taskId };
+    // Extra env first: `ps -E` lists it right after argv, where a 120-char note would still reach it.
+    const env: NodeJS.ProcessEnv = { ...owner.env, ...process.env, CEZ_TASK_ID: taskId };
     delete env.CEZ_HOME_ID;
     delete env.CEZ_INSTANCE_PID;
     delete env.CEZ_INSTANCE_START;
@@ -66,15 +84,16 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     if (owner.start != null) env.CEZ_INSTANCE_START = owner.start;
     if (owner.orphan) {
       // An intermediate that exits at once: the leftover is re-parented, as when cezar dies.
-      const script = `require('child_process').spawn(process.execPath, ${JSON.stringify(LEFTOVER)}, { detached: true, stdio: 'ignore' }).unref()`;
+      const script = `require('child_process').spawn(process.execPath, ${JSON.stringify(leftoverArgs(owner))}, { detached: true, stdio: 'ignore' }).unref()`;
       const mid = spawn(process.execPath, ['-e', script], { env, stdio: 'ignore' });
       await new Promise((r) => mid.once('exit', r));
     } else {
       // `detached` is a `setsid()` on its own; Linux re-parents through the `setsid` binary as in the issue.
       // Node, not `sleep`: macOS `ps -E` hides the environment of SIP platform binaries.
-      const leftover = [process.execPath, ...LEFTOVER];
+      const leftover = [process.execPath, ...leftoverArgs(owner)];
       const [cmd, ...args] = process.platform === 'linux' && home !== null ? ['setsid', ...leftover] : leftover;
-      spawn(cmd!, args, { env, detached: true, stdio: 'ignore' }).unref();
+      // A short argv[0], as `claude` has: a long node path would push the env past the note's cap.
+      spawn(cmd!, args, { env, argv0: process.platform === 'linux' ? undefined : 'node', detached: true, stdio: 'ignore' }).unref();
     }
     await until(async () => await running(taskId));
   };
@@ -183,19 +202,70 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     expect(await running(interrupted)).toBe(false);
   });
 
-  it('stops an untagged agent of an older cezar only when its task is live and its tree was orphaned', async (ctx) => {
+  /** The data dir's previous owner (task-processes.ts `runtime-owner.json`). */
+  const recordOwner = (pid: number, start?: string): void =>
+    writeFileSync(join(dataRoot, '.ai/cezar/runtime-owner.json'), JSON.stringify({ pid, ...(start ? { start } : {}) }));
+  const legacyOrphan = async (ctx: { skip: () => void }, taskId: string): Promise<void> => {
+    await leave(taskId, { home: null, pid: null, orphan: true, withChild: true });
+    await until(async () => (await listTaskProcesses()).filter((p) => p.taskId === taskId).length === 2);
+    const procs = (await listTaskProcesses()).filter((p) => p.taskId === taskId);
+    // A subreaper (systemd --user, a container init) adopts orphans instead of pid 1.
+    if (!procs.some((p) => p.ppid === 1)) ctx.skip();
+  };
+
+  it('stops an untagged older-cezar agent AND its children when its task is live, its tree orphaned and the previous owner gone', async (ctx) => {
     const interrupted = makeRun('running');
     const settled = makeRun('done');
-    await leave(interrupted, { home: null, pid: null, orphan: true });
-    await leave(settled, { home: null, pid: null, orphan: true });
-    const ppids = (await listTaskProcesses()).filter((p) => p.taskId === interrupted).map((p) => p.ppid);
-    // A subreaper (systemd --user, a container init) adopts orphans instead of pid 1.
-    if (ppids.some((ppid) => ppid !== 1)) ctx.skip();
+    await legacyOrphan(ctx, interrupted);
+    await legacyOrphan(ctx, settled);
+    recordOwner(deadCezarPid);
+
+    await manager().recover();
+
+    // `running` matches the agent and its `-child` alike: neither survives (N2).
+    expect(await running(interrupted)).toBe(false);
+    expect(await running(settled)).toBe(true);
+    expect(readFileSync(join(dataRoot, '.ai/cezar/runtime-owner.json'), 'utf8')).toContain(`"pid":${process.pid}`);
+  });
+
+  // N4: a copy of someone else's data (no owner record), or a store another cezar still runs.
+  it('leaves untagged orphans alone unless the previous owner of this data dir is known to be gone', async (ctx) => {
+    const noRecord = makeRun('running');
+    await legacyOrphan(ctx, noRecord);
+    await manager().recover();
+    expect(await running(noRecord)).toBe(true);
+
+    const liveOwner = makeRun('running');
+    await legacyOrphan(ctx, liveOwner);
+    recordOwner(process.ppid, await startOf(process.ppid));
+    await manager().recover();
+    expect(await running(liveOwner)).toBe(true);
+  });
+
+  // N5: macOS `ps -E` appends the environment to the command; none of it may reach the timeline.
+  it('never writes the leftover’s environment, or a secret in its argv, into the task timeline', async () => {
+    const interrupted = makeRun('running');
+    await leave(interrupted, { env: { FAKE_API_KEY: 'sk-synthetic-env-123' }, args: ['SYNTH_TOKEN=sk-synthetic-argv-456'] });
 
     await manager().recover();
 
     expect(await running(interrupted)).toBe(false);
-    expect(await running(settled)).toBe(true);
+    const timeline = readFileSync(join(dataRoot, '.ai/cezar/runs', `${interrupted}.ndjson`), 'utf8');
+    expect(lifecycle(interrupted).some((m) => m.startsWith('stopped 1 process: ') && m.includes(MARKER))).toBe(true);
+    expect(timeline).not.toContain('sk-synthetic-env-123');
+    expect(timeline).not.toContain('FAKE_API_KEY');
+    expect(timeline).not.toContain('sk-synthetic-argv-456');
+  });
+
+  // N1: the claim must never reach an agent, whether or not the boot reap runs.
+  it('drops CEZ_RESTARTED_FROM from the environment with reaping off and an empty store', async () => {
+    process.env.CEZ_TASK_PROCESS_REAP = '0';
+    process.env.CEZ_RESTARTED_FROM = String(deadCezarPid);
+    resetInstanceTagForTests();
+
+    manager();
+
+    expect(process.env.CEZ_RESTARTED_FROM).toBeUndefined();
   });
 
   it('reaps nothing with CEZ_TASK_PROCESS_REAP=0', async () => {

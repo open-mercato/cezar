@@ -9,10 +9,16 @@ import {
   listTaskProcesses,
   ownedByThisInstance,
   ownHomeId,
+  parsePsArgvOutput,
   parsePsEnvOutput,
+  previousOwnerGone,
   primeInstanceTag,
+  readDataDirOwner,
+  redactCommand,
   resetInstanceTagForTests,
-  restartPredecessorPid,
+  consumeRestartPredecessor,
+  takeRestartPredecessor,
+  writeDataDirOwner,
   ppidFromStat,
   reapTaskProcesses,
   taskIdFromEnviron,
@@ -59,13 +65,17 @@ describe('task-processes parsers', () => {
         '  102   101 node server.js PATH=/bin HOME=/h',
         'garbage',
       ].join('\n'),
+      parsePsArgvOutput('  101 /usr/bin/program --flag\n  102 node server.js\n'),
     );
-    expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '/usr/bin/program --flag PATH=/bin', ppid: 1 }]);
+    expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '/usr/bin/program --flag', ppid: 1 }]);
     expect(parents.get(102)).toBe(101);
   });
 
   it('reads the home and instance tags from macOS ps -E rows', () => {
-    const { procs } = parsePsEnvOutput('  101     1 claude CEZ_TASK_ID=run-1 CEZ_HOME_ID=abc123 CEZ_INSTANCE_PID=4242 CEZ_INSTANCE_START=99 HOME=/h');
+    const { procs } = parsePsEnvOutput(
+      '  101     1 claude CEZ_TASK_ID=run-1 CEZ_HOME_ID=abc123 CEZ_INSTANCE_PID=4242 CEZ_INSTANCE_START=99 HOME=/h',
+      new Map([[101, 'claude']]),
+    );
     expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: 'claude', homeId: 'abc123', instancePid: 4242, instanceStart: '99', ppid: 1 }]);
   });
 
@@ -74,6 +84,25 @@ describe('task-processes parsers', () => {
       "  101     7 bash -c CEZ_TASK_ID=fake CEZ_HOME_ID=fake CEZ_INSTANCE_PID=1 run CEZ_TASK_ID=run-1 CEZ_HOME_ID=real CEZ_INSTANCE_PID=4242",
     );
     expect(procs[0]).toMatchObject({ taskId: 'run-1', homeId: 'real', instancePid: 4242 });
+  });
+
+  // N5: `ps -E` appends the environment, so the command must never be cut from that row.
+  it('never takes the command from the environment row: a synthetic secret stays out', () => {
+    const { procs } = parsePsEnvOutput(
+      '  101     1 node agent.js FAKE_API_KEY=sk-synthetic-env-1 CEZ_TASK_ID=run-1 OTHER=x',
+      parsePsArgvOutput('  101 node agent.js\n'),
+    );
+    expect(procs[0]?.command).toBe('node agent.js');
+    expect(JSON.stringify(procs)).not.toContain('sk-synthetic-env-1');
+    // Not in the argv listing (exited in between): no command at all, never the env row.
+    expect(parsePsEnvOutput('  101     1 node agent.js FAKE_API_KEY=sk-x CEZ_TASK_ID=run-1').procs[0]?.command).toBe('');
+  });
+
+  it('masks secret-looking values an argv carries itself', () => {
+    expect(redactCommand('bash -c FAKE_API_KEY=sk-synthetic-1 run')).toBe('bash -c FAKE_API_KEY=[redacted] run');
+    expect(redactCommand('tool --api-token sk-synthetic-2 --verbose')).toBe('tool --api-token [redacted] --verbose');
+    expect(redactCommand('tool --password=hunter2 x')).toBe('tool --password=[redacted] x');
+    expect(redactCommand('node -e setTimeout(()=>{},1e8) marker')).toBe('node -e setTimeout(()=>{},1e8) marker');
   });
 });
 
@@ -105,9 +134,11 @@ describe('ownedByThisInstance', () => {
     expect(await owns(proc({ instanceStart: undefined }), { starts: live })).toBe(false);
   });
 
-  it('owns the self-update predecessor’s agents while it is still alive', async () => {
-    expect(await owns(proc({}), { starts: live, predecessorPid: 999_999 })).toBe(true);
-    expect(await owns(proc({}), { starts: live, predecessorPid: 4 })).toBe(false);
+  it('owns the self-update predecessor’s agents while it is still alive, matched by start time', async () => {
+    expect(await owns(proc({}), { starts: live, predecessor: { pid: 999_999, start: 's1' } })).toBe(true);
+    expect(await owns(proc({}), { starts: live, predecessor: { pid: 4, start: 's1' } })).toBe(false);
+    // N3: the tag names another process that once had the predecessor's pid.
+    expect(await owns(proc({ instanceStart: 's1' }), { starts: live, predecessor: { pid: 999_999, start: 's9' } })).toBe(false);
   });
 
   it('owns an untagged process only for a legacy task whose whole tree is orphaned', async () => {
@@ -116,13 +147,45 @@ describe('ownedByThisInstance', () => {
     const child = legacy({ pid: 21, ppid: 20 });
     const ids = new Set(['a']);
     expect(await owns(root, { legacyTaskIds: ids }, [root, child])).toBe(true);
-    expect(await owns(child, { legacyTaskIds: ids }, [root, child])).toBe(false); // its parent is the agent, which is stopped
+    // N2: the orphaned agent's own children go with it.
+    expect(await owns(child, { legacyTaskIds: ids }, [root, child])).toBe(true);
     expect(await owns(root, {}, [root, child])).toBe(false); // not a live task of this store
     // One process of the task still hangs off a live parent (an older cezar that is running).
     const attached = legacy({ pid: 22, ppid: 500 });
     expect(await owns(root, { legacyTaskIds: ids }, [root, attached])).toBe(false);
-    // The exiting restart predecessor counts as gone.
-    expect(await owns(attached, { legacyTaskIds: ids, predecessorPid: 500 }, [attached])).toBe(true);
+    // The exiting restart predecessor counts as gone — only while its start still matches (N3).
+    expect(await owns(attached, { legacyTaskIds: ids, starts: live, predecessor: { pid: 500, start: 's1' } }, [attached])).toBe(true);
+    expect(await owns(attached, { legacyTaskIds: ids, starts: live, predecessor: { pid: 500, start: 's0' } }, [attached])).toBe(false);
+  });
+});
+
+describe('previousOwnerGone (N4)', () => {
+  const dead = async () => new Map<number, string>();
+  const live = async (pids: number[]) => new Map(pids.map((pid) => [pid, 's1'] as const));
+
+  it('allows the legacy rule only when the data dir’s previous owner is known to be gone', async () => {
+    expect(await previousOwnerGone({ pid: 77, start: 's1' }, undefined, dead)).toBe(true);
+    expect(await previousOwnerGone({ pid: 77, start: 's0' }, undefined, live)).toBe(true); // reused pid
+    expect(await previousOwnerGone({ pid: 77, start: 's1' }, undefined, live)).toBe(false); // another cezar runs it
+    expect(await previousOwnerGone({ pid: 77 }, undefined, () => Promise.reject(new Error('x')))).toBe(false);
+    expect(await previousOwnerGone({ pid: process.pid }, undefined, dead)).toBe(false);
+  });
+
+  it('without a record (copied data, an older cezar) only the verified restart predecessor counts', async () => {
+    expect(await previousOwnerGone(undefined, undefined, dead)).toBe(false);
+    expect(await previousOwnerGone(undefined, { pid: 77, start: 's1' }, dead)).toBe(true);
+    expect(await previousOwnerGone({ pid: 77, start: 's1' }, { pid: 77, start: 's1' }, live)).toBe(true);
+  });
+
+  it('round-trips the owner record', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-owner-'));
+    try {
+      expect(readDataDirOwner(dir)).toBeUndefined();
+      writeDataDirOwner(dir);
+      expect(readDataDirOwner(dir)?.pid).toBe(process.pid);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -151,9 +214,20 @@ describe('instance tags', () => {
 
   it('reads the restart predecessor once and removes it from the env', () => {
     const env: NodeJS.ProcessEnv = { CEZ_RESTARTED_FROM: '4321' };
-    expect(restartPredecessorPid(env)).toBe(4321);
+    expect(consumeRestartPredecessor(env)).toBe(4321);
     expect(env.CEZ_RESTARTED_FROM).toBeUndefined();
-    expect(restartPredecessorPid({ CEZ_RESTARTED_FROM: '99' })).toBe(4321);
+    expect(consumeRestartPredecessor({ CEZ_RESTARTED_FROM: '99' })).toBe(4321);
+  });
+
+  it('hands the verified predecessor out once, and drops one that is already gone', async () => {
+    process.env.CEZ_RESTARTED_FROM = String(process.ppid);
+    expect(await takeRestartPredecessor()).toMatchObject({ pid: process.ppid, start: expect.stringMatching(/^\d+$/) });
+    expect(await takeRestartPredecessor()).toBeUndefined();
+    resetInstanceTagForTests();
+    const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+    await new Promise((r) => gone.once('exit', r));
+    process.env.CEZ_RESTARTED_FROM = String(gone.pid);
+    expect(await takeRestartPredecessor()).toBeUndefined();
   });
 });
 

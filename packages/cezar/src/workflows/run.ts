@@ -40,11 +40,16 @@ import {
 import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
 import {
   describeReaped,
+  consumeRestartPredecessor,
+  previousOwnerGone,
   primeInstanceTag,
+  readDataDirOwner,
   reapTaskProcesses,
-  restartPredecessorPid,
+  takeRestartPredecessor,
   taskProcessReapEnabled,
   taskProcessTags,
+  type TaskProcess,
+  writeDataDirOwner,
 } from '../core/task-processes.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
@@ -1901,6 +1906,10 @@ export class RunManager {
       parkOnAuth?: boolean;
     } = {},
   ) {
+    // Before anything can spawn: no agent may inherit CEZ_RESTARTED_FROM, whether or not the boot
+    // reap runs, and every agent should carry this process's start token (CEZ_INSTANCE_START).
+    consumeRestartPredecessor();
+    void primeInstanceTag();
     this.dataDir = join(repoRoot, '.ai/cezar');
     this.hosted = options.hosted ?? (() => false);
     this.parkOnAuth = options.parkOnAuth ?? true;
@@ -2210,6 +2219,8 @@ export class RunManager {
     const profileId = options.recordedProfileId ?? (options.workflowAgent
       ? options.workflowAgent.agentProfile
       : backend === (run?.runner ?? 'claude') ? run?.agentProfile : undefined);
+    // Every agent carries CEZ_INSTANCE_START, whichever path started it (cached after the first call).
+    await primeInstanceTag();
     const resolved = await resolveProfileEnvForRoot(this.repoRoot, backend, profileId);
     if ((options.workflowAgent?.replaced ?? (run?.agentSwitch && backend === run.runner))
       && profileId !== undefined && profileId !== resolved.profile.id) {
@@ -2948,8 +2959,8 @@ export class RunManager {
     // Startup is the one moment we know which runs are still live, so sweep every other
     // per-run directory here — bounded to `<dataDir>/tmp`, never a sibling.
     sweepAgentTmpDirs(this.dataDir, live.map((r) => r.id));
-    // Same moment for processes (#1411): a run that settled while cezar was down, or whose
-    // session crashed, never reached `dropActive`'s reap. A LIVE run's process is the previous
+    // Same moment for processes (#1411): a run that is not running — settled while cezar was down,
+    // idle-parked, or whose session crashed — never reached `dropActive`'s reap. A LIVE run's process is the previous
     // cezar's agent, orphaned mid-turn: it must be gone before the resume below starts a second
     // session in the same worktree, so this one is awaited.
     await this.stopPreviousProcessSessions(new Set(live.map((r) => r.id)));
@@ -3387,15 +3398,28 @@ export class RunManager {
    * built twice), so each one was left by the previous cezar process. Never throws.
    */
   private async stopPreviousProcessSessions(liveIds: Set<string>): Promise<void> {
-    if (!taskProcessReapEnabled()) return;
-    const ids = new Set(this.store.listRuns().map((r) => r.id));
-    if (ids.size === 0) return;
-    const reaped = await reapTaskProcesses({
-      match: (id) => ids.has(id),
-      stillSettled: (id) => !this.active.has(id),
-      // The self-update predecessor is still exiting; an untagged orphan is an older cezar's agent.
-      ownership: { predecessorPid: restartPredecessorPid(), legacyTaskIds: liveIds },
-    }).catch(() => []);
+    // Handed out once: a project opened later never trusts the predecessor's pid (N3).
+    const predecessor = await takeRestartPredecessor();
+    const previousOwner = readDataDirOwner(this.dataDir);
+    try {
+      if (!taskProcessReapEnabled()) return;
+      const ids = new Set(this.store.listRuns().map((r) => r.id));
+      if (ids.size === 0) return;
+      // An untagged agent belongs to a cezar older than the tags; only stop it when this data dir's
+      // previous owner is known to be gone, never on copied or shared data (N4).
+      const legacy = (await previousOwnerGone(previousOwner, predecessor)) ? liveIds : undefined;
+      const reaped = await reapTaskProcesses({
+        match: (id) => ids.has(id),
+        stillSettled: (id) => !this.active.has(id),
+        ownership: { ...(predecessor ? { predecessor } : {}), ...(legacy ? { legacyTaskIds: legacy } : {}) },
+      }).catch(() => []);
+      this.noteStoppedAtStartup(ids, liveIds, reaped);
+    } finally {
+      writeDataDirOwner(this.dataDir);
+    }
+  }
+
+  private noteStoppedAtStartup(ids: Set<string>, liveIds: Set<string>, reaped: TaskProcess[]): void {
     for (const runId of ids) {
       const mine = reaped.filter((p) => p.taskId === runId);
       if (mine.length === 0) continue;
