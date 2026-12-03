@@ -1,12 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, ChevronDownIcon, MessageSquareIcon, PlusIcon, XIcon } from 'lucide-react'
+import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys, linkTaskToGoal, type GoalChecklist } from '@/api/goals'
 import { createWorkspaceTask } from '@/api/managers'
-import { useRunsIndex } from '@/api/queries'
-import { TaskReferenceChip } from '@/components/reference-conflict-action'
+import { useReferenceStatuses, useRunsIndex } from '@/api/queries'
 import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,9 +13,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { toast } from '@/components/ui/toaster'
 import { taskState } from '@/lib/task-state'
 import { runTitle } from '@/lib/task-groups'
-import { taskReference } from '@/lib/tasks-table'
 import { cn } from '@/lib/utils'
-import type { ManagerSummary, ReferenceStatus, RunIndexEntry } from '@open-mercato/cezar-api-client'
+import type { GoalItemWork, ManagerSummary, ReferenceStatus, TaskState } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
@@ -37,6 +35,93 @@ export interface WhatsLeftItem {
   task?: { projectId: string; runId: string }
   /** The goal-chat message that raised it. */
   fromMessageId?: string
+  /** A checklist item's own work, as the server derived it (`itemWork`). */
+  work?: GoalItemWork
+  doneBy?: 'user' | 'manager' | 'landed'
+}
+
+type ItemWorker = NonNullable<GoalItemWork['worker']>
+type ItemPr = NonNullable<GoalItemWork['prs']>[number]
+
+const LIVE_WORK = new Set<GoalItemWork['state']>(['queued', 'working', 'waiting', 'failed', 'finished'])
+
+/** Where an item stands from its linked task alone, for a server that sent no `itemWork`. */
+function fallbackWork(item: WhatsLeftItem, worker: ItemWorker | undefined): GoalItemWork {
+  if (item.done) return { state: 'done', ...(worker ? { worker } : {}) }
+  if (!worker) return { state: 'none' }
+  const byState: Partial<Record<TaskState, GoalItemWork['state']>> = {
+    queued: 'queued',
+    in_progress: 'working',
+    waiting_on_you: 'waiting',
+    failed: 'failed',
+    done: 'finished',
+  }
+  return { state: byState[worker.taskState] ?? 'none', worker }
+}
+
+/** The one status line of an item: about its own work, never its parent task's. */
+export function itemStatusText(work: GoalItemWork, item: Pick<WhatsLeftItem, 'done' | 'doneBy'>): string {
+  switch (work.state) {
+    case 'queued':
+      return 'Queued'
+    case 'working':
+      return 'Being worked on'
+    case 'waiting':
+      return 'Waiting on you'
+    case 'failed':
+      return 'Failed'
+    case 'finished':
+      return 'Finished · not merged yet'
+    case 'fixed':
+      return work.sha ? `Fixed in ${work.sha.slice(0, 7)}` : 'Fixed'
+    case 'done':
+      return item.doneBy === 'landed' ? 'Done · its work landed' : 'Done'
+    default:
+      return item.done ? 'Done' : 'Not started'
+  }
+}
+
+const prKey = (pr: Pick<ItemPr, 'projectId' | 'number'>) => `${pr.projectId}#${pr.number}`
+
+export interface ItemLinks {
+  /** PRs and workers more than one item shares: shown once, in the popover header. */
+  headerPrs: ItemPr[]
+  headerWorkers: ItemWorker[]
+  /** What each item still shows on its own row. */
+  rowPr: Map<string, ItemPr>
+  rowWorker: Map<string, ItemWorker>
+}
+
+/**
+ * Which PR and worker chips each row carries. A PR closed unmerged is never shown; a PR or task more
+ * than one item shares moves to the header once instead of repeating on every row.
+ */
+export function deriveItemLinks(
+  items: ReadonlyArray<Pick<WhatsLeftItem, 'id' | 'work'>>,
+  prStatus: (pr: ItemPr) => ReferenceStatus | undefined,
+): ItemLinks {
+  const pr = new Map<string, ItemPr>()
+  const worker = new Map<string, ItemWorker>()
+  for (const item of items) {
+    const chosen = item.work?.prs?.find((candidate) => prStatus(candidate) !== 'closed')
+    if (chosen) pr.set(item.id, chosen)
+    // A settled item's line names its fix; only live work points at the task doing it.
+    if (item.work?.worker && LIVE_WORK.has(item.work.state)) worker.set(item.id, item.work.worker)
+  }
+  const split = <T,>(byItem: Map<string, T>, key: (value: T) => string) => {
+    const counts = new Map<string, number>()
+    for (const value of byItem.values()) counts.set(key(value), (counts.get(key(value)) ?? 0) + 1)
+    const header = new Map<string, T>()
+    const row = new Map<string, T>()
+    for (const [id, value] of byItem) {
+      if ((counts.get(key(value)) ?? 0) > 1) header.set(key(value), value)
+      else row.set(id, value)
+    }
+    return { header: [...header.values()], row }
+  }
+  const prs = split(pr, prKey)
+  const workers = split(worker, (value) => `${value.projectId}/${value.runId}`)
+  return { headerPrs: prs.header, headerWorkers: workers.header, rowPr: prs.row, rowWorker: workers.row }
 }
 
 const TERMINAL_OK = new Set(['done', 'cancelled', 'closed_after_inactivity'])
@@ -61,7 +146,7 @@ const PR_STATUS_SUB: Partial<Record<ReferenceStatus, string>> = {
  * applying persisted `dismissed` and `ticked` overrides from `goal.checklist`.
  */
 export function deriveWhatsLeftItems(
-  goal: Pick<GoalSummary, 'checklist'>,
+  goal: Pick<GoalSummary, 'checklist' | 'itemWork'>,
   tasks: readonly GoalTask[],
   mergeLinks?: ReadonlyMap<string, string>,
   scope?: GoalScope | null,
@@ -78,7 +163,9 @@ export function deriveWhatsLeftItems(
     const id = `pr:${group.key}`
     if (dismissed[id]) continue
     const forgeStatus = prStatuses?.get(group.key)
-    const forgeDone = forgeStatus === 'merged' || forgeStatus === 'closed'
+    // A PR closed unmerged is nothing left to do and nothing this goal landed in.
+    if (forgeStatus === 'closed') continue
+    const forgeDone = forgeStatus === 'merged'
     const forgeOpen = forgeStatus !== undefined && !forgeDone
     const derivedDone = forgeDone || (!forgeOpen && !group.mergeLink && TERMINAL_OK.has(group.state))
     const done = ticked[id] !== undefined ? ticked[id]! : derivedDone
@@ -166,11 +253,13 @@ export function deriveWhatsLeftItems(
   // 4. User-added items
   for (const mine of checklist?.mine ?? []) {
     if (dismissed[mine.id]) continue
+    const work = goal.itemWork?.[mine.id]
     items.push({
       id: mine.id,
       title: mine.title,
       done: mine.done,
-      ...(mine.doneBy === 'landed' ? { sub: 'Its task landed' } : {}),
+      ...(mine.doneBy ? { doneBy: mine.doneBy } : {}),
+      ...(work ? { work } : {}),
       mine: true,
       ...(mine.task ? { task: mine.task } : {}),
       ...(mine.fromMessageId ? { fromMessageId: mine.fromMessageId } : {}),
@@ -224,9 +313,32 @@ export function GoalWhatsLeftControl({
   const runsIndex = useRunsIndex()
 
   const { tasks, prStatuses } = view
-  const items = useMemo(
+  const derived = useMemo(
     () => deriveWhatsLeftItems(goal, tasks, mergeLinks, scope, prStatuses),
     [goal, tasks, mergeLinks, scope, prStatuses],
+  )
+  // Every item gets a work line; an older server's goal (no `itemWork`) falls back to its linked task.
+  const items = useMemo(
+    () =>
+      derived.map((item) => {
+        if (!item.mine || item.work) return item
+        const run = item.task ? runsIndex.data?.runs.find((entry) => entry.projectId === item.task!.projectId && entry.id === item.task!.runId) : undefined
+        const goalTask = item.task ? tasks.find((entry) => entry.projectId === item.task!.projectId && entry.runId === item.task!.runId) : undefined
+        const worker: ItemWorker | undefined = item.task && (run || goalTask)
+          ? { ...item.task, title: run ? runTitle(run) : goalTask!.title, taskState: run ? taskState(run) : goalTask!.taskState }
+          : undefined
+        return { ...item, work: fallbackWork(item, worker) }
+      }),
+    [derived, runsIndex.data, tasks],
+  )
+  const prRequests = useMemo(
+    () => items.flatMap((item) => (item.work?.prs ?? []).map((pr) => ({ projectId: pr.projectId, kind: 'PR' as const, number: pr.number }))),
+    [items],
+  )
+  const prLookup = useReferenceStatuses(prRequests)
+  const links = useMemo(
+    () => deriveItemLinks(items.filter((item) => item.mine), (pr) => prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status),
+    [items, prLookup],
   )
   const openItems = items.filter((item) => !item.done)
   const doneItems = items.filter((item) => item.done)
@@ -278,12 +390,6 @@ export function GoalWhatsLeftControl({
     setNewItemText('')
     checklistItems.add.mutate({ title, addedBy: 'user' }, { onError: failed })
   }
-
-  const runFor = (task: WhatsLeftItem['task']) =>
-    task ? runsIndex.data?.runs.find((run) => run.projectId === task.projectId && run.id === task.runId) : undefined
-  // The goal's own resolved tasks name a linked one before (or without) the runs index.
-  const goalTaskFor = (task: WhatsLeftItem['task']) =>
-    task ? tasks.find((entry) => entry.projectId === task.projectId && entry.runId === task.runId) : undefined
 
   const startGapTask = async (item: WhatsLeftItem) => {
     if (!item.gapId || startingGapId) return
@@ -358,9 +464,21 @@ export function GoalWhatsLeftControl({
             <b className="font-semibold">{openCount} {openCount === 1 ? 'thing' : 'things'} left</b> before “{goal.title}” is complete.
           </p>
         )}
+        {links.headerPrs.length > 0 || links.headerWorkers.length > 0 ? (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1 text-label text-muted-foreground" data-slot="whats-left-shared">
+            {links.headerPrs.length > 0 ? <span>Lands in</span> : null}
+            {links.headerPrs.map((pr) => (
+              <PrChip key={prKey(pr)} pr={pr} />
+            ))}
+            {links.headerWorkers.length > 0 ? <span>{links.headerPrs.length > 0 ? '· worked on in' : 'Worked on in'}</span> : null}
+            {links.headerWorkers.map((worker) => (
+              <WorkerChip key={`${worker.projectId}/${worker.runId}`} worker={worker} scope={scope} onNavigate={() => setOpen(false)} />
+            ))}
+          </div>
+        ) : null}
       </div>
 
-      <div className="max-h-[300px] overflow-y-auto px-2 py-2">
+      <div className="max-h-[min(440px,55vh)] overflow-y-auto px-2 py-2">
         {openItems.length > 0 ? (
           <div className="flex flex-col gap-0.5" data-slot="whats-left-open">
             {openItems.map((item) => (
@@ -372,8 +490,8 @@ export function GoalWhatsLeftControl({
                 onStartGap={item.gap ? () => void startGapTask(item) : undefined}
                 startingGap={startingGapId === item.gapId}
                 onNavigate={() => setOpen(false)}
-                run={runFor(item.task)}
-                goalTask={goalTaskFor(item.task)}
+                pr={links.rowPr.get(item.id)}
+                worker={links.rowWorker.get(item.id)}
                 scope={scope}
               />
             ))}
@@ -390,8 +508,8 @@ export function GoalWhatsLeftControl({
                 onToggle={() => toggleItem(item)}
                 onDismiss={() => dismissItem(item)}
                 onNavigate={() => setOpen(false)}
-                run={runFor(item.task)}
-                goalTask={goalTaskFor(item.task)}
+                pr={links.rowPr.get(item.id)}
+                worker={links.rowWorker.get(item.id)}
                 scope={scope}
               />
             ))}
@@ -506,8 +624,8 @@ function ChecklistRow({
   onStartGap,
   startingGap = false,
   onNavigate,
-  run,
-  goalTask,
+  pr,
+  worker,
   scope,
 }: {
   item: WhatsLeftItem
@@ -516,11 +634,13 @@ function ChecklistRow({
   onStartGap?: () => void
   startingGap?: boolean
   onNavigate: () => void
-  /** The linked task's row from the runs index, once it has loaded. */
-  run?: RunIndexEntry
-  goalTask?: GoalTask
+  /** The PR this item's fix lands in, when no other row shows it. */
+  pr?: ItemPr
+  /** The task doing this item's work, when no other row shares it. */
+  worker?: ItemWorker
   scope?: GoalScope | null
 }) {
+  const status = item.mine && item.work ? itemStatusText(item.work, item) : item.sub
   return (
     <div
       data-slot={`whats-left-item-${item.id}`}
@@ -551,18 +671,18 @@ function ChecklistRow({
         ) : (
           <span className={cn('block text-ui text-foreground', item.done && 'line-through')}>{item.title}</span>
         )}
-        {item.sub ? <span className="block text-label text-muted-foreground">{item.sub}</span> : null}
-        {item.task || item.fromMessageId ? (
-          <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1" data-slot="whats-left-item-links">
-            {item.task ? <LinkedTaskChip task={item.task} run={run} goalTask={goalTask} scope={scope} onNavigate={onNavigate} /> : null}
+        {status || worker || pr || (item.fromMessageId && scope) ? (
+          <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-muted-foreground" data-slot="whats-left-item-status">
+            {status ? <span data-slot="whats-left-item-status-text">{status}</span> : null}
+            {worker ? <WorkerChip worker={worker} scope={scope} onNavigate={onNavigate} /> : null}
+            {pr ? <PrChip pr={pr} /> : null}
             {item.fromMessageId && scope ? (
               <Link
                 to={`${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`}
                 onClick={onNavigate}
                 data-slot="whats-left-item-message"
-                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-label text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:h-8"
+                className="text-soft-foreground underline-offset-2 hover:text-foreground hover:underline"
               >
-                <MessageSquareIcon className="size-3" aria-hidden="true" />
                 Raised in the chat
               </Link>
             ) : null}
@@ -594,30 +714,37 @@ function ChecklistRow({
   )
 }
 
-/** The task an item waits on: its state and title, then its PR chip, as the task lists show it. */
-function LinkedTaskChip({ task, run, goalTask, scope, onNavigate }: {
-  task: { projectId: string; runId: string }
-  run?: RunIndexEntry
-  goalTask?: GoalTask
-  scope?: GoalScope | null
-  onNavigate: () => void
-}) {
-  const href = scope ? goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId) : newViewTaskPath(task.projectId, task.runId)
-  const reference = run ? taskReference(run) : undefined
-  const title = run ? runTitle(run) : goalTask?.title ?? `Task ${task.runId.slice(0, 8)}`
-  const state = run ? taskState(run) : goalTask?.taskState ?? 'queued'
+/** The task doing an item's work: its state dot and title, opening it in the goal. */
+function WorkerChip({ worker, scope, onNavigate }: { worker: ItemWorker; scope?: GoalScope | null; onNavigate: () => void }) {
+  const href = scope ? goalTaskPath(scope.workspaceId, scope.goalId, worker.projectId, worker.runId) : newViewTaskPath(worker.projectId, worker.runId)
   return (
-    <>
-      <Link
-        to={href}
-        onClick={onNavigate}
-        data-slot="whats-left-item-task"
-        className="inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border px-1.5 text-label text-foreground hover:bg-muted pointer-coarse:h-8"
-      >
-        <TaskStateDot state={state} decorative />
-        <span className="truncate">{title}</span>
-      </Link>
-      {run && reference ? <TaskReferenceChip run={run} reference={reference} projectId={run.projectId} compact className="shrink-0" /> : null}
-    </>
+    <Link
+      to={href}
+      onClick={onNavigate}
+      data-slot="whats-left-item-task"
+      className="inline-flex h-5 max-w-[14rem] min-w-0 items-center gap-1 rounded px-1 text-label text-foreground hover:bg-muted pointer-coarse:h-7"
+    >
+      <TaskStateDot state={worker.taskState} decorative />
+      <span className="truncate">{worker.title}</span>
+    </Link>
+  )
+}
+
+/** The PR an item's fix lands in. */
+function PrChip({ pr }: { pr: ItemPr }) {
+  const label = `#${pr.number}`
+  return pr.url ? (
+    <a
+      href={pr.url}
+      target="_blank"
+      rel="noreferrer"
+      data-slot="whats-left-item-pr"
+      className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-label tabular-nums text-foreground hover:bg-muted pointer-coarse:h-7"
+    >
+      {label}
+      <ArrowUpRightIcon className="size-3" aria-hidden="true" />
+    </a>
+  ) : (
+    <span data-slot="whats-left-item-pr" className="tabular-nums text-foreground">{label}</span>
   )
 }
