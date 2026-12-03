@@ -167,8 +167,9 @@ export const stepStateSchema = z.object({
   startedAt: z.string().optional(),
   finishedAt: z.string().optional(),
   error: z.string().optional(),
-  /** Latest agent session id — `claude --resume <id>` and friends. */
+  /** Latest agent session reference. A projected value is an opaque UI id. */
   sessionId: z.string().optional(),
+  sessionIdProjected: z.literal(true).optional(),
   /** Backend that owns `sessionId`; absent on records written before backend affinity. */
   backend: runnerSchema.optional(),
   /** Reasoning level selected when this agent step started. Absent means the native default. */

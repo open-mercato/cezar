@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /**
@@ -183,6 +183,53 @@ export function replaceResumeNotes(text: string, notes: string): string {
   return `${text.slice(0, header.index)}${section}${next ? `\n${after.slice(next.index + 1)}` : ''}`;
 }
 
+/** Preserve journal section boundaries even when a short credential matches a heading. */
+export function publishHandoff(text: string, publish: (value: string) => string): string {
+  return text.split(/(^## (?:Goal|Progress log|Resume notes)$)/m)
+    .map((part, index) => index % 2 === 0 ? publish(part) : part)
+    .join('');
+}
+
+export function updateHandoffFile(
+  file: string,
+  operation: 'log' | 'resume',
+  value: string,
+  now: Date,
+  publish: (text: string) => string = (text) => text,
+): void {
+  editHandoffFile(file, (current) => {
+    const text = publishHandoff(current, publish);
+    const safe = publish(value);
+    return operation === 'log' ? insertProgressLine(text, progressLine(safe, now)) : replaceResumeNotes(text, safe);
+  });
+}
+
+/** Use the verified open file through the write. A task may replace the journal's path. */
+function editHandoffFile(file: string, edit: (text: string) => string): void {
+  const entry = lstatSync(file);
+  if (!entry.isFile() || entry.nlink !== 1) throw new Error('Invalid handoff journal');
+  const fd = openSync(file, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+      throw new Error('Invalid handoff journal');
+    }
+    const current = readFileSync(fd, 'utf8');
+    const next = edit(current);
+    if (next === current) return;
+    const bytes = Buffer.from(next);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const written = writeSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (written === 0) throw new Error('Could not write handoff journal');
+      offset += written;
+    }
+    ftruncateSync(fd, bytes.length);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * Cez's own heartbeat (the janitor pattern): insert a progress line under `## Progress log`, so
  * the file stays current even when the agent forgets to write. Missing file → no-op.
@@ -203,12 +250,19 @@ export function appendHandoffHeartbeat(dataDir: string, runId: string, note: str
 }
 
 /** Full handoff markdown, or '' when the file doesn't exist (yet). */
-export function readHandoff(dataDir: string, runId: string): string {
+export function readHandoff(dataDir: string, runId: string, publish?: (text: string) => string): string {
   try {
-    return readFileSync(handoffPath(dataDir, runId), 'utf8');
+    const text = readFileSync(handoffPath(dataDir, runId), 'utf8');
+    return publish ? publishHandoff(text, publish) : text;
   } catch {
     return '';
   }
+}
+
+export function scrubHandoffFile(dataDir: string, runId: string, publish: (text: string) => string): void {
+  try {
+    editHandoffFile(handoffPath(dataDir, runId), (text) => publishHandoff(text, publish));
+  } catch { /* A missing or read-only journal does not stop the task. */ }
 }
 
 /**

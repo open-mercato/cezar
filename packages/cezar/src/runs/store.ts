@@ -23,6 +23,7 @@ import {
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { StreamRedaction } from './stream-redaction.ts';
+import { readHandoff } from '../handoff.ts';
 import { renameSyncWithRetry } from '../fs-rename.ts';
 import { collectSecretValues, CredentialPublication } from '../core/secret-redaction.ts';
 import type { AgentUsageStatus } from '../core/agent-runner.ts';
@@ -121,6 +122,8 @@ const stepStateSchema = z.object({
   error: z.string().optional(),
   /** Latest backend-owned session id, used for same-backend Continue. */
   sessionId: z.string().optional(),
+  /** Safe alias persisted so the wire stays safe after the publication context is released. */
+  publicSessionId: z.string().optional(),
   /** Backend that owns `sessionId`. Optional so pre-affinity runs.json files still parse;
    *  `storedRunnerSchema` so a legacy `claude-cli` folds to `claude` instead of failing (#547). */
   backend: storedRunnerSchema.optional(),
@@ -624,6 +627,19 @@ export const runRecordSchema = z.object({
 export type StepState = z.infer<typeof stepStateSchema>;
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>;
 export type RunRecord = z.infer<typeof runRecordSchema>;
+
+type PublicStepState = Omit<RunRecord['steps'][number], 'publicSessionId'> & { sessionIdProjected?: true };
+
+/** Raw provider handles are for Continue and disk recovery; views only get their public projection. */
+export function publicRunRecord(run: RunRecord): Omit<RunRecord, 'steps'> & { steps: PublicStepState[] } {
+  if (!run.steps.some((step) => step.publicSessionId !== undefined)) return run;
+  return {
+    ...run,
+    steps: run.steps.map(({ publicSessionId, ...step }) => publicSessionId === undefined
+      ? step
+      : { ...step, sessionId: publicSessionId, sessionIdProjected: true }),
+  };
+}
 
 /** One persisted event line; `type` mirrors AgentEvent plus engine lifecycle. */
 export interface RunEvent {
@@ -1810,6 +1826,13 @@ export class RunStore extends EventEmitter {
     const run = this.runs.get(runId);
     const step = run?.steps.find((s) => s.id === stepId);
     if (!run || !step) return;
+    if ('sessionId' in patch && step.sessionId !== patch.sessionId) {
+      const { sessionId } = patch;
+      const alias = sessionId === undefined ? undefined :
+        run.steps.find((candidate) => candidate.sessionId === sessionId)?.publicSessionId
+          ?? this.publicationForRun(runId)?.publicReference(sessionId);
+      step.publicSessionId = alias === sessionId ? undefined : alias;
+    }
     Object.assign(step, this.redactStepPatch(patch, runId));
     run.tokensUsed = run.steps.reduce((sum, s) => sum + s.tokensUsed, 0);
     const startedAgentSteps = run.steps.filter((candidate) => candidate.kind === 'agent' && candidate.iterations > 0);
@@ -2407,18 +2430,40 @@ export class RunStore extends EventEmitter {
   /** Capture safe text before asynchronous derived work can outlive this run's registry. */
   redactRunText(runId: string, text: string): string { return this.redactText(text, runId); }
 
+  readPublishedHandoff(runId: string): string {
+    const publication = this.publicationForRun(runId);
+    return readHandoff(this.dataDir, runId, publication && ((text) => publication.redactText(text)));
+  }
+
   private readonly runPublications = new Map<string, CredentialPublication>();
 
   /** Memory only: register before spawn; retain through the final event drain. */
   registerRunSecrets(runId: string, values: readonly string[]): void {
-    if (values.length > 0 && process.env.CEZ_REDACT_SECRETS !== '0') this.managedPublicationForRun(runId).register(values);
+    if (values.length > 0) this.managedPublicationForRun(runId).registerAmbient(values);
+  }
+
+  registerManagedRunSecret(runId: string, key: string): void {
+    const publication = this.managedPublicationForRun(runId);
+    publication.register([key]);
+    const run = this.runs.get(runId);
+    if (!run) return;
+    let updated = false;
+    for (const step of run.steps) {
+      if (!step.sessionId || step.publicSessionId) continue;
+      const alias = publication.publicReference(step.sessionId);
+      if (alias !== step.sessionId) {
+        step.publicSessionId = alias;
+        updated = true;
+      }
+    }
+    if (updated) this.touch(run);
   }
 
   /** Shared with the runner. Managed credentials stay protected when ambient scrubbing is off. */
   managedPublicationForRun(runId: string): CredentialPublication {
     let publication = this.runPublications.get(runId);
     if (!publication) {
-      publication = new CredentialPublication(process.env.CEZ_REDACT_SECRETS === '0' ? [] : collectSecretValues());
+      publication = new CredentialPublication(collectSecretValues(), () => process.env.CEZ_REDACT_SECRETS !== '0');
       this.runPublications.set(runId, publication);
     }
     return publication;
@@ -2431,8 +2476,8 @@ export class RunStore extends EventEmitter {
 
   publicationForRun(runId?: string): CredentialPublication | undefined {
     const run = runId === undefined ? undefined : this.runPublications.get(runId);
-    if (run || process.env.CEZ_REDACT_SECRETS === '0') return run;
-    return this.hostPublication ??= new CredentialPublication(collectSecretValues());
+    if (process.env.CEZ_REDACT_SECRETS === '0') return run?.hasManagedCredentials ? run : undefined;
+    return run ?? (this.hostPublication ??= new CredentialPublication(collectSecretValues()));
   }
 
   readEvents(runId: string): RunEvent[] {

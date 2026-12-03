@@ -263,9 +263,9 @@ import { BUILD_HEADER, readWebBuildId } from './build-identity.ts';
 import { StarCountReader } from './star-count.ts';
 import { DesignProxies } from './preview/design-proxy.ts';
 import { getTeamSkillsCached, isSafeRef, refreshTeamSkills, safeRemoteFor, waitForTeamSkills } from '../skills-remote.ts';
-import { appendHandoffHeartbeat, handoffProgressExcerpt, readHandoff } from '../handoff.ts';
+import { appendHandoffHeartbeat, handoffProgressExcerpt } from '../handoff.ts';
 import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type TodoItem } from '../todos.ts';
-import type { RunEvent, RunRecord, RunStatus, RunStore } from '../runs/store.ts';
+import { publicRunRecord, type RunEvent, type RunRecord, type RunStatus, type RunStore } from '../runs/store.ts';
 import { runAccountBinding } from '../runs/agent-selection.ts';
 import { artifactsDir, authParkForAccount, isIdleParked } from '../runs/store.ts';
 import { artifactsCdnEnabled, existingVersionDir, findArtifact, scanArtifacts } from '../runs/artifacts.ts';
@@ -5730,9 +5730,10 @@ export function createAppParts(deps: ServerDeps) {
   // Additive `usage` field (#348): the latest CPU/RSS/proc-count sample of the
   // run's live process tree — absent for finished runs and when `ps` yields
   // nothing. The stored record itself is never touched.
-  const withUsage = (run: RunRecord): RunRecord & { usage?: ReturnType<typeof currentUsage> } => {
+  const withUsage = (run: RunRecord): ReturnType<typeof publicRunRecord> & { usage?: ReturnType<typeof currentUsage> } => {
     const usage = currentUsage(run.id);
-    return usage ? { ...run, usage } : run;
+    const record = publicRunRecord(run);
+    return usage ? { ...record, usage } : record;
   };
 
   // The inbox half of a composer launch (#374). Since the cockpit's "▶ Run"
@@ -5911,7 +5912,7 @@ export function createAppParts(deps: ServerDeps) {
       const run = parsed.data.archived !== false ? archiveRun(c.get('project'), id) : store.setArchived(id, false);
       // Labelled with the button that did it.
       if (run) track(parsed.data.archived !== false ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // Pin one task to the top of this project's list, or unpin it (#935). The archive route's
@@ -5924,7 +5925,7 @@ export function createAppParts(deps: ServerDeps) {
       const pinned = pin !== false;
       const run = store.setPinned(c.req.param('id'), pinned);
       if (run) track(pinned ? 'task_pinned' : 'task_unpinned', { label: surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // The per-task off switch for that resume (the workspace setting is Settings → Resources).
@@ -5942,7 +5943,7 @@ export function createAppParts(deps: ServerDeps) {
       // No body: opening a thread marks it read, full stop. Stamps `seenAt = now` and
       // returns the updated record (which also rides the `run` SSE via `touch`).
       const run = c.get('project').store.setRead(c.req.param('id'));
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs/:id/unread', (c) => {
@@ -5950,7 +5951,7 @@ export function createAppParts(deps: ServerDeps) {
       // receipt is the whole action, so there is nothing to say about it. Sits under
       // `/runs/:id/`, so the `read-all` registration-order caveat above does not apply.
       const run = c.get('project').store.setUnread(c.req.param('id'));
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs', jsonZodValidator(createRunInputSchema), async (c) => {
@@ -6105,11 +6106,11 @@ export function createAppParts(deps: ServerDeps) {
         // The entry points at the first variant — the thread the composer navigates to.
         const first = runs[0];
         if (parsed.data.todoId && first) await noteTodoStarted(dataDir, parsed.data.todoId, first.id);
-        return c.json({ runs }, 201);
+        return c.json({ runs: runs.map(publicRunRecord) }, 201);
       }
       const run = manager.startRun(workflow, input);
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
-      return c.json(store.getRun(run.id) ?? run, 201);
+      return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
     })
 
     .get('/runs/:id', (c) => {
@@ -6205,7 +6206,8 @@ export function createAppParts(deps: ServerDeps) {
           titleOrigin: 'user',
         });
       }
-      return c.json(store.getRun(id));
+      const updated = store.getRun(id);
+      return c.json(updated && publicRunRecord(updated));
     })
 
     .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
@@ -6230,7 +6232,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       if (!manager.promote(id)) return c.json({ error: 'run is not queued' }, 409);
       const run = store.getRun(id);
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // "Start now": jump a queued run past the `maxParallel` cap.
@@ -6496,6 +6498,7 @@ export function createAppParts(deps: ServerDeps) {
       const sessionStep = [...run.steps].reverse().find((s) => s.sessionId);
       const sessionId = sessionStep?.sessionId;
       if (!sessionId) return c.json({ error: 'no agent session to resume' }, 409);
+      if (sessionStep?.publicSessionId) return c.json({ error: 'Use Continue to open this session in cezar.' }, 409);
       // Gate the account `handoffEnv` launches on below: the session's own, default when it recorded none.
       const blocked = await providerActionError([providerForExistingRun(run)], {
         repoRoot,
@@ -6613,7 +6616,7 @@ export function createAppParts(deps: ServerDeps) {
         const sessionId = sessionStep?.sessionId;
         // An id resumeCommand refuses (#431) degrades to a fresh CLI in the worktree,
         // exactly like a run that never recorded a session.
-        const resume = sessionId && cliRunner === (run.runner ?? 'claude') ? resumeCommand(cliRunner, sessionId) : null;
+        const resume = sessionId && !sessionStep?.publicSessionId && cliRunner === (run.runner ?? 'claude') ? resumeCommand(cliRunner, sessionId) : null;
         // Gate the account the terminal opens on below: the session's for a resume, the project's otherwise.
         const blocked = await providerActionError([cliRunner], {
           repoRoot,
@@ -6653,10 +6656,10 @@ export function createAppParts(deps: ServerDeps) {
     // Handoff journal (spec 007): the per-task handoff.md as markdown. 404 only
     // when the task is unknown; a task without a (yet) seeded file returns ''.
     .get('/runs/:id/handoff', (c) => {
-      const { dataDir, store } = c.get('project');
+      const { store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
-      return c.text(readHandoff(dataDir, run.id), 200, {
+      return c.text(store.readPublishedHandoff(run.id), 200, {
         'content-type': 'text/markdown; charset=utf-8',
       });
     })
@@ -7051,7 +7054,7 @@ export function createAppParts(deps: ServerDeps) {
         const branch = run.branch;
         publish = (async () => {
           const outcome = await withWorktreeMutation(c.get('project'), id, () =>
-            createDraftPr({ repoRoot, run, handoffText: readHandoff(dataDir, id), draft }),
+            createDraftPr({ repoRoot, run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
           );
           if (!outcome.ok) return outcome;
           // A number the cockpit asked about BEFORE the pull request existed is cached as "this
@@ -7300,7 +7303,7 @@ export function createAppParts(deps: ServerDeps) {
   // ---- chained family: variant groups (project-scoped) ----
   const groupsRoutes = new Hono<ProjectApiEnv>()
     .get('/groups/:groupId', async (c) => {
-      const { dataDir, store } = c.get('project');
+      const { store } = c.get('project');
       const runs = groupRuns(store, c.req.param('groupId'));
       if (runs.length === 0) return c.json({ error: 'not found' }, 404);
       const detailed = await Promise.all(
@@ -7318,7 +7321,7 @@ export function createAppParts(deps: ServerDeps) {
             r.worktreePath && existsSync(r.worktreePath)
               ? await worktreeDiffStat(r.worktreePath, r.baseBranch ?? 'HEAD')
               : '',
-          handoffExcerpt: handoffProgressExcerpt(readHandoff(dataDir, r.id)),
+          handoffExcerpt: handoffProgressExcerpt(store.readPublishedHandoff(r.id)),
         })),
       );
       return c.json({
@@ -7638,7 +7641,7 @@ export function createAppParts(deps: ServerDeps) {
           deviceSid: deviceSid(c.req.header('x-cezar-sid')),
         });
         await markStarted(dataDir, id, run.id);
-        return c.json({ run }, 201);
+        return c.json({ run: publicRunRecord(run) }, 201);
       },
     );
 

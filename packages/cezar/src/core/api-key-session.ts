@@ -32,7 +32,7 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
   const state = spec.env?.[ENDPOINT_STATE];
   if (state) throw new Error(state === 'no-credit' ? OUT_OF_CREDIT : state === 'key-rejected' ? KEY_REJECTED : SIGNED_OUT);
   const managed = managedApiKeyFromEnv(spec.env);
-  if (!managed && !spec.publication?.hasManagedCredentials) return;
+  if (!managed && !spec.publication?.hasRegisteredCredentials) return;
   const provider = backend === 'claude-cli' ? 'claude' : backend;
   const publication = spec.publication ?? new CredentialPublication();
   if (managed) publication.register([managed.key]);

@@ -68,9 +68,10 @@ import {
   appendHandoffHeartbeat,
   followupsEnabled,
   handoffPath,
-  readHandoff,
+  scrubHandoffFile,
   seedHandoffFile,
 } from '../handoff.ts';
+import { openHandoffWriter, type HandoffWriter } from '../handoff-writer.ts';
 import { todosPath } from '../todos.ts';
 import { continuePromptRefusal, messageText, queuedStackRefusal } from './queued-bounds.ts';
 // Contract VALUES, like `workspaceUiStateSchema` in workspace/migrations.ts: the attachment
@@ -1911,6 +1912,7 @@ export class RunManager {
 
   /** Per-execution grants retained while a live session waits for follow-up. */
   private readonly trackerCapabilities = new Map<string, { epoch: unknown; tokens: Set<string> }>();
+  private readonly handoffWriters = new Map<string, Promise<HandoffWriter | undefined>>();
 
   /** A session capability never authorizes another run, project, child or terminal task. */
   trackerTaskForCapability(token: string | undefined) {
@@ -2043,6 +2045,7 @@ export class RunManager {
    */
   dispose(): void {
     this.disposed = true;
+    for (const id of this.handoffWriters.keys()) this.closeHandoffWriter(id);
     ++this.queueReasonRevision;
     this.store.off('run', this.onRunHoldInputs);
     this.store.off('deleted', this.onRunDeletedHolds);
@@ -2178,6 +2181,7 @@ export class RunManager {
     }
     return {
       CEZ_HANDOFF_FILE: handoffPath(this.dataDir, runId),
+      ...(process.env.CEZ_HANDOFF_SOCKET ? { CEZ_HANDOFF_SOCKET: '' } : {}), // Clear a parent task's writer.
       CEZ_TASK_ID: runId,
       // Who may reap this agent later: this home and this cezar process only (task-processes.ts).
       ...taskProcessTags(),
@@ -2199,6 +2203,12 @@ export class RunManager {
       // The tree directory — brief, notes, inbox — for a run in a dispatch tree only.
       ...(tree ? { CEZ_TREE_DIR: tree } : {}),
     };
+  }
+
+  private closeHandoffWriter(runId: string): void {
+    const writer = this.handoffWriters.get(runId);
+    this.handoffWriters.delete(runId);
+    void writer?.then((active) => active?.close());
   }
 
   /**
@@ -2379,13 +2389,27 @@ export class RunManager {
     } : undefined;
     await primeInstanceTag();
     const managedKey = managedApiKeyFromEnv(resolved.env);
-    if (managedKey) this.store.managedPublicationForRun(runId).register([managedKey.key]);
+    if (managedKey) this.store.registerManagedRunSecret(runId, managedKey.key);
+    const publication = this.store.publicationForRun(runId);
+    let handoffWriter: HandoffWriter | undefined;
+    if (publication?.hasManagedCredentials) {
+      const publish = (text: string) => publication.redactText(text);
+      let opening = this.handoffWriters.get(runId);
+      if (!opening) {
+        opening = openHandoffWriter(handoffPath(this.dataDir, runId), publish).catch(() => undefined);
+        this.handoffWriters.set(runId, opening);
+      }
+      handoffWriter = await opening;
+    }
     return {
-      env: { ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv },
+      env: {
+        ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv,
+        ...(publication?.hasManagedCredentials ? { CEZ_HANDOFF_SOCKET: handoffWriter?.address ?? 'unavailable' } : {}),
+      },
       ...(trackerContext ? { trackerContext } : {}),
       profileId: resolved.profile.id,
       ...(resolved.profile.apiKeyAccount ? { apiKeyAccount: true } : {}),
-      publication: this.store.publicationForRun(runId),
+      publication,
       ...(onUsageWindows ? { onUsageWindows } : {}),
       ...(planUsageAccount ? { planUsageAccount } : {}),
     };
@@ -3306,6 +3330,9 @@ export class RunManager {
       if (!this.active.has(runId)) this.artifactSignatures.delete(runId);
     });
     this.active.delete(runId);
+    this.closeHandoffWriter(runId);
+    const publication = this.store.publicationForRun(runId);
+    if (publication?.hasManagedCredentials) scrubHandoffFile(this.dataDir, runId, (text) => publication.redactText(text));
     this.releaseCheckStateIfUncontinuable(runId);
     this.memoryPausing.delete(runId);
     this.lastNamerKey.delete(runId);
@@ -4008,7 +4035,20 @@ export class RunManager {
       return { refused: budget.refused };
     }
 
-    const title = input.title ?? input.objective.split('\n')[0]?.slice(0, 120) ?? 'dispatched task';
+    // The parent supplied the order. The child can run on a different account
+    // and may be persisted or sent to its provider before it has any context of its own.
+    const publish = (value: string) => this.store.redactRunText(parentId, value);
+    const order: DispatchInput = {
+      ...input,
+      objective: publish(input.objective),
+      ...(input.title !== undefined ? { title: publish(input.title) } : {}),
+      ...(input.scope !== undefined ? { scope: publish(input.scope) } : {}),
+      ...(input.success_criteria !== undefined ? { success_criteria: publish(input.success_criteria) } : {}),
+      ...(input.required_evidence !== undefined ? { required_evidence: publish(input.required_evidence) } : {}),
+      ...(input.review_of ? { review_of: input.review_of.map(publish) } : {}),
+      ...(input.allowed_tools ? { allowed_tools: input.allowed_tools.map(publish) } : {}),
+    };
+    const title = (order.title ?? order.objective.split('\n')[0] ?? 'dispatched task').slice(0, 120);
     const workflow: WorkflowDef = {
       name: '(planned)',
       source: 'built-in',
@@ -4035,7 +4075,7 @@ export class RunManager {
     const record = this.startRun(opts.workflow ?? workflow, {
       // The tree directory lines are composed against the id the run is ABOUT to get: `startRun`
       // mints it, so the envelope is finished below once it exists.
-      task: childTaskEnvelope(input, { id: parentId, branch: parent.branch }, ['{{TREE_PATHS}}']),
+      task: childTaskEnvelope(order, { id: parentId, branch: parent.branch }, ['{{TREE_PATHS}}']),
       ...(parent.startedByManager ? { startedByManager: parent.startedByManager } : {}),
       // Never the project's policy: that could move the child to an account outside the manager's list.
       ...(parent.startedByManager && parent.fallbackPolicy?.source === 'manager'
@@ -4050,7 +4090,7 @@ export class RunManager {
         rootRunId,
         parentRunId: parentId,
         ...(input.kind && input.kind !== 'implement' ? { kind: input.kind } : {}),
-        ...(input.review_of?.length ? { reviewOf: input.review_of } : {}),
+        ...(order.review_of?.length ? { reviewOf: order.review_of } : {}),
         ...(budget.budgetUsd !== undefined ? { budgetUsd: budget.budgetUsd } : {}),
       },
     });
@@ -4244,7 +4284,7 @@ export class RunManager {
   }
 
   private childPublicationReport(child: RunRecord): ReturnType<typeof childSettleReport> {
-    const handoff = this.store.redactRunText(child.id, readHandoff(this.dataDir, child.id));
+    const handoff = this.store.readPublishedHandoff(child.id);
     const resumeNotes = handoffSectionExcerpt(handoff, '## Resume notes');
     return childSettleReport(child, {
       resumeNotes,
@@ -9006,8 +9046,8 @@ export class RunManager {
         const title = node.title ? render(node.title) : undefined;
         const outcome = await createDraftPr({
           repoRoot: this.repoRoot,
-          run: title ? { ...run, title } : run,
-          handoffText: readHandoff(this.dataDir, runId),
+          run: { ...run, ...(title ? { title } : {}), task: this.store.redactRunText(runId, run.task) },
+          handoffText: this.store.readPublishedHandoff(runId),
           ...(readyPr ? { draft: false } : {}),
           ...(run.pullRequestUrl && updateExistingPr ? { updateExisting: true } : {}),
         });
@@ -11943,6 +11983,7 @@ export class RunManager {
     // login shell `runCheckStep` spawns sources the user's profile after this, so the guarantee
     // is about the server's environment, not about a profile that exports one of these names.
     const base: NodeJS.ProcessEnv = { ...process.env };
+    delete base.CEZ_HANDOFF_SOCKET;
     // Parent task authority and managed account credentials never belong to a check.
     // Match case-insensitively as agent env filtering does (and Windows requires).
     const accountOnly = inheritedEndpointEnvFilter(base);

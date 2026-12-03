@@ -1,10 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runHandoffCommand, type HandoffCliIo } from './handoff-cli.ts';
+import { CredentialPublication } from './core/secret-redaction.ts';
+import { openHandoffWriter } from './handoff-writer.ts';
 import { HANDOFF_ONLY_INSTRUCTIONS, seedHandoffFile } from './handoff.ts';
 
 const NOW = new Date('2026-09-28T11:21:22.000Z');
@@ -118,6 +120,35 @@ describe('cez handoff resume', () => {
 });
 
 describe('cez handoff — guards', () => {
+  it('redacts managed edits and existing text in the owning process without a cockpit', async () => {
+    const key = 'synthetic-handoff-credential';
+    const publication = new CredentialPublication();
+    publication.register([key]);
+    writeFileSync(file, `${read()}\nOlder notes: ${key}\n`);
+    const writer = await openHandoffWriter(file, (value) => publication.redactText(value));
+    try {
+      const env = { CEZ_HANDOFF_FILE: file, CEZ_HANDOFF_SOCKET: writer.address };
+      expect(await runHandoffCommand(['log', `Checked ${key}`], env, io())).toBe(0);
+      expect(read()).toContain('Older notes: [REDACTED]');
+      expect(await runHandoffCommand(['resume'], env, io(`Resume ${JSON.stringify({ diagnostic: key })}`))).toBe(0);
+      expect(read()).toContain('Checked [REDACTED]');
+      expect(read()).toContain('Resume {"diagnostic":"[REDACTED]"}');
+      expect(read()).not.toContain(key);
+    } finally { writer.close(); }
+  });
+
+  it('does not write locally when the managed writer is unavailable or the journal is linked', async () => {
+    const before = read();
+    expect(await runHandoffCommand(['log', 'unchecked'], { CEZ_HANDOFF_FILE: file, CEZ_HANDOFF_SOCKET: 'unavailable' }, io())).toBe(1);
+    const linked = join(dir, 'linked.md');
+    linkSync(file, linked);
+    const writer = await openHandoffWriter(linked, (text) => text);
+    try {
+      expect(await runHandoffCommand(['log', 'unchecked'], { CEZ_HANDOFF_FILE: linked, CEZ_HANDOFF_SOCKET: writer.address }, io())).toBe(1);
+      expect(read()).toBe(before);
+    } finally { writer.close(); }
+  });
+
   it('exits 2 without CEZ_HANDOFF_FILE', async () => {
     expect(await runHandoffCommand(['log', 'x'], {}, io())).toBe(2);
     expect(err.join('\n')).toContain('CEZ_HANDOFF_FILE is not set');

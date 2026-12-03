@@ -98,6 +98,7 @@ export function* secretRedactionSpans(
   secretValues: readonly string[],
   coveredPrefix = 0,
   decoded?: { text: string; offsets: readonly number[] },
+  includePatterns = true,
 ): Generator<Span> {
   // Match against the original text: sequential replacement loses containing
   // and crossing matches, and can even rewrite our own replacement marker.
@@ -118,14 +119,14 @@ export function* secretRedactionSpans(
   }
   // Patterns must also see the original text. Replacing a known prefix or
   // interior first can destroy the token shape and expose the remaining key.
-  for (const re of TOKEN_PATTERNS) {
+  for (const re of includePatterns ? TOKEN_PATTERNS : []) {
     re.lastIndex = 0;
     for (let match = re.exec(text); match !== null; match = re.exec(text)) {
       cover(match.index, match.index + match[0].length);
     }
   }
   if (decoded) {
-    for (const { start, end } of secretRedactionSpans(decoded.text, secretValues)) {
+    for (const { start, end } of secretRedactionSpans(decoded.text, secretValues, 0, undefined, includePatterns)) {
       cover(decoded.offsets[start]!, decoded.offsets[end]!);
     }
   }
@@ -194,27 +195,46 @@ type FieldRules = { readonly [name: string]: FieldRule };
  * Register keys before any producer emits or persists data. The context stays in memory.
  */
 export class CredentialPublication {
+  #ambient: readonly string[];
+  #managed: readonly string[] = [];
   #values: readonly string[];
-  #registered = false;
+  #registeredAmbient = false;
 
-  constructor(hostValues: readonly string[] = []) {
-    this.#values = [...new Set(hostValues.filter(Boolean))];
+  constructor(hostValues: readonly string[] = [], private readonly ambientEnabled?: () => boolean) {
+    this.#ambient = [...new Set(hostValues.filter(Boolean))];
+    this.#values = this.#ambient;
   }
 
   get hasManagedCredentials(): boolean {
-    return this.#registered;
+    return this.#managed.length > 0;
+  }
+
+  get hasRegisteredCredentials(): boolean {
+    return this.hasManagedCredentials || (this.#registeredAmbient && this.ambientEnabled?.() !== false);
+  }
+
+  private get values(): readonly string[] {
+    return this.ambientEnabled?.() === false ? this.#managed : this.#values;
   }
 
   register(values: readonly string[]): void {
     const added = values.filter(Boolean);
     if (!added.length) return;
-    this.#registered = true;
-    this.#values = [...new Set([...this.#values, ...added])];
+    this.#managed = [...new Set([...this.#managed, ...added])];
+    this.#values = [...new Set([...this.#ambient, ...this.#managed])];
+  }
+
+  registerAmbient(values: readonly string[]): void {
+    const added = values.filter(Boolean);
+    if (!added.length) return;
+    this.#registeredAmbient = true;
+    this.#ambient = [...new Set([...this.#ambient, ...added])];
+    this.#values = [...new Set([...this.#ambient, ...this.#managed])];
   }
 
   *spans(text: string, coveredPrefix = 0): Generator<Span> {
     const decoded = decodeJsonEscapes(text);
-    for (const span of secretRedactionSpans(text, this.#values, coveredPrefix, decoded)) {
+    for (const span of secretRedactionSpans(text, this.values, coveredPrefix, decoded, this.ambientEnabled?.() !== false)) {
       // Producers and sinks can share the context. Leave an existing mask
       // intact when a short credential is a substring of its spelling.
       if ((coveredPrefix && span.start === 0) || !withinMask(text, span)) yield span;
@@ -222,8 +242,9 @@ export class CredentialPublication {
   }
 
   pendingPrefixLength(text: string): number {
-    const literal = secretPrefixLength(text, this.#values);
-    if (!this.#values.length || !text.includes('\\')) return literal;
+    const values = this.values;
+    const literal = secretPrefixLength(text, values);
+    if (!values.length || !text.includes('\\')) return literal;
     const decoded = decodeJsonEscapes(text);
     const partial = /\\(?:u[0-9A-Fa-f]{0,3})?$/.exec(text);
     const start = partial && (decoded ? decoded.offsets.indexOf(partial.index) : partial.index);
@@ -233,7 +254,7 @@ export class CredentialPublication {
     if (partial && start === end) {
       // An escape can start a credential or finish any pending suffix.
       const hex = partial[0].slice(2).toLowerCase();
-      for (const value of this.#values) {
+      for (const value of values) {
         for (let length = Math.min(prefix.length, value.length - 1); length >= extended; length--) {
           if (prefix.endsWith(value.slice(0, length)) &&
               value.charCodeAt(length).toString(16).padStart(4, '0').startsWith(hex)) {
@@ -243,14 +264,14 @@ export class CredentialPublication {
         }
       }
     }
-    const length = Math.max(secretPrefixLength(prefix, this.#values), extended && extended - 1);
+    const length = Math.max(secretPrefixLength(prefix, values), extended && extended - 1);
     const offset = end - length;
     if (!length && !extended) return literal;
     return Math.max(literal, text.length - (decoded?.offsets[offset] ?? offset));
   }
 
   redactText(text: string): string {
-    if (this.#values.includes(text)) return REDACTED;
+    if (this.values.includes(text)) return REDACTED;
     if (/^\s*[\[{"]/.test(text)) {
       try {
         JSON.parse(text);
@@ -302,13 +323,14 @@ export class CredentialPublication {
 
   /** Keep opaque references stable without exposing a matched value or collapsing two IDs. */
   publicReference(id: string): string {
-    if (!this.#values.includes(id) && this.redactText(id) === id) return id;
+    const values = this.values;
+    if (!values.includes(id) && this.redactText(id) === id) return id;
     const digest = createHmac('sha256', referenceSalt).update(id, 'utf16le').digest('hex').slice(0, 40);
     const ref = `ref_${digest}`;
     if (this.redactText(ref) === ref) return ref;
     // A one-character key can appear in the prefix or even the digest.
     // These symbols cannot start a known key or token-shaped secret.
-    const rejected = new Set(this.#values.map((value) => value[0]));
+    const rejected = new Set(values.map((value) => value[0]));
     const alphabet = Array.from({ length: 16 }, (_, index) => String.fromCharCode(0x3400 + index));
     let code = 0x3410;
     for (let index = 0; index < alphabet.length; index++) {

@@ -497,6 +497,29 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
       expect(manager.recordReport(plain.id, { status: 'done', result: 'x', evidence: [], side_effects: [], errors: [], suggestions: [] })).toBe(false);
     });
 
+    it('uses the parent credential context for child state, prompts and tree files', async () => {
+      const parent = await parkedRoot();
+      const key = 'synthetic-dispatch-order-key';
+      store.registerManagedRunSecret(parent.id, key);
+      const dispatched = manager.dispatch(parent.id, {
+        objective: `${'x'.repeat(112)} ${key}\nImplement the fixture.`,
+        scope: `Scope ${key}`,
+        success_criteria: `Success ${key}`,
+        required_evidence: `Evidence ${key}`,
+      });
+      expect('id' in dispatched).toBe(true);
+      if (!('id' in dispatched)) return;
+      started.push(dispatched.id);
+      const record = store.getRun(dispatched.id);
+      const orderFile = readFileSync(join(treeDirOf(parent.id), 'units', dispatched.id.slice(0, 8), 'order.md'), 'utf8');
+      expect(record?.title).toBe(`${'x'.repeat(112)} [REDACT`);
+      expect(record?.task).toContain('Implement the fixture.');
+      expect(record?.task).toContain('Evidence [REDACTED]');
+      expect(orderFile).toContain('Success [REDACTED]');
+      expect(JSON.stringify(record)).not.toContain(key);
+      expect(orderFile).not.toContain(key);
+    });
+
     it.each(['explicit report', 'handoff fallback'] as const)('sanitizes a managed credential before publishing the %s', async (source) => {
       const dataDir = join(repoRoot, '.ai/cezar');
       const stdinFile = join(repoRoot, 'mock-stdin-dispatch-publication.ndjson');
