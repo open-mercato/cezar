@@ -235,6 +235,12 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(ticked.body.item).toMatchObject({ done: true, doneBy: 'manager' });
     expect((await jsonReq(`${base}/item-missing`, { method: 'PATCH', body: { done: true } })).status).toBe(404);
 
+    // A watch check is read-only on the server too, not only in the CLI (#2616 review).
+    expect((await jsonReq(`${base}?turn=watch`, { method: 'POST', body: { title: 'x' } })).status).toBe(409);
+    expect((await jsonReq(`${base}/${item.id}?turn=watch`, { method: 'PATCH', body: { done: false } })).status).toBe(409);
+    expect((await jsonReq(`${base}/${item.id}?turn=watch`, { method: 'DELETE' })).status).toBe(409);
+    expect(goalsStore.get('m1', goal.id)?.checklist?.mine).toEqual([expect.objectContaining({ id: item.id, done: true })]);
+
     const removed = await jsonReq(`${base}/${item.id}`, { method: 'DELETE' });
     expect(removed.status).toBe(200);
     expect((removed.body.goal as { checklist?: { mine?: unknown[] } }).checklist?.mine).toEqual([]);
@@ -247,6 +253,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       { ...base, id: 'lead', title: 'Lead', task: 't', status: 'running', branch: 'cez/lead', dispatch: { rootRunId: 'lead' } },
       { ...base, id: 'child-1', title: 'Fix the badge', task: 't', status: 'running', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } },
       { ...base, id: 'stranger', title: 'Other tree', task: 't', status: 'running' },
+      { ...base, id: 'child-2', title: 'Fix the label', task: 't', status: 'running', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } },
     ] as RunRecord[];
     app = goalsRoutinesRoutes({
       requireManagers: async (_c, next) => { await next(); },
@@ -274,6 +281,10 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((await link({ runId: 'stranger' })).status).toBe(403);
     expect((await link({ callerRunId: 'stranger' })).status).toBe(403);
     expect((await link({ itemId: 'item-nope' })).status).toBe(404);
+    // A prefix two runs share links neither (#2616 review).
+    const ambiguous = await link({ runId: 'child' });
+    expect(ambiguous.status).toBe(409);
+    expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.[0]?.task).toEqual({ projectId: 'p1', runId: 'child-1' });
 
     // The lead running does not make the item "being worked on" by the lead: it reads its child.
     const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
@@ -297,8 +308,19 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
     expect((detail.body.goal as { checklist: { mine: unknown[] } }).checklist.mine[0]).toMatchObject({ done: true, doneBy: 'landed', doneAt: '2026-12-01T09:30:00.000Z' });
     const id = (added.body.item as { id: string }).id;
+    // `cez task items` answers the items as the goal reads them: landed reads ticked (#2616 review).
+    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'fix' }, '2026-12-01T10:00:00Z');
+    expect((await jsonReq('/workspace/goal-items?projectId=p1&runId=fix')).body.items).toEqual([expect.objectContaining({ id: (added.body.item as { id: string }).id, done: true, doneBy: 'landed' })]);
     const reopened = await jsonReq(`${base}/${id}`, { method: 'PATCH', body: { done: false, by: 'user' } });
     expect(reopened.body.item).toMatchObject({ done: false, reopened: true });
+
+    // An accidental tick and untick of an item that has not landed leaves it free to tick itself later.
+    const plain = await jsonReq(base, { method: 'POST', body: { title: 'Labels' } });
+    const plainId = (plain.body.item as { id: string }).id;
+    await jsonReq(`${base}/${plainId}`, { method: 'PATCH', body: { done: true, by: 'user' } });
+    const unticked = await jsonReq(`${base}/${plainId}`, { method: 'PATCH', body: { done: false, by: 'user' } });
+    expect(unticked.body.item).toMatchObject({ done: false });
+    expect((unticked.body.item as { reopened?: true }).reopened).toBeUndefined();
   });
 
   it('refuses a link past the schema cap instead of writing a goal that no longer parses', async () => {

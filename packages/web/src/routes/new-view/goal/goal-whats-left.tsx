@@ -269,11 +269,11 @@ export function deriveWhatsLeftItems(
   return items
 }
 
+/** A goal-level checklist patch; `mine` stays out, so the server keeps its stored items (their own routes write them). */
 function emptyChecklist(current?: GoalChecklist): GoalChecklist {
   return {
     ...(current?.ticked ? { ticked: { ...current.ticked } } : {}),
     ...(current?.dismissed ? { dismissed: { ...current.dismissed } } : {}),
-    ...(current?.mine ? { mine: [...current.mine] } : {}),
     ...(current?.gaps ? { gaps: [...current.gaps] } : {}),
   }
 }

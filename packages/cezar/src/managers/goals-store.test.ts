@@ -181,8 +181,13 @@ describe('GoalsStore', () => {
 
     const done = store.updateChecklistItem('m1', goal.id, added.item.id, { done: true, by: 'manager' }, '2026-12-01T10:02:00Z');
     expect(done?.item).toMatchObject({ done: true, doneBy: 'manager', doneAt: '2026-12-01T10:02:00Z' });
-    // Unticking keeps it open against a landed tick; a new task starts over.
-    const reopened = store.updateChecklistItem('m1', goal.id, added.item.id, { done: false }, '2026-12-01T10:03:00Z');
+    // Running `done` again keeps the first stamp (#2616 review).
+    expect(store.updateChecklistItem('m1', goal.id, added.item.id, { done: true, by: 'user' }, '2026-12-01T10:02:30Z')?.item).toMatchObject({ doneBy: 'manager', doneAt: '2026-12-01T10:02:00Z' });
+    // Unticking a hand tick leaves the item free to tick itself when its task lands.
+    const unticked = store.updateChecklistItem('m1', goal.id, added.item.id, { done: false }, '2026-12-01T10:02:40Z');
+    expect(unticked?.item.reopened).toBeUndefined();
+    // Unticking an item that read landed keeps it open against that tick; a new task starts over.
+    const reopened = store.updateChecklistItem('m1', goal.id, added.item.id, { done: false }, '2026-12-01T10:03:00Z', true);
     expect(reopened?.item).toMatchObject({ done: false, reopened: true });
     expect(reopened?.item.doneBy).toBeUndefined();
     const relinked = store.updateChecklistItem('m1', goal.id, added.item.id, { task: { projectId: 'p1', runId: 'r2' } }, '2026-12-01T10:04:00Z');
@@ -206,6 +211,33 @@ describe('GoalsStore', () => {
     expect(store.get('m1', goal.id)?.checklist?.mine?.[0]?.fixedIn).toEqual({ sha: 'abc1234', at: '2026-12-01T11:00:00Z' });
     expect(store.updateChecklistItem('m1', goal.id, id, { title: 'Fix it' }, '2026-12-01T11:10:00Z')?.item.fixedIn).toBeDefined();
     expect(store.updateChecklistItem('m1', goal.id, id, { task: { projectId: 'p1', runId: 'c2' } }, '2026-12-01T11:11:00Z')?.item.fixedIn).toBeUndefined();
+  });
+
+  it('keeps stored items when a goal-level checklist patch leaves `mine` out, and never stores a landed tick', () => {
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const added = store.addChecklistItem('m1', goal.id, { title: 'Added by the manager meanwhile', addedBy: 'manager' }, '2026-12-01T10:01:00Z');
+    if (!added || 'error' in added) throw new Error('not added');
+    const patched = store.update('m1', goal.id, { checklist: { ticked: { 'pr-1': true } } }, '2026-12-01T10:02:00Z');
+    expect(patched?.checklist).toEqual({ ticked: { 'pr-1': true }, mine: [added.item] });
+    const landed = store.update('m1', goal.id, { checklist: { mine: [{ ...added.item, done: true, doneAt: '2026-12-01T09:00:00Z', doneBy: 'landed' }] } }, '2026-12-01T10:03:00Z');
+    expect(landed?.checklist?.mine?.[0]).toMatchObject({ id: added.item.id, done: false });
+    expect(landed?.checklist?.mine?.[0]?.doneBy).toBeUndefined();
+  });
+
+  it('skips the file write and change event when a write changes nothing', () => {
+    const changes: string[] = [];
+    store = new GoalsStore(() => {}, (id) => changes.push(id));
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix', task: { projectId: 'p1', runId: 'c1' } }, '2026-12-01T10:01:00Z');
+    if (!added || 'error' in added) throw new Error('not added');
+    changes.length = 0;
+    expect(store.markItemFixed('m1', goal.id, added.item.id, { at: '2026-12-01T11:00:00Z' }, 'other')).toBe(false);
+    expect(store.updateChecklistItem('m1', goal.id, 'item-nope', { done: true }, '2026-12-01T11:00:00Z')).toBeNull();
+    expect(store.updateChecklistItem('m1', goal.id, added.item.id, { title: 'Fix' }, '2026-12-01T11:00:00Z')?.item.title).toBe('Fix');
+    expect(changes).toEqual([]);
+    expect(store.get('m1', goal.id)?.updatedAt).toBe('2026-12-01T10:01:00Z');
+    store.updateChecklistItem('m1', goal.id, added.item.id, { done: true }, '2026-12-01T11:01:00Z');
+    expect(changes).toEqual(['m1']);
   });
 
   it('refuses a checklist item past the cap instead of writing an unreadable goal', () => {

@@ -168,6 +168,21 @@ describe('GoalWhatsLeftControl', () => {
     expect(onMarkDone).toHaveBeenCalledWith(['Failed: Fix checkout crash', 'Drop old feature flag'])
   })
 
+  it('ticks and dismisses a task row without sending the items, so a manager write meanwhile survives', () => {
+    const goal = baseGoal({
+      checklist: {
+        gaps: [{ id: 'flag', title: 'Drop old feature flag' }],
+        mine: [{ id: 'item-b', title: 'Phone rows too small', done: true, doneBy: 'landed', task: { projectId: 'shop', runId: 'gone' } }],
+      },
+    })
+    renderControl({ goal, tasks: [task({ taskState: 'failed', title: 'Fix checkout crash' })] })
+    fireEvent.click(document.querySelector('[data-slot="goal-whats-left-trigger"]')!)
+    fireEvent.click(screen.getByRole('checkbox', { name: /Fix checkout crash/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Drop old feature flag' }))
+    expect(mocks.updateGoal).toHaveBeenCalledTimes(2)
+    for (const [patch] of mocks.updateGoal.mock.calls) expect(patch.checklist).not.toHaveProperty('mine')
+  })
+
   it('shows a manager-added item with its task chip and a way back to the message that raised it', () => {
     mocks.runs = [{ id: 'child-1', projectId: 'shop', title: 'Fix the drafts card', task: 't', workflow: 'quick-task', status: 'running', createdAt: '2026-11-10T00:00:00.000Z', lastActivityAt: '2026-11-10T00:00:00.000Z' }]
     const goal = baseGoal({

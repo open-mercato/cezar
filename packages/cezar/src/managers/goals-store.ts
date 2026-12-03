@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import {
   type AddGoalChecklistItemInput,
   type CreateGoalInput,
   type Goal,
+  type GoalChecklist,
   type GoalChecklistUserItem,
   type GoalHandedFrom,
   type GoalHandoff,
@@ -69,6 +71,25 @@ export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
 export const GOAL_CHECKLIST_ITEMS_MAX = 100;
 export const GOAL_CHECKLIST_FULL = { error: `a goal holds at most ${GOAL_CHECKLIST_ITEMS_MAX} checklist items: remove a finished one first`, status: 409 } as const;
+
+/** Equal but for `updatedAt`: a write that changes nothing else is a no-op. */
+function sameGoal(a: Goal, b: Goal): boolean {
+  return a === b || isDeepStrictEqual({ ...a, updatedAt: '' }, { ...b, updatedAt: '' });
+}
+
+/** A goal-level checklist patch: `mine` omitted keeps the stored items; a derived `landed` tick reads open again. */
+function withStoredMine(next: GoalChecklist, stored: GoalChecklist | undefined): GoalChecklist {
+  const { mine, ...rest } = next;
+  if (mine === undefined) return stored?.mine ? { ...rest, mine: stored.mine } : rest;
+  return {
+    ...rest,
+    mine: mine.map((item) => {
+      if (item.doneBy !== 'landed') return item;
+      const { doneAt: _doneAt, doneBy: _doneBy, ...open } = item;
+      return { ...open, done: false };
+    }),
+  };
+}
 
 function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
   const base = title
@@ -180,10 +201,13 @@ export class GoalsStore {
     const { file, rows, corrupt } = this.readRows(managerId);
     const path = this.goalsPath(managerId);
     if (corrupt && existsSync(path)) renameSync(path, `${path}.corrupt-${Date.now()}`);
-    this.ensureDir(this.managerDir(managerId));
     const invalid = rows.filter((row) => !row.goal);
     const byId = new Map(rows.flatMap((row) => (row.goal ? [[row.goal.id, row] as const] : [])));
-    const next = change(rows.flatMap((row) => (row.goal ? [row.goal] : [])));
+    const current = rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    const next = change(current);
+    // A refused or no-op change returns the same goals: no rewrite, no change event (#2616 review).
+    if (!corrupt && next.length === current.length && next.every((goal, index) => sameGoal(goal, current[index]!))) return current;
+    this.ensureDir(this.managerDir(managerId));
     atomicWriteJsonSync(path, {
       ...file,
       version: 1,
@@ -239,11 +263,12 @@ export class GoalsStore {
               : goal.projects;
         const mergedSettings =
           input.settings !== undefined ? { ...(goal.settings ?? {}), ...input.settings } : goal.settings;
+        // A patch without `mine` keeps the stored items (item routes own them); a derived `landed` tick is never stored.
         const nextChecklist =
           input.checklist === null
             ? undefined
             : input.checklist !== undefined
-              ? input.checklist
+              ? withStoredMine(input.checklist, goal.checklist)
               : goal.checklist;
         updated = {
           ...base,
@@ -433,6 +458,8 @@ export class GoalsStore {
     itemId: string,
     input: UpdateGoalChecklistItemInput,
     at: string,
+    /** The item read ticked by its task's landed work (`withLandedChecklist`); only then does an untick reopen it. */
+    readLanded = false,
   ): { goal: Goal; item: GoalChecklistUserItem } | null | undefined {
     let result: { goal: Goal; item: GoalChecklistUserItem } | null | undefined;
     this.mutate(managerId, (goals) =>
@@ -456,12 +483,12 @@ export class GoalsStore {
           ...(task ? { task } : {}),
           ...(keepFixed ? { fixedIn } : {}),
           ...(done
-            ? input.done === true
+            ? input.done === true && !current.done
               ? { doneAt: at, doneBy: input.by ?? 'user' }
               : { ...(current.doneAt ? { doneAt: current.doneAt } : {}), ...(current.doneBy ? { doneBy: current.doneBy } : {}) }
             : {}),
           // Unticking an item its task's landed work ticked keeps it open; a new task starts over.
-          ...(!done && (input.done === false || (current.reopened && input.task === undefined)) ? { reopened: true as const } : {}),
+          ...(!done && ((input.done === false && (readLanded || Boolean(fixedIn) || current.doneBy === 'landed')) || (current.reopened && input.task === undefined)) ? { reopened: true as const } : {}),
         };
         const next = { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt: at };
         result = { goal: next, item };

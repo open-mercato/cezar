@@ -5,6 +5,7 @@ import {
   type AttachmentEntry,
   type AttachmentInput,
   addGoalChecklistItemInputSchema,
+  goalChecklistItemWriteQuerySchema,
   linkTaskGoalItemInputSchema,
   taskGoalItemsQuerySchema,
   type LinkTaskGoalItemResponse,
@@ -51,6 +52,7 @@ import {
   buildWorkspaceRoutines,
   resolveGoalTasks,
   summarizeGoal,
+  withLandedChecklist,
   type ProjectRoutineSource,
 } from '../managers/routines.ts';
 import { openAsk } from '../managers/questions.ts';
@@ -89,6 +91,7 @@ export interface GoalsRoutesDeps {
 const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
 const GOAL_NOT_FOUND = { error: 'goal not found' } as const;
 const ITEM_NOT_FOUND = { error: 'checklist item not found' } as const;
+const WATCH_READ_ONLY = { error: 'a watch check is read-only: ask the user instead' } as const;
 
 function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<string, RunRecord>> {
   const map = new Map<string, Map<string, RunRecord>>();
@@ -249,7 +252,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const owner = await goalOfRun(projectId, runId);
       if ('error' in owner) return c.json({ error: owner.error }, owner.status);
       const body: TaskGoalItemsResponse = owner.goal
-        ? { goal: { managerId: owner.manager.id, id: owner.goal.id, title: owner.goal.title }, items: owner.goal.checklist?.mine ?? [] }
+        ? {
+            goal: { managerId: owner.manager.id, id: owner.goal.id, title: owner.goal.title },
+            // As the goal reads elsewhere: an item whose task landed shows ticked.
+            items: withLandedChecklist(owner.goal, new Map([[projectId, owner.runs]])).checklist?.mine ?? [],
+          }
         : { goal: null, items: [] };
       return c.json(body);
     })
@@ -264,7 +271,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (!owner.goal || owner.goal.id !== input.goalId) {
         return c.json({ error: `goal ${input.goalId} is not the goal this task belongs to${owner.goal ? ` (${owner.goal.id})` : ' (it belongs to none)'}` }, 403);
       }
-      const target = owner.runs.get(input.runId) ?? [...owner.runs.values()].find((run) => run.id.startsWith(input.runId));
+      const matches = owner.runs.has(input.runId) ? [owner.runs.get(input.runId)!] : [...owner.runs.values()].filter((run) => run.id.startsWith(input.runId));
+      if (matches.length > 1) return c.json({ error: `${input.runId} matches ${matches.length} tasks in project ${input.projectId}: give more of its id` }, 409);
+      const target = matches[0];
       if (!target) return c.json({ error: `no task ${input.runId} in project ${input.projectId}` }, 404);
       if (target.id !== owner.caller.id && (target.dispatch?.rootRunId ?? target.id) !== owner.rootId) {
         return c.json({ error: `task ${target.id} is not in this task's dispatch tree` }, 403);
@@ -526,9 +535,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .post(
       '/workspace/managers/:id/goals/:goalId/items',
       paramZodValidator(goalParamSchema),
+      queryZodValidator(goalChecklistItemWriteQuerySchema),
       jsonZodValidator(addGoalChecklistItemInputSchema),
       async (c) => {
         const { id, goalId } = c.req.valid('param');
+        if (c.req.valid('query').turn === 'watch') return c.json(WATCH_READ_ONLY, 409);
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
@@ -555,9 +566,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .patch(
       '/workspace/managers/:id/goals/:goalId/items/:itemId',
       paramZodValidator(goalChecklistItemParamSchema),
+      queryZodValidator(goalChecklistItemWriteQuerySchema),
       jsonZodValidator(updateGoalChecklistItemInputSchema),
       async (c) => {
         const { id, goalId, itemId } = c.req.valid('param');
+        if (c.req.valid('query').turn === 'watch') return c.json(WATCH_READ_ONLY, 409);
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const input = c.req.valid('json');
@@ -566,7 +579,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (input.task && !runs.get(input.task.projectId)?.has(input.task.runId)) {
           return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
         }
-        const updated = deps.goalsStore.updateChecklistItem(id, goalId, itemId, input, iso());
+        const stored = deps.goalsStore.get(id, goalId);
+        const readLanded = stored ? withLandedChecklist(stored, runs).checklist?.mine?.find((item) => item.id === itemId)?.doneBy === 'landed' : false;
+        const updated = deps.goalsStore.updateChecklistItem(id, goalId, itemId, input, iso(), readLanded);
         if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
         const goal = summarizeGoal(manager, updated.goal, deps.goalsStore, runs);
@@ -577,8 +592,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .delete(
       '/workspace/managers/:id/goals/:goalId/items/:itemId',
       paramZodValidator(goalChecklistItemParamSchema),
+      queryZodValidator(goalChecklistItemWriteQuerySchema),
       async (c) => {
         const { id, goalId, itemId } = c.req.valid('param');
+        if (c.req.valid('query').turn === 'watch') return c.json(WATCH_READ_ONLY, 409);
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const updated = deps.goalsStore.removeChecklistItem(id, goalId, itemId, iso());

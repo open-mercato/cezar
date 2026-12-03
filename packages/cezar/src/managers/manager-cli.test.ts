@@ -252,6 +252,12 @@ describe('cez manager', () => {
     const watch = harness({ CEZ_MANAGER_TURN: 'watch', CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
     expect(await watch.run('goal', 'item', 'add', 'x')).toBe(1);
     expect(watch.errors.at(-1)).toContain('read-only');
+
+    // `<project>/<short id>` completes from the snapshot like the bare form; writes name the turn (#2616 review).
+    const chat = harness({ CEZ_MANAGER_TURN: 'chat', CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+    mine = [item];
+    expect(await chat.run('goal', 'item', 'link', '--task', 'alpha/ab12cd34', 'item-a1b2c3')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3?turn=chat`, method: 'PATCH', body: { task: { projectId: 'alpha', runId } } });
   });
 
   it('says what a waiting task is asking', async () => {

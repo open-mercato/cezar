@@ -828,15 +828,17 @@ export async function runManagerCommand(
           /** `<projectId>/<runId>`, or a run id (short ids completed from the snapshot) with --project or found there. */
           const taskOf = async (spec: string, project: string | undefined): Promise<{ projectId: string; runId: string }> => {
             const slash = spec.indexOf('/');
-            if (slash > 0) return { projectId: spec.slice(0, slash), runId: spec.slice(slash + 1) };
-            const projectId = await projectForRun(project, spec);
+            const run = slash > 0 ? spec.slice(slash + 1) : spec;
+            const projectId = slash > 0 ? spec.slice(0, slash) : await projectForRun(project, spec);
             const tasks = (await snapshot()).projects.find((entry) => entry.projectId === projectId)?.tasks ?? [];
-            const matches = tasks.filter((task) => task.runId === spec || task.runId.startsWith(spec));
-            if (matches.length > 1) fail(`${spec} matches ${matches.length} tasks in ${projectId}: give more of its id`);
-            return { projectId, runId: matches[0]?.runId ?? spec };
+            const matches = tasks.filter((task) => task.runId === run || task.runId.startsWith(run));
+            if (matches.length > 1 && !matches.some((task) => task.runId === run)) fail(`${run} matches ${matches.length} tasks in ${projectId}: give more of its id`);
+            return { projectId, runId: matches.find((task) => task.runId === run)?.runId ?? matches[0]?.runId ?? run };
           };
+          // Writes name the turn, so the server refuses a watch check too.
           const itemPath = (goalId: string, itemId?: string) =>
-            `/goals/${encodeURIComponent(goalId)}/items${itemId ? `/${encodeURIComponent(itemId)}` : ''}`;
+            `/goals/${encodeURIComponent(goalId)}/items${itemId ? `/${encodeURIComponent(itemId)}` : ''}`
+            + (env.CEZ_MANAGER_TURN && ['chat', 'watch', 'job'].includes(env.CEZ_MANAGER_TURN) ? `?${new URLSearchParams({ turn: env.CEZ_MANAGER_TURN })}` : '');
           const describe = (item: GoalChecklistUserItem) =>
             `${item.id}  ${item.done ? `done${item.doneBy === 'landed' ? ' (its task landed)' : item.doneBy ? ` (by the ${item.doneBy})` : ''}` : 'open'}  ${item.title}`
             + (item.task ? `  [[task:${item.task.projectId}/${item.task.runId}]]` : '')
