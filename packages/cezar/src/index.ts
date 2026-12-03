@@ -87,6 +87,7 @@ import {
 } from './runtime/cockpit-runtime.ts';
 import { handoffMarkerLine, handoffProject } from './runtime/cockpit-handoff.ts';
 import { bootMark, bootTimingLine } from './boot-timing.ts';
+import { inheritedEndpointEnvFilter } from './core/agent-env.ts';
 
 const HELP = `cezar — local cockpit for AI agent tasks in your repo
 
@@ -161,6 +162,12 @@ Skills live in .ai/skills/, .ai/cezar/skills/ and your team skills repo
 workflows in .ai/cezar/workflows/.`;
 
 async function main(): Promise<void> {
+  // A cezar started from an agent process is a new cockpit or CLI client.
+  // Provider runners receive their own selected account through the launch spec.
+  const inheritedEndpointVar = inheritedEndpointEnvFilter(process.env);
+  for (const name of Object.keys(process.env)) {
+    if (inheritedEndpointVar(name)) delete process.env[name];
+  }
   const restartPredecessor = takeRestartPredecessor();
   setRestartHandoff(restartPredecessor);
   if (process.argv[2] === 'tracker') {
