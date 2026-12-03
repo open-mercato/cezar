@@ -59,6 +59,8 @@ import {
 } from '@open-mercato/cezar-contract';
 import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
 import { automaticChecklistItemTitle, detectFixedItems } from '../managers/goal-items.ts';
+import { goalRoutineReads } from '../managers/goal-routine-reads.ts';
+import { projectGoalRoutineWork } from '../managers/goal-routine-checklist.ts';
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext } from '../managers/goal-prs.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -368,14 +370,20 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const manager = deps.managerStore.get(c.req.valid('param').id);
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
       const goalsToSummarize = deps.goalsStore.list(manager.id);
-      const sources = await deps.projectSources(manager, goalProjectIds(goalsToSummarize));
+      const routineReads = goalRoutineReads(manager, goalsToSummarize, deps.goalsStore, () => deps.managerStore.messages(manager.id));
+      const sources = await deps.projectSources(manager, new Set([...goalProjectIds(goalsToSummarize), ...routineReads.projectIds]));
       const runsByProject = runsMapOf(sources);
       const prContext = cachedGoalPrContext(projectRootsOf(sources));
       const at = iso();
       const stored = await Promise.all(
         goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, sources, runsByProject, at, prContext)),
       );
-      const goals = stored.map((goal) => summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext));
+      const routineMatches = routineReads.match(sources, runsByProject);
+      const goals = stored.map((goal) => {
+        const match = routineMatches.get(goal.id);
+        const routine = match && projectGoalRoutineWork(match.matches, match.input, runsByProject, prContext);
+        return summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine);
+      });
       const body: GoalListResponse = { goals };
       return c.json(body);
     })
@@ -400,8 +408,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
       const found = deps.goalsStore.get(id, goalId);
       if (!found) return c.json(GOAL_NOT_FOUND, 404);
-      const sources = await deps.projectSources(manager, goalProjectIds([found], true));
+      const routineReads = goalRoutineReads(manager, [found], deps.goalsStore, () => deps.managerStore.messages(id));
+      const sources = await deps.projectSources(manager, new Set([...goalProjectIds([found], true), ...routineReads.projectIds]));
       const runsByProject = runsMapOf(sources);
+      const match = routineReads.match(sources, runsByProject).get(goalId);
       const prContext = await loadGoalPrContext(projectRootsOf(sources), runsByProject, goalRunRefs(found));
       const goal = await withFixedItems(deps.goalsStore, id, found, sources, runsByProject, iso(), prContext);
       const routines = buildWorkspaceRoutines({
@@ -412,13 +422,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         now: deps.now ? deps.now() : new Date(),
         filterGoalId: goalId,
       });
-      const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext);
-      const tasks = resolveGoalTasks(summary, runsByProject, prContext);
+      const routine = match && projectGoalRoutineWork(match.matches, match.input, runsByProject, prContext);
+      const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine);
+      const tasks = resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks);
       const body: GoalDetailResponse = {
         goal: summary,
         tasks,
         routines,
-        checklistPriorities: goalChecklistPriorities(summary, runsByProject, { tasks, prContext }),
+        checklistPriorities: goalChecklistPriorities(summary, runsByProject, { tasks, prContext, ...(routine ? { routineItems: routine.items } : {}) }),
       };
       return c.json(body);
     })
@@ -736,14 +747,21 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (refusal) return refusal;
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-        const sources = await deps.projectSources(manager);
-        const runs = runsMapOf(sources);
         const current = deps.goalsStore.get(id, goalId);
-        const prContext = await loadGoalPrContext(projectRootsOf(sources), runs, current ? goalRunRefs(current) : []);
+        if (!current) return c.json(GOAL_NOT_FOUND, 404);
+        const routineReads = goalRoutineReads(manager, [current], deps.goalsStore, () => deps.managerStore.messages(id));
+        const sources = await deps.projectSources(manager, new Set([...goalProjectIds([current]), ...routineReads.projectIds]));
+        const runs = runsMapOf(sources);
+        const match = routineReads.match(sources, runs).get(goalId);
+        const prContext = await loadGoalPrContext(projectRootsOf(sources), runs, goalRunRefs(current));
+        const routine = match && projectGoalRoutineWork(match.matches, match.input, runs, prContext);
         const currentRefusal = refuseGoalWrite(c, id);
         if (currentRefusal) return currentRefusal;
         const input = c.req.valid('json');
-        const openIds = (goal: Goal) => reorderableGoalChecklistIds(goal, runs, { prContext });
+        const openIds = (goal: Goal) => reorderableGoalChecklistIds(goal, runs, {
+          prContext,
+          ...(routine ? { routineItems: routine.items, tasks: resolveGoalTasks(goal, runs, prContext, routine.tasks) } : {}),
+        });
         const at = iso();
         const updated = 'order' in input
           ? deps.goalsStore.reorderChecklist(id, goalId, input.order, openIds, at)
@@ -751,7 +769,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === 'done') return c.json({ error: 'a done goal has no open checklist to reorder' }, 409);
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);
-        const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs, prContext) };
+        const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs, prContext, routine) };
         return c.json(body);
       },
     )

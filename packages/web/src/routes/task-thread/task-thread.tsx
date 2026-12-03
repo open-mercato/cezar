@@ -368,13 +368,15 @@ export function ThreadView({
   const mode = threadRenderMode(search, rows.length)
   // A wait can ask for a plain-text reply. Without an open question card to handle #ask,
   // reveal the latest request instead of restoring an unrelated reading position.
-  const hasAskTarget = hash === '#ask' && sections.some((section) =>
-    section.entries.some((entry) => entry.kind === 'ask' && !entry.resolved),
+  const askHash = hash === '#ask' || hash.startsWith('#ask-')
+  const hasAskTarget = askHash && sections.some((section) =>
+    section.entries.some((entry) => entry.kind === 'ask' && !entry.resolved &&
+      (hash === '#ask' || hash === `#ask-${encodeURIComponent(entry.id)}`)),
   )
   const scroll = useThreadScroll(`${run.id}:main`, {
     onLoadOlder: history?.hasOlder ? history.loadOlder : undefined,
     onJumpToLatest: history?.jumpToLatest,
-    startAtLatest: hash === '#latest' || (hash === '#ask' && !hasAskTarget),
+    startAtLatest: hash === '#latest' || (askHash && !hasAskTarget),
     rowKeys: rows.map(({ key }) => key),
   })
   // "Your messages" (spec 2026-11-17-my-message-navigation): the jump pill grows into ▲ · 💬 · ▼.

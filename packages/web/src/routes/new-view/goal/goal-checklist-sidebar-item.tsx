@@ -4,9 +4,19 @@ import { Link } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import type { GoalRoutineItem } from '@open-mercato/cezar-api-client'
 
 import { GoalTaskListOriginContext } from './goal-panel'
 import type { WhatsLeftItem } from './goal-whats-left'
+
+const routineStateText: Record<GoalRoutineItem['state'], string> = {
+  queued: 'Queued',
+  working: 'Working',
+  'awaiting-you': 'Awaiting you',
+  unconfirmed: 'Outcome unconfirmed',
+  done: 'Done',
+  failed: 'Failed',
+}
 
 export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDismiss, detail, onStartGap, startingGap, chips, orderControl, highlighted }: {
   item: WhatsLeftItem
@@ -34,7 +44,8 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
             type="button"
             role="checkbox"
             aria-checked={item.done}
-            aria-label={item.done ? `Mark ${item.title} not done` : `Mark ${item.title} done`}
+            aria-label={item.routine ? item.title : item.done ? `Mark ${item.title} not done` : `Mark ${item.title} done`}
+            disabled={Boolean(item.routine)}
             onClick={onToggle}
             className="group/check relative z-10 flex size-6 shrink-0 items-center justify-center rounded"
           >
@@ -61,21 +72,33 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
           </button>
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
             {orderControl}
-            <button
+            {item.routine ? null : <button
               type="button"
               aria-label={`Dismiss ${item.title}`}
               onClick={onDismiss}
               className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <XIcon className="size-3" aria-hidden="true" />
-            </button>
+            </button>}
           </div>
         </div>
+        {item.routine ? (
+          <div className="relative z-10 ml-7.5 flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot="goal-routine-item-state">
+            <span>{routineStateText[item.routine.state]}</span>
+            {item.decisionHref ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
+          </div>
+        ) : null}
         {chips?.(detailId)}
       </div>
       {expanded ? (
         <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-9.5 flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
           {detail}
+          {item.routine?.resultUrl ? (
+            <a href={item.routine.resultUrl} target="_blank" rel="noreferrer" className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">View result</a>
+          ) : null}
+          {item.routine?.subject?.kind === 'issue' && item.routine.subject.url ? (
+            <a href={item.routine.subject.url} target="_blank" rel="noreferrer" className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">{item.routine.subject.label}</a>
+          ) : null}
           {item.href ? (
             <Link to={item.href} state={taskOrigin && item.href.startsWith(`${taskOrigin.fromGoalList.goal}/tasks/`) ? taskOrigin : undefined} className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">
               Open

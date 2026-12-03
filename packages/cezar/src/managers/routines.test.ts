@@ -356,16 +356,15 @@ describe('routine read model & goal projections', () => {
 });
 
 describe('a checklist item ticks itself when its task lands', () => {
-  it('lands a PR-less task once it is done, and a task that opened a PR only when the PR merges', () => {
-    expect(taskWorkLandedAt(makeRun())).toBe('2026-12-01T09:40:00.000Z');
+  it('uses a merged owned PR or an explicit landing as evidence', () => {
+    expect(taskWorkLandedAt(makeRun())).toBeUndefined();
     expect(taskWorkLandedAt(makeRun({ status: 'running' }))).toBeUndefined();
     expect(taskWorkLandedAt(makeRun({ status: 'cancelled' }))).toBeUndefined();
     const opened = { pullRequestUrl: 'https://github.com/o/r/pull/7' };
     expect(taskWorkLandedAt(makeRun(opened))).toBeUndefined();
     expect(taskWorkLandedAt(makeRun({ ...opened, prEnded: { number: 7, state: 'closed', at: '2026-12-01T10:00:00.000Z' } }))).toBeUndefined();
     expect(taskWorkLandedAt(makeRun({ ...opened, prEnded: { number: 7, state: 'merged', at: '2026-12-01T10:00:00.000Z' } }))).toBe('2026-12-01T10:00:00.000Z');
-    // A task about someone's PR pushes that branch: done is landed.
-    expect(taskWorkLandedAt(makeRun({ prRefs: [{ number: 7, url: 'https://github.com/o/r/pull/7', origin: 'marker' }] } as Partial<RunRecord>))).toBe('2026-12-01T09:40:00.000Z');
+    expect(taskWorkLandedAt(makeRun({ prRefs: [{ number: 7, url: 'https://github.com/o/r/pull/7', origin: 'marker' }] } as Partial<RunRecord>))).toBeUndefined();
     expect(taskWorkLandedAt(makeRun({ status: 'waiting', landing: { status: 'landed', at: '2026-12-01T11:00:00.000Z' } } as Partial<RunRecord>))).toBe('2026-12-01T11:00:00.000Z');
   });
 
@@ -382,7 +381,7 @@ describe('a checklist item ticks itself when its task lands', () => {
         ],
       },
     } satisfies Goal;
-    const runs = new Map([['p1', new Map([['run-1', makeRun()], ['run-2', makeRun({ id: 'run-2', status: 'running' })]])]]);
+    const runs = new Map([['p1', new Map([['run-1', makeRun({ landing: { status: 'landed', at: '2026-12-01T09:40:00.000Z' } })], ['run-2', makeRun({ id: 'run-2', status: 'running' })]])]]);
     const mine = withLandedChecklist(goal, runs).checklist?.mine ?? [];
     expect(mine.map((item) => [item.id, item.done, item.doneBy])).toEqual([
       ['item-a', true, 'landed'],

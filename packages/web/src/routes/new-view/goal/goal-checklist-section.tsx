@@ -243,13 +243,14 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const heading = useRef<HTMLHeadingElement>(null)
   const checklistKey = `${manager.id}/${goal.id}/${mode}`
   const storedItems = goal.checklist?.mine
+  const routineItems = goal.routineItems
   type ItemsInChecklist = { key: string; ids: ReadonlySet<string> }
   const knownItems = useRef<ItemsInChecklist | undefined>(undefined)
   const [highlighted, setHighlighted] = useState<ItemsInChecklist>()
 
   useEffect(() => {
     const previous = knownItems.current
-    const ids = new Set(storedItems?.map((item) => item.id))
+    const ids = new Set([...(storedItems ?? []), ...(routineItems ?? [])].map((item) => item.id))
     knownItems.current = { key: checklistKey, ids }
     if (previous?.key !== checklistKey) {
       setHighlighted(undefined)
@@ -262,7 +263,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
       key: checklistKey,
       ids: new Set(current?.key === checklistKey ? [...current.ids, ...added] : added),
     }))
-  }, [checklistKey, mode, storedItems])
+  }, [checklistKey, mode, storedItems, routineItems])
 
   useEffect(() => {
     if (!highlighted) return

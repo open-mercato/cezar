@@ -71,4 +71,20 @@ describe('goal-run watch: a linked run settling re-announces its goal (live chec
     vi.advanceTimersByTime(60);
     expect(emitted).toEqual(['m2']);
   });
+
+  it('announces a linked automation as soon as its queued run gets provenance', () => {
+    const goal = goals.create('m1', { title: 'Review requests', kind: 'ongoing' }, '2026-12-01T10:00:00Z');
+    goals.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'p1', automationId: 'review-requests' }, '2026-12-01T10:01:00Z');
+    const run = runs.createRun({ title: 'Review PR 42', workflow: 'review-pr', task: 'Review PR 42', steps: [] });
+    runs.updateRun(run.id, {
+      status: 'queued',
+      automation: { automationId: 'review-requests', automationRevision: 1, receiptId: 'launch', event: 'pull_request.review_requested', githubUrl: 'https://github.com/example/sample/pull/42' },
+    });
+    vi.advanceTimersByTime(60);
+    expect(emitted).toEqual(['m1']);
+
+    runs.updateRun(run.id, { status: 'running' });
+    vi.advanceTimersByTime(60);
+    expect(emitted).toEqual(['m1', 'm1']);
+  });
 });

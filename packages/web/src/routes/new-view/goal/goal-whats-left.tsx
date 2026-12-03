@@ -4,8 +4,9 @@ import { useMemo } from 'react'
 import type { GoalChecklist } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, type GoalChecklistFinalRole, type GoalItemWork, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
+import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
 
+import { goalDecisionPath, goalTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
@@ -29,6 +30,8 @@ export interface WhatsLeftItem {
   /** A checklist item's own work, as the server derived it (`itemWork`). */
   work?: GoalItemWork
   doneBy?: 'user' | 'manager' | 'landed'
+  routine?: GoalRoutineItem
+  decisionHref?: string
 }
 
 export type ItemWorker = NonNullable<GoalItemWork['worker']>
@@ -136,7 +139,7 @@ const PR_STATUS_SUB: Partial<Record<ReferenceStatus, string>> = {
  * applying persisted `dismissed` and `ticked` overrides from `goal.checklist`.
  */
 export function deriveWhatsLeftItems(
-  goal: Pick<GoalSummary, 'title' | 'checklist' | 'itemWork'>,
+  goal: Pick<GoalSummary, 'title' | 'checklist' | 'itemWork' | 'routineItems'>,
   tasks: readonly GoalTask[],
   mergeLinks?: ReadonlyMap<string, string>,
   scope?: GoalScope | null,
@@ -148,7 +151,7 @@ export function deriveWhatsLeftItems(
   const items: WhatsLeftItem[] = []
 
   // 1. Pull requests (grouped by project#prNumber). A task reached only through an item is that item's line.
-  const groups = groupCodeChanges(tasks.filter((task) => !task.viaItem), mergeLinks, prStatuses)
+  const groups = groupCodeChanges(tasks.filter((task) => !task.viaItem && !task.viaRoutine), mergeLinks, prStatuses)
   for (const group of groups) {
     const id = `pr:${group.key}`
     if (dismissed[id]) continue
@@ -175,7 +178,7 @@ export function deriveWhatsLeftItems(
   // 2. Non-PR live or failed tasks; one a checklist item waits on shows as that item's chip instead.
   const covered = new Set((checklist?.mine ?? []).flatMap((mine) => (mine.task ? [`${mine.task.projectId}/${mine.task.runId}`] : [])))
   for (const task of tasks) {
-    if (task.prNumber !== undefined) continue
+    if (task.prNumber !== undefined || task.viaRoutine) continue
     const id = `task:${task.projectId}/${task.runId}`
     if (dismissed[id] || covered.has(`${task.projectId}/${task.runId}`)) continue
     if (task.taskState === 'failed') {
@@ -208,13 +211,13 @@ export function deriveWhatsLeftItems(
     const linked = gap.taskRef
       ? tasks.find((t) => t.projectId === gap.taskRef!.projectId && t.runId === gap.taskRef!.runId)
       : undefined
-    const derivedDone = linked ? linked.taskState === 'done' : false
+    const derivedDone = linked?.landed === true
     const done = ticked[id] !== undefined ? ticked[id]! : derivedDone
     if (linked) {
       items.push({
         id,
         title: gap.title,
-        sub: linked.taskState === 'done' ? 'Covered' : linked.taskState === 'failed' ? 'Task failed' : 'Task running',
+        sub: derivedDone ? 'Covered' : linked.taskState === 'failed' ? 'Task failed' : linked.taskState === 'done' ? 'Outcome unconfirmed' : 'Task running',
         done,
         finalRole: goalChecklistFinalRole({ title: gap.title }),
         href: taskHref(linked, scope),
@@ -250,6 +253,23 @@ export function deriveWhatsLeftItems(
     })
   }
 
+  for (const routine of goal.routineItems ?? []) {
+    const { task, decision, subject } = routine
+    const taskPath = scope && goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId)
+    const decisionHref = !scope || !decision ? undefined
+      : decision.kind === 'goal-message' ? goalDecisionPath(scope.workspaceId, scope.goalId, decision.messageId)
+        : `${taskPath}${decision.kind === 'task-question' ? `#ask-${encodeURIComponent(decision.requestId)}` : '#reply'}`
+    items.push({
+      id: routine.id,
+      title: routine.title,
+      task,
+      done: routine.state === 'done',
+      routine,
+      ...(decisionHref ? { decisionHref } : {}),
+      ...(subject?.kind === 'pr' ? { pr: { projectId: task.projectId, number: subject.number, ...(subject.url ? { url: subject.url } : {}) } } : {}),
+    })
+  }
+
   return items
 }
 
@@ -263,9 +283,8 @@ export function emptyChecklist(current?: GoalChecklist): GoalChecklist {
 }
 
 /**
- * Header control for non-recurring open goals: `Mark goal as done` (primary when nothing is left) and
+ * Header control for open goals: `Mark goal as done` (primary when nothing is left) and
  * the open count, a shortcut to the checklist at the top of the goal sidebar (`GoalChecklistSection`).
- * - Recurring goals (`kind === 'ongoing'`) render only the plain `Mark goal as done` button (no checklist).
  * - Phone: one `✓` icon button with the count badge, opening the goal sheet at the checklist.
  */
 export function GoalWhatsLeftControl({
@@ -293,16 +312,6 @@ export function GoalWhatsLeftControl({
     [goal, tasks, mergeLinks, prStatuses],
   )
   const openCount = openItems.length
-
-  // Recurring goals have no completion checklist — keep the simple Mark goal as done button.
-  if (goal.kind === 'ongoing') {
-    return (
-      <Button variant="ghost" size="sm" data-slot="goal-mark-done" disabled={markingDone} onClick={() => onMarkDone()}>
-        <CheckIcon aria-hidden="true" />
-        <span className={cn(phone && 'sr-only')}>Mark goal as done</span>
-      </Button>
-    )
-  }
 
   if (phone) {
     return (

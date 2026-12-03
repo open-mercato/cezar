@@ -319,11 +319,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const [renameValue, setRenameValue] = useState('')
   const [mergeTarget, setMergeTarget] = useState<{ id: string; title: string } | null>(null)
   const [moveWsTarget, setMoveWsTarget] = useState<{ workspace: ManagerSummary; missing: string[] } | null>(null)
-  // null follows the default (open on desktop only when the goal has tasks); a toggle sets it.
+  // null follows the default (open on desktop when the goal is loaded); a toggle sets it.
   const [panelChoice, setPanelChoice] = useState<boolean | null>(() => readGoalPanelChoice(manager.id, goalId))
-  // A one-off goal's checklist lives in the panel too: its items open it like tasks do.
-  const checklistCount = goal?.kind === 'ongoing' ? 0 : (goal?.checklist?.mine?.length ?? 0) + (goal?.checklist?.gaps?.length ?? 0)
-  const panel = goalPanelOpen(panelChoice, phone, tasks.length + checklistCount)
+  const panel = goalPanelOpen(panelChoice, phone, goal ? 1 : 0)
   // The header's "N left" bumps it: the panel opens and its checklist takes focus.
   const [checklistFocus, setChecklistFocus] = useState(0)
   const setPhoneList = (next: PhoneGoalList | null, clearAnchor = false) => {
@@ -594,7 +592,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         aria-pressed={showPanel}
         aria-controls="goal-panel"
         data-slot="goal-panel-toggle"
-        title={`${showPanel ? 'Hide' : 'Show'} this goal’s ${goal.kind === 'ongoing' ? 'tasks' : 'checklist and tasks'}`}
+        title={`${showPanel ? 'Hide' : 'Show'} this goal’s checklist and tasks`}
         onClick={() => setPanel(!showPanel)}
       >
         <ListIcon aria-hidden="true" />
@@ -809,18 +807,16 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             routines={<GoalRoutines manager={manager} goalId={goalId} />}
             selected={!phone && openTask && taskRun ? { projectId: openTask.projectId, runId: taskRun } : null}
             mergeLinks={mergeLinks}
-            {...(goal.kind === 'ongoing' ? {} : {
-              checklist: (
-                <GoalChecklistSection
-                  {...checklistProps}
-                  onShowDone={() => openList({ kind: 'done' })}
-                  focusNonce={checklistFocus}
-                  markingDone={markDone.isPending}
-                  {...(phone && !done ? { onMarkDone: doMarkDone } : {})}
-                />
-              ),
-              isItemLinked: (task: GoalTask) => isItemLinkedTask(task, itemTaskRefs),
-            })}
+            checklist={
+              <GoalChecklistSection
+                {...checklistProps}
+                onShowDone={() => openList({ kind: 'done' })}
+                focusNonce={checklistFocus}
+                markingDone={markDone.isPending}
+                {...(phone && !done ? { onMarkDone: doMarkDone } : {})}
+              />
+            }
+            isItemLinked={(task: GoalTask) => isItemLinkedTask(task, itemTaskRefs)}
             inert={phone && Boolean(openTask)}
             className={phone ? cn('min-w-0 flex-1', openTask && 'invisible absolute inset-0') : 'w-80 shrink-0 border-l border-border'}
           />

@@ -137,6 +137,15 @@ describe('AskCard — who asks', () => {
 })
 
 describe('AskCard', () => {
+  it('focuses the exact unresolved question named by a deep link', () => {
+    const { container } = render(wrap(
+      <><AskCard ask={singleAsk} run={activeRun} /><AskCard ask={multiAsk} run={activeRun} /></>,
+      '/#ask-ask_1',
+    ))
+    const [target] = container.querySelectorAll('[data-slot="ask-card"]')
+    expect(document.activeElement?.closest('[data-slot="ask-card"]')).toBe(target)
+  })
+
   it('renders the header, question and each option with its description', () => {
     renderAsk(singleAsk)
     expect(screen.getByText('Library')).toBeTruthy()

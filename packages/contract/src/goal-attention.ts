@@ -7,6 +7,7 @@ export const goalAttentionSchema = z.object({
     projectId: z.string(),
     runId: z.string(),
     failure: z.enum(['failed', 'worktree']).optional(),
+    routineQuestionId: z.string().nullable().optional(),
   })),
   pullRequests: z.array(z.object({ projectId: z.string(), number: z.number().int().positive(), url: z.string() })),
   decisions: z.array(z.object({

@@ -33,6 +33,7 @@ import {
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { automaticChecklistItemTitle, goalItemWork, taskChecklistOutcome } from './goal-items.ts';
+import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
 import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { openGoalDecisions, projectGoalAttention } from './goal-attention.ts';
@@ -272,9 +273,11 @@ function addWeeklyResults(
       url.search = '';
       url.hash = '';
     }
-    const key = `${result.kind}:${url.href}`;
+    const key = `${result.kind}:${result.kind === 'review-posted' ? result.url : url.href}`;
     const prior = results.get(key);
-    if (!prior || at < Date.parse(prior.at)) results.set(key, { kind: result.kind, at: new Date(at).toISOString(), url: url.href });
+    if (!prior || at < Date.parse(prior.at)) results.set(key, {
+      ...result, at: new Date(at).toISOString(), url: result.kind === 'review-posted' ? result.url : url.href,
+    });
   };
   for (const result of task.routineResults ?? []) record(result);
   if (task.prEnded?.state !== 'merged') return;
@@ -687,7 +690,7 @@ interface GoalRunRef {
  * Every task the goal shows: its own `taskRefs`, then the tasks its checklist items link that it
  * does not (a dispatched child doing an item), once each. The rail and the counts both read these.
  */
-export function goalRunRefs(goal: Goal): GoalRunRef[] {
+export function goalRunRefs(goal: Goal, routineTasks: readonly GoalRoutineTask[] = []): GoalRunRef[] {
   const seen = new Set(goal.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`));
   const out: GoalRunRef[] = goal.taskRefs.map((ref) => ({ ...ref }));
   for (const item of goal.checklist?.mine ?? []) {
@@ -696,6 +699,12 @@ export function goalRunRefs(goal: Goal): GoalRunRef[] {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ projectId: item.task.projectId, runId: item.task.runId, linkedAt: item.addedAt ?? goal.updatedAt, viaItem: true });
+  }
+  for (const ref of routineTasks) {
+    const key = `${ref.projectId}/${ref.runId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(ref);
   }
   return out;
 }
@@ -714,6 +723,7 @@ export function resolveGoalTasks(
   goal: Goal,
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   context?: GoalPrContext,
+  routineTasks: readonly GoalRoutineTask[] = [],
 ): GoalTaskEntry[] {
   const entries: GoalTaskEntry[] = [];
   const itemsOf = new Map<string, Array<{ id: string; title: string }>>();
@@ -728,7 +738,8 @@ export function resolveGoalTasks(
     set.add(ref.runId);
     ownByProject.set(ref.projectId, set);
   }
-  for (const ref of goalRunRefs(goal)) {
+  const routineKeys = new Set(routineTasks.map((task) => `${task.projectId}/${task.runId}`));
+  for (const ref of goalRunRefs(goal, routineTasks)) {
     const runs = runsByProject.get(ref.projectId);
     const run = runs?.get(ref.runId);
     if (!run) continue;
@@ -747,6 +758,8 @@ export function resolveGoalTasks(
       status: run.status,
       taskState: goalRunTaskState(run, pr),
       workflow: run.workflow,
+      ...(routineKeys.has(`${ref.projectId}/${ref.runId}`) ? { viaRoutine: true as const } : {}),
+      ...(taskWorkLandedAt(run, source, runs) ? { landed: true as const } : {}),
       ...(branch !== undefined ? { branch } : {}),
       ...(pr ? { prNumber: pr.number } : {}),
       ...(pr?.url !== undefined ? { prUrl: pr.url } : {}),
@@ -769,21 +782,18 @@ export function resolveGoalTasks(
 }
 
 /**
- * When a task's work landed, or undefined: its own PR merged, an in-place run landed, or it
- * settled done without opening a PR of its own (a task on an existing PR pushes that PR's branch).
- * A task that opened a PR lands only when that PR merges. A child without its own PR
- * needs explicit landing evidence (`fixedIn` on the item or an in-place landing on the run).
+ * When a task's work landed, or undefined. A child without its own PR needs explicit landing
+ * evidence (`fixedIn` on the item or an in-place landing on the run).
  */
 export function taskWorkLandedAt(run: RunRecord, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>): string | undefined {
   const owned = ownedGoalPrs(run, source, runs)[0];
   if (owned) return owned.status === 'merged' ? owned.endedAt : undefined;
   if (run.landing?.status === 'landed') return run.landing.at;
-  if (run.dispatch?.parentRunId) return undefined;
-  const pr = goalTaskPr(run, source);
-  if (run.prEnded?.state === 'merged' && (!pr || (pr.number === run.prEnded.number && pr.status === 'merged'))) return run.prEnded.at;
-  if (deriveTaskState(run) !== 'done') return undefined;
-  if (run.pullRequestUrl || run.prRefs?.some((ref) => ref.origin === 'created')) return undefined;
-  return run.finishedAt ?? lastActivityAt(run);
+  if (!run.dispatch?.parentRunId && run.prEnded?.state === 'merged') {
+    const pr = goalTaskPr(run, source);
+    if (!pr || (pr.number === run.prEnded.number && pr.status === 'merged')) return run.prEnded.at;
+  }
+  return undefined;
 }
 
 /** Read-time landing ticks and legacy automatic item titles. */
@@ -816,32 +826,40 @@ export function withLandedChecklist(
 export function summarizeGoal(
   manager: Manager,
   goal: Goal,
-  goalsStore: GoalsStore,
+  goalsStore: Pick<GoalsStore, 'memoryCount' | 'allMessages'>,
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   context?: GoalPrContext,
+  routine?: GoalRoutineProjection,
 ): GoalSummary {
   let activeTaskCount = 0;
   let waitingTaskCount = 0;
   // An item's task counts once it exists; the goal's own links count as before.
-  let taskCount = goal.taskRefs.length;
-  const refs = goalRunRefs(goal);
+  let taskCount = 0;
+  const explicit = new Set(goal.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`));
+  const routineKeys = new Set(routine?.tasks.map((ref) => `${ref.projectId}/${ref.runId}`));
+  const routineWaiting = new Set(routine?.items.flatMap((item) =>
+    item.state === 'awaiting-you' ? [`${item.task.projectId}/${item.task.runId}`] : []));
+  const refs = goalRunRefs(goal, routine?.tasks);
   for (const ref of refs) {
+    const key = `${ref.projectId}/${ref.runId}`;
     const run = runsByProject.get(ref.projectId)?.get(ref.runId);
+    if (run || explicit.has(key)) taskCount += 1;
     if (!run) continue;
-    if (ref.viaItem) taskCount += 1;
     const state = goalRunTaskState(run, goalTaskPr(run, context?.get(ref.projectId)));
-    if (state === 'queued' || state === 'in_progress') activeTaskCount += 1;
-    else if (state === 'waiting_on_you') waitingTaskCount += 1;
+    if (routineWaiting.has(key) || (!routineKeys.has(key) && state === 'waiting_on_you')) waitingTaskCount += 1;
+    else if (state === 'queued' || state === 'in_progress') activeTaskCount += 1;
   }
   const mergeStyle = effectiveMergeProposals(manager, goal);
   const attention = goal.status === 'done' ? undefined : projectGoalAttention(
     goal, refs, runsByProject, context, manager.inactive ? [] : openGoalDecisions(goalsStore.allMessages(manager.id, goal.id), mergeStyle),
+    routine,
   );
   const landed = withLandedChecklist(goal, runsByProject, context);
   const itemWork = goalItemWork(landed, runsByProject, context);
   return {
     ...landed,
     ...(itemWork ? { itemWork } : {}),
+    ...(routine?.items.length ? { routineItems: routine.items } : {}),
     taskCount,
     activeTaskCount,
     waitingTaskCount,

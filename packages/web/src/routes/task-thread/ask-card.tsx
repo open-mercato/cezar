@@ -476,9 +476,9 @@ function AskFormBody({
   const card = useRef<HTMLDivElement>(null)
   const { hash } = useLocation()
   useEffect(() => {
-    if (hash !== '#ask' || !card.current) return
+    if ((hash !== '#ask' && hash !== `#ask-${encodeURIComponent(ask.id)}`) || !card.current) return
     revealAskCard(card.current)
-  }, [hash])
+  }, [hash, ask.id])
 
   return (
     <WithAskChips ask={ask}>

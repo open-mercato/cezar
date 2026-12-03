@@ -20,6 +20,29 @@ const goal: Pick<GoalSummary, 'id' | 'status' | 'attention'> = {
 const attention = (item: Partial<AttentionItem>): AttentionItem => ({ key: 'key', kind: 'task', title: '', since: '', counted: true, ...item })
 
 describe('goal actions', () => {
+  it('only links the current actionable question for each routine task', () => {
+    const routineGoal = {
+      ...goal,
+      attention: {
+        unread: false,
+        tasks: [
+          { projectId: 'paper', runId: 'working', routineQuestionId: null },
+          { projectId: 'paper', runId: 'awaiting', routineQuestionId: 'current' },
+        ],
+        pullRequests: [],
+        decisions: [],
+      },
+    }
+    const items = [
+      attention({ kind: 'question', projectId: 'paper', runId: 'working', questionKey: 'r:paper:working:stale' }),
+      attention({ kind: 'question', projectId: 'paper', runId: 'awaiting', questionKey: 'r:paper:awaiting:previous' }),
+      attention({ kind: 'question', projectId: 'paper', runId: 'awaiting', questionKey: 'r:paper:awaiting:current' }),
+    ]
+    expect(goalActions('stamps', routineGoal, items, () => ({ state: 'unavailable' })).map(({ href }) => href)).toEqual([
+      '/ws/stamps/goals/print/tasks/paper/awaiting#ask-current',
+    ])
+  })
+
   it('links real decisions, writable PRs and failures with the exact scope', () => {
     const actions = goalActions('stamps', goal, [
       attention({ projectId: 'paper', runId: 'verdict' }),

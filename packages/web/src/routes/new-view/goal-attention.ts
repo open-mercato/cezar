@@ -35,10 +35,12 @@ export function goalActions(
       const task = linked.get(runKey(item.projectId, item.runId))
       if (!task) continue
       const href = goalTaskPath(workspaceId, goal.id, item.projectId, item.runId)
-      if (item.kind === 'question' && item.questionKey) {
+      if (item.kind === 'question' && item.questionKey && task.routineQuestionId !== null) {
         const source = parseQuestionKey(item.questionKey)
-        if (source?.kind === 'task' && source.projectId === item.projectId && source.runId === item.runId) {
-          actions.set(`${href}#ask`, { kind: 'question', title: item.title, href: `${href}#ask` })
+        if (source?.kind === 'task' && source.projectId === item.projectId && source.runId === item.runId &&
+            (task.routineQuestionId === undefined || source.requestId === task.routineQuestionId)) {
+          const questionHref = href + (task.routineQuestionId ? `#ask-${encodeURIComponent(task.routineQuestionId)}` : '#ask')
+          actions.set(questionHref, { kind: 'question', title: item.title, href: questionHref })
         }
       }
       if ((task.failure === 'failed' && item.kind === 'failed') || (task.failure === 'worktree' && item.kind === 'task')) {

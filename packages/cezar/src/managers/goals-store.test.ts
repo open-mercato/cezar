@@ -101,6 +101,21 @@ describe('GoalsStore', () => {
     expect(sortGoalChecklistItems(visible, read?.checklistOrder).map((item) => item.title)).toEqual(['B renamed', 'C', 'A', newest.title]);
   });
 
+  it('keeps the latest job attempt on an existing task link across restarts', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const retry = '2026-12-01T11:00:00.000Z';
+    const goal = store.create('m1', { title: 'Review requests', kind: 'ongoing' }, at);
+    const ref = { projectId: 'sample', runId: 'review' };
+    const job = { id: 'check-reviews', requestedAt: at };
+    store.linkTask('m1', goal.id, ref, at, job);
+    store.linkTask('m1', goal.id, ref, retry, { ...job, requestedAt: retry });
+    store.linkTask('m1', goal.id, ref, retry, job);
+    store.linkTask('m1', goal.id, ref, retry);
+    expect(new GoalsStore(() => {}).get('m1', goal.id)?.taskRefs).toEqual([
+      { ...ref, linkedAt: at, job: { ...job, requestedAt: retry } },
+    ]);
+  });
+
   it('stores a goal color, keeps it across other edits, clears it on null, and reads an unknown one as the default', () => {
     const goal = store.create('m1', { title: 'Tint me' }, '2026-12-01T10:00:00Z');
     expect(store.update('m1', goal.id, { color: 'violet' }, '2026-12-01T10:01:00Z')?.color).toBe('violet');

@@ -34,7 +34,7 @@ import { uuidv7 } from '@/lib/sid'
 
 import { bounded } from './bounded'
 import { ApiError, cez, unwrap } from './client'
-import { applyGoalMessage, goalQueryKeys } from './goals'
+import { applyGoalChange, applyGoalMessage, goalQueryKeys } from './goals'
 import { cachedAt } from './query-persist'
 
 /**
@@ -480,7 +480,11 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     if (jobMessage || goalDecision) {
       void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefWorkspace(managerId) })
     }
-    if (goalDecision) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(managerId), exact: true })
+    const routineUpdate = message.kind === 'assistant' &&
+      ((goalId && (message.jobStartedTasks || message.automationReport)) || message.reviewPublishReceipt)
+    if (goalDecision || routineUpdate) {
+      applyGoalChange(queryClient, JSON.stringify({ managerId }))
+    }
     if (message.kind === 'assistant') {
       if (message.streaming) {
         // The stream is ordered: a full frame already holds every delta sent before it.

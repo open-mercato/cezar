@@ -19,6 +19,7 @@ import {
   type GoalHandedFrom,
   type GoalHandoff,
   type GoalRoutineRef,
+  type GoalTaskRef,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
   type ManagerMemoryResponse,
@@ -469,7 +470,7 @@ export class GoalsStore {
   }
 
   /** Link a task to this goal; enforces at most one goal per task within a workspace. */
-  linkTask(managerId: string, goalId: string, input: LinkGoalTaskInput, at: string): Goal | typeof GOAL_LINKS_FULL | undefined {
+  linkTask(managerId: string, goalId: string, input: LinkGoalTaskInput, at: string, job?: GoalTaskRef['job']): Goal | typeof GOAL_LINKS_FULL | undefined {
     let target: Goal | undefined;
     let full = false;
     this.mutate(managerId, (goals) => {
@@ -491,8 +492,10 @@ export class GoalsStore {
           (ref) => ref.projectId === input.projectId && ref.runId === input.runId,
         );
         const taskRefs = existing
-          ? goal.taskRefs
-          : [...filtered, { projectId: input.projectId, runId: input.runId, linkedAt: at }];
+          ? (job && (!existing.job || existing.job.requestedAt <= job.requestedAt)
+            ? goal.taskRefs.map((ref) => ref === existing ? { ...ref, job } : ref)
+            : goal.taskRefs)
+          : [...filtered, { projectId: input.projectId, runId: input.runId, linkedAt: at, ...(job ? { job } : {}) }];
         target = { ...goal, taskRefs, updatedAt: at };
         return target;
       });

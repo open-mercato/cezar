@@ -125,11 +125,14 @@ export const routineRunSchema = z.object({
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 
 /** A recorded result with the artifact it affected and the time it took effect. */
-export const routineResultSchema = z.object({
-  kind: z.enum(['pr-merged', 'issue-fixed', 'alert-handled']),
+const routineResultBase = {
   at: z.iso.datetime({ offset: true }),
   url: z.url({ protocol: /^https?$/ }).max(2048),
-});
+};
+export const routineResultSchema = z.discriminatedUnion('kind', [
+  z.object({ ...routineResultBase, kind: z.enum(['pr-merged', 'issue-fixed', 'alert-handled']) }),
+  z.object({ ...routineResultBase, kind: z.literal('review-posted'), headSha: z.string().regex(/^[a-f0-9]{40}$/i) }),
+]);
 export type RoutineResult = z.infer<typeof routineResultSchema>;
 
 export const routineWeekStatsSchema = z.object({

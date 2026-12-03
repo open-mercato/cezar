@@ -9687,7 +9687,9 @@ export function createAppParts(deps: ServerDeps) {
   const goalsStore = new GoalsStore(undefined, (managerId) => workspaceEvents.emit('goal-change', { managerId }));
   // A linked run settling, landing or its PR ending ticks checklist items at read time: announce it.
   const goalRunWatch = createGoalRunWatch({
-    managerIds: () => managerStore.list().map((manager) => manager.id),
+    managerIds: (projectId) => managerStore.list()
+      .filter((manager) => manager.projects === 'all' || manager.projects.includes(projectId))
+      .map((manager) => manager.id),
     goals: (managerId) => goalsStore.list(managerId),
     emit: (managerId) => workspaceEvents.emit('goal-change', { managerId }),
   });
@@ -9696,7 +9698,7 @@ export function createAppParts(deps: ServerDeps) {
   const watchGoalRuns = (projectId: string, store: RunStore) => {
     if (goalWatchedStores.has(store)) return;
     goalWatchedStores.add(store);
-    const onRun = (run: RunRecord) => goalRunWatch.onRun(projectId, run);
+    const onRun = (run: RunRecord) => goalRunWatch.onRun(projectId, run, store);
     const onDeleted = (runId: string) => goalRunWatch.onDeleted(projectId, runId);
     store.on('run', onRun);
     store.on('deleted', onDeleted);
