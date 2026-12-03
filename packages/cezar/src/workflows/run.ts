@@ -46,7 +46,7 @@ import {
   taskProcessTags,
   type RestartPredecessor,
 } from '../core/task-processes.ts';
-import { isApiKeyAccountFailure } from '../core/api-key-session.ts';
+import { isApiKeyAccountFailure, managedApiKeyFromEnv } from '../core/api-key-session.ts';
 import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
@@ -2241,7 +2241,7 @@ export class RunManager {
     runId: string,
     backend: RunnerId,
     options: { generateFollowups?: boolean; recordedProfileId?: string; namingOnly?: boolean; workflowAgent?: WorkflowStepAccount } = {},
-  ): Promise<{ env: Record<string, string>; trackerContext?: string; profileId: string; apiKeyAccount?: true; onUsageWindows?: (observation: UsageWindowsObservation) => void; planUsageAccount?: PlanUsageAccountRef }> {
+  ): Promise<{ env: Record<string, string>; trackerContext?: string; profileId: string; apiKeyAccount?: true; publication?: AgentRunSpec['publication']; onUsageWindows?: (observation: UsageWindowsObservation) => void; planUsageAccount?: PlanUsageAccountRef }> {
     const run = this.store.getRun(runId);
     const owner = this.active.get(runId);
     const ownsTrackerContext = () => this.active.get(runId) === owner
@@ -2373,11 +2373,14 @@ export class RunManager {
       }
     } : undefined;
     await primeInstanceTag();
+    const managedKey = managedApiKeyFromEnv(resolved.env);
+    if (managedKey) this.store.managedPublicationForRun(runId).register([managedKey.key]);
     return {
       env: { ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv },
       ...(trackerContext ? { trackerContext } : {}),
       profileId: resolved.profile.id,
       ...(resolved.profile.apiKeyAccount ? { apiKeyAccount: true } : {}),
+      publication: this.store.publicationForRun(runId),
       ...(onUsageWindows ? { onUsageWindows } : {}),
       ...(planUsageAccount ? { planUsageAccount } : {}),
     };
@@ -3278,13 +3281,12 @@ export class RunManager {
     });
     this.active.delete(runId);
     this.releaseCheckStateIfUncontinuable(runId);
-    // Session result has settled and its sink has flushed before terminal cleanup.
-    this.store.clearRunSecrets(runId);
     this.memoryPausing.delete(runId);
     this.lastNamerKey.delete(runId);
     this.pendingBranchNames.delete(runId);
     this.forceStarted.delete(runId);
     if (state?.switchingAgent && this.store.getRun(runId)?.status === 'queued') {
+      this.store.clearRunSecrets(runId);
       this.enqueue(runId);
       this.releaseSlot();
       return;
@@ -3308,6 +3310,8 @@ export class RunManager {
     // the run it is waiting for has ended. BEFORE `releaseSlot`, so a parent that has to be
     // resumed through the queue is already queued when the pump sweeps.
     this.reportSettledChildToParent(runId);
+    // The session sink and the last report have both used the publication context.
+    this.store.clearRunSecrets(runId);
     this.releaseSlot();
     if (landOnAccept) void this.finishReview(runId);
     // A run leaving the active registry is a terminal transition (done/review/
@@ -4070,7 +4074,8 @@ export class RunManager {
    * working, and its parent hears from it once, with the branch and the cost attached.
    */
   recordReport(runId: string, report: DispatchReport): boolean {
-    if (!this.dispatchOf(runId)) return false;
+    const run = this.store.getRun(runId);
+    if (!run?.dispatch || !this.dispatchEnabled() || isTerminalStatus(run.status)) return false;
     this.updateDispatch(runId, (current) => ({ ...current, report }));
     this.store.appendEvent(runId, {
       type: 'note',
@@ -4139,8 +4144,7 @@ export class RunManager {
       const parent = this.store.getRun(parentId);
       if (!parent?.dispatch) return;
 
-      const resumeNotes = handoffSectionExcerpt(readHandoff(this.dataDir, runId), '## Resume notes');
-      const { text, report } = childSettleReport(child, { resumeNotes });
+      const { text, report } = this.childPublicationReport(child);
       const at = new Date().toISOString();
       this.updateDispatch(parentId, (dispatch) =>
         withPendingReport(dispatch, { fromRunId: child.id, title: child.title, report, at }),
@@ -4149,7 +4153,7 @@ export class RunManager {
       try {
         writeReport(this.dataDir, rootRunId, child.id, text, report);
         const suggestions = [...report.suggestions];
-        const fromNotes = notesSuggestions(this.dataDir, rootRunId, child.id);
+        const fromNotes = this.store.redactRunText(child.id, notesSuggestions(this.dataDir, rootRunId, child.id));
         if (fromNotes) suggestions.push(fromNotes);
         if (suggestions.length && child.id !== rootRunId) {
           writeInboxMessage(this.dataDir, rootRunId, 'root', {
@@ -4211,6 +4215,15 @@ export class RunManager {
       // A terminal transition must never fail over its bookkeeping. The pending report is already
       // on the record by the time anything below it can throw, so the parent still learns.
     }
+  }
+
+  private childPublicationReport(child: RunRecord): ReturnType<typeof childSettleReport> {
+    const handoff = this.store.redactRunText(child.id, readHandoff(this.dataDir, child.id));
+    const resumeNotes = handoffSectionExcerpt(handoff, '## Resume notes');
+    return childSettleReport(child, {
+      resumeNotes,
+      publish: (report) => this.store.redactDispatchReport(child.id, report),
+    });
   }
 
   /**
@@ -7057,6 +7070,7 @@ export class RunManager {
     // BOTH turn-end handlers so the two cannot drift.
     let turnHadToolCall = false;
     let sessionError: string | undefined;
+    let resumeHandle: string | undefined;
     const sink = this.makeUiSink(runId, stepId);
     const resumeGuard = new ResumeFallback(
       sessionId !== undefined,
@@ -7113,7 +7127,8 @@ export class RunManager {
       }
       if (sessionError) return;
       if (event.type === 'session') {
-        this.store.updateStep(runId, stepId, { sessionId: event.sessionId, backend });
+        this.store.updateStep(runId, stepId, { sessionId: resumeHandle ?? event.sessionId, backend });
+        resumeHandle = undefined;
       }
       if (event.type === 'token-usage') {
         this.store.updateStep(runId, stepId, { tokensUsed: event.tokensUsed });
@@ -7507,6 +7522,7 @@ export class RunManager {
             ...continueLaunch.prDirs,
           ],
           env: continuationTools.enforceReadOnly ? { ...continueProfile.env, ...readOnlyEnv() } : continueProfile.env,
+          publication: continueProfile.publication,
           onUsageWindows: continueProfile.onUsageWindows,
           // A private server's tools are writes nothing here can vouch for.
           mcpServers: continuationTools.enforceReadOnly ? [] : continueMcp,
@@ -7518,6 +7534,7 @@ export class RunManager {
         },
         (event) => { planUsage?.event(event); onEvent(event); },
         {
+          onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
           onUiEvent: (event) => {
             planUsage?.ui(event);
             if (!resumeGuard.holdUi(event)) this.handleRunnerUiEvent(runId, state, sink, event);
@@ -9196,8 +9213,7 @@ export class RunManager {
         // The child may have settled before this wait was registered (e.g. across a restart) and
         // so never reached `reportSettledChildToParent`'s waiter hand-off — rebuild the same report
         // text here rather than losing it to an empty summary.
-        const resumeNotes = handoffSectionExcerpt(readHandoff(this.dataDir, id), '## Resume notes');
-        const { text } = childSettleReport(rec, { resumeNotes });
+        const { text } = this.childPublicationReport(rec);
         settled.set(id, { status: rec.status, summary: text });
       }
     }
@@ -9744,6 +9760,7 @@ export class RunManager {
     // Twin of `runContinuation`'s flag — see there for what it feeds.
     let turnHadToolCall = false;
     let sessionError: string | undefined;
+    let resumeHandle: string | undefined;
     const sink = this.makeUiSink(runId, step.id);
     const resumeGuard = new ResumeFallback(
       graphHooks?.resumeSessionId !== undefined,
@@ -9803,7 +9820,8 @@ export class RunManager {
       if (sessionError) return;
       if (event.type === 'session') {
         // Codex/OpenCode mint their own session id — persist it so resume works.
-        this.store.updateStep(runId, step.id, { sessionId: event.sessionId, backend });
+        this.store.updateStep(runId, step.id, { sessionId: resumeHandle ?? event.sessionId, backend });
+        resumeHandle = undefined;
       }
       if (event.type === 'token-usage') {
         this.store.updateStep(runId, step.id, { tokensUsed: startTokens + event.tokensUsed });
@@ -10151,6 +10169,7 @@ export class RunManager {
             ...stepLaunch.prDirs,
           ],
           env: stepTools.enforceReadOnly ? { ...stepProfile.env, ...readOnlyEnv() } : stepProfile.env,
+          publication: stepProfile.publication,
           onUsageWindows: stepProfile.onUsageWindows,
           mcpServers: stepTools.enforceReadOnly ? [] : stepMcp,
           model: backendModel,
@@ -10178,6 +10197,7 @@ export class RunManager {
           // the turn-end handler hold an intermediate `CEZ:ASK` session open for
           // the user's answer rather than have the runner close it first (#917).
           autoEndAfterFirstTurn: false,
+          onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
           onUiEvent: (event) => {
             planUsage?.ui(event);
             if (!resumeGuard.holdUi(event)) this.handleRunnerUiEvent(runId, state, sink, event);

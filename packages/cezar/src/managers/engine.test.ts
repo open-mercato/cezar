@@ -738,6 +738,44 @@ describe('ManagerEngine', () => {
     }
   });
 
+  it('publishes safe command displays while preserving the Codex handle for the next turn', async () => {
+    const engine = makeEngine({ runnerFor: createRunner });
+    const id = await create(engine, 0);
+    await useCodexKey(engine, id);
+    const resumeId = `thread-${endpointKey}`;
+    const command = `${'x'.repeat(291)} ${endpointKey}`;
+    const specs: AgentRunSpec[] = [];
+    const start = vi.spyOn(CodexAppServerRunner.prototype, 'startSession').mockImplementation((spec, emit, opts) => {
+      specs.push(spec);
+      const result = Promise.resolve().then(() => {
+        opts?.onResumeSession?.({ sessionId: resumeId });
+        emit?.({ type: 'session', sessionId: resumeId });
+        emit?.({ type: 'tool-call', id: 'tool-fixture', tool: 'Bash', input: { command } });
+        emit?.({ type: 'tool-result', toolCallId: 'tool-fixture', result: JSON.stringify({ fixture: endpointKey }) });
+        emit?.({ type: 'text', text: `Finished ${endpointKey}` });
+        return { text: '', toolCalls: [], tokensUsed: 0 };
+      });
+      return { result, sendMessage: () => false, end: () => undefined, interrupt: () => undefined, open: true };
+    });
+    try {
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]).toMatchObject({
+        text: 'Finished [REDACTED]',
+        commands: [{ id: 'tool-fixture', summary: expect.stringContaining('[REDACT'), output: '{"fixture":"[REDACTED]"}' }],
+      });
+      expect(assistants(id)[0]?.commands[0]?.summary).not.toContain('synthe');
+      expect(JSON.stringify(events)).not.toContain(endpointKey);
+      expect(store.state(id).sessionId).toBe(resumeId);
+
+      engine.send(id, 'again');
+      await settled(engine);
+      expect(specs[1]).toMatchObject({ resume: true, sessionId: resumeId });
+    } finally {
+      start.mockRestore();
+    }
+  });
+
   describe('failures', () => {
     /** The Claude CLI's order: its own error frame, then the exit line. */
     const cliFails = (cause: string): Script => ({

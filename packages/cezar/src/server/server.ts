@@ -5714,7 +5714,7 @@ export function createAppParts(deps: ServerDeps) {
     .post('/runs/:id/report', jsonZodValidator(dispatchReportSchema), (c) => {
       const { manager } = c.get('project');
       const recorded = manager.recordReport(c.req.param('id'), c.req.valid('json'));
-      if (!recorded) return c.json({ error: 'run is not part of a dispatch tree' }, 404);
+      if (!recorded) return c.json({ error: 'run is not accepting a dispatch report' }, 404);
       return c.json({ ok: true as const });
     });
 

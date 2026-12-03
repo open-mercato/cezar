@@ -67,7 +67,8 @@ import { isIdleParked } from '../runs/store.ts';
 import type { ManagerAccountLimit } from './account-limit.ts';
 import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { ENDPOINT_KEY } from '../core/api-key-endpoint.ts';
-import type { ApiKeySessionOptions } from '../core/api-key-session.ts';
+import { managedApiKeyFromEnv, type ApiKeySessionOptions } from '../core/api-key-session.ts';
+import type { CredentialPublication } from '../core/secret-redaction.ts';
 import { chooseTaskAgent, type AccountOption, type RoleRouting, type TaskAgentChoice } from './task-agent-choice.ts';
 import { fiveHourUsedPercent } from '../workspace/usage-windows.ts';
 import {
@@ -371,6 +372,7 @@ type QueueItem =
 interface ActiveTurn {
   sourceTasks?: ReturnType<typeof taskSources>;
   kind: ManagerTurnKind;
+  publication: CredentialPublication;
   /** Screenshots the user sent with this message, for the model to see. */
   images?: ContentBlock[];
   /** The user messages this chat turn answers, oldest first: `fromMessage: 'last'` is the newest. */
@@ -541,11 +543,11 @@ export function ensureManagerShim(): string {
   return dir;
 }
 
-function commandSummary(input: unknown): string {
+function commandSummary(input: unknown, publication: CredentialPublication): string {
   if (typeof input === 'object' && input !== null) {
     for (const key of ['command', 'pattern', 'file_path', 'path', 'query']) {
       const value = (input as Record<string, unknown>)[key];
-      if (typeof value === 'string' && value) return value.slice(0, 300);
+      if (typeof value === 'string' && value) return publication.redactText(value).slice(0, 300);
     }
   }
   return '';
@@ -974,7 +976,10 @@ export class ManagerEngine {
   }
 
   private publish(id: string, message: ManagerMessage, persist: boolean): ManagerMessage {
-    const written = persist ? this.deps.store.persistMessage(id, message) : this.deps.store.setLiveMessage(id, message);
+    const publication = this.runtimes.get(id)?.active?.publication;
+    const written = persist
+      ? this.deps.store.persistMessage(id, message, publication)
+      : this.deps.store.setLiveMessage(id, message, publication);
     this.deps.emit('manager-message', { managerId: id, message: written });
     return written;
   }
@@ -1502,6 +1507,7 @@ export class ManagerEngine {
     const turn: ActiveTurn = {
       // A follow-up acts like a chat turn, in the chat's session: it may start and steer tasks.
       kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
+      publication: this.deps.store.createPublication(),
       started: false,
       stopped: false,
       ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
@@ -1658,9 +1664,9 @@ export class ManagerEngine {
         const { output: _output, ...rest } = command;
         return rest;
       });
-      const text = judged(latest.text).text.replace(STREAMING_ASK, '').trim();
+      const text = judged(turn.publication.redactText(latest.text)).text.replace(STREAMING_ASK, '').trim();
       // Diffed after redaction: a secret completing mid-stream rewrites the prefix, a full frame.
-      const live = store.setLiveMessage(id, { ...base, text, commands, streaming: true });
+      const live = store.setLiveMessage(id, { ...base, text, commands, streaming: true }, turn.publication);
       if (live.kind !== 'assistant' || sent.kind !== 'assistant') return;
       const before = sent;
       sent = live;
@@ -2401,9 +2407,10 @@ export class ManagerEngine {
   /** Keeps a failed turn's real cause in the cockpit log and the manager's state; returns the line a user may see. */
   private recordFailure(id: string, turn: ManagerTurnKind, cause: string, runner: RunnerId | undefined): string {
     const kind: ManagerFailureKind = classifyManagerFailure(cause);
-    console.warn(`[cezar] manager ${id}: ${turn} turn failed (${kind}): ${cause}`);
-    this.deps.store.updateState(id, (state) => ({ ...state, lastFailure: { at: this.iso(), turn, kind, cause: cause.slice(0, OUTPUT_LIMIT) } }));
-    return managerFailureMessage(kind, cause, runner, kind === 'usage-limit' ? parseUsageLimit(cause, this.now())?.resetAt : undefined);
+    const safeCause = this.runtimes.get(id)?.active?.publication.redactText(cause) ?? cause;
+    console.warn(`[cezar] manager ${id}: ${turn} turn failed (${kind}): ${safeCause}`);
+    this.deps.store.updateState(id, (state) => ({ ...state, lastFailure: { at: this.iso(), turn, kind, cause: safeCause.slice(0, OUTPUT_LIMIT) } }));
+    return managerFailureMessage(kind, safeCause, runner, kind === 'usage-limit' ? parseUsageLimit(cause, this.now())?.resetAt : undefined);
   }
 
   /** Logged for the settings menu, where the user can allow the pattern when it is read-only. */
@@ -2412,11 +2419,13 @@ export class ManagerEngine {
     if (!manager) return;
     const verdict = isManagerBashAllowed(command, manager.bashAllow);
     const reason = verdict.ok ? 'Claude Code refused it' : verdict.reason;
-    const text = command.trim().slice(0, DENIAL_COMMAND_LIMIT);
+    const publication = this.runtimes.get(id)?.active?.publication;
+    const text = (publication?.redactText(command) ?? command).trim().slice(0, DENIAL_COMMAND_LIMIT);
+    const safeReason = publication?.redactText(reason) ?? reason;
     this.deps.store.updateState(id, (state) => {
       const previous = state.bashDenials.find((denial) => denial.command === text);
       const rest = state.bashDenials.filter((denial) => denial.command !== text);
-      return { ...state, bashDenials: [{ command: text, reason, at: this.iso(), count: (previous?.count ?? 0) + 1 }, ...rest].slice(0, DENIALS_KEPT) };
+      return { ...state, bashDenials: [{ command: text, reason: safeReason, at: this.iso(), count: (previous?.count ?? 0) + 1 }, ...rest].slice(0, DENIALS_KEPT) };
     });
   }
 
@@ -2491,6 +2500,8 @@ export class ManagerEngine {
     const planAccount = turn.planAccount;
     // Stopped or deleted during setup: building the spec would recreate the workdir.
     if (turn.stopped) return { text: '', commands: [], costUsd: 0 };
+    const managedKey = managedApiKeyFromEnv(profile.env);
+    if (managedKey) turn.publication.register([managedKey.key]);
     const apiUrl = process.env.CEZ_API_URL;
     let shimDir: string | undefined;
     try {
@@ -2524,6 +2535,7 @@ export class ManagerEngine {
     // Read per turn, so an edit in Settings reaches a resumed session too.
     const globalInstructions = (await loadWorkspaceConfig().catch(() => null))?.systemPrompt;
     const base: AgentRunSpec = {
+      publication: turn.publication,
       systemPrompt: managerSystemPrompt(
         manager,
         sources.map((source) => ({ id: source.id, name: source.name, access: managerAccessOf(manager, source.id) })),
@@ -2611,6 +2623,7 @@ export class ManagerEngine {
     let costUsd = 0;
     let error: string | undefined;
     let saved = false;
+    let resumeHandle: string | undefined;
     const commands: ManagerCommand[] = [];
     const bashCommands = new Map<string, string>();
     const text = () => [committed, draft].filter(Boolean).join('\n\n');
@@ -2639,10 +2652,11 @@ export class ManagerEngine {
       switch (event.type) {
         case 'session':
           saved = false;
-          saveSession(event.sessionId);
+          saveSession(resumeHandle ?? event.sessionId);
+          resumeHandle = undefined;
           break;
         case 'text':
-          committed = [committed, event.text].filter(Boolean).join('\n\n');
+          committed = [committed, turn.publication.redactText(event.text)].filter(Boolean).join('\n\n');
           draft = '';
           progress();
           break;
@@ -2650,7 +2664,7 @@ export class ManagerEngine {
           if (event.tool === 'Bash' && typeof (event.input as { command?: unknown } | undefined)?.command === 'string') {
             bashCommands.set(event.id, (event.input as { command: string }).command);
           }
-          commands.push({ id: event.id, tool: event.tool, summary: commandSummary(event.input) || event.tool });
+          commands.push({ id: event.id, tool: event.tool, summary: commandSummary(event.input, turn.publication) || event.tool });
           progress();
           break;
         case 'tool-result': {
@@ -2659,7 +2673,8 @@ export class ManagerEngine {
           const index = commands.findIndex((command) => command.id === event.toolCallId);
           const command = commands[index];
           if (command) {
-            commands[index] = { ...command, output: event.result.slice(0, OUTPUT_LIMIT), ...(event.isError ? { isError: true } : {}) };
+            const output = turn.publication.redactText(event.result).slice(0, OUTPUT_LIMIT);
+            commands[index] = { ...command, output, ...(event.isError ? { isError: true } : {}) };
             progress();
           }
           break;
@@ -2697,6 +2712,7 @@ export class ManagerEngine {
       const options: ApiKeySessionOptions = {
         autoEndAfterFirstTurn: true,
         joinTextDeltas: true,
+        onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
         onUiEvent: (event) => { planUsage?.ui(event); onUiEvent(event); },
       };
       const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, options);
@@ -2735,7 +2751,7 @@ export class ManagerEngine {
         };
       });
     }
-    return { text: committed || draft, commands, costUsd, ...(error ? { error } : {}) };
+    return { text: turn.publication.redactText(committed || draft), commands, costUsd, ...(error ? { error } : {}) };
   }
 
   // ---- the timer ---------------------------------------------------------------------------

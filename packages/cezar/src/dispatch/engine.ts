@@ -166,7 +166,7 @@ function statusToReportStatus(status: string): DispatchReport['status'] {
  */
 export function childSettleReport(
   child: RunRecord,
-  context: { resumeNotes?: string } = {},
+  context: { resumeNotes?: string; publish?: (report: DispatchReport) => DispatchReport } = {},
 ): { text: string; report: DispatchReport } {
   const own = child.dispatch?.report;
   // A run that settled while still parked on its own question never got its answer: that is a
@@ -174,7 +174,7 @@ export function childSettleReport(
   // `done`, and reporting that upward as success would turn "I stopped and asked before doing
   // something irreversible" into a clean `done` nobody ever answered — the Guard's whole premise.
   const unanswered = own ? undefined : child.dispatch?.pendingAsk;
-  const report: DispatchReport =
+  const draft: DispatchReport =
     own ??
     (unanswered
       ? ({
@@ -198,6 +198,7 @@ export function childSettleReport(
           errors: child.error ? [child.error] : [],
           suggestions: [],
         } satisfies DispatchReport));
+  const report = context.publish?.(draft) ?? draft;
 
   const where = child.branch
     ? `${child.id}, branch ${child.branch}${child.baseBranch ? ` off ${child.baseBranch}` : ''}`
