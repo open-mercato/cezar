@@ -1,6 +1,6 @@
 import type { ManagerAsk, ManagerMessage, QuestionItem, QuestionPreview, RunStatus } from '@open-mercato/cezar-api-client'
 import { FileSearchIcon, Loader2Icon } from 'lucide-react'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 
 import { useRunsIndex } from '@/api/queries'
 import { useNow } from '@/lib/use-now'
@@ -122,6 +122,9 @@ export function readDraftsAsked(askId: string): string | undefined {
   }
 }
 
+const askedListeners = new Set<() => void>()
+let askedVersion = 0
+
 function writeDraftsAsked(askId: string, at: string | undefined): void {
   try {
     if (at) globalThis.localStorage?.setItem(`${ASKED_PREFIX}${askId}`, at)
@@ -129,6 +132,38 @@ function writeDraftsAsked(askId: string, at: string | undefined): void {
   } catch {
     // A private window keeps it for this visit only.
   }
+  askedVersion++
+  for (const listener of [...askedListeners]) listener()
+}
+
+/** Changes whenever a mark is written or forgotten: the decisions stack re-reads its held cards. */
+export function useDraftsAskedVersion(): number {
+  return useSyncExternalStore(
+    (listener) => { askedListeners.add(listener); return () => { askedListeners.delete(listener) } },
+    () => askedVersion,
+    () => askedVersion,
+  )
+}
+
+/** Skew between the browser's mark and the server's close stamp. */
+const CLOSE_SKEW_MS = 60_000
+
+/**
+ * A blind card the user pressed Show drafts on, closed since by the round trip itself: the task's
+ * re-ask replaced the ask it relays, or the task's turn ended (#2616). It stays the current card
+ * until the drafts are answered or the user skips it, instead of the stack moving on.
+ */
+export function heldForDrafts(message: ManagerMessage): boolean {
+  if (message.kind !== 'assistant' || !message.ask || message.askAnswer !== undefined || !message.askClosed) return false
+  if (message.askClosed.reason !== 'replaced' && message.askClosed.reason !== 'expired') return false
+  if (!publishesBlind(message.ask)) return false
+  const asked = readDraftsAsked(message.id)
+  return asked !== undefined && Date.parse(message.askClosed.at) >= Date.parse(asked) - CLOSE_SKEW_MS
+}
+
+/** Forget the mark of a held card (Skip on a card the server already closed). */
+export function forgetDraftsAsked(askId: string): void {
+  writeDraftsAsked(askId, undefined)
 }
 
 export type DraftsState = 'idle' | 'pending' | 'arrived' | 'ended' | 'stalled'

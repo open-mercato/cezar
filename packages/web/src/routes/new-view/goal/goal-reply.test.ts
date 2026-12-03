@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 
 import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 
@@ -28,6 +28,38 @@ describe('selectGoalDecisions', () => {
     })
     expect(selectGoalDecisions(tasks, [], [post(1)], 'card').map((m) => m.id)).toEqual(['m1'])
     expect(selectGoalDecisions(tasks, [], [post(1), post(2, { items: [{ body: 'x' }] })], 'card').map((m) => m.id)).toEqual(['m2'])
+  })
+
+  describe('Show drafts keeps the same card current (#2616)', () => {
+    const post = (seq: number, extra: Partial<Extract<ManagerMessage, { kind: 'assistant' }>> = {}, preview?: object) => assistantMessage(seq, {
+      at: `2026-11-30T10:0${seq}:00.000Z`,
+      ...extra,
+      ask: { about: [{ task: 'alpha/run2', ask: 'q1' }, { pr: 12 }], ...(preview ? { preview } : {}), questions: [{ header: `Post ${seq}`, question: 'Post the review drafts?', options: [{ label: 'Post' }, { label: "Don't post" }] }] },
+    })
+    const later = ask(5, [{ pr: 12 }])
+    beforeEach(() => localStorage.clear())
+
+    it('a blind card closed by its own drafts round trip stays first in the stack', () => {
+      localStorage.setItem('cez:drafts-asked:m1', '2026-11-30T11:00:00.000Z')
+      // The task re-asked with the drafts: the relayed ask was replaced, and the inbox closed this copy.
+      const closed = post(1, { askClosed: { reason: 'replaced', at: '2026-11-30T11:01:00.000Z' } as never })
+      expect(selectGoalDecisions(tasks, [], [closed, later], 'card').map((m) => m.id)).toEqual(['m1', 'm5'])
+      // Nothing asked for: a replaced card leaves as before.
+      localStorage.clear()
+      expect(selectGoalDecisions(tasks, [], [closed, later], 'card').map((m) => m.id)).toEqual(['m5'])
+    })
+
+    it('a dismissed or answered card is never held', () => {
+      localStorage.setItem('cez:drafts-asked:m1', '2026-11-30T11:00:00.000Z')
+      const skipped = post(1, { askClosed: { reason: 'dismissed', at: '2026-11-30T11:01:00.000Z' } as never })
+      expect(selectGoalDecisions(tasks, [], [skipped, later], 'card').map((m) => m.id)).toEqual(['m5'])
+    })
+
+    it('the manager’s re-ask with the drafts takes the blind card’s slot, not the end of the stack', () => {
+      localStorage.setItem('cez:drafts-asked:m1', '2026-11-30T11:00:00.000Z')
+      const reasked = post(7, {}, { items: [{ body: 'x' }] })
+      expect(selectGoalDecisions(tasks, [], [post(1), later, reasked], 'card').map((m) => m.id)).toEqual(['m7', 'm5'])
+    })
   })
 
   it('takes the workspace merges and asks that name one of the goal’s pull requests or tasks', () => {

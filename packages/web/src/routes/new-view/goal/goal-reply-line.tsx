@@ -183,7 +183,7 @@ export const answeredInTask = (task: { projectId: string; runId: string }, answe
  * own words and Skip stay live; the drafts request is a quiet line that survives leaving the page;
  * and the drafting task's re-asked card, with its preview, takes this card's place as soon as it lands.
  */
-function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, onSkip }: {
+function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk: answerAsk, onAskManager, onSkip: skipAsk }: {
   decision: Assistant
   ask: NonNullable<Assistant['ask']>
   ownerId: string
@@ -194,6 +194,20 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
 }) {
   const queryClient = useQueryClient()
   const drafts = useDraftsRequest({ decisionId: decision.id, askedSince: decision.at, ask, tasks, onAskManager })
+  // Closed by the drafts round trip itself and held in place (`heldForDrafts`): the server has
+  // nothing left to close, so answering or skipping it only releases the hold.
+  const held = decision.askClosed !== undefined
+  const release = async () => drafts.forget()
+  const onAnswerAsk = held
+    ? async (question: Assistant, text: string) => {
+      const result = await answerAsk(question, text)
+      drafts.forget()
+      return result
+    }
+    : answerAsk
+  // Answered on the task's re-asked card: an open old card closes with that answer, a held one is let go.
+  const closeOld = held ? release : answerAsk
+  const onSkip = held && skipAsk ? release : skipAsk
   // Drafts cezar already holds (an open card on the same id or task): shown at once, no round trip.
   const questionList = useQuestions()
   const chat = useManagerChat(ownerId)
@@ -217,7 +231,7 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
     if (!reasked || !task) return onAnswerAsk(decision, text)
     settleQuestion(queryClient, await answerQuestion(reasked.key, text))
     drafts.forget()
-    await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+    await closeOld(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
   }
   const deliver = (answer: (text: string) => Promise<unknown>) => ({
     mode: 'live' as const,
@@ -237,7 +251,7 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
           <p className="mb-1.5 flex flex-wrap items-center gap-1.5 text-ui text-muted-foreground">
             The drafts are here, from <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} />
           </p>
-          <PublishAsk decision={decision} ownerId={ownerId} card={reasked} task={task} taskCard={reasked} onAnswerAsk={onAnswerAsk} onAskManager={onAskManager} onAnswered={drafts.forget} />
+          <PublishAsk decision={decision} ownerId={ownerId} card={reasked} task={task} taskCard={reasked} onAnswerAsk={closeOld} onAskManager={onAskManager} onAnswered={drafts.forget} />
         </div>
       ) : showKnown && known ? (
         <div data-slot="drafts-known" className="mb-2.5">

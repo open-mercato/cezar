@@ -114,6 +114,46 @@ describe('a card asked without its drafts (#2616)', () => {
     expect(screen.getByRole('button', { name: /Don't post/ })).toBeTruthy()
   })
 
+  it('Show drafts answers, skips and sends nothing: the same card stays, waiting for the drafts', async () => {
+    const { onAnswerAsk, onSkipAsk, onSend, view } = renderLine()
+    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    await screen.findByText(/updates here when they arrive/)
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+    expect(onSkipAsk).not.toHaveBeenCalled()
+    expect(onSend).not.toHaveBeenCalled()
+    expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('m1')
+    expect(localStorage.getItem('cez:drafts-asked:m1')).not.toBeNull()
+  })
+
+  it('held after the round trip closed it, the drafts show in place and answering them closes nothing twice', async () => {
+    localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z')
+    api.open = [{
+      key: 'r:p:r1:q2',
+      source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Re-review 466', status: 'waiting' },
+      askedAt: '2026-12-03T08:10:00.000Z',
+      older: false,
+      questions: [{ header: '466 POST', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }, { label: "Don't post" }] }],
+      preview: { summary: 'Two findings', items: [{ file: 'a.ts', line: 3, body: 'Check the null case' }] },
+    }]
+    const held = { ...blind, askClosed: { reason: 'replaced', at: '2026-12-03T08:10:00.000Z' } } as unknown as Decision
+    const { onAnswerAsk, onSkipAsk } = renderLine(held)
+    expect(screen.getByText(/The drafts are here/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', expect.stringContaining('Post selected')))
+    await waitFor(() => expect(localStorage.getItem('cez:drafts-asked:m1')).toBeNull())
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+    expect(onSkipAsk).not.toHaveBeenCalled()
+  })
+
+  it('Skip on a held card only lets it go', async () => {
+    localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z')
+    const held = { ...blind, askClosed: { reason: 'expired', at: '2026-12-03T08:10:00.000Z' } } as unknown as Decision
+    const { onSkipAsk } = renderLine(held)
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    await waitFor(() => expect(localStorage.getItem('cez:drafts-asked:m1')).toBeNull())
+    expect(onSkipAsk).not.toHaveBeenCalled()
+  })
+
   it('a failed request says so and offers Ask again', async () => {
     api.continueRun.mockRejectedValueOnce(new Error('session closed'))
     renderLine()
