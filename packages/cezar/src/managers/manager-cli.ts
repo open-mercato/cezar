@@ -23,6 +23,8 @@ export interface ManagerCliEnv {
   CEZ_TASK_ID?: string;
   /** Set on a goal chat's turns: `propose-split` defaults its goal to it. */
   CEZ_GOAL_ID?: string;
+  /** What started the turn: `user` (a chat message), `followup`, `job` or `watch`. */
+  CEZ_TURN_TRIGGER?: string;
   [key: string]: string | undefined;
 }
 
@@ -41,7 +43,8 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager status | attention | tasks | prs   what is going on (add --json for data)
   cez manager task <run> [--project <id>]        one task, its model, PR, last message and children
   cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] [--goal <id> | --no-goal] "<objective>"
-                                                 in a goal chat the task joins that goal unless --goal/--no-goal
+                                                 in a goal chat the task joins that goal; work from the user's
+                                                 message stays there (propose-split first, then --approved <card>)
   cez manager task say --project <id> <run> [--model m] [--effort e] [--fresh] "<text>"
                                                  --model/--effort/--fresh only when it continues a finished task;
                                                  --fresh starts a new session with no prior conversation
@@ -113,7 +116,10 @@ const EFFORTS = managerTaskEffortSchema.options;
 
 const GOAL_HELP = `
   --goal <id>        file it under this goal of the workspace (default: the goal chat you reply in, if any)
-  --no-goal          file it under no goal, even in a goal chat`;
+  --no-goal          file it under no goal, even in a goal chat
+  --approved <id>    the split card the user approved, or question they answered, that moves work from
+                     their message out of this goal chat; without it --goal <other>/--no-goal are refused
+                     there (routine and follow-up turns need none)`;
 
 const CONTENT_HELP = `
   --attach-last-user-message   copy the user's newest message into the task verbatim, attachments too
@@ -328,13 +334,20 @@ function parse<O extends Options>(key: string, args: string[], options: O, allow
   }
 }
 
-const GOAL_OPTIONS = { goal: { type: 'string' }, 'no-goal': { type: 'boolean' } } as const;
+const GOAL_OPTIONS = { goal: { type: 'string' }, 'no-goal': { type: 'boolean' }, approved: { type: 'string' } } as const;
 
-/** `--goal`/`--no-goal`; neither leaves it to the engine: the goal chat the turn replies in. */
-function goalFiling(values: { goal?: unknown; 'no-goal'?: unknown }): { goalId?: string; noGoal?: true } {
+/** `--goal`/`--no-goal`; neither leaves it to the engine: the goal chat the turn replies in.
+ *  Work from the user's message in a goal chat stays there without `--approved` (the engine enforces it too). */
+function goalFiling(values: { goal?: unknown; 'no-goal'?: unknown; approved?: unknown }, env: ManagerCliEnv): { goalId?: string; noGoal?: true; approved?: string } {
   if (values['no-goal'] && values.goal !== undefined) fail('--goal and --no-goal: pick one');
-  if (values['no-goal']) return { noGoal: true };
-  return typeof values.goal === 'string' && values.goal ? { goalId: values.goal } : {};
+  const approved = typeof values.approved === 'string' && values.approved ? { approved: values.approved } : {};
+  const moves = Boolean(values['no-goal']) || (typeof values.goal === 'string' && values.goal !== '' && values.goal !== env.CEZ_GOAL_ID);
+  if (moves && env.CEZ_GOAL_ID && env.CEZ_TURN_TRIGGER === 'user' && !approved.approved) {
+    fail('this work came from the user\'s message in this goal, so it stays here: drop --goal/--no-goal. '
+      + 'If it belongs elsewhere, ask first with `cez-manager propose-split` (or a question card); once the user approves, pass --approved <that card\'s id>.');
+  }
+  if (values['no-goal']) return { noGoal: true, ...approved };
+  return typeof values.goal === 'string' && values.goal ? { goalId: values.goal, ...approved } : {};
 }
 
 const goalLine = (goal: { id: string; title: string }) => `filed under goal “${goal.title}” (${goal.id}): it shows in that goal's Tasks`;
@@ -639,7 +652,7 @@ export async function runManagerCommand(
             ...GOAL_OPTIONS, ...CONTENT_OPTIONS,
           }, true);
           const effort = effortOf(values.effort);
-          const filing = goalFiling(values);
+          const filing = goalFiling(values, env);
           const { text: task, ...content } = await contentOf(positionals, values, io, env);
           if (!task && !content.fromMessage) fail('an objective is required: cez manager task create --project <id> "<objective>" (or --attach-last-user-message)');
           const project = await projectOf(values.project);
@@ -727,7 +740,7 @@ export async function runManagerCommand(
           const { values, positionals } = parse(`task ${sub}`, taskArgs, { project: { type: 'string' }, ...(sub === 'follow' ? GOAL_OPTIONS : {}) }, true);
           const [runId, ...extra] = positionals;
           if (!runId || extra.length > 0) fail(`usage: cez manager task ${sub} [--project <id>]${sub === 'follow' ? ' [--goal <id> | --no-goal]' : ''} <run>`);
-          const filing = sub === 'follow' ? goalFiling(values) : {};
+          const filing = sub === 'follow' ? goalFiling(values, env) : {};
           const projectId = await projectForRun(values.project, runId);
           const followed = await call<ManagerFollowTaskResponse>('/follows', { method: 'POST', body: { projectId, runId, follow: sub === 'follow', ...filing } });
           io.log(sub === 'follow'

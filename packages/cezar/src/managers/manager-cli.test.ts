@@ -81,6 +81,23 @@ describe('cez manager', () => {
     expect(errors.at(-1)).toContain('usage: cez manager task follow');
   });
 
+  it('in a goal chat turn on the user\'s message, --goal <other>/--no-goal are refused without --approved', async () => {
+    const { run, calls, errors } = harness({ CEZ_GOAL_ID: 'g1', CEZ_TURN_TRIGGER: 'user' });
+    expect(await run('task', 'create', '--project', 'alpha', '--goal', 'g2', 'Write docs')).toBe(1);
+    expect(errors.at(-1)).toContain('propose-split');
+    expect(await run('task', 'create', '--project', 'alpha', '--no-goal', 'Write docs')).toBe(1);
+    expect(await run('task', 'follow', '--no-goal', 'r1')).toBe(1);
+    expect(calls.filter((call) => call.url.endsWith('/tasks') || call.url.endsWith('/follows'))).toHaveLength(0);
+    expect(await run('task', 'create', '--project', 'alpha', '--goal', 'g1', 'Same goal')).toBe(0);
+    expect(await run('task', 'create', '--project', 'alpha', '--goal', 'g2', '--approved', 'card-1', 'Write docs')).toBe(0);
+    expect(calls.at(-1)?.body).toMatchObject({ goalId: 'g2', approved: 'card-1' });
+    for (const trigger of ['followup', 'job']) {
+      const other = harness({ CEZ_GOAL_ID: 'g1', CEZ_TURN_TRIGGER: trigger });
+      expect(await other.run('task', 'create', '--project', 'alpha', '--goal', 'g2', 'Write docs')).toBe(0);
+      expect(other.calls.at(-1)?.body).toMatchObject({ goalId: 'g2' });
+    }
+  });
+
   it('task create and follow pass --goal or --no-goal, refuse both, and say which goal the task joined', async () => {
     const goalFetch = (inner: typeof fetch) => (async (url: string | URL | Request, init?: RequestInit) => {
       const response = await inner(url, init);
