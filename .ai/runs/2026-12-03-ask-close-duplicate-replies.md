@@ -32,4 +32,4 @@ Reproduced on run 619ccfa2 (open-mercato): 3 of 11 messages unmatched, all with 
 
 ### Phase 1: Fix and regression test
 
-- [ ] 1.1 Strip CEZ:ASK-CLOSE lines in the thread fold and cover it with tests
+- [x] 1.1 Strip CEZ:ASK-CLOSE lines in the thread fold and cover it with tests — 729362c97
