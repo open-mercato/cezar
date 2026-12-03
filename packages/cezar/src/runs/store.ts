@@ -24,7 +24,7 @@ import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { StreamRedaction } from './stream-redaction.ts';
 import { renameSyncWithRetry } from '../fs-rename.ts';
-import { collectSecretValues, redactDeep, redactSecrets } from '../core/secret-redaction.ts';
+import { collectSecretValues, redactAgentEvent, redactSecrets } from '../core/secret-redaction.ts';
 import type { AgentUsageStatus } from '../core/agent-runner.ts';
 // Sibling module, files only — a draft belongs to a run and is deleted with it (#939).
 import { sweepOrphanTaskFiles } from './task-files.ts';
@@ -2344,7 +2344,7 @@ export class RunStore extends EventEmitter {
   private drainStreamRedaction(runId: string, event: { type: string; stepId?: string; [key: string]: unknown }): void {
     for (const tail of this.streamRedaction.drain(runId, event)) {
       // Bypass transform: a terminal proper prefix must be released, not held again.
-      const safe = process.env.CEZ_REDACT_SECRETS === '0' ? tail : redactDeep(tail, this.secretsForRun(runId));
+      const safe = process.env.CEZ_REDACT_SECRETS === '0' ? tail : redactAgentEvent(tail, this.secretsForRun(runId));
       const full = { ...safe, seq: this.nextSeq(runId), ts: new Date().toISOString() };
       this.emit('event', { runId, event: full });
     }
@@ -2360,7 +2360,7 @@ export class RunStore extends EventEmitter {
   private redact(event: RunEvent, runId: string): RunEvent {
     if (process.env.CEZ_REDACT_SECRETS === '0') return event;
     const secrets = this.secretsForRun(runId);
-    return redactDeep(this.streamRedaction.transform(runId, event, secrets), secrets) as RunEvent;
+    return redactAgentEvent(this.streamRedaction.transform(runId, event, secrets), secrets);
   }
 
   /** Best-effort scrub of one free-text string bound for `runs.json`. Honors

@@ -135,6 +135,26 @@ describe('redactDeep', () => {
     expect(out.seq).toBe(3); // non-strings preserved
     expect((out.item as { nested: Array<{ text: string }> }).nested[0]?.text).toBe('safe');
   });
+
+  it('lets unchanged property names win collisions without invoking prototype setters', () => {
+    const key = 'synthetic-property-credential';
+    const input = {
+      [key]: 'would overwrite the literal marker',
+      [REDACTED]: 'literal marker',
+      [`field-${key}`]: 'first redacted property',
+      [`field-sk-${'z'.repeat(24)}`]: 'second redacted property',
+      ['__proto__']: { value: key },
+    };
+
+    const safe = redactDeep(input, [key]);
+    expect(safe).toEqual({
+      [REDACTED]: 'literal marker',
+      [`field-${REDACTED}`]: 'first redacted property',
+      ['__proto__']: { value: REDACTED },
+    });
+    expect(Object.getPrototypeOf(safe)).toBe(Object.prototype);
+    expect(Object.hasOwn(safe, '__proto__')).toBe(true);
+  });
 });
 
 it('redacts raw tracker key values from persisted task text', () => {

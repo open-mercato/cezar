@@ -1,7 +1,7 @@
 import { StreamRedaction } from '../runs/stream-redaction.ts';
 import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE } from './api-key-endpoint.ts';
 import type { AgentBackend, AgentEvent, AgentRunResult, AgentRunSpec, SessionOptions } from './agent-runner.ts';
-import { redactDeep, redactSecrets } from './secret-redaction.ts';
+import { redactAgentEvent, redactAgentResult, redactSecrets } from './secret-redaction.ts';
 import type { UiEvent } from './ui-events.ts';
 
 const KEY_REJECTED = 'API key endpoint: authentication failed. Replace the API key.';
@@ -30,16 +30,16 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
   if (!id || !revision || !key) return;
   const provider = backend === 'claude-cli' ? 'claude' : backend;
   const values = [key];
-  const stream = options?.onUiEvent ? new StreamRedaction(options.joinTextDeltas) : undefined;
+  const stream = options?.onUiEvent ? new StreamRedaction({ joinTextDeltas: options.joinTextDeltas, awaitResultText: true }) : undefined;
   let failed = false;
   const discard = () => {
     failed = true;
     stream?.clear(id);
   };
-  const drain = (boundary: Pick<UiEvent, 'type'> | UiEvent) => {
+  const drain = (boundary: Pick<UiEvent, 'type'> | UiEvent, resultText?: string) => {
     if (failed) return;
-    for (const tail of stream?.drain(id, boundary) ?? []) {
-      options?.onUiEvent?.(redactDeep(tail, values));
+    for (const tail of stream?.drain(id, boundary, resultText) ?? []) {
+      options?.onUiEvent?.(redactAgentEvent(tail, values));
     }
   };
   let pending: Promise<void> | undefined;
@@ -67,10 +67,10 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
       if (event.type === 'error') discard();
       if (event.type === 'text' && options?.joinTextDeltas) stream?.clearText(id);
       // v1 text is emitted in complete blocks. The v1 lifecycle also backs up
-      // the v2 drain if the runner has no corresponding UI boundary.
+      // the v2 drain, with ambiguous text tails held until the result settles.
       if (event.type === 'turn-end') drain({ type: 'turn.completed' });
       if (event.type === 'done') drain({ type: 'session.ended' });
-      const safe = event.type === 'error' ? { ...event, message: safeError(event.message) } : redactDeep(event, values);
+      const safe = event.type === 'error' ? { ...event, message: safeError(event.message) } : redactAgentEvent(event, values);
       if (safe.type === 'usage-status') delete safe.status.limits;
       onEvent?.(safe);
     },
@@ -83,14 +83,15 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
             (event.type === 'session.ended' && event.reason === 'error')) discard();
         if (failed && event.type === 'item.delta') return;
         drain(event);
-        options?.onUiEvent?.(redactDeep(failed ? event : stream.transform(id, event, values), values));
+        options?.onUiEvent?.(redactAgentEvent(failed ? event : stream.transform(id, event, values), values));
       },
     } : options,
     startError,
     async settle(result: Promise<AgentRunResult>) {
       try {
-        const safe = redactDeep(await result, values);
-        drain({ type: 'session.ended' });
+        const completed = await result;
+        const safe = redactAgentResult(completed, values);
+        drain({ type: 'session.ended' }, completed.text);
         return safe;
       } catch (error) {
         throw startError(error);
