@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import {
   parseQuestionKey,
+  githubReviewPrRef,
+  parseReviewThreadSelection,
   previewItemIds,
   reviewPublishChoice,
   type GoalReviewReceiptInput,
   type ManagerMessage,
   type QuestionItem,
   type ReviewPublishReceipt,
+  type ReviewThreadSelection,
 } from '@open-mercato/cezar-contract';
 import { parsePrUrl } from '../workflows/pr-checkout.ts';
 import { openAsk } from './questions.ts';
@@ -30,6 +33,7 @@ export interface ReviewPublishDeps {
   deliver(scope: Scope, receipt: Attempt, answer: string, instructions: string): Promise<{ refused: string } | undefined>;
   evidence(scope: Scope, receipt: Attempt): Promise<Evidence>;
   verify(receipt: Attempt, url: string): Promise<string | undefined>;
+  validateThreadTarget?(selection: ReviewThreadSelection): Promise<boolean>;
   now?: () => number;
 }
 
@@ -120,6 +124,9 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       && (candidate.preview.body !== preview.body || JSON.stringify(candidate.preview.items) !== JSON.stringify(preview.items))) {
       return { error: 'The task’s review drafts changed. Open the latest card to approve them.', status: 409 };
     }
+    const threads = choice.action === 'discard' ? undefined : parseReviewThreadSelection(answer);
+    if (threads === null) return { error: 'The selected review thread IDs are invalid.', status: 409 };
+    const verifiedThreadTarget = threads ? await deps.validateThreadTarget?.(threads) : undefined;
     const latestGoal = deps.goalMessage(scope);
     const existing = receiptOf(latestGoal);
     if (existing) return existing.askAnswer === answer ? { message: existing } : QUESTION_CLOSED;
@@ -147,12 +154,23 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (kept.size !== choice.selection.kept.length || [...kept].some((id) => !ids.includes(id))) {
       return { error: 'The selected comments no longer match the review drafts.', status: 409 };
     }
-    if (!prNumber) return { error: 'The review draft does not identify a pull request.', status: 409 };
+    const threadPr = threads ? githubReviewPrRef(threads.prUrl) : undefined;
+    if (threads) {
+      const report = preview.report ?? candidate?.preview?.report;
+      const links = [preview.prUrl, candidate?.preview?.prUrl, pr?.url].filter((link) => link !== undefined);
+      if (!threadPr || report !== threads.report || (prNumber !== undefined && prNumber !== threadPr.number)
+        || links.some((link) => githubReviewPrRef(link)?.url.toLowerCase() !== threadPr.url.toLowerCase())
+        || verifiedThreadTarget === false || (!links.length && verifiedThreadTarget !== true)) {
+        return { error: 'The selected threads do not match the review’s pull request.', status: 409 };
+      }
+    }
+    const receiptPr = prNumber ?? threadPr?.number;
+    if (!receiptPr) return { error: 'The review draft does not identify a pull request.', status: 409 };
     const receipt = {
       status: 'posting' as const,
       action: choice.action,
-      prNumber,
-      ...(pr ? { prUrl: pr.url } : {}),
+      prNumber: receiptPr,
+      ...(pr ? { prUrl: pr.url } : threadPr ? { prUrl: threadPr.url } : {}),
       commentCount: kept.size,
       attemptId: randomUUID(),
       startedAt: new Date(now()).toISOString(),

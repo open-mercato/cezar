@@ -416,6 +416,75 @@ export const githubPrChangesDataSchema = z.discriminatedUnion('available', [
 ]);
 export type GithubPrChangesData = z.infer<typeof githubPrChangesDataSchema>;
 
+const reviewPrUrlPattern = /^https:\/\/([a-z\d.-]+)\/([a-z\d_.-]+)\/([a-z\d_.-]+)\/pull\/([1-9]\d*)\/?$/i;
+const reviewThreadPrUrlSchema = z.string().max(512).regex(reviewPrUrlPattern);
+const reviewThreadHeadSchema = z.string().regex(/^[a-f\d]{40}$/i);
+const reviewThreadIdSchema = z.string().min(1).max(128).regex(/^[\w+/=-]+$/);
+
+export function githubReviewPrRef(url: string | undefined) {
+  const match = url && reviewPrUrlPattern.exec(url);
+  if (!match) return undefined;
+  const [, host, owner, repo, rawNumber] = match;
+  const number = Number(rawNumber);
+  return Number.isSafeInteger(number) ? { host: host!.toLowerCase(), owner: owner!, repo: repo!, number, url: url!.replace(/\/$/, '') } : undefined;
+}
+
+export const githubReviewThreadsQuerySchema = z.object({ prUrl: reviewThreadPrUrlSchema.optional() });
+
+export const githubReviewThreadSchema = z.object({
+  id: reviewThreadIdSchema,
+  path: z.string(),
+  line: z.number().int().positive().nullable(),
+  originalLine: z.number().int().positive().nullable(),
+  side: z.enum(['LEFT', 'RIGHT']),
+  outdated: z.boolean(),
+  resolved: z.boolean(),
+  canResolve: z.boolean(),
+  comments: z.array(z.object({
+    author: z.string().nullable(),
+    fromPrAuthor: z.boolean(),
+    body: z.string(),
+  })).min(1),
+  moreReplies: z.boolean(),
+});
+export type GithubReviewThread = z.infer<typeof githubReviewThreadSchema>;
+
+/** Project-scoped `GET /runs/:id/review-threads` reads conversations from submitted reviews. */
+export const githubReviewThreadsSchema = z.discriminatedUnion('available', [
+  z.object({ available: z.literal(false), reason: z.string() }),
+  z.object({
+    available: z.literal(true),
+    prUrl: reviewThreadPrUrlSchema,
+    headSha: reviewThreadHeadSchema,
+    threads: z.array(githubReviewThreadSchema),
+    reason: z.string().optional(),
+  }),
+]);
+export type GithubReviewThreads = z.infer<typeof githubReviewThreadsSchema>;
+
+export const reviewThreadSelectionSchema = z.object({
+  report: z.string().max(300).regex(/^[^/\s]+\/[^/\s]+$/),
+  prUrl: reviewThreadPrUrlSchema,
+  headSha: reviewThreadHeadSchema,
+  ids: z.array(reviewThreadIdSchema).min(1).max(60).refine((ids) => new Set(ids).size === ids.length),
+}).strict();
+export type ReviewThreadSelection = z.infer<typeof reviewThreadSelectionSchema>;
+
+export const REVIEW_THREADS_PREFIX = 'Resolve review threads: ';
+export const REVIEW_THREADS_INSTRUCTION = 'After GitHub confirms this exact review was submitted, resolve only the IDs below on the specified pull request and reviewed head. Before resolving, verify each ID belongs to that PR, its head still matches, the thread is unresolved, and your GitHub account can resolve it. Skip already resolved threads. If posting fails or is unconfirmed, resolve nothing. Report the exact IDs GitHub confirms as resolved and any that could not be resolved. Forward this instruction and the selection verbatim if a posting task handles it.';
+
+export function parseReviewThreadSelection(answer: string): ReviewThreadSelection | null | undefined {
+  const lines = answer.split('\n').filter((line) => line.startsWith(REVIEW_THREADS_PREFIX));
+  if (!lines.length) return undefined;
+  if (lines.length !== 1) return null;
+  try {
+    const result = reviewThreadSelectionSchema.safeParse(JSON.parse(lines[0]!.slice(REVIEW_THREADS_PREFIX.length)));
+    return result.success ? result.data : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Only GitHub.com attachments: no Enterprise/custom hosts, ports, credentials or fragments. */
 export function isGithubAttachmentUrl(value: string): boolean {
   // Exact authorities, canonical attachment paths, no userinfo/ports/fragments/backslashes.

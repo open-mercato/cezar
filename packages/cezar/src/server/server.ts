@@ -78,6 +78,7 @@ import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { verifyPublishedReview } from './forge/review-publish-result.ts';
+import { fetchGithubReviewThreads, reviewThreadTarget } from './forge/github-review-threads.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
@@ -164,6 +165,7 @@ import {
   workspaceBrandingLogoResponseSchema,
   githubAssetInputSchema,
   githubListQuerySchema,
+  githubReviewThreadsQuerySchema,
 } from '@open-mercato/cezar-contract';
 // A contract VALUE, like `workspaceUiStateSchema` in workspace/migrations.ts — the request
 // schema this route validates with is the same one the client compiles against.
@@ -7160,6 +7162,18 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(readRunDrafts(dataDir, run.id));
     })
 
+    .get(
+      '/runs/:id/review-threads',
+      paramZodValidator(runIdParamSchema),
+      queryZodValidator(githubReviewThreadsQuerySchema),
+      async (c) => {
+        const { root, store } = c.get('project');
+        const run = store.getRun(c.req.valid('param').id);
+        if (!run) return c.json({ error: 'not found' }, 404);
+        return c.json(await fetchGithubReviewThreads(root, run, c.req.valid('query').prUrl));
+      },
+    )
+
     .put(
       '/runs/:id/drafts/:surface',
       paramZodValidator(draftSurfaceParamSchema),
@@ -10256,6 +10270,14 @@ export function createAppParts(deps: ServerDeps) {
       return { text: messages.flatMap((message) => message.kind === 'assistant' && !message.streaming && message.at >= receipt.startedAt ? [message.text] : []).join('\n') };
     },
     verify: verifyPublishedReview,
+    validateThreadTarget: async ({ report, prUrl, headSha }) => {
+      const [projectId, runId] = report.split('/');
+      const project = (await workspaceProjectSources()).find((source) => source.id === projectId && source.available);
+      const run = project?.runs().find((row) => row.id === runId);
+      if (!project || !run) return false;
+      const target = await reviewThreadTarget(project.root, run, prUrl);
+      return target.available && (!target.headSha || target.headSha.toLowerCase() === headSha.toLowerCase());
+    },
   });
   const goalsRoutes = goalsRoutinesRoutes({
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),

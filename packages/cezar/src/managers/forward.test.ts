@@ -67,3 +67,13 @@ describe('withRecoveredDraftMapping', () => {
     expect(withRecoveredDraftMapping(selection, [complete, approval('Keep the cached value.')], task)).toMatchObject({ status: 409 });
   });
 });
+
+it('requires the original approval when the same draft selections can resolve different threads', () => {
+  const task = 'widget/run';
+  const selection = 'Post items: none · state: approve · body: skip';
+  const selected = { report: task, prUrl: 'https://github.com/acme/widget/pull/42', headSha: 'a'.repeat(40), ids: ['PRRT_first'] };
+  const full = `Publish: Post selected\nResolve review threads: ${JSON.stringify(selected)}\n${selection}`;
+  expect(withRecoveredDraftMapping(selection, [full], task)).toMatchObject({ status: 409 });
+  expect(withRecoveredDraftMapping(full, [full], task)).toBe(full);
+  expect(withRecoveredDraftMapping(selection, [full], 'other/task')).toBe(selection);
+});

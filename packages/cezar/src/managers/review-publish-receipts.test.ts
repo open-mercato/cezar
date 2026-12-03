@@ -28,6 +28,7 @@ const asked: ManagerMessage = {
     questions: [{ header: 'Publish', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Discard' }] }],
     preview: {
       kind: 'review',
+      report: 'widget/run',
       prUrl,
       recoveredItems: true,
       items: [{ id: 'first', body: 'First comment' }, { id: 'second', body: 'Second comment' }],
@@ -92,6 +93,23 @@ describe('review publish receipt', () => {
     expect(receiptFrom(await restarted.mutate(scope, selected))).toEqual(posted);
     expect(receiptFrom(await restarted.mutate(scope, { operation: 'retry', attemptId: posting.attemptId }))).toEqual(posted);
     expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves selected thread IDs across a definite refusal and prevents a mismatched approval', async () => {
+    const { deps, service, deliver } = fixture();
+    const selection = { report: 'widget/run', prUrl, headSha: 'a'.repeat(40), ids: ['PRRT_first'] };
+    const withThreads = (target: typeof selection) => approval.replace('Post items:', `Resolve review threads: ${JSON.stringify(target)}\nPost items:`);
+    const wrong = await service.mutate(scope, { operation: 'submit', answer: withThreads({ ...selection, prUrl: prUrl.replace('/acme/', '/other/') }) });
+    expect(wrong).toMatchObject({ status: 409 });
+    expect(deliver).not.toHaveBeenCalled();
+    const answer = withThreads(selection);
+    deliver.mockResolvedValueOnce({ refused: 'Account disconnected.' });
+    const failed = receiptFrom(await service.mutate(scope, { operation: 'submit', answer }));
+    expect(failed.status).toBe('failed');
+    if (failed.status !== 'failed') throw new Error('Expected failed');
+    const restarted = createReviewPublishReceipts(deps);
+    await restarted.mutate(scope, { operation: 'retry', attemptId: failed.attemptId });
+    expect(deliver.mock.calls.map((call) => call[2])).toEqual([answer, answer]);
   });
 
   it('retries a definite refusal once per attempt and replays the entire persisted answer after reload', async () => {

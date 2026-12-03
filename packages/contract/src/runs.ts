@@ -580,6 +580,18 @@ export const runRecordSchema = z.object({
 });
 export type RunRecord = z.infer<typeof runRecordSchema>;
 
+/** The PR coordinates persisted by impact runs, head automations and the review workflow. */
+export function reviewRunPrPin(run: Pick<RunRecord, 'workflow' | 'graphState' | 'subject' | 'prHead'>) {
+  if (run.subject?.kind === 'pr') return run.subject;
+  if (run.prHead) return run.prHead;
+  const checkout = run.workflow === 'review-pr' ? run.graphState?.outputs?.checkout : undefined;
+  const number = Number(checkout?.number);
+  if (typeof checkout?.head === 'string' && /^[a-f0-9]{40}$/i.test(checkout.head) && Number.isSafeInteger(number) && number > 0) {
+    return { number, headSha: checkout.head };
+  }
+  return undefined;
+}
+
 /**
  * What `GET /runs` and `GET /runs/:id` answer: the stored record plus the live `usage` sample the
  * server attaches on the way out (`withUsage`). Absent for finished runs and wherever `ps` yields

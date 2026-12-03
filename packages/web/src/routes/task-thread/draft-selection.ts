@@ -1,4 +1,4 @@
-import { formatPreviewKept, hasReviewDraftBody, previewItemIds, type ApiRun, type QuestionPreview, type QuestionReviewBodyChoice, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { formatPreviewKept, githubReviewPrRef, hasReviewDraftBody, previewItemIds, REVIEW_THREADS_INSTRUCTION, REVIEW_THREADS_PREFIX, type ApiRun, type QuestionPreview, type QuestionReviewBodyChoice, type QuestionReviewState, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
 
 import { previewFingerprint } from './publish-revise'
 
@@ -7,7 +7,9 @@ export function normalizeReviewPreview(preview: QuestionPreview | undefined): Qu
   return preview && preview.kind === undefined && preview.recommendation?.state ? { ...preview, kind: 'review' } : preview
 }
 
-export const hasPublishDrafts = (preview: QuestionPreview | undefined) => Boolean(preview?.items?.length) || hasReviewDraftBody(normalizeReviewPreview(preview))
+export const hasPublishDrafts = (preview: QuestionPreview | undefined) => Boolean(preview?.items?.length)
+  || hasReviewDraftBody(normalizeReviewPreview(preview))
+  || (normalizeReviewPreview(preview)?.kind === 'review' && Boolean(preview?.report || githubReviewPrRef(preview?.prUrl)))
 
 /** A link to the draft set uses the same property order for authored and recovered previews. */
 export function reviewDraftVersion(preview: QuestionPreview): string {
@@ -20,7 +22,7 @@ export function reviewDraftVersion(preview: QuestionPreview): string {
 
 /** The asking task supplies the report and PR when the card didn't name its own. */
 export function withTaskReport(preview: QuestionPreview, projectId: string | null, run: ApiRun): QuestionPreview {
-  const prUrl = preview.prUrl ?? run.pullRequestUrl ?? run.referencedPullRequestUrl
+  const prUrl = preview.prUrl ?? run.referencedPullRequestUrl ?? run.pullRequestUrl
   return {
     ...preview,
     ...(preview.report || !projectId ? {} : { report: `${projectId}/${run.id}` }),
@@ -29,7 +31,7 @@ export function withTaskReport(preview: QuestionPreview, projectId: string | nul
 }
 
 /** Match the answer to the drafts the user saw, even if the stored report has since changed. */
-export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet<string>, state?: QuestionReviewState, body?: QuestionReviewBodyChoice, edits?: ReadonlyMap<string, string>): string | undefined {
+export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet<string>, state?: QuestionReviewState, body?: QuestionReviewBodyChoice, edits?: ReadonlyMap<string, string>, threads?: ReviewThreadSelection): string | undefined {
   const selection = formatPreviewKept(preview, kept, state, body)
   if (!selection) return undefined
 
@@ -55,6 +57,10 @@ export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet
     ...(replacements.length ? [
       'The user edited these selected inline drafts. Match the ID against the original draft first, then use the exact decoded JSON body at the original location. Forward the edits verbatim if you hand off the posting.',
       `Review draft edits: ${JSON.stringify(replacements).replaceAll('[[', '\\u005b[')}`,
+    ] : []),
+    ...(threads ? [
+      REVIEW_THREADS_INSTRUCTION,
+      `${REVIEW_THREADS_PREFIX}${JSON.stringify(threads)}`,
     ] : []),
     selection,
   ].join('\n')

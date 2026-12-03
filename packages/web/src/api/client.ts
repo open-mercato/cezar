@@ -112,6 +112,7 @@ import type {
   GithubMergeResponse,
   GithubPrMergeStateResponse,
   GithubPrChangesData,
+  GithubReviewThreads,
   GroupResponse,
   HealthResponse,
   HostUsage,
@@ -216,6 +217,7 @@ import {
   runUserMessagesSchema,
   artifactsBySubjectResponseSchema,
   githubOwnersResponseSchema,
+  githubReviewThreadsSchema,
   projectAssetsResponseSchema,
 } from '@open-mercato/cezar-api-client'
 import type { Ok, OkJson, RunUserMessages } from '@open-mercato/cezar-api-client'
@@ -771,6 +773,17 @@ export async function getProjectRun(projectId: string, id: string, opts?: ReadOp
       init(opts),
     ),
     runPath(id),
+  )
+}
+
+export async function getReviewThreads(projectId: string, runId: string, prUrl?: string, opts?: ReadOptions): Promise<GithubReviewThreads> {
+  return unwrapValidated(
+    await cez.api.v1.p[':projectId'].runs[':id']['review-threads'].$get({
+      param: { projectId, id: encodeURIComponent(runId) },
+      query: { prUrl },
+    }, init(opts)),
+    '/runs/:id/review-threads',
+    githubReviewThreadsSchema,
   )
 }
 

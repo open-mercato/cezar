@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router'
 
-import { parseQuestionKey, previewItemIds, type ApiRun, type QuestionPreview, type QuestionPreviewItem } from '@open-mercato/cezar-api-client'
+import { parseQuestionKey, previewItemIds, reviewRunPrPin, type ApiRun, type GithubReviewThread, type QuestionPreview, type QuestionPreviewItem } from '@open-mercato/cezar-api-client'
 import { getGithubPrChanges } from '@/api/client'
 import { useGoalMessages } from '@/api/goals'
 import { useQuestions } from '@/api/questions'
@@ -20,6 +20,7 @@ import { normalizeReviewPreview, reviewDraftVersion, withTaskReport } from '../t
 import { RunHeader } from '../task-thread/run-header'
 import { useReviewDraftDecisions, type ReviewDraftDecision } from '../task-thread/review-draft-decisions'
 import { ReviewDraftText } from '../task-thread/review-draft-presentation'
+import { ReviewThreadCard, ReviewThreadsStatus, useReviewThreads } from '../task-thread/review-threads'
 import { matchReviewDrafts, reviewDiffFiles } from './review-draft-anchors'
 
 type ReviewSource = { preview: QuestionPreview; confirm: string; at: string; projectId: string; own?: boolean }
@@ -45,7 +46,7 @@ export function useReviewTaskDrafts(run: ApiRun) {
   const sources: ReviewSource[] = []
   const add = (value: QuestionPreview | undefined, at: string, confirm: string, own?: boolean) => {
     const preview = normalizeReviewPreview(value)
-    if (preview?.kind === 'review' && preview.items?.length && preview.report === report) sources.push({ preview, at, confirm, projectId, ...(own ? { own } : {}) })
+    if (preview?.kind === 'review' && preview.report === report) sources.push({ preview, at, confirm, projectId, ...(own ? { own } : {}) })
   }
   for (const ask of run.asks ?? []) {
     if (!ask.closed && ask.questions.length === 1 && ask.preview) add(withTaskReport(ask.preview, projectId, run), ask.askedAt, taskUrl, true)
@@ -71,11 +72,7 @@ export function useReviewTaskDrafts(run: ApiRun) {
 
 /** A PR number by itself is meaningful only in the project that owns the report. */
 export function reviewTarget(run: ApiRun, preview: QuestionPreview, repoBase: string | undefined) {
-  const checkout = run.workflow === 'review-pr' ? run.graphState?.outputs?.checkout : undefined
-  const checkoutHead = typeof checkout?.head === 'string' && /^[a-f0-9]{40}$/i.test(checkout.head) && Number.isSafeInteger(Number(checkout.number)) && Number(checkout.number) > 0
-    ? { number: Number(checkout.number), headSha: checkout.head }
-    : undefined
-  const pinned = run.subject?.kind === 'pr' ? run.subject : run.prHead ?? checkoutHead
+  const pinned = reviewRunPrPin(run)
   const url = preview.prUrl ?? run.referencedPullRequestUrl ?? run.pullRequestUrl
   if (!repoBase) return undefined
   if (!url) {
@@ -97,6 +94,7 @@ export function reviewTarget(run: ApiRun, preview: QuestionPreview, repoBase: st
 }
 
 const NO_FILES = [] as const
+const NO_THREADS = [] as const
 const BODY_MAX = 8000
 const PENDING = { status: 'pending' } as const
 
@@ -118,7 +116,10 @@ export function ReviewTaskDrafts({ run, source, embedded }: { run: ApiRun; sourc
   const files = useMemo(() => reviewDiffFiles(diffFiles), [diffFiles])
   const { comments, matched } = useMemo(() => matchReviewDrafts(preview, files), [preview, files])
   const { decisions, update } = useReviewDraftDecisions(preview)
+  const earlier = useReviewThreads(preview)
+  const sameHead = data?.available && data.headSha.toLowerCase() === earlier.headSha?.toLowerCase()
   const unmatchedHeadingId = useId()
+  const unmatchedThreadsId = useId()
   const ids = previewItemIds(preview)
   const items = new Map((preview.items ?? []).map((item, index) => [ids[index]!, item]))
   const loading = repoBase === undefined ? projects.isPending : target !== undefined && changes.isPending
@@ -130,6 +131,19 @@ export function ReviewTaskDrafts({ run, source, embedded }: { run: ApiRun; sourc
     <DraftCard key={id} id={id} item={items.get(id)!} decision={decisions.get(id)} onChange={(decision) => update(new Map([[id, decision]]))} unmatched={unmatched} />
   )
   const unmatched = loading ? [] : ids.filter((id) => !matched.has(id))
+  const anchoredThreads = useMemo(() => matchReviewDrafts({
+    items: (sameHead ? earlier.threads : NO_THREADS).flatMap((thread) => thread.outdated || !thread.line ? [] : [{
+      id: thread.id, file: thread.path, line: thread.line, side: thread.side, body: thread.comments[0]!.body,
+    }]),
+  }, files), [sameHead, earlier.threads, files])
+  const unmatchedThreads = loading ? [] : earlier.threads.filter((thread) => !anchoredThreads.matched.has(thread.id))
+  // Diff comment keys must be distinct even if a draft ID happens to match a GitHub node ID.
+  const threadPrefix = 'earlier:'
+  const threadByKey = new Map(earlier.threads.map((thread) => [`${threadPrefix}${thread.id}`, thread]))
+  const allComments = [...comments, ...anchoredThreads.comments.map((comment) => ({ ...comment, id: `${threadPrefix}${comment.id}` }))]
+  const threadCard = (thread: GithubReviewThread, showLocation = false) => (
+    <ReviewThreadCard key={thread.id} thread={thread} showLocation={showLocation} selected={earlier.selection?.ids.includes(thread.id) ?? false} onToggle={() => earlier.toggle(thread.id)} />
+  )
   return (
     <div data-route="task-changes" className="flex min-h-full min-w-0 flex-col md:h-full">
       {embedded ? null : <RunHeader run={run} tab="changes" />}
@@ -137,6 +151,7 @@ export function ReviewTaskDrafts({ run, source, embedded }: { run: ApiRun; sourc
         <header className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-ui font-semibold text-foreground">Review drafts</h2>
           {unmatched.length > 0 && files.length > 0 ? <a href={`#${unmatchedHeadingId}`} className="text-label text-muted-foreground underline underline-offset-4">Review {unmatched.length} without line context</a> : null}
+          {unmatchedThreads.length > 0 && files.length > 0 ? <a href={`#${unmatchedThreadsId}`} className="text-label text-muted-foreground underline underline-offset-4">Earlier threads without line context ({unmatchedThreads.length})</a> : null}
           {loading ? null : (
             <Link
               to={confirm}
@@ -150,12 +165,22 @@ export function ReviewTaskDrafts({ run, source, embedded }: { run: ApiRun; sourc
         {loading ? <p role="status" className="text-label text-muted-foreground">Loading pull request diff…</p> : null}
         {changedHead ? <p role="status" className="text-label text-muted-foreground">The pull request head changed since this review.</p> : null}
         {data?.available && data.truncated ? <p role="status" className="text-label text-muted-foreground">{data.reason ?? 'The pull request diff is incomplete.'}</p> : null}
-        {files.length ? <Diff files={files} wrap comments={comments} renderComment={(comment) => card(comment.id)} /> : null}
+        <ReviewThreadsStatus loading={earlier.loading} reason={earlier.reason} />
+        {files.length ? <Diff files={files} wrap comments={allComments} renderComment={(comment) => {
+          const thread = threadByKey.get(comment.id)
+          return thread ? threadCard(thread) : card(comment.id)
+        }} /> : null}
         {unmatched.length > 0 ? (
           <section aria-label="Drafts without a matching line" className="flex min-w-0 flex-col gap-2">
             <h3 id={unmatchedHeadingId} className="font-semibold text-foreground">Drafts without a matching line</h3>
             <p className="text-label text-muted-foreground">Review these individually. Accept a draft to include it in the final selection.</p>
             {unmatched.map((id) => card(id, true))}
+          </section>
+        ) : null}
+        {unmatchedThreads.length > 0 ? (
+          <section aria-labelledby={unmatchedThreadsId} className="flex min-w-0 flex-col gap-2">
+            <h3 id={unmatchedThreadsId} className="font-semibold text-foreground">Earlier threads without a matching line</h3>
+            {unmatchedThreads.map((thread) => threadCard(thread, true))}
           </section>
         ) : null}
       </section>

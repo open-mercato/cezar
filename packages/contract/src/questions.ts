@@ -177,7 +177,7 @@ export type QuestionReviewBodyChoice = 'keep' | 'skip';
 export function formatPreviewKept(preview: PreviewItemsShape, kept: Iterable<string>, state?: QuestionReviewState, body: QuestionReviewBodyChoice = 'keep'): string | undefined {
   const ids = previewItemIds(preview);
   const hasBody = hasReviewDraftBody(preview);
-  if (ids.length === 0 && !hasBody) return undefined;
+  if (ids.length === 0 && !hasBody && !(preview.kind === 'review' && state === 'approve')) return undefined;
   const bodyChoice = preview.kind === 'review' ? (hasBody ? body : 'skip') : undefined;
   const keep = new Set(kept);
   const posted = ids.filter((id) => keep.has(id));
