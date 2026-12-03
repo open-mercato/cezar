@@ -21,6 +21,15 @@ const merge = (seq: number, number: number, at = `2026-11-30T10:0${seq}:00.000Z`
 const tasks = [task({ prNumber: 12 }), task({ runId: 'run2' })]
 
 describe('selectGoalDecisions', () => {
+  it('a blind publishing card is superseded by a later card with the drafts from the same task (#2616)', () => {
+    const post = (seq: number, preview?: object) => assistantMessage(seq, {
+      at: `2026-11-30T10:0${seq}:00.000Z`,
+      ask: { about: [{ task: 'alpha/run2' }, { pr: 12 }], ...(preview ? { preview } : {}), questions: [{ header: `Post ${seq}`, question: 'Post the review drafts?', options: [{ label: 'Post' }, { label: "Don't post" }] }] },
+    })
+    expect(selectGoalDecisions(tasks, [], [post(1)], 'card').map((m) => m.id)).toEqual(['m1'])
+    expect(selectGoalDecisions(tasks, [], [post(1), post(2, { items: [{ body: 'x' }] })], 'card').map((m) => m.id)).toEqual(['m2'])
+  })
+
   it('takes the workspace merges and asks that name one of the goal’s pull requests or tasks', () => {
     const workspace = [merge(1, 12), merge(2, 99), ask(3, [{ pr: 12 }]), ask(4, [{ task: 'alpha/run2' }]), ask(5, [{ pr: 99 }]), ask(6, undefined)]
     expect(selectGoalDecisions(tasks, [], workspace, 'card').map((m) => m.id)).toEqual(['a1', 'm3', 'm4'])
