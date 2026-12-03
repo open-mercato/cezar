@@ -7,7 +7,6 @@ import { ApiError } from '@/api/client'
 import { goalQueryKeys } from '@/api/goals'
 import { managerKeys, sendManagerMessage } from '@/api/managers'
 import { useProjects } from '@/api/queries'
-import { dismissQuestion } from '@/api/questions'
 import { CenteredState } from '@/components/centered-state'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
@@ -22,7 +21,7 @@ import { cn } from '@/lib/utils'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
 import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
-import { questionKey, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { AttachmentEntry, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { backLabel, goalPath, goalTaskPath, NEW_VIEW_HOME, type TaskFrom } from '../paths'
@@ -454,12 +453,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // A question goes back where it was asked, by its ask id: the goal's chat, or the workspace chat.
   const answerAsk = (question: Extract<ManagerMessage, { kind: 'assistant' }>, text: string) =>
     goalMessages.some((message) => message.id === question.id) ? sendToGoal(text, undefined, question.id) : sendManagerMessage(manager.id, text, undefined, question.id)
-  // Skip: a workspace card is dismissed (the manager hears it was skipped); a goal's own card has no
-  // dismiss route, so it is answered with the skip in words.
-  const skipAsk = (question: Extract<ManagerMessage, { kind: 'assistant' }>) =>
-    goalMessages.some((message) => message.id === question.id)
-      ? sendToGoal('Skip this question: post nothing for now, and don’t wait on me for it.', undefined, question.id)
-      : dismissQuestion(questionKey({ kind: 'manager', managerId: manager.id, messageId: question.id }))
   const actions = (
     <>
       {paused ? (
@@ -653,7 +646,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   onDecide={decide}
                   onAnswerSplit={answerSplit}
                   onAnswerAsk={answerAsk}
-                  onSkipAsk={skipAsk}
+                  onSkipAsk={shown.length > 1 ? async () => cursor.next() : undefined}
                   onSend={(text) => sendToGoal(text, replying)}
                 />
               ) : (

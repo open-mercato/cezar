@@ -81,18 +81,20 @@ describe('question-nav: moving between open questions', () => {
     expect(screen.queryByRole('button', { name: 'Next question' })).toBeNull()
   })
 
-  it('question-nav-keyboard: ←/→ move only while the reply box is empty and focus is not in a text field', () => {
+  it('question-nav-keyboard: ←/→ move from inside or outside an empty reply', () => {
     mount()
     fireEvent.keyDown(document.body, { key: 'ArrowRight' })
     expect(label()).toBe('Belongs elsewhere? · 2 of 3')
     fireEvent.keyDown(document.body, { key: 'ArrowLeft' })
     expect(label()).toBe('Belongs elsewhere? · 1 of 3')
-    const box = screen.getByRole('textbox', { name: /^Answer:/ })
-    // Focus in the reply box: the arrows move the caret, not the stack.
-    fireEvent.keyDown(box, { key: 'ArrowRight' })
+    const reply = () => screen.getByRole('textbox', { name: /^Answer:/ })
+    fireEvent.keyDown(reply(), { key: 'ArrowRight' })
+    expect(label()).toBe('Belongs elsewhere? · 2 of 3')
+    fireEvent.keyDown(reply(), { key: 'ArrowLeft' })
     expect(label()).toBe('Belongs elsewhere? · 1 of 3')
-    // Words typed, focus elsewhere: still no move, the draft would be lost.
+    const box = reply()
     fireEvent.change(box, { target: { value: 'keep it' } })
+    fireEvent.keyDown(box, { key: 'ArrowRight' })
     fireEvent.keyDown(document.body, { key: 'ArrowRight' })
     expect(label()).toBe('Belongs elsewhere? · 1 of 3')
     fireEvent.change(box, { target: { value: '' } })

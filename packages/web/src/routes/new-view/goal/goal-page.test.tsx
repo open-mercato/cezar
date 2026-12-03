@@ -316,6 +316,13 @@ describe('the question in the reply box', () => {
     // Its words stay in the stream, and links to it still land.
     expect(screen.getByText('Words of q1.')).toBeTruthy()
     expect(document.getElementById('decision-q1')).toBeTruthy()
+
+    const sends = mocks.send.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: 'Skip', exact: true }))
+    expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q2')
+    fireEvent.click(screen.getByRole('button', { name: 'Previous question' }))
+    expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q1')
+    expect(mocks.send).toHaveBeenCalledTimes(sends)
   })
 })
 

@@ -36,8 +36,8 @@ function arrowsTaken(target: EventTarget | null): boolean {
 }
 
 /**
- * ArrowLeft/ArrowRight move through the stack, only while nothing is typed in the reply line and
- * focus is not in a text field (or anything else the arrows already drive).
+ * ArrowLeft/ArrowRight move through the stack while the reply is empty. Other text inputs and
+ * composite controls keep their own arrow keys.
  */
 export function useQuestionKeys(box: RefObject<HTMLElement | null>, enabled: boolean, prev: () => void, next: () => void) {
   const latest = useRef({ prev, next })
@@ -47,9 +47,9 @@ export function useQuestionKeys(box: RefObject<HTMLElement | null>, enabled: boo
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-      if (arrowsTaken(event.target)) return
-      const typed = [...(box.current?.querySelectorAll('textarea, input[type=text], input:not([type])') ?? [])]
-        .some((field) => (field as HTMLTextAreaElement | HTMLInputElement).value.trim() !== '')
+      const inputs = [...(box.current?.querySelectorAll<HTMLTextAreaElement | HTMLInputElement>('textarea, input[type=text], input:not([type])') ?? [])]
+      if (arrowsTaken(event.target) && !inputs.some((input) => input === event.target)) return
+      const typed = inputs.some((field) => field.value.length > 0)
       if (typed) return
       event.preventDefault()
       if (event.key === 'ArrowLeft') latest.current.prev()
