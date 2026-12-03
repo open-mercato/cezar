@@ -24,6 +24,8 @@ const seg = (value: string) => encodeURIComponent(value)
 
 export const workspacePath = (workspaceId: string) => `/ws/${seg(workspaceId)}`
 export const goalPath = (workspaceId: string, goalId: string) => `${workspacePath(workspaceId)}/goals/${seg(goalId)}`
+export const goalDecisionPath = (workspaceId: string, goalId: string, messageId: string) =>
+  `${goalPath(workspaceId, goalId)}#decision-${seg(messageId)}`
 export const goalSettingsPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/settings`
 export const newGoalPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals/new`
 export const routinesPath = (workspaceId: string) => `${workspacePath(workspaceId)}/routines`

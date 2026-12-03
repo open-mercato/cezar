@@ -596,7 +596,7 @@ export function buildWorkspaceRoutines(params: {
   return routines;
 }
 
-export function effectiveMergeProposals(manager: Manager, goal: Goal): MergeProposalsMode {
+export function effectiveMergeProposals(manager: Pick<Manager, 'mergeProposals'>, goal: Goal): MergeProposalsMode {
   const goalPref = goal.settings?.mergeProposals;
   if (goalPref && goalPref !== 'inherit') return goalPref;
   return manager.mergeProposals ?? 'card';

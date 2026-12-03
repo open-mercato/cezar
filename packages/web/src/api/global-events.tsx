@@ -964,6 +964,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
         if (disposed || source !== current) return
         lastFrameAt = Date.now()
         applyGoalChange(queryClient, (event as MessageEvent<string>).data)
+        noteAttentionMaybeChanged(queryClient)
       })
 
       current.addEventListener('attention-change', () => {

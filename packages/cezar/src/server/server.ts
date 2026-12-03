@@ -75,6 +75,7 @@ import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps
 import { readColdRuns, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
+import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
@@ -9818,6 +9819,8 @@ export function createAppParts(deps: ServerDeps) {
       managers,
       approvals,
       projects,
+      goals: (managerId) => goalsStore.list(managerId),
+      goalPrContext: cachedGoalPrContext(roots),
       now: Date.now(),
       olderAfterDays: inbox?.olderAfterDays ?? 0,
       overrides,
@@ -9866,7 +9869,7 @@ export function createAppParts(deps: ServerDeps) {
   attention.onChange(() => phonePairing.noteAttentionChange());
   questionInbox.onChange(() => attention.poke());
   const offAttentionEvents = workspaceEvents.on((event) => {
-    if (event === 'manager-change' || event === 'manager-message') attention.poke();
+    if (event === 'manager-change' || event === 'manager-message' || event === 'goal-change') attention.poke();
   });
   deps.onDispose?.(offAttentionEvents);
   const watchedStores = new Set<RunStore>();
