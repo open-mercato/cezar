@@ -57,4 +57,44 @@ describe('GoalColorPicker', () => {
     await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Default' })) })
     expect(updateGoal).toHaveBeenCalledWith('m1', 'g1', { color: null })
   })
+
+  const tabbable = () => screen.getAllByRole('radio').filter((swatch) => swatch.tabIndex === 0).map((swatch) => swatch.getAttribute('aria-label'))
+
+  it('is one Tab stop, the checked swatch, and arrows, Home and End move focus', async () => {
+    renderPicker('violet')
+    fireEvent.click(screen.getByRole('button', { name: /Change color/ }))
+    expect(tabbable()).toEqual(['Violet'])
+    const violet = screen.getByRole('radio', { name: 'Violet' })
+    violet.focus()
+    const key = (name: string) => fireEvent.keyDown(document.activeElement!, { key: name })
+    key('ArrowRight')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Pink')
+    expect(tabbable()).toEqual(['Pink'])
+    key('ArrowDown')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Default')
+    key('ArrowLeft')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Pink')
+    key('Home')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Default')
+    key('End')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Pink')
+    key('ArrowUp')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Violet')
+    expect(updateGoal).not.toHaveBeenCalled()
+  })
+
+  it('makes Default the Tab stop when the goal has no color', () => {
+    renderPicker()
+    fireEvent.click(screen.getByRole('button', { name: /Change color/ }))
+    expect(tabbable()).toEqual(['Default'])
+  })
+
+  it('grows each swatch to a 44px touch target on a phone only', () => {
+    renderPicker()
+    fireEvent.click(screen.getByRole('button', { name: /Change color/ }))
+    for (const swatch of screen.getAllByRole('radio')) {
+      expect(swatch.className).toContain('size-7')
+      expect(swatch.className).toContain('pointer-coarse:max-md:size-11')
+    }
+  })
 })

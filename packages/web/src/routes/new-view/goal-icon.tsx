@@ -1,5 +1,5 @@
 import { CheckIcon, RepeatIcon, TargetIcon } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useState, type KeyboardEvent, type ReactNode } from 'react'
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { toast } from '@/components/ui/toaster'
@@ -34,6 +34,8 @@ const FILL: Record<GoalColor, string> = {
   violet: 'bg-goal-violet',
   pink: 'bg-goal-pink',
 }
+
+const OPTIONS: readonly (GoalColor | null)[] = [null, ...GOAL_COLORS]
 
 const colorName = (color: GoalColor) => color[0]!.toUpperCase() + color.slice(1)
 
@@ -92,6 +94,8 @@ export function GoalColorPicker({
   // Shown at once while the write is in flight.
   const shown = update.isPending ? (update.variables.color ?? undefined) : color
   const kindLabel = isRecurring(kind) ? 'Recurring goal' : 'One-off goal'
+  // One Tab stop: the checked swatch (WAI-ARIA radio group), always present since Default counts.
+  const tabStop = Math.max(0, OPTIONS.indexOf(shown ?? null))
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -103,13 +107,17 @@ export function GoalColorPicker({
         <GoalIcon kind={kind} color={shown} className={className} tone={tone} />
       </PopoverTrigger>
       <PopoverContent align="start" className="w-auto p-2" data-slot="goal-color-picker">
-        <div role="radiogroup" aria-label="Goal color" className="flex items-center gap-1">
-          <Swatch label="Default" checked={!shown} onPick={() => pick(null)}>
-            <span className="size-3.5 rounded-full border border-soft-foreground" />
-          </Swatch>
-          {GOAL_COLORS.map((preset) => (
-            <Swatch key={preset} label={colorName(preset)} checked={shown === preset} onPick={() => pick(preset)} color={preset}>
-              <span className={cn('size-3.5 rounded-full', FILL[preset])} />
+        <div role="radiogroup" aria-label="Goal color" onKeyDown={moveFocus} className="flex items-center gap-1">
+          {OPTIONS.map((preset, index) => (
+            <Swatch
+              key={preset ?? 'default'}
+              label={preset ? colorName(preset) : 'Default'}
+              checked={(shown ?? null) === preset}
+              tabbable={index === tabStop}
+              onPick={() => pick(preset)}
+              color={preset ?? undefined}
+            >
+              <span className={cn('size-3.5 rounded-full', preset ? FILL[preset] : 'border border-soft-foreground')} />
             </Swatch>
           ))}
         </div>
@@ -118,7 +126,35 @@ export function GoalColorPicker({
   )
 }
 
-function Swatch({ label, checked, onPick, color, children }: { label: string; checked: boolean; onPick: () => void; color?: GoalColor; children: ReactNode }) {
+/** Arrows (wrapping), Home and End move focus between swatches; Space/Enter pick, as buttons do. */
+function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
+  const swatches = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+  const current = swatches.indexOf(document.activeElement as HTMLButtonElement)
+  if (current < 0) return
+  const last = swatches.length - 1
+  const next = { ArrowRight: current + 1, ArrowDown: current + 1, ArrowLeft: current - 1, ArrowUp: current - 1, Home: 0, End: last }[event.key]
+  if (next === undefined) return
+  event.preventDefault()
+  const target = swatches[(next + swatches.length) % swatches.length]!
+  for (const swatch of swatches) swatch.tabIndex = swatch === target ? 0 : -1
+  target.focus()
+}
+
+function Swatch({
+  label,
+  checked,
+  tabbable,
+  onPick,
+  color,
+  children,
+}: {
+  label: string
+  checked: boolean
+  tabbable: boolean
+  onPick: () => void
+  color?: GoalColor | undefined
+  children: ReactNode
+}) {
   return (
     <button
       type="button"
@@ -128,9 +164,10 @@ function Swatch({ label, checked, onPick, color, children }: { label: string; ch
       title={label}
       data-slot="goal-color-swatch"
       data-color={color ?? 'default'}
+      tabIndex={tabbable ? 0 : -1}
       onClick={onPick}
       className={cn(
-        'relative inline-flex size-7 items-center justify-center rounded-md hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'relative inline-flex size-7 items-center pointer-coarse:max-md:size-11 justify-center rounded-md hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         checked && 'bg-muted',
       )}
     >

@@ -14,7 +14,7 @@ export const SUB_ROW_SIZE = {
 
 export const subRowSize = (dense: boolean) => SUB_ROW_SIZE[dense ? 'dense' : 'roomy']
 
-export const denseWorkspaces =(count: number): boolean => count > SIDEBAR_DENSE.workspaces
+export const denseWorkspaces = (count: number): boolean => count > SIDEBAR_DENSE.workspaces
 export const denseRows = (count: number): boolean => count > SIDEBAR_DENSE.rows
 
 /** The row's second line: only what the user wrote as the workspace's purpose, its first line. */
