@@ -75,18 +75,25 @@ const sameTask = (a: TaskRef | undefined, b: TaskRef | undefined) => Boolean(a &
  * preview about the same card id, drafting task or pull request. Show drafts then needs no round trip.
  */
 export function knownDrafts(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[]): QuestionPreview | undefined {
+  return knownDraftsCard(ask, candidates)?.preview
+}
+
+/** The same, with who drafted them and on which card: a revise goes back to that task, on that card. */
+export function knownDraftsCard(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[]): { preview: QuestionPreview; task: TaskRef | undefined; cardId: string | undefined } | undefined {
   const task = draftingTask(ask)
   const prs = prNumbersOf(ask)
-  let best: { preview: QuestionPreview; rank: number } | undefined
+  let best: { candidate: DraftsCandidate & { preview: QuestionPreview }; rank: number } | undefined
   candidates.forEach((candidate) => {
     if (!candidate.preview) return
     const rank = ask.id && candidate.cardId === ask.id ? 3
       : sameTask(task, candidate.task ?? draftingTask(candidate)) ? 2
         : [...prNumbersOf(candidate)].some((pr) => prs.has(pr)) ? 1 : 0
     // Ties go to the later candidate: lists are oldest first.
-    if (rank > 0 && (!best || rank >= best.rank)) best = { preview: candidate.preview, rank }
+    if (rank > 0 && (!best || rank >= best.rank)) best = { candidate: { ...candidate, preview: candidate.preview }, rank }
   })
-  return best?.preview
+  if (!best) return undefined
+  const { candidate } = best
+  return { preview: candidate.preview, task: candidate.task ?? draftingTask(candidate) ?? task, cardId: candidate.cardId }
 }
 
 /** Every candidate cezar has in memory: the Questions list (open and closed) and the workspace chat. */
