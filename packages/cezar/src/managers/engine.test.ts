@@ -8,6 +8,11 @@ import { managerAccessOf, type GithubData, type ManagerAsk, type ManagerMessage 
 import type { AgentEvent, AgentRunner, AgentRunSpec, AgentSession, RunnerId } from '../core/agent-runner.ts';
 import { inRelayScope, runInRelayScope } from '../relay/scope.ts';
 import { buildClaudeArgs, ClaudeCliRunner } from '../core/claude-cli-runner.ts';
+import { CodexAppServerRunner } from '../core/codex-app-server-runner.ts';
+import { createRunner } from '../core/runner-factory.ts';
+import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE, ENDPOINT_URL } from '../core/api-key-endpoint.ts';
+import type { UiEvent } from '../core/ui-events.ts';
+import { saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { fileURLToPath } from 'node:url';
 import { MANAGER_BASH_FILTERS, MANAGER_TEXT_IN_FILES } from './bash-policy.ts';
 import { compileCodexRestrictedPolicy } from '../core/codex-restricted-policy.ts';
@@ -137,6 +142,20 @@ describe('ManagerEngine', () => {
 
   const assistants = (id: string) => store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'assistant' }> => message.kind === 'assistant');
   const actions = (id: string) => store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> => message.kind === 'action');
+
+  const endpointKey = 'synthetic-manager-endpoint-key';
+  const useCodexKey = async (engine: ManagerEngine, id: string) => {
+    const configDir = join(home, 'codex-endpoint');
+    const endpoint = 'https://gateway.example.test/v1';
+    const account = { id: 'key-account', provider: 'codex', label: 'Key', configDir, addedAt: '', apiKeyAccount: true } as const;
+    mkdirSync(configDir);
+    await mergeWriteAgentAccounts((accounts) => ({ ...accounts, accounts: [account] }));
+    await saveApiKeyAccount({ ...account, path: configDir }, { endpoint, key: endpointKey }, {
+      endpoint, auth: 'bearer', state: 'connected', models: ['vendor/fixture-model'],
+    });
+    expect(await engine.update(id, { runner: 'codex', agentProfile: account.id })).not.toHaveProperty('error');
+    return configDir;
+  };
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'cez-manager-engine-'));
@@ -685,6 +704,40 @@ describe('ManagerEngine', () => {
     });
   });
 
+  it('redacts joined API key draft deltas across item boundaries in streaming and settled replies', async () => {
+    const engine = makeEngine({ runnerFor: createRunner });
+    const id = await create(engine, 0);
+    await useCodexKey(engine, id);
+    let emit: ((event: UiEvent) => void) | undefined;
+    let finish!: () => void;
+    const start = vi.spyOn(CodexAppServerRunner.prototype, 'startSession').mockImplementation((_spec, _onEvent, opts) => {
+      emit = opts?.onUiEvent;
+      const result = new Promise<Awaited<AgentSession['result']>>((resolve) => {
+        finish = () => resolve({ text: '', toolCalls: [], tokensUsed: 0 });
+      });
+      return { result, sendMessage: () => false, end: finish, interrupt: finish, open: true };
+    });
+    try {
+      engine.send(id, 'hi');
+      await vi.waitFor(() => expect(emit).toBeDefined());
+      const [prefix, suffix] = [endpointKey.slice(0, 7), endpointKey.slice(7)];
+      emit!({ type: 'item.delta', itemId: 'a', field: 'text', delta: `before ${prefix}` });
+      emit!({ type: 'item.delta', itemId: 'a', field: 'reasoning', delta: 'reasoning stays separate' });
+      emit!({ type: 'item.delta', itemId: 'a', field: 'output', delta: 'tool output stays separate' });
+      emit!({ type: 'item.completed', item: { id: 'a', kind: 'message', role: 'assistant', text: `before ${prefix}` } });
+      await vi.waitFor(() => expect(assistants(id)[0]).toMatchObject({ streaming: true, text: 'before' }));
+      emit!({ type: 'item.delta', itemId: 'b', field: 'text', delta: `${suffix} after` });
+      emit!({ type: 'item.updated', item: { id: 'b', kind: 'message', role: 'assistant', text: `ignored snapshot ${prefix}` } });
+      await vi.waitFor(() => expect(assistants(id)[0]).toMatchObject({ streaming: true, text: 'before [REDACTED] after' }));
+      finish();
+      await settled(engine);
+      expect(assistants(id)[0]).toMatchObject({ streaming: false, text: 'before [REDACTED] after' });
+      expect(JSON.stringify(events)).not.toContain(endpointKey);
+    } finally {
+      start.mockRestore();
+    }
+  });
+
   describe('failures', () => {
     /** The Claude CLI's order: its own error frame, then the exit line. */
     const cliFails = (cause: string): Script => ({
@@ -1017,6 +1070,48 @@ describe('ManagerEngine', () => {
         expect(shell.env.PATH?.split(delimiter)[0]).toMatch(/bin$/);
       }
       expect(backend.specs.map((spec) => spec.env?.CEZ_MANAGER_TURN)).toEqual(['watch', 'chat']);
+    });
+
+    it.each(['managed', 'unmanaged'])('filters the broker environment with a %s host endpoint', async (host) => {
+      const managed = host === 'managed';
+      vi.stubEnv('CEZAR_MANAGED_ANTHROPIC_KEY', managed ? '1' : undefined);
+      vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'synthetic-host-token');
+      vi.stubEnv('ANTHROPIC_API_KEY', 'synthetic-host-key');
+      vi.stubEnv('ANTHROPIC_BASE_URL', 'https://parent.example.test');
+      vi.stubEnv(ENDPOINT_ACCOUNT, 'parent-account');
+      vi.stubEnv(ENDPOINT_REVISION, 'parent-revision');
+      vi.stubEnv(ENDPOINT_URL, 'https://parent.example.test');
+      vi.stubEnv(ENDPOINT_STATE, 'key-rejected');
+      vi.stubEnv(ENDPOINT_KEY, 'synthetic-parent-endpoint-key');
+      vi.stubEnv('CEZ_TRACKER_CAPABILITY', 'synthetic-existing-authority');
+      vi.stubEnv('CODEX_HOME', join(home, 'inherited'));
+      vi.stubEnv('GH_TOKEN', 'synthetic-gh-token');
+      try {
+        const engine = makeEngine();
+        const id = await create(engine, 0);
+        const configDir = await useCodexKey(engine, id);
+        engine.send(id, 'hi');
+        await settled(engine);
+        const spec = backend.specs[0]!;
+        expect(spec.env?.[ENDPOINT_KEY]).toBe(endpointKey);
+        const env = spec.brokeredShell!.env;
+        expect(env.CODEX_HOME).toBe(configDir);
+        expect(env.GH_TOKEN).toBe('synthetic-gh-token');
+        expect(env.CEZ_TRACKER_CAPABILITY).toBe('synthetic-existing-authority');
+        expect(env.CEZ_MANAGER_ID).toBe(id);
+        expect(env.CEZ_MANAGER_TURN).toBe('chat');
+        expect(env.CEZAR_MANAGED_ANTHROPIC_KEY).toBeUndefined();
+        expect(env[ENDPOINT_KEY]).toBeUndefined();
+        expect(env[ENDPOINT_STATE]).toBeUndefined();
+        expect(env[ENDPOINT_ACCOUNT]).toBe('key-account');
+        expect(env[ENDPOINT_REVISION]).not.toBe('parent-revision');
+        expect(env[ENDPOINT_URL]).toBe('https://gateway.example.test/v1');
+        expect(env.ANTHROPIC_AUTH_TOKEN).toBe(managed ? undefined : 'synthetic-host-token');
+        expect(env.ANTHROPIC_API_KEY).toBe(managed ? undefined : 'synthetic-host-key');
+        expect(env.ANTHROPIC_BASE_URL).toBe(managed ? undefined : 'https://parent.example.test');
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it.skipIf(process.platform === 'win32')('a Codex manager\'s production shell, network off: cez-manager and its filters run, every gh is refused', async () => {

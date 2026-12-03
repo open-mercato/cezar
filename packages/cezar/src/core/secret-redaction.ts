@@ -86,8 +86,8 @@ export function collectSecretValues(env: NodeJS.ProcessEnv = process.env): strin
   return [...values].sort((a, b) => b.length - a.length);
 }
 
-/** Replace every known secret value / token shape in `text` with `[REDACTED]`. */
-export function redactSecrets(text: string, secretValues: readonly string[]): string {
+/** Locate merged secret matches. A stream can carry a masked prefix across its buffer boundary. */
+export function* secretRedactionSpans(text: string, secretValues: readonly string[], coveredPrefix = 0): Generator<{ start: number; end: number }> {
   // Match against the original text: sequential replacement loses containing
   // and crossing matches, and can even rewrite our own replacement marker.
   // Explicit values may be shorter than the environment collection floor.
@@ -99,6 +99,7 @@ export function redactSecrets(text: string, secretValues: readonly string[]): st
     ends ??= new Uint32Array(text.length);
     ends[start] = Math.max(ends[start]!, stop);
   };
+  if (coveredPrefix > 0) cover(0, coveredPrefix);
   for (const value of new Set(secretValues.filter(value => value.length > 0))) {
     for (let start = text.indexOf(value); start !== -1; start = text.indexOf(value, start + 1)) {
       cover(start, start + value.length);
@@ -112,21 +113,27 @@ export function redactSecrets(text: string, secretValues: readonly string[]): st
       cover(match.index, match.index + match[0].length);
     }
   }
-  if (!ends) return text;
-  let out = '', copied = 0;
+  if (!ends) return;
   for (let start = 0; start < ends.length; start++) {
     let stop = ends[start]!;
     if (stop === 0) continue;
-    out += text.slice(copied, start) + REDACTED;
     // Strict overlap: touching matches retain separate replacement markers.
     for (let next = start + 1; next < stop; next++) {
       stop = Math.max(stop, ends[next]!);
     }
-    copied = stop;
+    yield { start, end: stop };
     start = stop - 1;
   }
-  out += text.slice(copied);
-  return out;
+}
+
+/** Replace every known secret value / token shape in `text` with `[REDACTED]`. */
+export function redactSecrets(text: string, secretValues: readonly string[]): string {
+  let out = '', copied = 0;
+  for (const { start, end } of secretRedactionSpans(text, secretValues)) {
+    out += text.slice(copied, start) + REDACTED;
+    copied = end;
+  }
+  return copied ? out + text.slice(copied) : text;
 }
 
 /**

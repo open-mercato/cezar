@@ -110,9 +110,13 @@ function guardWorkingDirectory(runner: AgentRunner): AgentRunner {
     check(spec);
     // The one place every model call passes, so no caller can forget Settings → Global instructions.
     const prepared = apiKeySession(runner.backend, spec, onEvent, opts);
-    const session = runner.startSession.call(this, instructSpec(spec), prepared?.onEvent ?? onEvent, prepared?.options ?? opts);
-    if (prepared) session.result = prepared.settle(session.result);
-    return session;
+    try {
+      const session = runner.startSession.call(this, instructSpec(spec), prepared?.onEvent ?? onEvent, prepared?.options ?? opts);
+      if (prepared) session.result = prepared.settle(session.result);
+      return session;
+    } catch (error) {
+      throw prepared ? prepared.startError(error) : error;
+    }
   };
   guarded.run = function (spec, onEvent) {
     try {
