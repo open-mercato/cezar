@@ -8,7 +8,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
 import type { GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse,ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
-import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
+import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { parseConnectorTool } from './connectors.ts';
@@ -95,6 +95,8 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  raises, linked to its task; ticks when the work lands
   cez manager goal color [<goal id>] <color|default>
                                                  tint the goal's icon: ${GOAL_COLORS.join(', ')}
+  cez manager goal propose-completion (--evidence "…" | --file <path>)
+                                                 show the evidence and ask the user to mark this goal done
   cez manager rename "<role>"                    a short role the user recognizes it by
 
   Every command and subcommand takes --help.`;
@@ -267,7 +269,7 @@ in the goal chat). A repeat for the same goal and workspace updates the waiting 
   --task <run>       the task that found it, shown as "See what I found" (--task-project when it is
                      not in --project)
   --reason "…"       why, in one line: shown on the card`,
-  goal: `cez manager goal list | link | unlink | item | color   (each takes --help)
+  goal: `cez manager goal list | link | unlink | item | color | propose-completion   (each takes --help)
 
 The workspace's goals, the tasks filed under them, and each goal's checklist.`,
   'goal item': `cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] ${CHECKLIST_ADD_PLACEMENT} "<short title>"
@@ -292,6 +294,10 @@ lands (the task finishes, and its own pull request, if it opened one, merges).
 Tints the goal's icon in the cockpit, so the user tells goals apart at a glance. One of
 ${GOAL_COLORS.join(', ')}; default takes the tint off. The goal defaults to this goal chat's.`,
   'goal list': 'cez manager goal list [--json]\n\nEvery goal of this workspace: id, status, title and how many tasks it has.',
+  'goal propose-completion': `cez manager goal propose-completion (--evidence "…" | --file <path>)
+
+From this goal's chat, show how its completion criteria were met (up to 2000 characters).
+Include the observed result and its source. Only the user can mark the goal done.`,
   'goal link': `cez manager goal link --goal <id> [--project <id>] <run>
 
 Files an existing task under a goal, so it shows in that goal's Tasks. A task belongs to one goal:
@@ -827,6 +833,18 @@ export async function runManagerCommand(
 
       case 'goal': {
         const [sub, ...goalArgs] = rest;
+        if (sub === 'propose-completion') {
+          const { values } = parse('goal propose-completion', goalArgs, { evidence: { type: 'string' }, file: { type: 'string' } });
+          if (!env.CEZ_GOAL_ID || !env.CEZ_MANAGER_TURN_TOKEN) fail('propose completion from the goal’s chat turn');
+          if ((values.evidence === undefined) === (values.file === undefined)) fail('name exactly one of --evidence or --file');
+          const evidence = (values.evidence ?? await (io.readFile ?? ((path: string) => readManagerFile(path, env)))(values.file!)).trim();
+          const { actionId } = await call<ProposeGoalCompletionResponse>(`/goals/${encodeURIComponent(env.CEZ_GOAL_ID)}/completion-proposals`, {
+            method: 'POST',
+            body: { evidence },
+          });
+          io.log(`Completion proposal ${actionId} waits for the user's decision in this goal's reply box.`);
+          return 0;
+        }
         const goals = async () => (await call<GoalListResponse>('/goals')).goals;
         if (sub === 'list') {
           const { values } = parse('goal list', goalArgs, { json: { type: 'boolean' } });

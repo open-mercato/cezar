@@ -146,6 +146,8 @@ const HANDOFF_GUIDANCE = `When this goal needs a fix in a project this workspace
 /** The user's work stays in the goal they asked in; a move needs their answer first. */
 const GOAL_FILING_GUIDANCE = `A task you start for the user's message here stays in this goal: create it with no --goal. If it seems to belong to another goal, ask first with cez-manager propose-split; only once the user approves may you file it elsewhere, with --goal <id> --approved <that card's id>. cezar refuses --goal <other>/--no-goal without it.`;
 
+const GOAL_COMPLETION_GUIDANCE = `When you have concrete evidence that this goal's completion criteria are met, offer to close it with cez-manager goal propose-completion --file files/<name>.md. State the criteria, the observed result and its source (use [[task:…]] or [[pr:…]] for related work). Only the user can mark the goal done. If they say what remains, address it before proposing again.`;
+
 /** `goal` should come through `withLandedChecklist`, so an item whose task landed reads done. */
 export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = [], priorities?: readonly GoalChecklistPriorityItem[]): string {
   const details: string[] = [
@@ -169,7 +171,7 @@ export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = 
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
   const files = attachedFiles(text, attachments);
-  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
+  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${goal.status === 'active' ? `\n${GOAL_COMPLETION_GUIDANCE}` : ''}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {

@@ -27,6 +27,7 @@ import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDrafts
 import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
+import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
@@ -39,6 +40,7 @@ export function replyLabel(decision: Decision): string {
   if (decision.action.type === 'merge-pr') return 'Propose merge'
   if (decision.action.type === 'split') return 'Belongs elsewhere?'
   if (decision.action.type === 'handoff') return 'Needs your call'
+  if (decision.action.type === 'complete-goal') return 'Goal completion'
   return 'Needs your approval'
 }
 
@@ -48,6 +50,7 @@ export function replyPlaceholder(decision: Decision): string {
   if (decision.action.type === 'merge-pr') return 'Or say what should change before it merges…'
   if (decision.action.type === 'split') return 'Or say where it goes…'
   if (decision.action.type === 'handoff') return 'Or say what to do instead…'
+  if (decision.action.type === 'complete-goal') return 'Or say what is still missing…'
   return 'Or say what you want instead…'
 }
 
@@ -70,11 +73,12 @@ export function AskedLine({ decision, held = false }: { decision: Decision; held
 }
 
 /** The reply line's own input: your words answer the question (prototype `.compose.in`). */
-function ReplyInput({ placeholder, label, onSend, draftKey }: {
+function ReplyInput({ placeholder, label, onSend, draftKey, locked = false }: {
   placeholder: string
   label: string
   onSend: (text: string) => Promise<unknown>
   draftKey: string | undefined
+  locked?: boolean
 }) {
   const [text, setText] = useChatDraft(draftKey)
   const latest = useRef(text)
@@ -82,7 +86,7 @@ function ReplyInput({ placeholder, label, onSend, draftKey }: {
   const [busy, setBusy] = useState(false)
   const send = () => {
     const value = text.trim()
-    if (!value || busy) return
+    if (!value || busy || locked) return
     setBusy(true)
     void onSend(value)
       .then(() => {
@@ -108,7 +112,7 @@ function ReplyInput({ placeholder, label, onSend, draftKey }: {
         }}
         className="max-h-40 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-body outline-none placeholder:text-soft-foreground field-sizing-content"
       />
-      <Button type="button" size="icon-sm" variant="ghost" aria-label="Send" disabled={busy || !text.trim()} onClick={send}>
+      <Button type="button" size="icon-sm" variant="ghost" aria-label="Send" disabled={busy || locked || !text.trim()} onClick={send}>
         <SendIcon aria-hidden="true" />
       </Button>
     </div>
@@ -391,7 +395,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
-export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey }: {
+export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {
   decision: Decision
   position: number
   total: number
@@ -410,6 +414,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
   onSend: (text: string) => Promise<unknown>
   draftKey?: string
+  completion?: GoalCompletionReply
 }) {
   const scope = useContext(GoalScopeContext)
   const label = `${replyLabel(decision)}${total > 1 ? ` · ${position} of ${total}` : ''}`
@@ -464,6 +469,15 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         ? <Link to={foundTask ? taskHref(foundTask, scope) : newViewTaskPath(found.projectId, found.runId)} data-slot="goal-handoff-evidence" className="underline underline-offset-2 hover:text-foreground">See what I found</Link>
         : null
       buttons = <HandoffButtons decision={decision} onDecide={onDecide} />
+    } else if (action.type === 'complete-goal') {
+      question = actionTitle(action)
+      evidence = <GoalCompletionEvidence text={action.evidence} />
+      if (completion) {
+        buttons = <GoalCompletionButtons {...completion} />
+        send = (remaining) => completion.decide({ decision: 'reject', remaining })
+      } else {
+        input = null
+      }
     } else {
       question = actionTitle(action)
       buttons = <ApprovalButtons decision={decision} onDecide={onDecide} />
@@ -495,12 +509,12 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         {sub}
         {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
         {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
-        {evidence ? <p className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</p> : null}
+        {evidence ? <div className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</div> : null}
         {input === null ? buttons : (
           <>
             <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
             {skip ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skip}</div> : null}
-            <ReplyInput draftKey={draftKey} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
+            <ReplyInput draftKey={draftKey} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={completion?.busy ?? false} />
           </>
         )}
       </section>

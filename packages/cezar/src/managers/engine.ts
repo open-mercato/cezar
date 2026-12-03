@@ -3847,6 +3847,36 @@ export class ManagerEngine {
     return undefined;
   }
 
+  /** The tool can only propose for the goal this turn is actually answering. */
+  proposeGoalCompletion(id: string, goalId: string, evidence: string, token: string | undefined): { actionId: string } | ManagerRefusal {
+    const active = this.runtimes.get(id)?.active;
+    if (this.callerTurn(id, token) !== 'chat' || active?.goalId !== goalId) {
+      return { error: 'Completion can only be proposed from this goal’s current chat turn.', status: 403 };
+    }
+    const goals = this.deps.goalsStore;
+    const goal = goals?.get(id, goalId);
+    if (!goals || !goal) return { error: 'goal not found', status: 404 };
+    if (goal.status !== 'active') return { error: 'Only an active goal can be proposed for completion.', status: 409 };
+    const pending = goals.pendingCompletion(id, goalId);
+    if (pending) return { actionId: pending.id };
+    const message = this.publishGoal(id, goalId, {
+      id: randomUUID(),
+      seq: goals.nextSeq(id, goalId),
+      at: this.iso(),
+      kind: 'action',
+      action: { type: 'complete-goal', goalTitle: goal.title.slice(0, 160), evidence },
+      sourceTasks: taskSources(evidence),
+      status: 'pending',
+    }, true);
+    return { actionId: message.id };
+  }
+
+  settleGoalCompletion(id: string, goalId: string, message: Extract<ManagerMessage, { kind: 'action' }>, status: 'done' | 'rejected' | 'dismissed', result: string): void {
+    const current = this.deps.goalsStore?.message(id, goalId, message.id);
+    if (current?.kind !== 'action' || current.action.type !== 'complete-goal' || current.status !== 'pending') return;
+    this.publishGoal(id, goalId, { ...current, status, result }, true);
+  }
+
   /** The Claude config dir a turn would import from: the manager's account, not the server's own. */
   private async claudeConfigDir(manager: Manager): Promise<string | undefined> {
     const runner = await this.runnerOf(manager);
@@ -4692,7 +4722,7 @@ export class ManagerEngine {
 
   /** Checked against the forge now, so a card never offers a merge that was already impossible. */
   private async stampAction(id: string, action: ManagerActionRequest): Promise<ManagerActionRequest | ManagerRefusal> {
-    if (action.type === 'add-job' || action.type === 'goal-proposal') return action;
+    if (action.type === 'add-job' || action.type === 'goal-proposal' || action.type === 'complete-goal') return action;
     if (action.type === 'split') return this.stampSplit(id, action);
     if (action.type === 'handoff') {
       const manager = this.deps.store.get(id);
@@ -5040,6 +5070,7 @@ export class ManagerEngine {
     const refused = accessRefusal(scope.manager, input.action);
     if (refused) return { error: refused, status: 403 };
     if (input.action.type === 'goal-proposal') return { error: 'goal proposals come from the workspace chat itself, not from a tool call', status: 400 };
+    if (input.action.type === 'complete-goal') return { error: 'Propose completion from the goal’s chat.', status: 400 };
     if (input.action.type === 'connector-call') {
       if (managerConnectorToolMode(scope.manager.connectors?.[input.action.connector], input.action.tool) === 'allow') {
         return { error: `${connectorToolName(input.action.connector, input.action.tool)} is granted without asking: call it directly instead of proposing it`, status: 400 };
@@ -5178,6 +5209,7 @@ export class ManagerEngine {
     if (!manager) return { error: 'manager not found', status: 404 };
     let message = this.deps.store.message(id, actionId);
     if (message?.kind !== 'action') return { error: 'action not found', status: 404 };
+    if (message.action.type === 'complete-goal') return { error: 'Decide completion in the goal’s chat.', status: 409 };
     if (message.status !== 'pending') return { error: `this action is already ${message.status}`, status: 409 };
     if (decision === 'dismiss') {
       const stale = message.action.type === 'merge-pr'
@@ -5326,7 +5358,7 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction>): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' }>): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -5457,7 +5489,7 @@ const actionProject = (action: ManagerActionRequest): string | undefined =>
   // A split moves a task between goals: it reads the task's project, it never writes there.
   // A goal proposal's projectId is the task it started, stamped after the pick.
   // A handoff's project is the one its workspace cannot write to: it is checked in `stampHandoff`.
-  action.type === 'add-job' || action.type === 'connector-call' || action.type === 'split' || action.type === 'goal-proposal' || action.type === 'handoff' ? undefined : action.projectId;
+  action.type === 'merge-pr' || action.type === 'enable-automation' ? action.projectId : undefined;
 
 /** A goal proposal's "Keep it" / "Not now" line under the message it answered. */
 /** What closing a goal cancels (prototype `LIVE`). */
@@ -5487,6 +5519,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'split') return `split:${action.goalId}:${action.projectId ?? ''}/${action.runId ?? ''}:${action.targetGoalId ?? ''}:${action.text ?? ''}`;
   if (action.type === 'goal-proposal') return `goal-proposal:${action.sourceMessageId ?? ''}:${action.segment ?? 0}:${action.proposalKind}:${action.goalId ?? ''}`;
   if (action.type === 'handoff') return `handoff:${action.goalId}:${action.workspaceId ?? ''}`;
+  if (action.type === 'complete-goal') return `complete-goal:${action.goalTitle}`;
   return `job:${action.name}:${action.everyMinutes}:${action.prompt}`;
 };
 
@@ -5515,6 +5548,7 @@ export const describeAction = (action: ManagerActionRequest): string => {
   if (action.type === 'split') return `Moving “${action.title}” out of ${action.goalTitle ? `“${action.goalTitle}”` : action.goalId}`;
   if (action.type === 'goal-proposal') return `Workspace chat proposal for “${action.title}”`;
   if (action.type === 'handoff') return `Handing “${action.title}” to ${action.workspaceName ?? action.workspaceId ?? 'another workspace'}`;
+  if (action.type === 'complete-goal') return `Marking “${action.goalTitle}” done`;
   return `Adding job ${action.name}`;
 };
 
