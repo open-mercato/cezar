@@ -81,6 +81,7 @@ import {
   isImageAttachmentName,
   isImageMediaType,
   PENDING_ASK_MAX_QUESTIONS,
+  reviewRunPrPin,
   sanitizeAttachmentName,
   storedAttachmentExtension,
 } from '@open-mercato/cezar-contract';
@@ -126,7 +127,7 @@ import { switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch } from '
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
 import { instructionsConcernChecks, npmTestRunner, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
 import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
-import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead } from './pr-checkout.ts';
+import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead, type PrCheckoutResult, type PrRef } from './pr-checkout.ts';
 import { artifactsPromptPart, scanArtifacts, watchArtifacts } from '../runs/artifacts.ts';
 import { backstopRender } from '../impact/publish.ts';
 // Task dispatch (spec 2026-09-10-dispatch). Every import below is inert unless the feature is
@@ -6662,6 +6663,37 @@ export class RunManager {
     });
   }
 
+  /** Stamp new review drafts with the PR export their continuation actually reads. */
+  private recordReviewCheckout(runId: string, pr: PrRef, checkout: PrCheckoutResult): void {
+    const current = this.store.getRun(runId);
+    if (current?.workflow !== 'review-pr' || !checkout.checkedOut || !/^[a-f0-9]{40}$/i.test(checkout.head)) return;
+    const pin = reviewRunPrPin(current);
+    if (pin && (pin.number !== pr.number || pin.headSha === checkout.head)) return;
+    const originals = parsePrUrls(current.referencedPullRequestUrl ?? current.task)
+      .filter((original) => original.number === pr.number);
+    const matches = originals.length > 0 && originals.every((original) =>
+      original.host === pr.host && original.owner.toLowerCase() === pr.owner.toLowerCase()
+      && original.repo.toLowerCase() === pr.repo.toLowerCase());
+    if (!matches) return;
+    const graph = current.graphState ?? { loops: {}, taken: [] };
+    this.store.updateRun(runId, { graphState: {
+      ...graph,
+      outputs: {
+        ...graph.outputs,
+        checkout: {
+          ...graph.outputs?.checkout,
+          number: pr.number,
+          head: checkout.head,
+          tree: checkout.tree,
+          diff: checkout.diffPath,
+          meta: checkout.metaPath,
+          checkedOut: 'yes',
+          reviewedPrUrl: pr.url,
+        },
+      },
+    } });
+  }
+
   /**
    * Re-export the PR head for a continuation or live follow-up of a PR-checkout workflow.
    * Switches to a PR URL in `followUpText` only when it names exactly one PR, else uses `record.task`.
@@ -6695,6 +6727,7 @@ export class RunManager {
     if (existing) {
       const remoteHead = await remotePrHead(state.cwd, pr);
       if (!remoteHead || remoteHead === existing.head) {
+        if (!state.cancelled) this.recordReviewCheckout(runId, pr, existing);
         if (live) return undefined;
         note(remoteHead
           ? `PR #${pr.number} is still at ${existing.head.slice(0, 12)}; kept its checkout`
@@ -6712,7 +6745,10 @@ export class RunManager {
       refPrefix: `refs/cezar/pr-checkouts/${runId}`,
     });
     for (const problem of res.problems) note(problem, 'danger');
-    if (res.checkedOut) note(`checked out PR #${pr.number} at ${res.head.slice(0, 12)} into ${res.tree}`);
+    if (res.checkedOut) {
+      note(`checked out PR #${pr.number} at ${res.head.slice(0, 12)} into ${res.tree}`);
+      if (!state.cancelled) this.recordReviewCheckout(runId, pr, res);
+    }
     return prCheckoutPromptNote(pr, res);
   }
 
