@@ -62,6 +62,21 @@ describe('GoalsStore', () => {
     expect(store.list('m1')).toHaveLength(1);
   });
 
+  it('stores a goal color, keeps it across other edits, clears it on null, and reads an unknown one as the default', () => {
+    const goal = store.create('m1', { title: 'Tint me' }, '2026-12-01T10:00:00Z');
+    expect(store.update('m1', goal.id, { color: 'violet' }, '2026-12-01T10:01:00Z')?.color).toBe('violet');
+    expect(store.update('m1', goal.id, { title: 'Still tinted' }, '2026-12-01T10:02:00Z')?.color).toBe('violet');
+    expect(store.update('m1', goal.id, { color: null }, '2026-12-01T10:03:00Z')).not.toHaveProperty('color');
+
+    const path = join(home, 'managers', 'm1', 'goals.json');
+    const file = JSON.parse(readFileSync(path, 'utf8')) as { goals: Record<string, unknown>[] };
+    file.goals[0]!.color = 'from-a-newer-cezar';
+    writeFileSync(path, JSON.stringify(file));
+    const read = store.get('m1', goal.id);
+    expect(read?.title).toBe('Still tinted');
+    expect(read?.color).toBeUndefined();
+  });
+
   it('moves task and routine links cleanly between goals in the same workspace', () => {
     const g1 = store.create('m1', { title: 'Goal A' }, '2026-12-01T10:00:00Z');
     const g2 = store.create('m1', { title: 'Goal B' }, '2026-12-01T10:00:00Z');

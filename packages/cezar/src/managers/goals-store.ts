@@ -246,7 +246,8 @@ export class GoalsStore {
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
         if (goal.id !== goalId) return goal;
-        const { purpose: _prevPurpose, projects: _prevProjects, settings: _prevSettings, checklist: _prevChecklist, ...base } = goal;
+        const { purpose: _prevPurpose, projects: _prevProjects, settings: _prevSettings, checklist: _prevChecklist, color: _prevColor, ...base } = goal;
+        const nextColor = input.color === null ? undefined : input.color ?? goal.color;
         const nextPurpose =
           input.purpose === null
             ? undefined
@@ -278,6 +279,7 @@ export class GoalsStore {
           ...(nextProjects !== undefined ? { projects: nextProjects } : {}),
           ...(mergedSettings && Object.keys(mergedSettings).length > 0 ? { settings: mergedSettings } : {}),
           ...(nextChecklist ? { checklist: nextChecklist } : {}),
+          ...(nextColor ? { color: nextColor } : {}),
           updatedAt: at,
         };
         return updated;

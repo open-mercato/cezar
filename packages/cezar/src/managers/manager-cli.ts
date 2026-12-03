@@ -8,7 +8,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
 import type { GoalChecklistItemResponse, GoalChecklistUserItem, GoalListResponse, GoalResponse,ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
-import { managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
+import { GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { parseConnectorTool } from './connectors.ts';
@@ -92,6 +92,8 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager goal item add|link|done|remove|list [--goal <id>] …
                                                  the goal's checklist: one item per problem the user
                                                  raises, linked to its task; ticks when the work lands
+  cez manager goal color [<goal id>] <color|default>
+                                                 tint the goal's icon: ${GOAL_COLORS.join(', ')}
   cez manager rename "<role>"                    a short role the user recognizes it by
 
   Every command and subcommand takes --help.`;
@@ -264,7 +266,7 @@ in the goal chat). A repeat for the same goal and workspace updates the waiting 
   --task <run>       the task that found it, shown as "See what I found" (--task-project when it is
                      not in --project)
   --reason "…"       why, in one line: shown on the card`,
-  goal: `cez manager goal list | link | unlink | item   (each takes --help)
+  goal: `cez manager goal list | link | unlink | item | color   (each takes --help)
 
 The workspace's goals, the tasks filed under them, and each goal's checklist.`,
   'goal item': `cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] "<short title>"
@@ -280,6 +282,10 @@ lands (the task finishes, and its own pull request, if it opened one, merges).
                         in the snapshot (--project names its project)
   --from-message <id>   the user's message in this goal chat that raised it (last: their newest)
   done                  ticks it by hand; remove drops it`,
+  'goal color': `cez manager goal color [<goal id>] <color|default>
+
+Tints the goal's icon in the cockpit, so the user tells goals apart at a glance. One of
+${GOAL_COLORS.join(', ')}; default takes the tint off. The goal defaults to this goal chat's.`,
   'goal list': 'cez manager goal list [--json]\n\nEvery goal of this workspace: id, status, title and how many tasks it has.',
   'goal link': `cez manager goal link --goal <id> [--project <id>] <run>
 
@@ -898,6 +904,24 @@ export async function runManagerCommand(
             return 0;
           }
           fail(`unknown subcommand '${action ?? ''}' for 'goal item'. Valid: add, link, done, remove, list. See: cez manager goal item --help`);
+        }
+        if (sub === 'color') {
+          const { positionals } = parse('goal color', goalArgs, {}, true);
+          const usage = `usage: cez manager goal color [<goal id>] <${GOAL_COLORS.join('|')}|default>`;
+          const [first, second, ...extra] = positionals;
+          const goalId = second !== undefined ? first : env.CEZ_GOAL_ID;
+          const name = second ?? first;
+          if (!name || extra.length > 0) fail(usage);
+          if (!goalId) fail(`name the goal: this turn is not in a goal chat. ${usage}`);
+          const color = name === 'default' ? null : goalColorSchema.safeParse(name).data;
+          if (color === undefined) fail(`unknown color ${name}. ${usage}`);
+          if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
+          const list = await goals();
+          const goal = list.find((candidate) => candidate.id === goalId);
+          if (!goal) fail(`no goal ${goalId} in this workspace. Its goals: ${list.map((other) => `${other.id} (${other.title})`).join(', ') || 'none'}`);
+          await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}`, { method: 'PATCH', body: { color } });
+          io.log(color ? `goal “${goal.title}” (${goal.id}) is ${color} now` : `goal “${goal.title}” (${goal.id}) has the default color again`);
+          return 0;
         }
         fail(`unknown subcommand '${sub ?? ''}' for 'goal'. Valid: ${GOAL_SUBCOMMANDS.join(', ')}. See: cez manager goal --help`);
       }

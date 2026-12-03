@@ -213,6 +213,36 @@ describe('cez manager', () => {
     }
   });
 
+  it('goal color tints a goal with a preset, or takes the tint off with default', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url: String(url), method: init?.method ?? 'GET', ...(body !== undefined ? { body } : {}) });
+      if (String(url).endsWith('/goals')) return Response.json({ goals: [{ id: 'g1', title: 'Ship the new view', status: 'active', kind: 'once', taskCount: 0 }] });
+      return Response.json({ goal: { id: 'g1' } });
+    }) as typeof fetch;
+    const goal = 'http://x/api/v1/workspace/managers/m1/goals/g1';
+    const { run, logs, errors } = harness({}, {}, [], { fetch: fetcher });
+    expect(await run('goal', 'color', 'g1', 'teal')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: goal, method: 'PATCH', body: { color: 'teal' } });
+    expect(logs.at(-1)).toBe('goal “Ship the new view” (g1) is teal now');
+    expect(await run('goal', 'color', 'g1', 'default')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: goal, method: 'PATCH', body: { color: null } });
+    expect(await run('goal', 'color', 'g1', 'chartreuse')).toBe(1);
+    expect(errors.at(-1)).toContain('unknown color chartreuse');
+    expect(await run('goal', 'color', 'blue')).toBe(1);
+    expect(errors.at(-1)).toContain('not in a goal chat');
+    expect(await run('goal', 'color', 'nope', 'blue')).toBe(1);
+    expect(errors.at(-1)).toContain('no goal nope in this workspace');
+
+    const chat = harness({ CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+    expect(await chat.run('goal', 'color', 'violet')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: goal, method: 'PATCH', body: { color: 'violet' } });
+    const watch = harness({ CEZ_MANAGER_TURN: 'watch' }, {}, [], { fetch: fetcher });
+    expect(await watch.run('goal', 'color', 'g1', 'blue')).toBe(1);
+    expect(watch.errors.at(-1)).toContain('read-only');
+  });
+
   it('goal item add, link, done, remove and list keep a goal\'s checklist, defaulting to the goal chat\'s goal', async () => {
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     const runId = 'ab12cd34-0000-4000-8000-000000000001';

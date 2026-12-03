@@ -217,6 +217,19 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((routines.body.routines as Array<{ id: string }>).map((r) => r.id)).toEqual(['job:j1']);
   });
 
+  it('sets, keeps and clears a goal color through PATCH, refusing a color outside the presets', async () => {
+    const goal = goalsStore.create('m1', { title: 'Tint me' }, '2026-12-01T10:00:00Z');
+    const path = `/workspace/managers/m1/goals/${goal.id}`;
+    const set = await jsonReq(path, { method: 'PATCH', body: { color: 'teal' } });
+    expect(set.status).toBe(200);
+    expect((set.body.goal as { color?: string }).color).toBe('teal');
+    expect((await jsonReq(path, { method: 'PATCH', body: { title: 'Tinted' } })).body.goal).toMatchObject({ title: 'Tinted', color: 'teal' });
+    expect((await jsonReq(path, { method: 'PATCH', body: { color: 'chartreuse' } })).status).toBe(400);
+    const cleared = await jsonReq(path, { method: 'PATCH', body: { color: null } });
+    expect(cleared.body.goal).not.toHaveProperty('color');
+    expect(goalsStore.get('m1', goal.id)).not.toHaveProperty('color');
+  });
+
   it('adds checklist items linked to a task and the message that raised them, ticks and removes them', async () => {
     const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
     const raised = goalsStore.appendUserMessage('m1', goal.id, 'The drafts card blocks the goal view', '2026-12-01T10:01:00Z');

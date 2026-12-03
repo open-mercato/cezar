@@ -34,6 +34,11 @@ export type GoalAutonomySetting = z.infer<typeof goalAutonomySettingSchema>;
 export const goalNotifyModeSettingSchema = z.union([z.literal('inherit'), workspaceNotifyModeSchema]);
 export type GoalNotifyModeSetting = z.infer<typeof goalNotifyModeSettingSchema>;
 
+/** Preset tints for a goal's icon (closed set; the cockpit maps each to a light/dark token). Absent = default. */
+export const GOAL_COLORS = ['red', 'orange', 'amber', 'green', 'teal', 'blue', 'violet', 'pink'] as const;
+export const goalColorSchema = z.enum(GOAL_COLORS);
+export type GoalColor = z.infer<typeof goalColorSchema>;
+
 export const goalSettingsSchema = z.object({
   mergeProposals: goalMergeProposalsSettingSchema.optional(),
   autonomy: goalAutonomySettingSchema.optional(),
@@ -147,6 +152,8 @@ export const goalSchema = z.object({
   purpose: z.string().trim().max(2000).optional(),
   kind: goalKindSchema,
   status: goalStatusSchema,
+  /** An unknown preset (a newer cezar's) reads as the default rather than hiding the goal. */
+  color: goalColorSchema.optional().catch(undefined),
   doneAt: z.string().optional(),
   pausedAt: z.string().optional(),
   /** Project ids this goal scopes to; empty/absent inherits all projects connected to the workspace. */
@@ -302,6 +309,8 @@ export const updateGoalInputSchema = z.object({
   projects: z.array(boundedId).max(200).nullable().optional(),
   settings: goalSettingsSchema.optional(),
   checklist: goalChecklistSchema.nullable().optional(),
+  /** `null` goes back to the default color. */
+  color: goalColorSchema.nullable().optional(),
 });
 export type UpdateGoalInput = z.infer<typeof updateGoalInputSchema>;
 
