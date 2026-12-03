@@ -632,7 +632,7 @@ type PublicStepState = Omit<RunRecord['steps'][number], 'publicSessionId'> & { s
 
 /** Raw provider handles are for Continue and disk recovery; views only get their public projection. */
 export function publicRunRecord(run: RunRecord): Omit<RunRecord, 'steps'> & { steps: PublicStepState[] } {
-  if (!run.steps.some((step) => step.publicSessionId !== undefined)) return run;
+  if (!run.steps?.some((step) => step.publicSessionId !== undefined)) return run;
   return {
     ...run,
     steps: run.steps.map(({ publicSessionId, ...step }) => publicSessionId === undefined
