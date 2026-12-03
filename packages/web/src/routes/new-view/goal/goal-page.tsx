@@ -100,8 +100,11 @@ const byTime = (a: ManagerMessage, b: ManagerMessage) => (a.at < b.at ? -1 : a.a
 const taskOfMerge = (tasks: readonly GoalTask[], message: MergeCard) =>
   message.action.type === 'merge-pr' ? tasks.find((task) => message.action.type === 'merge-pr' && task.projectId === message.action.projectId && task.prNumber === message.action.number) : undefined
 
-/** Where a goal's open merge question sits, for links that point at it ("Merge? In the chat"). */
-export const decisionHref = (workspaceId: string, goalId: string, decisionId: string) => `${goalPath(workspaceId, goalId)}#decision-${decisionId}`
+const DECISION_HASH = '#decision-'
+
+/** Where a goal's open question sits, for links such as "Merge? In the chat". */
+export const decisionHref = (workspaceId: string, goalId: string, decisionId: string) =>
+  `${goalPath(workspaceId, goalId)}${DECISION_HASH}${encodeURIComponent(decisionId)}`
 
 /**
  * The goal's conversation, oldest first. An open question or approval is answered in the reply line
@@ -140,10 +143,10 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
     // "Merge? In the chat" lands on its question, not at the bottom.
     // A checklist item's "Raised in the chat" lands on the user's message that raised it.
     const messageId = hash.startsWith('#message-') ? safeDecode(hash.slice('#message-'.length)) : null
-    const target = hash.startsWith('#decision-')
-      ? node.querySelector<HTMLElement>(`[id="${CSS.escape(hash.slice(1))}"]`)
+    const target = hash.startsWith(DECISION_HASH)
+      ? node.querySelector<HTMLElement>(`[id="${CSS.escape(safeDecode(hash.slice(1)))}"]`)
       : messageId ? node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`) : null
-    if (target) {
+    if (target && !target.hidden) {
       target.scrollIntoView({ block: 'center' })
       if (messageId) {
         const ring = ['rounded-xl', 'ring-2', 'ring-primary/50', 'ring-offset-4', 'ring-offset-background']
@@ -262,7 +265,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const location = useLocation()
   const taskFrom = (location.state as TaskFrom | null)?.from
   const goalHref = goalPath(manager.id, goalId)
-  const chatAnchor = location.hash.startsWith('#decision-') || location.hash.startsWith('#message-')
+  const decisionId = location.hash.startsWith(DECISION_HASH) ? safeDecode(location.hash.slice(DECISION_HASH.length)) : undefined
+  const chatAnchor = decisionId !== undefined || location.hash.startsWith('#message-')
   const openTask = taskProject && taskRun ? { projectId: taskProject, view: taskViewParam === 'changes' ? 'changes' as const : undefined } : null
   const scope = useMemo(() => ({ workspaceId: manager.id, goalId }), [manager.id, goalId])
   const { decisions, merges, withdrawn } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId)
@@ -305,7 +309,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const closeList = () => setList(null)
   useEffect(() => { setList(null) }, [manager.id, goalId])
   // Links to a question or to a message that raised a checklist item bring the chat back into view.
-  useEffect(() => { if (chatAnchor) setList(null) }, [chatAnchor, location.key])
+  useEffect(() => {
+    if (chatAnchor) setList(null)
+    if (phone && decisionId !== undefined) setPanelChoice(false)
+  }, [chatAnchor, decisionId, location.key, phone])
   // On a phone the panel covers the main column: opening a task must close it, or the task stays hidden.
   useEffect(() => {
     if (!taskRun) return
@@ -335,7 +342,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     },
   })
   // The question in the reply line: ‹ › move through the stack, an answer drops it (#2616).
-  const cursor = useQuestionCursor(shown, goalId)
+  const cursor = useQuestionCursor(shown, chat.key, decisionId === undefined ? undefined : { id: decisionId, key: location.key })
   const replying = cursor.current
   const { hold } = chat
   useLayoutEffect(() => {

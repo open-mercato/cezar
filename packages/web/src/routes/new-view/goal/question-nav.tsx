@@ -1,19 +1,30 @@
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type RefObject, type TouchEvent } from 'react'
 
+type QuestionLink = { id: string; key: string }
+type QuestionPosition = {
+  id: string | undefined
+  index: number
+  resetKey: string | undefined
+  opened: QuestionLink | undefined
+}
+
 /**
  * Which question of the stack the reply line shows. Prev/next wrap at the ends; moving on keeps a
  * question in the stack, answering it removes it and the one after it slides into its place.
  */
-export function useQuestionCursor<T extends { id: string }>(items: readonly T[], resetKey?: string) {
-  const [at, setAt] = useState<{ id: string | undefined; index: number }>({ id: undefined, index: 0 })
-  const [key, setKey] = useState(resetKey)
-  let cursor = at
-  if (key !== resetKey) {
-    cursor = { id: undefined, index: 0 }
-    setKey(resetKey)
-    setAt(cursor)
+export function useQuestionCursor<T extends { id: string }>(items: readonly T[], resetKey?: string, link?: QuestionLink) {
+  const first: QuestionPosition = { id: undefined, index: 0, resetKey, opened: undefined }
+  const [at, setAt] = useState(first)
+  let cursor = at.resetKey === resetKey ? at : first
+  // Apply a link once its question arrives. The pager then owns the cursor until another navigation.
+  if (cursor.opened?.id !== link?.id || cursor.opened?.key !== link?.key) {
+    const linkedIndex = link ? items.findIndex((item) => item.id === link.id) : -1
+    if (link && linkedIndex >= 0) cursor = { ...cursor, id: link.id, index: linkedIndex, opened: link }
+    else if (cursor.opened) cursor = { ...cursor, opened: undefined }
   }
+  if (cursor !== at) setAt(cursor)
+
   const found = cursor.id === undefined ? -1 : items.findIndex((item) => item.id === cursor.id)
   // Gone (answered): the next one takes its place; past the end, back to the first.
   const index = items.length === 0 ? 0 : found >= 0 ? found : cursor.index < items.length ? cursor.index : 0
@@ -21,7 +32,7 @@ export function useQuestionCursor<T extends { id: string }>(items: readonly T[],
   const go = (step: 1 | -1) => {
     if (items.length < 2) return
     const next = (index + step + items.length) % items.length
-    setAt({ id: items[next]?.id, index: next })
+    setAt({ ...cursor, id: items[next]?.id, index: next })
   }
   return { current, index, prev: () => go(-1), next: () => go(1) }
 }
