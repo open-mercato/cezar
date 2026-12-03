@@ -80,10 +80,31 @@ export const goalChecklistGapSchema = z.object({
 });
 export type GoalChecklistGap = z.infer<typeof goalChecklistGapSchema>;
 
+/** The task a checklist item waits on: any task of a connected project, a dispatched child included. */
+export const goalChecklistItemTaskSchema = z.object({
+  projectId: boundedId,
+  runId: boundedId,
+});
+export type GoalChecklistItemTask = z.infer<typeof goalChecklistItemTaskSchema>;
+
+export const goalChecklistItemSourceSchema = z.enum(['user', 'manager']);
+
+/**
+ * An item the user or the manager added. `task` and `fromMessageId` link the work that fixes it
+ * and the goal-chat message that raised it; `doneBy: 'landed'` is the tick its task's landed work
+ * gave it, and `reopened` keeps a landed item open once the user unticks it.
+ */
 export const goalChecklistUserItemSchema = z.object({
   id: z.string().min(1).max(80),
   title: z.string().trim().min(1).max(200),
   done: z.boolean(),
+  task: goalChecklistItemTaskSchema.optional(),
+  fromMessageId: z.string().min(1).max(200).optional(),
+  addedBy: goalChecklistItemSourceSchema.optional(),
+  addedAt: z.string().optional(),
+  doneAt: z.string().optional(),
+  doneBy: z.enum(['user', 'manager', 'landed']).optional(),
+  reopened: z.literal(true).optional(),
 });
 export type GoalChecklistUserItem = z.infer<typeof goalChecklistUserItemSchema>;
 
@@ -191,6 +212,30 @@ export const goalTaskLinkParamSchema = z.object({
   projectId: boundedId,
   runId: boundedId,
 });
+
+export const goalChecklistItemParamSchema = z.object({
+  id: managerIdParam,
+  goalId: goalIdSchema,
+  itemId: z.string().min(1).max(80),
+});
+
+/** `POST …/goals/:goalId/items`: `fromMessageId` is a user message of this goal's chat, or `last`. */
+export const addGoalChecklistItemInputSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  task: goalChecklistItemTaskSchema.optional(),
+  fromMessageId: z.string().min(1).max(200).optional(),
+  addedBy: goalChecklistItemSourceSchema.optional(),
+});
+export type AddGoalChecklistItemInput = z.infer<typeof addGoalChecklistItemInputSchema>;
+
+/** `PATCH …/goals/:goalId/items/:itemId`: tick or untick, rename, or (un)link its task. */
+export const updateGoalChecklistItemInputSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  done: z.boolean().optional(),
+  task: goalChecklistItemTaskSchema.nullable().optional(),
+  by: goalChecklistItemSourceSchema.optional(),
+});
+export type UpdateGoalChecklistItemInput = z.infer<typeof updateGoalChecklistItemInputSchema>;
 
 export const goalRoutineLinkParamSchema = z.object({
   id: managerIdParam,
@@ -311,6 +356,12 @@ export const goalResponseSchema = z.object({
   goal: goalSummarySchema,
 });
 export type GoalResponse = z.infer<typeof goalResponseSchema>;
+
+export const goalChecklistItemResponseSchema = z.object({
+  goal: goalSummarySchema,
+  item: goalChecklistUserItemSchema,
+});
+export type GoalChecklistItemResponse = z.infer<typeof goalChecklistItemResponseSchema>;
 
 export const goalLifecycleResponseSchema = z.object({
   goal: goalSummarySchema,

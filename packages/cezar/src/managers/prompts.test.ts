@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Manager, ManagerAttentionItem, ManagerSnapshot } from '@open-mercato/cezar-contract';
-import { MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
+import { goalChatPrompt, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
+import type { Goal } from '@open-mercato/cezar-contract';
 
 const manager = (instructions: string): Manager => ({
   id: 'm', name: 'Self-assessment Manager', instructions, avatar: 0, projects: 'all', cronMinutes: 15, jobs: [],
@@ -80,5 +81,21 @@ describe('managerSystemPrompt and publishing questions', () => {
     expect(prompt).toContain('plus an optional "about" and "preview"');
     expect(prompt).toContain('cezar copies a relayed task card\'s "preview" onto yours');
     expect(prompt).toContain('"Post items: 1, 3 · skip: 2": only the kept items are posted');
+  });
+});
+
+describe('goal checklist items', () => {
+  it('lists the item commands and tells a goal chat to add an item per problem the user raises', () => {
+    expect(managerSystemPrompt(manager(''), [])).toContain('cez-manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>] "<short title>"');
+    const goal: Goal = {
+      id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      checklist: { mine: [{ id: 'item-a', title: 'Drafts card', done: false, task: { projectId: 'p1', runId: 'r1' } }] },
+    };
+    const prompt = goalChatPrompt(goal, 'The phone row is too small', ['msg-9']);
+    expect(prompt).toContain('When the user raises a new problem in this chat');
+    expect(prompt).toContain('cez-manager goal item add --from-message <message id>');
+    expect(prompt).toContain('Checklist: item-a (open) Drafts card [[task:p1/r1]]');
+    expect(prompt).toContain('(message id: msg-9)');
   });
 });

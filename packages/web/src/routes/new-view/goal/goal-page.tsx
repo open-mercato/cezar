@@ -53,6 +53,13 @@ import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { GoalWhatsLeftControl } from './goal-whats-left'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 
+const safeDecode = (value: string) => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** F5's goal settings page (`/ws/:id/goals/:goal/settings`, PR 2608): the one place goal settings live. */
@@ -119,9 +126,19 @@ function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, s
     const node = box.current
     if (!node) return
     // "Merge? In the chat" lands on its question, not at the bottom.
-    const target = hash.startsWith('#decision-') ? node.querySelector<HTMLElement>(`[id="${CSS.escape(hash.slice(1))}"]`) : null
-    if (target) target.scrollIntoView({ block: 'center' })
-    else node.scrollTop = node.scrollHeight
+    // A checklist item's "Raised in the chat" lands on the user's message that raised it.
+    const messageId = hash.startsWith('#message-') ? safeDecode(hash.slice('#message-'.length)) : null
+    const target = hash.startsWith('#decision-')
+      ? node.querySelector<HTMLElement>(`[id="${CSS.escape(hash.slice(1))}"]`)
+      : messageId ? node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`) : null
+    if (target) {
+      target.scrollIntoView({ block: 'center' })
+      if (messageId) {
+        const ring = ['rounded-xl', 'ring-2', 'ring-primary/50', 'ring-offset-4', 'ring-offset-background']
+        target.classList.add(...ring)
+        window.setTimeout(() => target.classList.remove(...ring), 2200)
+      }
+    } else node.scrollTop = node.scrollHeight
   }, [messages.length, decisions.length, hash])
   return (
     <section ref={box} aria-label={`Conversation about ${goal.title}`} tabIndex={0} data-slot="goal-transcript" className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">

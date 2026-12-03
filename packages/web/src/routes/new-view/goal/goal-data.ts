@@ -10,6 +10,7 @@ import { decideManagerAction, managerKeys } from '@/api/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 
 import {
+  addGoalChecklistItem,
   getGoalDetail,
   goalQueryKeys,
   linkTaskToGoal,
@@ -17,10 +18,14 @@ import {
   mergeGoal,
   moveGoalToWorkspace,
   sendGoalMessage,
+  removeGoalChecklistItem,
   undoMoveGoal,
   updateGoal,
+  updateGoalChecklistItem,
   useGoalMessages as useGoalMessagesQuery,
   useGoals,
+  type AddGoalChecklistItemInput,
+  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 } from '@/api/goals'
 
@@ -97,6 +102,15 @@ function useGoalWrite<I>(managerId: string, goalId: string, fn: (input: I) => Pr
       client.invalidateQueries({ queryKey: goalQueryKeys.list(managerId), exact: true }),
     ]),
   })
+}
+
+/** A goal's own checklist items: add, tick/relink and remove one at a time, so a manager's edit in between survives. */
+export function useGoalChecklistItems(managerId: string, goalId: string) {
+  const add = useGoalWrite<AddGoalChecklistItemInput>(managerId, goalId, (input) => addGoalChecklistItem(managerId, goalId, input))
+  const update = useGoalWrite<{ itemId: string } & UpdateGoalChecklistItemInput>(managerId, goalId, ({ itemId, ...input }) =>
+    updateGoalChecklistItem(managerId, goalId, itemId, input))
+  const remove = useGoalWrite<string>(managerId, goalId, (itemId) => removeGoalChecklistItem(managerId, goalId, itemId))
+  return { add, update, remove }
 }
 
 export function useMarkGoalDone(managerId: string, goalId: string) {

@@ -3,10 +3,12 @@ import {
   routineIdOf,
   TASK_STATES,
   TASK_STATE_META,
+  type AddGoalChecklistItemInput,
   type CreateGoalInput,
   type Goal,
   type GoalChecklist,
   type GoalChecklistGap,
+  type GoalChecklistItemResponse,
   type GoalChecklistUserItem,
   type GoalDetailResponse,
   type GoalLifecycleResponse,
@@ -35,6 +37,7 @@ import {
   type TaskStateInput,
   type TaskStateOptions,
   type UndoMoveGoalResponse,
+  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 } from '@open-mercato/cezar-api-client'
 import { useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query'
@@ -46,10 +49,12 @@ export {
   routineIdOf,
   TASK_STATES,
   TASK_STATE_META,
+  type AddGoalChecklistItemInput,
   type CreateGoalInput,
   type Goal,
   type GoalChecklist,
   type GoalChecklistGap,
+  type GoalChecklistItemResponse,
   type GoalChecklistUserItem,
   type GoalDetailResponse,
   type GoalLifecycleResponse,
@@ -72,6 +77,7 @@ export {
   type TaskState,
   type TaskStateInput,
   type TaskStateOptions,
+  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 }
 
@@ -223,6 +229,43 @@ export async function unlinkTaskFromGoal(
       },
     }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/tasks/${encodeURIComponent(projectId)}/${encodeURIComponent(runId)}`),
+  )
+}
+
+// ---- checklist items ------------------------------------------------------------------------
+
+export async function addGoalChecklistItem(
+  managerId: string,
+  goalId: string,
+  input: AddGoalChecklistItemInput,
+): Promise<GoalChecklistItemResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].items.$post({ param: goalParam(managerId, goalId), json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items`),
+  )
+}
+
+export async function updateGoalChecklistItem(
+  managerId: string,
+  goalId: string,
+  itemId: string,
+  input: UpdateGoalChecklistItemInput,
+): Promise<GoalChecklistItemResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].items[':itemId'].$patch({
+      param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) },
+      json: input,
+    }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}`),
+  )
+}
+
+export async function removeGoalChecklistItem(managerId: string, goalId: string, itemId: string): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].items[':itemId'].$delete({
+      param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) },
+    }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}`),
   )
 }
 
