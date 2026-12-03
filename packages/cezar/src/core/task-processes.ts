@@ -233,18 +233,35 @@ export function parsePsEnvOutput(text: string): { procs: TaskProcess[]; parents:
   return { procs, parents };
 }
 
-const SECRET_NAME = '[\\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|credential|auth|cookie|session)[\\w.-]*';
+// Bounded quantifiers and a capped input (`capCommand`): a long argv must not backtrack quadratically.
+const SECRET_NAME = '[\\w.-]{0,64}(?:key|token|secret|passw(?:or)?d|pwd|credential|auth|cookie|session)[\\w.-]{0,64}';
+/** Where a name starts: argv spaces, shell separators, quotes, or a query string's `?`/`&`. */
+const NAME_START = `(^|[\\s;&|?'"])`;
+const VALUE = `[^\\s;&|'"]{1,1024}`;
 /** `NAME=value` or `--name value` whose name looks secret: an argv may carry one itself. */
-const SECRET_ASSIGNMENT = new RegExp(`(^|\\s)(-{0,2}${SECRET_NAME})=\\S+`, 'gi');
-const SECRET_FLAG = new RegExp(`(^|\\s)(--?${SECRET_NAME})\\s+(?!-)\\S+`, 'gi');
+const SECRET_ASSIGNMENT = new RegExp(`${NAME_START}(-{0,2}${SECRET_NAME})=${VALUE}`, 'gi');
+const SECRET_FLAG = new RegExp(`${NAME_START}(--?${SECRET_NAME})\\s{1,8}(?!-)${VALUE}`, 'gi');
+/** `Authorization: Bearer …` / `Cookie: a=1; b=2` header values (`curl -H …`). */
+const SECRET_AUTH_HEADER = /\b((?:proxy-)?authorization)\s{0,8}:\s{0,8}(?:(bearer|basic|token|digest)\s{1,8})?[^\s'"]{1,1024}/gi;
+const SECRET_COOKIE_HEADER = /\b((?:set-)?cookie)\s{0,8}:\s{0,8}[^\s;'"]{1,1024}(?:;\s{0,4}[^\s;'"]{1,1024}){0,32};?/gi;
+/** `scheme://user:password@host`. */
+const SECRET_URL_USERINFO = /\b([a-z][\w+.-]{0,31}:\/\/)[^\s/@:'"]{1,256}:[^\s/@'"]{1,256}@/gi;
 
-/** Mask secret-looking values in a command line before it is noted anywhere (safety net). */
+/**
+ * Mask common secret-looking forms in a command line before it is noted anywhere. A best-effort
+ * safety net on top of the argv-only listing, not a guarantee that no secret can pass.
+ */
 export function redactCommand(command: string): string {
-  return command.replace(SECRET_ASSIGNMENT, '$1$2=[redacted]').replace(SECRET_FLAG, '$1$2 [redacted]');
+  return command
+    .replace(SECRET_ASSIGNMENT, '$1$2=[redacted]')
+    .replace(SECRET_FLAG, '$1$2 [redacted]')
+    .replace(SECRET_AUTH_HEADER, (_m, name: string, scheme?: string) => `${name}: ${scheme ? `${scheme} ` : ''}[redacted]`)
+    .replace(SECRET_COOKIE_HEADER, '$1: [redacted]')
+    .replace(SECRET_URL_USERINFO, '$1[redacted]@');
 }
 
 function capCommand(command: string): string {
-  const trimmed = redactCommand(command.trim());
+  const trimmed = redactCommand(command.trim().slice(0, 4096));
   return trimmed.length > 120 ? `${trimmed.slice(0, 119)}…` : trimmed;
 }
 

@@ -72,6 +72,34 @@ describe('task-processes parsers', () => {
     expect(redactCommand('node -e setTimeout(()=>{},1e8) marker')).toBe('node -e setTimeout(()=>{},1e8) marker');
   });
 
+  it('masks a secret name after a shell separator, a quote or a query string', () => {
+    expect(redactCommand("sh -c true;API_KEY=sk-s1")).toBe('sh -c true;API_KEY=[redacted]');
+    expect(redactCommand('sh -c true&&TOKEN=sk-s2 run')).toBe('sh -c true&&TOKEN=[redacted] run');
+    expect(redactCommand('a|SECRET=sk-s3')).toBe('a|SECRET=[redacted]');
+    expect(redactCommand(`bash -c 'DB_PASSWORD=sk-s4 psql'`)).toBe(`bash -c 'DB_PASSWORD=[redacted] psql'`);
+    expect(redactCommand('curl https://x.test/a?access_token=sk-s5&page=2')).toBe('curl https://x.test/a?access_token=[redacted]&page=2');
+  });
+
+  it('masks Authorization and Cookie header values', () => {
+    expect(redactCommand('curl -H Authorization: Bearer sk-s6 https://x.test')).toBe('curl -H Authorization: Bearer [redacted] https://x.test');
+    expect(redactCommand('curl -H Proxy-Authorization:Basic dXNlcjpw')).toBe('curl -H Proxy-Authorization: Basic [redacted]');
+    expect(redactCommand('curl -H Cookie: sid=sk-s7; theme=dark https://x.test')).toBe('curl -H Cookie: [redacted] https://x.test');
+  });
+
+  it('masks the password of user:password@ in a URL', () => {
+    expect(redactCommand('git clone https://bot:sk-s8@git.test/r.git')).toBe('git clone https://[redacted]@git.test/r.git');
+    expect(redactCommand('psql postgres://u:p4ss@db:5432/x')).toBe('psql postgres://[redacted]@db:5432/x');
+    expect(redactCommand('open https://git.test/r.git')).toBe('open https://git.test/r.git');
+  });
+
+  it('stays fast on a long adversarial argv (bounded quantifiers, capped input)', () => {
+    const hostile = `${'a'.repeat(200_000)} ${'-x'.repeat(50_000)} ${'k'.repeat(100_000)}`;
+    const startedAt = performance.now();
+    redactCommand(hostile.slice(0, 4096));
+    redactCommand('key'.repeat(20_000));
+    expect(performance.now() - startedAt).toBeLessThan(500);
+  });
+
   it('reads the home and instance tags from macOS ps -E rows', () => {
     const { procs } = parsePsEnvOutput('  101     1 claude CEZ_TASK_ID=run-1 CEZ_HOME_ID=abc123 CEZ_INSTANCE_PID=4242 CEZ_INSTANCE_START=99 HOME=/h');
     expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '', homeId: 'abc123', instancePid: 4242, instanceStart: '99', ppid: 1 }]);

@@ -70,7 +70,8 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
       // `detached` is a `setsid()` on its own; Linux re-parents through the `setsid` binary as in the issue.
       // Node, not `sleep`: macOS `ps -E` hides the environment of SIP platform binaries.
       const leftover = [process.execPath, ...LEFTOVER, ...(owner.args ?? [])];
-      const [cmd, ...args] = process.platform === 'linux' && home !== null ? ['setsid', ...leftover] : leftover;
+      // Extra args skip `setsid`: it execs node by its real path, which would push them past the note's cap.
+      const [cmd, ...args] = process.platform === 'linux' && home !== null && !owner.args ? ['setsid', ...leftover] : leftover;
       spawn(cmd!, args, { argv0: 'cez-test-node', env, detached: true, stdio: 'ignore' }).unref();
     }
     await until(async () => await running(taskId));
@@ -136,7 +137,8 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
 
     await manager().recover();
 
-    expect(lifecycle(settled)).toContainEqual(expect.stringContaining('SYNTH_TOKEN=[redacted] --api-key [redacted]'));
+    // Only the first mask: the 120-char note may cut what follows on Linux, where argv[0] is node's real path.
+    expect(lifecycle(settled)).toContainEqual(expect.stringContaining('SYNTH_TOKEN=[redacted]'));
     const events = readFileSync(join(dataRoot, '.ai/cezar/runs', `${settled}.ndjson`), 'utf8');
     expect(events).not.toContain('sk-synthetic-argv-456');
     expect(events).not.toContain('sk-synthetic-argv-789');
