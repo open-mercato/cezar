@@ -1,6 +1,6 @@
 import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, PencilIcon, RotateCcwIcon } from 'lucide-react'
 import { type ReactNode, useId, useMemo, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 
 import { hasReviewDraftBody, previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { Diff, type DiffFileChange } from '@/components/diff'
@@ -9,7 +9,9 @@ import { Textarea } from '@/components/ui/textarea'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { taskPath } from '@/routes/manager/manager-session-card'
+import { goalIdOf, goalTaskPath, isNewViewPathname, newViewTaskPath, workspaceIdOf } from '@/routes/new-view/paths'
 
+import { reviewDraftVersion } from './draft-selection'
 import { REVISE_ALL, REVIEW_BODY_DRAFT, hasReviseNotes } from './publish-revise'
 import { ReviewDraftLocation, ReviewDraftText } from './review-draft-presentation'
 
@@ -51,10 +53,11 @@ export interface PreviewFold {
  * `fold` (a publishing card): the whole drafts section folds to one line with the severity counts;
  * the ticks live with the caller so folding never resets them.
  */
-export function AskPreview({ preview, kept, onToggle, onSelectAll, bodyKept = true, disabled, fold, revise, header }: {
+export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKept = true, disabled, fold, revise, header }: {
   preview: QuestionPreview
   kept: ReadonlySet<string>
   onToggle: (id: string) => void
+  edits?: ReadonlyMap<string, string>
   onSelectAll?: ((selected: boolean) => void) | undefined
   bodyKept?: boolean
   disabled: boolean
@@ -66,6 +69,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, bodyKept = tr
 }) {
   const ids = previewItemIds(preview)
   const items = preview.items ?? []
+  const { pathname, search, hash } = useLocation()
   const reviewBody = hasReviewDraftBody(preview)
   const includeId = useId()
   const keptCount = ids.filter((id) => kept.has(id)).length
@@ -91,6 +95,13 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, bodyKept = tr
     )
   }
   const report = preview.report?.split('/')
+  const managerId = workspaceIdOf(pathname)
+  const goalId = goalIdOf(pathname)
+  const reportChanges = report?.length === 2 && preview.kind === 'review' && items.length > 0 && !disabled
+    ? managerId && goalId ? goalTaskPath(managerId, goalId, report[0]!, report[1]!, 'changes')
+      : isNewViewPathname(pathname) ? newViewTaskPath(report[0]!, report[1]!, 'changes')
+        : `${taskPath(report[0]!, report[1]!)}/changes`
+    : undefined
   const links = [
     ...(preview.prUrl ? [{ label: 'PR diff', href: `${preview.prUrl.replace(/\/+$/, '')}/files`, external: true }] : []),
     ...(report?.length === 2 ? [{ label: 'Review report', href: `${taskPath(report[0]!, report[1]!)}/chat`, external: false }] : []),
@@ -104,7 +115,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, bodyKept = tr
       {items.length > 0 ? (
         <ol data-slot="ask-preview-items" className="flex min-w-0 flex-col gap-3 sm:gap-4">
           {items.map((item, index) => (
-            <PreviewItem key={ids[index]} id={ids[index]!} item={item} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} review={onSelectAll !== undefined} />
+            <PreviewItem key={ids[index]} id={ids[index]!} item={item} editedBody={edits?.get(ids[index]!)} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} review={onSelectAll !== undefined} />
           ))}
         </ol>
       ) : null}
@@ -145,8 +156,13 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, bodyKept = tr
           {' — '}{preview.recommendation.reason}
         </p>
       ) : null}
-      {links.length > 0 ? (
+      {links.length > 0 || reportChanges ? (
         <p data-slot="ask-preview-links" className="flex flex-wrap gap-x-3 gap-y-1">
+          {reportChanges ? (
+            <Link to={`${reportChanges}?review=${reviewDraftVersion(preview)}`} state={{ from: `${pathname}${search}${hash}` }} className="font-medium text-foreground underline underline-offset-4">
+              Review on diff
+            </Link>
+          ) : null}
           {links.map((link, index) => link.external ? (
             <a key={index} href={link.href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">
               {link.label}<ExternalLinkIcon aria-hidden="true" className="size-3" />
@@ -246,9 +262,10 @@ function RevisionActions({ revise, inline }: { revise: PreviewRevise; inline: bo
   )
 }
 
-function PreviewItem({ id, item, kept, disabled, onToggle, revise, review }: {
+function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, review }: {
   id: string
   item: NonNullable<QuestionPreview['items']>[number]
+  editedBody?: string | undefined
   kept: boolean
   disabled: boolean
   onToggle: (id: string) => void
@@ -304,7 +321,8 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise, review }: {
           </button>
         ) : null}
       </header>
-      <ReviewDraftText text={item.body} slot="ask-preview-text" className={cn(!kept && 'line-through')} />
+      {editedBody !== undefined ? <p className="text-meta text-muted-foreground">Edited</p> : null}
+      <ReviewDraftText text={editedBody ?? item.body} slot="ask-preview-text" className={cn(!kept && 'line-through')} />
       {item.hunk ? (
         <details data-slot="ask-preview-hunk">
           <summary className="cursor-pointer text-muted-foreground">Diff hunk</summary>

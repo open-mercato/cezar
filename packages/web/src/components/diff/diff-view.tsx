@@ -143,6 +143,7 @@ export function DiffView({
   oldImageSrc,
   viewRef,
   comments,
+  renderComment,
   onAddComment,
   onEditComment,
   onRemoveComment,
@@ -303,6 +304,7 @@ export function DiffView({
     }
     return {
       comments: comments ?? [],
+      renderComment,
       byKey,
       editing,
       selection,
@@ -355,7 +357,7 @@ export function DiffView({
       pendingText,
       focusRequest,
     }
-  }, [comments, editing, onAddComment, onEditComment, onRemoveComment, openEditor, pendingText, selection])
+  }, [comments, renderComment, editing, onAddComment, onEditComment, onRemoveComment, openEditor, pendingText, selection])
 
   // Over EVERY file, open or not: opening one must never swap the flat list for the virtualized one
   // (or back), which remounts the list and moves the reader away from the file they just loaded.

@@ -113,6 +113,16 @@ describe('drafts-extract: stored review previews', () => {
     ]);
   });
 
+  it('keeps the diff side and rationale with the original ID of a stored review comment', async () => {
+    put('artifacts/r1/review.json', JSON.stringify({
+      report: 'acme/r1',
+      comments: [{ id: 'legacy-id', path: 'src/old.ts', line: 42, side: 'LEFT', why: 'The old branch handled cancellation.', body: 'Keep cancellation.' }],
+    }));
+    expect((await read())?.items).toEqual([
+      { id: 'legacy-id', file: 'src/old.ts', line: 42, side: 'LEFT', why: 'The old branch handled cancellation.', body: 'Keep cancellation.' },
+    ]);
+  });
+
   it('recovers a trailing explicit legacy marker from the assistant messages', async () => {
     put('runs/r1.ndjson', event(`${JUDGE}\n${marker('post', PREVIEW)}`, 1) + event(JUDGE, 2));
     expect(await read()).toEqual({ ...PREVIEW, report: 'acme/r1' });

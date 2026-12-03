@@ -69,12 +69,16 @@ export const questionPreviewItemSchema = z.object({
   id: questionPreviewItemIdSchema.optional(),
   file: z.string().min(1).max(500).optional(),
   line: z.number().int().positive().optional(),
+  /** GitHub diff coordinates. Older drafts specify only a file and line. */
+  side: z.enum(['LEFT', 'RIGHT']).optional(),
   /** The exact text that would be posted. */
   body: z.string().min(1).max(8000),
   /** The diff hunk the comment sits on, shown collapsed. */
   hunk: z.string().max(8000).optional(),
   /** The review's own label (`critical`, `important`, `nit`, …). */
   severity: z.string().min(1).max(24).optional(),
+  /** Why the reviewer suggested the comment. This is separate from the text to post. */
+  why: z.string().min(1).max(2000).optional(),
 });
 export type QuestionPreviewItem = z.infer<typeof questionPreviewItemSchema>;
 

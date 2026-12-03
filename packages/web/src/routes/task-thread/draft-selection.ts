@@ -1,4 +1,6 @@
-import { formatPreviewKept, hasReviewDraftBody, type QuestionPreview, type QuestionReviewBodyChoice, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { formatPreviewKept, hasReviewDraftBody, previewItemIds, type ApiRun, type QuestionPreview, type QuestionReviewBodyChoice, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+
+import { previewFingerprint } from './publish-revise'
 
 /** Older cards used a recommended review state without setting the preview kind. */
 export function normalizeReviewPreview(preview: QuestionPreview | undefined): QuestionPreview | undefined {
@@ -7,25 +9,53 @@ export function normalizeReviewPreview(preview: QuestionPreview | undefined): Qu
 
 export const hasPublishDrafts = (preview: QuestionPreview | undefined) => Boolean(preview?.items?.length) || hasReviewDraftBody(normalizeReviewPreview(preview))
 
-/** Match the answer to the drafts the user saw, even if the stored report has since changed. */
-export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet<string>, state?: QuestionReviewState, body?: QuestionReviewBodyChoice): string | undefined {
-  const selection = formatPreviewKept(preview, kept, state, body)
-  if (!preview.recoveredItems) return selection
+/** A link to the draft set uses the same property order for authored and recovered previews. */
+export function reviewDraftVersion(preview: QuestionPreview): string {
+  return previewFingerprint({
+    report: preview.report,
+    prUrl: preview.prUrl,
+    items: preview.items?.map(({ id, file, line, side, body, hunk }) => ({ id, file, line, side, body, hunk })),
+  })
+}
 
-  const entries = (preview.items ?? []).flatMap(({ id, file, line, body }) => {
+/** The asking task supplies the report and PR when the card didn't name its own. */
+export function withTaskReport(preview: QuestionPreview, projectId: string | null, run: ApiRun): QuestionPreview {
+  const prUrl = preview.prUrl ?? run.pullRequestUrl ?? run.referencedPullRequestUrl
+  return {
+    ...preview,
+    ...(preview.report || !projectId ? {} : { report: `${projectId}/${run.id}` }),
+    ...(prUrl && /^https?:\/\//.test(prUrl) ? { prUrl } : {}),
+  }
+}
+
+/** Match the answer to the drafts the user saw, even if the stored report has since changed. */
+export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet<string>, state?: QuestionReviewState, body?: QuestionReviewBodyChoice, edits?: ReadonlyMap<string, string>): string | undefined {
+  const selection = formatPreviewKept(preview, kept, state, body)
+  if (!selection) return undefined
+
+  const entries = preview.recoveredItems ? (preview.items ?? []).flatMap(({ id, file, line, side, body }) => {
     if (id === undefined || !kept.has(id)) return []
     const location = file === undefined ? '(no file)' : quote(line === undefined ? file : `${file}:${line}`)
     const where = location.length > 900 ? location.slice(0, 900) + '…' : location
     const excerpt = quote(body.slice(0, 120))
-    return [`- ${id} → ${where}, ${body.length > 120 ? 'starts with' : 'body'} ${excerpt}`]
-  })
-  if (!entries.length) return selection
+    return [`- ${id} → ${where}${side ? ` (${side})` : ''}, ${body.length > 120 ? 'starts with' : 'body'} ${excerpt}`]
+  }) : []
 
   const source = preview.report ? ` from task ${quote(preview.report)}` : ''
+  const replacements = previewItemIds(preview).flatMap((id) => {
+    const body = edits?.get(id)
+    return kept.has(id) && body !== undefined ? [{ id, body }] : []
+  })
   return [
-    `Match these selected IDs to the exact recovered drafts${source}. Use the original text for any excerpt.`,
-    ...entries,
-    'Verify generated IDs against the stored drafts before posting. The ID is draft- followed by the first 32 hex characters of SHA-256 of UTF-8 JSON.stringify([file ?? null, line ?? null, body, hunk ?? null]). A trailing repeat number distinguishes identical copies. Other IDs name items in the stored draft. If an ID cannot be matched exactly, ask for a fresh preview before posting. Include this mapping and the Post items line if you hand off the posting.',
+    ...(entries.length ? [
+      `Match these selected IDs to the exact recovered drafts${source}. Use the original text for any excerpt.`,
+      ...entries,
+      'Verify generated IDs against the stored drafts before posting. The ID is draft- followed by the first 32 hex characters of SHA-256 of UTF-8 JSON.stringify([file ?? null, line ?? null, body, hunk ?? null]). A trailing repeat number distinguishes identical copies. Other IDs name items in the stored draft. If an ID cannot be matched exactly, ask for a fresh preview before posting. Include this mapping and the Post items line if you hand off the posting.',
+    ] : []),
+    ...(replacements.length ? [
+      'The user edited these selected inline drafts. Match the ID against the original draft first, then use the exact decoded JSON body at the original location. Forward the edits verbatim if you hand off the posting.',
+      `Review draft edits: ${JSON.stringify(replacements).replaceAll('[[', '\\u005b[')}`,
+    ] : []),
     selection,
   ].join('\n')
 }

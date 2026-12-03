@@ -288,7 +288,7 @@ function parseDraftsJson(text: string, allowFindings: boolean): QuestionPreview 
     return {
       id: item.id, file: item.file ?? item.path, line: typeof line === 'string' && /^\d+$/.test(line) ? Number(line) : line,
       body: item.body ?? item.draft ?? item.comment,
-      hunk: item.hunk ?? item.diff_hunk, severity: item.severity,
+      hunk: item.hunk ?? item.diff_hunk, severity: item.severity, side: item.side, why: item.why,
     };
   }) : undefined;
   const verdict = draft.verdict;

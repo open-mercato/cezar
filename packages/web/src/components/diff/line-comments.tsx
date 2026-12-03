@@ -1,5 +1,5 @@
 import { MessageSquareOffIcon, PencilIcon, PlusIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { createContext, Fragment, useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -14,6 +14,7 @@ import {
   type DiffLineComment,
   type DiffLineEnd,
   type DiffNewLineComment,
+  type DiffProps,
 } from './types'
 
 /**
@@ -136,6 +137,7 @@ export interface LineSelection {
 
 export interface LineCommentsApi {
   comments: readonly DiffLineComment[]
+  renderComment?: DiffProps['renderComment']
   byKey: ReadonlyMap<string, readonly DiffLineComment[]>
   editing: LineCommentEditing | null
   selection: LineSelection | null
@@ -285,7 +287,8 @@ export function LineCommentThread({ anchors }: { anchors: readonly (DiffLineAnch
       <div className="sticky left-0 flex w-full max-w-2xl flex-col gap-2 px-3 md:pl-24">
         {comments.map((comment) =>
           // The comment being edited is swapped for its editor, in place.
-          comment.id === editingId && editing ?
+          api.renderComment ? <Fragment key={comment.id}>{api.renderComment(comment)}</Fragment>
+          : comment.id === editingId && editing ?
             <CommentEditor key={editing.key} editing={editing} api={api} />
           : (
             <SavedComment
