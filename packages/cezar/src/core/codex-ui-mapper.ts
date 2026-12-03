@@ -37,6 +37,7 @@ import type {
   UiToolItem,
 } from './ui-events.ts';
 import { stringifyToolPayload } from './agent-runner.ts';
+import type { CredentialPublication } from './secret-redaction.ts';
 import { toolDisplay } from './tool-display.ts';
 import { unwrapJsonErrorEnvelope } from './agent-errors.ts';
 
@@ -152,7 +153,7 @@ export function codexSessionStarted(threadId: string, state: CodexUiMapperState,
 }
 
 /** Fold one parsed JSON-RPC frame into v2 events. Never throws. */
-export function mapCodexNotification(frame: unknown, state: CodexUiMapperState, stringify = stringifyToolPayload): CodexUiMapping {
+export function mapCodexNotification(frame: unknown, state: CodexUiMapperState, publication?: CredentialPublication): CodexUiMapping {
   if (!isRecord(frame) || typeof frame.method !== 'string') return { events: [], state };
   // Server requests are answered by CodexSession, not the notification mapper.
   if (frame.id !== undefined) return { events: [], state };
@@ -171,9 +172,9 @@ export function mapCodexNotification(frame: unknown, state: CodexUiMapperState, 
     case 'turn/plan/updated':
       return mapTurnPlanUpdated(params, state);
     case 'item/started':
-      return mapItemLifecycle(params, state, 'item.started', stringify);
+      return mapItemLifecycle(params, state, 'item.started', publication);
     case 'item/updated':
-      return mapItemLifecycle(params, state, 'item.updated', stringify);
+      return mapItemLifecycle(params, state, 'item.updated', publication);
     // `contextCompaction` arrives here like any other tool item and is mapped like any
     // other tool item — a `tool`/`other` row titled "Compacted context" (`tool-display.ts`).
     // Deliberately unchanged by #955: the v2 vocabulary is a protected contract
@@ -182,7 +183,7 @@ export function mapCodexNotification(frame: unknown, state: CodexUiMapperState, 
     // instead (`codex-app-server-runner.ts`), which is additive and leaves every v2
     // consumer, and every old recording, reading exactly what it read before.
     case 'item/completed':
-      return mapItemLifecycle(params, state, 'item.completed', stringify);
+      return mapItemLifecycle(params, state, 'item.completed', publication);
     case 'item/agentMessage/delta':
       return mapDelta(params, state, 'text');
     case 'item/reasoning/textDelta':
@@ -373,7 +374,7 @@ function mapItemLifecycle(
   params: Record<string, unknown>,
   state: CodexUiMapperState,
   eventType: ItemEventType,
-  stringify: typeof stringifyToolPayload,
+  publication?: CredentialPublication,
 ): CodexUiMapping {
   const raw = isRecord(params.item) ? params.item : undefined;
   if (!raw || typeof raw.type !== 'string') return { events: [], state };
@@ -421,16 +422,16 @@ function mapItemLifecycle(
   // Internal collaboration telemetry is not a user tool. Codex emits one
   // `subAgentActivity(kind: started)` when it creates a child thread, followed
   // by `interacted` bookkeeping as control returns between threads.
-  if (type === 'subAgentActivity') return mapSubAgentActivity(raw, id, state);
+  if (type === 'subAgentActivity') return mapSubAgentActivity(raw, id, state, publication);
 
   const item =
     type === 'agentMessage'
       ? messageItem(raw, id)
       : type === 'reasoning'
         ? reasoningItem(raw, id, state)
-        : toolItem(raw, id, type, eventType, state, stringify);
+        : toolItem(raw, id, type, eventType, state, publication);
   if (type === 'collabAgentToolCall' || type === 'collabToolCall') {
-    return mapCollabToolCall(raw, id, eventType, state);
+    return mapCollabToolCall(raw, id, eventType, state, publication);
   }
   const parentItemId = collabParentItemId(params, state);
   if (parentItemId !== undefined) item.parentItemId = parentItemId;
@@ -457,10 +458,12 @@ function mapSubAgentActivity(
   raw: Record<string, unknown>,
   id: string,
   state: CodexUiMapperState,
+  publication?: CredentialPublication,
 ): CodexUiMapping {
   if (str(raw.kind) !== 'started' || state.knownItems.has(id)) return { events: [], state };
   const agentPath = str(raw.agentPath);
-  const agentName = agentPath?.split('/').filter(Boolean).at(-1)?.replaceAll('_', ' ');
+  const safePath = agentPath === undefined ? undefined : publication?.redactText(agentPath) ?? agentPath;
+  const agentName = safePath?.split('/').filter(Boolean).at(-1)?.replaceAll('_', ' ');
   const agentThreadId = str(raw.agentThreadId);
   const display = toolDisplay('Task', agentName ? { description: agentName } : undefined);
   const task: CodexCollabTask = { itemId: id, ...(agentName ? { prompt: agentName } : {}) };
@@ -485,6 +488,7 @@ function mapCollabToolCall(
   id: string,
   eventType: ItemEventType,
   state: CodexUiMapperState,
+  publication?: CredentialPublication,
 ): CodexUiMapping {
   const operation = str(raw.tool) ?? str(raw.operation);
   const receiverIds = stringArray(raw.receiverThreadIds ?? raw.receiver_thread_ids);
@@ -504,7 +508,7 @@ function mapCollabToolCall(
       ? eventType
       : status === 'running' || status === 'pending' ? 'item.updated' : 'item.completed';
     return {
-      events: [{ type: mappedType, item: collabTaskItem(task, status) }],
+      events: [{ type: mappedType, item: collabTaskItem(task, status, publication) }],
       state: { ...state, collabTasks },
     };
   }
@@ -518,13 +522,14 @@ function mapCollabToolCall(
   const status = collabStatus(raw, receiverIds, eventType);
   const mappedType: ItemEventType = status === 'running' || status === 'pending' ? 'item.updated' : 'item.completed';
   return {
-    events: [...tasks.values()].map((task) => ({ type: mappedType, item: collabTaskItem(task, status) })),
+    events: [...tasks.values()].map((task) => ({ type: mappedType, item: collabTaskItem(task, status, publication) })),
     state,
   };
 }
 
-function collabTaskItem(task: CodexCollabTask, status: ToolStatus): UiToolItem {
-  const display = toolDisplay('Task', task.prompt ? { description: task.prompt } : undefined);
+function collabTaskItem(task: CodexCollabTask, status: ToolStatus, publication?: CredentialPublication): UiToolItem {
+  const description = task.prompt !== undefined ? publication?.redactText(task.prompt) ?? task.prompt : undefined;
+  const display = toolDisplay('Task', { description });
   const input: Record<string, unknown> = {};
   if (task.prompt) input.prompt = task.prompt;
   if (task.model) input.model = task.model;
@@ -701,14 +706,14 @@ function toolItem(
   type: string,
   eventType: ItemEventType,
   state: CodexUiMapperState,
-  stringify: typeof stringifyToolPayload,
+  publication?: CredentialPublication,
 ): UiToolItem {
   const status = toolStatus(raw, eventType);
   let item: UiToolItem;
 
   switch (type) {
     case 'commandExecution': {
-      const display = toolDisplay('commandExecution', raw);
+      const display = publication?.displayTool('commandExecution', { command: raw.command }) ?? toolDisplay('commandExecution', raw);
       item = { kind: 'tool', id, name: type, toolKind: display.toolKind, title: display.title, status };
       if (raw.command !== undefined) item.input = { command: raw.command };
       // Wire output wins; else the final snapshot carries what outputDelta streamed.
@@ -722,7 +727,7 @@ function toolItem(
       break;
     }
     case 'fileChange': {
-      const display = toolDisplay('fileChange', raw);
+      const display = publication?.displayTool('fileChange', { changes: raw.changes }) ?? toolDisplay('fileChange', raw);
       item = { kind: 'tool', id, name: type, toolKind: display.toolKind, title: display.title, status };
       const artifacts = changeArtifacts(raw.changes);
       if (artifacts) {
@@ -734,7 +739,7 @@ function toolItem(
     case 'mcpToolCall': {
       const server = str(raw.server);
       const tool = str(raw.tool);
-      const display = toolDisplay('mcpToolCall', raw);
+      const display = publication?.displayTool('mcpToolCall', { server: raw.server, tool: raw.tool }) ?? toolDisplay('mcpToolCall', raw);
       item = {
         kind: 'tool',
         id,
@@ -747,18 +752,18 @@ function toolItem(
       if (raw.arguments !== undefined) item.input = raw.arguments;
       const result = raw.result;
       if (typeof result === 'string') item.output = result;
-      else if (result !== undefined) item.output = stringify(result);
+      else if (result !== undefined) item.output = stringifyToolPayload(result, publication);
       break;
     }
     case 'webSearch': {
-      const display = toolDisplay('webSearch', raw);
+      const display = publication?.displayTool('webSearch', { query: raw.query }) ?? toolDisplay('webSearch', raw);
       item = { kind: 'tool', id, name: type, toolKind: display.toolKind, title: display.title, status };
       break;
     }
     default: {
       // Unknown item types stay visible as generic tool cards (v1 parity —
       // a future codex tool must not silently vanish from the thread).
-      const display = toolDisplay(type, raw);
+      const display = publication?.displayTool(type, raw) ?? toolDisplay(type, raw);
       item = { kind: 'tool', id, name: type, toolKind: display.toolKind, title: display.title, status, input: raw };
     }
   }

@@ -886,6 +886,17 @@ describe('userInputAnswers — the ask card answer read back for requestUserInpu
     });
   });
 
+  it('maps published headers and labels back to the original Codex answer', () => {
+    const published = [
+      { ...questions[0]!, id: 'public-library', header: '[REDACTED]', options: [{ label: '[REDACTED]' }, { label: 'B' }] },
+      questions[1]!,
+    ];
+    expect(userInputAnswers(questions, '[REDACTED]: [REDACTED]\nParts: B', published)).toEqual({
+      library: { answers: ['A'] },
+      parts: { answers: ['B'] },
+    });
+  });
+
   it('passes a request for more information through as the answer', () => {
     const more = 'I need more information to answer this — please explain the context and ask again.';
     expect(userInputAnswers(questions, `Library: ${more}\nParts: A`).library).toEqual({ answers: [more] });
