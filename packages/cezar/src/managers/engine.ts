@@ -789,6 +789,7 @@ export class ManagerEngine {
         return written;
       },
       deliver: (id, input, attachments) => this.taskMessage(id, input, { attachments }),
+      deliverGoal: ({ workspaceId, goalId }, text, attachments) => this.sendGoalMessage(workspaceId, goalId, text, undefined, attachments),
       start: (id, input, attachments) => this.createTask(id, input, undefined, false, { attachments }),
       readAttachments: (id, source) => {
         const { images, forwarded } = this.forwardedUserMessage(id, source);
@@ -1441,7 +1442,7 @@ export class ManagerEngine {
     }
     if (opts.routeOnly) return null;
     const goals = opts.propose ? await this.workspaceChatGoals(id) : undefined;
-    return this.send(id, text, attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}) })
+    return this.send(id, text.trim(), attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}) })
       ? undefined
       : { error: 'manager not found', status: 404 };
   }
