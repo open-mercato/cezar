@@ -104,7 +104,8 @@ import {
   worktreeDiff,
   worktreeShortstat,
 } from '../git-worktree.ts';
-import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
+import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, fingerprintHasFailingCheck, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
+import { fetchPrBaseCiVerdict, type BaseCiVerdict } from '../server/forge/github-base-ci.ts';
 import { createDraftPr } from '../server/pr.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
@@ -937,17 +938,34 @@ export const AUTONOMOUS_NUDGE =
 interface MonitoringPrWatch {
   pr: number;
   baseline: Promise<string | null>;
+  /** The PR's base branch CI verdict as it parked (spec 2026-12-01-base-branch-ci-status). */
+  baseBaseline: Promise<BaseCiVerdict | null>;
   quietChecks: number;
   check?: object;
 }
 /** Reads a PR's watch fingerprint (`fetchPrWatchFingerprint`); `null` when it cannot tell. */
 export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | null>;
+/** Reads the CI verdict of a PR's base branch; `null` when it cannot tell. */
+export type BaseCiProbe = (repoRoot: string, pr: number) => Promise<BaseCiVerdict | null>;
+/** The wake a red→green base earns: the fix only reaches the PR through a new commit. */
+function baseGreenNudge(branch: string): string {
+  return `The base branch \`${branch}\` CI turned green since you parked (it was failing). If this pull request's failing checks were inherited from \`${branch}\`, merge the latest \`${branch}\` into this branch and push, so CI runs against the fix; re-running the old checks will not pick it up. ${MONITORING_WAKE_NUDGE}`;
+}
 /** Consecutive unchanged checks before a wake-up runs anyway (#2040): a park on a PR run may be
  *  waiting on something the fingerprint cannot see, so it still gets a turn every ~30 min at 5. */
 export const MONITORING_PR_QUIET_CHECKS = 5;
 /** A PR probe that has not answered by then reads as unavailable: with an interval configured
  *  the pending check is the park's only exit, so it must settle. */
 export const MONITORING_PR_PROBE_TIMEOUT_MS = 60_000;
+/** A PR or base probe that does not answer in time reads as "cannot tell". */
+function withProbeTimeout<T>(probe: Promise<T | null>): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), MONITORING_PR_PROBE_TIMEOUT_MS);
+    timer.unref?.();
+  });
+  return Promise.race([probe.catch(() => null), timeout]).finally(() => clearTimeout(timer));
+}
 const MONITORING_WAKE_NUDGE =
   'Re-check the downstream work you were monitoring. Continue toward the task goal; emit CEZ:MONITORING again only if it is still pending.';
 /**
@@ -1855,6 +1873,7 @@ export class RunManager {
 
   /** See the constructor option of the same name. */
   private readonly prWatchProbe: PrWatchProbe;
+  private readonly baseCiProbe: BaseCiProbe;
   private readonly hosted: () => boolean;
   private readonly parkOnAuth: boolean;
 
@@ -1887,6 +1906,8 @@ export class RunManager {
       branchNameWaitMs?: number;
       /** Reads a monitored PR's fingerprint (#2040); tests inject a fake forge. */
       prWatchProbe?: PrWatchProbe;
+      /** Reads a monitored PR's base-branch CI verdict; tests inject a fake forge. */
+      baseCiProbe?: BaseCiProbe;
       /** A hosted cockpit (`capabilities().localHandoff` false): `bypassPermissions` stays off. */
       hosted?: () => boolean;
       /** Park a rejected login for a reconnect (spec 2026-11-18-inline-account-reconnect). Off for a
@@ -1899,6 +1920,7 @@ export class RunManager {
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
     this.prWatchProbe = options.prWatchProbe ?? fetchPrWatchFingerprint;
+    this.baseCiProbe = options.baseCiProbe ?? fetchPrBaseCiVerdict;
     this.projectId = options.projectId;
     this.secrets = options.secrets ?? new SecretStore();
     this.semaphore = options.semaphore ?? new WorkspaceSemaphore();
@@ -11411,7 +11433,7 @@ export class RunManager {
   }
 
   /** The wake-up turn itself: counted against the cap, then the nudge into the parked session. */
-  private monitoringWake(runId: string, state: ActiveRun): void {
+  private monitoringWake(runId: string, state: ActiveRun, greenBase?: string): void {
     const wakeups = state.monitoringWakeups ?? 0;
     if (wakeups >= MAX_AUTO_CONTINUES) {
       this.monitoringWakeCapReached(runId, state);
@@ -11420,9 +11442,9 @@ export class RunManager {
     state.monitoringWakeups = wakeups + 1;
     this.store.appendEvent(runId, {
       type: 'note',
-      message: `automatic monitoring wake-up (${state.monitoringWakeups}/${MAX_AUTO_CONTINUES})`,
+      message: `automatic monitoring wake-up (${state.monitoringWakeups}/${MAX_AUTO_CONTINUES})${greenBase ? `: base branch ${greenBase} turned green` : ''}`,
     });
-    this.deliverMessage(runId, [{ type: 'text', text: MONITORING_WAKE_NUDGE }], false);
+    this.deliverMessage(runId, [{ type: 'text', text: greenBase ? baseGreenNudge(greenBase) : MONITORING_WAKE_NUDGE }], false);
   }
 
   /** A park on a run with a declared PR watches that PR's fingerprint (#2040), unless switched
@@ -11431,17 +11453,15 @@ export class RunManager {
     if (process.env.CEZ_MONITORING_PR_WATCH === '0') return undefined;
     const pr = this.store.getRun(runId)?.prNumber;
     if (pr === undefined) return undefined;
-    return { pr, baseline: this.probeMonitoredPr(pr), quietChecks: 0 };
+    return { pr, baseline: this.probeMonitoredPr(pr), baseBaseline: this.probeMonitoredBase(pr), quietChecks: 0 };
   }
 
   private probeMonitoredPr(pr: number): Promise<string | null> {
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), MONITORING_PR_PROBE_TIMEOUT_MS);
-      timer.unref?.();
-    });
-    const probe = this.prWatchProbe(this.repoRoot, pr).catch(() => null);
-    return Promise.race([probe, timeout]).finally(() => clearTimeout(timer));
+    return withProbeTimeout(this.prWatchProbe(this.repoRoot, pr));
+  }
+
+  private probeMonitoredBase(pr: number): Promise<BaseCiVerdict | null> {
+    return withProbeTimeout(this.baseCiProbe(this.repoRoot, pr));
   }
 
   /**
@@ -11452,14 +11472,25 @@ export class RunManager {
   private async checkMonitoredPr(runId: string, state: ActiveRun, watch: MonitoringPrWatch): Promise<void> {
     const check = {};
     watch.check = check;
-    const [before, now] = await Promise.all([
+    const [before, now, baseBefore, baseNow] = await Promise.all([
       watch.baseline,
       this.probeMonitoredPr(watch.pr),
+      watch.baseBaseline,
+      this.probeMonitoredBase(watch.pr),
     ]);
     // A message, a cancel, a hand-off or a config change while gh answered owns the run now.
     if (watch.check !== check || state.monitoringPrWatch !== watch) return;
     watch.check = undefined;
     if (!this.monitoring.has(runId) || !state.session?.open || state.cancelled) return;
+    // A red base turning green is news the PR's own fingerprint cannot carry — worth a turn only
+    // to a PR that still has a failing check to inherit the fix for.
+    if (
+      baseBefore?.state === 'failing' && baseNow?.state === 'passing' && baseBefore.branch === baseNow.branch &&
+      fingerprintHasFailingCheck(now)
+    ) {
+      this.monitoringWake(runId, state, baseNow.branch);
+      return;
+    }
     if (before === null || now === null || before !== now || watch.quietChecks >= MONITORING_PR_QUIET_CHECKS) {
       this.monitoringWake(runId, state);
       return;

@@ -34,6 +34,7 @@ import {
   putAgentFallbackPolicy,
   getConfig,
   getGithub,
+  getGithubBaseCi,
   getGithubChecks,
   getGithubSearch,
   getGithubComments,
@@ -338,6 +339,7 @@ export const queryKeys = {
   githubComments: (kind: 'issue' | 'pr', number: number) =>
     [queryScope(), 'github', 'comments', kind, number] as const,
   githubMergeState: (number: number) => [queryScope(), 'github', 'merge-state', number] as const,
+  githubBaseCi: (branch?: string) => [queryScope(), 'github', 'base-ci', branch ?? null] as const,
   get openTargets() {
     return [queryScope(), 'open-targets'] as const
   },
@@ -2489,6 +2491,21 @@ export function useGithubChecks(prNumbers: number[], enabled = true) {
     queryFn: ({ signal }) => getGithubChecks(prNumbers, { signal }),
     enabled: enabled && prNumbers.length > 0,
     staleTime: 60_000,
+  })
+}
+
+/** The base branch's CI verdict. Re-read every few minutes only while a reader is mounted and
+ *  the tab is visible; the server caches it, so many readers cost one `gh run list`. */
+export const BASE_CI_REFETCH_MS = 3 * 60_000
+export function useGithubBaseCi(branch?: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.githubBaseCi(branch),
+    queryFn: ({ signal }) => getGithubBaseCi({ branch }, { signal }),
+    enabled,
+    retry: false,
+    staleTime: 60_000,
+    refetchInterval: enabled ? BASE_CI_REFETCH_MS : false,
+    refetchIntervalInBackground: false,
   })
 }
 

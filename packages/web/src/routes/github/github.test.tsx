@@ -212,6 +212,10 @@ function stubFetch(
       if (method === 'GET' && path.startsWith('/api/v1/github/checks')) {
         return jsonResponse({ available: true, checks: {} })
       }
+      // The base branch's CI verdict defaults to unavailable, so the header pill stays silent.
+      if (method === 'GET' && path.startsWith('/api/v1/github/base-ci')) {
+        return jsonResponse({ available: false, reason: 'not stubbed' })
+      }
       // Cross-state search (#730) defaults to "searched, found nothing" — a test overrides the
       // exact `GET /api/v1/github/search?…` key to serve hits. Without this default an unstubbed
       // search would fall through to `{}` and read as an unavailable payload.
@@ -1145,6 +1149,79 @@ describe('the GitHub detail pane', () => {
     expect(note?.textContent).toContain('per-check detail is not')
     expect(note?.textContent).toContain('Resource not accessible by personal access token')
     expect(box.textContent).not.toContain('No checks configured')
+  })
+
+  // spec 2026-12-01-base-branch-ci-status — a red check that is red on the base too is inherited.
+  it('marks failing checks that also fail on the base branch, and shows the base pill', async () => {
+    const baseCi = {
+      available: true,
+      baseCi: {
+        branch: 'main',
+        state: 'failing',
+        checkedAt: '2026-12-01T10:00:00Z',
+        workflows: [{
+          name: 'CI', state: 'failing', runUrl: 'https://github.com/acme/demo/actions/runs/9', headSha: 'f'.repeat(40),
+          completedAt: '2026-12-01T09:00:00Z', failingSince: '2026-11-30T18:29:00Z', running: false,
+          failedJobs: ['integration (6/15)'],
+        }],
+      },
+    }
+    const sent = stubFetch({
+      'GET /api/v1/github/base-ci': () => jsonResponse(baseCi),
+      'GET /api/v1/github/base-ci?branch=main': () => jsonResponse(baseCi),
+      'GET /api/v1/github/prs/137/merge-state': () => jsonResponse({
+        available: true,
+        mergeState: {
+          number: 137, title: PR_137.title, url: PR_137.url, state: 'open', isDraft: false,
+          headRef: 'feat/sse', baseRef: 'main', headSha: '0123456789abcdef0123456789abcdef01234567',
+          mergeable: 'mergeable', reviewDecision: 'approved',
+          checks: [
+            { name: 'integration (6/15)', state: 'failing', required: true },
+            { name: 'lint', state: 'failing', required: true },
+            { name: 'unit', state: 'passing', required: true },
+          ],
+          checksTier: 'detailed', methods: ['squash'], defaultMethod: 'squash', eligibility: 'blocked',
+          blockers: [], canMerge: false, canOverride: false,
+        },
+      }),
+    })
+    renderAt('/github/prs/137')
+
+    const row = await waitFor(() => {
+      const found = document.querySelector('[data-slot="gh-merge-base-ci"]')
+      if (!found) throw new Error('base-ci row not rendered')
+      return found
+    })
+    expect(row.textContent).toContain('1 of 2 failing checks also fail on main')
+    const tags = [...document.querySelectorAll('[data-slot="gh-merge-check-inherited"]')]
+    expect(tags.map((tag) => tag.closest('li')?.textContent)).toEqual([expect.stringContaining('integration (6/15)')])
+    expect(sent.some((request) => request.path === '/api/v1/github/base-ci?branch=main')).toBe(true)
+    const pill = await waitFor(() => {
+      const found = document.querySelector('[data-slot="gh-base-ci"]')
+      if (!found) throw new Error('pill not rendered')
+      return found
+    })
+    expect(pill.getAttribute('data-state')).toBe('failing')
+  })
+
+  it('never asks for the base verdict while every check passes', async () => {
+    const sent = stubFetch({
+      'GET /api/v1/github/prs/137/merge-state': () => jsonResponse({
+        available: true,
+        mergeState: {
+          number: 137, title: PR_137.title, url: PR_137.url, state: 'open', isDraft: false,
+          headRef: 'feat/sse', baseRef: 'main', headSha: '0123456789abcdef0123456789abcdef01234567',
+          mergeable: 'mergeable', reviewDecision: 'approved',
+          checks: [{ name: 'unit', state: 'passing', required: true }],
+          checksTier: 'detailed', methods: ['squash'], defaultMethod: 'squash', eligibility: 'ready',
+          blockers: [], canMerge: true, canOverride: false,
+        },
+      }),
+    })
+    renderAt('/github/prs/137')
+    await waitFor(() => expect(document.querySelector('[data-slot="gh-merge-box"]')).toBeTruthy())
+    expect(sent.some((request) => request.path.startsWith('/api/v1/github/base-ci?branch='))).toBe(false)
+    expect(document.querySelector('[data-slot="gh-merge-base-ci"]')).toBeNull()
   })
 
   it('does not pass an unreadable check tier off as "no checks configured"', async () => {

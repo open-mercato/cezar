@@ -110,6 +110,7 @@ import type {
   GithubMergeMethod,
   GithubMergeResponse,
   GithubPrMergeStateResponse,
+  GithubBaseCiResponse,
   GithubPrChangesData,
   GroupResponse,
   HealthResponse,
@@ -1331,6 +1332,24 @@ export async function getGithubComments(
       init(opts),
     ),
     `/github/comments/${kind}/${number}`,
+  )
+}
+
+/** The base branch's CI verdict (spec 2026-12-01-base-branch-ci-status); `branch` defaults to
+ *  the repo's default branch on the server. */
+export async function getGithubBaseCi(
+  params: { branch?: string; refresh?: boolean } = {},
+  opts?: ReadOptions,
+): Promise<GithubBaseCiResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github['base-ci'].$get(
+      {
+        param: { projectId: queryScope() },
+        query: { branch: params.branch, refresh: params.refresh ? '1' : undefined },
+      },
+      init(opts),
+    ),
+    '/github/base-ci',
   )
 }
 

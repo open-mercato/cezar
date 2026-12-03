@@ -374,6 +374,43 @@ export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available'
 export type GithubPrMergeStateResponse = z.infer<typeof githubPrMergeStateResponseSchema>;
 
 /**
+ * One workflow's verdict on the base branch: its newest DECISIVE push run (success or failure).
+ * Cancelled, skipped and in-progress runs never decide, so a branch whose CI cancels on every push
+ * still reads (spec 2026-12-01-base-branch-ci-status).
+ */
+export const githubBaseCiWorkflowSchema = z.object({
+  name: z.string(),
+  state: z.enum(['passing', 'failing']),
+  runUrl: z.string(),
+  headSha: z.string(),
+  /** When the deciding run last updated (finished). */
+  completedAt: z.string(),
+  /** The oldest run of the current failure streak — "red since". Only on `failing`. */
+  failingSince: z.string().optional(),
+  /** A newer push run of this workflow is queued or running. */
+  running: z.boolean(),
+  /** Failed job names of the deciding run; absent when they could not be read. */
+  failedJobs: z.array(z.string()).optional(),
+});
+export type GithubBaseCiWorkflow = z.infer<typeof githubBaseCiWorkflowSchema>;
+
+export const githubBaseCiSchema = z.object({
+  branch: z.string(),
+  /** `failing` when any workflow's verdict fails; `unknown` when no workflow has a verdict. */
+  state: z.enum(['passing', 'failing', 'unknown']),
+  workflows: z.array(githubBaseCiWorkflowSchema),
+  checkedAt: z.string(),
+});
+export type GithubBaseCi = z.infer<typeof githubBaseCiSchema>;
+
+/** `GET /api/v1/github/base-ci` — 200 either way; the reason is the degrade. */
+export const githubBaseCiResponseSchema = z.discriminatedUnion('available', [
+  z.object({ available: z.literal(true), baseCi: githubBaseCiSchema }),
+  z.object({ available: z.literal(false), reason: z.string() }),
+]);
+export type GithubBaseCiResponse = z.infer<typeof githubBaseCiResponseSchema>;
+
+/**
  * `POST /api/v1/github/prs/:number/merge` — the 200 branch only. Every refusal (403/404/409/502)
  * is an `ApiError`, so `merged` is pinned to `true` here rather than a boolean to re-check.
  */

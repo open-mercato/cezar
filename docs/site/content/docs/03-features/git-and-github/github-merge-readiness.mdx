@@ -23,3 +23,11 @@ GitHub → PR → Conversation → merge panel
 3. Use Refresh to read the requirements again.
 
 > **Good to know**: If the token cannot read checks, Cezar shows their state as unknown. It does not treat missing access as absent CI or permission to merge.
+
+## Failures inherited from the base branch
+
+When a check fails, the panel also reads the CI of the branch the PR targets. A failing check that fails on that branch too is tagged **also failing on main**, and a line says how many of the failures are inherited. Once the base branch is green, merge it into the PR branch and push; re-running the old checks does not pick up the fix.
+
+The GitHub tab's header shows the default branch's CI as a pill: green, or red since a given time. It reads the newest push run that finished. Cancelled and still-running runs are skipped, so a branch whose CI is cancelled by every new push still has a verdict.
+
+> **Good to know**: A task waiting on its PR with `CEZ:MONITORING` wakes on its own when its base branch turns from failing to passing. See [Monitoring wake-ups](/docs/features/settings-and-projects/monitor-wake).

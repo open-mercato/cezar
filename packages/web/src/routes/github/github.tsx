@@ -25,7 +25,7 @@ import { Virtualizer } from 'virtua'
 import { Link, Navigate } from '@/lib/project-router'
 
 import { getGithub, getGithubComments, getGithubPrChanges, getGithubPrMergeState, mergeGithubPr, putUiState } from '@/api/client'
-import { queryKeys, useGithubInfinite, useGithubChecks, useGithubComments, useGithubPrChanges, useGithubSearch, useHealth, useSkills, useUiState, useWorkflows } from '@/api/queries'
+import { queryKeys, useGithubBaseCi, useGithubInfinite, useGithubChecks, useGithubComments, useGithubPrChanges, useGithubSearch, useHealth, useSkills, useUiState, useWorkflows } from '@/api/queries'
 import type {
   GithubComment,
   GithubItem,
@@ -75,6 +75,7 @@ import {
   sortGithubItems,
   type GithubSort,
 } from './github-filter'
+import { BaseCiPill, inheritedFailures } from './base-ci'
 import { GithubLoading } from './github-loading'
 import { IssueOwnership } from './issue-ownership'
 import { HandToAgent } from './hand-to-agent'
@@ -577,6 +578,7 @@ export function GithubRoute({
                 {gh.repo}
               </span>
             ) : null}
+            <BaseCiPill />
             {automationsAvailable ? (
               <Link
                 to="/automations/new"
@@ -1165,6 +1167,12 @@ function GithubMergeBox({ number }: { number: number }) {
     retry: false,
   })
   const state = mergeState.data?.available ? mergeState.data.mergeState : null
+  // Is a red check this PR's own, or inherited from a red base? (spec 2026-12-01-base-branch-ci-status)
+  const anyFailing = state?.state === 'open' && state.checks.some((check) => check.state === 'failing')
+  const baseCiQuery = useGithubBaseCi(state?.baseRef, anyFailing)
+  const baseCi = anyFailing && baseCiQuery.data?.available ? baseCiQuery.data.baseCi : null
+  const inherited = state ? inheritedFailures(state.checks, baseCi) : new Set<string>()
+  const failingCount = state?.checks.filter((check) => check.state === 'failing').length ?? 0
   const [method, setMethod] = useState<GithubMergeMethod | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [overrideRules, setOverrideRules] = useState(false)
@@ -1269,6 +1277,11 @@ function GithubMergeBox({ number }: { number: number }) {
                 <span className="flex min-w-0 items-center gap-2">
                   <MergeRequirementIcon state={check.state} />
                   <span>{check.name} · {check.state}{check.required === true ? ' · required' : check.required === null ? ' · requiredness unknown' : ''}</span>
+                  {inherited.has(check.name) ? (
+                    <span data-slot="gh-merge-check-inherited" className="shrink-0 rounded-full bg-muted px-1.5 text-micro text-muted-foreground">
+                      also failing on {state.baseRef}
+                    </span>
+                  ) : null}
                 </span>
                 {check.url && isHttpUrl(check.url) ? <a href={check.url} target="_blank" rel="noopener noreferrer" className="text-muted-foreground underline">details</a> : null}
               </li>
@@ -1285,6 +1298,22 @@ function GithubMergeBox({ number }: { number: number }) {
                     ? 'Only the rolled-up check state is readable here — per-check detail is not.'
                     : 'This token cannot read the checks on this pull request.'}
                   {state.checksReason ? <span className="mt-0.5 block break-words text-soft-foreground">{state.checksReason}</span> : null}
+                </span>
+              </li>
+            ) : null}
+            {baseCi ? (
+              <li data-slot="gh-merge-base-ci" data-state={baseCi.state} className="flex items-start gap-2">
+                <MergeRequirementIcon state={baseCi.state} />
+                <span className="min-w-0">
+                  {baseCi.state === 'failing'
+                    ? inherited.size > 0
+                      ? `${inherited.size} of ${failingCount} failing checks also fail on ${baseCi.branch}. Once ${baseCi.branch} is green, merge it in and push.`
+                      : baseCi.workflows.some((w) => w.failedJobs)
+                        ? `${baseCi.branch} is failing too, but on other checks.`
+                        : `${baseCi.branch} is failing too; its failed jobs could not be read to compare.`
+                    : baseCi.state === 'passing'
+                      ? `${baseCi.branch} is passing. If these failures came from it, merge ${baseCi.branch} in and push; a re-run alone will not pick up the fix.`
+                      : `${baseCi.branch} has no finished CI run to compare with.`}
                 </span>
               </li>
             ) : null}
