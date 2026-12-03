@@ -19,6 +19,8 @@ yesterday.setDate(yesterday.getDate() - 1)
 const at = today.toISOString()
 const before = yesterday.toISOString()
 const params = new URLSearchParams(location.search)
+const checklistFixture = params.get('checklist')
+const emptyChecklist = checklistFixture === 'empty'
 const reorder = params.has('reorder')
 const removal = params.has('removal') || sessionStorage.getItem('checklist-removal-fixture') === 'on'
 if (removal) sessionStorage.setItem('checklist-removal-fixture', 'on')
@@ -36,22 +38,25 @@ const task = (runId: string, title: string, prNumber: number, lastActivityAt: st
   status: 'done', taskState: 'done', workflow: 'quick-task', createdAt: before, linkedAt: before, lastActivityAt,
   viaItem: true, items: [{ id: 'rollback', title: 'Verify rollback' }],
 })
-const tasks = [task('fix', 'Guard the rollout', 41, before), task('check', 'Check the rollout', 42, at)]
+const tasks = emptyChecklist ? [] : [task('fix', 'Guard the rollout', 41, before), task('check', 'Check the rollout', 42, at)]
 let goal: GoalSummary = {
   id: 'checkout', managerId: manager.id, title: 'Ship checkout',
   kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
   taskCount: tasks.length, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
   effectiveMergeProposals: 'card', createdAt: before, updatedAt: at,
-  checklist: { mine: [
-    { id: 'legacy', title: 'Legacy checklist entry', done: true, doneBy: 'user', addedAt: at },
-    { id: 'notes', title: 'Write rollout notes', done: true, fixedIn: { at: before } },
-    { id: 'rollback', title: 'Verify rollback', done: true, doneBy: 'landed', doneAt: at, task: ref('fix') },
-    { id: 'open', title: reorder ? 'Read the onboarding guide' : 'Review onboarding', done: false, ...(reorder ? { task: ref('check') } : {}) },
-    ...(reorder ? [
-      { id: 'copy', title: 'Check the confirmation copy', done: false },
-      { id: 'empty', title: 'Try the empty cart', done: false },
-    ] : []),
-  ] },
+  checklist: emptyChecklist ? {} : {
+    mine: [
+      { id: 'legacy', title: 'Legacy checklist entry', done: true, doneBy: 'user', addedAt: at },
+      { id: 'notes', title: 'Write rollout notes', done: true, fixedIn: { at: before } },
+      { id: 'rollback', title: 'Verify rollback', done: true, doneBy: 'landed', doneAt: at, task: ref('fix') },
+      { id: 'open', title: reorder ? 'Read the onboarding guide' : 'Review onboarding', done: false, ...(reorder ? { task: ref('check') } : {}) },
+      ...(reorder ? [
+        { id: 'copy', title: 'Check the confirmation copy', done: false },
+        { id: 'empty', title: 'Try the empty cart', done: false },
+      ] : []),
+    ],
+    ...(checklistFixture === 'populated' ? { gaps: [{ id: 'tax', title: 'Verify tax calculations' }] } : {}),
+  },
   ...(removal ? { checklistRemovals: fixtureRemovals() } : {}),
   ...(reorder ? { itemWork: { copy: { state: 'working' }, empty: { state: 'waiting' } } } : {}),
 }

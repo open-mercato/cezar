@@ -10,7 +10,6 @@ import { decideManagerAction, managerKeys } from '@/api/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 
 import {
-  addGoalChecklistItem,
   decideGoalCompletion,
   goalQueryKeys,
   linkTaskToGoal,
@@ -24,7 +23,6 @@ import {
   useGoalDetail as useGoalDetailQuery,
   useGoalMessages as useGoalMessagesQuery,
   useGoals,
-  type AddGoalChecklistItemInput,
   type UpdateGoalInput,
 } from '@/api/goals'
 
@@ -98,11 +96,6 @@ function useGoalWrite<I, O = unknown>(managerId: string, goalId: string, fn: (in
       client.invalidateQueries({ queryKey: goalQueryKeys.list(managerId), exact: true }),
     ]),
   })
-}
-
-export function useGoalChecklistItems(managerId: string, goalId: string) {
-  const add = useGoalWrite<AddGoalChecklistItemInput>(managerId, goalId, (input) => addGoalChecklistItem(managerId, goalId, input))
-  return { add }
 }
 
 export function useReorderGoalChecklist(managerId: string, goalId: string) {

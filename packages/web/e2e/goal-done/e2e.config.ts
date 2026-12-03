@@ -14,7 +14,7 @@ const app = {
 }
 
 export default {
-  tests: ['done.e2e.ts', 'reorder.e2e.ts', 'removal.e2e.ts'],
+  tests: ['done.e2e.ts', 'reorder.e2e.ts', 'removal.e2e.ts', 'add-controls.e2e.ts'],
   timeout: 30000,
   targets: [
     { name: 'desktop', engine: web({ viewport: { width: 1440, height: 900 } }), app },
