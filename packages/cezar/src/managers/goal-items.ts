@@ -27,8 +27,9 @@ export function automaticChecklistItemTitle(
   if (number === undefined && supplied) return supplied;
   if (item.task) {
     const { projectId, runId } = item.task;
-    const run = runs.get(projectId)?.get(runId);
-    const pr = run && goalItemRunPrs(run, context?.get(projectId)).find((candidate) => number === undefined || candidate.number === number);
+    const projectRuns = runs.get(projectId);
+    const run = projectRuns?.get(runId);
+    const pr = run && goalItemRunPrs(run, context?.get(projectId), projectRuns).find((candidate) => number === undefined || candidate.number === number);
     return goalChecklistTitle([pr?.title, run && taskChecklistOutcome(run, number ?? pr?.number), supplied, goal.title], number);
   }
   if (number === undefined) return goalChecklistTitle([goal.title]);
@@ -46,15 +47,15 @@ export function automaticChecklistItemTitle(
 }
 
 /** A dispatched child with no PR of its own: its work lands through its parent's branch. */
-export function landsThroughParent(run: RunRecord, source?: GoalProjectPrs): boolean {
-  return Boolean(run.dispatch?.parentRunId) && !ownedGoalPrs(run, source).length;
+function landsThroughParent(run: RunRecord, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>): boolean {
+  return Boolean(run.dispatch?.parentRunId) && !ownedGoalPrs(run, source, runs).length;
 }
 
 /** The pull requests an item's work lands in: the task's own, else the nearest dispatch ancestor's. */
 function landingPrs(projectId: string, run: RunRecord, runs: ReadonlyMap<string, RunRecord> | undefined, context?: GoalPrContext): GoalItemWork['prs'] {
   let current: RunRecord | undefined = run;
   for (let depth = 0; current && depth < 8; depth += 1) {
-    const prs = goalItemRunPrs(current, context?.get(projectId));
+    const prs = goalItemRunPrs(current, context?.get(projectId), runs);
     if (prs.length) {
       return prs.filter((pr) => pr.status !== 'closed').slice(0, 8)
         .map(({ number, url }) => ({ projectId, number, ...(url ? { url } : {}) }));
@@ -117,13 +118,14 @@ export function itemWorkOf(
   context?: GoalPrContext,
   childrenOf: (projectId: string) => ReadonlyMap<string, RunRecord[]> = (projectId) => childIndex(runsByProject.get(projectId) ?? new Map()),
 ): GoalItemWork {
-  const run = item.task ? runsByProject.get(item.task.projectId)?.get(item.task.runId) : undefined;
+  const runs = item.task && runsByProject.get(item.task.projectId);
+  const run = item.task && runs?.get(item.task.runId);
   const base: GoalItemWork = { state: 'none' };
   const source = item.task && context?.get(item.task.projectId);
   const taskState = run ? goalRunTaskState(run, goalTaskPr(run, source)) : 'done';
   if (run && item.task) {
     base.worker = { projectId: item.task.projectId, runId: run.id, title: run.titleSummary ?? run.title, taskState };
-    const prs = landingPrs(item.task.projectId, run, runsByProject.get(item.task.projectId), context);
+    const prs = landingPrs(item.task.projectId, run, runs, context);
     if (prs) base.prs = prs;
     const children = dispatchedChildren(item.task.projectId, run.id, childrenOf(item.task.projectId));
     if (children.length > 0) base.children = children;
@@ -141,8 +143,9 @@ export function itemWorkOf(
     case 'failed':
       return { ...base, state: 'failed' };
     case 'done': {
-      const owned = ownedGoalPrs(run, source)[0];
-      return { ...base, state: landsThroughParent(run, source) || (owned && owned.status !== 'merged') ? 'finished' : 'done' };
+      const owned = ownedGoalPrs(run, source, runs)[0];
+      const finished = owned ? owned.status !== 'merged' : Boolean(run.dispatch?.parentRunId);
+      return { ...base, state: finished ? 'finished' : 'done' };
     }
     default:
       return base;
@@ -188,7 +191,7 @@ export async function childLandedInParent(
   git: GitRunner = runGit,
   now = Date.now(),
 ): Promise<{ landed: boolean; sha?: string }> {
-  if (!BRANCH_RE.test(child) || !BRANCH_RE.test(parent) || child.startsWith('-') || parent.startsWith('-')) return { landed: false };
+  if (child === parent || !BRANCH_RE.test(child) || !BRANCH_RE.test(parent) || child.startsWith('-') || parent.startsWith('-')) return { landed: false };
   const key = `${cwd}\0${child}\0${parent}`;
   const hit = checked.get(key);
   if (hit && now - hit.at < CHECK_TTL_MS) return hit;
@@ -197,21 +200,28 @@ export async function childLandedInParent(
     if (checked.size > 500) checked.delete(checked.keys().next().value!);
     return result;
   };
-  const tip = await git(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${child}^{commit}`]);
+  const childRef = `refs/heads/${child}`;
+  const parentRef = `refs/heads/${parent}`;
+  const tip = await git(cwd, ['rev-parse', '--verify', '--quiet', `${childRef}^{commit}`]);
   if (!tip.ok || !tip.stdout.trim()) return remember({ landed: false });
   const childTip = tip.stdout.trim();
-  const ancestor = await git(cwd, ['merge-base', '--is-ancestor', childTip, `refs/heads/${parent}`]);
+  const reflog = await git(cwd, ['reflog', 'show', '--format=%H%x09%gs', childRef]);
+  const oldest = reflog.ok ? reflog.stdout.trimEnd().split('\n').at(-1) : undefined;
+  const [oldestSha, oldestAction] = oldest?.split('\t', 2) ?? [];
+  // An expired reflog can omit creation, so only use an actual creation entry
+  // to exclude old patches.
+  const fork = oldestAction?.startsWith('branch: Created from ') ? oldestSha : undefined;
+  if (fork === childTip) return remember({ landed: false });
+  const ancestor = await git(cwd, ['merge-base', '--is-ancestor', childTip, parentRef]);
   if (ancestor.ok) {
-    // A child that committed nothing still sits on its fork point, which every parent contains.
-    const created = await git(cwd, ['reflog', 'show', '--format=%H', `refs/heads/${child}`]);
-    const forkPoint = created.ok ? created.stdout.trim().split('\n').at(-1)?.trim() : undefined;
-    if (forkPoint && forkPoint === childTip) return remember({ landed: false });
-    const merges = await git(cwd, ['rev-list', '--merges', '--ancestry-path', '--reverse', `${childTip}..refs/heads/${parent}`]);
+    // A branch with no new commits still points at its fork.
+    if (oldestSha === childTip) return remember({ landed: false });
+    const merges = await git(cwd, ['rev-list', '--merges', '--ancestry-path', '--reverse', `${childTip}..${parentRef}`]);
     const mergeSha = merges.ok ? merges.stdout.split('\n')[0]?.trim() : '';
     return remember({ landed: true, sha: mergeSha || childTip });
   }
-  // Cherry-picked: `git cherry` marks every child commit already upstream with `-`.
-  const cherry = await git(cwd, ['cherry', `refs/heads/${parent}`, childTip]);
+  // A divergent fork can have its own unmerged patches. Count only commits made by the child.
+  const cherry = await git(cwd, ['cherry', parentRef, childTip, ...(fork ? [fork] : [])]);
   const lines = cherry.ok ? cherry.stdout.split('\n').filter(Boolean) : [];
   if (lines.length > 0 && lines.every((line) => line.startsWith('-'))) return remember({ landed: true });
   return remember({ landed: false });
@@ -239,7 +249,7 @@ export async function detectFixedItems(
     const runs = runsByProject.get(item.task.projectId);
     const run = runs?.get(item.task.runId);
     const source = context?.get(item.task.projectId);
-    if (!run || !landsThroughParent(run, source)) continue;
+    if (!run || !landsThroughParent(run, source, runs)) continue;
     const branch = goalRunBranch(run, source);
     if (!branch || deriveTaskState(run) !== 'done') continue;
     const parent = run.dispatch?.parentRunId ? runs?.get(run.dispatch.parentRunId) : undefined;

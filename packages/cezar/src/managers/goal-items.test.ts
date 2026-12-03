@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { goalItemWorkSchema, type Goal, type GoalChecklistUserItem } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { childLandedInParent, clearChildLandedCache, detectFixedItems, itemWorkOf } from './goal-items.ts';
+import type { GoalPrContext } from './goal-prs.ts';
+import { withLandedChecklist } from './routines.ts';
 
 function run(over: Partial<RunRecord> = {}): RunRecord {
   return {
@@ -96,7 +98,13 @@ describe('itemWorkOf: an item reads its own work', () => {
 
 describe('childLandedInParent against a real repository', () => {
   let repo: string;
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 5_000 }).trim();
+
+  function commitFile(name: string) {
+    writeFileSync(join(repo, name), `${name}\n`);
+    git('add', name);
+    git('commit', '-qm', name);
+  }
 
   beforeEach(() => {
     clearChildLandedCache();
@@ -151,5 +159,72 @@ describe('childLandedInParent against a real repository', () => {
     ]]);
     const found = await detectFixedItems(goal, runs, () => repo);
     expect(found).toEqual([{ itemId: 'done-child', runId: 'child', sha: git('rev-parse', 'cez/lead') }]);
+  });
+
+  it.each([
+    ['number', { prNumber: 7 }],
+    ['URL', { pullRequestUrl: 'https://github.com/o/r/pull/7' }],
+  ] as const)('ticks an integrated child that inherited its parent’s open PR %s', async (_label, inheritedRef) => {
+    git('branch', 'cez/independent', 'cez/lead');
+    git('checkout', '-q', 'cez/child');
+    commitFile('child.txt');
+    git('checkout', '-q', 'cez/independent');
+    commitFile('independent.txt');
+    git('checkout', '-q', 'cez/idle');
+    commitFile('idle.txt');
+    git('checkout', '-q', 'cez/lead');
+    // Both integrated children are in the parent's checkout, whose goal PR is still open.
+    git('checkout', '-qb', 'integration');
+    git('merge', '-q', '--no-ff', '-m', 'merge child', 'cez/child');
+    const merge = git('rev-parse', 'HEAD');
+    git('merge', '-q', '--no-ff', '-m', 'merge independent', 'cez/independent');
+    const pr = { number: 7, url: 'https://github.com/o/r/pull/7', status: 'open', checkedAt: 1, updatedAt: lead.createdAt } as const;
+    const ownPr = { ...pr, number: 8, url: 'https://github.com/o/r/pull/8' };
+    const leadRun = run({ id: 'lead', status: 'done', branch: 'cez/lead', worktreePath: repo, pullRequestUrl: pr.url });
+    const integrated = child('child', { status: 'done', ...inheritedRef });
+    const independent = child('independent', { status: 'done', pullRequestUrl: ownPr.url });
+    const idle = child('idle', { status: 'done', ...inheritedRef });
+    const runs = new Map([['p1', new Map([leadRun, integrated, independent, idle].map((r) => [r.id, r]))]]);
+    // The inherited reference still has to work when the child's head lookup is unavailable.
+    const context: GoalPrContext = new Map([['p1', {
+      root: repo,
+      branches: new Map([[repo, 'integration']]),
+      prs: new Map([['integration', [pr]], ['cez/independent', [ownPr]]]),
+      byNumber: new Map([[pr.number, pr], [ownPr.number, ownPr]]),
+    }]]);
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: lead.createdAt, updatedAt: lead.createdAt,
+      checklist: { mine: [
+        item('integrated', integrated.id), item('independent', independent.id),
+        item('unintegrated', idle.id), item('merge-goal-pr', leadRun.id),
+      ] },
+    } satisfies Goal;
+    const fixes = await detectFixedItems(goal, runs, () => repo, undefined, context);
+    expect(fixes).toEqual([{ itemId: 'integrated', runId: integrated.id, sha: merge }]);
+    // Mirror the detail route applying the detected evidence before projecting the checklist.
+    const fixed = new Map(fixes.map((fix) => [fix.itemId, fix.sha]));
+    const at = '2026-12-01T12:00:00.000Z';
+    const stamped = { ...goal, checklist: { mine: goal.checklist.mine.map((entry) => (
+      fixed.has(entry.id) ? { ...entry, fixedIn: { sha: fixed.get(entry.id), at } } : entry
+    )) } };
+    const mine = withLandedChecklist(stamped, runs, context).checklist?.mine;
+    expect(mine?.map(({ id, done, doneBy }) => [id, done, doneBy])).toEqual([
+      ['integrated', true, 'landed'], ['independent', false, undefined],
+      ['unintegrated', false, undefined], ['merge-goal-pr', false, undefined],
+    ]);
+  });
+
+  it('only considers the child’s own patches when the fork history diverged', async () => {
+    git('checkout', '-qb', 'prior-fork', 'main');
+    commitFile('prior.txt');
+    git('checkout', '-qb', 'dispatched');
+    commitFile('child.txt');
+    const childTip = git('rev-parse', 'HEAD');
+    git('checkout', '-q', 'cez/lead');
+    commitFile('parent.txt');
+    git('cherry-pick', childTip);
+    expect(await childLandedInParent(repo, 'dispatched', 'cez/lead')).toEqual({ landed: true });
+    expect(await childLandedInParent(repo, 'prior-fork', 'cez/lead')).toEqual({ landed: false });
   });
 });
