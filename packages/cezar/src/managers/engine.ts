@@ -1207,7 +1207,7 @@ export class ManagerEngine {
       ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
       ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
       ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
-      ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode } : {}),
+      ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode, notify: input.notifyMode !== 'off' } : {}),
       cronMinutes: input.cronMinutes ?? MANAGER_DEFAULT_CRON_MINUTES,
       jobs: [],
       createdAt: at,

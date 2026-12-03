@@ -34,6 +34,19 @@ describe('watchPrompt and the manager goal', () => {
 });
 
 describe('managerSystemPrompt and the manager goal', () => {
+  it('uses explicit workspace preferences and retains the approval rules', () => {
+    const ask = managerSystemPrompt({ ...manager(GOAL), autonomy: 'ask', notifyMode: 'off' }, []);
+    expect(ask).toContain('Ask and wait for the user’s approval before starting or continuing tasks.');
+    expect(ask).toContain('The user turned system notifications off for you.');
+    const all = managerSystemPrompt({ ...manager(GOAL), autonomy: 'all', notifyMode: 'everything' }, []);
+    expect(all).toContain('as far as the project access and approval rules below allow.');
+    expect(all).toContain('Mark each substantive update, including routine progress.');
+    expect(all).toContain('A merge, an enabled automation or a new job only happens when the user approves');
+    const legacy = managerSystemPrompt(manager(''), []);
+    expect(legacy).not.toContain('Autonomy:');
+    expect(legacy).toContain('Routine progress, and anything they can read later, stays unmarked.');
+  });
+
   it('routes agent changes and retries in place to the agent selection commands', () => {
     const prompt = managerSystemPrompt(manager(''), []);
     expect(prompt).toContain('use `cez-manager task switch`. Do not cancel and recreate it.');

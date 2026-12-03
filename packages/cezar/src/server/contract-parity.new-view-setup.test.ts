@@ -13,6 +13,7 @@ import type {
   sortStateResponseSchema,
   applySetupInputSchema,
   setupBranchesResponseSchema,
+  setupFreshQuerySchema,
   setupPlanResponseSchema,
   setupResultResponseSchema,
 } from '@open-mercato/cezar-contract';
@@ -35,6 +36,7 @@ describe('src/contract/new-view-setup.ts matches the new view setup routes exact
     Assert<Mutual<z.infer<typeof setupPlanResponseSchema>, InferResponseType<Setup['$get'], 200>>>,
     Assert<Mutual<Result, InferResponseType<Setup['apply']['$post'], 200>>>,
     Assert<Mutual<Result, InferResponseType<Setup['fresh']['$post'], 200>>>,
+    Assert<Mutual<z.input<typeof setupFreshQuerySchema>, NonNullable<InferRequestType<Setup['fresh']['$post']>['query']>>>,
     Assert<Mutual<Result, InferResponseType<Setup['undo']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof setupBranchesResponseSchema>, InferResponseType<Setup['branches'][':projectId']['$get'], 200>>>,
     Assert<Mutual<z.input<typeof applySetupInputSchema>, Body<InferRequestType<Setup['apply']['$post']>>>>,

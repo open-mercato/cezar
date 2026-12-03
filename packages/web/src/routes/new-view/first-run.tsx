@@ -6,6 +6,7 @@ import { useGithubOwners, useProviderStatus, useWorkspaceUiState } from '@/api/q
 import { hasSignedInAgent } from '@/lib/onboarding'
 
 import { goalPath, NEW_VIEW_HOME, workspacePath } from './paths'
+import { useWorkspaces } from './new-view-sidebar'
 import { AgentStep } from './onboarding/agent-step'
 import { BackButton, OnboardingScreen, Spinner, StepRail, type RailStep } from './onboarding/frame'
 import { GithubStep } from './onboarding/github-step'
@@ -40,6 +41,7 @@ export function NewViewFirstRun({ note }: { note?: string | undefined }) {
   const [params, setParams] = useSearchParams()
   const providers = useProviderStatus()
   const owners = useGithubOwners()
+  const { workspaces } = useWorkspaces()
   const agentSkipped = useWorkspaceUiState().data?.onboarding?.agentCheckSkipped === true
   const [result, setResult] = useState<FirstRunResult | null>(null)
   const [goalSeen, setGoalSeen] = useState(false)
@@ -109,18 +111,19 @@ export function NewViewFirstRun({ note }: { note?: string | undefined }) {
           }}
         />
       ) : null}
-      {/* Kept mounted once seen, so going back to Agent or GitHub keeps the draft (text, picks, name). */}
+      {/* Keep the workspace draft when returning to the Agent or GitHub step. */}
       {step === 'goal' || goalSeen ? (
         <div hidden={step !== 'goal'}>
-        <GoalStep
-          note={note ?? stateNote}
-          onAgents={() => go('agent')}
-          onGithub={() => go('github')}
-          onDone={(made) => {
-            setResult(made)
-            go('done')
-          }}
-        />
+          <GoalStep
+            note={note ?? stateNote}
+            onAgents={() => go('agent')}
+            onGithub={() => go('github')}
+            onCancel={workspaces.length ? () => navigate(NEW_VIEW_HOME) : undefined}
+            onDone={(made) => {
+              setResult(made)
+              go('done')
+            }}
+          />
         </div>
       ) : null}
       {step === 'done' ? (
@@ -147,7 +150,7 @@ function Finished({ result, onOpen, onWorkspace }: { result: FirstRunResult; onO
   return (
     <div data-slot="first-done" onPointerDown={() => setPaused(true)}>
       <h2>Your workspace is ready</h2>
-      <p className="lead">Your first goal has its own chat; its manager is starting on it now.</p>
+      <p className="lead">Your first goal has its own chat.</p>
       <div className="fr-done">
         <p>{tick}<span>Workspace <b>{result.workspaceName}</b></span></p>
         <p>
