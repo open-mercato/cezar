@@ -3193,17 +3193,27 @@ describe('ManagerEngine', () => {
       expect(store.get(id)?.jobs[0]?.enabled).toBe(false);
     });
 
-    it('Run now during a watch check queues behind it instead of refusing (#2616)', async () => {
+    it('a tokenless Run now during a watch or job turn is refused, so a turn that drops its token cannot pass for the user (#2616)', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
-      store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true }] }));
-      backend.scripts.push({ hold: true }, say('digest'));
+      store.update(id, (manager) => ({ ...manager, jobs: [{ id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true }, { id: 'j2', name: 'Other', prompt: 'y', everyMinutes: 1440, enabled: true }] }));
+      backend.scripts.push({ hold: true });
       engine.check(id);
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
-      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: true });
+      expect(await engine.runJob(id, 'j1')).toEqual({ status: 409, error: 'a watch check is running: try again in a moment' });
       backend.open[0]?.finish();
       await settled(engine);
+      backend.scripts.push({ hold: true });
+      expect(await engine.runJob(id, 'j1')).toEqual({ ok: true, queued: false });
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      expect(await engine.runJob(id, 'j2')).toEqual({ status: 409, error: 'another job is running: try again in a moment' });
+      backend.open[1]?.finish();
+      await settled(engine);
       expect(backend.specs.map((spec) => spec.env?.CEZ_MANAGER_TURN)).toEqual(['watch', 'job']);
+      // Outside those turns, no token is the cockpit.
+      backend.scripts.push(say('other'));
+      expect(await engine.runJob(id, 'j2')).toEqual({ ok: true, queued: false });
+      await settled(engine);
     });
 
     it('keeps a Run now through lease contention, and says so when it gives up (#2616)', async () => {

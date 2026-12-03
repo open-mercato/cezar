@@ -56,7 +56,10 @@ function childIndex(runs: ReadonlyMap<string, RunRecord>): Map<string, RunRecord
   const index = new Map<string, RunRecord[]>();
   for (const run of runs.values()) {
     const parentId = run.dispatch?.parentRunId;
-    if (parentId) index.set(parentId, [...(index.get(parentId) ?? []), run]);
+    if (!parentId) continue;
+    const siblings = index.get(parentId);
+    if (siblings) siblings.push(run);
+    else index.set(parentId, [run]);
   }
   return index;
 }

@@ -558,6 +558,8 @@ const SPLIT_TASKS_CHECKED = 5;
 const MEMORY_DURING_WATCH = 'Memory cannot change while a background check runs (it is read-only). Try again in a moment.';
 const JOB_RUN_FROM_TURN = 'a job or watch turn cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
 const TURN_ENDED = 'this manager turn has ended: a call from it no longer acts.';
+const RUN_DURING_WATCH = 'a watch check is running: try again in a moment';
+const RUN_DURING_JOB = 'another job is running: try again in a moment';
 const WATCH_REFUSAL = 'A watch check is read-only: it may ask the user to act, it may not act. Say what you would do and let the user ask for it.';
 
 const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
@@ -5212,13 +5214,14 @@ export class ManagerEngine {
    * item, so the same prompt, goal thread, report and `lastRunAt` stamp. The server decides which turn asks,
    * from the token (#2616): a job or watch turn may not, jobs triggering jobs would spend tokens unattended. A
    * paused job runs once on the user's own click and stays paused; the agent is refused, the pause being the
-   * user's. Behind a running turn, a watch check included, it queues and says so.
+   * user's. Behind a chat turn it queues and says so. While a job or watch turn runs, a tokenless call is
+   * refused too: an agent that drops its token must not pass for the user (#2616).
    */
   async runJob(id: string, jobId: string, from: { token?: string } = {}): Promise<ManagerJobRunResponse | ManagerRefusal> {
     const caller = this.callerTurn(id, from.token);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
     if (caller === 'job') return { error: JOB_RUN_FROM_TURN, status: 403 };
-    // The agent's call is a write, refused during a watch; the user's click queues behind one.
+    // The agent's call is a write, refused during a watch with the agent's wording; the user's below.
     const scope = await this.toolScope(id, undefined, caller !== undefined);
     if ('error' in scope) return scope;
     if (scope.manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
@@ -5229,6 +5232,8 @@ export class ManagerEngine {
     }
     const runtime = this.runtime(id);
     if (runtime.active?.jobId === jobId) return { error: 'this job is already running', status: 409 };
+    if (caller === undefined && runtime.active?.kind === 'watch') return { error: RUN_DURING_WATCH, status: 409 };
+    if (caller === undefined && runtime.active?.kind === 'job') return { error: RUN_DURING_JOB, status: 409 };
     const queued = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'job' }> => item.kind === 'job' && item.jobId === jobId);
     // Already due on its cadence: that run now reads as the by-hand one.
     if (queued) queued.manual = true;

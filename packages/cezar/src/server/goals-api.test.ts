@@ -17,14 +17,18 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   let goalsStore: GoalsStore;
   let automationEnabled: Record<string, boolean>;
   let app: ReturnType<typeof goalsRoutinesRoutes>;
-  const watching = new Set<string>();
+  /** Live turn tokens by kind, as the engine's `callerTurn` would map them. */
+  const turns = new Map<string, 'chat' | 'watch' | 'job'>();
 
-  const jsonReq = async (path: string, init?: { method?: string; body?: unknown }) => {
+  const jsonReq = async (path: string, init?: { method?: string; body?: unknown; token?: string }) => {
+    const headers: Record<string, string> = {
+      ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...(init?.token ? { 'x-cez-manager-turn': init.token } : {}),
+    };
     const res = await app.request(path, {
       method: init?.method ?? 'GET',
-      ...(init?.body !== undefined
-        ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(init.body) }
-        : {}),
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
@@ -87,7 +91,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         automationEnabled[key] = enabled;
         return true;
       },
-      managerWatching: (managerId) => watching.has(managerId),
+      callerTurn: (_managerId, token) => (token === undefined ? undefined : turns.get(token) ?? 'ended'),
       now: () => new Date('2026-12-01T12:00:00.000Z'),
     });
   });
@@ -230,6 +234,21 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(goalsStore.get('m1', goal.id)).not.toHaveProperty('color');
   });
 
+  it('refuses a goal PATCH carrying a watch turn\'s token and keeps the cockpit\'s (#2616)', async () => {
+    const goal = goalsStore.create('m1', { title: 'Tint me' }, '2026-12-01T10:00:00Z');
+    const path = `/workspace/managers/m1/goals/${goal.id}`;
+    turns.set('watch-token', 'watch');
+    try {
+      const refused = await jsonReq(path, { method: 'PATCH', body: { color: 'teal' }, token: 'watch-token' });
+      expect(refused.status).toBe(409);
+      expect(goalsStore.get('m1', goal.id)).not.toHaveProperty('color');
+      expect((await jsonReq(path, { method: 'PATCH', body: { color: 'teal' } })).status).toBe(200);
+      expect(goalsStore.get('m1', goal.id)?.color).toBe('teal');
+    } finally {
+      turns.clear();
+    }
+  });
+
   it('adds checklist items linked to a task and the message that raised them, ticks and removes them', async () => {
     const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
     const raised = goalsStore.appendUserMessage('m1', goal.id, 'The drafts card blocks the goal view', '2026-12-01T10:01:00Z');
@@ -250,13 +269,18 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(ticked.body.item).toMatchObject({ done: true, doneBy: 'manager' });
     expect((await jsonReq(`${base}/item-missing`, { method: 'PATCH', body: { done: true } })).status).toBe(404);
 
-    // A watch check is read-only on the server too: the engine says one runs, no client query decides (#2616 review).
-    watching.add('m1');
-    expect((await jsonReq(`${base}?turn=chat`, { method: 'POST', body: { title: 'x' } })).status).toBe(409);
-    expect((await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: false } })).status).toBe(409);
-    expect((await jsonReq(`${base}/${item.id}`, { method: 'DELETE' })).status).toBe(409);
-    watching.delete('m1');
+    // A watch turn's token is read-only on the server too; the cockpit (no token) still writes (#2616 review).
+    turns.set('watch-token', 'watch');
+    turns.set('chat-token', 'chat');
+    expect((await jsonReq(`${base}?turn=chat`, { method: 'POST', body: { title: 'x' }, token: 'watch-token' })).status).toBe(409);
+    expect((await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: false }, token: 'watch-token' })).status).toBe(409);
+    expect((await jsonReq(`${base}/${item.id}`, { method: 'DELETE', token: 'watch-token' })).status).toBe(409);
     expect(goalsStore.get('m1', goal.id)?.checklist?.mine).toEqual([expect.objectContaining({ id: item.id, done: true })]);
+    const untick = await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: false } });
+    expect(untick.status).toBe(200);
+    expect(untick.body.item).toMatchObject({ done: false });
+    expect((await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: true, by: 'manager' }, token: 'chat-token' })).status).toBe(200);
+    turns.clear();
 
     const removed = await jsonReq(`${base}/${item.id}`, { method: 'DELETE' });
     expect(removed.status).toBe(200);

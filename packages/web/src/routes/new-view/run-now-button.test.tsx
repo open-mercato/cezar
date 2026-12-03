@@ -60,7 +60,9 @@ describe('Run now button', () => {
   it.each([
     ['this job is already running', 'Already running'],
     ['A watch check is read-only: it may ask the user to act, it may not act.', 'A watch check is running · try again in a moment'],
-    ['manager inactive', 'The manager is inactive · turn it on to run this'],
+    ['a watch check is running: try again in a moment', 'A watch check is running · try again in a moment'],
+    ['another job is running: try again in a moment', 'Another job is running · try again in a moment'],
+    ['manager inactive','The manager is inactive · turn it on to run this'],
   ])('a job’s 409 (%s) is a calm inline note, not a failure', async (reason, text) => {
     render(<RunNowButton routine={job()} actions={{ runNow: vi.fn(async () => { throw new ApiError(409, reason) }) }} />)
     await act(async () => { fireEvent.click(button()) })

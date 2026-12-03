@@ -391,6 +391,7 @@ export interface RunNowView {
 export function jobRefusalText(reason: string): string {
   if (/already running/i.test(reason)) return 'Already running'
   if (/watch check/i.test(reason)) return 'A watch check is running · try again in a moment'
+  if (/another job is running/i.test(reason)) return 'Another job is running · try again in a moment'
   if (/inactive/i.test(reason)) return 'The manager is inactive · turn it on to run this'
   return reason
 }
