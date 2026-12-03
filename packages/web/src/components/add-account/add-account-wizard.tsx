@@ -12,7 +12,7 @@ import {
   useSelectAgentProfile,
   workspaceQueryKeys,
 } from '@/api/queries'
-import { agentName, failureCopy, TERMINAL_ONLY } from '@/components/reconnect/copy'
+import { agentName, codeMethod, failureCopy, TERMINAL_ONLY } from '@/components/reconnect/copy'
 import { SigningActions, SigningBody } from '@/components/reconnect/reconnect-card'
 import { RunnerMark } from '@/components/reconnect/runner-mark'
 import { NARROW_QUERY, useReconnect } from '@/components/reconnect/use-reconnect'
@@ -332,6 +332,7 @@ function SignInStep({ account, narrow, onSignedIn, onCancel }: {
             checking={recheck.isPending}
             onCheck={checkAgain}
             onRestart={() => reconnect()}
+            onUseCode={() => reconnect(codeMethod(account.provider))}
             onCancel={cancel}
           />
         ) : (
