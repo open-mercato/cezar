@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
 import { ApiError } from '@/api/client'
@@ -9,6 +9,8 @@ import { managerKeys, sendManagerMessage } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
 import { CenteredState } from '@/components/centered-state'
+import type { ComposerHandle } from '@/components/composer/composer'
+import { insertMarkdownQuote } from '@/components/composer/composer-text'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
@@ -23,6 +25,7 @@ import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manag
 import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
+import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
 import type { AttachmentEntry, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -105,7 +108,8 @@ export const decisionHref = (workspaceId: string, goalId: string, decisionId: st
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
  * marker. A settled merge, or one with proposals off, is one quiet line.
  */
-function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false }: {
+function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false }: {
+  box: RefObject<HTMLElement | null>
   manager: ManagerSummary
   goal: GoalSummary
   messages: readonly ManagerMessage[]
@@ -120,7 +124,6 @@ function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, s
   /** The reply box holds your draft: the questions wait behind it. */
   held?: boolean
 }) {
-  const box = useRef<HTMLDivElement>(null)
   const { hash } = useLocation()
   const origin = useMemo(() => ({ id: manager.id, name: manager.name }), [manager.id, manager.name])
   const open = useMemo(() => new Set(decisions.map((decision) => decision.id)), [decisions])
@@ -315,10 +318,35 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const shown = compact ? decisions.filter((decision) => !isMergeDecision(decision)) : decisions
   // Your unsent words keep the reply box: a question waits behind them until it is empty (user, 3 Dec).
   const chat = useChatComposer(chatDraftKey.goal(manager.id, goalId), shown[0]?.id)
+  const transcript = useRef<HTMLElement>(null)
+  const composer = useRef<ComposerHandle>(null)
+  const quoteCaret = useRef<{ key: string; caret: number } | null>(null)
+  const replyQuotes = useReplyQuoteActions({
+    composer,
+    revealComposer: (excerpt) => {
+      // Quote into the goal's regular draft, even when a decision occupies the reply box.
+      // The card stays pending and its answer keeps its own delivery path.
+      const { value, onValueChange } = chat.composer
+      const next = insertMarkdownQuote(value, value.length, excerpt)
+      quoteCaret.current = { key: chat.key, caret: next.caret }
+      onValueChange(next.text)
+      chat.hold.back()
+      return true
+    },
+  })
   // The question in the reply line: ‹ › move through the stack, an answer drops it (#2616).
   const cursor = useQuestionCursor(shown, goalId)
   const replying = cursor.current
   const { hold } = chat
+  useLayoutEffect(() => {
+    const pending = quoteCaret.current
+    if (!pending) return
+    if (pending.key !== chat.key) quoteCaret.current = null
+    else if (composer.current) {
+      composer.current.focusAt(pending.caret)
+      quoteCaret.current = null
+    }
+  }, [chat.key, hold.held])
 
   if (detail.isPending) return <ScreenLoading label="Loading goal…" />
   if (detail.isError && !(detail.error instanceof ApiError && detail.error.status === 404)) {
@@ -638,7 +666,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 <GoalChecklistSection {...checklistProps} mode="done" />
               </GoalListView>
             ) : (
-              <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !hold.held ? replying?.id : undefined} held={!done && hold.held} />
+              <>
+                {!done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
+                <GoalChat box={transcript} manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !hold.held ? replying?.id : undefined} held={!done && hold.held} />
+              </>
             )}
             {openMerge && compact ? (
               <div className="mx-auto w-full max-w-[860px] px-3 pt-2 md:px-6">
@@ -651,6 +682,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               {!done && replying && !hold.held ? (
                 <GoalReplyLine
                   key={replying.id}
+                  draftKey={chatDraftKey.goalQuestion(chat.key, replying.id)}
                   decision={replying}
                   position={answered + cursor.index + 1}
                   total={answered + shown.length}
@@ -670,6 +702,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   goal={goal}
                   decisions={shown}
                   composer={chat.composer}
+                  composerRef={composer}
                   held={hold.held ? <HeldQuestionsHint count={shown.length} onOpen={hold.open} /> : null}
                   onSend={chat.track((text, attachments) => sendToGoal(text, undefined, undefined, attachments))}
                   onReopen={startReopen}

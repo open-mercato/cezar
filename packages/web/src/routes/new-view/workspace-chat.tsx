@@ -1,13 +1,14 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { BotIcon, CheckIcon, ChevronRightIcon, ListTodoIcon, MessageSquareIcon, TargetIcon } from 'lucide-react'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
 import { decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
-import { Composer as TaskComposer } from '@/components/composer/composer'
+import { Composer as TaskComposer, type ComposerHandle } from '@/components/composer/composer'
+import type { AttachmentsChangeReason } from '@/components/composer/composer-attachments'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer, type ChatComposerBinding } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
@@ -16,6 +17,7 @@ import { cn } from '@/lib/utils'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
+import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
 import { supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
@@ -126,14 +128,14 @@ function findLead(text: string, found: Found): string {
 }
 
 /** The reply line while a proposal is open (prototype `responseArea`): its question, why, and the picks. */
-function ProposalReplyLine({ card, position, total, onPrev, onNext, onPick, onSend }: {
+function ProposalReplyLine({ card, position, total, onPrev, onNext, onPick, children }: {
   card: GoalProposalCard
   position: number
   total: number
   onPrev: () => void
   onNext: () => void
   onPick: (pick: GoalProposalPick) => Promise<unknown>
-  onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
+  children: ReactNode
 }) {
   const [busy, setBusy] = useState(false)
   const box = useRef<HTMLDivElement>(null)
@@ -159,28 +161,28 @@ function ProposalReplyLine({ card, position, total, onPrev, onNext, onPick, onSe
           </Button>
         ))}
       </div>
-      <Composer placeholder="Or say something else…" label="Say something else" onSend={onSend} compact />
+      {children}
     </div>
   )
 }
 
 /** The task composer itself (paste, drop, picker, camera; same previews, limits and removal), with the chat's hint. */
-function Composer({ placeholder, label, onSend, compact = false, hint, chat, held }: {
+function Composer({ placeholder, label, onSend, compact = false, hint, chat, held, composerRef }: {
   placeholder: string
   label: string
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
   compact?: boolean
   hint?: string
-  /** The chat's own draft and attachments; the proposal's "something else" box keeps local ones. */
-  chat?: ChatComposerBinding
+  chat: ChatComposerBinding
   held?: ReactNode
+  composerRef: Ref<ComposerHandle>
 }) {
-  const [draft, setDraft] = useState('')
   return (
     <div data-slot={compact ? undefined : 'wc-composer'} className="flex flex-col gap-1.5">
       <TaskComposer
+        ref={composerRef}
         dictation={false}
-        {...(chat ?? { value: draft, onValueChange: setDraft })}
+        {...chat}
         onSubmit={(text, attachments) => onSend(text, attachments)}
         placeholder={placeholder}
         ariaLabel={label}
@@ -210,6 +212,8 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const prTitles = usePrTitles(messages)
   const superseded = useMemo(() => supersededAskIds(messages), [messages])
   const box = useRef<HTMLDivElement>(null)
+  const composer = useRef<ComposerHandle>(null)
+  const replyQuotes = useReplyQuoteActions({ composer })
   const origin = useMemo(() => ({ id: workspace.id, name: workspace.name }), [workspace.id, workspace.name])
   // One question at a time in the reply line, oldest first; ‹ › move through the open ones.
   const proposals = useMemo(() => messages.filter((message): message is GoalProposalCard => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running')), [messages])
@@ -221,6 +225,18 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const chat = useChatComposer(chatDraftKey.workspace(workspace.id), proposals[0]?.id)
   const { hold } = chat
   const waiting = proposals.length
+  // When the draft starts in the proposal's reply box, keep that box open while editing it.
+  const proposalComposer: ChatComposerBinding = {
+    ...chat.composer,
+    onValueChange(text, reason?: 'restore') {
+      if (reason !== 'restore' && text.trim()) hold.open()
+      chat.composer.onValueChange(text)
+    },
+    onImagesChange(images, reason?: AttachmentsChangeReason) {
+      if (reason !== 'restore' && images.length > 0) hold.open()
+      chat.composer.onImagesChange(images)
+    },
+  }
 
   const refresh = useCallback(() => Promise.allSettled([
     refreshManagerChat(queryClient, workspace.id),
@@ -254,6 +270,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     <ManagerProjectsContext.Provider value={connected}>
     <PrTitlesContext.Provider value={prTitles}>
     <div data-slot="workspace-chat" className="flex min-h-0 flex-1 flex-col">
+      <ReplySelection key={chat.key} scope={{ within: box }} {...replyQuotes} />
       <section ref={box} aria-label={`Conversation with ${workspace.name}`} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
         <div className="mx-auto flex w-full max-w-[860px] flex-col gap-4 px-4 py-6 md:px-6">
           {!isLoading && stream.length === 0 ? (
@@ -276,12 +293,23 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
       <div className="mx-auto w-full max-w-[860px] px-4 pt-2 pb-4 md:px-6" data-slot="wc-reply">
         {open && !hold.held ? (
           <>
-            <ProposalReplyLine key={open.id} card={open} position={cursor.index + 1} total={proposals.length} onPrev={cursor.prev} onNext={cursor.next} onPick={pick(open)} onSend={send} />
+            <ProposalReplyLine key={open.id} card={open} position={cursor.index + 1} total={proposals.length} onPrev={cursor.prev} onNext={cursor.next} onPick={pick(open)}>
+              <Composer
+                key={chat.key}
+                composerRef={composer}
+                placeholder="Or say something else…"
+                label="Say something else"
+                chat={proposalComposer}
+                onSend={chat.track(send)}
+                compact
+              />
+            </ProposalReplyLine>
             {hold.peeking ? <BackToDraft onBack={hold.back} /> : null}
           </>
         ) : (
           <Composer
             key={chat.key}
+            composerRef={composer}
             label="Tell the workspace what you need"
             placeholder="Tell me what you need: new work, a bug, a follow-up, or that something is finished or no longer wanted"
             hint={WORKSPACE_CHAT_HINT}

@@ -2,7 +2,7 @@ import { useMemo, type CSSProperties, type ReactNode, type Ref } from 'react'
 
 import { useSkills } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
-import { Composer } from '@/components/composer/composer'
+import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { ComposerOptionRow } from '@/components/composer/composer-options'
 import { toast } from '@/components/ui/toaster'
 import { Link } from '@/lib/project-router'
@@ -44,6 +44,7 @@ export function TaskComposer({
   getMentionCandidates,
   onSendingChange,
   onOpenComment,
+  composerRef,
 }: {
   run: ApiRun
   draft: Draft
@@ -55,6 +56,7 @@ export function TaskComposer({
   onSendingChange?: (sending: boolean) => void
   /** Passed to the chips — see `DiffCommentChips.onOpen`. */
   onOpenComment?: (comment: DiffComment) => void
+  composerRef?: Ref<ComposerHandle> | undefined
 }) {
   // The legacy session-open rule (web/app.js `updateDetail`): the composer can deliver while the
   // engine owns a live session — running queues the message, waiting answers it. A queued run's
@@ -113,6 +115,8 @@ export function TaskComposer({
   return (
     <>
       <Composer
+        ref={composerRef}
+        draftKey={`task:${run.id}:composer`}
         // The draft store's first host (#939). Controlled on BOTH seams — text and attachments — so
         // leaving the task mid-sentence and coming back restores the message exactly as it was left.
         // `draft.submit` wraps the real send: the optimistic clear only becomes a cleared draft once
