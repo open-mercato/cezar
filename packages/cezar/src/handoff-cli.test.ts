@@ -1,4 +1,5 @@
-import { linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,8 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runHandoffCommand, type HandoffCliIo } from './handoff-cli.ts';
 import { CredentialPublication } from './core/secret-redaction.ts';
 import { openHandoffWriter } from './handoff-writer.ts';
-import { HANDOFF_ONLY_INSTRUCTIONS, seedHandoffFile } from './handoff.ts';
+import { appendHandoffHeartbeat, HANDOFF_ONLY_INSTRUCTIONS, readHandoff, seedHandoffFile } from './handoff.ts';
 
+const RUN_ID = 'run-1';
 const NOW = new Date('2026-09-28T11:21:22.000Z');
 const TS = NOW.toISOString();
 
@@ -34,7 +36,7 @@ const read = () => readFileSync(file, 'utf8');
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'cez-handoff-cli-'));
-  file = seedHandoffFile(dir, { id: 'run-1', title: 'Draft', workflow: 'quick-task', task: 'Draft the reply.' });
+  file = seedHandoffFile(dir, { id: RUN_ID, title: 'Draft', workflow: 'quick-task', task: 'Draft the reply.' });
   out = [];
   err = [];
 });
@@ -120,6 +122,33 @@ describe('cez handoff resume', () => {
 });
 
 describe('cez handoff — guards', () => {
+  it('replies over IPC while the client keeps its write side open', async () => {
+    const writer = await openHandoffWriter(file, (text) => text);
+    const socket = createConnection({ path: writer.address, allowHalfOpen: true });
+    try {
+      const request = JSON.stringify({ operation: 'resume', text: 'Ready ✓\nNext step' });
+      const reply = await new Promise<string>((resolve, reject) => {
+        let response = '';
+        socket.setEncoding('utf8');
+        socket.setTimeout(2_000, () => reject(new Error('Handoff reply timed out')));
+        socket.on('error', reject);
+        socket.on('close', () => resolve(response));
+        socket.on('data', (chunk: string) => {
+          response += chunk;
+          if (response.includes('\n')) resolve(response);
+        });
+        socket.on('connect', () => socket.write(`${request}\n`));
+      });
+
+      expect(reply).toBe('ok\n');
+      expect(socket.writableEnded).toBe(false);
+      expect(read()).toContain('## Resume notes\n\nReady ✓\nNext step\n');
+    } finally {
+      socket.destroy();
+      writer.close();
+    }
+  });
+
   it('redacts managed edits and existing text in the owning process without a cockpit', async () => {
     const key = 'synthetic-handoff-credential';
     const publication = new CredentialPublication();
@@ -180,4 +209,34 @@ describe('cez handoff — guards', () => {
     expect(HANDOFF_ONLY_INSTRUCTIONS).toContain('node "$CEZ_BIN" handoff log');
     expect(HANDOFF_ONLY_INSTRUCTIONS).toContain('node "$CEZ_BIN" handoff resume');
   });
+});
+
+describe.each([
+  { name: 'hard link', create: linkSync },
+  ...(process.platform === 'win32' ? [] : [{ name: 'symbolic link', create: symlinkSync }]),
+])('handoff journal replaced by a $name', ({ create }) => {
+  let target: string;
+
+  beforeEach(() => {
+    target = join(dir, 'unrelated.md');
+    renameSync(file, target);
+    create(target, file);
+  });
+
+  it('leaves the target alone during a heartbeat', () => {
+    const before = readFileSync(target, 'utf8');
+    appendHandoffHeartbeat(dir, RUN_ID, 'turn complete');
+    expect(readFileSync(target, 'utf8')).toBe(before);
+  });
+
+  it('keeps the target out of published handoff reads', () => {
+    expect(readHandoff(dir, RUN_ID, (text) => text)).toBe('');
+  });
+});
+
+it('treats a missing journal as a best-effort no-op', () => {
+  rmSync(file);
+  appendHandoffHeartbeat(dir, RUN_ID, 'turn complete');
+  expect(existsSync(file)).toBe(false);
+  expect(readHandoff(dir, RUN_ID)).toBe('');
 });

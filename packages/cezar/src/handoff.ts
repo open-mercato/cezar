@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /**
@@ -204,17 +204,25 @@ export function updateHandoffFile(
   });
 }
 
-/** Use the verified open file through the write. A task may replace the journal's path. */
-function editHandoffFile(file: string, edit: (text: string) => string): void {
-  const fd = openSync(file, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+/** Use the verified descriptor for I/O. A task may replace the journal's path. */
+function withHandoffFile<T>(file: string, mode: number, use: (fd: number) => T): T {
+  const fd = openSync(file, mode | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const opened = fstatSync(fd);
-    // Validate the descriptor we will write through. Where O_NOFOLLOW is unavailable,
-    // also verify that the directory entry is a regular file naming the same inode.
+    // Verify that the entry is a regular file naming this inode, even on platforms
+    // without O_NOFOLLOW.
     const entry = lstatSync(file);
     if (!opened.isFile() || opened.nlink !== 1 || !entry.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
       throw new Error('Invalid handoff journal');
     }
+    return use(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function editHandoffFile(file: string, edit: (text: string) => string): void {
+  withHandoffFile(file, constants.O_RDWR, (fd) => {
     const current = readFileSync(fd, 'utf8');
     const next = edit(current);
     if (next === current) return;
@@ -226,9 +234,7 @@ function editHandoffFile(file: string, edit: (text: string) => string): void {
       offset += written;
     }
     ftruncateSync(fd, bytes.length);
-  } finally {
-    closeSync(fd);
-  }
+  });
 }
 
 /**
@@ -236,24 +242,19 @@ function editHandoffFile(file: string, edit: (text: string) => string): void {
  * the file stays current even when the agent forgets to write. Missing file → no-op.
  */
 export function appendHandoffHeartbeat(dataDir: string, runId: string, note: string): void {
-  const file = handoffPath(dataDir, runId);
-  let text: string;
   try {
-    text = readFileSync(file, 'utf8');
-  } catch {
-    return; // not seeded — nothing to heartbeat
-  }
-  try {
-    writeFileSync(file, boundProgressLog(insertProgressLine(text, progressLine(note))), 'utf8');
+    editHandoffFile(handoffPath(dataDir, runId), (text) =>
+      boundProgressLog(insertProgressLine(text, progressLine(note))),
+    );
   } catch {
     // best effort
   }
 }
 
-/** Full handoff markdown, or '' when the file doesn't exist (yet). */
+/** Full handoff markdown, or '' when the journal is unavailable. */
 export function readHandoff(dataDir: string, runId: string, publish?: (text: string) => string): string {
   try {
-    const text = readFileSync(handoffPath(dataDir, runId), 'utf8');
+    const text = withHandoffFile(handoffPath(dataDir, runId), constants.O_RDONLY, (fd) => readFileSync(fd, 'utf8'));
     return publish ? publishHandoff(text, publish) : text;
   } catch {
     return '';
