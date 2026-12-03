@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { taskPath } from '@/routes/manager/manager-session-card'
 
 import { REVISE_ALL, REVIEW_BODY_DRAFT, hasReviseNotes } from './publish-revise'
+import { ReviewDraftLocation, ReviewDraftText } from './review-draft-presentation'
 
 /** Notes asking the drafting task to change single drafts (or all of them) before anything posts. */
 export interface PreviewRevise {
@@ -94,28 +95,34 @@ export function AskPreview({ preview, kept, onToggle, bodyKept = true, disabled,
     ...(preview.links ?? []).map((link) => ({ label: link.label, href: link.url, external: true })),
   ]
   return (
-    <section data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex flex-col gap-2 rounded-md border border-border bg-card px-3 py-2.5 text-label', !fold && 'mb-3')}>
-      {fold ? (
-        <button
-          type="button"
-          data-slot="ask-preview-fold"
-          aria-expanded={true}
-          onClick={fold.onToggle}
-          className="-mx-1.5 flex items-center gap-2 rounded px-1.5 py-0.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
-        >
-          <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="font-semibold text-foreground">What would be posted</span>
-          {count ? <span data-slot="ask-preview-count" className="text-soft-foreground">{count}</span> : null}
-          <span className="ml-auto shrink-0 text-micro font-medium text-muted-foreground">Fold</span>
-        </button>
-      ) : (
-        <p className="flex flex-wrap items-baseline gap-x-2 text-soft-foreground">
-          <span className="font-semibold text-foreground">What would be posted</span>
-          {count ? <span data-slot="ask-preview-count">{count}</span> : null}
-        </p>
-      )}
-      {header}
-      {preview.summary ? <p data-slot="ask-preview-summary" className="break-words text-foreground">{preview.summary}</p> : null}
+    <section data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex min-w-0 flex-col gap-3 rounded-md border border-border bg-card p-3 text-label sm:gap-4 sm:p-4', !fold && 'mb-3')}>
+      <header className="flex min-w-0 flex-col gap-2 border-b border-border/70 pb-3">
+        {fold ? (
+          <button
+            type="button"
+            data-slot="ask-preview-fold"
+            aria-expanded={true}
+            onClick={fold.onToggle}
+            className="-mx-1.5 flex items-center gap-2 rounded px-1.5 py-0.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+          >
+            <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="font-semibold text-foreground">What would be posted</span>
+            {count ? <span data-slot="ask-preview-count" className="text-soft-foreground">{count}</span> : null}
+            <span className="ml-auto shrink-0 text-micro font-medium text-muted-foreground">Fold</span>
+          </button>
+        ) : (
+          <p className="flex flex-wrap items-baseline gap-x-2 text-soft-foreground">
+            <span className="font-semibold text-foreground">What would be posted</span>
+            {count ? <span data-slot="ask-preview-count">{count}</span> : null}
+          </p>
+        )}
+        {header}
+      </header>
+      {preview.summary ? (
+        preview.kind === 'review'
+          ? <ReviewDraftText text={preview.summary} slot="ask-preview-summary" />
+          : <p data-slot="ask-preview-summary" className="break-words text-foreground">{preview.summary}</p>
+      ) : null}
       {preview.recommendation ? (
         <p data-slot="ask-preview-recommendation" className="break-words text-muted-foreground">
           <span className="font-medium text-foreground">Recommended{preview.recommendation.state ? `: ${STATE_LABEL[preview.recommendation.state]}` : ''}</span>
@@ -137,7 +144,7 @@ export function AskPreview({ preview, kept, onToggle, bodyKept = true, disabled,
         <ReviewBodyDraft body={preview.body} kept={bodyKept} disabled={disabled} onToggle={() => onToggle(REVIEW_BODY_DRAFT)} revise={revise} />
       ) : preview.body ? <PreviewBodyText body={preview.body} /> : null}
       {items.length > 0 ? (
-        <ol data-slot="ask-preview-items" className="flex flex-col gap-2">
+        <ol data-slot="ask-preview-items" className="flex min-w-0 flex-col gap-3 sm:gap-4">
           {items.map((item, index) => (
             <PreviewItem key={ids[index]} id={ids[index]!} item={item} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} />
           ))}
@@ -163,20 +170,20 @@ function ReviewBodyDraft({ body, kept, disabled, onToggle, revise }: {
 }) {
   const [revising, setRevising] = useState(() => (revise?.notes[REVIEW_BODY_DRAFT] ?? '') !== '')
   return (
-    <div data-slot="ask-preview-review-body" data-kept={kept} className={cn('flex flex-col gap-1 rounded border border-border px-2.5 py-2', !kept && 'opacity-60')}>
-      <div className="flex items-center gap-2">
+    <div data-slot="ask-preview-review-body" data-kept={kept} className={cn('flex min-w-0 flex-col gap-2.5 rounded-md border border-border p-2.5 sm:gap-3 sm:p-3', !kept && 'opacity-60')}>
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 pb-2 sm:pb-2.5">
         <label className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
           <input type="checkbox" aria-label="Post review body" checked={kept} disabled={disabled} onChange={onToggle} className="size-4 accent-primary" />
           {kept ? 'Post' : 'Skip'}
         </label>
-        <span className="font-medium text-foreground">Review body</span>
+        <h3 className="font-semibold text-foreground">Review summary</h3>
         {revise ? (
           <Button type="button" size="sm" variant="outline" className="ml-auto pointer-coarse:min-h-11" aria-label="Revise review body" aria-expanded={revising} disabled={disabled || revise.sending} onClick={() => setRevising((value) => !value)}>
             <PencilIcon aria-hidden="true" />Revise
           </Button>
         ) : null}
-      </div>
-      <PreviewBodyText body={body} />
+      </header>
+      <ReviewDraftText text={body} slot="ask-preview-body" />
       {revise && revising ? <ReviseNote id={REVIEW_BODY_DRAFT} revise={revise} slot="ask-preview-revise-body-note" label="What should change in the review body" placeholder="What should change in the review body?" /> : null}
     </div>
   )
@@ -235,8 +242,8 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
   const phone = useMediaQuery(PHONE_QUERY)
   const where = item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : undefined
   return (
-    <li data-slot="ask-preview-item" data-item={id} data-kept={kept} className={cn('flex flex-col gap-1 rounded border border-border px-2.5 py-2', !kept && 'opacity-60')}>
-      <div data-slot="ask-preview-item-header" className={cn('flex items-center gap-2', phone ? 'flex-nowrap' : 'flex-wrap')}>
+    <li data-slot="ask-preview-item" data-item={id} data-kept={kept} className={cn('flex min-w-0 flex-col gap-2.5 rounded-md border border-border p-2.5 sm:gap-3 sm:p-3', !kept && 'opacity-60')}>
+      <header data-slot="ask-preview-item-header" className="flex min-w-0 flex-nowrap items-center gap-2 border-b border-border/70 pb-2 sm:pb-2.5">
         <label className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
           <input
             type="checkbox"
@@ -249,10 +256,8 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
           />
           {kept ? 'Post' : 'Skip'}
         </label>
-        {where && phone ? (
-          <PhoneWhere id={label} where={where} />
-        ) : where ? (
-          <code id={label} data-slot="ask-preview-where" className="min-w-0 break-all text-micro">{where}</code>
+        {where ? (
+          <ReviewDraftLocation id={label} where={where} />
         ) : <span id={label} className="sr-only">Item {id}</span>}
         {item.severity ? <span data-slot="ask-preview-severity" className="shrink-0 rounded-full bg-muted px-2 py-px text-micro font-semibold text-foreground">{item.severity}</span> : null}
         {revise && phone ? (
@@ -280,8 +285,8 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
             <PencilIcon aria-hidden="true" className="size-3" />Revise
           </button>
         ) : null}
-      </div>
-      <p data-slot="ask-preview-text" className={cn('break-words whitespace-pre-wrap text-foreground', !kept && 'line-through')}>{item.body}</p>
+      </header>
+      <ReviewDraftText text={item.body} slot="ask-preview-text" className={cn(!kept && 'line-through')} />
       {item.hunk ? (
         <details data-slot="ask-preview-hunk">
           <summary className="cursor-pointer text-muted-foreground">Diff hunk</summary>
@@ -290,22 +295,6 @@ function PreviewItem({ id, item, kept, disabled, onToggle, revise }: {
       ) : null}
       {revise && revising ? <ReviseNote id={id} revise={revise} slot="ask-preview-revise-note" label={`What should change in item ${id}`} placeholder="What should change in this comment?" /> : null}
     </li>
-  )
-}
-
-/**
- * `src/…ContextCompilerPass.php:39` on one phone line: the first segment stays, the rest gives way
- * from its start so the file name's end and `:line` always show. The whole path rides the title.
- */
-function PhoneWhere({ id, where }: { id: string; where: string }) {
-  const cut = where.indexOf('/') + 1
-  const head = cut > 0 && cut < where.length ? where.slice(0, cut) : ''
-  return (
-    <code id={id} data-slot="ask-preview-where" data-truncate="middle" title={where} aria-label={where} className="flex min-w-0 flex-1 text-micro whitespace-nowrap">
-      {head ? <span data-slot="ask-preview-where-head" className="shrink-0">{head}</span> : null}
-      {/* rtl clips the START with the ellipsis; the ltr isolate keeps the path's own order. */}
-      <span data-slot="ask-preview-where-tail" className="min-w-0 truncate [direction:rtl]"><bdi dir="ltr">{where.slice(head.length)}</bdi></span>
-    </code>
   )
 }
 

@@ -262,12 +262,12 @@ describe('a draft header on a phone', () => {
     expect(revise.className).toContain('before:size-11')
   })
 
-  it('stays the wrapping row with a worded Revise on a desktop', () => {
+  it('keeps the path compact and shows a worded Revise on desktop', () => {
     mount({ ...PREVIEW, items: [{ file: LONG, line: 39, body: 'x', severity: 'important' }] }, { askId: 'review-466', send: vi.fn(async () => undefined) })
-    expect(header().className).toContain('flex-wrap')
+    expect(header().className).toContain('flex-nowrap')
     const where = header().querySelector('[data-slot="ask-preview-where"]') as HTMLElement
-    expect(where.dataset.truncate).toBeUndefined()
-    expect(where.className).toContain('break-all')
+    expect(where.dataset.truncate).toBe('middle')
+    expect(where.title).toBe(`${LONG}:39`)
     expect(within(header()).getByRole('button', { name: 'Revise item 1' }).textContent).toBe('Revise')
   })
 })
