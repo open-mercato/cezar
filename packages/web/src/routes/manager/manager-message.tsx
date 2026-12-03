@@ -389,6 +389,12 @@ function AssistantMessage({
           </ClampedBody>
         </ReferenceStatusProvider>
       </OriginContext.Provider>
+      {message.stackedAsks?.map((stacked, index) => (
+        // Recovered by the server from an old reply's text: read-only, never a live form.
+        <div key={`stacked-${index}`} data-slot="manager-stacked-ask" className="mt-3 max-w-2xl">
+          <ManagerQuestions source={null} origin={origin} messageId={`${message.id}-stacked-${index}`} ask={stacked.ask} answer={undefined} answerOnCard={false} closed={stacked.closed} />
+        </div>
+      ))}
       {message.ask ? (
         <div className="mt-3 max-w-2xl">
           <ManagerQuestions source={<DecisionSources message={message} origin={origin} />} origin={origin} messageId={message.id} ask={message.ask} answer={message.askAnswer} answerOnCard={answerOnCard} closed={message.askClosed} stale={message.askStale} superseded={superseded} />
