@@ -2,7 +2,7 @@
  * What the Routines page says about routines, in plain words (prototype `routines.js`, chosen 1 Dec):
  * when one needs you, what a week of runs achieved, and which routines do the same thing.
  */
-import { SCHEDULE_HOURS_OPTIONS, type AutomationSchedule } from '@open-mercato/cezar-api-client'
+import { SCHEDULE_HOURS_OPTIONS, type AutomationSchedule, type RoutineResult } from '@open-mercato/cezar-api-client'
 
 import type { Routine, RoutineRun, RoutineRunState } from './routines-source'
 
@@ -88,6 +88,7 @@ export function weekLine(routine: Routine): string {
 
 /** The row's right-hand words: what it achieved, else why not. */
 export function achievedLine(routine: Routine): string {
+  if (routine.results?.length) return resultSummary(routine.results)
   const week = weekOf(routine)
   if (week.done) return `Did something ${week.done} ${week.done === 1 ? 'time' : 'times'}`
   if (week.runs) return week.nothing ? `${week.nothing} with nothing to do` : `${week.runs} ${week.runs === 1 ? 'run' : 'runs'} this week`
@@ -336,16 +337,59 @@ export function groupRoutines(routines: readonly Routine[], goals: ReadonlyArray
   return [...groups.values()].sort((a, b) => order(a) - order(b) || a.title.localeCompare(b.title))
 }
 
-export function groupSummary(group: RoutineGroup): string {
+export function weeklyResults(routines: readonly Routine[]): RoutineResult[] {
+  const unique = new Map<string, RoutineResult>()
+  for (const routine of routines) {
+    for (const result of routine.results ?? []) {
+      const key = `${result.kind}:${result.url}`
+      const prior = unique.get(key)
+      if (!prior || result.at < prior.at) unique.set(key, result)
+    }
+  }
+  return [...unique.values()].sort((a, b) => b.at.localeCompare(a.at))
+}
+
+const RESULT_WORDS = {
+  'pr-merged': { label: 'PR', verb: 'merged' },
+  'issue-fixed': { label: 'issue', verb: 'fixed' },
+  'alert-handled': { label: 'alert', verb: 'handled' },
+} as const
+
+export function resultSummary(results: readonly RoutineResult[]): string {
+  const counts = { 'pr-merged': 0, 'issue-fixed': 0, 'alert-handled': 0 }
+  for (const result of results) counts[result.kind]++
+  return (Object.keys(counts) as Array<RoutineResult['kind']>).flatMap((kind) => {
+    const count = counts[kind]
+    const { label, verb } = RESULT_WORDS[kind]
+    return count ? [`${count} ${label}${count === 1 ? '' : 's'} ${verb}`] : []
+  }).join(' · ')
+}
+
+export function resultLabel(result: RoutineResult): string {
+  const { label, verb } = RESULT_WORDS[result.kind]
+  const slug = new URL(result.url).pathname.split('/').filter(Boolean).at(-1)
+  const ref = slug && /^[\w-]{1,32}$/.test(slug) ? ` ${/^\d+$/.test(slug) ? '#' : ''}${slug}` : ''
+  return `${verb[0]!.toUpperCase()}${verb.slice(1)} ${label}${ref}`
+}
+
+export function groupSummary(group: RoutineGroup, results: readonly RoutineResult[]): string {
+  if (results.length) return `${resultSummary(results)} this week`
   let runs = 0
   let done = 0
+  let failed = 0
+  let nothing = 0
+  let cancelled = 0
   for (const routine of group.routines) {
     const week = weekOf(routine)
     runs += week.runs
     done += week.done
+    failed += week.failed
+    nothing += week.nothing
+    cancelled += week.cancelled
   }
-  if (done) return `${done} ${done === 1 ? 'run' : 'runs'} did something this week`
-  return runs ? `${runs} ${runs === 1 ? 'run' : 'runs'}, nothing done yet` : 'No runs yet'
+  if (!runs) return group.routines.some((routine) => routine.runs.length) ? 'No runs this week' : 'No runs yet'
+  const details = [done ? `${done} completed` : '', failed ? `${failed} failed` : '', cancelled ? `${cancelled} cancelled` : '', nothing ? `${nothing} quiet` : ''].filter(Boolean)
+  return [`${runs} ${runs === 1 ? 'run' : 'runs'} this week`, ...details].join(' · ')
 }
 
 /** The newest runs across a group, oldest first, for its strip. */

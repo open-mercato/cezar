@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationDefinition, Goal, GoalChecklistUserItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, resolveGoalTasks, summarizeGoal, taskWorkLandedAt, withLandedChecklist } from './routines.ts';
@@ -141,6 +141,72 @@ describe('routine read model & goal projections', () => {
 
   afterEach(() => {
     rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('counts unique recorded results within the week across both routine sources, beyond the visible history', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const edge = '2026-11-24T12:00:00.000Z';
+    const outside = '2026-11-24T11:59:59.999Z';
+    const pr = 'https://github.com/org/repo/pull/42';
+    const issue = 'https://github.com/org/repo/issues/12';
+    const alert = 'https://github.com/org/repo/security/dependabot/7';
+    const jobs: ManagerMessage[] = [
+      {
+        id: 'm1', kind: 'assistant', seq: 1, at: outside, turn: 'job', jobId: 'j1', jobName: 'Previous name',
+        text: 'Opened a task.', streaming: false, commands: [],
+        jobStartedTasks: [{ projectId: 'p1', runId: 'job-task' }, { projectId: 'p1', runId: 'other-manager' }],
+      },
+      {
+        id: 'm2', kind: 'assistant', seq: 2, at: now.toISOString(), turn: 'job', jobId: 'j1', jobName: 'Check #2318',
+        text: 'Fixed eight issues. See [[task:p1/chat-reference]].', streaming: false, commands: [], manual: true,
+        sourceTasks: [{ projectId: 'p1', runId: 'chat-reference' }],
+      },
+    ];
+    const successLog = { automationId: 'a1', revision: 1, ts: outside, result: 'launched', runId: 'run-1', receiptId: 'r1' };
+    const logs = [
+      { ...successLog, seq: 1 },
+      { ...successLog, seq: 2, ts: edge },
+      { ...successLog, seq: 3, automationId: 'a2' },
+      { ...successLog, seq: 4, ts: edge, result: 'duplicate', runId: 'chat-reference' },
+      ...Array.from({ length: 41 }, (_, i) => ({ ...successLog, seq: i + 5, ts: edge, receiptId: `r${i + 2}`, runId: `quiet-${i}` })),
+      { ...successLog, seq: 46, ts: edge, result: 'error', runId: undefined, reason: 'GitHub unavailable' },
+    ];
+    writeFileSync(join(dataDir, 'automation-log.ndjson'), logs.map((log) => JSON.stringify(log)).join('\n'));
+    const projects = [{ projectId: 'p1', dataDir, runs: [
+      makeRun({
+        createdAt: '2026-11-23T12:00:00.000Z', pullRequestUrl: pr,
+        prEnded: { number: 42, state: 'merged', at: edge },
+        automation: { automationId: 'a1', automationRevision: 1, receiptId: 'r1', event: 'pull_request.review_requested', githubUrl: pr },
+        routineResults: [
+          { kind: 'issue-fixed', at: edge, url: issue },
+          { kind: 'issue-fixed', at: outside, url: 'https://github.com/org/repo/issues/11' },
+          { kind: 'alert-handled', at: '2026-12-01T12:00:00.001Z', url: alert },
+        ],
+      }),
+      makeRun({
+        id: 'job-task', createdAt: '2026-11-23T12:00:00.000Z', startedByManager: { id: 'm1', name: 'Delivery' },
+        routineResults: [{ kind: 'issue-fixed', at: edge, url: issue + '#event' }, { kind: 'alert-handled', at: edge, url: alert }],
+        referencedPullRequestUrl: pr, prEnded: { number: 42, state: 'merged', at: edge },
+      }),
+      ...['chat-reference', 'other-manager'].map((id) => makeRun({
+        id, createdAt: outside, startedByManager: { id: id === 'other-manager' ? 'm2' : 'm1', name: 'Manager' },
+        routineResults: [{ kind: 'issue-fixed', at: edge, url: 'https://github.com/org/repo/issues/404' }],
+      })),
+    ] }];
+    const onRuns = vi.fn();
+    const [job, automation, unrelated] = buildWorkspaceRoutines({ manager: makeManager(), goals: [makeGoal()], messages: jobs, projects, now, onRuns });
+
+    expect(job?.runs.map(({ id, manual }) => [id, manual])).toEqual([['m2', true], ['m1', undefined]]);
+    expect(job?.week).toMatchObject({ runs: 1, done: 1, results: [{ kind: 'issue-fixed', at: edge, url: issue }, { kind: 'alert-handled', at: edge, url: alert }] });
+    expect(automation?.week).toMatchObject({ runs: 44, failed: 1, results: [{ kind: 'issue-fixed', at: edge, url: issue }, { kind: 'pr-merged', at: edge, url: pr }] });
+    expect(unrelated?.week.results).toBeUndefined();
+    expect(automation?.runs).toHaveLength(20);
+    expect(automation?.runs.some((run) => run.destination.runId === 'run-1')).toBe(false);
+    expect(onRuns.mock.calls[1]?.[1]).toHaveLength(45);
+
+    const latest = buildWorkspaceRoutines({ manager: makeManager(), goals: [makeGoal()], messages: jobs, projects, now, latestEnabledOnly: true });
+    expect(latest.map((routine) => [routine.runs.length, routine.week.results])).toEqual([[1, undefined], [1, undefined]]);
+    expect(latest[1]?.runs[0]?.outcome).toBe('failed');
   });
 
   it('marks a job run queued by Run now, and a schedule launched by hand, as manual', () => {

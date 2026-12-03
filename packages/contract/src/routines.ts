@@ -119,10 +119,18 @@ export const routineRunSchema = z.object({
   outcome: routineOutcomeSchema,
   summary: z.string(),
   destination: routineRunDestinationSchema,
-  /** Started by Run now rather than its schedule (manager jobs only). */
+  /** Started by Run now rather than its schedule. */
   manual: z.boolean().optional(),
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;
+
+/** A recorded result with the artifact it affected and the time it took effect. */
+export const routineResultSchema = z.object({
+  kind: z.enum(['pr-merged', 'issue-fixed', 'alert-handled']),
+  at: z.iso.datetime({ offset: true }),
+  url: z.url({ protocol: /^https?$/ }).max(2048),
+});
+export type RoutineResult = z.infer<typeof routineResultSchema>;
 
 export const routineWeekStatsSchema = z.object({
   runs: z.number().int().min(0),
@@ -132,6 +140,8 @@ export const routineWeekStatsSchema = z.object({
   failed: z.number().int().min(0),
   running: z.number().int().min(0),
   queued: z.number().int().min(0),
+  /** Unique results recorded during the week, including those outside the visible run list. */
+  results: z.array(routineResultSchema).optional(),
 });
 export type RoutineWeekStats = z.infer<typeof routineWeekStatsSchema>;
 

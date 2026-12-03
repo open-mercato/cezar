@@ -421,6 +421,7 @@ type QueueItem =
 
 interface ActiveTurn {
   sourceTasks?: ReturnType<typeof taskSources>;
+  jobStartedTasks?: ReturnType<typeof taskSources>;
   kind: ManagerTurnKind;
   /** This turn's `CEZ_MANAGER_TURN_TOKEN`: the server tells its `cez-manager` calls from the cockpit's by it (#2616). */
   token: string;
@@ -2013,6 +2014,7 @@ export class ManagerEngine {
     let base = {
       sourceTasks: turn.sourceTasks ?? [], id: randomUUID(), seq: nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
       ...(jobName ? { jobName } : {}),
+      ...(turn.jobId ? { jobId: turn.jobId } : {}),
       ...(turn.manual ? { manual: true } : {}),
       ...(plan ? { agent: plan.infos[plan.row.slot]!.ref } : {}),
     };
@@ -2109,6 +2111,7 @@ export class ManagerEngine {
       ...judgedFields(judgement),
       streaming: false,
       commands: result.commands,
+      ...(turn.jobStartedTasks?.length ? { jobStartedTasks: turn.jobStartedTasks } : {}),
       ...(turn.timedOut ? { error: TURN_LIMIT_ERROR } : turn.stopped ? { stopped: true } : {}),
       ...(resetAt ? { resumeAt: resetAt.toISOString() } : failed ? { error: failed } : {}),
       ...(authFailure ? { authFailure } : {}),
@@ -4192,7 +4195,8 @@ export class ManagerEngine {
 
   /** `retry`: the task being retried — its pair ranks first while still allowed, and its model and effort stay only on its runner.
    *  `fileInGoal: false`: a caller that files the task itself (handoffs, workspace-chat proposals). */
-  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }, fileInGoal = true, user?: { attachments: AttachmentInput[] }): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }, fileInGoal = true, user?: { attachments: AttachmentInput[] }, turnToken?: string): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+    const jobTurn = this.callerTurn(id, turnToken) === 'job' ? this.runtimes.get(id)?.active : undefined;
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
     const goal = fileInGoal ? this.taskGoal(id, input) : undefined;
@@ -4441,6 +4445,7 @@ export class ManagerEngine {
     });
     if (!response.ok) return ManagerEngine.refusalOf(response);
     const run = (await response.json()) as { id: string };
+    if (jobTurn) (jobTurn.jobStartedTasks ??= []).push({ projectId: input.projectId, runId: run.id });
     this.recordFollow(id, input.projectId, run.id, followedAt, true);
     this.deps.telemetry?.track('manager_task_started', managerWorkflowLabel(input.workflow));
     if (input.title) {

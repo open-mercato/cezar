@@ -204,12 +204,12 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     const refusal = deps.goalWriteRefusal(id, c.req.header(MANAGER_TURN_TOKEN_HEADER));
     return refusal ? c.json({ error: refusal.error }, refusal.status) : undefined;
   };
-  // A goal routine reports in its goal's chat (#uc=goal-routines): its runs link that message too.
+  // Linked jobs run in their goal's chat, and linked automations post reports there.
   const routineMessages = (id: string) => [
     ...deps.managerStore.messages(id),
     ...deps.goalsStore.list(id)
-      .filter((goal) => goal.routineRefs.some((ref) => ref.kind === 'automation'))
-      .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.automationReport)),
+      .filter((goal) => goal.routineRefs.length > 0)
+      .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.turn === 'job')),
   ];
   const summarize = (manager: Manager, goal: Goal, sources: readonly ProjectRoutineSource[], runs = runsMapOf(sources)) =>
     summarizeGoal(manager, goal, deps.goalsStore, runs, cachedGoalPrContext(projectRootsOf(sources)));

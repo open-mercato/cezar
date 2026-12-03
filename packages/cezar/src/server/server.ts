@@ -10148,7 +10148,8 @@ export function createAppParts(deps: ServerDeps) {
       return 'error' in detail ? c.json({ error: detail.error }, detail.status) : c.json(detail);
     })
     .post('/workspace/managers/:id/tasks', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCreateTaskInputSchema), async (c) => {
-      const created = await managerEngine.createTask(c.req.valid('param').id, c.req.valid('json'));
+      const token = c.req.header(MANAGER_TURN_TOKEN_HEADER);
+      const created = await managerEngine.createTask(c.req.valid('param').id, c.req.valid('json'), undefined, true, undefined, token);
       return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
     })
     .post('/workspace/managers/:id/task-message', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerTaskMessageInputSchema), async (c) => {
