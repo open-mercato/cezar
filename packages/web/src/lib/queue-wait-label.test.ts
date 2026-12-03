@@ -25,3 +25,8 @@ it('uses the server zone carried with a reset reason at both default call sites'
 it('names the wait for a free account (spec 2026-11-25-manager-task-routing)', () => {
   expect(queueWaitLabel({ kind: 'account-busy' })).toBe('Waiting for a free account: every account its manager may use is busy')
 })
+
+it('gives an account recovery action for an API-key hold', () => {
+  expect(queueWaitLabel({ kind: 'api-key-hold', reason: 'no-credit' })).toBe('API account needs credit. Add credit, then recheck in Settings → Agent accounts.')
+  expect(queueWaitLabel({ kind: 'api-key-hold', reason: 'key-rejected' })).toBe('API key was rejected. Replace it in Settings → Agent accounts.')
+})

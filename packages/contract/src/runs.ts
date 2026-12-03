@@ -21,12 +21,14 @@ export type RunsListQuery = z.infer<typeof runsListQuerySchema>;
 const workflowAgentBaseSchema = z.object({
   runner: runnerSchema,
   agentProfile: z.string().optional(),
+  agentProfileAddedAt: z.string().optional(),
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
 });
 const workflowAgentOverrideSchema = z.object({
   runner: runnerSchema,
   agentProfile: z.string(),
+  agentProfileAddedAt: z.string().optional(),
   // Omission keeps the original step selection. Null uses the new runner's default.
   model: z.string().nullable().optional(),
   reasoningEffort: z.string().nullable().optional(),
@@ -174,6 +176,8 @@ export const stepStateSchema = z.object({
    *  that created it, so resume and Continue read this rather than the project's current
    *  selection. Absent on records written before accounts existed. */
   profileId: z.string().optional(),
+  /** A queued Continue that dropped the old session when the selected account was replaced. */
+  startNewSession: z.literal(true).optional(),
   /** A Continue opened in a new session with no prior conversation; absent otherwise. */
   freshContext: z.literal(true).optional(),
   /** A queued fresh Continue's instruction until its session opens. */
@@ -277,7 +281,9 @@ export const runRecordSchema = z.object({
   /** The composer's per-task agent account (spec 2026-07-29-agent-profiles), applying to steps
    *  on `runner`. Absent = the run follows the project's own selection. */
   agentProfile: z.string().optional(),
-  /** The admitted startup backup must still resolve to the recorded account at launch. */
+  /** Creation timestamp of the explicitly selected or admitted registry account. */
+  agentProfileAddedAt: z.string().optional(),
+  /** Older startup fallback records only bound the account ID. */
   requireAgentProfile: z.literal(true).optional(),
   /** Task tags: id plus a display snapshot (spec 2026-11-23-task-tags D4). Omitted, never `[]`,
    *  when the run has none. */

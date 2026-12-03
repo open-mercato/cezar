@@ -31,6 +31,8 @@ export interface ResolvedAgentProfile {
   path: string;
   /** True for the discovered account, which is never stored and cannot be edited or deleted. */
   isDefault: boolean;
+  /** Creation timestamp for a registry account. The same ID can be reused after removal. */
+  addedAt?: string;
   /** cezar made the folder (spec 2026-11-24-add-account-in-cockpit). */
   managed?: boolean;
   /** No sign-in confirmed yet. */
@@ -95,6 +97,7 @@ export function resolveStoredProfile(account: AgentAccount): ResolvedAgentProfil
     configDir: account.configDir,
     path: expandTilde(account.configDir),
     isDefault: false,
+    addedAt: account.addedAt,
     ...(account.managed ? { managed: true } : {}),
     ...(account.pending ? { pending: true } : {}),
     ...(account.apiKeyAccount ? { apiKeyAccount: true } : {}),

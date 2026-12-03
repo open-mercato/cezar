@@ -132,6 +132,8 @@ const stepStateSchema = z.object({
    *  a PAIR. Without it, changing the project's account would silently make Continue resume
    *  against the wrong account's session store. Absent = the discovered default. */
   profileId: z.string().optional(),
+  /** A queued Continue that dropped the old session when the selected account was replaced. */
+  startNewSession: z.literal(true).optional().catch(undefined),
   /** A Continue opened with `freshContext` (#2513): a restart while it is queued must not resume. */
   freshContext: z.literal(true).optional().catch(undefined),
   /** A queued fresh Continue's instruction, so a restart opens it with that text; cleared on open
@@ -244,7 +246,9 @@ export const runRecordSchema = z.object({
    *  own selection — an override for Claude says nothing about which Codex account a mixed
    *  workflow's codex step should use. Absent = follow the project. */
   agentProfile: z.string().optional(),
-  /** The admitted startup backup must still resolve to the recorded account at launch. */
+  /** Creation timestamp of the explicitly selected or admitted registry account. */
+  agentProfileAddedAt: z.string().optional(),
+  /** Older startup fallback records only bound the account ID. */
   requireAgentProfile: z.literal(true).optional().catch(undefined),
   /** Task tags, id plus a display snapshot (spec 2026-11-23-task-tags). `.catch` so a hand-edited
    *  value drops only the tags, never the run. Omitted, never `[]`, when the run has none. */
@@ -1554,6 +1558,7 @@ export class RunStore extends EventEmitter {
     runner?: RunnerId;
     /** Composer's per-task agent account (spec 2026-07-29-agent-profiles). */
     agentProfile?: string;
+    agentProfileAddedAt?: string;
     /** Resolved task tags (spec 2026-11-23-task-tags); empty or absent stores nothing. */
     tags?: RunRecord['tags'];
     fallbackPolicy?: RunRecord['fallbackPolicy'];
@@ -1579,6 +1584,7 @@ export class RunStore extends EventEmitter {
       reasoningEffort: input.reasoningEffort,
       runner: input.runner,
       agentProfile: input.agentProfile,
+      ...(input.agentProfileAddedAt !== undefined ? { agentProfileAddedAt: input.agentProfileAddedAt } : {}),
       ...(input.tags && input.tags.length > 0 ? { tags: input.tags.map((tag) => ({ ...tag })) } : {}),
       fallbackPolicy: input.fallbackPolicy,
       generateFollowups: input.generateFollowups,
@@ -1744,7 +1750,7 @@ export class RunStore extends EventEmitter {
   }
 
   /** Append a step to an existing run (used by "Continue" — spec 003). */
-  addStep(runId: string, step: Pick<StepState, 'id' | 'name' | 'kind'> & Partial<Pick<StepState, 'model' | 'freshContext'>>): void {
+  addStep(runId: string, step: Pick<StepState, 'id' | 'name' | 'kind'> & Partial<Pick<StepState, 'model' | 'startNewSession' | 'freshContext'>>): void {
     const run = this.runs.get(runId);
     if (!run || run.steps.some((s) => s.id === step.id)) return;
     run.steps.push({ ...step, status: 'pending', iterations: 0, tokensUsed: 0 });
