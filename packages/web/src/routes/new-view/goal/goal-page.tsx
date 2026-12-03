@@ -481,7 +481,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       if (answering && (isMergeDecision(answering) || isHandoffDecision(answering))) await decide(answering.id, 'reject').catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       return sent
     } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
+      if (error instanceof ApiError && error.status === 409 && error.message === 'manager inactive') {
         setRefused(true)
         throw new Error(`Not sent: ${manager.name} is paused. Resume it to get an answer.`)
       }
