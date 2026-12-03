@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/routes/manager/manager-reference', () => ({ ManagerReferenceText: ({ text }: { text: string }) => text }))
 
-import { arrivedCard, draftingTask, DraftsMissing, draftsCandidates, draftsState, knownDrafts, publishesBlind, safeQuestions, SHOW_DRAFTS_REQUEST } from './drafts-missing'
+import { arrivedCard, draftingTask, DraftsMissing, draftsCandidates, draftsState, knownDrafts, publishesBlind, RESEND_DRAFTS_REQUEST, safeQuestions } from './drafts-missing'
 
 afterEach(cleanup)
 
@@ -40,9 +40,9 @@ describe('a publishing card without its drafts', () => {
   })
 
   it('asks the task for one short turn that only re-asks with the preview', () => {
-    expect(SHOW_DRAFTS_REQUEST).toMatch(/one job/)
-    expect(SHOW_DRAFTS_REQUEST).toMatch(/Do not review again/)
-    expect(SHOW_DRAFTS_REQUEST).toMatch(/"preview" object/)
+    expect(RESEND_DRAFTS_REQUEST).toMatch(/one job/)
+    expect(RESEND_DRAFTS_REQUEST).toMatch(/Do not review again/)
+    expect(RESEND_DRAFTS_REQUEST).toMatch(/"preview" object/)
   })
 })
 
@@ -50,7 +50,7 @@ describe('where the drafts are, from persisted data', () => {
   const asked = '2026-12-03T10:00:00.000Z'
   const at = (iso: string) => Date.parse(iso)
   it('is idle until asked, and pending while the drafting task works', () => {
-    expect(draftsState({ askedAt: undefined, run: { status: 'done' }, arrived: false, now: at(asked) })).toBe('idle')
+    expect(draftsState({ askedAt: undefined, run: { status: 'running' }, arrived: false, now: at(asked) })).toBe('idle')
     expect(draftsState({ askedAt: asked, run: { status: 'running' }, arrived: false, now: at(asked) + 600_000 })).toBe('pending')
     expect(draftsState({ askedAt: asked, run: { status: 'queued' }, arrived: false, now: at(asked) + 1_000 })).toBe('pending')
   })
@@ -75,23 +75,23 @@ describe('where the drafts are, from persisted data', () => {
 
 describe('the quiet drafts line', () => {
   const task = { projectId: 'p', runId: 'r1' }
-  it('offers Show drafts, then a pending line without a button', async () => {
+  it('offers an explicit resend and then a pending line without a button', async () => {
     const onRequest = vi.fn(async () => undefined)
     const { rerender } = render(<DraftsMissing phase="idle" task={task} onRequest={onRequest} />)
     expect(screen.getByText('Drafts not attached.')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the task to resend' }))
     await waitFor(() => expect(onRequest).toHaveBeenCalled())
     rerender(<DraftsMissing phase="pending" task={task} onRequest={onRequest} />)
     expect(screen.queryByRole('button')).toBeNull()
     expect(screen.getByText(/updates here when they arrive/)).toBeTruthy()
   })
-  it('a failed request or an ended task says so, with Ask again', () => {
+  it('a failed request or an ended task says so, with the explicit resend action', () => {
     const { rerender } = render(<DraftsMissing phase="idle" task={task} error="session closed" onRequest={() => undefined} />)
     expect(screen.getByText(/Couldn’t ask .* session closed/)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Ask again' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Ask the task to resend' })).toBeTruthy()
     rerender(<DraftsMissing phase="ended" task={task} onRequest={() => undefined} />)
     expect(screen.getByText(/stopped without sending them/)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Ask again' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Ask the task to resend' })).toBeTruthy()
   })
 })
 

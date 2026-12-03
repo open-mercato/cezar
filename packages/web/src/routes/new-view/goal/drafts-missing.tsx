@@ -1,6 +1,6 @@
 import type { ManagerAsk, ManagerMessage, QuestionItem, QuestionPreview, RunStatus } from '@open-mercato/cezar-api-client'
 import { FileSearchIcon, Loader2Icon } from 'lucide-react'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 
 import { useRunsIndex } from '@/api/queries'
 import { useNow } from '@/lib/use-now'
@@ -100,9 +100,10 @@ export function draftsCandidates(items: readonly QuestionItem[], messages: reado
 }
 
 // One short turn (#2616): the drafts exist already, so the task only re-asks with them attached.
-export const SHOW_DRAFTS_REQUEST = [
+export const RESEND_DRAFTS_REQUEST = [
   'This turn has one job: the user cannot answer your publishing question without seeing what would be posted.',
   'Do not review again, run checks or change code: reuse the drafts you already wrote.',
+  'Reuse the original card id if it had one, and keep the original question headers.',
   'Ask it again with CEZ:ASK and include a "preview" object with the exact content:',
   'items, one per draft comment, each with "file", "line", "body" (the exact comment text), "hunk" (the diff hunk it sits on) and "severity" if you have one;',
   'a one-line "summary" of what the review found, a "recommendation" with the review state and the reason, "prUrl", and "report" (<projectId>/<runId> of this task).',
@@ -112,9 +113,11 @@ export const SHOW_DRAFTS_REQUEST = [
 // ---- the persisted "asked" mark ------------------------------------------------------------
 
 const ASKED_PREFIX = 'cez:drafts-asked:'
+const unsavedMarks = new Map<string, string | undefined>()
 
-/** When Show drafts was pressed for this card: kept in the browser so leaving and coming back keeps it. */
+/** When the user asked the task to resend, persisted across visits to the card. */
 export function readDraftsAsked(askId: string): string | undefined {
+  if (unsavedMarks.has(askId)) return unsavedMarks.get(askId)
   try {
     return globalThis.localStorage?.getItem(`${ASKED_PREFIX}${askId}`) ?? undefined
   } catch {
@@ -122,13 +125,48 @@ export function readDraftsAsked(askId: string): string | undefined {
   }
 }
 
+const askedListeners = new Set<() => void>()
+let askedVersion = 0
+
+function subscribeDraftsAsked(listener: () => void): () => void {
+  askedListeners.add(listener)
+  return () => { askedListeners.delete(listener) }
+}
+
 function writeDraftsAsked(askId: string, at: string | undefined): void {
   try {
-    if (at) globalThis.localStorage?.setItem(`${ASKED_PREFIX}${askId}`, at)
-    else globalThis.localStorage?.removeItem(`${ASKED_PREFIX}${askId}`)
+    if (at) localStorage.setItem(`${ASKED_PREFIX}${askId}`, at)
+    else localStorage.removeItem(`${ASKED_PREFIX}${askId}`)
+    unsavedMarks.delete(askId)
   } catch {
-    // A private window keeps it for this visit only.
+    unsavedMarks.set(askId, at)
   }
+  askedVersion++
+  for (const listener of [...askedListeners]) listener()
+}
+
+/** Changes whenever a mark is written or forgotten: the decisions stack re-reads its held cards. */
+export function useDraftsAskedVersion(): number {
+  return useSyncExternalStore(
+    subscribeDraftsAsked,
+    () => askedVersion,
+    () => askedVersion,
+  )
+}
+
+/** Skew between the browser's mark and the server's close stamp. */
+const CLOSE_SKEW_MS = 60_000
+
+/**
+ * A blind card closed after the user requested a resend. The task replaced its original ask or
+ * finished its turn, so keep the relayed card available until the user answers it.
+ */
+export function heldForDrafts(message: ManagerMessage): boolean {
+  if (message.kind !== 'assistant' || !message.ask || message.askAnswer !== undefined || !message.askClosed) return false
+  if (message.askClosed.reason !== 'replaced' && message.askClosed.reason !== 'expired') return false
+  if (!publishesBlind(message.ask)) return false
+  const asked = readDraftsAsked(message.id)
+  return asked !== undefined && Date.parse(message.askClosed.at) >= Date.parse(asked) - CLOSE_SKEW_MS
 }
 
 export type DraftsState = 'idle' | 'pending' | 'arrived' | 'ended' | 'stalled'
@@ -145,7 +183,7 @@ const STALL_MS = 15 * 60_000
  */
 export function draftsState(input: { askedAt: string | undefined; run: { status: RunStatus; lastActivityAt?: string | undefined } | undefined; arrived: boolean; now: number }): DraftsState {
   if (input.arrived) return 'arrived'
-  if (!input.askedAt) return input.run && ACTIVE.has(input.run.status) ? 'pending' : 'idle'
+  if (!input.askedAt) return 'idle'
   const asked = Date.parse(input.askedAt)
   const since = input.now - asked
   if (!input.run) return since < STALL_MS ? 'pending' : 'stalled'
@@ -169,12 +207,10 @@ type TaskRef = { projectId: string; runId: string }
  * The drafts round trip for one card, from persisted data (#2616): the "asked" mark in the browser,
  * the drafting task's run from the runs index, and its re-asked card from the live Questions list.
  */
-export function useDraftsRequest({ decisionId, askedSince, ask, onAskManager }: {
+export function useDraftsRequest({ decisionId, askedSince, ask }: {
   decisionId: string
   askedSince: string
   ask: Pick<ManagerAsk, 'questions' | 'about'>
-  tasks?: readonly unknown[]
-  onAskManager: (text: string) => Promise<unknown>
 }): {
   phase: DraftsState
   task: TaskRef | undefined
@@ -184,52 +220,49 @@ export function useDraftsRequest({ decisionId, askedSince, ask, onAskManager }: 
   forget: () => void
 } {
   const task = draftingTask(ask)
-  const [askedAt, setAskedAt] = useState(() => readDraftsAsked(decisionId))
+  const askedAt = useSyncExternalStore(subscribeDraftsAsked, () => readDraftsAsked(decisionId), () => undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const runs = useRunsIndex()
   const questions = useQuestions(Boolean(task))
   const now = useNow(15_000, askedAt !== undefined)
   const run = task ? runs.data?.runs.find((entry) => entry.projectId === task.projectId && entry.id === task.runId) : undefined
-  const reasked = arrivedCard(questions.data?.open, task, askedSince)
+  const reasked = askedAt ? arrivedCard(questions.data?.open, task, askedSince) : undefined
   const phase = error !== undefined && !reasked ? 'idle' : draftsState({ askedAt, run, arrived: reasked !== undefined, now: Math.max(now, Date.now()) })
   const request = async () => {
+    if (!task) return
     setError(undefined)
+    // The relay can close via a live update before the message request returns.
+    const at = new Date().toISOString()
+    writeDraftsAsked(decisionId, at)
     try {
       // A live task hears it at once; a finished one resumes its own session for one turn (no queue).
-      if (task) await continueExistingPrRun(task.projectId, task.runId, SHOW_DRAFTS_REQUEST)
-      else await onAskManager(`Get the exact drafts for this question from the task that wrote them and ask again with them attached. ${SHOW_DRAFTS_REQUEST}`)
-      const at = new Date().toISOString()
-      writeDraftsAsked(decisionId, at)
-      setAskedAt(at)
+      await continueExistingPrRun(task.projectId, task.runId, RESEND_DRAFTS_REQUEST)
     } catch (failure) {
+      if (readDraftsAsked(decisionId) === at) writeDraftsAsked(decisionId, askedAt)
       setError(errorText(failure))
     }
   }
-  const forget = () => {
-    writeDraftsAsked(decisionId, undefined)
-    setAskedAt(undefined)
-  }
+  const forget = () => writeDraftsAsked(decisionId, undefined)
   return { phase, task, error, reasked, request, forget }
 }
 
 /**
- * The quiet line of a card asked without its drafts: what is missing, where the request stands
- * (with the task's chip), and Show drafts or Ask again. It never locks anything around it.
+ * Show stored drafts or offer an explicit resend and report its progress.
  */
-export function DraftsMissing({ phase, task, error, onRequest }: {
+export function DraftsMissing({ phase, task, error, onRequest, onShow }: {
   phase: DraftsState
   task: TaskRef | undefined
   error?: string | undefined
   onRequest: () => unknown
+  onShow?: (() => void) | undefined
 }) {
   const [busy, setBusy] = useState(false)
   const chip = task ? <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} /> : 'the manager'
-  const pending = phase === 'pending' && error === undefined
-  const retry = error !== undefined || phase === 'ended' || phase === 'stalled'
-  const text = error !== undefined
+  const pending = !onShow && phase === 'pending' && error === undefined
+  const text = onShow ? 'The drafts are available.' : error !== undefined
     ? <>Couldn’t ask {chip} for them: {error}</>
     : pending
-      ? <>Asked {chip} for the exact drafts; this card updates here when they arrive. Everything else stays usable.</>
+      ? <>Waiting for drafts from {chip}. This card updates here when they arrive.</>
       : phase === 'ended'
         ? <>{chip} stopped without sending them.</>
         : phase === 'stalled'
@@ -246,14 +279,14 @@ export function DraftsMissing({ phase, task, error, onRequest }: {
         <Button
           size="sm"
           variant="outline"
-          data-slot="drafts-show"
+          data-slot={onShow ? 'drafts-show' : 'drafts-resend'}
           disabled={busy}
-          onClick={() => {
+          onClick={onShow ?? (() => {
             setBusy(true)
             void Promise.resolve(onRequest()).finally(() => setBusy(false))
-          }}
+          })}
         >
-          {busy ? 'Asking…' : retry ? 'Ask again' : 'Show drafts'}
+          {onShow ? 'Show drafts' : busy ? 'Asking…' : 'Ask the task to resend'}
         </Button>
       )}
     </div>

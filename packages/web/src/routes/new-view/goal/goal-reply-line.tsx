@@ -184,17 +184,28 @@ export const answeredInTask = (task: { projectId: string; runId: string }, answe
  * own words and Skip stay live; the drafts request is a quiet line that survives leaving the page;
  * and the drafting task's re-asked card, with its preview, takes this card's place as soon as it lands.
  */
-function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, onSkip }: {
+function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager, onSkip }: {
   decision: Assistant
   ask: NonNullable<Assistant['ask']>
   ownerId: string
-  tasks: readonly GoalTask[]
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
   onAskManager: (text: string) => Promise<unknown>
-  onSkip?: ((question: Assistant) => Promise<unknown>) | undefined
+  onSkip?: ((question: Assistant) => void | Promise<unknown>) | undefined
 }) {
   const queryClient = useQueryClient()
-  const drafts = useDraftsRequest({ decisionId: decision.id, askedSince: decision.at, ask, tasks, onAskManager })
+  const drafts = useDraftsRequest({ decisionId: decision.id, askedSince: decision.at, ask })
+  const { reasked, task } = drafts
+  const held = decision.askClosed !== undefined
+  const answerDecision = async (question: Assistant, text: string) => {
+    // A held relay is already closed. While the replacement is still coming, reply to its task.
+    if (held && task) await continueExistingPrRun(task.projectId, task.runId, text)
+    else await answerAsk(question, text)
+    drafts.forget()
+  }
+  const closeRelayed = async (question: Assistant, text: string) => {
+    drafts.forget()
+    if (!held) await answerAsk(question, text)
+  }
   // Drafts cezar already holds (an open card on the same id or task): shown at once, no round trip.
   const questionList = useQuestions()
   const chat = useManagerChat(ownerId)
@@ -203,22 +214,11 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
     [ask, questionList.data, chat.messages],
   )
   const [showKnown, setShowKnown] = useState(false)
-  const [skipping, setSkipping] = useState(false)
-  const { reasked, task } = drafts
-  const skip = () => {
-    if (!onSkip) return
-    setSkipping(true)
-    void onSkip(decision)
-      .then(() => drafts.forget())
-      .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
-      .finally(() => setSkipping(false))
-  }
   // Answered on the task's own card (it posts); the old card closes with that answer.
   const answerReasked = async (text: string) => {
-    if (!reasked || !task) return onAnswerAsk(decision, text)
+    if (!reasked || !task) return answerDecision(decision, text)
     settleQuestion(queryClient, await answerQuestion(reasked.key, text))
-    drafts.forget()
-    await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+    await closeRelayed(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
   }
   const deliver = (answer: (text: string) => Promise<unknown>) => ({
     mode: 'live' as const,
@@ -226,11 +226,6 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
     send: async (text: string) => { try { await answer(text); return undefined } catch (error) { return errorText(error) } },
   })
   const safe = safeQuestions(ask.questions)
-  const skipButton = onSkip && (
-    <Button size="sm" variant="ghost" disabled={skipping} data-slot="goal-ask-skip" title="Close this question; the manager decides without you" onClick={skip}>
-      Skip
-    </Button>
-  )
   return (
     <>
       {reasked && task ? (
@@ -238,7 +233,7 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
           <p className="mb-1.5 flex flex-wrap items-center gap-1.5 text-ui text-muted-foreground">
             The drafts are here, from <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} />
           </p>
-          <PublishAsk decision={decision} ownerId={ownerId} card={reasked} task={task} taskCard={reasked} onAnswerAsk={onAnswerAsk} onAskManager={onAskManager} onAnswered={drafts.forget} />
+          <PublishAsk decision={decision} ownerId={ownerId} card={reasked} task={task} taskCard={reasked} onAnswerAsk={closeRelayed} onAskManager={onAskManager} />
         </div>
       ) : showKnown && known ? (
         <div data-slot="drafts-known" className="mb-2.5">
@@ -248,13 +243,13 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
             card={{ id: decision.id, questions: ask.questions, preview: known.preview }}
             task={known.task}
             reviseAskId={known.cardId}
-            onAnswerAsk={onAnswerAsk}
+            onAnswerAsk={answerDecision}
             onAskManager={onAskManager}
           />
         </div>
       ) : (
         <>
-          <DraftsMissing phase={known ? 'idle' : drafts.phase === 'arrived' ? 'pending' : drafts.phase} task={task} error={known ? undefined : drafts.error} onRequest={known ? () => setShowKnown(true) : drafts.request} />
+          <DraftsMissing phase={drafts.phase} task={task} error={drafts.error} onRequest={drafts.request} onShow={known ? () => setShowKnown(true) : undefined} />
           <ManagerAskText ask={ask}>
             {/* The question in full; only what publishes nothing is a pick until the drafts arrive. */}
             {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}
@@ -262,7 +257,7 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
               <AskForm
                 ask={{ id: decision.id, questions: safe }}
                 ownerId={ownerId}
-                delivery={deliver((text) => onAnswerAsk(decision, text))}
+                delivery={deliver((text) => answerDecision(decision, text))}
                 asker="Your decision"
                 framed={false}
               />
@@ -270,17 +265,17 @@ function BlindAsk({ decision, ask, ownerId, tasks, onAnswerAsk, onAskManager, on
           </ManagerAskText>
         </>
       )}
-      {skipButton ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skipButton}</div> : null}
+      {onSkip ? <div className="mb-2.5 flex flex-wrap items-center gap-2"><SkipAsk decision={decision} onSkip={onSkip} /></div> : null}
       <ReplyInput
         placeholder="Or answer in your own words…"
         label="Answer: Needs your answer"
-        onSend={(text) => (reasked && task ? answerReasked(text) : onAnswerAsk(decision, text))}
+        onSend={answerReasked}
       />
     </>
   )
 }
 
-function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question: Assistant) => Promise<unknown> }) {
+function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question: Assistant) => void | Promise<unknown> }) {
   const [busy, setBusy] = useState(false)
   return (
     <Button
@@ -288,10 +283,10 @@ function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question:
       variant="ghost"
       disabled={busy}
       data-slot="goal-ask-skip"
-      title="Close this question; the manager decides without you"
+      title="Next question"
       onClick={() => {
         setBusy(true)
-        void onSkip(decision).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+        void Promise.resolve(onSkip(decision)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
       }}
     >
       Skip
@@ -309,7 +304,7 @@ type ShownCard = { id?: string | undefined; key?: string; cardId?: string | unde
  * the task that drafted them (the manager when none is named); its re-asked card with the new drafts
  * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
-function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAnswerAsk, onAskManager, onAnswered }: {
+function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAnswerAsk, onAskManager }: {
   decision: Assistant
   ownerId: string
   /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
@@ -321,7 +316,6 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
   reviseAskId?: string | undefined
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
   onAskManager: (text: string) => Promise<unknown>
-  onAnswered?: (() => void) | undefined
 }) {
   const queryClient = useQueryClient()
   // Keyed by the decision, never by the shown card: a revision from any source is its next version.
@@ -336,7 +330,6 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
     try {
       if (via && task) {
         settleQuestion(queryClient, await answerQuestion(via.key, text))
-        onAnswered?.()
         await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       } else {
         await onAnswerAsk(decision, text)
@@ -387,8 +380,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   onAnswerSplit: (actionId: string, answer: SplitAnswer) => Promise<unknown>
   /** A question's answer, delivered where it was asked (its workspace chat or the goal's). */
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
-  /** Skip a question: closed without an answer, the manager decides itself. */
-  onSkipAsk?: ((question: Assistant) => Promise<unknown>) | undefined
+  /** Navigate past this question in the stack. */
+  onSkipAsk?: ((question: Assistant) => void | Promise<unknown>) | undefined
   /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
   onSend: (text: string) => Promise<unknown>
 }) {
@@ -412,7 +405,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
     send = (text) => onAnswerAsk(decision, text)
     // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
     if (publishesBlind(ask)) {
-      buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} tasks={tasks} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} />
+      buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} />
       input = null
     } else {
       buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend} />

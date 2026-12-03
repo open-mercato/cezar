@@ -13,7 +13,7 @@ import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager
 import { MERGE_PROPOSALS_OFF_RESULT, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
-import { draftingTask, publishesBlind } from './drafts-missing'
+import { draftingTask, heldForDrafts, publishesBlind, readDraftsAsked, useDraftsAskedVersion } from './drafts-missing'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalSummary, GoalTask, MergeProposalsMode, SplitAnswer } from './goal-data'
 
@@ -23,7 +23,7 @@ export type Decision = Action | Assistant
 
 const isMerge = (message: Decision): message is Action => message.kind === 'action' && message.action.type === 'merge-pr'
 const openAsk = (message: ManagerMessage): message is Assistant =>
-  message.kind === 'assistant' && message.ask !== undefined && message.askAnswer === undefined && message.askClosed === undefined
+  message.kind === 'assistant' && message.ask !== undefined && message.askAnswer === undefined && (message.askClosed === undefined || heldForDrafts(message))
 const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action' && message.status === 'pending'
 
 /** A later card with a preview, about the same drafting task: the re-ask the blind card asked for. */
@@ -59,11 +59,15 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
   const ownSuperseded = supersededAskIds(goalMessages)
   const own = goalMessages.filter((message): message is Decision => pendingAction(message) || (openAsk(message) && !ownSuperseded.has(message.id)))
   const open = [...own, ...all.filter(mine)]
+  // The drafts a blind card's Show drafts asked for take its slot, not the end of the stack (#2616).
+  const asked = [...goalMessages, ...all].filter((message): message is Assistant =>
+    message.kind === 'assistant' && message.ask !== undefined && publishesBlind(message.ask) && readDraftsAsked(message.id) !== undefined)
+  const slot = (message: Decision) => asked.find((older) => reasksWithDrafts(message, older))?.at ?? message.at
   return open
     .filter((message) => !(isMerge(message) && mergeStyle === 'off'))
     // A blind card a later card re-asked with the drafts is superseded by it, never a second card (#2616).
     .filter((message) => !(message.kind === 'assistant' && message.ask && publishesBlind(message.ask) && open.some((newer) => reasksWithDrafts(newer, message))))
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+    .sort((a, b) => { const x = slot(a); const y = slot(b); return x < y ? -1 : x > y ? 1 : 0 })
 }
 
 export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string> } {
@@ -73,12 +77,14 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
     queryFn: ({ signal }) => getPendingManagerActions(manager.id, signal),
     enabled: manager.pendingActions > 0,
   })
+  // A Show drafts mark held or released a card: the stack re-reads.
+  const draftsAsked = useDraftsAskedVersion()
   return useMemo(() => {
     // The chat first: the approvals list is the fresher read of a pending card.
     const workspace = [...chat.messages, ...(manager.pendingActions > 0 ? pending.data ?? [] : [])]
     const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
     return { decisions: selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId), merges: selectGoalMerges(tasks, workspace), withdrawn }
-  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId])
+  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, draftsAsked])
 }
 
 /** What the reply box's free text says, per kind of decision (prototype `PH`). */
