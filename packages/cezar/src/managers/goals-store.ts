@@ -32,6 +32,8 @@ import {
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
+import type { GoalRunsByProject } from './goal-prs.ts';
+import { observedTickChecks, recordTickHistory, savedTickChecks } from './goal-tick-history.ts';
 import {
   memoryCompaction,
   memoryResponse,
@@ -49,6 +51,7 @@ import {
  * - `~/.cezar/managers/<managerId>/goals.json`
  * - `~/.cezar/managers/<managerId>/goals/<goalId>/memory.json`
  * - `~/.cezar/managers/<managerId>/goals/<goalId>/chat.ndjson`
+ * - `~/.cezar/managers/<managerId>/goals/<goalId>/tick-history.json`
  *
  * Zero-config & additive-zod: missing files read as empty; unknown keys survive round trips;
  * a corrupt file is preserved aside rather than crashing boot or losing data.
@@ -253,6 +256,22 @@ export class GoalsStore {
     return this.list(managerId).find((goal) => goal.id === goalId);
   }
 
+  private recordTickHistory(managerId: string, goal: Goal, checks: Parameters<typeof recordTickHistory>[2]): void {
+    const dir = this.goalDir(managerId, goal.id);
+    const path = join(dir, 'tick-history.json');
+    try {
+      recordTickHistory(path, goal, checks, () => this.ensureDir(dir));
+    } catch {
+      this.warnOnce(`[cezar] Could not record checklist tick history in ${path}`);
+    }
+  }
+
+  observeChecklistTicks(managerId: string, goal: Goal, visible: Goal, runs: GoalRunsByProject, at: string): void {
+    if (visible.checklist?.mine?.length) {
+      this.recordTickHistory(managerId, goal, observedTickChecks(goal, visible, runs, at));
+    }
+  }
+
   mutate(managerId: string, change: (goals: Goal[]) => Goal[]): Goal[] {
     const { file, rows, corrupt } = this.readRows(managerId);
     const path = this.goalsPath(managerId);
@@ -269,6 +288,12 @@ export class GoalsStore {
       version: 1,
       goals: [...next.map((goal) => mergeGoalRow({ raw: byId.get(goal.id)?.raw ?? {}, goal })), ...invalid.map(mergeGoalRow)],
     });
+    for (const goal of next) {
+      const before = byId.get(goal.id)?.goal;
+      if (!isDeepStrictEqual(before?.checklist?.mine, goal.checklist?.mine)) {
+        this.recordTickHistory(managerId, goal, savedTickChecks(before, goal));
+      }
+    }
     this.onChange?.(managerId);
     return next;
   }

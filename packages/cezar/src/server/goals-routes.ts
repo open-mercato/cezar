@@ -449,6 +449,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const routine = match && projectGoalRoutineWork(match.matches, match.input, runsByProject, prContext);
       const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine,
         openGoalDecisions(deps.managerStore.messages(id), 'card'));
+      deps.goalsStore.observeChecklistTicks(id, goal, summary, runsByProject, iso());
       const tasks = resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks);
       const checklistRemovals = readGoalItemRemovals(deps.goalsStore, id, goalId);
       const body: GoalDetailResponse = {

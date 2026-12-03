@@ -38,6 +38,31 @@ describe('GoalsStore', () => {
     expect(changed).toHaveLength(5);
   });
 
+  it('records saved ticks, unticks, verified landings and relinks without duplicate entries', () => {
+    const at = '2026-12-01T10:00:00Z';
+    const goal = store.create('m1', { title: 'Ship it' }, at);
+    const added = store.addChecklistItem('m1', goal.id, { title: 'Sample task', task: { projectId: 'p1', runId: 'first' } }, at);
+    if (!added || 'error' in added) throw new Error('test item was not added');
+    const { id } = added.item;
+    const path = join(store.goalDir('m1', goal.id), 'tick-history.json');
+    expect(existsSync(path)).toBe(false);
+    store.updateChecklistItem('m1', goal.id, id, { done: true, by: 'manager' }, at);
+    store.updateChecklistItem('m1', goal.id, id, { done: true, by: 'manager' }, at);
+    const reopened = new GoalsStore(() => {});
+    reopened.updateChecklistItem('m1', goal.id, id, { done: false, by: 'manager' }, at);
+    reopened.markItemFixed('m1', goal.id, id, { at, sha: '1234567' }, 'first');
+    reopened.updateChecklistItem('m1', goal.id, id, { task: { projectId: 'p1', runId: 'second' } }, at);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+      ticked: [],
+      events: [
+        { at, itemId: id, done: true, source: 'goal-write', reason: 'saved-tick', runId: 'first', doneBy: 'manager' },
+        { at, itemId: id, done: false, source: 'goal-write', reason: 'saved-untick', runId: 'first' },
+        { at, itemId: id, done: true, source: 'goal-write', reason: 'landing-verified', runId: 'first' },
+        { at, itemId: id, done: false, source: 'goal-write', reason: 'task-relinked', runId: 'second', previousRunId: 'first' },
+      ],
+    });
+  });
+
   it('creates, lists, updates, and deletes goals with unique slug ids', () => {
     const g1 = store.create('m1', { title: 'Ship checkout redesign', purpose: 'One-page checkout' }, '2026-12-01T10:00:00Z');
     const g2 = store.create('m1', { title: 'Ship checkout redesign', kind: 'ongoing' }, '2026-12-01T10:01:00Z');

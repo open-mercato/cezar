@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -158,6 +158,37 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     managerStore.persistMessage('m1', { ...approval, status: 'dismissed' });
     expect((await list()).find(({ id }) => id === goal.id)?.attention?.openCards).toEqual({ questions: 0, approvals: 0, messageIds: [] });
     expect((await detail()).attention?.openCards).toEqual({ questions: 0, approvals: 0, messageIds: [] });
+  });
+
+  it('records a derived checklist reopen when the detail loses sight of its linked task', async () => {
+    const at = '2026-12-01T12:00:00.000Z';
+    const goal = goalsStore.create('m1', { title: 'Print a sample' }, at);
+    const task = { projectId: 'p1', runId: 'press' };
+    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Print checks', task }, at);
+    if (!added || 'error' in added) throw new Error('test item was not added');
+    const run = {
+      id: task.runId, title: 'Print checks', task: 'Print checks', workflow: 'quick-task', status: 'done',
+      archived: false, steps: [], tokensUsed: 0, createdAt: at, landing: { status: 'landed', at },
+    } satisfies RunRecord;
+    const source = { projectId: task.projectId, dataDir: join(home, 'p1-data') };
+    projectSources.mockResolvedValue([{ ...source, runs: [run] }]);
+    const path = `/workspace/managers/m1/goals/${goal.id}`;
+    const done = async () => goalDetailResponseSchema.parse((await jsonReq(path)).body).goal.checklist?.mine?.[0]?.done;
+    expect(await done()).toBe(true);
+    expect(await done()).toBe(true);
+
+    projectSources.mockResolvedValue([{ ...source, runs: [] }]);
+    expect(await done()).toBe(false);
+    expect(await done()).toBe(false);
+    expect(goalDetailResponseSchema.parse((await jsonReq(path)).body).goal.checklist?.mine?.[0]?.reopened).toBeUndefined();
+    const historyPath = join(goalsStore.goalDir('m1', goal.id), 'tick-history.json');
+    expect(JSON.parse(readFileSync(historyPath, 'utf8'))).toEqual({
+      ticked: [],
+      events: [
+        { at, itemId: added.item.id, done: true, source: 'goal-detail', reason: 'landing-observed', runId: task.runId, runStatus: 'done', doneBy: 'landed' },
+        { at, itemId: added.item.id, done: false, source: 'goal-detail', reason: 'linked-task-unavailable', runId: task.runId },
+      ],
+    });
   });
 
   it('accepts a user review approval and reads the confirmed receipt in the same transcript slot', async () => {
