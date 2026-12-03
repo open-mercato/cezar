@@ -24,3 +24,28 @@ Task → Terminal → Commands / Detected addresses
 3. Click Open Preview or Open in Browser.
 
 > **Good to know**: Detecting a command or address does not run or open it.
+
+## Where commands come from
+
+cezar lists only commands defined by files in the task's worktree root. It never adds a default
+command: a repository without any of these files gets an empty list, and you type your own.
+
+| Ecosystem | Files read | Commands offered |
+| --- | --- | --- |
+| JavaScript / TypeScript | `package.json`, plus `packageManager` or the lockfile (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `package-lock.json`) | `<manager> run <script>` for each script |
+| Deno | `deno.json`, `deno.jsonc` | `deno task <task>` |
+| PHP | `composer.json`, `artisan` | `composer run-script <script>` (not Composer's `pre-`/`post-` hooks), `php artisan serve` |
+| Python | `pyproject.toml` (`[tool.poe.tasks]`, `[tool.taskipy.tasks]`, `[tool.pdm.scripts]`, Hatch scripts, entry points), `Pipfile`, `manage.py`, `uv.lock` / `poetry.lock` / `pdm.lock` | `poe`, `task`, `pdm run`, `hatch run`, `pipenv run`, Django `manage.py` commands — through `uv run`, `poetry run` or `pdm run` when the lockfile names one |
+| Ruby | `bin/dev`, `bin/rails`, `Rakefile`, `Gemfile` | `bin/dev`, `bin/rails server`, `bundle exec rake <task>` |
+| Go | `go.mod`, `main.go`, `cmd/*/main.go` | `go run` for each `main` package, `go build ./...`, `go test ./...` |
+| Rust | `Cargo.toml`, `.cargo/config.toml` | `cargo run` (binaries only), `cargo build`, `cargo test`, `cargo <alias>` |
+| Java / Kotlin | `gradlew`, `build.gradle(.kts)`, `mvnw`, `pom.xml` | `bootRun`/`run`, `build`, `test`; `spring-boot:run`/`quarkus:dev`, `package`, `test` — through the wrapper when the repository ships one |
+| .NET | `*.csproj`, `*.fsproj`, `*.sln` | `dotnet run`, `dotnet build`, `dotnet test` |
+| Elixir | `mix.exs` | `mix phx.server` (Phoenix), `mix test` |
+| Task runners | `Makefile`, `justfile`, `Taskfile.yml` | `make <target>`, `just <recipe>`, `task <task>` |
+| Processes | `Procfile.dev`, `Procfile`, `compose.yaml` / `docker-compose.yml` | each process line, `docker compose up` |
+
+Preview's **Run the app** suggests a command that starts the app, such as a `dev` script or
+`php artisan serve`. Before it runs, cezar installs missing in-tree dependencies only with the tool the
+project names: the JavaScript lockfile or `packageManager`, `composer install`, `uv sync` or
+`mix deps.get`.
