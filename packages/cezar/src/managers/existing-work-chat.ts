@@ -158,11 +158,12 @@ export class ExistingWorkChat {
     const result = owner.unfiled ? `Started a quick task, but couldn’t file it in ${owner.goalTitle}.`
       : owner.started ? `Started a quick task in ${owner.goalTitle}` : `Sent to ${owner.title} in ${owner.goalTitle}`;
     const reply = `${result}\n\n[[task:${owner.projectId}/${owner.runId}]]`;
+    const destination = { sourceTasks, ...(!owner.unfiled ? { routedGoal: target } : {}) };
     if (!owner.unfiled && (thread.workspaceId !== target.workspaceId || thread.goalId !== target.goalId)) {
       this.workUser(target, text, attachments);
-      this.workReply(target, reply, { sourceTasks });
+      this.workReply(target, reply, destination);
     }
-    return this.workReply(thread, reply, { sourceTasks });
+    return this.workReply(thread, reply, destination);
   }
 
   async answer(thread: WorkThread, card: AssistantMessage, text: string, attachments: AttachmentInput[]): Promise<RoutedWork | ManagerRefusal> {

@@ -3,14 +3,23 @@ import { Hono, type Context, type Next } from 'hono';
 import {
   BRIEF_CHANGE_LIMIT,
   BRIEF_RUN_LIMIT,
+  BRIEF_FAILED_ROUTINE_LIMIT,
+  BRIEF_GOAL_DECISION_LIMIT,
   NOW_SIGN_IN_LIMIT,
   NOW_FAILED_ROUTINE_LIMIT,
   deriveTaskState,
+  managerAccessOf,
   PR_RUN_LIMIT,
   briefRunsQuerySchema,
   managerIdParamSchema,
   runReferenceQuerySchema,
+  supersededAskIds,
   type BriefChange,
+  type BriefFailedRoutine,
+  type BriefGoalDecision,
+  type BriefRoutineChange,
+  type Routine,
+  type RoutineRun,
   type BriefRunsResponse,
   type Goal,
   type Manager,
@@ -20,9 +29,12 @@ import {
   type RunReferenceResponse,
 } from '@open-mercato/cezar-contract';
 
-import { cachedGoalPrContext, goalRunTaskState, goalTaskPr } from '../managers/goal-prs.ts';
-import { buildWorkspaceRoutines, goalRunRefs } from '../managers/routines.ts';
+import { describeAction } from '../managers/engine.ts';
+import { cachedGoalPrContext, goalRunTaskState, goalTaskPr, ownedGoalPrs } from '../managers/goal-prs.ts';
+import { openAsk } from '../managers/questions.ts';
+import { buildWorkspaceRoutines, effectiveMergeProposals, goalRunRefs } from '../managers/routines.ts';
 import type { ManagerProjectSource } from '../managers/snapshot.ts';
+import { withStackedAsksAll } from '../managers/stacked-asks.ts';
 import { compareIsoDesc, lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { paramZodValidator, queryZodValidator } from './validators.ts';
@@ -33,6 +45,7 @@ interface NewViewRunsDeps {
   manager: (id: string) => Manager | undefined;
   managers: () => Manager[];
   messages: (id: string) => ManagerMessage[];
+  goalMessages: (id: string, goalId: string) => ManagerMessage[];
   goals: (id: string) => Goal[];
   followed: (id: string) => string[];
   tidy: () => BriefRunsResponse['tidy'];
@@ -48,50 +61,92 @@ interface Candidate {
 const newestFirst = (a: Candidate, b: Candidate) => compareIsoDesc(a.at, b.at);
 const keyOf = (projectId: string, runId: string) => `${projectId}/${runId}`;
 
-function briefRuns(manager: Manager, goals: readonly Goal[], followed: readonly string[], projects: readonly ManagerProjectSource[], since: string): BriefRunsResponse {
-  const relevant = new Set(followed);
-  const refsByProject = new Map<string, Array<{ goal: Goal; runId: string }>>();
+function briefRuns(
+  manager: Manager, goals: readonly Goal[], followed: readonly string[], projects: readonly ManagerProjectSource[],
+  messages: readonly ManagerMessage[], since: string,
+): Omit<BriefRunsResponse, 'goalDecisions' | 'goalDecisionCount'> {
+  const goalByRun = new Map<string, Goal>();
+  const landedItems = new Map<string, string>();
   for (const goal of goals) {
     for (const ref of goalRunRefs(goal)) {
-      relevant.add(keyOf(ref.projectId, ref.runId));
-      if (goal.status === 'done') continue;
-      const list = refsByProject.get(ref.projectId) ?? [];
-      list.push({ goal, runId: ref.runId });
-      refsByProject.set(ref.projectId, list);
+      const key = keyOf(ref.projectId, ref.runId);
+      const current = goalByRun.get(key);
+      if (!current || (current.status === 'done' && goal.status !== 'done')) goalByRun.set(key, goal);
+    }
+    for (const { task, fixedIn } of goal.checklist?.mine ?? []) {
+      if (task && fixedIn) landedItems.set(keyOf(task.projectId, task.runId), fixedIn.at);
     }
   }
+  const relevant = new Set([...followed, ...goalByRun.keys()]);
   const projectsWithLinks = new Set([...relevant].map((key) => key.split('/', 1)[0]));
-  const context = cachedGoalPrContext(new Map(projects.map((project) => [project.id, project.root])));
+  const sources = projects.filter((project) => manager.projects === 'all' || manager.projects.includes(project.id) || projectsWithLinks.has(project.id));
+  const context = cachedGoalPrContext(new Map(sources.map((source) => [source.id, source.root])));
   const candidates: Candidate[] = [];
-  const changes = new Map<string, BriefChange>();
-  const changeCounts = { done: 0, waiting_on_you: 0, failed: 0, in_progress: 0 };
-  for (const project of projects) {
-    const connected = manager.projects === 'all' || manager.projects.includes(project.id);
-    if (!connected && !projectsWithLinks.has(project.id)) continue;
+  const changes: BriefChange[] = [];
+  const changeCounts = { landed: 0, routine: 0, done: 0, waiting_on_you: 0, failed: 0, in_progress: 0 };
+  const routineSources: Array<{ projectId: string; dataDir: string; runs: RunRecord[] }> = [];
+  const routineRunByKey = new Map<string, RunRecord>();
+  const newer = (at: string) => compareIsoDesc(at, since) < 0;
+
+  for (const project of sources) {
+    const projectId = project.id;
+    const connected = manager.projects === 'all' || manager.projects.includes(projectId);
     const runs = project.runs();
-    for (const run of runs) {
-      if (!connected && !relevant.has(keyOf(project.id, run.id))) continue;
-      const automated = !run.deferredBinding && (run.automation || run.automationTrigger || run.automationTracker);
-      if (run.archived || run.dispatch?.parentRunId || automated) continue;
-      candidates.push({ projectId: project.id, run, at: lastActivityAt(run) });
-    }
-    const refs = refsByProject.get(project.id);
-    if (!refs?.length) continue;
+    const projectPrs = context.get(projectId);
     const byId = new Map(runs.map((run) => [run.id, run]));
-    for (const { goal, runId } of refs) {
-      const run = byId.get(runId);
-      if (!run) continue;
-      const at = run.finishedAt ?? lastActivityAt(run);
-      if (compareIsoDesc(at, since) >= 0) continue;
-      const taskState = goalRunTaskState(run, goalTaskPr(run, context.get(project.id)));
-      if (taskState !== 'done' && taskState !== 'waiting_on_you' && taskState !== 'failed' && taskState !== 'in_progress') continue;
-      const key = keyOf(project.id, run.id);
-      if (!changes.has(key)) {
-        changeCounts[taskState] += 1;
-        changes.set(key, { projectId: project.id, runId, goalId: goal.id, goalTitle: goal.title, title: (run.titleSummary ?? run.title).slice(0, 512), at, taskState });
-      }
+    if (connected) routineSources.push({ projectId, dataDir: project.dataDir ?? join(project.root, '.ai/cezar'), runs });
+    for (const run of runs) {
+      const key = keyOf(projectId, run.id);
+      const filed = relevant.has(key);
+      if (connected && (run.automation || run.automationTrigger || run.automationTracker)) routineRunByKey.set(key, run);
+      if ((!connected && !filed) || run.archived) continue;
+      const at = lastActivityAt(run);
+      const automated = !run.deferredBinding && (run.automation || run.automationTrigger || run.automationTracker);
+      if (!run.dispatch?.parentRunId && !automated) candidates.push({ projectId, run, at });
+
+      const ownedPr = ownedGoalPrs(run, projectPrs, byId)[0];
+      const landedPr = ownedPr?.status === 'merged' ? ownedPr : undefined;
+      const landing = landedPr?.endedAt ?? (run.landing?.status === 'landed' ? run.landing.at : landedItems.get(key));
+      const landedAt = landing && newer(landing) ? landing : undefined;
+      const goal = goalByRun.get(key);
+      const state = landedAt ? 'landed' : filed && newer(at) ? goalRunTaskState(run, goalTaskPr(run, projectPrs)) : undefined;
+      if (state !== 'landed' && state !== 'done' && state !== 'waiting_on_you' && state !== 'failed' && state !== 'in_progress') continue;
+      const changeAt = landedAt ?? at;
+      changeCounts[state] += 1;
+      changes.push({
+        kind: 'task', projectId, runId: run.id, title: (landedPr?.title ?? run.titleSummary ?? run.title).slice(0, 512),
+        at: changeAt, taskState: state,
+        ...(goal ? { goalId: goal.id, goalTitle: goal.title } : {}),
+        ...(landedAt && landedPr ? { prNumber: landedPr.number } : {}),
+      });
     }
   }
+
+  const failedRoutines: BriefFailedRoutine[] = [];
+  let enabledRoutineCount = 0;
+  buildWorkspaceRoutines({
+    manager, goals, messages, projects: routineSources,
+    onRuns: (routine, runs) => {
+      if (routine.enabled) enabledRoutineCount += 1;
+      const latest = runs.reduce<RoutineRun | undefined>((latest, run) =>
+        !latest || compareIsoDesc(run.at, latest.at) < 0 ? run : latest, undefined);
+      if (routine.enabled && !routine.pausedWithGoal && latest?.outcome === 'failed') {
+        const canRerun = !manager.inactive && !manager.closed && !runs.some(({ outcome }) => outcome === 'running' || outcome === 'queued') && (
+          routine.source.kind === 'manager-job' || managerAccessOf(manager, routine.source.projectId) === 'write'
+        );
+        failedRoutines.push({ ...routineChange(routine, latest, 'failed', latest.at), outcome: 'failed', source: routine.source, canRerun });
+      }
+      for (const run of runs) {
+        if (run.outcome !== 'done' && run.outcome !== 'failed' && run.outcome !== 'cancelled') continue;
+        const { projectId, runId } = run.destination;
+        const task = projectId && runId ? routineRunByKey.get(keyOf(projectId, runId)) : undefined;
+        const at = task?.finishedAt ?? run.at;
+        if (!newer(at)) continue;
+        changeCounts.routine += 1;
+        changes.push(routineChange(routine, run, run.outcome, at));
+      }
+    },
+  });
   return {
     candidates: candidates.sort(newestFirst).slice(0, BRIEF_RUN_LIMIT).map(({ projectId, run }) => {
       const prNumber = goalTaskPr(run, context.get(projectId))?.number;
@@ -101,9 +156,35 @@ function briefRuns(manager: Manager, goals: readonly Goal[], followed: readonly 
         ...(prNumber !== undefined ? { prNumber } : {}),
       };
     }),
-    changes: [...changes.values()].sort((a, b) => compareIsoDesc(a.at, b.at)).slice(0, BRIEF_CHANGE_LIMIT),
+    changes: changes.sort((a, b) => compareIsoDesc(a.at, b.at)).slice(0, BRIEF_CHANGE_LIMIT),
     changeCounts,
+    enabledRoutineCount,
+    failedRoutines: failedRoutines.sort((a, b) => compareIsoDesc(a.at, b.at)).slice(0, BRIEF_FAILED_ROUTINE_LIMIT),
+    failedRoutineCount: failedRoutines.length,
   };
+}
+
+function routineChange(routine: Routine, run: RoutineRun, outcome: BriefRoutineChange['outcome'], at: string): BriefRoutineChange {
+  const { refs: _refs, ...destination } = run.destination;
+  return {
+    kind: 'routine', routineId: routine.id, runId: run.id, goalId: routine.goalId, name: routine.name, outcome, at,
+    summary: run.summary.slice(0, 512), destination: { ...destination, label: destination.label.slice(0, 256) },
+  };
+}
+
+function briefGoalDecisions(manager: Manager, goal: Goal, messages: ManagerMessage[]): BriefGoalDecision[] {
+  if (manager.inactive || goal.status === 'done') return [];
+  const cards = withStackedAsksAll(messages);
+  const superseded = supersededAskIds(cards);
+  const mergeStyle = effectiveMergeProposals(manager, goal);
+  return cards.flatMap((message) => {
+    let title: string | undefined;
+    if (openAsk(message) && !superseded.has(message.id)) title = message.ask.questions[0]?.question;
+    if (message.kind === 'action' && message.status === 'pending' && (message.action.type !== 'merge-pr' || mergeStyle !== 'off')) {
+      title = describeAction(message.action);
+    }
+    return title ? [{ goalId: goal.id, goalTitle: goal.title, messageId: message.id, title: title.slice(0, 512), at: message.at }] : [];
+  });
 }
 
 function matchesPr(run: RunRecord, number: number): boolean {
@@ -150,9 +231,24 @@ export function newViewRunRoutes(deps: NewViewRunsDeps) {
       const manager = deps.manager(id);
       if (!manager) return c.json({ error: 'manager not found' }, 404);
       const projects = (await deps.projects()).filter((project) => project.available);
-      const runs = briefRuns(manager, deps.goals(id), deps.followed(id), projects, c.req.valid('query').since);
+      const goals = deps.goals(id);
+      const messages = manager.jobs.length ? deps.messages(id).slice() : [];
+      const decisions: BriefGoalDecision[] = [];
+      for (const goal of goals) {
+        const hasJob = goal.routineRefs.some((ref) => ref.kind === 'manager-job');
+        if (!hasJob && (manager.inactive || goal.status === 'done')) continue;
+        const thread = deps.goalMessages(id, goal.id);
+        decisions.push(...briefGoalDecisions(manager, goal, thread));
+        if (hasJob) messages.push(...thread.filter((message) => message.kind === 'assistant' && message.turn === 'job' && !message.automationReport));
+      }
+      const runs = briefRuns(manager, goals, deps.followed(id), projects, messages, c.req.valid('query').since);
       const tidy = deps.tidy();
-      const body: BriefRunsResponse = { ...runs, ...(tidy ? { tidy } : {}) };
+      const body: BriefRunsResponse = {
+        ...runs,
+        goalDecisions: decisions.sort((a, b) => compareIsoDesc(a.at, b.at)).slice(0, BRIEF_GOAL_DECISION_LIMIT),
+        goalDecisionCount: decisions.length,
+        ...(tidy ? { tidy } : {}),
+      };
       return c.json(body);
     })
     .get('/workspace/new-view/run-reference', queryZodValidator(runReferenceQuerySchema), async (c) => {

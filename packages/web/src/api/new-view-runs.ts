@@ -9,6 +9,7 @@ export const newViewRunKeys = {
   all: ['workspace', 'new-view-runs'] as const,
   now: ['workspace', 'new-view-runs', 'now'] as const,
   briefs: ['workspace', 'new-view-runs', 'brief'] as const,
+  briefWorkspace: (id: string) => ['workspace', 'new-view-runs', 'brief', id] as const,
   brief: (id: string, since: string) => ['workspace', 'new-view-runs', 'brief', id, since] as const,
   references: ['workspace', 'new-view-runs', 'reference'] as const,
 }

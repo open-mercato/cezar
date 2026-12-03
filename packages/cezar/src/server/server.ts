@@ -10293,6 +10293,7 @@ export function createAppParts(deps: ServerDeps) {
     manager: (id) => managerStore.get(id),
     managers: () => managerStore.list(),
     messages: (id) => managerStore.messages(id),
+    goalMessages: (id, goalId) => goalsStore.allMessages(id, goalId),
     goals: (id) => goalsStore.list(id),
     followed: (id) => {
       const { created, follows } = managerStore.state(id);

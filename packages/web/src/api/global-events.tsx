@@ -968,8 +968,6 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           }
           if (name === 'automation-change' || name === 'project-added' || name === 'project-removed') {
             void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
-          }
-          if (name === 'project-added' || name === 'project-removed') {
             void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
           }
           for (const listener of [...workspaceListeners]) listener(name, payload)

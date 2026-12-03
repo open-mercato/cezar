@@ -28,7 +28,11 @@ export const goalDecisionPath = (workspaceId: string, goalId: string, messageId:
   `${goalPath(workspaceId, goalId)}#decision-${seg(messageId)}`
 export const goalSettingsPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/settings`
 export const newGoalPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals/new`
+export interface NewGoalDraftState {
+  goalDraft: { title: string; kind: 'once' | 'ongoing'; purpose: string }
+}
 export const routinesPath = (workspaceId: string) => `${workspacePath(workspaceId)}/routines`
+export const routinePath = (workspaceId: string, routineId: string) => `${routinesPath(workspaceId)}?routine=${seg(routineId)}`
 export const workspaceChatPath = (workspaceId: string) => `${workspacePath(workspaceId)}/chat`
 export const doneGoalsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/done`
 export const workspaceSettingsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/settings`

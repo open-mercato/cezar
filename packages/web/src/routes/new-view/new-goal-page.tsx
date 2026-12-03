@@ -1,6 +1,6 @@
 import { PlusIcon, RepeatIcon, TargetIcon, XIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Navigate, useNavigate, useSearchParams } from 'react-router'
+import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import { linkRoutineToGoal } from '@/api/goals'
 import { useUpdateManager } from '@/api/managers'
@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { GoalFirstMessageRecovery, useGoalFirstMessage } from './goal-first-message'
-import { goalPath, workspacePath } from './paths'
+import { goalPath, workspacePath, type NewGoalDraftState } from './paths'
 import { INTERVALS, routineName } from './say-route'
 
 interface JobDraft {
@@ -22,15 +22,17 @@ interface JobDraft {
 
 /**
  * The full New goal page (prototype `newGoalPage`, #uc=newgoal): what you want done, when it is
- * done, one-off or recurring, its projects and optional jobs. The say line's Adjust lands here
- * with `?title=&kind=&purpose=` filled in.
+ * done, one-off or recurring, its projects and optional jobs. The say line passes the draft
+ * in navigation state to keep the original message out of the URL.
  */
 export function NewGoalPage({ workspace }: { workspace: ManagerSummary }) {
   return <NewGoalForm key={workspace.id} workspace={workspace} />
 }
 
 function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
+  const { state } = useLocation()
   const [params] = useSearchParams()
+  const draft = (state as Partial<NewGoalDraftState> | null)?.goalDraft
   const navigate = useNavigate()
   const updateManager = useUpdateManager(workspace.id)
   const firstMessage = useGoalFirstMessage(workspace.id, 'new-goal')
@@ -40,15 +42,15 @@ function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
     return workspace.connectedProjectIds.map((id) => ({ id, name: names.get(id) ?? id }))
   }, [projectList, workspace.connectedProjectIds])
 
-  const [title, setTitle] = useState(params.get('title') ?? '')
+  const [title, setTitle] = useState(typeof draft?.title === 'string' ? draft.title.replace(/\s+/g, ' ') : params.get('title') ?? '')
   const [outcome, setOutcome] = useState('')
-  const [kind, setKind] = useState<'once' | 'ongoing'>(params.get('kind') === 'ongoing' ? 'ongoing' : 'once')
+  const [kind, setKind] = useState<'once' | 'ongoing'>((draft?.kind ?? params.get('kind')) === 'ongoing' ? 'ongoing' : 'once')
   // Empty means every project of the workspace, as the data layer reads an absent list.
   const [picked, setPicked] = useState<string[]>([])
   const [jobs, setJobs] = useState<JobDraft[]>([])
   const [error, setError] = useState<string | null>(null)
   const [deliveredGoalId, setDeliveredGoalId] = useState<string | null>(null)
-  const said = params.get('purpose') ?? ''
+  const said = typeof draft?.purpose === 'string' ? draft.purpose : params.get('purpose') ?? ''
 
   const allPicked = picked.length === 0
   const toggleProject = (id: string) =>
@@ -71,7 +73,7 @@ function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
         input: {
           title: goalTitle,
           kind,
-          ...(purpose ? { purpose } : {}),
+          ...(purpose ? { purpose: purpose.trim().length > 2000 ? purpose.trim().slice(0, 2000) : purpose } : {}),
           ...(allPicked ? {} : { projects: picked }),
         },
         text: said.trim() ? said : title,

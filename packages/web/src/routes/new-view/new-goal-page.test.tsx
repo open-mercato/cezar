@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { writeChatDraft } from '@/lib/chat-drafts'
 
 import { NewGoalPage } from './new-goal-page'
+import type { NewGoalDraftState } from './paths'
 
 const api = vi.hoisted(() => ({
   createGoal: vi.fn(),
@@ -37,11 +38,11 @@ const workspace = { id: 'delivery', name: 'Delivery', jobs: [job], connectedProj
 const goal = { id: 'checkout', title: 'Improve checkout' }
 const recoveryKey = (workspaceId: string) => `goal-first-message:${workspaceId}:new-goal`
 
-function openPage(ws = workspace, search = '') {
+function openPage(ws = workspace, search = '', state?: NewGoalDraftState) {
   const queryClient = new QueryClient()
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[`/ws/${ws.id}/goals/new${search}`]}>
+      <MemoryRouter initialEntries={[{ pathname: `/ws/${ws.id}/goals/new`, search, state }]}>
         <Routes>
           <Route path="/ws/:id/goals/new" element={<NewGoalPage workspace={ws} />} />
           <Route path="/ws/:id/goals/checkout" element={<h2>Checkout chat</h2>} />
@@ -75,6 +76,19 @@ describe('the new goal’s first message', () => {
       text, idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
     })
     expect(localStorage.length).toBe(0)
+  })
+
+  it('prefills the typed draft and preserves its complete original text when the purpose exceeds the goal limit', async () => {
+    const text = `  Keep checkout ready\nRetain <details> & punctuation.\n${'Context '.repeat(280)}  `
+    api.createGoal.mockResolvedValue({ goal })
+    api.sendGoalMessage.mockResolvedValue({})
+    openPage(workspace, '', { goalDraft: { title: goal.title, kind: 'ongoing', purpose: text } })
+    expect((screen.getByLabelText('Goal') as HTMLInputElement).value).toBe(goal.title)
+    expect(screen.getByRole('radio', { name: 'Recurring' }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Create goal' }))
+    await screen.findByRole('heading', { name: 'Checkout chat' })
+    expect(api.createGoal).toHaveBeenCalledExactlyOnceWith(workspace.id, { title: goal.title, kind: 'ongoing', purpose: text.trim().slice(0, 2000) })
+    expect(api.sendGoalMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, goal.id, { text, idempotencyKey: expect.any(String) })
   })
 
   it('keeps the message after a failed send and retries without recreating the goal or its routine', async () => {

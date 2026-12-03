@@ -1,13 +1,16 @@
 import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { AttentionItem, BriefRunsResponse, GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 const api = vi.hoisted(() => ({
   goals: { data: undefined as unknown, isError: false, refetch: vi.fn() } as Record<string, unknown>,
-  routines: undefined as unknown,
+  brief: undefined as BriefRunsResponse | undefined,
+  attention: [] as AttentionItem[],
+  markSeen: vi.fn(),
+  runJob: vi.fn(),
   createGoal: vi.fn(),
   sendGoalMessage: vi.fn(),
   linkRoutineToGoal: vi.fn(),
@@ -18,12 +21,17 @@ const api = vi.hoisted(() => ({
   sendManagerMessage: vi.fn(),
 }))
 
-vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: [] } }) }))
+vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: api.attention } }) }))
+vi.mock('@/api/client', async (original) => ({
+  ...await original<typeof import('@/api/client')>(),
+  runManagerJobNow: api.runJob,
+}))
 vi.mock('@/api/goals', () => ({
   createGoal: api.createGoal,
   getGoalDetail: vi.fn(),
   goalQueryKeys: {
     list: (id: string) => ['goals', id],
+    routines: (id: string) => ['routines', id],
     detail: (id: string, goal: string) => ['goals', id, goal],
     messages: (id: string, goal: string) => ['goals', id, goal, 'messages'],
   },
@@ -31,7 +39,6 @@ vi.mock('@/api/goals', () => ({
   linkTaskToGoal: api.linkTaskToGoal,
   sendGoalMessage: api.sendGoalMessage,
   useGoals: () => api.goals,
-  useWorkspaceRoutines: () => ({ data: api.routines }),
 }))
 vi.mock('@/api/managers', () => ({
   MANAGER_SEND_TIMEOUT_MS: 30_000,
@@ -42,11 +49,14 @@ vi.mock('@/api/managers', () => ({
   useSetManagerActive: () => ({ mutate: vi.fn() }),
   useUpdateManager: (id: string) => useMutation({ mutationFn: (patch: unknown) => api.updateManager(id, patch) }),
 }))
-vi.mock('@/api/new-view-runs', () => ({ useBriefRuns: () => ({ data: undefined }) }))
+vi.mock('@/api/new-view-runs', async (original) => ({
+  ...await original<typeof import('@/api/new-view-runs')>(),
+  useBriefRuns: () => ({ data: api.brief }),
+}))
 vi.mock('@/api/queries', () => ({
   useProjects: () => ({ data: { projects: [{ id: 'shop', name: 'Shop' }] } }),
 }))
-vi.mock('./seen-at', () => ({ useSeenAt: () => [null, vi.fn()] }))
+vi.mock('./seen-at', () => ({ useSeenAt: () => [null, api.markSeen] }))
 vi.mock('./workspace-hint', () => ({ WorkspaceHint: () => null }))
 vi.mock('./new-view-sidebar', () => ({ openClosedWorkspacesSection: vi.fn() }))
 
@@ -58,12 +68,20 @@ const workspace = (over: Partial<ManagerSummary> = {}) =>
 const goal = (over: Partial<GoalSummary>) =>
   ({ id: 'g', title: 'Goal', status: 'active', taskCount: 0, waitingTaskCount: 0, taskRefs: [], ...over }) as unknown as GoalSummary
 
+function GoalDraftProbe() {
+  const { pathname, search, state } = useLocation()
+  return <output data-slot="goal-draft">{JSON.stringify({ pathname, search, state })}</output>
+}
+
 function renderBrief(ws = workspace()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <WorkspaceBrief workspace={ws} />
+      <MemoryRouter initialEntries={['/ws/ws']}>
+        <Routes>
+          <Route path="/ws/ws" element={<WorkspaceBrief workspace={ws} />} />
+          <Route path="/ws/ws/goals/new" element={<GoalDraftProbe />} />
+        </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -80,7 +98,11 @@ const done = () => document.querySelector('[data-slot="ws-say-done"]')?.textCont
 
 beforeEach(() => {
   api.goals = { data: { goals: [] }, isError: false, refetch: vi.fn() }
-  api.routines = undefined
+  api.attention = []
+  api.brief = {
+    candidates: [], changes: [], enabledRoutineCount: 0, failedRoutineCount: 0, failedRoutines: [], goalDecisionCount: 0, goalDecisions: [],
+    changeCounts: { landed: 0, routine: 0, done: 0, failed: 0, in_progress: 0, waiting_on_you: 0 },
+  }
   api.sendManagerMessage.mockResolvedValue({ ok: true, attachments: 0, routing: null })
 })
 afterEach(() => {
@@ -104,8 +126,66 @@ describe('the brief’s status lines', () => {
     expect(screen.getByText('Nothing needs you.')).toBeTruthy()
   })
 
-  it('counts the read model’s enabled routines, automations included', () => {
-    api.routines = { routines: [{ enabled: true }, { enabled: true }, { enabled: false }] }
+  it('links specific pending decisions to their exact targets and keeps settled or foreign items out', () => {
+    const base = { counted: true, since: '2026-12-03T08:00:00.000Z' }
+    api.goals = { data: { goals: [goal({ id: 'release', taskRefs: [{ projectId: 'shop', runId: 'task', linkedAt: base.since }] })] } }
+    api.attention = [
+      { ...base, key: 'workspace-ask', kind: 'question', title: 'Unpause the workspace?', managerId: 'ws', questionKey: 'm:ws:workspace-ask' },
+      { ...base, key: 'task-ask', kind: 'question', title: 'Use UTC?', projectId: 'shop', runId: 'task' },
+      { ...base, key: 'foreign-ask', kind: 'question', title: 'Wrong workspace?', managerId: 'other' },
+      { ...base, key: 'settled', kind: 'question', title: 'Answered already?', managerId: 'ws', settled: { why: 'quiet', detail: 'Quiet' } },
+    ]
+    api.brief!.goalDecisions = [{ goalId: 'release', goalTitle: 'Release', messageId: 'later-ask', title: 'Ship the fallback?', at: base.since }]
+    api.brief!.goalDecisionCount = 1
+    renderBrief()
+    expect(screen.getByRole('link', { name: /Ship the fallback/ }).getAttribute('href')).toBe('/ws/ws/goals/release#decision-later-ask')
+    expect(screen.getByRole('link', { name: /Unpause the workspace/ }).getAttribute('href')).toBe('/w/now?ws=ws#now-decision-workspace-ask')
+    expect(screen.getByRole('link', { name: /Use UTC/ }).getAttribute('href')).toBe('/ws/ws/goals/release/tasks/shop/task#ask')
+    expect(screen.queryByText('Wrong workspace?')).toBeNull()
+    expect(screen.queryByText('Answered already?')).toBeNull()
+  })
+
+  it('lists specific landed work and routine outcomes, then advances the existing seen cursor', () => {
+    const at = '2026-12-03T08:15:00.000Z'
+    api.brief!.changeCounts = { ...api.brief!.changeCounts, landed: 1, routine: 3 }
+    api.brief!.changes = [
+      { kind: 'task', projectId: 'shop', runId: 'landed', title: 'Improve checkout totals', at, taskState: 'landed', prNumber: 52 },
+      { kind: 'routine', routineId: 'job:nightly', runId: 'latest', goalId: null, name: 'Nightly check', at, outcome: 'done', summary: 'Updated lockfile', destination: { kind: 'none', label: 'Nothing posted' } },
+    ]
+    renderBrief()
+    fireEvent.click(screen.getByRole('button', { name: 'One change landed, routines reported 3 times' }))
+    expect(screen.getByRole('link', { name: /Improve checkout totals/ }).getAttribute('href')).toBe('/w/tasks/shop/landed')
+    expect(screen.getByRole('link', { name: /Nightly check.*Updated lockfile/ }).getAttribute('href')).toBe('/ws/ws/routines?routine=job%3Anightly')
+    expect(screen.getByText('Showing the latest 2 of 4 changes.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as seen' }))
+    expect(api.markSeen).toHaveBeenCalledExactlyOnceWith(at)
+    expect(screen.queryByText('Improve checkout totals')).toBeNull()
+  })
+
+  it('opens a failed run and guards its Rerun while the request is in flight', async () => {
+    const failure = {
+      kind: 'routine', routineId: 'job:old', runId: 'nightly-run', goalId: 'release', name: 'Nightly tests',
+      at: '2026-12-03T04:15:00.000Z', outcome: 'failed', summary: 'Unit tests failed',
+      destination: { kind: 'message', label: 'Posted in release', goalId: 'release', messageId: 'nightly-run' },
+      source: { kind: 'manager-job', managerId: 'ws', jobId: 'old' }, canRerun: true,
+    } as const
+    api.brief!.failedRoutines = [failure]
+    api.brief!.failedRoutineCount = 1
+    let resolve!: (value: { queued: boolean }) => void
+    api.runJob.mockImplementation(() => new Promise((settle) => { resolve = settle }))
+    renderBrief()
+    expect(screen.getByText('Unit tests failed')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open failed run' }).getAttribute('href')).toBe('/ws/ws/goals/release#message-nightly-run')
+    const rerun = screen.getByRole('button', { name: 'Rerun' })
+    fireEvent.click(rerun)
+    fireEvent.click(rerun)
+    expect(api.runJob).toHaveBeenCalledExactlyOnceWith('ws', 'old')
+    resolve({ queued: true })
+    expect(await screen.findByText('Queued')).toBeTruthy()
+  })
+
+  it('counts the Brief projection’s enabled routines, automations included', () => {
+    api.brief!.enabledRoutineCount = 2
     renderBrief()
     expect(document.querySelector('[data-slot="ws-set-routines"]')?.textContent).toContain('2')
   })
@@ -170,17 +250,28 @@ describe('the say line’s create flows', () => {
     expect(api.linkRoutineToGoal).toHaveBeenCalledWith('ws', 'deps', { kind: 'manager-job', jobId: 'new' })
   })
 
+  it('passes the current goal draft through history state without exposing it in the URL', () => {
+    const text = '  Keep checkout ready\nKeep the “raw” & original text  '
+    renderBrief()
+    fireEvent.change(screen.getByLabelText('Say what you want'), { target: { value: text } })
+    fireEvent.click(screen.getByRole('link', { name: 'New goal page' }))
+    expect(JSON.parse(screen.getByRole('status').textContent!)).toEqual({
+      pathname: '/ws/ws/goals/new', search: '', state: { goalDraft: { title: expect.stringMatching(/^Keep checkout ready/), kind: 'ongoing', purpose: text } },
+    })
+  })
+
   it('opens the routed task directly without a one-off preview', async () => {
     api.sendManagerMessage.mockResolvedValueOnce({ routing: {
       kind: 'assistant',
       text: 'Sent to Repair checkout in Safer checkout\n\n[[task:shop/run-12]]',
       sourceTasks: [{ projectId: 'shop', runId: 'run-12' }],
+      routedGoal: { workspaceId: 'owner-ws', goalId: 'safer-checkout' },
     } })
     renderBrief()
     await say('fix conflict in 2641')
     expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('ws', 'fix conflict in 2641', undefined, undefined, { routeOnly: true })
     expect(done()).toContain('Sent to Repair checkout in Safer checkout')
-    expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toContain('run-12')
+    expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/ws/owner-ws/goals/safer-checkout/tasks/shop/run-12')
     expect(yes()).toBeNull()
     expect(api.createWorkspaceTask).not.toHaveBeenCalled()
   })

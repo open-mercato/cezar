@@ -1,26 +1,29 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2Icon, ChevronRightIcon, MessageSquareIcon, PlayIcon, RepeatIcon, SendIcon, SettingsIcon, SparklesIcon, TargetIcon } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 
-import { useBriefRuns } from '@/api/new-view-runs'
+import { newViewRunKeys, useBriefRuns } from '@/api/new-view-runs'
+import { cez, runManagerJobNow, unwrap } from '@/api/client'
 import { useAttention } from '@/api/attention'
-import { createGoal, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, useGoals, useWorkspaceRoutines, type GoalSummary } from '@/api/goals'
+import { createGoal, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, useGoals, type GoalSummary } from '@/api/goals'
 import { createWorkspaceTask, getManagerMessages, getManagers, sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
 import { useProjects } from '@/api/queries'
-import { StatusDot } from '@/components/status-dot'
+import { StatusDot, type StatusDotTone } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
+import { inlineReferenceText } from '@/lib/managers'
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { cn } from '@/lib/utils'
 import { Markdown } from '@/routes/task-thread/markdown'
 import { AskForm } from '@/routes/task-thread/ask-card'
-import type { BriefChange, BriefHintRun, BriefRunsResponse, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { BriefChange, BriefFailedRoutine, BriefHintRun, BriefRoutineChange, BriefRunsResponse, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { GoalFirstMessageRecovery, useGoalFirstMessage } from './goal-first-message'
+import { nowItemHref } from './now-decision-target'
 import { openClosedWorkspacesSection } from './new-view-sidebar'
-import { doneGoalsPath, goalPath, newGoalPath, newViewTaskPath, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
+import { doneGoalsPath, goalDecisionPath, goalPath, goalTaskPath, newGoalPath, newViewTaskPath, routinePath, routinesPath, type NewGoalDraftState, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { INTERVALS, sayKind, saySuggestions, saySpec, type SayKind, type SayProject, type SaySpec } from './say-route'
 import { useSeenAt } from './seen-at'
 import { WorkspaceHint } from './workspace-hint'
@@ -43,7 +46,7 @@ export function WorkspaceBrief({ workspace }: { workspace: ManagerSummary }) {
     <div data-slot="workspace-brief" className="flex flex-col gap-0.5">
       <StatusLines workspace={workspace} brief={brief} seenAt={seenAt} markSeen={markSeen} />
       <SayLine key={workspace.id} workspace={workspace} projects={projects} candidates={brief.data?.candidates} />
-      <SettingsRow workspace={workspace} />
+      <SettingsRow workspace={workspace} enabledRoutineCount={brief.data?.enabledRoutineCount} />
     </div>
   )
 }
@@ -62,15 +65,17 @@ const count = (n: number, one: string, many = `${one}s`) => `${n === 1 ? 'one' :
 export function changesSentence(counts: BriefRunsResponse['changeCounts']): string {
   const n = (state: keyof typeof counts) => counts[state]
   const parts: string[] = []
+  if (n('landed')) parts.push(`${count(n('landed'), 'change')} landed`)
   if (n('done')) parts.push(`${count(n('done'), 'task')} finished`)
   if (n('waiting_on_you')) parts.push(`${count(n('waiting_on_you'), 'ready', 'ready')} for you`)
   if (n('failed')) parts.push(`${count(n('failed'), 'failed', 'failed')}`)
   if (n('in_progress')) parts.push(`${count(n('in_progress'), 'in progress', 'in progress')}`)
+  if (n('routine')) parts.push(`routines reported ${n('routine') === 1 ? 'once' : `${n('routine')} times`}`)
   const text = parts.join(', ')
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-const STATE_TONE = { done: 'success', waiting_on_you: 'pending', failed: 'danger', in_progress: 'violet' } as const
+const STATE_TONE = { landed: 'success', done: 'success', waiting_on_you: 'pending', failed: 'danger', in_progress: 'violet' } as const
 
 function clock(iso: string): string {
   const date = new Date(iso)
@@ -96,16 +101,45 @@ function StatusLines({ workspace, brief, seenAt, markSeen }: {
   const goals = goalsQuery.data?.goals
   // A failed load must not read as "Nothing needs you" (an empty list); a failed refetch keeps the list.
   const goalsFailed = goalsQuery.isError && !goalsQuery.data
-  const live = useMemo(() => (goals ?? []).filter((goal) => goal.status !== 'done'), [goals])
   const changes = brief.data?.changes ?? []
   const counts = brief.data?.changeCounts
   const changeCount = counts ? Object.values(counts).reduce((sum, total) => sum + total, 0) : 0
   const [listOpen, setListOpen] = useState(false)
-  const attention = useAttention().data?.items
-  const goalTasks = useMemo(() => new Set(live.flatMap((goal) => goal.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`))), [live])
-  // What waits on the workspace itself, not on one of its goals' tasks: its chat's questions and approvals.
-  const ownItems = (attention ?? []).filter((item) => item.managerId === workspace.id && !item.settled && !(item.runId && goalTasks.has(`${item.projectId}/${item.runId}`)))
-  const needGoals = live.filter((goal) => goal.waitingTaskCount > 0)
+  const [decisionsOpen, setDecisionsOpen] = useState(false)
+  const attention = useAttention()
+  const taskGoals = useMemo(() => {
+    const byTask = new Map<string, GoalSummary>()
+    for (const goal of goals ?? []) {
+      const checklistTasks = (goal.checklist?.mine ?? []).flatMap(({ task }) => task ? [task] : [])
+      for (const ref of [...goal.taskRefs, ...checklistTasks]) {
+        const key = `${ref.projectId}/${ref.runId}`
+        const current = byTask.get(key)
+        if (!current || (current.status === 'done' && goal.status !== 'done')) byTask.set(key, goal)
+      }
+    }
+    return byTask
+  }, [goals])
+  const workspaceDecisions = (attention.data?.items ?? []).flatMap((item) => {
+    if (item.settled || item.kind === 'failed' || item.kind === 'message') return []
+    const { projectId, runId } = item
+    const goal = projectId && runId ? taskGoals.get(`${projectId}/${runId}`) : undefined
+    if (!goal && item.managerId !== workspace.id) return []
+    const to = goal && projectId && runId
+      ? goalTaskPath(workspace.id, goal.id, projectId, runId, item.kind === 'review' ? 'changes' : undefined) + (item.kind === 'question' ? '#ask' : item.kind === 'task' ? '#reply' : '')
+      : nowItemHref(item)
+    const goalTitle = goal?.title ?? goals?.find((candidate) => candidate.id === item.goalId)?.title
+    return [{ key: item.key, title: inlineReferenceText(item.title), context: goalTitle ?? item.detail ?? 'Workspace chat', to, at: item.since }]
+  })
+  const goalDecisions = brief.data?.goalDecisions ?? []
+  const pending = [
+    ...workspaceDecisions,
+    ...goalDecisions.map(({ goalId, goalTitle, messageId, title, at }) => ({
+      key: `goal:${goalId}/${messageId}`, title: inlineReferenceText(title), context: goalTitle, to: goalDecisionPath(workspace.id, goalId, messageId), at,
+    })),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+  const failures = brief.data?.failedRoutines ?? []
+  const deciding = attention.isPending || goalsQuery.isPending || brief.isPending
+  const incomplete = goalsFailed || (attention.isError && !attention.data) || (brief.isError && !brief.data)
   const setActive = useSetManagerActive()
   const updateManager = useUpdateManager(workspace.id)
   const tidy = brief.data?.tidy
@@ -160,11 +194,11 @@ function StatusLines({ workspace, brief, seenAt, markSeen }: {
       {goalsFailed ? (
         <p className={cn(LINE, 'mb-1.5')} data-slot="ws-goals-error" role="alert">
           <span className={cn(LINE_KEY, 'text-danger')}>Could not load</span>
-          This workspace’s goals did not load, so what changed and what needs you are unknown.
+          This workspace’s goals did not load. Some task questions may be missing.
           <button type="button" className={LINK} onClick={() => void goalsQuery.refetch()} data-slot="ws-goals-retry">Try again</button>
         </p>
       ) : null}
-      {goalsFailed ? null : <p className={cn(LINE, 'mb-1.5')} data-slot="ws-changed">
+      <p className={cn(LINE, 'mb-1.5')} data-slot="ws-changed">
         <span className={LINE_KEY}>{seenAt ? `Since you looked at ${clock(seenAt)}` : 'Today'}</span>
         {brief.isError && !brief.data ? (
           <span role="alert">Changes did not load. <button type="button" className={LINK} onClick={() => void brief.refetch()}>Try again</button></span>
@@ -180,56 +214,129 @@ function StatusLines({ workspace, brief, seenAt, markSeen }: {
         ) : (
           <span className="text-soft-foreground">nothing new.</span>
         )}
-      </p>}
+      </p>
       {listOpen && changes.length ? <ChangeList workspaceId={workspace.id} changes={changes} total={changeCount} /> : null}
-      {needGoals.length || ownItems.length ? (
-        <p className={cn(LINE, 'mb-1.5')} data-slot="ws-needs">
-          <span className={cn(LINE_KEY, 'text-pending-strong')}>Needs you</span>
-          {needGoals.slice(0, 2).map((goal, index) => (
-            <span key={goal.id}>
-              <Link to={goalPath(workspace.id, goal.id)} className={LINK}>{goal.title}</Link>
-              {index < Math.min(needGoals.length, 2) - 1 ? ',' : ''}
-            </span>
-          ))}
-          {needGoals.length > 2 ? <span className="text-soft-foreground">and {count(needGoals.length - 2, 'more', 'more')}</span> : null}
-          {ownItems.length ? (
-            <>
-              {needGoals.length ? <span aria-hidden="true">·</span> : null}
-              {/* Its questions and approvals are answered on Now, filtered to this workspace. */}
-              <Link to={workspaceChatPath(workspace.id)} className={LINK}>
-                {count(ownItems.length, 'thing')} waiting in the workspace chat
-              </Link>
-            </>
-          ) : null}
-        </p>
-      ) : goalsFailed ? null : (
+      {pending.length || failures.length ? (
+        <section className="mb-1.5" data-slot="ws-needs" aria-label="Needs you">
+          <h2 className="mb-1 text-meta text-pending-strong">Needs you</h2>
+          <ul className="divide-y divide-border rounded-xl border border-border bg-card">
+            {(decisionsOpen ? pending : pending.slice(0, 8)).map(({ key, title, context, to }) => (
+              <li key={key}>
+                <Link to={to} className="flex items-center gap-2.5 px-3 py-1.5 text-ui hover:bg-muted">
+                  <StatusDot tone="pending" />
+                  <span className="min-w-0 flex-1 break-words">
+                    <span className="block">{title}</span>
+                    <span className="block text-meta text-soft-foreground">{context}</span>
+                  </span>
+                  <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                </Link>
+              </li>
+            ))}
+            {failures.map((failure) => <FailedRoutineRow key={`${failure.routineId}/${failure.runId}`} workspace={workspace} failure={failure} />)}
+          </ul>
+          <div className="flex flex-wrap gap-x-3 text-meta text-soft-foreground">
+            {pending.length > 8 ? <button type="button" className={LINK} aria-expanded={decisionsOpen} onClick={() => setDecisionsOpen((open) => !open)}>{decisionsOpen ? 'Show fewer decisions' : `Show ${pending.length - 8} more decisions`}</button> : null}
+            {decisionsOpen && (brief.data?.goalDecisionCount ?? 0) > goalDecisions.length ? <span>Showing the latest {goalDecisions.length} of {brief.data?.goalDecisionCount} goal decisions.</span> : null}
+            {(brief.data?.failedRoutineCount ?? 0) > failures.length ? <Link to={routinesPath(workspace.id)} className={LINK}>See all {brief.data?.failedRoutineCount} failed routines</Link> : null}
+          </div>
+        </section>
+      ) : !incomplete && !deciding ? (
         <p className={cn(LINE, 'mb-1.5')} data-slot="ws-needs">
           <b className="font-semibold text-foreground">Nothing needs you.</b>
         </p>
-      )}
+      ) : null}
+      {attention.isError && !attention.data ? (
+        <p className={LINE} role="alert">Decisions did not load. <button type="button" className={LINK} onClick={() => void attention.refetch()}>Retry decisions</button></p>
+      ) : null}
     </>
   )
 }
 
+const ROUTINE_OUTCOME = { done: 'Completed', failed: 'Failed', cancelled: 'Cancelled' } as const
+const ROUTINE_TONE = { done: 'success', failed: 'danger', cancelled: 'neutral' } as const
+const TASK_OUTCOME = { landed: 'Landed', done: 'Finished', failed: 'Failed', waiting_on_you: 'Ready for you', in_progress: 'In progress' } as const
+
+function routineRunPath(workspaceId: string, change: BriefRoutineChange): string {
+  const dest = change.destination
+  if (dest.kind === 'task' && dest.projectId && dest.runId) {
+    return change.goalId ? goalTaskPath(workspaceId, change.goalId, dest.projectId, dest.runId) : newViewTaskPath(dest.projectId, dest.runId)
+  }
+  if (dest.kind === 'message' && dest.goalId && dest.messageId) {
+    return `${goalPath(workspaceId, dest.goalId)}#message-${encodeURIComponent(dest.messageId)}`
+  }
+  return routinePath(workspaceId, change.routineId)
+}
+
+function FailedRoutineRow({ workspace, failure }: { workspace: ManagerSummary; failure: BriefFailedRoutine }) {
+  const queryClient = useQueryClient()
+  const [status, setStatus] = useState<{ text: string; error?: boolean }>()
+  const locked = useRef(false)
+  const rerun = async () => {
+    if (locked.current || !failure.canRerun || workspace.closed || workspace.inactive) return
+    locked.current = true
+    setStatus({ text: 'Starting…' })
+    try {
+      const source = failure.source
+      let queued = false
+      if (source.kind === 'manager-job') {
+        queued = (await runManagerJobNow(source.managerId, source.jobId)).queued
+      } else {
+        const param = { projectId: source.projectId, id: encodeURIComponent(source.automationId) }
+        const automation = cez.api.v1.p[':projectId'].automations[':id']
+        if (source.automationKind === 'schedule') await unwrap(await automation.run.$post({ param, query: {} }), '/automations/:id/run')
+        else await unwrap(await automation.check.$post({ param, json: { mode: 'execute' } }), '/automations/:id/check')
+      }
+      setStatus({ text: queued ? 'Queued' : 'Started' })
+      void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefWorkspace(workspace.id) })
+      void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+      void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspace.id) })
+    } catch (error) {
+      locked.current = false
+      setStatus({ text: error instanceof Error ? error.message : 'Could not start the routine.', error: true })
+    }
+  }
+  return (
+    <li className="flex items-start gap-2.5 px-3 py-1.5 text-ui">
+      <StatusDot tone="danger" className="mt-1.5" />
+      <div className="min-w-0 flex-1 break-words">
+        <Link to={routinePath(workspace.id, failure.routineId)} className={LINK}>{failure.name}</Link>
+        <p className="text-meta text-soft-foreground">{inlineReferenceText(failure.summary)}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
+          <Link to={routineRunPath(workspace.id, failure)} className={LINK}>Open failed run</Link>
+          {failure.canRerun && !workspace.closed && !workspace.inactive ? <button type="button" className={cn(LINK, 'disabled:opacity-50')} disabled={status !== undefined && !status.error} onClick={() => void rerun()}>Rerun</button> : null}
+          {status ? <span role={status.error ? 'alert' : 'status'} className={status.error ? 'text-danger' : 'text-muted-foreground'}>{status.text}</span> : null}
+        </div>
+      </div>
+    </li>
+  )
+}
+
 function ChangeList({ workspaceId, changes, total }: { workspaceId: string; changes: readonly BriefChange[]; total: number }) {
+  const row = (key: string, to: string, at: string, tone: StatusDotTone, title: string, detail: string) => (
+    <li key={key}>
+      <Link to={to} className="flex items-center gap-2.5 px-3 py-1.5 text-ui hover:bg-muted">
+        <span className="w-14 shrink-0 text-meta text-soft-foreground tabular-nums">{clock(at)}</span>
+        <StatusDot tone={tone} />
+        <span className="min-w-0 flex-1 break-words">
+          <span className="block">{title}</span>
+          <span className="block text-meta text-soft-foreground">{detail}</span>
+        </span>
+      </Link>
+    </li>
+  )
   return (
     <ul data-slot="ws-change-list" className="mb-2 flex flex-col rounded-xl border border-border bg-card py-1">
-      {changes.map(({ projectId, runId, at, goalTitle, title, taskState }) => (
-        <li key={`${projectId}/${runId}`}>
-          <Link to={newViewTaskPath(projectId, runId)} className="flex items-center gap-2.5 px-3 py-1.5 text-ui hover:bg-muted">
-            <span className="w-14 shrink-0 text-meta text-soft-foreground tabular-nums">{clock(at)}</span>
-            <StatusDot tone={STATE_TONE[taskState as keyof typeof STATE_TONE] ?? 'neutral'} pulse={taskState === 'in_progress'} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate">{title}</span>
-              <span className="block truncate text-meta text-soft-foreground">{goalTitle}</span>
-            </span>
-          </Link>
-        </li>
-      ))}
+      {changes.map((change) => {
+        if (change.kind === 'routine') {
+          return row(`${change.routineId}/${change.runId}`, routineRunPath(workspaceId, change), change.at, ROUTINE_TONE[change.outcome], change.name,
+            [ROUTINE_OUTCOME[change.outcome], inlineReferenceText(change.summary)].filter(Boolean).join(' · '))
+        }
+        const { projectId, runId, at, goalId, goalTitle, title, taskState, prNumber } = change
+        const to = goalId ? goalTaskPath(workspaceId, goalId, projectId, runId) : newViewTaskPath(projectId, runId)
+        return row(`${projectId}/${runId}`, to, at, STATE_TONE[taskState], title,
+          [TASK_OUTCOME[taskState], prNumber === undefined ? undefined : `PR #${prNumber}`, goalTitle ?? projectId].filter(Boolean).join(' · '))
+      })}
       {total > changes.length ? <li className="px-3 py-1 text-meta text-soft-foreground">Showing the latest {changes.length} of {total} changes.</li> : null}
-      <li className="px-3 pt-1 pb-1.5 text-meta text-soft-foreground">
-        Goals keep their own history: <Link to={goalPath(workspaceId, changes[0]!.goalId)} className={LINK}>open {changes[0]!.goalTitle}</Link>
-      </li>
     </ul>
   )
 }
@@ -313,7 +420,10 @@ function SayLine({ workspace, projects, candidates }: { workspace: ManagerSummar
   const showRouted = (said: string, reply: Extract<ManagerMessage, { kind: 'assistant' }>) => {
     const task = reply.sourceTasks?.[0]
     if (task && !reply.ask) {
-      setCard({ state: 'done', text: said, result: reply.text.split('\n', 1)[0] ?? '', open: { to: newViewTaskPath(task.projectId, task.runId), label: 'Open task' } })
+      const to = reply.routedGoal
+        ? goalTaskPath(reply.routedGoal.workspaceId, reply.routedGoal.goalId, task.projectId, task.runId)
+        : newViewTaskPath(task.projectId, task.runId)
+      setCard({ state: 'done', text: said, result: reply.text.split('\n', 1)[0] ?? '', open: { to, label: 'Open task' } })
     } else if (reply.routedGoal && !reply.ask) {
       setCard({ state: 'done', text: said, result: reply.text, open: { to: goalPath(reply.routedGoal.workspaceId, reply.routedGoal.goalId), label: 'Open goal' } })
     } else {
@@ -470,8 +580,8 @@ function SayLine({ workspace, projects, candidates }: { workspace: ManagerSummar
   const adjust = () => {
     if (card?.state !== 'open') return
     if (card.spec.kind === 'goal') {
-      const query = new URLSearchParams({ title: card.spec.goal.title, kind: card.spec.goal.kind, purpose: card.text })
-      navigate(`${newGoalPath(workspace.id)}?${query}`)
+      const state: NewGoalDraftState = { goalDraft: { ...card.spec.goal, purpose: card.text } }
+      navigate(newGoalPath(workspace.id), { state })
       return
     }
     setOpen({ adjusting: !card.adjusting, armed: false })
@@ -479,6 +589,8 @@ function SayLine({ workspace, projects, candidates }: { workspace: ManagerSummar
 
   const suggestions = useMemo(() => saySuggestions(goals ?? [], projects, [QUICK_TASKS]), [goals, projects])
   const showExamples = !text && !card && suggestions.length > 0
+  const draft = text.trim() ? saySpec(text.trim(), 'goal', projects) : undefined
+  const newGoalState: NewGoalDraftState | undefined = draft?.kind === 'goal' ? { goalDraft: { ...draft.goal, purpose: text } } : undefined
 
   if (firstMessage.pending) {
     return (
@@ -520,7 +632,7 @@ function SayLine({ workspace, projects, candidates }: { workspace: ManagerSummar
           </span>
           <span className="flex-1" />
           <Button asChild variant="ghost" size="sm">
-            <Link to={newGoalPath(workspace.id)} data-slot="ws-new-goal" className="whitespace-nowrap">New goal page</Link>
+            <Link to={newGoalPath(workspace.id)} state={newGoalState} data-slot="ws-new-goal" className="whitespace-nowrap">New goal page</Link>
           </Button>
           <Button size="icon-sm" aria-label="Send" onClick={() => void submit()} disabled={!text.trim() || routing || firstMessage.busy}>
             <SendIcon aria-hidden="true" />
@@ -793,14 +905,13 @@ export function askReplyText(messages: readonly ChatLine[], text: string, floor:
 const MERGES = { card: 'as a card', chip: 'as a chip', off: 'don’t propose' } as const
 const NOTIFY = { decisions: 'decisions', everything: 'everything', off: 'off' } as const
 
-function SettingsRow({ workspace }: { workspace: ManagerSummary }) {
+function SettingsRow({ workspace, enabledRoutineCount }: { workspace: ManagerSummary; enabledRoutineCount: number | undefined }) {
   const settings = workspaceSettingsPath(workspace.id)
   const agent = workspace.activeAgent
     ? 'on backup'
     : (PROVIDER_LABELS as Record<string, string>)[workspace.runner ?? 'claude'] ?? workspace.runner ?? 'Claude Code'
   // The read model counts the projects' automations beside the manager's jobs; jobs alone until it loads.
-  const readModel = useWorkspaceRoutines(workspace.id).data?.routines
-  const routines = readModel ? readModel.filter((routine) => routine.enabled).length : workspace.jobs.filter((job) => job.enabled).length
+  const routines = enabledRoutineCount ?? workspace.jobs.filter((job) => job.enabled).length
   const chip = 'inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-meta text-foreground hover:bg-muted'
   const item = (to: string, label: string, value: ReactNode, slot: string, warn = false) => (
     <Link to={to} className={cn(chip, warn && 'border-pending/45 text-pending-strong')} data-slot={slot}>
