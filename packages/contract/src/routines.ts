@@ -171,6 +171,6 @@ export const goalDetailResponseSchema = z.object({
   goal: goalSummarySchema,
   tasks: z.array(goalTaskEntrySchema),
   routines: z.array(routineSchema),
-  checklistPriorities: z.array(goalChecklistPriorityItemSchema).optional(),
+  checklistPriorities: z.array(goalChecklistPriorityItemSchema),
 });
 export type GoalDetailResponse = z.infer<typeof goalDetailResponseSchema>;

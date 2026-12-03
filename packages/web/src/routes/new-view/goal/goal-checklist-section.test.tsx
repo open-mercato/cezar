@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
@@ -77,22 +77,24 @@ function renderSection(props: {
   renderItemDetail?: (item: WhatsLeftItem) => React.ReactNode
 }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
-  render(
+  const content = (goal: GoalSummary) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <GoalChecklistSection
           manager={managerFixture({ id: 'ws', connectedProjectIds: ['shop'] })}
-          goal={props.goal}
+          goal={goal}
           view={{ tasks: props.tasks ?? [], prStatuses: props.prStatuses ?? new Map() }}
-          scope={{ workspaceId: 'ws', goalId: props.goal.id }}
+          scope={{ workspaceId: 'ws', goalId: goal.id }}
           {...(props.mode ? { mode: props.mode } : {})}
           {...(props.onShowDone ? { onShowDone: props.onShowDone } : {})}
           {...(props.onMarkDone ? { onMarkDone: props.onMarkDone } : {})}
           {...(props.renderItemDetail ? { renderItemDetail: props.renderItemDetail } : {})}
         />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+  const rendered = render(content(props.goal))
+  return (goal: GoalSummary) => rendered.rerender(content(goal))
 }
 
 const mine = (id: string, title: string, done: boolean, over: object = {}) => ({ id, title, done, ...over })
@@ -135,6 +137,30 @@ describe('GoalChecklistSection', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
     fireEvent.click(screen.getByRole('checkbox', { name: 'Mark Phone rows too small not done' }))
     expect(mocks.updateItem).toHaveBeenCalledWith({ itemId: 'a', done: false, by: 'user' }, expect.anything())
+  })
+
+  it('highlights new rows at their saved position and leaves first-load rows alone', () => {
+    vi.useFakeTimers()
+    try {
+      const gate = mine('verify', 'Verify checkout', false)
+      const work = mine('work', 'Fix the toast', false)
+      const urgent = mine('urgent', 'Restore checkout', false)
+      const rerender = renderSection({ goal: baseGoal({ checklist: { mine: [gate, work] } }) })
+      const open = document.querySelector('[data-slot="whats-left-open"]')!
+      const titles = () => [...open.querySelectorAll('[data-slot="checklist-item-expand"]')].map((el) => el.textContent)
+      const highlighted = () => [...open.querySelectorAll('[data-highlighted]')].map((el) => el.getAttribute('data-slot'))
+      expect(titles()).toEqual([work.title, gate.title])
+      expect(highlighted()).toEqual([])
+
+      rerender(baseGoal({ checklist: { mine: [gate, work, urgent] }, checklistOrder: [urgent.id, work.id, gate.id] }))
+      expect(titles()).toEqual([urgent.title, work.title, gate.title])
+      expect(highlighted()).toEqual(['whats-left-item-urgent'])
+      expect(screen.getByRole('button', { name: 'Reorder Restore checkout' })).toBeTruthy()
+      act(() => vi.advanceTimersByTime(1800))
+      expect(highlighted()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('expands an item to its status, its task and where it was raised', () => {

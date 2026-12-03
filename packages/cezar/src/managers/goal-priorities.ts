@@ -1,4 +1,5 @@
 import {
+  goalChecklistFinalRole,
   goalChecklistTitle,
   goalPrChecklistTitle,
   sortGoalChecklistItems,
@@ -53,13 +54,14 @@ function checklistRows(
     const derivedDone = status === 'merged';
     const done = ticked[id] ?? derivedDone;
     const title = goalPrChecklistTitle(goal.title, main, group);
-    rows.push({ id, title, done, kind: 'pr', task: { projectId: main.projectId, runId: main.runId } });
+    rows.push({ id, title, done, kind: 'pr', finalRole: 'merge', task: { projectId: main.projectId, runId: main.runId } });
   }
   for (const task of tasks) {
     if (task.prNumber !== undefined || covered.has(taskKey(task)) || !openTaskStates.has(task.taskState)) continue;
     const id = `task:${taskKey(task)}`;
     const title = goalChecklistTitle([task.taskOutcome, task.title, goal.title]);
-    rows.push({ id, title, done: ticked[id] ?? false, kind: 'task', task: { projectId: task.projectId, runId: task.runId } });
+    const finalRole = goalChecklistFinalRole(task);
+    rows.push({ id, title, done: ticked[id] ?? false, kind: 'task', ...(finalRole ? { finalRole } : {}), task: { projectId: task.projectId, runId: task.runId } });
   }
   for (const gap of goal.checklist?.gaps ?? []) {
     const id = `gap:${gap.id}`;
@@ -68,14 +70,16 @@ function checklistRows(
     const done = linked?.taskState === 'done' || ((status === 'merged' || status === 'closed') && (linked?.taskState === 'failed' || linked?.taskState === 'waiting_on_you'));
     rows.push({ id, title: gap.title, done: ticked[id] ?? done, kind: 'gap', ...(gap.taskRef ? { task: { projectId: gap.taskRef.projectId, runId: gap.taskRef.runId } } : {}) });
   }
-  return [...rows, ...mine].filter((row) => !dismissed[row.id]);
+  return [...rows, ...mine].filter((row) => !dismissed[row.id]).map((row) => {
+    if (row.kind === 'pr' || row.kind === 'task') return row;
+    const finalRole = goalChecklistFinalRole(row);
+    return finalRole ? { ...row, finalRole } : row;
+  });
 }
 
 /** Validate against current membership and completion. Browser rank writes carry no status changes. */
 export function reorderableGoalChecklistIds(goal: Goal, runs: RunsByProject, source: GoalPrioritySource = {}): ReadonlySet<string> {
-  const context = source.prContext ?? (source.projectRoots && cachedGoalPrContext(source.projectRoots));
-  const shown = withLandedChecklist(goal, runs, context);
-  return new Set(checklistRows(shown, resolveGoalTasks(shown, runs, context)).filter((row) => !row.done).map((row) => row.id));
+  return new Set(goalChecklistPriorities(goal, runs, source).filter((row) => !row.done).map((row) => row.id));
 }
 
 export function goalChecklistPriorities(
@@ -97,9 +101,9 @@ export function formatGoalChecklistContext(
   goal: Goal,
   priorities?: readonly GoalChecklistPriorityItem[],
 ): string | undefined {
-  const items = priorities ?? (goal.checklistOrder ? goalChecklistPriorities(goal, new Map()) : goal.checklist?.mine ?? []);
+  const items = priorities ?? goalChecklistPriorities(goal, new Map());
   if (items.length === 0) return undefined;
   const heading = goal.checklistOrder ? 'Checklist (open items in priority order, highest first)' : 'Checklist';
-  const describe = (item: GoalChecklistPriorityItem) => `${item.id} ${item.done ? (item.doneBy === 'landed' ? '(done, work landed)' : '(done)') : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}`;
-  return `${heading}: ${items.map(describe).join('; ')}${goal.checklistOrder ? '. For work the user requested, take the highest-priority open item first and work down the list. Follow the existing authorization rules for any action.' : ''}`;
+  const describe = (item: GoalChecklistPriorityItem) => `${item.id} ${item.done ? (item.doneBy === 'landed' ? '(done, work landed)' : '(done)') : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}${item.finalRole ? ` (final: ${item.finalRole})` : ''}`;
+  return `${heading}: ${items.map(describe).join('; ')}. For work the user requested, take the highest-priority open item first and work down the list. Follow the existing authorization rules for any action.`;
 }

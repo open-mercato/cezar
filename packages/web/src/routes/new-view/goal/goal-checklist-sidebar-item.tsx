@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 
 import type { WhatsLeftItem } from './goal-whats-left'
 
-export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDismiss, detail, onStartGap, startingGap, chips, orderControl }: {
+export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDismiss, detail, onStartGap, startingGap, chips, orderControl, highlighted }: {
   item: WhatsLeftItem
   expanded: boolean
   onExpand: () => void
@@ -18,10 +18,14 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
   startingGap: boolean
   chips?: (detailId: string) => ReactNode
   orderControl?: ReactNode
+  highlighted?: boolean
 }) {
   const detailId = useId()
   return (
-    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} className={cn('rounded-lg', expanded && 'bg-muted/50')}>
+    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} className={cn(
+      'rounded-lg transition-colors duration-500 motion-reduce:transition-none',
+      highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
+    )}>
       <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg px-2 py-1.5 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
           <button

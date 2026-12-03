@@ -40,16 +40,40 @@ describe('goal priority context', () => {
 
     const priorities = goalChecklistPriorities(goal, runsByProject);
     expect(priorities.map(({ id }) => id)).toEqual([
-      'item-urgent', 'pr:p#7', 'gap:acceptance', 'task:p/task', 'item-later', 'pr:p#8', 'item-new', 'item-landed',
+      'item-urgent', 'pr:p#7', 'gap:acceptance', 'task:p/task', 'item-later', 'item-new', 'pr:p#8', 'item-landed',
     ]);
     const context = formatGoalChecklistContext(goal, priorities);
     expect(context).toContain('priority order, highest first');
-    expect(context).toContain('item-urgent (open) Fix the banner [[task:p/covered]]; pr:p#7 (open) Implement checkout [[task:p/pr]]; gap:acceptance (open) Confirm acceptance; task:p/task (open) Investigate retries');
+    expect(context).toContain('item-urgent (open) Fix the banner [[task:p/covered]]; pr:p#7 (open) Implement checkout [[task:p/pr]] (final: merge); gap:acceptance (open) Confirm acceptance; task:p/task (open) Investigate retries');
     expect(context).toContain('item-landed (done, work landed)');
     expect(context).toContain('work the user requested');
     expect(reorderableGoalChecklistIds(goal, runsByProject)).toEqual(new Set([
       'pr:p#7', 'pr:p#8', 'task:p/task', 'gap:acceptance', 'item-urgent', 'item-later', 'item-new',
     ]));
+  });
+
+  it('defaults to ordinary work, verify and audit, review, then real PR merge rows', () => {
+    const goal: Goal = {
+      id: 'g', managerId: 'm', title: 'Release checkout', kind: 'once', status: 'active', createdAt: at, updatedAt: at,
+      taskRefs: ['pr', 'review'].map(ref), routineRefs: [],
+      checklist: {
+        gaps: [{ id: 'audit', title: 'Final integration audit' }],
+        mine: [
+          { id: 'review', title: 'Final review of checkout', done: false },
+          { id: 'ordinary', title: 'Fix review findings', done: false, task: { projectId: 'p', runId: 'pr' } },
+          { id: 'verify', title: 'Verify checkout retries', done: false },
+          { id: 'follow-up', title: 'Review follow-up on retry copy', done: false },
+        ],
+      },
+    };
+    const runsByProject = new Map([['p', new Map([
+      ['pr', run('pr', 'Audit history loads after refresh', { pullRequestUrl: 'https://github.com/o/r/pull/42' })],
+      ['review', run('review', 'Check the retry copy', { workflow: 'review' })],
+    ])]]);
+    expect(goalChecklistPriorities(goal, runsByProject).map(({ id, finalRole }) => [id, finalRole])).toEqual([
+      ['ordinary', undefined], ['follow-up', undefined], ['gap:audit', 'verify'], ['verify', 'verify'],
+      ['task:p/review', 'review'], ['review', 'review'], ['pr:p#42', 'merge'],
+    ]);
   });
 
   it('keeps the existing order when the goal has no saved ranks', () => {

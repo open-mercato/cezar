@@ -115,7 +115,7 @@ export function useGoalChecklistItems(managerId: string, goalId: string) {
 }
 
 export function useReorderGoalChecklist(managerId: string, goalId: string) {
-  return useGoalWrite<ReorderGoalChecklistInput, GoalResponse>(managerId, goalId, (input) => reorderGoalChecklist(managerId, goalId, input))
+  return useGoalWrite<Extract<ReorderGoalChecklistInput, { order: string[] }>, GoalResponse>(managerId, goalId, (input) => reorderGoalChecklist(managerId, goalId, input))
 }
 
 export function useMarkGoalDone(managerId: string, goalId: string) {

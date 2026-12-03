@@ -94,6 +94,8 @@ export const goalChecklistItemTaskSchema = z.object({
 export type GoalChecklistItemTask = z.infer<typeof goalChecklistItemTaskSchema>;
 
 export const goalChecklistItemSourceSchema = z.enum(['user', 'manager']);
+export const goalChecklistFinalRoleSchema = z.enum(['verify', 'review', 'merge']);
+export type GoalChecklistFinalRole = z.infer<typeof goalChecklistFinalRoleSchema>;
 
 /**
  * An item the user or the manager added. `task` and `fromMessageId` link the work that fixes it
@@ -108,6 +110,10 @@ export const goalChecklistUserItemSchema = z.object({
   fromMessageId: z.string().min(1).max(200).optional(),
   addedBy: goalChecklistItemSourceSchema.optional(),
   addedAt: z.string().optional(),
+  /** Retains the role when an automatic title is replaced by its outcome. */
+  finalRole: goalChecklistFinalRoleSchema.optional(),
+  /** An exact retry of a positioned add returns the item it already created. */
+  placementKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   doneAt: z.string().optional(),
   doneBy: z.enum(['user', 'manager', 'landed']).optional(),
   reopened: z.literal(true).optional(),
@@ -130,10 +136,24 @@ const goalChecklistRowIdSchema = z.string().min(1).max(406);
 export const GOAL_CHECKLIST_ORDER_MAX = 4096;
 const goalChecklistOrderSchema = z.array(goalChecklistRowIdSchema).max(GOAL_CHECKLIST_ORDER_MAX);
 
-/** `PATCH …/goals/:goalId/checklist-order`: the open row ids as ordered by the user. */
+const goalChecklistPlacementSchema = z.union([
+  z.strictObject({ before: goalChecklistRowIdSchema }),
+  z.strictObject({ after: goalChecklistRowIdSchema }),
+  z.strictObject({ top: z.literal(true) }),
+  z.strictObject({ position: z.number().int().min(1).max(GOAL_CHECKLIST_ORDER_MAX) }),
+]);
+export type GoalChecklistPlacement = z.infer<typeof goalChecklistPlacementSchema>;
+
+const moveGoalChecklistPlacementSchema = z.union([goalChecklistPlacementSchema, z.strictObject({ bottom: z.literal(true) })]);
+export type MoveGoalChecklistPlacement = z.infer<typeof moveGoalChecklistPlacementSchema>;
+
+/** `PATCH …/goals/:goalId/checklist-order`: submit open ranks or move one open row. */
 export const reorderGoalChecklistInputSchema = z.strictObject({
   order: goalChecklistOrderSchema.min(2).refine((ids) => new Set(ids).size === ids.length, 'Duplicate checklist row id'),
-});
+}).or(z.strictObject({
+  itemId: goalChecklistRowIdSchema,
+  placement: moveGoalChecklistPlacementSchema,
+}));
 export type ReorderGoalChecklistInput = z.infer<typeof reorderGoalChecklistInputSchema>;
 
 /** The goal manager's read-only list uses the stored item shape and identifies derived rows. */
@@ -143,13 +163,6 @@ export const goalChecklistPriorityItemSchema = goalChecklistUserItemSchema.exten
   kind: z.enum(['pr', 'task', 'gap']).optional(),
 });
 export type GoalChecklistPriorityItem = z.infer<typeof goalChecklistPriorityItemSchema>;
-
-/** Rank only rows the caller actually has. Stable sort keeps the default order among unranked rows. */
-export function sortGoalChecklistItems<T extends { id: string }>(items: readonly T[], order?: readonly string[]): T[] {
-  if (!order?.length) return [...items];
-  const rank = new Map(order.map((id, index) => [id, index]));
-  return [...items].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length));
-}
 
 /** An approved handoff (#uc=handoff): the goal and task it started in another workspace. */
 export const goalHandoffSchema = z.object({
@@ -309,6 +322,7 @@ export const addGoalChecklistItemInputSchema = z.object({
   task: goalChecklistItemTaskSchema.optional(),
   fromMessageId: z.string().min(1).max(200).optional(),
   addedBy: goalChecklistItemSourceSchema.optional(),
+  placement: goalChecklistPlacementSchema.optional(),
 });
 export type AddGoalChecklistItemInput = z.infer<typeof addGoalChecklistItemInputSchema>;
 

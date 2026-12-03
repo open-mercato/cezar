@@ -8,10 +8,11 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
 import type { GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse,ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
-import { GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
+import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { parseConnectorTool } from './connectors.ts';
+import { CHECKLIST_ADD_PLACEMENT, CHECKLIST_MOVE_PLACEMENT } from './checklist-placement-prompt.ts';
 import { MANAGER_COMMANDS, MANAGER_GOAL_SUBCOMMANDS, MANAGER_JOB_SUBCOMMANDS, MANAGER_MEMORY_SUBCOMMANDS, MANAGER_TASK_SUBCOMMANDS } from './cli-vocabulary.ts';
 import { recentTasks } from './snapshot.ts';
 import { sameModel } from '../runs/reported-model.ts';
@@ -89,7 +90,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  the workspace's goals; file an existing task under a
                                                  goal (moving it from another) or take it out of one;
                                                  a task of the user's goal chat stays there unless approved
-  cez manager goal item add|link|done|remove|list [--goal <id>] …
+  cez manager goal item add|move|link|done|remove|list [--goal <id>] …
                                                  the goal's checklist: one item per problem the user
                                                  raises, linked to its task; ticks when the work lands
   cez manager goal color [<goal id>] <color|default>
@@ -269,7 +270,8 @@ in the goal chat). A repeat for the same goal and workspace updates the waiting 
   goal: `cez manager goal list | link | unlink | item | color   (each takes --help)
 
 The workspace's goals, the tasks filed under them, and each goal's checklist.`,
-  'goal item': `cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] "<short title>"
+  'goal item': `cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] ${CHECKLIST_ADD_PLACEMENT} "<short title>"
+cez manager goal item move [--goal <id>] ${CHECKLIST_MOVE_PLACEMENT} <item>
 cez manager goal item link [--goal <id>] --task <projectId>/<runId> <item id>
 cez manager goal item done|remove [--goal <id>] <item id>
 cez manager goal item list [--goal <id>] [--json]
@@ -281,6 +283,9 @@ lands (the task finishes, and its own pull request, if it opened one, merges).
   --task <p>/<run>      the task that fixes it, a dispatched child included; a bare run id is found
                         in the snapshot (--project names its project)
   --from-message <id>   the user's message in this goal chat that raised it (last: their newest)
+  placement             list shows open rows top to bottom, highest priority first, with final roles
+                        use one flag at most for add, exactly one for move; positions start at 1
+                        use a listed open item id for --before/--after; --bottom is move-only
   done                  ticks it by hand; remove drops it`,
   'goal color': `cez manager goal color [<goal id>] <color|default>
 
@@ -348,6 +353,41 @@ function parse<O extends Options>(key: string, args: string[], options: O, allow
     if (/Unexpected argument/.test(message)) fail(`'${key}' takes no arguments besides its flags (${flags}). See: cez manager ${key} --help`);
     fail(`${message.split('. ')[0]}. See: cez manager ${key} --help`);
   }
+}
+
+const checklistPlacementOptions = {
+  before: { type: 'string', multiple: true },
+  after: { type: 'string', multiple: true },
+  top: { type: 'boolean', multiple: true },
+  position: { type: 'string', multiple: true },
+} as const;
+
+function checklistPlacement(values: {
+  before?: string[] | undefined;
+  after?: string[] | undefined;
+  top?: boolean[] | undefined;
+  position?: string[] | undefined;
+}) {
+  const count = (values.before?.length ?? 0) + (values.after?.length ?? 0) + (values.top?.length ?? 0) + (values.position?.length ?? 0);
+  if (count > 1) fail('choose exactly one placement flag');
+  if (values.before) {
+    const anchor = values.before[0];
+    if (!anchor?.trim()) fail('--before needs a checklist item id');
+    return { before: anchor };
+  }
+  if (values.after) {
+    const anchor = values.after[0];
+    if (!anchor?.trim()) fail('--after needs a checklist item id');
+    return { after: anchor };
+  }
+  if (values.position) {
+    const raw = values.position[0] ?? '';
+    const position = Number(raw);
+    if (!/^\d+$/.test(raw) || position < 1 || position > GOAL_CHECKLIST_ORDER_MAX) fail('--position needs a positive one-based integer');
+    return { position };
+  }
+  if (values.top?.length) return { top: true as const };
+  return undefined;
 }
 
 /** The engine's refusal, word for word (`keepsUserWorkInGoal`). */
@@ -826,7 +866,7 @@ export async function runManagerCommand(
         }
         if (sub === 'item') {
           const [action, ...itemArgs] = goalArgs;
-          const ITEM_USAGE = 'usage: cez manager goal item add|link|done|remove|list [--goal <id>] … (see: cez manager goal item --help)';
+          const ITEM_USAGE = 'usage: cez manager goal item add|move|link|done|remove|list [--goal <id>] … (see: cez manager goal item --help)';
           // In a goal chat the goal defaults to that chat's, as `task create` files there.
           const goalOf = async (named: string | undefined) => {
             const goalId = named ?? env.CEZ_GOAL_ID;
@@ -852,32 +892,50 @@ export async function runManagerCommand(
             `${item.id}  ${item.done ? `done${item.doneBy === 'landed' ? ' (its task landed)' : item.doneBy ? ` (by the ${item.doneBy})` : ''}` : 'open'}  ${item.title}`
             + (item.task ? `  [[task:${item.task.projectId}/${item.task.runId}]]` : '')
             + (item.fromMessageId ? `  raised in message ${item.fromMessageId}` : '')
-            + (item.kind ? '  (derived)' : '');
+            + (item.kind ? '  (derived)' : '')
+            + (item.finalRole ? `  (final: ${item.finalRole})` : '');
           if (action === 'list') {
             const { values } = parse('goal item', itemArgs, { goal: { type: 'string' }, json: { type: 'boolean' } });
             const goal = await goalOf(values.goal);
-            const detail = goal.checklistOrder ? await call<GoalDetailResponse>(`/goals/${encodeURIComponent(goal.id)}`) : undefined;
-            const items = detail?.checklistPriorities ?? goal.checklist?.mine ?? [];
+            const detail = await call<GoalDetailResponse>(`/goals/${encodeURIComponent(goal.id)}`);
+            const items = detail.checklistPriorities ?? goal.checklist?.mine ?? [];
             if (values.json) printJson(items);
             else if (items.length === 0) io.log(`goal “${goal.title}” (${goal.id}) has no checklist items. Add one: cez manager goal item add "<short title>"`);
             else for (const item of items) io.log(describe(item));
             return 0;
           }
-          if (env.CEZ_MANAGER_TURN === 'watch' && action !== undefined && ['add', 'link', 'done', 'remove'].includes(action)) fail('a watch check is read-only: ask the user instead');
+          if (env.CEZ_MANAGER_TURN === 'watch' && action !== undefined && ['add', 'move', 'link', 'done', 'remove'].includes(action)) fail('a watch check is read-only: ask the user instead');
           if (action === 'add') {
-            const { values, positionals } = parse('goal item', itemArgs, { goal: { type: 'string' }, task: { type: 'string' }, project: { type: 'string' }, 'from-message': { type: 'string' } }, true);
+            const { values, positionals } = parse('goal item', itemArgs, { goal: { type: 'string' }, task: { type: 'string' }, project: { type: 'string' }, 'from-message': { type: 'string' }, ...checklistPlacementOptions }, true);
             const title = positionals.join(' ').trim();
-            if (!title) fail('usage: cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] "<short title>"');
+            if (!title) fail(`usage: cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] ${CHECKLIST_ADD_PLACEMENT} "<short title>"`);
+            const placement = checklistPlacement(values);
             const goal = await goalOf(values.goal);
             const task = values.task ? await taskOf(values.task, values.project) : undefined;
             const added = await call<GoalChecklistItemResponse>(itemPath(goal.id), {
               method: 'POST',
-              body: { title, addedBy: 'manager', ...(task ? { task } : {}), ...(values['from-message'] ? { fromMessageId: values['from-message'] } : {}) },
+              body: { title, addedBy: 'manager', ...(task ? { task } : {}), ...(values['from-message'] ? { fromMessageId: values['from-message'] } : {}), ...(placement ? { placement } : {}) },
             });
             const { item } = added;
             io.log(`added ${item.id} to goal “${goal.title}” (${goal.id}): ${item.title}`
               + (item.task ? `, linked to [[task:${item.task.projectId}/${item.task.runId}]]; it ticks itself when that task's work lands` : '; link the task that fixes it with: cez manager goal item link --task <projectId>/<runId> ' + item.id)
               + (item.fromMessageId ? `. Raised in message ${item.fromMessageId}` : ''));
+            return 0;
+          }
+          if (action === 'move') {
+            const { values, positionals } = parse('goal item', itemArgs, { goal: { type: 'string' }, ...checklistPlacementOptions, bottom: { type: 'boolean', multiple: true } }, true);
+            const [itemId, ...extra] = positionals;
+            const placement = checklistPlacement(values);
+            if (values.bottom && (values.bottom.length > 1 || placement)) fail('choose exactly one placement flag');
+            if (!itemId || extra.length > 0 || (!placement && !values.bottom)) {
+              fail(`usage: cez manager goal item move [--goal <id>] ${CHECKLIST_MOVE_PLACEMENT} <item>`);
+            }
+            const goal = await goalOf(values.goal);
+            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/checklist-order`, {
+              method: 'PATCH',
+              body: { itemId, placement: placement ?? { bottom: true } },
+            });
+            io.log(`moved ${itemId} in goal “${goal.title}” (${goal.id})`);
             return 0;
           }
           if (action === 'link' || action === 'done' || action === 'remove') {
@@ -905,7 +963,7 @@ export async function runManagerCommand(
               : `linked ${item.id} to [[task:${item.task!.projectId}/${item.task!.runId}]]; it ticks itself when that task's work lands${item.done ? ' (it already has: ticked)' : ''}`);
             return 0;
           }
-          fail(`unknown subcommand '${action ?? ''}' for 'goal item'. Valid: add, link, done, remove, list. See: cez manager goal item --help`);
+          fail(`unknown subcommand '${action ?? ''}' for 'goal item'. Valid: add, move, link, done, remove, list. See: cez manager goal item --help`);
         }
         if (sub === 'color') {
           const { positionals } = parse('goal color', goalArgs, {}, true);
