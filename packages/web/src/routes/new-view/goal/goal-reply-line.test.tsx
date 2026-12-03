@@ -21,7 +21,7 @@ vi.mock('@/api/questions', async (load) => ({
   settleQuestion: vi.fn(),
 }))
 
-import type { Decision } from './goal-reply'
+import { selectGoalDecisions, type Decision } from './goal-reply'
 import { GoalReplyLine } from './goal-reply-line'
 
 beforeEach(() => {
@@ -75,7 +75,10 @@ function renderLine(decision: Decision = blind) {
     </QueryClientProvider>
   )
   const view = render(element())
-  return { onAnswerAsk, onSkipAsk, onSend, elsewhere, view, rerender: () => view.rerender(element()) }
+  return { onAnswerAsk, onSkipAsk, onSend, elsewhere, view, rerender: (next = decision) => {
+    decision = next
+    view.rerender(element())
+  } }
 }
 
 describe('a card asked without its drafts (#2616)', () => {
@@ -102,7 +105,7 @@ describe('a card asked without its drafts (#2616)', () => {
 
   it('asks the task at once, and the pending line survives leaving and coming back', async () => {
     renderLine()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the task to resend' }))
     await waitFor(() => expect(api.continueRun).toHaveBeenCalledWith('p', 'r1', expect.stringContaining('"preview" object')))
     await screen.findByText(/updates here when they arrive/)
     cleanup()
@@ -110,19 +113,8 @@ describe('a card asked without its drafts (#2616)', () => {
     api.runs = [{ projectId: 'p', id: 'r1', status: 'running', lastActivityAt: new Date().toISOString() }]
     renderLine()
     expect(screen.getByText(/updates here when they arrive/)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Show drafts' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Ask the task to resend' })).toBeNull()
     expect(screen.getByRole('button', { name: /Don't post/ })).toBeTruthy()
-  })
-
-  it('Show drafts answers, skips and sends nothing: the same card stays, waiting for the drafts', async () => {
-    const { onAnswerAsk, onSkipAsk, onSend, view } = renderLine()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
-    await screen.findByText(/updates here when they arrive/)
-    expect(onAnswerAsk).not.toHaveBeenCalled()
-    expect(onSkipAsk).not.toHaveBeenCalled()
-    expect(onSend).not.toHaveBeenCalled()
-    expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('m1')
-    expect(localStorage.getItem('cez:drafts-asked:m1')).not.toBeNull()
   })
 
   it('held after the round trip closed it, the drafts show in place and answering them closes nothing twice', async () => {
@@ -145,24 +137,17 @@ describe('a card asked without its drafts (#2616)', () => {
     expect(onSkipAsk).not.toHaveBeenCalled()
   })
 
-  it('Skip on a held card only lets it go', async () => {
-    localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z')
-    const held = { ...blind, askClosed: { reason: 'expired', at: '2026-12-03T08:10:00.000Z' } } as unknown as Decision
-    const { onSkipAsk } = renderLine(held)
-    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
-    await waitFor(() => expect(localStorage.getItem('cez:drafts-asked:m1')).toBeNull())
-    expect(onSkipAsk).not.toHaveBeenCalled()
-  })
-
-  it('a failed request says so and offers Ask again', async () => {
+  it('a failed request says so and offers another explicit resend', async () => {
     api.continueRun.mockRejectedValueOnce(new Error('session closed'))
     renderLine()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the task to resend' }))
     expect(await screen.findByText(/session closed/)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Ask again' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Ask the task to resend' })).toBeTruthy()
+    expect(localStorage.getItem('cez:drafts-asked:m1')).toBeNull()
   })
 
   it('the task’s re-asked card takes its place; answering it closes the old card too', async () => {
+    localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z')
     api.open = [{
       key: 'r:p:r1:q2',
       source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Re-review 466', status: 'waiting' },
@@ -200,6 +185,89 @@ describe('drafts cezar already has', () => {
     expect(screen.getAllByRole('checkbox')).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('Post items: 1, 2')))
+  })
+})
+
+describe('resending and displaying drafts', () => {
+  const card = {
+    id: 'publish-widget', seq: 1, at: '2025-01-01T10:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+    ask: {
+      about: [{ task: 'acme/widget-review', ask: 'review' }, { pr: 1234 }],
+      questions: [{ header: 'Publish', question: 'Post the widget review drafts?', options: [{ label: 'Post' }, { label: "Don't post" }] }],
+    },
+  } satisfies Decision
+  const other: Decision = { ...card, id: 'another-question', seq: 2, at: '2025-01-01T10:01:00.000Z', ask: {
+    questions: [{ header: 'Scope', question: 'Which widget size?', options: [{ label: 'Small' }, { label: 'Large' }] }],
+  } }
+  const taskDrafts = () => ({
+    key: 'r:acme:widget-review:replacement',
+    source: { kind: 'task', projectId: 'acme', runId: 'widget-review', title: 'Review widgets', status: 'waiting' },
+    askedAt: new Date().toISOString(), older: false, questions: card.ask.questions,
+    preview: { summary: 'Widget review draft', items: [{ file: 'widget.ts', line: 12, body: 'Handle an empty widget list.' }] },
+  })
+  const heldCard = (): Decision => ({ ...card, askClosed: { reason: 'replaced', at: new Date().toISOString() } })
+  const current = (decision: Decision) => selectGoalDecisions([], [decision, other], [], 'card')[0]!
+  const marker = 'cez:drafts-asked:publish-widget'
+
+  it('Show drafts displays a known preview on the same card without sending or answering', async () => {
+    api.open = [taskDrafts()]
+    const { onAnswerAsk, onSkipAsk, onSend, view } = renderLine(current(card))
+    expect(screen.queryByText('Widget review draft')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    expect(await screen.findByText('Widget review draft')).toBeTruthy()
+    expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
+    expect(screen.queryByRole('button', { name: 'Ask the task to resend' })).toBeNull()
+    expect(localStorage.getItem(marker)).toBeNull()
+    for (const send of [onAnswerAsk, onSkipAsk, onSend, api.continueRun, api.answer]) expect(send).not.toHaveBeenCalled()
+  })
+
+  it('explicit resend holds the relayed card if it closes before the request returns and shows the replacement there', async () => {
+    let finishRequest: (() => void) | undefined
+    api.continueRun.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finishRequest = () => resolve(undefined) }))
+    const { onAnswerAsk, onSkipAsk, onSend, view, rerender } = renderLine(current(card))
+    expect(screen.queryByRole('button', { name: 'Show drafts' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the task to resend' }))
+    try {
+      expect(api.continueRun).toHaveBeenCalledExactlyOnceWith('acme', 'widget-review', expect.stringContaining('reuse the drafts'))
+      const held = heldCard()
+      expect(current(held).id).toBe(card.id)
+      rerender(current(held))
+      expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
+      expect(screen.getByText(/updates here when they arrive/)).toBeTruthy()
+      api.open = [taskDrafts()]
+      rerender(current(held))
+      expect(await screen.findByText('Widget review draft')).toBeTruthy()
+      expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
+      for (const send of [onAnswerAsk, onSkipAsk, onSend, api.answer]) expect(send).not.toHaveBeenCalled()
+    } finally {
+      finishRequest?.()
+    }
+  })
+
+  it.each([{ choice: 'own words', answer: 'Hold this until Tuesday.' }, { choice: "Don't post", answer: "Don't post" }])('delivers $choice while a held card waits for the task', async ({ choice, answer }) => {
+    localStorage.setItem(marker, new Date().toISOString())
+    const { onAnswerAsk, onSkipAsk, onSend } = renderLine(current(heldCard()))
+    if (choice === 'own words') {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Answer: Needs your answer' }), { target: { value: answer } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: /Don't post/ }))
+    }
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledExactlyOnceWith('acme', 'widget-review', expect.stringContaining(answer)))
+    await waitFor(() => expect(localStorage.getItem(marker)).toBeNull())
+    for (const send of [onAnswerAsk, onSkipAsk, onSend, api.answer]) expect(send).not.toHaveBeenCalled()
+  })
+
+  it('Skip calls navigation and keeps a held card in the stack without answering or clearing it', async () => {
+    const mark = new Date().toISOString()
+    localStorage.setItem(marker, mark)
+    const decision = current(heldCard())
+    const { onAnswerAsk, onSkipAsk, onSend } = renderLine(decision)
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    await waitFor(() => expect(onSkipAsk).toHaveBeenCalledExactlyOnceWith(decision))
+    expect(localStorage.getItem(marker)).toBe(mark)
+    expect(current(decision).id).toBe(card.id)
+    for (const send of [onAnswerAsk, onSend, api.answer, api.continueRun]) expect(send).not.toHaveBeenCalled()
   })
 })
 
@@ -303,6 +371,8 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
     preview: { summary: 'All six earlier findings are fixed.', recommendation: { state: 'comment', reason: 'Needs confirmation.' }, items },
   }
 
+  beforeEach(() => localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z'))
+
   it('shows Post selected, the review state, Revise and Redo drafts, uncapped, with the footer sticky', () => {
     api.open = [reasked]
     const { view } = renderLine()
@@ -351,6 +421,7 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
   })
 
   it('drafts held from an earlier card revise through the task that drafted them', async () => {
+    localStorage.removeItem('cez:drafts-asked:m1')
     api.open = [{ ...reasked, key: 'r:p:r1:q1', askedAt: '2026-12-03T07:00:00.000Z' }]
     renderLine()
     fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
