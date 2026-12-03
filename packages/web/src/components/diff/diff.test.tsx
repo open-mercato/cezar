@@ -497,3 +497,21 @@ describe('Diff facade — an SVG is text, not a picture (#365 regression)', () =
     })
   })
 })
+
+describe('Diff onReady (#1286)', () => {
+  it('reports ready once the engine mounts and not-ready on unmount', async () => {
+    const onReady = vi.fn()
+    const { unmount } = await renderDiff(<Diff files={[MODIFIED]} viewRef={{ current: null }} onReady={onReady} />)
+    expect(onReady.mock.calls).toEqual([[true]])
+    unmount()
+    expect(onReady.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('the fallback publishes the same signal', () => {
+    const onReady = vi.fn()
+    const { unmount } = render(<DiffFallback files={[MODIFIED]} viewRef={{ current: null }} onReady={onReady} />)
+    expect(onReady.mock.calls).toEqual([[true]])
+    unmount()
+    expect(onReady).toHaveBeenLastCalledWith(false)
+  })
+})
