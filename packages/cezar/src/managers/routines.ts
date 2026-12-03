@@ -416,8 +416,10 @@ export function buildWorkspaceRoutines(params: {
   filterGoalId?: string;
   /** Now only needs the outcome of the latest check for an enabled routine. */
   latestEnabledOnly?: boolean;
+  /** Derive scoped summaries from the ordered runs before the visible history cap. */
+  onRuns?: (routine: Routine, runs: readonly RoutineRun[]) => void;
 }): Routine[] {
-  const { manager, goals, messages, projects, filterGoalId, latestEnabledOnly } = params;
+  const { manager, goals, messages, projects, filterGoalId, latestEnabledOnly, onRuns } = params;
   const nowMs = (params.now ?? new Date()).getTime();
 
   // Map routineId → { goalId, pausedWithGoal }
@@ -497,7 +499,7 @@ export function buildWorkspaceRoutines(params: {
           : Math.max(nowMs, activeSince ? activeSince + every : 0)).toISOString()
         : undefined;
 
-    routines.push({
+    const routine: Routine = {
       id,
       source: { kind: 'manager-job', managerId: manager.id, jobId: job.id },
       managerId: manager.id,
@@ -516,7 +518,9 @@ export function buildWorkspaceRoutines(params: {
       ...(job.lastRunAt !== undefined ? { lastRunAt: job.lastRunAt } : {}),
       runs: listedRuns(allRuns),
       week: tallyWeek(allRuns, nowMs),
-    });
+    };
+    routines.push(routine);
+    onRuns?.(routine, allRuns);
   }
 
   // 2. Project automations across connected projects
@@ -563,7 +567,7 @@ export function buildWorkspaceRoutines(params: {
       const nextRunAt = def.enabled ? (state?.nextRunAt ?? state?.nextCheckAt) : undefined;
       const lastRunAt = state?.lastRunAt ?? state?.lastSuccessAt ?? allRuns[0]?.at;
 
-      routines.push({
+      const routine: Routine = {
         id,
         source: {
           kind: 'automation',
@@ -591,7 +595,9 @@ export function buildWorkspaceRoutines(params: {
         ...(lastRunAt !== undefined ? { lastRunAt } : {}),
         runs: listedRuns(allRuns),
         week: tallyWeek(allRuns, nowMs),
-      });
+      };
+      routines.push(routine);
+      onRuns?.(routine, allRuns);
     }
   }
 
