@@ -1,3 +1,6 @@
+import type { QuestionReviewState } from '@open-mercato/cezar-api-client'
+
+import { REVIEW_BODY_DRAFT } from './publish-revise'
 import type { ThreadAsk } from './thread-state'
 
 /**
@@ -34,12 +37,15 @@ const store = new Map<string, AskSelections>()
  *  remembers the draft it judged: a revised draft under the same id comes back unjudged. */
 const skippedStore = new Map<string, ReadonlyArray<{ id: string; item: string }>>()
 /** A publishing card's picked review state (Comment · Approve · Request changes), for the drafts it judged. */
-const stateStore = new Map<string, { state: string; preview: string }>()
+const stateStore = new Map<string, { state: QuestionReviewState; preview: string }>()
 
-/** What a publishing card's choice was made on: its drafts, or one draft. */
-export type PreviewItemsOf = { items?: ReadonlyArray<{ id?: string | undefined }> | undefined }
-const itemsOf = (preview: PreviewItemsOf | undefined) =>
-  new Map((preview?.items ?? []).map((item, index) => [item.id ?? String(index + 1), JSON.stringify(item)]))
+type PreviewItemsOf = { kind?: string | undefined; items?: ReadonlyArray<{ id?: string | undefined }> | undefined }
+function itemsOf(preview: PreviewItemsOf | undefined) {
+  const items = new Map((preview?.items ?? []).map((item, index) => [item.id ?? String(index + 1), JSON.stringify(item)]))
+  // A body skip suppresses the entire top-level comment even if the drafting task revises it.
+  if (preview?.kind === 'review') items.set(REVIEW_BODY_DRAFT, REVIEW_BODY_DRAFT)
+  return items
+}
 
 const keyOf = (runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>) =>
   JSON.stringify([
@@ -47,6 +53,10 @@ const keyOf = (runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>) =>
     ask.id,
     ask.questions.map((q) => [q.header, q.question, q.options.map((o) => o.label)]),
   ])
+
+/** Review drafts may be reissued under a fresh request id on the same logical card. */
+const draftKeyOf = (runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, versionKey: string | undefined) =>
+  versionKey === undefined ? keyOf(runId, ask) : JSON.stringify([runId, versionKey])
 
 export function readAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): AskSelections {
   return store.get(keyOf(runId, ask)) ?? {}
@@ -57,33 +67,38 @@ export function writeAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'q
 }
 
 /** The skips that still apply: only those whose draft is unchanged in `preview`. */
-export function readAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, preview: PreviewItemsOf | undefined): readonly string[] {
+export function readAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, preview: PreviewItemsOf | undefined, versionKey?: string): readonly string[] {
   const items = itemsOf(preview)
-  return (skippedStore.get(keyOf(runId, ask)) ?? []).filter((entry) => items.get(entry.id) === entry.item).map((entry) => entry.id)
+  return (skippedStore.get(draftKeyOf(runId, ask, versionKey)) ?? []).filter((entry) => items.get(entry.id) === entry.item).map((entry) => entry.id)
 }
 
-export function writeAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, skipped: readonly string[], preview: PreviewItemsOf | undefined): void {
+export function writeAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, skipped: readonly string[], preview: PreviewItemsOf | undefined, versionKey?: string): void {
   const items = itemsOf(preview)
-  skippedStore.set(keyOf(runId, ask), skipped.flatMap((id) => {
+  skippedStore.set(draftKeyOf(runId, ask, versionKey), skipped.flatMap((id) => {
     const item = items.get(id)
     return item === undefined ? [] : [{ id, item }]
   }))
 }
 
 /** The picked review state, only while the drafts it was picked for are the ones shown. */
-export function readAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, previewKey: string | undefined): string | undefined {
-  const held = stateStore.get(keyOf(runId, ask))
+export function readAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, previewKey: string | undefined, versionKey?: string): QuestionReviewState | undefined {
+  const held = stateStore.get(draftKeyOf(runId, ask, versionKey))
   return held && held.preview === (previewKey ?? '') ? held.state : undefined
 }
 
-export function writeAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, state: string, previewKey: string | undefined): void {
-  stateStore.set(keyOf(runId, ask), { state, preview: previewKey ?? '' })
+export function writeAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, state: QuestionReviewState, previewKey: string | undefined, versionKey?: string): void {
+  stateStore.set(draftKeyOf(runId, ask, versionKey), { state, preview: previewKey ?? '' })
 }
 
 export function forgetAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): void {
   store.delete(keyOf(runId, ask))
-  skippedStore.delete(keyOf(runId, ask))
-  stateStore.delete(keyOf(runId, ask))
+  forgetAskDraftSelections(runId, ask)
+}
+
+export function forgetAskDraftSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, versionKey?: string): void {
+  const key = draftKeyOf(runId, ask, versionKey)
+  skippedStore.delete(key)
+  stateStore.delete(key)
 }
 
 /** Test isolation. */

@@ -16,6 +16,7 @@ import { actionTitle, handoffQuestion } from '@/lib/managers'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
+import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
 import type { ManagerMessage, QuestionItem, QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
@@ -323,7 +324,9 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
   const versionKey = `${ownerId}:${decision.ask?.id ?? decision.id}`
   const mark = useReviseMark(versionKey)
   const open = useQuestions(Boolean(task)).data?.open
-  const newer = mark && task ? arrivedCard(open, task, decision.at) : undefined
+  const newer = mark && task
+    ? arrivedCard(open?.filter((item) => item.key !== mark.previousKey), task, decision.at, mark.askId)
+    : undefined
   const via = newer ?? taskCard
   const shown: ShownCard = newer ?? card
   const preview = shown.preview
@@ -340,9 +343,13 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
       return errorText(error)
     }
   }
-  const askId = via?.cardId ?? reviseAskId ?? arrivedCard(open, task)?.cardId ?? shown.cardId ?? shown.id ?? decision.ask?.id ?? decision.id
-  const revise = preview?.items?.length ? {
+  const linked = task && decision.ask?.about?.find((ref) => 'task' in ref && ref.task === `${task.projectId}/${task.runId}`)
+  const linkedAskId = linked && 'task' in linked ? linked.ask : undefined
+  const original = via ?? arrivedCard(open, task, undefined, reviseAskId ?? linkedAskId)
+  const askId = original?.cardId ?? reviseAskId ?? linkedAskId ?? shown.cardId ?? shown.id ?? decision.ask?.id ?? decision.id
+  const revise = hasPublishDrafts(preview) ? {
     askId,
+    previousKey: original?.key,
     send: (text: string) => (task ? continueExistingPrRun(task.projectId, task.runId, text) : onAskManager(text)),
   } : undefined
   return (
@@ -446,7 +453,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   }
   // A publishing card shows every draft, its own or borrowed: it may grow over the whole chat (the
   // stream gives way) and its actions stay in a sticky footer; any other card keeps the 60dvh cap.
-  const publish = decision.kind === 'assistant' && Boolean(decision.ask?.preview?.items?.length)
+  const publish = decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview)
   const body = (
     <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className={cn('flex min-h-0 flex-col overflow-y-auto overscroll-contain rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5', !publish && 'max-h-[60dvh] has-[[data-publish-card]]:max-h-none')}>
       <div className="mb-[3px] flex items-center justify-between gap-2.5">

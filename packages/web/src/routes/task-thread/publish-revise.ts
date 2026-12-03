@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react'
 
-import type { QuestionPreview } from '@open-mercato/cezar-api-client'
+import { hasReviewDraftBody, type QuestionPreview } from '@open-mercato/cezar-api-client'
 
 /**
  * A publishing card's revise round trip and its earlier versions, kept in the browser so leaving
@@ -51,7 +51,7 @@ export function previewFingerprint(preview: QuestionPreview): string {
 }
 
 /** When a revision was asked for, and of which version. */
-export interface ReviseMark { at: string; from: string }
+export interface ReviseMark { at: string; from: string; askId?: string; previousKey?: string }
 
 export function readReviseMark(key: string): ReviseMark | undefined {
   const mark = read<ReviseMark>(`${REVISE_PREFIX}${key}`)
@@ -98,6 +98,8 @@ export function resetPublishRevise(): void {
 
 /** The note for the whole set, beside the per-item ones. */
 export const REVISE_ALL = '*'
+/** Inline IDs start with an alphanumeric character. */
+export const REVIEW_BODY_DRAFT = '@review-body'
 
 /**
  * The message a revise sends to the task that drafted the card: which card, which items and what to
@@ -118,9 +120,12 @@ export function reviseRequest({ askId, preview, notes }: {
   })
   const all = notes[REVISE_ALL]?.trim()
   if (all) lines.push(`- All items: ${all.replace(/\s+/g, ' ')}`)
+  const body = hasReviewDraftBody(preview) ? notes[REVIEW_BODY_DRAFT]?.trim() : undefined
+  if (body) lines.push(`- Review body (preview.body): ${body.replace(/\s+/g, ' ')}`)
   return [
     `Revise the drafts of your publishing question (card id "${askId}") before the user answers it.`,
     'Change only what these notes ask; keep every other item, its id and its text exactly as they are. Do not review again, change code or post anything to GitHub.',
+    ...(hasReviewDraftBody(preview) ? ['A Review body note applies to preview.body alone. Keep the existing review body verbatim when there is no Review body note.'] : []),
     `Then ask again with CEZ:ASK on the SAME card id "${askId}", the same question, and a new "preview" with the revised drafts.`,
     ...lines,
   ].join('\n')

@@ -1,8 +1,10 @@
-import { formatPreviewKept, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { formatPreviewKept, hasReviewDraftBody, type QuestionPreview, type QuestionReviewBodyChoice, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+
+export const hasPublishDrafts = (preview: QuestionPreview | undefined) => Boolean(preview?.items?.length) || hasReviewDraftBody(preview)
 
 /** Match the answer to the drafts the user saw, even if the stored report has since changed. */
-export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet<string>, state?: QuestionReviewState): string | undefined {
-  const selection = formatPreviewKept(preview, kept, state)
+export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet<string>, state?: QuestionReviewState, body?: QuestionReviewBodyChoice): string | undefined {
+  const selection = formatPreviewKept(preview, kept, state, body)
   if (!preview.recoveredItems) return selection
 
   const entries = (preview.items ?? []).flatMap(({ id, file, line, body }) => {

@@ -243,12 +243,23 @@ describe('HANDOFF_INSTRUCTIONS — a publishing question shows its content', () 
   it('publishes only the kept subset', () => {
     expect(paragraph).toContain('"Post items: 1, 3 · skip: 2"');
     expect(paragraph).toContain('you publish ONLY the kept items');
-    expect(paragraph).toContain('A trailing "· state: approve" (or comment, request-changes) is the review state the user picked');
+    expect(paragraph).toContain('The field "· state: approve" (or comment, request-changes) is the review state the user picked');
+    expect(paragraph).toContain('"· body: keep" publishes that exact draft verbatim');
+    expect(paragraph).toContain('"· body: skip" omits the body entirely');
   });
 
   it('answers a revise request with a new preview on the same card id', () => {
     expect(paragraph).toContain('When the user asks you to revise the drafts instead');
     expect(paragraph).toContain('change only what was asked');
     expect(paragraph).toContain('ask again with CEZ:ASK on the SAME card id with the new "preview"');
+    expect(paragraph).toContain('"Review body (preview.body)" note');
+  });
+
+  it('documents the two GitHub requests for bodyless comments and change requests', () => {
+    expect(paragraph).toContain('direct POST /repos/{owner}/{repo}/pulls/{number}/reviews requires a body for COMMENT and REQUEST_CHANGES');
+    expect(paragraph).toContain('pending review at that endpoint with only the selected inline comments and the reviewed commit_id. Omit both body and event');
+    expect(paragraph).toContain('POST /repos/{owner}/{repo}/pulls/{number}/reviews/{review_id}/events with only the chosen event');
+    expect(paragraph).toContain('report its exact error and any pending review id');
+    expect(paragraph).toContain('Do not retry with added text, publish individual comments as a fallback, or change the selected review state.');
   });
 });

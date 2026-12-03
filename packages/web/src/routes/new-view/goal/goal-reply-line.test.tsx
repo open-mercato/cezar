@@ -353,6 +353,36 @@ describe('revising a publish card in the reply box', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
     await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', '466 POST: Post selected\nPost items: 1 · state: comment'))
   })
+
+  it('revises a body-only card through its drafting task and delivers the explicit choice to that card', async () => {
+    if (relayed.kind !== 'assistant') throw new Error('test card missing')
+    const preview = { kind: 'review' as const, body: 'Two fixes verified.' }
+    const decision = { ...relayed, ask: { ...relayed.ask!, preview } }
+    api.open = [taskCard('r:p:r1:q1', '2026-12-03T08:01:00.000Z', preview)]
+    const { rerender, onAnswerAsk } = renderLine(decision)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review body' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Revise review body' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in the review body' }), { target: { value: 'Describe the fixes.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    expect(api.continueRun).toHaveBeenCalledExactlyOnceWith('p', 'r1', expect.stringContaining('- Review body (preview.body): Describe the fixes.'))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+
+    const revisedAt = '2026-12-03T09:00:00.000Z'
+    const unrelated = { ...taskCard('r:p:r1:other', revisedAt, { ...preview, body: 'Different review.' }), cardId: 'other' }
+    api.open = [unrelated, ...api.open]
+    rerender()
+    expect(screen.queryByText('Different review.')).toBeNull()
+    expect(screen.getByText('Revising…')).toBeTruthy()
+    api.open = [unrelated, taskCard('r:p:r1:q2', revisedAt, { ...preview, body: 'Checked the two fixes.' })]
+    rerender()
+    expect(screen.getByText('Checked the two fixes.')).toBeTruthy()
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review body' }).checked).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(api.answer).toHaveBeenCalledExactlyOnceWith('r:p:r1:q2', '466 POST: Post selected\nPost items: none · state: approve · body: skip'))
+  })
 })
 
 describe('a borrowed publish card is the same publish card (the 466 card)', () => {

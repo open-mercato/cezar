@@ -37,11 +37,11 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function form(preview: QuestionPreview | undefined, revise?: { askId: string; send: (text: string) => Promise<unknown> }) {
+function form(preview: QuestionPreview | undefined, revise?: { askId: string; send: (text: string) => Promise<unknown> }, requestId = 'a1') {
   return (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <AskForm ask={{ id: 'a1', questions: QUESTIONS, ...(preview ? { preview } : {}) }} ownerId="run1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" versionKey="run1:review-466" revise={revise} />
+        <AskForm ask={{ id: requestId, questions: QUESTIONS, ...(preview ? { preview } : {}) }} ownerId="run1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" versionKey="run1:review-466" revise={revise} />
       </MemoryRouter>
     </QueryClientProvider>
   )
@@ -88,7 +88,7 @@ describe('a publishing question shows what it would post', () => {
     expect(boxes[1]!.checked).toBe(false)
     expect(within(section()).getByText('2 of 3 comments kept')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
-    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment')
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment · body: skip')
   })
 
   it('a skip survives the row unmounting (a virtualized thread, #1247)', () => {
@@ -98,7 +98,7 @@ describe('a publishing question shows what it would post', () => {
     mount(PREVIEW)
     expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
-    expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment')
+    expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment · body: skip')
   })
 
   it('sends the kept recovered draft with its exact location and identity after a reorder', () => {
@@ -111,11 +111,11 @@ describe('a publishing question shows what it would post', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
 
     const answer = send.mock.lastCall![0]
-    expect(parsePreviewKept(answer)).toEqual({ kept: [restore.id], skipped: [check.id], state: 'comment' })
+    expect(parsePreviewKept(answer)).toEqual({ kept: [restore.id], skipped: [check.id], state: 'comment', body: 'skip' })
     expect(answer).toContain(`${restore.id} → "src/checkout.ts:42", body "Restore the saved value."`)
     expect(answer).not.toContain(check.body)
     expect(answer).toContain('If an ID cannot be matched exactly, ask for a fresh preview before posting.')
-    expect(answer.endsWith(`Post items: ${restore.id} · skip: ${check.id} · state: comment`)).toBe(true)
+    expect(answer.endsWith(`Post items: ${restore.id} · skip: ${check.id} · state: comment · body: skip`)).toBe(true)
   })
 
   it('keeps every item by default, and asking for more info decides nothing', () => {
@@ -125,7 +125,7 @@ describe('a publishing question shows what it would post', () => {
     cleanup()
     mount(PREVIEW)
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
-    expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 2, 3 · state: comment')
+    expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 2, 3 · state: comment · body: skip')
   })
 
   it('an old card without a preview renders and answers as before', () => {
@@ -138,8 +138,37 @@ describe('a publishing question shows what it would post', () => {
   it('a body-only preview (a PR body, a release note) shows the exact text', () => {
     mount({ kind: 'pr-body', body: '## Summary\nFixes the cart.' })
     expect(section().querySelector('[data-slot="ask-preview-body"]')?.textContent).toBe('## Summary\nFixes the cart.')
+    expect(screen.queryByRole('checkbox', { name: 'Post review body' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Comment only, inline (recommended)' }))
     expect(send).toHaveBeenCalledWith('466 POST: Comment only, inline (recommended)')
+  })
+
+  it('can skip the review body independently of the inline comments and review state', () => {
+    mount({ ...PREVIEW, body: 'Two bugs, details inline.' })
+    const body = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review body' })
+    expect(body.checked).toBe(true)
+    fireEvent.click(body)
+    fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
+    fireEvent.click(screen.getByRole('radio', { name: 'Request changes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: request-changes · body: skip')
+  })
+
+  it('approves a review with only a body and can skip the body explicitly', () => {
+    mount({ kind: 'review', body: 'Ready to merge.' })
+    const post = screen.getByRole<HTMLButtonElement>('button', { name: 'Post selected' })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review body' }))
+    expect(post.disabled).toBe(true)
+    fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+    expect(post.disabled).toBe(false)
+    fireEvent.click(post)
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · state: approve · body: skip')
+  })
+
+  it('keeps the body of a review with no inline comments by default', () => {
+    mount({ kind: 'review', body: 'Ready to merge.' })
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · state: comment · body: keep')
   })
 })
 
@@ -273,7 +302,7 @@ describe('a publishing card answers with fixed actions', () => {
     expect(within(group).getByRole('radio', { name: 'Approve' }).getAttribute('aria-checked')).toBe('true')
     fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
-    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: approve')
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: approve · body: skip')
   })
 
   it('Post selected is disabled with nothing ticked, unless the state is Approve', () => {
@@ -286,7 +315,7 @@ describe('a publishing card answers with fixed actions', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
     expect(post.disabled).toBe(false)
     fireEvent.click(post)
-    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · skip: 1, 2, 3 · state: approve')
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · skip: 1, 2, 3 · state: approve · body: skip')
   })
 
   it('Don’t post sends a clear no-post answer', () => {
@@ -297,6 +326,44 @@ describe('a publishing card answers with fixed actions', () => {
 })
 
 describe('revising the drafts', () => {
+  it('revises only the body on the same card and keeps the user’s picks across request ids', async () => {
+    const revise = { askId: 'review-466', send: vi.fn(async (_text: string) => undefined) }
+    const preview = { ...PREVIEW, body: 'Two bugs, details inline.', items: [{ id: 'review-body', body: 'An inline item.' }, ...PREVIEW.items!.slice(1)] }
+    const view = mount(preview, revise)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review body' }))
+    fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
+    fireEvent.click(screen.getByRole('radio', { name: 'Request changes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Revise review body' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in the review body' }), { target: { value: 'Describe the checkout bug.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    const request = revise.send.mock.lastCall![0]
+    expect(request).toContain('SAME card id "review-466"')
+    expect(request).toContain('- Review body (preview.body): Describe the checkout bug.')
+    expect(request).not.toContain('- Item review-body')
+    expect(send).not.toHaveBeenCalled()
+
+    view.rerender(form({ ...preview, body: 'Checkout drops the last item.' }, revise, 'a2'))
+    expect(screen.queryByText('Revising…')).toBeNull()
+    expect(document.querySelectorAll('[data-slot="ask-card"]')).toHaveLength(1)
+    expect(section().querySelector('[data-slot="ask-preview-body"]')?.textContent).toBe('Checkout drops the last item.')
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review body' }).checked).toBe(false)
+    expect([...section().querySelectorAll<HTMLInputElement>('[data-slot="ask-preview-keep"]')].map((box) => box.checked)).toEqual([true, false, true])
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: review-body, 3 · skip: 2 · state: request-changes · body: skip')
+  })
+
+  it('can request a revision for a review with no inline comments', async () => {
+    const revise = { askId: 'review-466', send: vi.fn(async (_text: string) => undefined) }
+    mount({ kind: 'review', body: 'Ready to merge.' }, revise)
+    fireEvent.click(screen.getByRole('button', { name: 'Revise review body' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in the review body' }), { target: { value: 'Say what passed.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    expect(revise.send).toHaveBeenCalledWith(expect.stringContaining('- Review body (preview.body): Say what passed.'))
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('sends the card id, the item numbers and the notes, then shows a calm Revising… that survives leaving', async () => {
     const revise = vi.fn(async () => undefined)
     mount(PREVIEW, { askId: 'review-466', send: revise })
@@ -361,7 +428,7 @@ describe('review fixes: a revision, a failed send and the kinds of card', () => 
     // Item 1 was rewritten, so its skip is gone; item 2 is the same draft, still skipped.
     expect([...boxes()].map((box) => box.checked)).toEqual([true, false, true])
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
-    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment')
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment · body: skip')
   })
 
   it('a failed answer keeps the Revising… mark; a delivered one clears it', async () => {
@@ -387,7 +454,7 @@ describe('review fixes: a revision, a failed send and the kinds of card', () => 
     const post = screen.getByRole('button', { name: 'Post selected' }) as HTMLButtonElement
     expect(post.disabled).toBe(false)
     fireEvent.click(post)
-    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · skip: 1, 2, 3 · state: request-changes')
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · skip: 1, 2, 3 · state: request-changes · body: keep')
   })
 
   it('shows the review state only for a review or a recommendation', () => {

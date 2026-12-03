@@ -56,19 +56,19 @@ describe('the kept subset in the answer', () => {
 
   it('formats and reads back a partial, full and empty selection', () => {
     const partial = formatPreviewKept(review, ['1', '3']);
-    expect(partial).toBe('Post items: 1, 3 · skip: nit-1');
-    expect(parsePreviewKept(`POST: Comment only\n${partial}`)).toEqual({ kept: ['1', '3'], skipped: ['nit-1'] });
-    expect(formatPreviewKept(review, ['3', '1', 'nit-1', 'unknown'])).toBe('Post items: 1, nit-1, 3');
+    expect(partial).toBe('Post items: 1, 3 · skip: nit-1 · body: skip');
+    expect(parsePreviewKept(`POST: Comment only\n${partial}`)).toEqual({ kept: ['1', '3'], skipped: ['nit-1'], body: 'skip' });
+    expect(formatPreviewKept(review, ['3', '1', 'nit-1', 'unknown'])).toBe('Post items: 1, nit-1, 3 · body: skip');
     expect(parsePreviewKept('Post items: 1, nit-1, 3')).toEqual({ kept: ['1', 'nit-1', '3'], skipped: [] });
     const none = formatPreviewKept(review, []);
-    expect(none).toBe('Post items: none · skip: 1, nit-1, 3');
-    expect(parsePreviewKept(none!)).toEqual({ kept: [], skipped: ['1', 'nit-1', '3'] });
+    expect(none).toBe('Post items: none · skip: 1, nit-1, 3 · body: skip');
+    expect(parsePreviewKept(none!)).toEqual({ kept: [], skipped: ['1', 'nit-1', '3'], body: 'skip' });
   });
 
   it('carries the review state the user picked on the card', () => {
     const line = formatPreviewKept(review, ['1', '3'], 'approve');
-    expect(line).toBe('Post items: 1, 3 · skip: nit-1 · state: approve');
-    expect(parsePreviewKept(`POST: Post selected\n${line}`)).toEqual({ kept: ['1', '3'], skipped: ['nit-1'], state: 'approve' });
+    expect(line).toBe('Post items: 1, 3 · skip: nit-1 · state: approve · body: skip');
+    expect(parsePreviewKept(`POST: Post selected\n${line}`)).toEqual({ kept: ['1', '3'], skipped: ['nit-1'], state: 'approve', body: 'skip' });
     expect(parsePreviewKept('Post items: 1, nit-1, 3 · state: request-changes')).toEqual({ kept: ['1', 'nit-1', '3'], skipped: [], state: 'request-changes' });
     expect(parsePreviewKept('Post items: none · skip: 1, nit-1, 3 · state: approve')).toEqual({ kept: [], skipped: ['1', 'nit-1', '3'], state: 'approve' });
   });
@@ -76,5 +76,19 @@ describe('the kept subset in the answer', () => {
   it('says nothing for a preview without items, and reads nothing from an answer without the line', () => {
     expect(formatPreviewKept({ body: 'PR body' }, [])).toBeUndefined();
     expect(parsePreviewKept('POST: Don’t post')).toBeUndefined();
+  });
+
+  it('carries an independent body choice alongside the selected inline ids and review state', () => {
+    const preview = { ...review, body: 'Two bugs, details inline.' };
+    const line = formatPreviewKept(preview, ['nit-1'], 'request-changes', 'skip');
+    expect(line).toBe('Post items: nit-1 · skip: 1, 3 · state: request-changes · body: skip');
+    expect(parsePreviewKept(line!)).toEqual({ kept: ['nit-1'], skipped: ['1', '3'], state: 'request-changes', body: 'skip' });
+  });
+
+  it('defaults to keep on a body-only review and leaves non-review answers unchanged', () => {
+    const line = formatPreviewKept({ kind: 'review', body: 'Looks good.' }, [], 'approve');
+    expect(line).toBe('Post items: none · state: approve · body: keep');
+    expect(parsePreviewKept(line!)).toEqual({ kept: [], skipped: [], state: 'approve', body: 'keep' });
+    expect(formatPreviewKept({ kind: 'release-note', body: 'A new release.' }, [], undefined, 'skip')).toBeUndefined();
   });
 });

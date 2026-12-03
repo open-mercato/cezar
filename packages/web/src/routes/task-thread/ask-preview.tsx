@@ -2,7 +2,7 @@ import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, PencilIcon, Rotate
 import { type ReactNode, useId, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
-import { previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { hasReviewDraftBody, previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { Diff, type DiffFileChange } from '@/components/diff'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -10,7 +10,7 @@ import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { taskPath } from '@/routes/manager/manager-session-card'
 
-import { REVISE_ALL, hasReviseNotes } from './publish-revise'
+import { REVISE_ALL, REVIEW_BODY_DRAFT, hasReviseNotes } from './publish-revise'
 
 /** Notes asking the drafting task to change single drafts (or all of them) before anything posts. */
 export interface PreviewRevise {
@@ -50,10 +50,11 @@ export interface PreviewFold {
  * `fold` (a publishing card): the whole drafts section folds to one line with the severity counts;
  * the ticks live with the caller so folding never resets them.
  */
-export function AskPreview({ preview, kept, onToggle, disabled, fold, revise, header }: {
+export function AskPreview({ preview, kept, onToggle, bodyKept = true, disabled, fold, revise, header }: {
   preview: QuestionPreview
   kept: ReadonlySet<string>
   onToggle: (id: string) => void
+  bodyKept?: boolean
   disabled: boolean
   fold?: PreviewFold | undefined
   /** Revise single drafts or the whole set (a publishing card whose drafting task can be asked). */
@@ -63,6 +64,7 @@ export function AskPreview({ preview, kept, onToggle, disabled, fold, revise, he
 }) {
   const ids = previewItemIds(preview)
   const items = preview.items ?? []
+  const reviewBody = hasReviewDraftBody(preview)
   const keptCount = ids.filter((id) => kept.has(id)).length
   const count = items.length > 0
     ? keptCount === items.length ? `${items.length} ${items.length === 1 ? 'comment' : 'comments'}` : `${keptCount} of ${items.length} comments kept`
@@ -131,9 +133,9 @@ export function AskPreview({ preview, kept, onToggle, disabled, fold, revise, he
           ))}
         </p>
       ) : null}
-      {preview.body ? (
-        <pre data-slot="ask-preview-body" className="max-h-64 overflow-auto rounded bg-muted px-2 py-1.5 font-sans whitespace-pre-wrap break-words text-foreground">{preview.body}</pre>
-      ) : null}
+      {reviewBody ? (
+        <ReviewBodyDraft body={preview.body} kept={bodyKept} disabled={disabled} onToggle={() => onToggle(REVIEW_BODY_DRAFT)} revise={revise} />
+      ) : preview.body ? <PreviewBodyText body={preview.body} /> : null}
       {items.length > 0 ? (
         <ol data-slot="ask-preview-items" className="flex flex-col gap-2">
           {items.map((item, index) => (
@@ -141,12 +143,44 @@ export function AskPreview({ preview, kept, onToggle, disabled, fold, revise, he
           ))}
         </ol>
       ) : null}
-      {revise && items.length > 0 ? <ReviseAll revise={revise} /> : null}
+      {revise && (items.length > 0 || reviewBody) ? <RevisionActions revise={revise} inline={items.length > 0} /> : null}
     </section>
   )
 }
 
 const STATE_LABEL = { comment: 'Comment', approve: 'Approve', 'request-changes': 'Request changes' } as const
+
+function PreviewBodyText({ body }: { body: string }) {
+  return <div data-slot="ask-preview-body" className="max-h-64 overflow-auto rounded bg-muted px-2 py-1.5 whitespace-pre-wrap break-words text-foreground">{body}</div>
+}
+
+function ReviewBodyDraft({ body, kept, disabled, onToggle, revise }: {
+  body: string
+  kept: boolean
+  disabled: boolean
+  onToggle: () => void
+  revise: PreviewRevise | undefined
+}) {
+  const [revising, setRevising] = useState(() => (revise?.notes[REVIEW_BODY_DRAFT] ?? '') !== '')
+  return (
+    <div data-slot="ask-preview-review-body" data-kept={kept} className={cn('flex flex-col gap-1 rounded border border-border px-2.5 py-2', !kept && 'opacity-60')}>
+      <div className="flex items-center gap-2">
+        <label className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
+          <input type="checkbox" aria-label="Post review body" checked={kept} disabled={disabled} onChange={onToggle} className="size-4 accent-primary" />
+          {kept ? 'Post' : 'Skip'}
+        </label>
+        <span className="font-medium text-foreground">Review body</span>
+        {revise ? (
+          <Button type="button" size="sm" variant="outline" className="ml-auto pointer-coarse:min-h-11" aria-label="Revise review body" aria-expanded={revising} disabled={disabled || revise.sending} onClick={() => setRevising((value) => !value)}>
+            <PencilIcon aria-hidden="true" />Revise
+          </Button>
+        ) : null}
+      </div>
+      <PreviewBodyText body={body} />
+      {revise && revising ? <ReviseNote id={REVIEW_BODY_DRAFT} revise={revise} slot="ask-preview-revise-body-note" label="What should change in the review body" placeholder="What should change in the review body?" /> : null}
+    </div>
+  )
+}
 
 /** A note field opened by its own quiet button; the text lives with the caller so a fold keeps it. */
 function ReviseNote({ id, revise, label, placeholder, slot }: { id: string; revise: PreviewRevise; label: string; placeholder: string; slot: string }) {
@@ -164,15 +198,16 @@ function ReviseNote({ id, revise, label, placeholder, slot }: { id: string; revi
 }
 
 /** "Redo drafts" (a note for the whole set), and the one Send that carries every note at once. */
-function ReviseAll({ revise }: { revise: PreviewRevise }) {
+function RevisionActions({ revise, inline }: { revise: PreviewRevise; inline: boolean }) {
   const [open, setOpen] = useState(() => (revise.notes[REVISE_ALL] ?? '') !== '')
   const ready = hasReviseNotes(revise.notes)
   const count = Object.entries(revise.notes).filter(([, note]) => note.trim() !== '').length
+  if (!inline && !ready) return null
   return (
     <div data-slot="ask-preview-revise" className="flex flex-col gap-2">
       {open ? <ReviseNote id={REVISE_ALL} revise={revise} slot="ask-preview-revise-all-note" label="A revision note for all drafts" placeholder="What should change across all drafts? The task redoes them." /> : null}
       <div className="flex flex-wrap items-center gap-2">
-        {open ? null : (
+        {open || !inline ? null : (
           <Button type="button" size="sm" variant="outline" data-slot="ask-preview-revise-all" onClick={() => setOpen(true)}>
             <RotateCcwIcon aria-hidden="true" />Redo drafts
           </Button>

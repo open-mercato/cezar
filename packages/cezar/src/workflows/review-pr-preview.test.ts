@@ -8,5 +8,7 @@ describe('review-pr hands its drafts to a publishing question as the card previe
     expect(judge?.prompt).toContain('never post them');
     expect(judge?.prompt).toContain('attach the drafts to that CEZ:ASK card as its "preview"');
     expect(judge?.prompt).toContain('file, line, body, hunk and severity');
+    expect(judge?.prompt).toContain('kind "review"');
+    expect(judge?.prompt).toContain('preview.body for the exact top-level text');
   });
 });
