@@ -195,6 +195,19 @@ describe('GoalsStore', () => {
     expect(store.removeChecklistItem('m1', goal.id, added.item.id, '2026-12-01T10:06:00Z')).toBeNull();
   });
 
+  it("stamps where a child's work landed once, and a relink or untick starts the work over", () => {
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix', task: { projectId: 'p1', runId: 'c1' } }, '2026-12-01T10:01:00Z');
+    if (!added || 'error' in added) throw new Error('not added');
+    const id = added.item.id;
+    expect(store.markItemFixed('m1', goal.id, id, { sha: 'abc1234', at: '2026-12-01T11:00:00Z' }, 'other')).toBe(false);
+    expect(store.markItemFixed('m1', goal.id, id, { sha: 'abc1234', at: '2026-12-01T11:00:00Z' }, 'c1')).toBe(true);
+    expect(store.markItemFixed('m1', goal.id, id, { sha: 'fff0000', at: '2026-12-01T11:05:00Z' }, 'c1')).toBe(false);
+    expect(store.get('m1', goal.id)?.checklist?.mine?.[0]?.fixedIn).toEqual({ sha: 'abc1234', at: '2026-12-01T11:00:00Z' });
+    expect(store.updateChecklistItem('m1', goal.id, id, { title: 'Fix it' }, '2026-12-01T11:10:00Z')?.item.fixedIn).toBeDefined();
+    expect(store.updateChecklistItem('m1', goal.id, id, { task: { projectId: 'p1', runId: 'c2' } }, '2026-12-01T11:11:00Z')?.item.fixedIn).toBeUndefined();
+  });
+
   it('refuses a checklist item past the cap instead of writing an unreadable goal', () => {
     const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
     store.update('m1', goal.id, { checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `mine:${i}`, title: `Item ${i}`, done: false })) } }, '2026-12-01T10:01:00Z');

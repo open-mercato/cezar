@@ -47,6 +47,53 @@ describe('cez task', () => {
     expect(h.out[0]).toContain('dispatched child-1 on branch cez/child1');
   });
 
+  describe('goal items', () => {
+    const routed = (routes: Record<string, { status: number; body: unknown }>) => {
+      const calls: Array<{ url: string; body?: unknown }> = [];
+      const out: string[] = [];
+      const err: string[] = [];
+      const io: TaskCliIo = {
+        fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+          calls.push({ url: String(url), ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+          const key = Object.keys(routes).find((path) => String(url).includes(path))!;
+          return new Response(JSON.stringify(routes[key]!.body), { status: routes[key]!.status, headers: { 'content-type': 'application/json' } });
+        }) as typeof fetch,
+        log: (line) => out.push(line),
+        error: (line) => err.push(line),
+      };
+      return { calls, out, err, io };
+    };
+    const items = { status: 200, body: { goal: { managerId: 'm1', id: 'g1', title: 'Ship' }, items: [{ id: 'item-a1', title: 'Badge', done: false }] } };
+
+    it('create --goal-item checks the item first, dispatches, then links the item to the new child', async () => {
+      const h = routed({ '/goal-items/link': { status: 200, body: { managerId: 'm1', goalId: 'g1', item: {} } }, '/goal-items?': items, '/dispatch': { status: 201, body: { id: 'child-1', branch: 'cez/child1' } } });
+      expect(await runTaskCommand(['create', 'Fix the badge', '--goal-item', 'g1/item-a1'], env, h.io)).toBe(0);
+      expect(h.calls.map((call) => call.url)).toEqual([
+        'http://127.0.0.1:4321/api/v1/workspace/goal-items?projectId=proj&runId=run-1',
+        'http://127.0.0.1:4321/api/v1/p/proj/runs/run-1/dispatch',
+        'http://127.0.0.1:4321/api/v1/workspace/goal-items/link',
+      ]);
+      expect(h.calls[1]?.body).toEqual({ objective: 'Fix the badge' });
+      expect(h.calls[2]?.body).toEqual({ projectId: 'proj', callerRunId: 'run-1', goalId: 'g1', itemId: 'item-a1', runId: 'child-1' });
+      expect(h.out.join('\n')).toContain('linked goal item g1/item-a1');
+    });
+
+    it('create refuses an item its goal does not have before dispatching anything', async () => {
+      const h = routed({ '/goal-items?': items, '/dispatch': { status: 201, body: { id: 'child-1' } } });
+      expect(await runTaskCommand(['create', 'Fix', '--item', 'item-zz'], env, h.io)).toBe(1);
+      expect(h.err[0]).toContain('no checklist item item-zz in goal g1');
+      expect(h.calls.some((call) => call.url.includes('/dispatch'))).toBe(false);
+    });
+
+    it('item link defaults to this task; items lists the goal', async () => {
+      const h = routed({ '/goal-items/link': { status: 200, body: {} }, '/goal-items?': items });
+      expect(await runTaskCommand(['item', 'link', 'item-a1'], env, h.io)).toBe(0);
+      expect(h.calls[1]?.body).toMatchObject({ goalId: 'g1', itemId: 'item-a1', runId: 'run-1' });
+      expect(await runTaskCommand(['items'], env, h.io)).toBe(0);
+      expect(h.out.at(-1)).toContain('g1/item-a1  open  Badge');
+    });
+  });
+
   it('create surfaces a refusal with the server’s reason and a non-zero exit', async () => {
     const h = harness({ status: 409, body: { error: 'no budget left' } });
     expect(await runTaskCommand(['create', 'x'], env, h.io)).toBe(1);

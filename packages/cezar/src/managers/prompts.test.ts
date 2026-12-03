@@ -103,6 +103,7 @@ describe('goal checklist items', () => {
     const prompt = goalChatPrompt(goal, 'The phone row is too small', ['msg-9']);
     expect(prompt).toContain('When the user raises a new problem in this chat');
     expect(prompt).toContain('cez-manager goal item add --from-message <message id>');
+    expect(prompt).toContain('dispatch each child with --goal-item <goalId>/<itemId>');
     expect(prompt).toContain('Checklist: item-a (open) Drafts card [[task:p1/r1]]');
     expect(prompt).toContain('(message id: msg-9)');
     // The user's work stays here; a move is asked with propose-split first.

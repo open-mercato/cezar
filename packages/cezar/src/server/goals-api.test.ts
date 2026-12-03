@@ -241,6 +241,45 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((await jsonReq(`${base}/${item.id}`, { method: 'DELETE' })).status).toBe(404);
   });
 
+  it('lets a task link items of its own goal to a child of its tree, and nothing else', async () => {
+    const base = { workflow: 'quick-task', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-12-01T09:00:00.000Z' };
+    const runs = [
+      { ...base, id: 'lead', title: 'Lead', task: 't', status: 'running', branch: 'cez/lead', dispatch: { rootRunId: 'lead' } },
+      { ...base, id: 'child-1', title: 'Fix the badge', task: 't', status: 'running', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } },
+      { ...base, id: 'stranger', title: 'Other tree', task: 't', status: 'running' },
+    ] as RunRecord[];
+    app = goalsRoutinesRoutes({
+      requireManagers: async (_c, next) => { await next(); },
+      managerStore,
+      goalsStore,
+      projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
+      setAutomationEnabled: async () => false,
+      now: () => new Date('2026-12-01T12:00:00.000Z'),
+    });
+    const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'lead' }, '2026-12-01T10:00:00Z');
+    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Badge overlaps', task: { projectId: 'p1', runId: 'lead' } }, '2026-12-01T10:01:00Z');
+    if (!added || 'error' in added) throw new Error('not added');
+    const itemId = added.item.id;
+
+    // A child asks from inside the tree: its root's goal.
+    const own = await jsonReq('/workspace/goal-items?projectId=p1&runId=child-1');
+    expect(own.body).toMatchObject({ goal: { managerId: 'm1', id: goal.id }, items: [{ id: itemId }] });
+    expect((await jsonReq('/workspace/goal-items?projectId=p1&runId=stranger')).body).toEqual({ goal: null, items: [] });
+
+    const link = (body: Record<string, unknown>) => jsonReq('/workspace/goal-items/link', { method: 'POST', body: { projectId: 'p1', callerRunId: 'lead', goalId: goal.id, itemId, runId: 'child-1', ...body } });
+    const linked = await link({});
+    expect(linked.status).toBe(200);
+    expect(linked.body.item).toMatchObject({ id: itemId, task: { projectId: 'p1', runId: 'child-1' } });
+    expect((await link({ runId: 'stranger' })).status).toBe(403);
+    expect((await link({ callerRunId: 'stranger' })).status).toBe(403);
+    expect((await link({ itemId: 'item-nope' })).status).toBe(404);
+
+    // The lead running does not make the item "being worked on" by the lead: it reads its child.
+    const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
+    expect((detail.body.goal as { itemWork: Record<string, unknown> }).itemWork[itemId]).toMatchObject({ state: 'working', worker: { runId: 'child-1', title: 'Fix the badge' } });
+  });
+
   it('reads an item done once its linked task landed, until the user unticks it', async () => {
     const runs = [{ id: 'fix', title: 'Fix drafts', task: 't', workflow: 'quick-task', status: 'done', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-12-01T09:00:00.000Z', finishedAt: '2026-12-01T09:30:00.000Z' }] as RunRecord[];
     app = goalsRoutinesRoutes({

@@ -1,8 +1,13 @@
+import { join } from 'node:path';
 import { Hono, type Context, type Next } from 'hono';
 import {
   type AttachmentEntry,
   type AttachmentInput,
   addGoalChecklistItemInputSchema,
+  linkTaskGoalItemInputSchema,
+  taskGoalItemsQuerySchema,
+  type LinkTaskGoalItemResponse,
+  type TaskGoalItemsResponse,
   completeGoalInputSchema,
   createGoalInputSchema,
   goalChecklistItemParamSchema,
@@ -38,6 +43,7 @@ import {
   type RoutinesResponse,
   type UndoMoveGoalResponse,
 } from '@open-mercato/cezar-contract';
+import { detectFixedItems } from '../managers/goal-items.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
@@ -89,6 +95,27 @@ function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<st
     map.set(source.projectId, new Map(source.runs.map((run) => [run.id, run])));
   }
   return map;
+}
+
+/**
+ * Stamps `fixedIn` on items whose dispatched child's commits reached its parent's branch, then
+ * answers the goal as stored. Read paths only: a git check per finished child, cached 30s.
+ */
+async function withFixedItems(
+  goalsStore: GoalsStore,
+  managerId: string,
+  goal: Goal,
+  sources: readonly ProjectRoutineSource[],
+  runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
+  at: string,
+): Promise<Goal> {
+  const roots = new Map(sources.map((source) => [source.projectId, join(source.dataDir, '..', '..')]));
+  const found = await detectFixedItems(goal, runsByProject, (projectId) => roots.get(projectId));
+  let marked = false;
+  for (const fix of found) {
+    marked = goalsStore.markItemFixed(managerId, goal.id, fix.itemId, { ...(fix.sha ? { sha: fix.sha } : {}), at }, fix.runId) || marked;
+  }
+  return marked ? goalsStore.get(managerId, goal.id) ?? goal : goal;
 }
 
 export type RoutineToggleDeps = Pick<GoalsRoutesDeps, 'managerStore' | 'setAutomationEnabled' | 'onManagerJobsChanged'>;
@@ -184,18 +211,79 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     return goal ? resumePausedRoutines(deps, manager, goal, iso()) : [];
   }
 
+  /** The workspace goal a run's dispatch root, or the run itself, is filed under. */
+  async function goalOfRun(projectId: string, runId: string): Promise<
+    | { error: string; status: 404 }
+    | { manager: Manager; goal: Goal | undefined; caller: RunRecord; rootId: string; runs: ReadonlyMap<string, RunRecord> }
+  > {
+    let caller: RunRecord | undefined;
+    let runs: ReadonlyMap<string, RunRecord> | undefined;
+    let firstManager: Manager | undefined;
+    for (const manager of deps.managerStore.list()) {
+      const source = (await deps.projectSources(manager)).find((entry) => entry.projectId === projectId);
+      if (!source) continue;
+      runs ??= new Map(source.runs.map((run) => [run.id, run]));
+      caller ??= runs.get(runId);
+      if (!caller) return { error: `no task ${runId} in project ${projectId}`, status: 404 };
+      firstManager ??= manager;
+      const rootId = caller.dispatch?.rootRunId ?? caller.id;
+      const goal = deps.goalsStore.list(manager.id).find((entry) =>
+        entry.taskRefs.some((ref) => ref.projectId === projectId && (ref.runId === rootId || ref.runId === caller!.id)),
+      );
+      if (goal) return { manager, goal, caller, rootId, runs };
+    }
+    if (!caller || !runs || !firstManager) return { error: `no workspace sees project ${projectId}`, status: 404 };
+    return { manager: firstManager, goal: undefined, caller, rootId: caller.dispatch?.rootRunId ?? caller.id, runs };
+  }
+
   return new Hono()
     .use('/workspace/managers/:id/goals', deps.requireManagers)
     .use('/workspace/managers/:id/goals/*', deps.requireManagers)
     .use('/workspace/managers/:id/routines', deps.requireManagers)
+    .use('/workspace/goal-items', deps.requireManagers)
+    .use('/workspace/goal-items/*', deps.requireManagers)
+    /** A task's own goal: the goal its dispatch root (or itself) is filed under, with its items. */
+    .get('/workspace/goal-items', queryZodValidator(taskGoalItemsQuerySchema), async (c) => {
+      const { projectId, runId } = c.req.valid('query');
+      const owner = await goalOfRun(projectId, runId);
+      if ('error' in owner) return c.json({ error: owner.error }, owner.status);
+      const body: TaskGoalItemsResponse = owner.goal
+        ? { goal: { managerId: owner.manager.id, id: owner.goal.id, title: owner.goal.title }, items: owner.goal.checklist?.mine ?? [] }
+        : { goal: null, items: [] };
+      return c.json(body);
+    })
+    /**
+     * A task links an item of its own goal to itself or to a task of its dispatch tree, so the item
+     * follows the child doing the work. Anything outside the caller's tree or goal is refused.
+     */
+    .post('/workspace/goal-items/link', jsonZodValidator(linkTaskGoalItemInputSchema), async (c) => {
+      const input = c.req.valid('json');
+      const owner = await goalOfRun(input.projectId, input.callerRunId);
+      if ('error' in owner) return c.json({ error: owner.error }, owner.status);
+      if (!owner.goal || owner.goal.id !== input.goalId) {
+        return c.json({ error: `goal ${input.goalId} is not the goal this task belongs to${owner.goal ? ` (${owner.goal.id})` : ' (it belongs to none)'}` }, 403);
+      }
+      const target = owner.runs.get(input.runId) ?? [...owner.runs.values()].find((run) => run.id.startsWith(input.runId));
+      if (!target) return c.json({ error: `no task ${input.runId} in project ${input.projectId}` }, 404);
+      if (target.id !== owner.caller.id && (target.dispatch?.rootRunId ?? target.id) !== owner.rootId) {
+        return c.json({ error: `task ${target.id} is not in this task's dispatch tree` }, 403);
+      }
+      const updated = deps.goalsStore.updateChecklistItem(owner.manager.id, owner.goal.id, input.itemId, { task: { projectId: input.projectId, runId: target.id } }, iso());
+      if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+      if (updated === null) return c.json({ error: `no checklist item ${input.itemId} in goal ${owner.goal.id}` }, 404);
+      const body: LinkTaskGoalItemResponse = { managerId: owner.manager.id, goalId: owner.goal.id, item: updated.item };
+      return c.json(body);
+    })
     .get('/workspace/managers/:id/goals', paramZodValidator(managerIdParamSchema), async (c) => {
       const manager = deps.managerStore.get(c.req.valid('param').id);
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
       const sources = await deps.projectSources(manager);
       const runsByProject = runsMapOf(sources);
-      const goals = deps.goalsStore
-        .list(manager.id)
-        .map((goal) => summarizeGoal(manager, goal, deps.goalsStore, runsByProject));
+      const at = iso();
+      const stored = await Promise.all(
+        deps.goalsStore.list(manager.id).map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, sources, runsByProject, at)),
+      );
+      const goals = stored.map((goal) => summarizeGoal(manager, goal, deps.goalsStore, runsByProject));
       const body: GoalListResponse = { goals };
       return c.json(body);
     })
@@ -218,10 +306,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const { id, goalId } = c.req.valid('param');
       const manager = deps.managerStore.get(id);
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-      const goal = deps.goalsStore.get(id, goalId);
-      if (!goal) return c.json(GOAL_NOT_FOUND, 404);
+      const found = deps.goalsStore.get(id, goalId);
+      if (!found) return c.json(GOAL_NOT_FOUND, 404);
       const sources = await deps.projectSources(manager);
       const runsByProject = runsMapOf(sources);
+      const goal = await withFixedItems(deps.goalsStore, id, found, sources, runsByProject, iso());
       const routines = buildWorkspaceRoutines({
         manager,
         goals: deps.goalsStore.list(id),
