@@ -169,9 +169,16 @@ try {
           await page.keyboard.press(chord)
           await assertDraft(composer, `Before\n\n${block}  after`, `Before\n\n${block}`.length)
 
-          const user = page.getByText('What is left before we can flip the flag?', { exact: true })
-          const userPoints = await textPoints(user, false)
-          await drag(page, userPoints.start, userPoints.end)
+          const user = page.locator('[data-slot="manager-user"]').getByText('What is left before we can flip the flag?', { exact: true })
+          await user.evaluate((element) => {
+            // Focusing the composer can move the transcript. Select the exact user row
+            // to test eligibility without relying on pointer coordinates after that scroll.
+            const range = document.createRange()
+            range.selectNodeContents(element)
+            getSelection().removeAllRanges()
+            getSelection().addRange(range)
+          })
+          await page.keyboard.press('Shift')
           assert.equal(await page.evaluate(() => getSelection()?.toString().trim()), 'What is left before we can flip the flag?')
           assert.equal(await toolbar.count(), 0)
           assert.equal(await composer.inputValue(), `Before\n\n${block}  after`)
