@@ -50,6 +50,15 @@ describe('spawnableCommand (telemetry a330744e)', () => {
     return { shim: join(dir, 'codex.cmd'), script };
   };
 
+  const stockNpm = (directory: string) => {
+    const root = join(directory, 'node_modules', 'npm');
+    const script = join(root, 'bin', 'npm-cli.js');
+    mkdirSync(join(root, 'bin'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'npm', bin: { npm: 'bin/npm-cli.js' } }));
+    writeFileSync(script, '');
+    return script;
+  };
+
   it('runs an npm shim as node <script>, with no shell', () => {
     const { shim, script } = npmInstall();
     expect(spawnableCommand(shim, ['login', 'status'], { platform: 'win32', nodePath: 'NODE' }))
@@ -57,17 +66,51 @@ describe('spawnableCommand (telemetry a330744e)', () => {
   });
 
   it('runs stock Windows npm with literal update paths and arguments', () => {
-    const script = join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    const script = stockNpm(dir);
     const node = join(dir, 'node.exe');
-    mkdirSync(join(script, '..'), { recursive: true });
-    writeFileSync(script, '');
     writeFileSync(node, '');
     writeFileSync(join(dir, 'npm.cmd'), '@ECHO off\r\n"%NODE_EXE%" "%NPM_CLI_JS%" %*\r\n');
     const args = ['install', '--prefix', join(dir, 'data & cache'), join(dir, 'artifact % release.tgz')];
     const options = { platform: 'win32' as const, env: { Path: dir }, nodePath: 'CURRENT_NODE' };
     expect(npmArgvCommand(args, options)).toEqual([node, [script, ...args]]);
     writeFileSync(join(dir, 'npm.exe'), '');
-    expect(npmArgvCommand(args, options)).toEqual(['npm', args]);
+    expect(npmArgvCommand(args, options)).toEqual([join(dir, 'npm.exe'), args]);
+  });
+
+  it('prefers the recognized script of a non-stock npm.cmd wrapper', () => {
+    const script = join(dir, 'alternate npm.cjs');
+    writeFileSync(script, '');
+    writeFileSync(join(dir, 'npm.cmd'), '@ECHO off\r\nnode "%~dp0alternate npm.cjs" %*\r\n');
+    stockNpm(dir);
+    const args = ['pack', '--pack-destination', 'C:\\A & B\\%PATH%'];
+    expect(npmArgvCommand(args, { platform: 'win32', env: { PATH: dir }, nodePath: 'CURRENT_NODE' }))
+      .toEqual(['CURRENT_NODE', [script, ...args]]);
+  });
+
+  it('recovers an opaque npm.cmd through a verified npm installation', () => {
+    const nodeDir = join(dir, 'node home');
+    const script = stockNpm(nodeDir);
+    const node = join(nodeDir, 'node.exe');
+    writeFileSync(join(dir, 'npm.cmd'), '@ECHO off\r\nCALL "%CUSTOM_NPM%" %*\r\n');
+    // A plausible filename alone cannot identify npm.
+    const unverified = join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    mkdirSync(join(unverified, '..'), { recursive: true });
+    writeFileSync(unverified, '');
+    const options = { platform: 'win32' as const, env: { PATH: dir }, nodePath: node };
+    const args = ['install', 'C:\\A & B\\%PATH%\\release.tgz'];
+    expect(npmArgvCommand(args, options)).toEqual([node, [script, ...args]]);
+
+    rmSync(join(nodeDir, 'node_modules', 'npm', 'package.json'));
+    expect(npmArgvCommand(args, options)).toBeNull();
+  });
+
+  it('uses a recognized PowerShell twin without executing either wrapper', () => {
+    const script = join(dir, 'npm runtime.js');
+    writeFileSync(script, '');
+    writeFileSync(join(dir, 'npm.cmd'), '@ECHO off\r\nCALL "%CUSTOM_NPM%" %*\r\n');
+    writeFileSync(join(dir, 'npm.ps1'), '& "node" "$basedir/npm runtime.js" $args');
+    expect(npmArgvCommand(['--version'], { platform: 'win32', env: { PATH: dir }, nodePath: 'CURRENT_NODE' }))
+      .toEqual(['CURRENT_NODE', [script, '--version']]);
   });
 
   it('prefers the node.exe the shim ships beside it', () => {

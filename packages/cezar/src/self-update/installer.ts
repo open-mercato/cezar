@@ -212,7 +212,11 @@ export function npmFallbackCache(env: NodeJS.ProcessEnv = process.env): string {
  */
 export function runNpm(args: string[], cwd: string, onLog?: (line: string) => void): Promise<void> {
   const npmExecpath = process.env.npm_execpath;
-  const [file, full]: [string, string[]] = npmExecpath ? [process.execPath, [npmExecpath, ...args]] : npmArgvCommand(args);
+  const command = npmExecpath ? [process.execPath, [npmExecpath, ...args]] as const : npmArgvCommand(args);
+  if (!command) {
+    return Promise.reject(new Error('No npm executable or supported npm shim found. Install npm with Node.js or add it to PATH.'));
+  }
+  const [file, full] = command;
   return new Promise((resolvePromise, reject) => {
     const child = spawn(file, full, {
       cwd,

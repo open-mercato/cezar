@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { installFromRegistry, type InstallOptions, npmCacheUnwritable, npmFallbackCache, npmVersionNotFound, REGISTRY_RETRY_DELAYS_MS } from './installer.ts';
+import { installFromRegistry, type InstallOptions, npmCacheUnwritable, npmFallbackCache, npmVersionNotFound, REGISTRY_RETRY_DELAYS_MS, runNpm } from './installer.ts';
 import { ensurePathHook } from './launcher.ts';
 import { listInstalled, readManifest, versionDir, versionEntry, versionsDir } from './layout.ts';
 import { SelfUpdateService } from './service.ts';
@@ -22,6 +22,23 @@ describe('installing into the managed layout', () => {
     env = { ...process.env, CEZ_HOME: home, HOME: home };
   });
   afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  it.runIf(process.platform === 'win32')('passes literal update arguments through a recognized npm.cmd target', async () => {
+    const script = join(home, 'npm fixture.cjs');
+    writeFileSync(script, 'console.log(JSON.stringify(process.argv.slice(2)))');
+    writeFileSync(join(home, 'npm.cmd'), '@ECHO off\r\nnode "%~dp0npm fixture.cjs" %*\r\n');
+    const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+    vi.stubEnv(pathKey, home);
+    vi.stubEnv('npm_execpath', undefined);
+    try {
+      const args = ['install', '--prefix', join(home, 'A & B %PATH%'), 'quoted "value"', ''];
+      const lines: string[] = [];
+      await runNpm(args, home, (line) => lines.push(line));
+      expect(lines.map((line) => JSON.parse(line))).toEqual([args]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   /** What a successful `npm install --prefix <staging>` leaves behind. */
   const npmThatInstalls = (marker = 'v1'): NonNullable<InstallOptions['runNpm']> => async (args) => {

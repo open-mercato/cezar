@@ -45,11 +45,28 @@ impl<'ast> Visit<'ast> for RawProcessApi {
             "Command"
                 | "posix_spawn"
                 | "posix_spawnp"
+                | "fork"
+                | "vfork"
+                | "system"
+                | "popen"
+                | "execl"
+                | "execle"
+                | "execlp"
                 | "execv"
                 | "execve"
                 | "execvp"
+                | "execvpe"
+                | "fexecve"
+                | "_system"
+                | "_wsystem"
+                | "_popen"
+                | "_wpopen"
                 | "CreateProcessA"
                 | "CreateProcessW"
+                | "CreateProcessAsUserA"
+                | "CreateProcessAsUserW"
+                | "CreateProcessWithLogonW"
+                | "CreateProcessWithTokenW"
                 | "ShellExecuteA"
                 | "ShellExecuteW"
                 | "ShellExecuteExA"
@@ -125,6 +142,14 @@ fn rejects_direct_raw_process_apis() {
         ),
     ] {
         assert_eq!(raw_process_api(source).as_deref(), Some(api), "{source}");
+    }
+    for api in [
+        "fork", "vfork", "system", "popen", "execl", "execle", "execlp", "execvpe", "fexecve",
+        "_system", "_wsystem", "_popen", "_wpopen", "CreateProcessAsUserA",
+        "CreateProcessAsUserW", "CreateProcessWithLogonW", "CreateProcessWithTokenW",
+    ] {
+        let source = format!("fn launch() {{ raw::{api}(); }}");
+        assert_eq!(raw_process_api(&source).as_deref(), Some(api), "{source}");
     }
 }
 

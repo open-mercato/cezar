@@ -1475,6 +1475,11 @@ fn spawn_sidecar(
     predecessor: Option<u32>,
     log: Arc<Mutex<VecDeque<String>>>,
 ) -> Result<Child, String> {
+    // Probe and launch the same version even if an updater swaps the current symlink.
+    #[cfg(target_os = "macos")]
+    let pinned_entry = entry.canonicalize().ok();
+    #[cfg(target_os = "macos")]
+    let entry = pinned_entry.as_deref().unwrap_or(entry);
     let args = sidecar_args(entry, port, project);
     let mut command = tool_command(&node_program(), &args.iter().map(String::as_str).collect::<Vec<_>>());
     command
@@ -1499,11 +1504,8 @@ fn spawn_sidecar(
     }
     // cezar starts agents through this binary so macOS privacy prompts name the agent, not the
     // app (`disclaim.rs`). The cockpit server itself stays the app's own.
-    if cfg!(target_os = "macos") {
-        if let Ok(exe) = std::env::current_exe() {
-            command.env("CEZ_DISCLAIM_EXEC", exe).env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
-        }
-    }
+    #[cfg(target_os = "macos")]
+    disclaim::apply_sidecar_env(&mut command, pinned_entry.as_deref());
     persist_sidecar_line(&format!("--- starting the cockpit: {} (port {port})", entry.display()));
     let mut child = command.spawn().map_err(|error| format!("could not start node: {error}"))?;
     persist_sidecar_line(&format!("--- cockpit process pid {}", child.id()));
@@ -2587,6 +2589,44 @@ mod tests {
         assert_eq!(marker(None), vec![(key, None)]);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sidecar_disclaim_preserves_compatible_launches_across_node_versions() {
+        let scratch = Scratch::new("disclaim rollout");
+        let entry = scratch.0.join("index.js");
+        let core = scratch.0.join("core");
+        std::fs::create_dir(&core).unwrap();
+        let capabilities = || {
+            let mut child = command("node");
+            child
+                .env("CEZ_DISCLAIM_EXEC", "/inherited/trampoline")
+                .env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
+            disclaim::apply_sidecar_env(&mut child, Some(&entry));
+            child.get_envs()
+                .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(|v| v.to_owned())))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let unavailable = capabilities();
+        assert_eq!(unavailable["CEZ_DISCLAIM_EXEC"], None);
+        assert_eq!(unavailable["CEZAR_DISCLAIM_PROVIDER_EXEC"], None);
+
+        let exe = Some(std::env::current_exe().unwrap().into_os_string());
+        std::fs::write(core.join("disclaim-spawn.js"),
+            "const flag = '--cez-disclaim-exec'; const exe = process.env.CEZ_DISCLAIM_EXEC;").unwrap();
+        let legacy = capabilities();
+        assert_eq!(legacy["CEZ_DISCLAIM_EXEC"], exe);
+        assert_eq!(legacy["CEZAR_DISCLAIM_PROVIDER_EXEC"], None);
+
+        std::fs::write(core.join("api-key-endpoint.js"), "export const ENDPOINT_KEY = 'CEZAR_ENDPOINT_API_KEY';").unwrap();
+        assert_eq!(capabilities(), unavailable);
+
+        let source = include_str!("../../../cezar/src/core/process-launch.ts");
+        std::fs::write(core.join("process-launch.js"), source).unwrap();
+        let available = capabilities();
+        assert_eq!(available["CEZ_DISCLAIM_EXEC"], exe);
+        assert_eq!(available["CEZAR_DISCLAIM_PROVIDER_EXEC"], Some("1".into()));
+    }
+
     fn url(raw: &str) -> url::Url {
         url::Url::parse(raw).unwrap()
     }
@@ -3183,6 +3223,14 @@ mod tests {
         let scratch = Scratch::new("side car");
         // `.cjs`: a temp dir can sit under a package.json that says "type": "module".
         let entry = scratch.0.join("index.cjs");
+        #[cfg(target_os = "macos")]
+        {
+            let core = scratch.0.join("core");
+            std::fs::create_dir(&core).unwrap();
+            std::fs::write(core.join("disclaim-spawn.js"),
+                "const flag = '--cez-disclaim-exec'; const exe = process.env.CEZ_DISCLAIM_EXEC;").unwrap();
+            std::fs::write(core.join("api-key-endpoint.js"), "export const ENDPOINT_KEY = 'CEZAR_ENDPOINT_API_KEY';").unwrap();
+        }
         std::fs::write(
             &entry,
             r#"const args = process.argv.slice(2);
@@ -3191,8 +3239,12 @@ const hasManagedEnv = Object.keys(process.env).some((name) => {
   const key = name.toUpperCase();
   return key.startsWith('CEZAR_ENDPOINT_') || key === 'CEZAR_MANAGED_ANTHROPIC_KEY';
 });
-const supportsNativeHandoff = process.platform !== 'darwin' || process.env.CEZAR_DISCLAIM_PROVIDER_EXEC === '1';
-const ok = !hasManagedEnv && supportsNativeHandoff
+const hasUnsupportedTrampoline = process.platform === 'darwin'
+  && (process.env.CEZ_DISCLAIM_EXEC !== undefined || process.env.CEZAR_DISCLAIM_PROVIDER_EXEC !== undefined);
+const provider = require('node:child_process').spawnSync(process.execPath, [
+  '-e', "process.exit(process.env.CEZAR_ENDPOINT_API_KEY === 'synthetic-selected-key' ? 0 : 1)",
+], { env: { ...process.env, CEZAR_ENDPOINT_API_KEY: 'synthetic-selected-key' }, timeout: 5000 });
+const ok = !hasManagedEnv && !hasUnsupportedTrampoline && provider.status === 0
   && args[0] === 'serve' && args.includes('--no-open') && process.env.CEZ_DESKTOP === '1'
   && process.env.CEZ_SUPERVISED === '1' && Number(process.env.CEZ_SUPERVISOR_PID) > 0
   && require('node:fs').realpathSync(args[args.indexOf('--repo') + 1]) === __dirname && process.cwd() !== __dirname;

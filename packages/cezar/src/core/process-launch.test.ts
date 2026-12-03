@@ -1,5 +1,5 @@
 import { execFile as rawExecFile, spawn as rawSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -10,6 +10,7 @@ import { probeInstallEnv } from '../server/agent-setup.ts';
 import type { PtyProcess } from '../server/terminal/pty-module.ts';
 import { buildChildEnv } from './agent-env.ts';
 import { execFile, execFileSync, managedClaudeLaunchAuth, PROVIDER_DISCLAIM_EXEC_FLAG, spawn, spawnProvider, spawnSync, spawnWindowsBrowser, wrapPtyModule } from './process-launch.ts';
+import { npmArgvCommand } from './windows-shim.ts';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
@@ -19,6 +20,11 @@ vi.mock('node:child_process', async (importOriginal) => {
     spawn: vi.fn(original.spawn),
     execFile: Object.assign(vi.fn(original.execFile), { [promisify.custom]: promisify(original.execFile) }),
   };
+});
+
+vi.mock('./windows-shim.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./windows-shim.ts')>();
+  return { ...original, npmArgvCommand: vi.fn(original.npmArgvCommand) };
 });
 
 const reportEnv = ['-e', `
@@ -105,24 +111,32 @@ describe('subprocess environment boundary', () => {
     expect(JSON.parse(execFileSync(process.execPath, args, { timeout: 5000, encoding: 'utf8' }))).toEqual(values);
   });
 
-  it('uses a fixed cmd script for the Windows npm probe and keeps POSIX direct', async () => {
+  it('keeps the npm prefix probe direct except for batch-only npm', async () => {
     vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
     vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'synthetic-parent');
+    const node = 'D:\\Fixture Node\\node.exe';
+    const script = 'D:\\Fixture Node\\node_modules\\npm\\bin\\npm-cli.js';
+    const resolveNpm = vi.mocked(npmArgvCommand).mockClear()
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce([node, [script, 'prefix', '-g']]);
     const mock = vi.mocked(rawExecFile).mockClear();
     const child = {} as ChildProcessWithoutNullStreams;
-    mock.mockImplementationOnce((_file, _args, _options, done) => {
+    const probe = (...args: Parameters<typeof rawExecFile>) => {
+      const [, , , done] = args;
       done?.(null, '', '');
       return child;
-    }).mockImplementationOnce((_file, _args, _options, done) => {
-      done?.(null, '', '');
-      return child;
-    });
+    };
+    mock.mockImplementationOnce(probe).mockImplementationOnce(probe).mockImplementationOnce(probe);
+    await probeInstallEnv('win32');
     await probeInstallEnv('win32');
     await probeInstallEnv('linux');
+    expect(resolveNpm).toHaveBeenNthCalledWith(1, ['prefix', '-g'], { platform: 'win32' });
+    expect(resolveNpm).toHaveBeenNthCalledWith(2, ['prefix', '-g'], { platform: 'win32' });
     expect(mock).toHaveBeenNthCalledWith(1, 'D:\\Fixture Windows\\System32\\cmd.exe', [
       '/d', '/s', '/v:off', '/c', 'npm prefix -g',
     ], expect.objectContaining({ shell: false, windowsHide: true }), expect.any(Function));
-    expect(mock).toHaveBeenNthCalledWith(2, 'npm', ['prefix', '-g'], expect.objectContaining({ shell: false }), expect.any(Function));
+    expect(mock).toHaveBeenNthCalledWith(2, node, [script, 'prefix', '-g'], expect.objectContaining({ shell: false }), expect.any(Function));
+    expect(mock).toHaveBeenNthCalledWith(3, 'npm', ['prefix', '-g'], expect.objectContaining({ shell: false }), expect.any(Function));
     for (const [, , options] of mock.mock.calls) {
       expect(options?.env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
     }
@@ -132,16 +146,40 @@ describe('subprocess environment boundary', () => {
     vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
     vi.stubEnv('cezar_cockpit_browser_url', 'fixture-stale-value');
     const url = 'http://localhost:4321/preview?url=http%3A%2F%2F127.0.0.1%3A8080&mode=dev';
-    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce({} as ChildProcessWithoutNullStreams);
+    const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce(child);
     expect(() => spawnWindowsBrowser('file:///fixture')).toThrow('Expected an HTTP(S) cockpit URL');
     expect(mock).not.toHaveBeenCalled();
     spawnWindowsBrowser(url);
     expect(mock).toHaveBeenCalledExactlyOnceWith(
       'D:\\Fixture Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:CEZAR_COCKPIT_BROWSER_URL'],
+      ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:CEZAR_COCKPIT_BROWSER_URL -ErrorAction Stop'],
       expect.objectContaining({ shell: false, env: expect.objectContaining({ CEZAR_COCKPIT_BROWSER_URL: url }) }),
     );
     expect(mock.mock.calls[0]?.[2].env).not.toHaveProperty('cezar_cockpit_browser_url');
+    child.emit('close', 0);
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the literal HTTP URL through rundll32 when PowerShell is unavailable', () => {
+    vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
+    vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-parent');
+    const url = 'http://localhost:4321/preview?a=%PATH%&b=%22literal%22&c=%3B%24';
+    const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+    const fallback = Object.assign(new EventEmitter(), { unref: vi.fn() }) as unknown as ChildProcessWithoutNullStreams;
+    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce(child).mockReturnValueOnce(fallback);
+    spawnWindowsBrowser(url);
+    child.emit('error', Object.assign(new Error('PowerShell missing'), { code: 'ENOENT' }));
+    child.emit('close', -4058);
+    expect(mock).toHaveBeenCalledTimes(2);
+    expect(mock).toHaveBeenNthCalledWith(2,
+      'D:\\Fixture Windows\\System32\\rundll32.exe', ['url.dll,FileProtocolHandler', url],
+      expect.objectContaining({ shell: false, detached: true, stdio: 'ignore' }),
+    );
+    const env = mock.mock.calls[1]?.[2].env;
+    expect(env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
+    expect(env).not.toHaveProperty('CEZAR_COCKPIT_BROWSER_URL');
+    expect(fallback.unref).toHaveBeenCalledOnce();
   });
 
   it('filters merged PTY overrides even when only the options carry the managed marker', () => {

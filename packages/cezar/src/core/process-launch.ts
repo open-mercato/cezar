@@ -31,7 +31,10 @@ import { promisify } from 'node:util';
 import type { PtyModule } from '../server/terminal/pty-module.ts';
 import { MANAGED_ANTHROPIC_MARKER, stripInheritedEndpointEnv } from './agent-env.ts';
 import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
+import { npmArgvCommand } from './windows-shim.ts';
 
+// The macOS shell recognizes these protocol identifiers in the compiled process-launch.js.
+export const PROVIDER_DISCLAIM_CAPABILITY = 'CEZAR_DISCLAIM_PROVIDER_EXEC';
 export const PROVIDER_DISCLAIM_EXEC_FLAG = '--cez-disclaim-provider-exec';
 const PROVIDER_HANDOFF_LIMIT = 64 * 1024;
 
@@ -169,9 +172,11 @@ function windowsSystemDirectory(): string {
   return win32.join(root && /^[a-z]:[\\/]/i.test(root) ? root : 'C:\\Windows', 'System32');
 }
 
-/** Stock Windows npm is a batch wrapper. Only this fixed probe needs cmd parsing. */
+/** A batch-only npm can still be probed for agent setup, whose recipes run in a terminal. */
 export function execNpmGlobalPrefix(platform: NodeJS.Platform, timeout: number, done: ExecCallback<string>): ChildProcess {
-  if (platform !== 'win32') return execFile('npm', ['prefix', '-g'], { timeout }, done);
+  const command = npmArgvCommand(['prefix', '-g'], { platform });
+  if (command) return execFile(command[0], command[1], { timeout, windowsHide: platform === 'win32' }, done);
+  // When npmArgvCommand has no direct target, cmd can still probe a batch-only npm.
   return nodeExecFile(win32.join(windowsSystemDirectory(), 'cmd.exe'), ['/d', '/s', '/v:off', '/c', 'npm prefix -g'], {
     timeout, windowsHide: true, env: safeEnv(undefined, { NoDefaultCurrentDirectoryInExePath: '1' }), shell: false,
   }, done);
@@ -186,11 +191,19 @@ export function spawnWindowsBrowser(url: string): ChildProcess {
   for (const name of Object.keys(env)) {
     if (name.toUpperCase() === 'CEZAR_COCKPIT_BROWSER_URL') delete env[name];
   }
-  env.CEZAR_COCKPIT_BROWSER_URL = target.href;
-  const powershell = win32.join(windowsSystemDirectory(), 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return nodeSpawn(powershell, [
-    '-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:CEZAR_COCKPIT_BROWSER_URL',
-  ], { env, shell: false, stdio: 'ignore', detached: true, windowsHide: true });
+  const system = windowsSystemDirectory();
+  const options = { env, stdio: 'ignore', detached: true, windowsHide: true } as const;
+  const child = spawn(win32.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
+    '-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:CEZAR_COCKPIT_BROWSER_URL -ErrorAction Stop',
+  ], { ...options, env: { ...env, CEZAR_COCKPIT_BROWSER_URL: target.href } });
+  child.on('error', () => {}); // Node emits close with a failure code after a spawn error.
+  child.once('close', (code) => {
+    if (!code) return;
+    const fallback = spawn(win32.join(system, 'rundll32.exe'), ['url.dll,FileProtocolHandler', target.href], options);
+    fallback.on('error', () => {});
+    fallback.unref();
+  });
+  return child;
 }
 
 /** Keep the native PTY receiver private. Any alias of the public spawn still filters its env. */
@@ -225,7 +238,7 @@ export function spawnProvider(file: string, args: Argv, options: ArgvOptions<Spa
   const trampoline = file === process.env.CEZ_DISCLAIM_EXEC;
   const fdHandoff = args[0] === PROVIDER_DISCLAIM_EXEC_FLAG;
   if (fdHandoff || (auth && trampoline)) {
-    if (!auth || !fdHandoff || !trampoline || process.env.CEZAR_DISCLAIM_PROVIDER_EXEC !== '1') {
+    if (!auth || !fdHandoff || !trampoline || process.env[PROVIDER_DISCLAIM_CAPABILITY] !== '1') {
       throw new Error('Invalid desktop provider launch');
     }
     const payload = JSON.stringify(auth.provider === 'claude'
