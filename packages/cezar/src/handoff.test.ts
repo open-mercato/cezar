@@ -243,5 +243,12 @@ describe('HANDOFF_INSTRUCTIONS — a publishing question shows its content', () 
   it('publishes only the kept subset', () => {
     expect(paragraph).toContain('"Post items: 1, 3 · skip: 2"');
     expect(paragraph).toContain('you publish ONLY the kept items');
+    expect(paragraph).toContain('A trailing "· state: approve" (or comment, request-changes) is the review state the user picked');
+  });
+
+  it('answers a revise request with a new preview on the same card id', () => {
+    expect(paragraph).toContain('When the user asks you to revise the drafts instead');
+    expect(paragraph).toContain('change only what was asked');
+    expect(paragraph).toContain('ask again with CEZ:ASK on the SAME card id with the new "preview"');
   });
 });

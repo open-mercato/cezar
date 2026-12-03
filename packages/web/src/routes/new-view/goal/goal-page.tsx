@@ -603,7 +603,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               </div>
             ) : null}
             {/* An open task has its own composer: writing there reaches the task (scenario `goalchat`). */}
-            <div className={cn('mx-auto w-full max-w-[860px] px-3 pb-3 md:px-6', openTask && 'hidden')}>
+            <div className={cn('mx-auto flex min-h-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
               <GoalHandoffs goal={goal} />
               {!done && shown[0] ? (
                 <GoalReplyLine

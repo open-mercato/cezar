@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,6 +7,7 @@ import type { QuestionPreview } from '@open-mercato/cezar-api-client'
 
 import { AskForm } from './ask-card'
 import { resetAskSelections } from './ask-selections'
+import { resetPublishRevise } from './publish-revise'
 import { reduceThread } from './thread-state'
 
 const PREVIEW: QuestionPreview = {
@@ -31,17 +32,24 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   resetAskSelections()
+  resetPublishRevise()
   vi.unstubAllGlobals()
 })
 
-function mount(preview: QuestionPreview | undefined) {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+function form(preview: QuestionPreview | undefined, revise?: { askId: string; send: (text: string) => Promise<unknown> }) {
+  return (
+    <QueryClientProvider client={client}>
       <MemoryRouter>
-        <AskForm ask={{ id: 'a1', questions: QUESTIONS, ...(preview ? { preview } : {}) }} ownerId="run1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" />
+        <AskForm ask={{ id: 'a1', questions: QUESTIONS, ...(preview ? { preview } : {}) }} ownerId="run1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" versionKey="run1:review-466" revise={revise} />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+}
+
+let client = new QueryClient()
+function mount(preview: QuestionPreview | undefined, revise?: { askId: string; send: (text: string) => Promise<unknown> }) {
+  client = new QueryClient()
+  return render(form(preview, revise))
 }
 
 const section = () => document.querySelector('[data-slot="ask-preview"]') as HTMLElement
@@ -75,8 +83,8 @@ describe('a publishing question shows what it would post', () => {
     fireEvent.click(boxes[1]!)
     expect(boxes[1]!.checked).toBe(false)
     expect(within(section()).getByText('2 of 3 comments kept')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Comment only, inline (recommended)' }))
-    expect(send).toHaveBeenCalledWith('466 POST: Comment only, inline (recommended)\nPost items: 1, 3 · skip: 2')
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment')
   })
 
   it('a skip survives the row unmounting (a virtualized thread, #1247)', () => {
@@ -85,8 +93,8 @@ describe('a publishing question shows what it would post', () => {
     cleanup()
     mount(PREVIEW)
     expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Comment only, inline (recommended)' }))
-    expect(send).toHaveBeenLastCalledWith('466 POST: Comment only, inline (recommended)\nPost items: 1, 3 · skip: 2')
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment')
   })
 
   it('keeps every item by default, and asking for more info decides nothing', () => {
@@ -95,8 +103,8 @@ describe('a publishing question shows what it would post', () => {
     expect(send).toHaveBeenLastCalledWith(expect.not.stringContaining('Post items:'))
     cleanup()
     mount(PREVIEW)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve with inline comments' }))
-    expect(send).toHaveBeenLastCalledWith('466 POST: Approve with inline comments\nPost items: 1, 2, 3')
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 2, 3 · state: comment')
   })
 
   it('an old card without a preview renders and answers as before', () => {
@@ -129,10 +137,10 @@ describe('on a phone the question comes first and the drafts fold under it', () 
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', media: query, addEventListener: () => {}, removeEventListener: () => {} }))
   })
 
-  it('places the options before a collapsed "Show 3 drafts" with the kept count in sight', () => {
+  it('places the actions before a collapsed "Show 3 drafts" with the kept count in sight', () => {
     mount(PREVIEW)
     const card = document.querySelector('[data-slot="ask-card"]') as HTMLElement
-    const option = within(card).getByRole('button', { name: /Comment only, inline/ })
+    const option = within(card).getByRole('button', { name: 'Post selected' })
     expect(option.compareDocumentPosition(section()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(section().dataset.collapsed).toBe('true')
     const toggle = within(section()).getByRole('button', { name: /Show 3 drafts/ })
@@ -150,7 +158,102 @@ describe('on a phone the question comes first and the drafts fold under it', () 
     expect(section().querySelector('[data-slot="ask-preview-kept"]')?.textContent).toBe('2 of 3 kept')
     fireEvent.click(within(section()).getByRole('button', { name: /Show 3 drafts/ }))
     expect((section().querySelectorAll('[data-slot="ask-preview-keep"]')[1] as HTMLInputElement).checked).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: /Comment only, inline/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
     expect(send).toHaveBeenCalledWith(expect.stringContaining('Post items: 1, 3 · skip: 2'))
+  })
+})
+
+describe('a publishing card answers with fixed actions', () => {
+  it('replaces the task-written options with Post selected, Don’t post and the review state, keeping Other…', () => {
+    mount(PREVIEW)
+    for (const label of ['Comment only, inline (recommended)', 'Approve with inline comments']) {
+      expect(screen.queryByRole('button', { name: label })).toBeNull()
+    }
+    expect(document.querySelectorAll('[data-slot="ask-choice"]')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Don’t post' }).dataset.slot).toBe('ask-dont-post')
+    expect(screen.getByRole('button', { name: 'Other…' })).toBeTruthy()
+    const group = screen.getByRole('radiogroup', { name: 'Review state' })
+    expect(within(group).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Comment', 'Approve', 'Request changes'])
+    // Preset to the recommendation.
+    expect(within(group).getByRole('radio', { name: 'Comment' }).getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('the review state moves with the arrow keys and rides the answer', () => {
+    mount(PREVIEW)
+    const group = screen.getByRole('radiogroup', { name: 'Review state' })
+    fireEvent.keyDown(within(group).getByRole('radio', { name: 'Comment' }), { key: 'ArrowRight' })
+    expect(within(group).getByRole('radio', { name: 'Approve' }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: approve')
+  })
+
+  it('Post selected is disabled with nothing ticked, unless the state is Approve', () => {
+    mount({ ...PREVIEW, recommendation: { state: 'request-changes', reason: 'Two bugs.' } })
+    for (const box of section().querySelectorAll('[data-slot="ask-preview-keep"]')) fireEvent.click(box)
+    const post = screen.getByRole('button', { name: 'Post selected' }) as HTMLButtonElement
+    expect(post.disabled).toBe(true)
+    fireEvent.click(screen.getByRole('radio', { name: 'Comment' }))
+    expect(post.disabled).toBe(true)
+    fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+    expect(post.disabled).toBe(false)
+    fireEvent.click(post)
+    expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: none · skip: 1, 2, 3 · state: approve')
+  })
+
+  it('Don’t post sends a clear no-post answer', () => {
+    mount(PREVIEW)
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t post' }))
+    expect(send).toHaveBeenCalledWith('466 POST: Don’t post. Publish nothing; keep the drafts local.')
+  })
+})
+
+describe('revising the drafts', () => {
+  it('sends the card id, the item numbers and the notes, then shows a calm Revising… that survives leaving', async () => {
+    const revise = vi.fn(async () => undefined)
+    mount(PREVIEW, { askId: 'review-466', send: revise })
+    fireEvent.click(screen.getByRole('button', { name: 'Revise item 2' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 2' }), { target: { value: 'Drop the rename, keep it.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Revise all' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'A revision note for all drafts' }), { target: { value: 'Shorter, please.' } })
+    fireEvent.click(screen.getByRole('button', { name: /Ask for a revision \(2 notes\)/ }))
+    await waitFor(() => expect(revise).toHaveBeenCalledTimes(1))
+    const text = (revise.mock.calls[0] as unknown as [string])[0]
+    expect(text).toContain('card id "review-466"')
+    expect(text).toContain('SAME card id "review-466"')
+    expect(text).toContain('- Item 2 (src/cart.ts:7): Drop the rename, keep it.')
+    expect(text).toContain('- All items: Shorter, please.')
+    expect(text).toContain('Change only what these notes ask')
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    // Nothing else is locked.
+    expect((screen.getByRole('button', { name: 'Post selected' }) as HTMLButtonElement).disabled).toBe(false)
+    cleanup()
+    mount(PREVIEW, { askId: 'review-466', send: revise })
+    expect(screen.getByText('Revising…')).toBeTruthy()
+  })
+
+  it('a new preview on the same card id replaces the card in place, and v1 stays reachable read-only', async () => {
+    const revise = vi.fn(async () => undefined)
+    const view = mount(PREVIEW, { askId: 'review-466', send: revise })
+    fireEvent.click(screen.getByRole('button', { name: 'Revise item 1' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 1' }), { target: { value: 'Name the line.' } })
+    fireEvent.click(screen.getByRole('button', { name: /Ask for a revision/ }))
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    const v2: QuestionPreview = { ...PREVIEW, items: [{ ...PREVIEW.items![0]!, body: 'Off by one on line 42: the last item is dropped.' }, ...PREVIEW.items!.slice(1)] }
+    view.rerender(form(v2, { askId: 'review-466', send: revise }))
+    expect(screen.queryByText('Revising…')).toBeNull()
+    expect(document.querySelectorAll('[data-slot="ask-card"]')).toHaveLength(1)
+    expect(section().querySelector('[data-slot="ask-preview-text"]')?.textContent).toBe('Off by one on line 42: the last item is dropped.')
+    const versions = within(section()).getAllByRole('button', { name: /^v\d$/ })
+    expect(versions.map((button) => button.textContent)).toEqual(['v1', 'v2'])
+    expect(versions[1]!.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(versions[0]!)
+    expect(section().querySelector('[data-slot="ask-preview-older"]')?.textContent).toBe('Earlier version · read only')
+    expect(section().querySelector('[data-slot="ask-preview-text"]')?.textContent).toBe('Off by one: the last item is dropped.')
+    expect([...section().querySelectorAll<HTMLInputElement>('[data-slot="ask-preview-keep"]')].every((box) => box.disabled)).toBe(true)
+    expect(within(section()).queryByRole('button', { name: /Revise/ })).toBeNull()
+    fireEvent.click(within(section()).getByRole('button', { name: 'v2' }))
+    expect(section().querySelector('[data-slot="ask-preview-text"]')?.textContent).toBe('Off by one on line 42: the last item is dropped.')
   })
 })

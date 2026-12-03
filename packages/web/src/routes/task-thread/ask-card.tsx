@@ -1,8 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckIcon } from 'lucide-react'
+import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { formatPreviewKept, previewItemIds, questionKey, type ApiRun, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { formatPreviewKept, previewItemIds, questionKey, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -21,6 +21,8 @@ import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
 import { AskPreview } from './ask-preview'
+import { continueExistingPrRun } from '@/routes/new-view/pr-task-reuse'
+import { previewFingerprint, reviseRequest, usePreviewVersions, useReviseMark, writeReviseMark } from './publish-revise'
 import { AskTextContext, PLAIN_ASK_TEXT } from './ask-text'
 import { ASK_MORE_INFO_ANSWER, AskAnswerSummary, askAnswerLines } from './ask-answer-summary'
 import {
@@ -29,8 +31,10 @@ import {
   forgetAskSelections,
   readAskSelections,
   readAskSkipped,
+  readAskState,
   writeAskSelections,
   writeAskSkipped,
+  writeAskState,
 } from './ask-selections'
 import type { ThreadAsk } from './thread-state'
 import type { UiAskQuestion } from '@open-mercato/cezar-api-client'
@@ -161,6 +165,8 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   // A typed reply flags the card on the run record rather than closing it (Questions inbox spec).
   const stale = run.asks?.find((record) => record.requestId === ask.id && !record.closed)?.stale
   const projectId = useActiveProjectId()
+  // The card's own id survives a re-ask, so a revised card is the next version of this one.
+  const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId ?? ask.id
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
   return (
     <>
@@ -172,6 +178,8 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
         ownerId={run.id}
         delivery={delivery}
         asker={ask.fromWorkflow ? 'The workflow is asking' : 'The agent is asking'}
+        versionKey={`${run.id}:${cardId}`}
+        {...(projectId && !ask.fromWorkflow ? { revise: { askId: cardId, send: (text: string) => continueExistingPrRun(projectId, run.id, text) } } : {})}
       />
     </>
   )
@@ -198,6 +206,9 @@ export function AskForm({
   asker,
   composerBelow = true,
   framed = true,
+  versionKey,
+  revise,
+  reviseTarget,
 }: {
   ask: Pick<ThreadAsk, 'id' | 'questions'> & { preview?: QuestionPreview | undefined }
   /** Keys the held picks, so they outlive a virtualized row. */
@@ -208,12 +219,22 @@ export function AskForm({
   composerBelow?: boolean
   /** The host draws its own frame and status (a manager card, a Questions row): no box, no asker row. */
   framed?: boolean
+  /** The card's stable id across re-asks: its versions and its revise mark are kept under it. */
+  versionKey?: string | undefined
+  /** Ask the drafting task to revise the drafts; it re-asks on `askId` with a new preview. */
+  revise?: { askId: string; send: (text: string) => Promise<unknown> } | undefined
+  /** Who revises, for the Revising… line ("the task", a task chip). */
+  reviseTarget?: ReactNode
 }) {
   const blocked = delivery.blockedBy !== undefined
   const questions = ask.questions
+  // A publishing card (a preview with drafts): fixed Post selected / Don't post and the review
+  // state replace the task's own options, which only restated them.
+  const publish = Boolean(ask.preview?.items?.length) && questions.length === 1
+  const reviewState = publish && (ask.preview?.kind === undefined || ask.preview.kind === 'review')
   // One-tap only when there is a single single-select question; every other
   // shape needs a combined Send so no question's answer is dropped.
-  const oneTap = questions.length === 1 && questions[0]?.multiSelect !== true
+  const oneTap = publish || (questions.length === 1 && questions[0]?.multiSelect !== true)
   // Seeded from, and mirrored into, the store outside the card: the thread unmounts this row
   // whenever it scrolls out of a virtualized viewport, and the picks must outlive that (#1247).
   const [selections, setSelections] = useState<AskSelections>(() => readAskSelections(ownerId, ask))
@@ -234,6 +255,13 @@ export function AskForm({
     writeAskSkipped(ownerId, ask, next)
     return next
   })
+  const [state, setStateRaw] = useState<QuestionReviewState>(
+    () => (readAskState(ownerId, ask) as QuestionReviewState | undefined) ?? ask.preview?.recommendation?.state ?? 'comment',
+  )
+  const setState = (next: QuestionReviewState) => {
+    writeAskState(ownerId, ask, next)
+    setStateRaw(next)
+  }
   /** The answer, plus the kept subset when the card has drafts: only those are posted. */
   const withKept = (text: string, answers: readonly AskQuestionAnswer[]) => {
     const line = ask.preview && !onlyMoreInfo(answers) ? formatPreviewKept(ask.preview, kept) : undefined
@@ -241,9 +269,95 @@ export function AskForm({
   }
 
   const phone = useMediaQuery(PHONE_QUERY)
-  const previewBlock = ask.preview
-    ? <AskPreview preview={ask.preview} kept={kept} onToggle={toggleKept} disabled={delivery.isPending || blocked} collapsible={phone} />
-    : null
+  const key = versionKey ?? `${ownerId}:${ask.id}`
+  const fingerprint = ask.preview ? previewFingerprint(ask.preview) : undefined
+  const versions = usePreviewVersions(key, publish ? ask.preview : undefined)
+  const current = Math.max(0, versions.findIndex((entry) => previewFingerprint(entry) === fingerprint))
+  const [viewing, setViewing] = useState<number | undefined>(undefined)
+  const older = viewing !== undefined && viewing !== current ? versions[viewing] : undefined
+  const mark = useReviseMark(publish && revise ? key : undefined)
+  const revising = mark !== undefined && mark.from === fingerprint
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const [reviseSending, setReviseSending] = useState(false)
+  const [reviseError, setReviseError] = useState<string | undefined>(undefined)
+  const sendRevise = () => {
+    if (!revise || !ask.preview || !fingerprint) return
+    setReviseSending(true)
+    setReviseError(undefined)
+    void revise.send(reviseRequest({ askId: revise.askId, preview: ask.preview, notes }))
+      .then(() => {
+        writeReviseMark(key, { at: new Date().toISOString(), from: fingerprint })
+        setNotes({})
+      })
+      .catch((error: unknown) => setReviseError(error instanceof Error ? error.message : String(error)))
+      .finally(() => setReviseSending(false))
+  }
+  const answer = (text: string) => {
+    if (publish) writeReviseMark(key, undefined)
+    return delivery.send(text)
+  }
+  const versionSwitch = publish && versions.length > 1 ? (
+    <p data-slot="ask-preview-versions" className="flex flex-wrap items-center gap-1 text-micro text-muted-foreground">
+      {versions.map((_, index) => {
+        const shown = (viewing ?? current) === index
+        return (
+          <span key={index} className="inline-flex items-center gap-1">
+            {index > 0 ? <span aria-hidden="true">·</span> : null}
+            <button
+              type="button"
+              aria-pressed={shown}
+              data-slot="ask-preview-version"
+              onClick={() => setViewing(index === current ? undefined : index)}
+              className={cn('rounded px-1 py-px font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11', shown ? 'bg-muted text-foreground' : 'hover:text-foreground')}
+            >
+              v{index + 1}
+            </button>
+          </span>
+        )
+      })}
+      {older ? <span data-slot="ask-preview-older" className="ml-1">Earlier version · read only</span> : null}
+    </p>
+  ) : null
+  const previewBlock = older
+    ? <AskPreview preview={older} kept={new Set(previewItemIds(older))} onToggle={() => {}} disabled header={versionSwitch} collapsible={phone} />
+    : ask.preview
+      ? (
+        <AskPreview
+          preview={ask.preview}
+          kept={kept}
+          onToggle={toggleKept}
+          disabled={delivery.isPending || blocked}
+          collapsible={phone}
+          header={versionSwitch}
+          revise={publish && revise ? { notes, onNote: (id, text) => setNotes((prev) => ({ ...prev, [id]: text })), onSend: sendRevise, sending: reviseSending } : undefined}
+        />
+      )
+      : null
+  const reviseLine = revising || reviseError ? (
+    <p data-slot="ask-revising" data-state={reviseError ? 'failed' : 'revising'} aria-live="polite" className={cn('flex items-start gap-1.5 text-ui text-muted-foreground', phone ? 'mt-3' : 'mb-2.5')}>
+      {reviseError
+        ? <span className="text-danger">Couldn’t ask for a revision: {reviseError}</span>
+        : (
+          <>
+            <Loader2Icon aria-hidden="true" className="mt-[3px] size-3.5 shrink-0 animate-spin" />
+            <span><b className="font-semibold text-foreground">Revising…</b> Asked {reviseTarget ?? 'the task'} for new drafts; they replace these here. You can still post or answer meanwhile.</span>
+          </>
+        )}
+    </p>
+  ) : null
+  const keptCount = previewItemIds(ask.preview ?? {}).filter((id) => kept.has(id)).length
+  const fixed = publish ? (
+    <PublishActions
+      reviewState={reviewState}
+      state={state}
+      onState={setState}
+      keptCount={keptCount}
+      total={ask.preview?.items?.length ?? 0}
+      disabled={delivery.isPending || blocked}
+      onPost={() => void answer(`${questions[0]!.header}: Post selected\n${formatPreviewKept(ask.preview!, kept, reviewState ? state : undefined)}`)}
+      onDecline={() => void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
+    />
+  ) : undefined
 
   const answerOf = (index: number) => selections[index] ?? EMPTY_ANSWER
   const answered = (index: number) => isAnswered(answerOf(index))
@@ -255,7 +369,7 @@ export function AskForm({
     : []
 
   const sendAll = () =>
-    void delivery.send(withKept(
+    void answer(withKept(
       questions.map((q, index) => formatAnswer(q, answerOf(index))).join('\n'),
       questions.map((_, index) => answerOf(index)),
     ))
@@ -300,6 +414,7 @@ export function AskForm({
           ) : null}
         </div>
       ) : null}
+      {ask.preview && !phone ? reviseLine : null}
       {ask.preview && !phone ? previewBlock : null}
       <div className="flex flex-col gap-4">
         {questions.map((question, index) => (
@@ -308,12 +423,13 @@ export function AskForm({
             question={question}
             disabled={delivery.isPending || blocked}
             oneTap={oneTap}
+            fixed={fixed}
             answer={answerOf(index)}
             onChange={(answer) => {
               if (!blocked) setQuestion(index, answer)
             }}
-            onSubmit={(answer) => {
-              if (!blocked && isAnswered(answer)) void delivery.send(withKept(formatAnswer(question, answer), [answer]))
+            onSubmit={(value) => {
+              if (!blocked && isAnswered(value)) void answer(withKept(formatAnswer(question, value), [value]))
             }}
           />
         ))}
@@ -357,6 +473,7 @@ export function AskForm({
       ) : null}
       {/* A phone answers first: the question and its picks fit the screen, the drafts fold under them. */}
       {ask.preview && phone ? previewBlock : null}
+      {ask.preview && phone ? reviseLine : null}
       {delivery.blockedBy === 'provider' ? (
         <div data-slot="ask-provider-gate" className="mt-3 flex flex-wrap items-center gap-1.5 text-label text-muted-foreground">
           <span>{delivery.reason}</span>
@@ -385,6 +502,7 @@ function AskQuestionBlock({
   question,
   disabled,
   oneTap,
+  fixed,
   answer,
   onChange,
   onSubmit,
@@ -393,6 +511,8 @@ function AskQuestionBlock({
   disabled: boolean
   /** The card's only question, single-select: a final pick sends at once. */
   oneTap: boolean
+  /** Fixed actions in place of the task's own options (a publishing card). */
+  fixed?: ReactNode
   answer: AskQuestionAnswer
   onChange: (answer: AskQuestionAnswer) => void
   onSubmit: (answer: AskQuestionAnswer) => void
@@ -453,7 +573,7 @@ function AskQuestionBlock({
         {multiSelect ? <span className="sr-only"> (select all that apply)</span> : null}
       </p>
       <div className="flex flex-col gap-2">
-        {question.options.map((option) => (
+        {fixed ?? question.options.map((option) => (
           <AskChoice
             key={option.label}
             label={option.label}
@@ -515,6 +635,97 @@ function AskQuestionBlock({
             ) : null}
           </div>
         ) : null}
+      </div>
+    </div>
+  )
+}
+
+/** The no-post answer of a publishing card: nothing reaches GitHub. */
+export const DONT_POST_ANSWER = 'Don’t post. Publish nothing; keep the drafts local.'
+
+const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }> = [
+  { value: 'comment', label: 'Comment' },
+  { value: 'approve', label: 'Approve' },
+  { value: 'request-changes', label: 'Request changes' },
+]
+
+/**
+ * A publishing card's fixed actions: Post selected (exactly the ticked drafts; an Approve may post
+ * none), Don't post, and the review state as one segmented line, preset to the recommendation.
+ */
+function PublishActions({ reviewState, state, onState, keptCount, total, disabled, onPost, onDecline }: {
+  reviewState: boolean
+  state: QuestionReviewState
+  onState: (state: QuestionReviewState) => void
+  keptCount: number
+  total: number
+  disabled: boolean
+  onPost: () => void
+  onDecline: () => void
+}) {
+  const group = useRef<HTMLDivElement>(null)
+  const move = (delta: number) => {
+    const index = REVIEW_STATES.findIndex((entry) => entry.value === state)
+    const next = REVIEW_STATES[(index + delta + REVIEW_STATES.length) % REVIEW_STATES.length]!
+    onState(next.value)
+    group.current?.querySelector<HTMLElement>(`[data-state="${next.value}"]`)?.focus()
+  }
+  const postable = keptCount > 0 || (reviewState && state === 'approve')
+  return (
+    <div data-slot="ask-publish-actions" className="flex flex-col gap-2.5">
+      {reviewState ? (
+        <div
+          ref={group}
+          role="radiogroup"
+          aria-label="Review state"
+          data-slot="ask-review-state"
+          className="inline-flex w-fit max-w-full rounded-md border border-border bg-card p-0.5"
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowRight' || event.key === 'ArrowDown') { event.preventDefault(); move(1) }
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
+          }}
+        >
+          {REVIEW_STATES.map((entry) => {
+            const checked = entry.value === state
+            return (
+              <button
+                key={entry.value}
+                type="button"
+                role="radio"
+                aria-checked={checked}
+                tabIndex={checked ? 0 : -1}
+                data-state={entry.value}
+                disabled={disabled}
+                onClick={() => onState(entry.value)}
+                className={cn(
+                  'rounded px-2.5 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11',
+                  checked ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {entry.label}
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          data-slot="ask-post-selected"
+          disabled={disabled || !postable}
+          className="pointer-coarse:min-h-11 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]"
+          onClick={onPost}
+        >
+          Post selected
+        </Button>
+        <Button size="sm" variant="outline" data-slot="ask-dont-post" disabled={disabled} className="pointer-coarse:min-h-11" onClick={onDecline}>
+          Don’t post
+        </Button>
+        <span data-slot="ask-post-count" className="text-meta text-muted-foreground">
+          {keptCount === 0
+            ? postable ? 'approve without comments' : 'tick a draft to post it'
+            : `${keptCount} of ${total} ${total === 1 ? 'draft' : 'drafts'}`}
+        </span>
       </div>
     </div>
   )

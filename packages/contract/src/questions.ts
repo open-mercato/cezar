@@ -114,27 +114,29 @@ export function previewItemIds(preview: PreviewItemsShape): string[] {
 }
 
 export const PREVIEW_KEPT_PREFIX = 'Post items:';
-const PREVIEW_KEPT_RE = /^Post items: (none|[A-Za-z0-9._, -]+?)(?: · skip: ([A-Za-z0-9._, -]+))?$/m;
+const PREVIEW_KEPT_RE = /^Post items: (none|[A-Za-z0-9._, -]+?)(?: · skip: ([A-Za-z0-9._, -]+?))?(?: · state: (comment|approve|request-changes))?$/m;
 
 /**
- * The answer's kept-subset line, `Post items: 1, 3 · skip: 2`, or undefined for a preview without
- * items. Ids not in the preview are ignored; the order is the preview's.
+ * The answer's kept-subset line, `Post items: 1, 3 · skip: 2`, plus ` · state: approve` when the
+ * user picked the review state on the card. Undefined for a preview without items. Ids not in the
+ * preview are ignored; the order is the preview's.
  */
-export function formatPreviewKept(preview: PreviewItemsShape, kept: Iterable<string>): string | undefined {
+export function formatPreviewKept(preview: PreviewItemsShape, kept: Iterable<string>, state?: QuestionReviewState): string | undefined {
   const ids = previewItemIds(preview);
   if (ids.length === 0) return undefined;
   const keep = new Set(kept);
   const posted = ids.filter((id) => keep.has(id));
   const skipped = ids.filter((id) => !keep.has(id));
-  return `${PREVIEW_KEPT_PREFIX} ${posted.length > 0 ? posted.join(', ') : 'none'}${skipped.length > 0 ? ` · skip: ${skipped.join(', ')}` : ''}`;
+  return `${PREVIEW_KEPT_PREFIX} ${posted.length > 0 ? posted.join(', ') : 'none'}${skipped.length > 0 ? ` · skip: ${skipped.join(', ')}` : ''}${state ? ` · state: ${state}` : ''}`;
 }
 
-/** Read the kept subset back from an answer, or undefined when it carries no `Post items:` line. */
-export function parsePreviewKept(answer: string): { kept: string[]; skipped: string[] } | undefined {
+/** Read the kept subset (and the picked review state) back from an answer, or undefined without a `Post items:` line. */
+export function parsePreviewKept(answer: string): { kept: string[]; skipped: string[]; state?: QuestionReviewState } | undefined {
   const match = PREVIEW_KEPT_RE.exec(answer);
   if (!match) return undefined;
   const list = (value: string | undefined) => (value ?? '').split(',').map((id) => id.trim()).filter(Boolean);
-  return { kept: match[1] === 'none' ? [] : list(match[1]), skipped: list(match[2]) };
+  const state = match[3] as QuestionReviewState | undefined;
+  return { kept: match[1] === 'none' ? [] : list(match[1]), skipped: list(match[2]), ...(state ? { state } : {}) };
 }
 
 export const questionOptionSchema = z.object({ label: z.string(), description: z.string().optional() });

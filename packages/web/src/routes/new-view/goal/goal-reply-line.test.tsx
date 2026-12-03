@@ -64,16 +64,18 @@ function renderLine(decision: Decision = blind) {
   const onSkipAsk = vi.fn(() => Promise.resolve())
   const onSend = vi.fn(() => Promise.resolve())
   const elsewhere = vi.fn()
-  const view = render(
-    <QueryClientProvider client={createQueryClient()}>
+  const client = createQueryClient()
+  const element = () => (
+    <QueryClientProvider client={client}>
       <MemoryRouter>
         {/* The rest of the view: a sidebar goal must stay reachable while the card waits. */}
         <button type="button" onClick={elsewhere}>Sidebar goal</button>
         <GoalReplyLine decision={decision} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSkipAsk={onSkipAsk} onSend={onSend} />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
-  return { onAnswerAsk, onSkipAsk, onSend, elsewhere, view }
+  const view = render(element())
+  return { onAnswerAsk, onSkipAsk, onSend, elsewhere, view, rerender: () => view.rerender(element()) }
 }
 
 describe('a card asked without its drafts (#2616)', () => {
@@ -132,8 +134,8 @@ describe('a card asked without its drafts (#2616)', () => {
     const { onAnswerAsk } = renderLine()
     expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(screen.getByText(/The drafts are here/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /^Comment only/ }))
-    await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', expect.stringContaining('Comment only')))
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', expect.stringContaining('Post selected')))
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('[[task:p/r1]]')))
   })
 })
@@ -156,8 +158,8 @@ describe('drafts cezar already has', () => {
     expect(api.continueRun).not.toHaveBeenCalled()
     expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(screen.getAllByRole('checkbox')).toHaveLength(2)
-    fireEvent.click(screen.getByRole('button', { name: /^Comment only/ }))
-    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('Comment only')))
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('Post items: 1, 2')))
   })
 })
 
@@ -196,5 +198,51 @@ describe('a publish-review card with its preview (PR 5700)', () => {
     expect([...view.container.querySelectorAll('[data-slot="ask-preview-severity"]')].map((node) => node.textContent)).toEqual(['non-blocking', 'non-blocking', 'nit'])
     expect(screen.getAllByRole('checkbox')).toHaveLength(3)
     expect(screen.getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe('https://github.com/acme/shop/pull/5700/files')
+  })
+})
+
+describe('revising a publish card in the reply box', () => {
+  const drafts = {
+    summary: 'Two findings',
+    recommendation: { state: 'comment', reason: 'Nothing blocks.' },
+    items: [{ file: 'a.ts', line: 3, body: 'Check the null case', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Rename x', severity: 'nit' }],
+  }
+  const relayed = {
+    ...blind,
+    id: 'm466',
+    ask: { id: 'post-466', about: [{ task: 'p/r1', ask: 'q1' }, { pr: 466 }], preview: drafts, questions: [{ header: '466 POST', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }, { label: "Don't post" }] }] },
+  } as unknown as Decision
+  const taskCard = (key: string, askedAt: string, preview: unknown) => ({
+    key, cardId: 'review-466', source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Re-review 466', status: 'waiting' },
+    askedAt, older: false, questions: [{ header: '466 POST', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }] }], preview,
+  })
+
+  it('grows to show every draft, sends the notes to the drafting task, and the revised card replaces it in place with v1 reachable', async () => {
+    api.open = [taskCard('r:p:r1:q1', '2026-12-03T07:00:00.000Z', drafts)]
+    const { view, rerender } = renderLine(relayed)
+    const box = view.container.querySelector('[data-slot="goal-reply"]') as HTMLElement
+    expect(box.dataset.publish).toBe('true')
+    expect(box.className).not.toContain('max-h-[60dvh]')
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Revise item 2' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 2' }), { target: { value: 'Drop it.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledTimes(1))
+    const [projectId, runId, text] = api.continueRun.mock.calls[0] as unknown as [string, string, string]
+    expect([projectId, runId]).toEqual(['p', 'r1'])
+    expect(text).toContain('SAME card id "review-466"')
+    expect(text).toContain('- Item 2 (b.ts:9): Drop it.')
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    // The task re-asks on the same card id with the revised drafts.
+    api.open = [taskCard('r:p:r1:q2', '2026-12-03T09:00:00.000Z', { ...drafts, items: [drafts.items[0]] })]
+    rerender()
+    await waitFor(() => expect(screen.queryByText('Revising…')).toBeNull())
+    expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(1)
+    expect(view.container.querySelectorAll('[data-slot="ask-card"]')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'v1' }))
+    expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'v2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', '466 POST: Post selected\nPost items: 1 · state: comment'))
   })
 })

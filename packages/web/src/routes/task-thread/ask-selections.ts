@@ -32,6 +32,8 @@ export type AskSelections = Record<number, AskQuestionAnswer>
 const store = new Map<string, AskSelections>()
 /** A publishing card's skipped preview items, held beside its picks for the same reason. */
 const skippedStore = new Map<string, readonly string[]>()
+/** A publishing card's picked review state (Comment · Approve · Request changes). */
+const stateStore = new Map<string, string>()
 
 const keyOf = (runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>) =>
   JSON.stringify([
@@ -56,13 +58,23 @@ export function writeAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'ques
   skippedStore.set(keyOf(runId, ask), skipped)
 }
 
+export function readAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): string | undefined {
+  return stateStore.get(keyOf(runId, ask))
+}
+
+export function writeAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, state: string): void {
+  stateStore.set(keyOf(runId, ask), state)
+}
+
 export function forgetAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): void {
   store.delete(keyOf(runId, ask))
   skippedStore.delete(keyOf(runId, ask))
+  stateStore.delete(keyOf(runId, ask))
 }
 
 /** Test isolation. */
 export function resetAskSelections(): void {
   store.clear()
   skippedStore.clear()
+  stateStore.clear()
 }
