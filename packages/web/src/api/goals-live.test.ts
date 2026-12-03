@@ -34,6 +34,18 @@ describe('goal live updates', () => {
     expect(stale(query, goalQueryKeys.list('m1'))).toBe(true)
     expect(stale(query, goalQueryKeys.detail('m1', 'g2'))).toBe(false)
   })
+  it('re-reads a goal whose checklist item waits on the changed run, even outside its tasks', () => {
+    const query = client()
+    query.setQueryData(goalQueryKeys.detail('m1', 'g2'), {
+      goal: { id: 'g2', taskRefs: [], checklist: { mine: [{ id: 'i1', title: 'Fix it', done: false, task: { projectId: 'p2', runId: 'child' } }] } },
+      tasks: [],
+    })
+    noteGoalTaskChanged(query, 'p2', 'child')
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.detail('m1', 'g2'))).toBe(true)
+    expect(stale(query, goalQueryKeys.list('m1'))).toBe(true)
+    expect(stale(query, goalQueryKeys.detail('m1', 'g1'))).toBe(false)
+  })
   it('ignores a run no goal lists, and a malformed event', () => {
     const query = client()
     noteGoalTaskChanged(query, 'p9', 'r9')

@@ -72,6 +72,7 @@ import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps
 import { readColdRuns, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
+import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
 import { goalsRoutinesRoutes } from './goals-routes.ts';
@@ -9508,6 +9509,29 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => phonePairing.dispose());
   // A goal's tasks, routines or settings changed: open goal pages and the sidebar re-read it.
   const goalsStore = new GoalsStore(undefined, (managerId) => workspaceEvents.emit('goal-change', { managerId }));
+  // A linked run settling, landing or its PR ending ticks checklist items at read time: announce it.
+  const goalRunWatch = createGoalRunWatch({
+    managerIds: () => managerStore.list().map((manager) => manager.id),
+    goals: (managerId) => goalsStore.list(managerId),
+    emit: (managerId) => workspaceEvents.emit('goal-change', { managerId }),
+  });
+  deps.onDispose?.(() => goalRunWatch.dispose());
+  const goalWatchedStores = new Set<RunStore>();
+  const watchGoalRuns = (projectId: string, store: RunStore) => {
+    if (goalWatchedStores.has(store)) return;
+    goalWatchedStores.add(store);
+    const onRun = (run: RunRecord) => goalRunWatch.onRun(projectId, run);
+    const onDeleted = (runId: string) => goalRunWatch.onDeleted(projectId, runId);
+    store.on('run', onRun);
+    store.on('deleted', onDeleted);
+    deps.onDispose?.(() => { store.off('run', onRun); store.off('deleted', onDeleted); });
+  };
+  void resolveBootProject().then((id) => watchGoalRuns(id, bootContext.store), () => undefined);
+  for (const id of contexts.ids()) {
+    const built = contexts.peek(id);
+    if (built) watchGoalRuns(built.id, built.store);
+  }
+  deps.onDispose?.(contexts.onContextBuilt((ctx) => watchGoalRuns(ctx.id, ctx.store)));
   const managerEngine = new ManagerEngine({
     store: managerStore,
     goalsStore,
