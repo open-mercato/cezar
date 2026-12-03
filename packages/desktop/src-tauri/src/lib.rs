@@ -52,6 +52,11 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 /// Exit status the sidecar uses to say "relaunch me" after a self-update (EX_TEMPFAIL).
 const RESTART_EXIT_CODE: i32 = 75;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
+/// How often the splash asks a starting cockpit for health: each miss is a refused loopback
+/// connect, so a short interval costs nothing and opens the cockpit as soon as it answers.
+const HEALTH_POLL: Duration = Duration::from_millis(50);
+/// The splash's line under "Starting cezar…" — a step, never a local path.
+const STARTING_DETAIL: &str = "Launching the local cockpit.";
 const LOG_TAIL: usize = 60;
 /// The sidecar's whole output, kept on disk: the failure page's tail is gone with the page.
 const SIDECAR_LOG_FILE: &str = "cockpit.log";
@@ -995,10 +1000,13 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         }
         let project = pick_project();
         refresh_versions_menu(&app, &shell);
-        splash_reset(&window, "Starting cezar…", &entry.to_string_lossy());
 
+        // Spawn first: the splash's navigation beat then overlaps Node's own start instead of
+        // delaying it. The entry path goes to the sidecar log only, never on screen.
         let log: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let mut child = match spawn_sidecar(&entry, port, project.as_deref(), log.clone()) {
+        let spawned = spawn_sidecar(&entry, port, project.as_deref(), log.clone());
+        splash_reset(&window, "Starting cezar…", STARTING_DETAIL);
+        let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
                 fail(&window, "cezar could not start", &error, "", Some(Failure::new("sidecar_spawn_failed", &error)));
@@ -1297,7 +1305,7 @@ fn install_managed_node(window: &WebviewWindow) -> Result<PathBuf, String> {
     let root = managed_node_root();
     splash_reset(window, "Downloading Node.js…", "cezar runs on Node.js. None was found on this machine, so the app is getting its own.");
     let (version, sha) = node_runtime::resolve_release(&asset, None)?;
-    splash_progress(window, 0.0, &format!("Node.js v{version} → {}", root.display()));
+    splash_progress(window, 0.0, &format!("Node.js v{version}"));
     let mut last = Instant::now() - Duration::from_secs(1);
     let dir = node_runtime::install(
         &root,
@@ -1375,7 +1383,7 @@ fn update_cezar(app: &AppHandle, shell: &Shell, title: &str) -> bool {
         return false;
     };
     let versions = cezar_home().join("versions");
-    splash_reset(&window, title, &format!("{PACKAGE}@{tag} → {}", versions.display()));
+    splash_reset(&window, title, &format!("{PACKAGE}@{tag}"));
 
     let mut lines: Vec<String> = Vec::new();
     let installed = install_into(&versions, |staging| {
@@ -2053,7 +2061,7 @@ fn wait_for_health(port: u16, child: &mut Child, timeout: Duration) -> Option<St
         if let Ok(Some(_)) = child.try_wait() {
             return None; // died while starting
         }
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(HEALTH_POLL);
     }
     None
 }
@@ -2661,6 +2669,12 @@ mod tests {
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_start_screen_names_a_step_never_a_path() {
+        assert!(!STARTING_DETAIL.contains('/') && !STARTING_DETAIL.contains('\\'));
+        assert!(HEALTH_POLL <= Duration::from_millis(100));
     }
 
     #[test]

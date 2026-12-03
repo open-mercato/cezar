@@ -448,6 +448,9 @@ async function serveCommand(
   }
 
   bootMark('singleton');
+  // Agent CLI `--version` probes run beside the rest of the boot, never in front of the listen:
+  // health's pre-warm shares this same round, and the banner prints it when it lands.
+  const checks = detectEnvironment();
   const bootProjectId = await initServeWorkspace(repoRoot);
   // Lets a second cezar on this machine see which worktree this one runs from (worktree-in-use.ts).
   await registerRunningInstance();
@@ -517,9 +520,6 @@ async function serveCommand(
   startDailyPing();
   bootMark('telemetry');
 
-  // Agent CLI `--version` probes run beside the rest of the boot, never in front of the listen:
-  // health's pre-warm shares this same round, and the banner prints it when it lands.
-  const checks = detectEnvironment();
   const repo = await getRepoInfo(repoRoot);
   bootMark('repo-info');
 
