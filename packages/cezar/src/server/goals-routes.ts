@@ -88,7 +88,7 @@ import { openAsk } from '../managers/questions.ts';
 import type { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { MessageReceipts } from './message-receipts.ts';
-import type { createReviewApproval } from './review-approval.ts';
+import { reviewApprovalHandoff, type createReviewApproval } from './review-approval.ts';
 import type { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
@@ -1012,7 +1012,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         if (!deps.reviewReceipts) return c.json({ error: 'Review publishing is unavailable.' }, 409);
-        const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, c.req.valid('json'), authorize);
+        const input = c.req.valid('json');
+        const handoff = reviewApprovalHandoff(authorize, input);
+        if (handoff) return c.json({ error: handoff }, 409);
+        const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, input, authorize);
         if ('error' in result) return c.json({ error: result.error }, result.status);
         const body: GoalReviewReceiptResponse = result;
         return c.json(body, 200);

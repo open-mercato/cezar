@@ -200,8 +200,6 @@ async function main() {
   const delivery: Array<{ report: string | undefined; answer: string; attempt: string }> = [];
   const writes: unknown[] = [];
   let liveTurns = 0;
-  let nativeConsent: (() => Promise<boolean>) | undefined;
-  const nativePrompts: string[] = [];
   const task = createReviewPublishTask(async (forge, method, path, body) => {
     assert.equal(forge, 'github.com');
     if (method === 'GET' && path === endpoint) {
@@ -225,12 +223,6 @@ async function main() {
     providerAuth: connectedProviderAuth(),
     onDispose: (fn) => disposers.push(fn),
     managerRunnerFor: () => { liveTurns += 1; throw new Error('A publish must not start a manager turn'); },
-    confirmNativeReview: async (details) => {
-      nativePrompts.push(details);
-      const consume = nativeConsent;
-      nativeConsent = undefined;
-      return consume ? consume() : false;
-    },
     reviewPublishTask: {
       ...task,
       run: async (target, approval, authorized) => {
@@ -305,7 +297,7 @@ async function main() {
         const incoming = await req.clone().json().catch(() => undefined) as Submit | undefined;
         if (incoming?.operation === 'submit' && incoming.answer) clicked.push(incoming);
       }
-      const pairedBrowser = cases.some((sample) => sample.size.width === 390 &&
+      const pairedBrowser = cases.some((sample) =>
         (current.pathname === sample.receipts || current.pathname.startsWith(sample.receipts.replace(/publish$/, ''))));
       if (pairedBrowser) {
         const headers = new Headers(req.headers);
@@ -378,10 +370,6 @@ async function main() {
     }
 
     const before = delivery.length;
-    const desktop = sample.size.width === 1440;
-    const promptsBefore = nativePrompts.length;
-    const nativeChoice = gate<boolean>();
-    if (desktop) nativeConsent = () => nativeChoice.waiting;
     const failFirst = next;
     try {
       await box.getByRole('button', { name: initial, exact: true }).click();
@@ -393,15 +381,6 @@ async function main() {
     await status().waitFor();
     await box.getByText('Reviewed commit').waitFor();
     assert.equal(await box.getByRole('button', { name: initial, exact: true }).isDisabled(), true);
-    if (desktop) {
-      assert.equal(delivery.length, before);
-      await poll(() => nativePrompts.length === promptsBefore + 1);
-      const details = nativePrompts.at(-1)!;
-      for (const exact of ['Request changes', pr, head, sample.report, sample.draft.body!, ...sample.draft.items!.map(({ body }) => body)]) {
-        assert.ok(details.includes(exact));
-      }
-      nativeChoice.open(true);
-    } else assert.equal(nativePrompts.length, promptsBefore);
     await poll(() => delivery.length === before + 1);
     const clickedSource = clickedApprovals[0]!;
     const clicked = clickedSource.answer!;
@@ -439,7 +418,6 @@ async function main() {
     await receipt.getByText(sample.mode === 'edit' ? /head changed/ : 'Synthetic preflight refusal').waitFor();
     const succeed = next;
     const priorWrites = writes.length;
-    if (desktop) nativeConsent = async () => true;
     if (sample.mode === 'retry') {
       await receipt.getByRole('button', { name: 'Retry', exact: true }).click();
       await receipt.getByText(matchesPosting, { exact: true }).waitFor();
@@ -490,7 +468,7 @@ async function main() {
     await discard.getByText('Discarded, nothing posted.', { exact: true }).waitFor();
     assert.equal(writes.length, priorWrites + 1);
     assert.equal(liveTurns, 0);
-    console.log(`Pass ${sample.surface} ${sample.size.width}x${sample.size.height} (${desktop ? 'native consent' : 'paired relay'}): exact delivery, reload, ${sample.mode}, verified link, Next and discard`);
+    console.log(`Pass ${sample.surface} ${sample.size.width}x${sample.size.height} (paired relay): exact delivery, reload, ${sample.mode}, verified link, Next and discard`);
     await context.close();
   }
 
@@ -508,17 +486,12 @@ async function main() {
         const chat = await request(sample.messages, undefined, { ...headers, referer: `${backend}/manager/fixture` });
         assert.equal(chat.headers.get('set-cookie'), null);
         const response = await request(sample.receipts, body, headers);
-        assert.equal(response.status, 200);
-        const received = await response.json() as { message: ManagerMessage };
-        assert.ok(received.message.kind === 'assistant' && received.message.reviewPublishReceipt?.status === 'posting');
-        const { attemptId } = received.message.reviewPublishReceipt;
-        await poll(async () => {
-          const chat = await (await request(sample.messages)).json() as { messages: ManagerMessage[] };
-          return chat.messages.some((item) => item.id === 'none' && item.kind === 'assistant'
-            && item.reviewPublishReceipt?.status === 'failed' && /paired device/.test(item.reviewPublishReceipt.error));
-        });
+        assert.equal(response.status, 409);
+        assert.match((await response.json() as { error: string }).error, /paired device/);
+        const history = await (await request(sample.messages)).json() as { messages: ManagerMessage[] };
+        assert.equal(history.messages.some((item) => item.id === 'none' && item.kind === 'assistant' && item.reviewPublishReceipt !== undefined), false);
         assert.equal(writes.length, priorWrites);
-        assert.equal((await phoneRequest(sample.receipts, { operation: 'retry', attemptId })).status, 200);
+        assert.equal((await phoneRequest(sample.receipts, body)).status, 200);
       } finally {
         process.env.CEZ_REMOTE = '0';
       }
@@ -541,27 +514,22 @@ async function main() {
   const prior = managerStore.message(sample.workspace, 'publish');
   assert.equal(prior?.kind, 'assistant');
   if (prior?.kind !== 'assistant') throw new Error('Review fixture not found');
-  const nativeRefusal = 'native-refusal';
-  managerStore.persistMessage(sample.workspace, assistant(nativeRefusal, 100, prior.ask));
-  const nativeApi = new URL(backend);
-  const localMetadata = { origin: nativeApi.origin, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' };
+  const localRefusal = 'local-refusal';
+  managerStore.persistMessage(sample.workspace, assistant(localRefusal, 100, prior.ask));
+  const localMetadata = { origin: new URL(backend).origin, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' };
   const chatRead = await request(sample.messages, undefined, { ...localMetadata, referer: `${backend}/manager/fixture` });
   assert.equal(chatRead.headers.get('set-cookie'), null);
   const beforeDenial = delivery.length;
-  const denied = await request(sample.receipts.replace(/publish$/, nativeRefusal), {
+  const denied = await request(sample.receipts.replace(/publish$/, localRefusal), {
     operation: 'submit', preview: sample.draft, answer: approveText,
   }, localMetadata);
-  assert.equal(denied.status, 200);
-  const readDenied = async () => {
-    const page = await (await request(sample.messages)).json() as { messages: ManagerMessage[] };
-    const row = page.messages.find((message) => message.id === nativeRefusal);
-    return row?.kind === 'assistant' ? row.reviewPublishReceipt : undefined;
-  };
-  await poll(async () => (await readDenied())?.status === 'failed');
-  const failed = await readDenied();
-  assert.ok(failed?.status === 'failed' && /not confirmed on this computer/.test(failed.error));
+  assert.equal(denied.status, 409);
+  assert.match((await denied.json() as { error: string }).error, /paired device/);
+  const history = await (await request(sample.messages)).json() as { messages: ManagerMessage[] };
+  const unanswered = history.messages.find((message) => message.id === localRefusal);
+  assert.equal(unanswered?.kind === 'assistant' ? unanswered.reviewPublishReceipt : undefined, undefined);
   assert.equal(delivery.length, beforeDenial);
-  console.log('Pass local HTTP caller without native consent: no approval cookie or forge delivery');
+  console.log('Pass unpaired local HTTP caller: inline handoff with no receipt or forge delivery');
 }
 
 try {

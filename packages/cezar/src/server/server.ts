@@ -86,8 +86,7 @@ import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
-import { createReviewApproval } from './review-approval.ts';
-import type { NativeReviewConfirmation } from './review-native-confirmation.ts';
+import { createReviewApproval, reviewApprovalHandoff } from './review-approval.ts';
 import { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget } from './forge/review-publish-task.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
@@ -608,8 +607,6 @@ export interface ServerDeps {
   /** Test seam: the Questions inbox's providers (spec 2026-11-17-questions-inbox); default the real ones. */
   questionProviders?: { task?: QuestionProvider; manager?: QuestionProvider };
   reviewPublishTask?: ReturnType<typeof createReviewPublishTask>;
-  /** Synthetic native review confirmation for isolated fixtures. */
-  confirmNativeReview?: NativeReviewConfirmation;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-overrides.json`. */
   attentionOverrides?: AttentionOverrideStore;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-pr-ends.json`. */
@@ -1984,7 +1981,7 @@ export function createAppParts(deps: ServerDeps) {
     const host = c.req.header('host');
     return Boolean(authorityOfHost(host)) && authorityOfOrigin(url) === authorityOfHost(host)
       || (isLoopbackHostHeader(hostnameOfOrigin(url) ?? '') && isLoopbackHostHeader(hostnameOfHost(host)));
-  }, isHostedMode, deps.confirmNativeReview, deps.confirmNativeReview !== undefined || process.platform === 'darwin');
+  });
 
   app.use('/api/*', async (c, next) => {
     const hostName = hostnameOfHost(c.req.header('host'));
@@ -10141,7 +10138,10 @@ export function createAppParts(deps: ServerDeps) {
         return c.json({ error: 'Open the review in the cockpit to approve it or check its status.' }, 403);
       }
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
-      const result = await reviewReceipts.mutate({ managerId: id, messageId }, c.req.valid('json'), authorize);
+      const input = c.req.valid('json');
+      const handoff = reviewApprovalHandoff(authorize, input);
+      if (handoff) return c.json({ error: handoff }, 409);
+      const result = await reviewReceipts.mutate({ managerId: id, messageId }, input, authorize);
       if ('error' in result) return c.json({ error: result.error }, result.status);
       const body: GoalReviewReceiptResponse = result;
       return c.json(body, 200);
