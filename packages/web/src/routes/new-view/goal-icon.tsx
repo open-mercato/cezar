@@ -107,7 +107,7 @@ export function GoalColorPicker({
         <GoalIcon kind={kind} color={shown} className={className} tone={tone} />
       </PopoverTrigger>
       <PopoverContent align="start" className="w-auto p-2" data-slot="goal-color-picker">
-        <div role="radiogroup" aria-label="Goal color" onKeyDown={moveFocus} className="flex items-center gap-1">
+        <div role="radiogroup" aria-label="Goal color" onKeyDown={moveFocus} className="flex items-center gap-1 pointer-coarse:max-md:grid pointer-coarse:max-md:grid-cols-5">
           {OPTIONS.map((preset, index) => (
             <Swatch
               key={preset ?? 'default'}
@@ -167,7 +167,7 @@ function Swatch({
       tabIndex={tabbable ? 0 : -1}
       onClick={onPick}
       className={cn(
-        'relative inline-flex size-7 items-center pointer-coarse:max-md:size-11 justify-center rounded-md hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'relative inline-flex size-7 shrink-0 items-center pointer-coarse:max-md:size-11 justify-center rounded-md hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         checked && 'bg-muted',
       )}
     >

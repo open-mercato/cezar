@@ -92,8 +92,11 @@ describe('GoalColorPicker', () => {
   it('grows each swatch to a 44px touch target on a phone only', () => {
     renderPicker()
     fireEvent.click(screen.getByRole('button', { name: /Change color/ }))
+    // Nine 44px swatches overflow a 390px phone in one row: five columns there, one row on desktop.
+    expect(screen.getByRole('radiogroup').className).toContain('pointer-coarse:max-md:grid-cols-5')
     for (const swatch of screen.getAllByRole('radio')) {
       expect(swatch.className).toContain('size-7')
+      expect(swatch.className).toContain('shrink-0')
       expect(swatch.className).toContain('pointer-coarse:max-md:size-11')
     }
   })
