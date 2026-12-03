@@ -1,360 +1,311 @@
 import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { AttentionItem, BriefRunsResponse, GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client'
+import { questionKey, type AttentionItem, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { ApiError } from '@/api/client'
 
 const api = vi.hoisted(() => ({
-  goals: { data: undefined as unknown, isError: false, refetch: vi.fn() } as Record<string, unknown>,
-  brief: undefined as BriefRunsResponse | undefined,
+  goals: [] as unknown[],
   attention: [] as AttentionItem[],
-  markSeen: vi.fn(),
-  runJob: vi.fn(),
   createGoal: vi.fn(),
   sendGoalMessage: vi.fn(),
   linkRoutineToGoal: vi.fn(),
   linkTaskToGoal: vi.fn(),
   createWorkspaceTask: vi.fn(),
+  getManagerMessages: vi.fn(),
   getManagers: vi.fn(),
   updateManager: vi.fn(),
   sendManagerMessage: vi.fn(),
 }))
 
 vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: api.attention } }) }))
-vi.mock('@/api/client', async (original) => ({
-  ...await original<typeof import('@/api/client')>(),
-  runManagerJobNow: api.runJob,
-}))
-vi.mock('@/api/goals', () => ({
+vi.mock('@/api/goals', async (original) => ({
+  ...await original<typeof import('@/api/goals')>(),
   createGoal: api.createGoal,
-  getGoalDetail: vi.fn(),
-  goalQueryKeys: {
-    list: (id: string) => ['goals', id],
-    routines: (id: string) => ['routines', id],
-    detail: (id: string, goal: string) => ['goals', id, goal],
-    messages: (id: string, goal: string) => ['goals', id, goal, 'messages'],
-  },
   linkRoutineToGoal: api.linkRoutineToGoal,
   linkTaskToGoal: api.linkTaskToGoal,
   sendGoalMessage: api.sendGoalMessage,
-  useGoals: () => api.goals,
+  useGoals: () => ({ data: { goals: api.goals } }),
 }))
-vi.mock('@/api/managers', () => ({
-  MANAGER_SEND_TIMEOUT_MS: 30_000,
+vi.mock('@/api/managers', async (original) => ({
+  ...await original<typeof import('@/api/managers')>(),
   createWorkspaceTask: api.createWorkspaceTask,
+  getManagerMessages: api.getManagerMessages,
   getManagers: api.getManagers,
   sendManagerMessage: api.sendManagerMessage,
   useManagerChat: () => ({ messages: [], isSuccess: true }),
   useSetManagerActive: () => ({ mutate: vi.fn() }),
   useUpdateManager: (id: string) => useMutation({ mutationFn: (patch: unknown) => api.updateManager(id, patch) }),
 }))
-vi.mock('@/api/new-view-runs', async (original) => ({
-  ...await original<typeof import('@/api/new-view-runs')>(),
-  useBriefRuns: () => ({ data: api.brief }),
+vi.mock('@/api/queries', async (original) => ({
+  ...await original<typeof import('@/api/queries')>(),
+  useProjects: () => ({ data: { projects: [{ id: 'sample', name: 'Sample project' }] } }),
 }))
-vi.mock('@/api/queries', () => ({
-  useProjects: () => ({ data: { projects: [{ id: 'shop', name: 'Shop' }] } }),
-}))
-vi.mock('./seen-at', () => ({ useSeenAt: () => [null, api.markSeen] }))
-vi.mock('./workspace-hint', () => ({ WorkspaceHint: () => null }))
-vi.mock('./new-view-sidebar', () => ({ openClosedWorkspacesSection: vi.fn() }))
+vi.mock('./new-view-shell', () => ({ useNewViewPhone: () => false }))
 
 import { WorkspaceBrief } from './workspace-brief'
 
 const job = (id: string) => ({ id, name: id, prompt: id, everyMinutes: 60, enabled: true })
-const workspace = (over: Partial<ManagerSummary> = {}) =>
-  ({ id: 'ws', name: 'Shop', jobs: [job('old')], connectedProjectIds: ['shop'], projects: 'all', unread: 0, pendingQuestions: 0, ...over }) as unknown as ManagerSummary
-const goal = (over: Partial<GoalSummary>) =>
-  ({ id: 'g', title: 'Goal', status: 'active', taskCount: 0, waitingTaskCount: 0, taskRefs: [], ...over }) as unknown as GoalSummary
+const workspace = { id: 'sample-workspace', name: 'Sample workspace', jobs: [job('old')], connectedProjectIds: ['sample'], unread: 4, pendingQuestions: 0 } as unknown as ManagerSummary
+const goal = (id: string, title: string, fields: Record<string, unknown> = {}) => ({ id, title, status: 'active', taskRefs: [], ...fields })
+const attention = (openCards: { questions: number; approvals: number; messageIds?: string[] }) => ({
+  openCards, pullRequests: [], tasks: [], decisions: [], unread: false,
+})
+const item = (kind: AttentionItem['kind'], key: string, fields: Partial<AttentionItem> = {}): AttentionItem => ({
+  key, kind, title: key, counted: true, since: '2026-01-02T03:04:05.000Z', ...fields,
+})
+const question = (id: string, goalId?: string) => item('question', id, {
+  managerId: workspace.id,
+  questionKey: questionKey({ kind: 'manager', managerId: workspace.id, messageId: id }),
+  ...(goalId ? { goalId } : {}),
+})
 
-function GoalDraftProbe() {
-  const { pathname, search, state } = useLocation()
-  return <output data-slot="goal-draft">{JSON.stringify({ pathname, search, state })}</output>
+function renderBrief() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(<QueryClientProvider client={client}><MemoryRouter><WorkspaceBrief workspace={workspace} /></MemoryRouter></QueryClientProvider>)
 }
 
-function renderBrief(ws = workspace()) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/ws/ws']}>
-        <Routes>
-          <Route path="/ws/ws" element={<WorkspaceBrief workspace={ws} />} />
-          <Route path="/ws/ws/goals/new" element={<GoalDraftProbe />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  )
+const input = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'What do you want done?' })
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
+
+function queue(text: string) {
+  fireEvent.change(input(), { target: { value: text } })
+  fireEvent.click(button('Send'))
 }
 
-/** Say `text`, then pick the preview's kind. */
-async function say(text: string, kind?: 'Goal' | 'Routine' | 'One-off task') {
-  fireEvent.change(screen.getByLabelText('Say what you want'), { target: { value: text } })
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
-  if (kind) fireEvent.click(screen.getByRole('radio', { name: kind }))
+async function send(text: string) {
+  queue(text)
+  await act(() => vi.advanceTimersByTimeAsync(4_000))
 }
-const yes = () => document.querySelector<HTMLButtonElement>('[data-slot="ws-say-yes"]')
-const done = () => document.querySelector('[data-slot="ws-say-done"]')?.textContent ?? ''
+
+const receipt = () => document.querySelector('[data-slot="ws-say-done"]')?.textContent
+const open = () => screen.getByRole('link', { name: 'Open', exact: true }).getAttribute('href')
 
 beforeEach(() => {
-  api.goals = { data: { goals: [] }, isError: false, refetch: vi.fn() }
+  vi.useFakeTimers()
+  api.goals = []
   api.attention = []
-  api.brief = {
-    candidates: [], changes: [], enabledRoutineCount: 0, failedRoutineCount: 0, failedRoutines: [], goalDecisionCount: 0, goalDecisions: [],
-    changeCounts: { landed: 0, routine: 0, done: 0, failed: 0, in_progress: 0, waiting_on_you: 0 },
-  }
-  api.sendManagerMessage.mockResolvedValue({ ok: true, attachments: 0, routing: null })
+  api.sendManagerMessage.mockResolvedValue({ ok: true, routing: null })
 })
 afterEach(() => {
   cleanup()
-  for (const value of Object.values(api)) if (vi.isMockFunction(value)) value.mockReset()
+  localStorage.clear()
+  vi.useRealTimers()
+  vi.resetAllMocks()
 })
 
-describe('the brief’s status lines', () => {
-  it('says the goals did not load instead of "Nothing needs you", with a retry', () => {
-    const refetch = vi.fn()
-    api.goals = { data: undefined, isError: true, refetch }
-    renderBrief()
-    expect(document.querySelector('[data-slot="ws-goals-error"]')).toBeTruthy()
-    expect(screen.queryByText('Nothing needs you.')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-    expect(refetch).toHaveBeenCalledOnce()
-  })
-
-  it('says nothing needs you once the goals loaded empty', () => {
-    renderBrief()
-    expect(screen.getByText('Nothing needs you.')).toBeTruthy()
-  })
-
-  it('links specific pending decisions to their exact targets and keeps settled or foreign items out', () => {
-    const base = { counted: true, since: '2026-12-03T08:00:00.000Z' }
-    api.goals = { data: { goals: [goal({ id: 'release', taskRefs: [{ projectId: 'shop', runId: 'task', linkedAt: base.since }] })] } }
+describe('workspace delegation', () => {
+  it('keeps only the composer when there is no exact open card', () => {
+    api.goals = [goal('paper', 'Paper samples', { attention: {
+      ...attention({ questions: 0, approvals: 0 }),
+      unread: true, pullRequests: [{ projectId: 'sample', number: 2 }],
+      tasks: [{ projectId: 'sample', runId: 'failed', failure: 'failed' }],
+    } })]
     api.attention = [
-      { ...base, key: 'workspace-ask', kind: 'question', title: 'Unpause the workspace?', managerId: 'ws', questionKey: 'm:ws:workspace-ask' },
-      { ...base, key: 'task-ask', kind: 'question', title: 'Use UTC?', projectId: 'shop', runId: 'task' },
-      { ...base, key: 'foreign-ask', kind: 'question', title: 'Wrong workspace?', managerId: 'other' },
-      { ...base, key: 'settled', kind: 'question', title: 'Answered already?', managerId: 'ws', settled: { why: 'quiet', detail: 'Quiet' } },
+      item('review', 'Ready to review'), item('failed', 'Task failed'), item('task', 'Waiting on you'), item('message', 'New message'),
+      { ...question('settled'), settled: { why: 'quiet', detail: 'Quiet' } },
+      item('question', 'Task question', { projectId: 'sample', runId: 'sample-task' }),
+      item('question', 'Other workspace', { managerId: 'other', questionKey: 'm:other:foreign' }),
     ]
-    api.brief!.goalDecisions = [{ goalId: 'release', goalTitle: 'Release', messageId: 'later-ask', title: 'Ship the fallback?', at: base.since }]
-    api.brief!.goalDecisionCount = 1
-    renderBrief()
-    expect(screen.getByRole('link', { name: /Ship the fallback/ }).getAttribute('href')).toBe('/ws/ws/goals/release#decision-later-ask')
-    expect(screen.getByRole('link', { name: /Unpause the workspace/ }).getAttribute('href')).toBe('/w/now?ws=ws#now-decision-workspace-ask')
-    expect(screen.getByRole('link', { name: /Use UTC/ }).getAttribute('href')).toBe('/ws/ws/goals/release/tasks/shop/task#ask')
-    expect(screen.queryByText('Wrong workspace?')).toBeNull()
-    expect(screen.queryByText('Answered already?')).toBeNull()
+    const { container } = renderBrief()
+    expect(input().placeholder).toBe('What do you want done?')
+    expect(container.querySelectorAll('textarea')).toHaveLength(1)
+    expect(container.querySelector('[data-slot="workspace-brief"]')?.textContent).toBe('')
+    expect(screen.queryByRole('link')).toBeNull()
   })
 
-  it('lists specific landed work and routine outcomes, then advances the existing seen cursor', () => {
-    const at = '2026-12-03T08:15:00.000Z'
-    api.brief!.changeCounts = { ...api.brief!.changeCounts, landed: 1, routine: 3 }
-    api.brief!.changes = [
-      { kind: 'task', projectId: 'shop', runId: 'landed', title: 'Improve checkout totals', at, taskState: 'landed', prNumber: 52 },
-      { kind: 'routine', routineId: 'job:nightly', runId: 'latest', goalId: null, name: 'Nightly check', at, outcome: 'done', summary: 'Updated lockfile', destination: { kind: 'none', label: 'Nothing posted' } },
+  it('counts exact cards once across goal and workspace copies and opens a goal that has one', () => {
+    api.goals = [
+      goal('paper', 'Paper samples', { attention: attention({ questions: 1, approvals: 1, messageIds: ['shared', 'approve'] }) }),
+      goal('print', 'Print samples', { attention: attention({ questions: 1, approvals: 0, messageIds: ['shared'] }) }),
     ]
+    api.attention = [question('shared'), question('workspace-only')]
     renderBrief()
-    fireEvent.click(screen.getByRole('button', { name: 'One change landed, routines reported 3 times' }))
-    expect(screen.getByRole('link', { name: /Improve checkout totals/ }).getAttribute('href')).toBe('/w/tasks/shop/landed')
-    expect(screen.getByRole('link', { name: /Nightly check.*Updated lockfile/ }).getAttribute('href')).toBe('/ws/ws/routines?routine=job%3Anightly')
-    expect(screen.getByText('Showing the latest 2 of 4 changes.')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Mark as seen' }))
-    expect(api.markSeen).toHaveBeenCalledExactlyOnceWith(at)
-    expect(screen.queryByText('Improve checkout totals')).toBeNull()
+    const link = screen.getByRole('link', { name: '3 questions waiting · open' })
+    expect(link.getAttribute('href')).toBe('/ws/sample-workspace/goals/paper')
   })
 
-  it('opens a failed run and guards its Rerun while the request is in flight', async () => {
-    const failure = {
-      kind: 'routine', routineId: 'job:old', runId: 'nightly-run', goalId: 'release', name: 'Nightly tests',
-      at: '2026-12-03T04:15:00.000Z', outcome: 'failed', summary: 'Unit tests failed',
-      destination: { kind: 'message', label: 'Posted in release', goalId: 'release', messageId: 'nightly-run' },
-      source: { kind: 'manager-job', managerId: 'ws', jobId: 'old' }, canRerun: true,
-    } as const
-    api.brief!.failedRoutines = [failure]
-    api.brief!.failedRoutineCount = 1
-    let resolve!: (value: { queued: boolean }) => void
-    api.runJob.mockImplementation(() => new Promise((settle) => { resolve = settle }))
+  it('opens the exact workspace card when it is the only one', () => {
+    api.attention = [question('finish')]
     renderBrief()
-    expect(screen.getByText('Unit tests failed')).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Open failed run' }).getAttribute('href')).toBe('/ws/ws/goals/release#message-nightly-run')
-    const rerun = screen.getByRole('button', { name: 'Rerun' })
-    fireEvent.click(rerun)
-    fireEvent.click(rerun)
-    expect(api.runJob).toHaveBeenCalledExactlyOnceWith('ws', 'old')
-    resolve({ queued: true })
-    expect(await screen.findByText('Queued')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '1 question waiting · open' }).getAttribute('href')).toBe('/w/now?ws=sample-workspace#now-decision-finish')
   })
 
-  it('counts the Brief projection’s enabled routines, automations included', () => {
-    api.brief!.enabledRoutineCount = 2
+  it('counts a goal with the counts-only projection and avoids counting the scoped workspace copy', () => {
+    api.goals = [goal('paper', 'Paper samples', { attention: attention({ questions: 1, approvals: 0 }) })]
+    api.attention = [question('shared', 'paper')]
     renderBrief()
-    expect(document.querySelector('[data-slot="ws-set-routines"]')?.textContent).toContain('2')
-  })
-})
-
-describe('the say line’s create flows', () => {
-  it('starts a goal and opens its chat with what was said', async () => {
-    api.createGoal.mockResolvedValue({ goal: { id: 'g1', title: 'Faster checkout' } })
-    api.sendGoalMessage.mockResolvedValue({})
-    renderBrief()
-    await say('make checkout faster', 'Goal')
-    fireEvent.click(yes()!)
-    await waitFor(() => expect(done()).toContain('Started the goal “Faster checkout”'))
-    expect(api.createGoal).toHaveBeenCalledWith('ws', expect.objectContaining({ purpose: 'make checkout faster' }))
-    expect(api.sendGoalMessage).toHaveBeenCalledWith('ws', 'g1', { text: 'make checkout faster', idempotencyKey: expect.any(String) })
+    expect(screen.getByRole('link', { name: '1 question waiting · open' }).getAttribute('href')).toBe('/ws/sample-workspace/goals/paper')
   })
 
-  it('retries the exact first message on the same goal after a failed send', async () => {
-    const text = '  make checkout faster\nkeep guest checkout  '
-    api.createGoal.mockResolvedValue({ goal: { id: 'g1', title: 'Faster checkout' } })
-    api.sendGoalMessage.mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce({})
+  it('undoes a queued send and gives Change back the exact draft before dispatch', async () => {
+    const draft = '  Fix the paper feed\nKeep envelopes aligned  '
     renderBrief()
-    await say(text, 'Goal')
-    fireEvent.click(yes()!)
-    expect((await screen.findByRole('alert')).textContent).toContain('couldn’t confirm delivery')
-    expect(screen.getByText(text, { normalizer: (value) => value }).textContent).toBe(text)
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(done()).toContain('Started the goal “Faster checkout”'))
-    expect(api.createGoal).toHaveBeenCalledTimes(1)
-    expect(api.sendGoalMessage).toHaveBeenCalledTimes(2)
-    expect(api.sendGoalMessage).toHaveBeenNthCalledWith(1, 'ws', 'g1', { text, idempotencyKey: expect.any(String) })
-    expect(api.sendGoalMessage.mock.calls[1]).toEqual(api.sendGoalMessage.mock.calls[0])
+    queue(draft)
+    expect(screen.getByText('Sending shortly…')).toBeTruthy()
+    expect(receipt()).toBeUndefined()
+    fireEvent.click(button('Undo'))
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    expect(api.sendManagerMessage).not.toHaveBeenCalled()
+    expect(input().value).toBe(draft)
+    fireEvent.click(button('Send'))
+    fireEvent.click(button('Change'))
+    expect(document.activeElement).toBe(input())
+    expect(input().value).toBe(draft)
+    api.sendManagerMessage.mockResolvedValue({ routing: {
+      kind: 'assistant', text: 'Passed to “Paper samples”.', routedGoal: { workspaceId: workspace.id, goalId: 'paper' },
+    } })
+    await send('For Paper samples, check the guides')
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'For Paper samples, check the guides', undefined, undefined, { routeOnly: true })
+    expect(receipt()).toContain('Added to Paper samples')
+    expect(open()).toBe('/ws/sample-workspace/goals/paper')
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 
-  it('a routine needs a second press, and keeps a job added since this render', async () => {
-    api.getManagers.mockResolvedValue({ managers: [{ id: 'ws', jobs: [job('old'), job('added-meanwhile')] }] })
-    api.updateManager.mockResolvedValue({ jobs: [job('old'), job('added-meanwhile'), job('new')] })
-    api.createGoal.mockResolvedValue({ goal: { id: 'g2', title: 'Check deps' } })
-    api.linkRoutineToGoal.mockResolvedValue({})
+  it('cancels the timer on departure and restores the draft on return', async () => {
+    const { unmount } = renderBrief()
+    queue('Fix the paper feed')
+    unmount()
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    expect(api.sendManagerMessage).not.toHaveBeenCalled()
     renderBrief()
-    await say('check deps every day', 'Routine')
-    fireEvent.click(yes()!)
-    expect(api.updateManager).not.toHaveBeenCalled()
-    fireEvent.click(yes()!)
-    await waitFor(() => expect(done()).toContain('Started the recurring goal'))
-    const sent = api.updateManager.mock.calls[0]![1] as { jobs: Array<{ id?: string }> }
-    expect(sent.jobs.map((entry) => entry.id)).toEqual(['old', 'added-meanwhile', undefined])
-    expect(api.linkRoutineToGoal).toHaveBeenCalledWith('ws', 'g2', { kind: 'manager-job', jobId: 'new' })
+    expect(input().value).toBe('Fix the paper feed')
   })
 
-  it('adds a routine to a goal it fits instead of starting one', async () => {
-    api.goals = { data: { goals: [goal({ id: 'deps', title: 'Dependency health' })] }, isError: false, refetch: vi.fn() }
-    api.getManagers.mockResolvedValue({ managers: [{ id: 'ws', jobs: [job('old')] }] })
-    api.updateManager.mockResolvedValue({ jobs: [job('old'), job('new')] })
-    api.linkRoutineToGoal.mockResolvedValue({})
-    renderBrief()
-    await say('check dependency health every day', 'Routine')
-    fireEvent.click(yes()!)
-    fireEvent.click(yes()!)
-    await waitFor(() => expect(done()).toContain('to “Dependency health”'))
-    expect(api.createGoal).not.toHaveBeenCalled()
-    expect(api.linkRoutineToGoal).toHaveBeenCalledWith('ws', 'deps', { kind: 'manager-job', jobId: 'new' })
-  })
-
-  it('passes the current goal draft through history state without exposing it in the URL', () => {
-    const text = '  Keep checkout ready\nKeep the “raw” & original text  '
-    renderBrief()
-    fireEvent.change(screen.getByLabelText('Say what you want'), { target: { value: text } })
-    fireEvent.click(screen.getByRole('link', { name: 'New goal page' }))
-    expect(JSON.parse(screen.getByRole('status').textContent!)).toEqual({
-      pathname: '/ws/ws/goals/new', search: '', state: { goalDraft: { title: expect.stringMatching(/^Keep checkout ready/), kind: 'ongoing', purpose: text } },
-    })
-  })
-
-  it('opens the routed task directly without a one-off preview', async () => {
-    api.sendManagerMessage.mockResolvedValueOnce({ routing: {
-      kind: 'assistant',
-      text: 'Sent to Repair checkout in Safer checkout\n\n[[task:shop/run-12]]',
-      sourceTasks: [{ projectId: 'shop', runId: 'run-12' }],
-      routedGoal: { workspaceId: 'owner-ws', goalId: 'safer-checkout' },
+  it('opens the delivered task in its actual workspace and goal', async () => {
+    api.sendManagerMessage.mockResolvedValue({ routing: {
+      kind: 'assistant', text: 'Sent to Repair the rollers in Paper samples\n\n[[task:sample/run-12]]',
+      sourceTasks: [{ projectId: 'sample', runId: 'run-12' }],
+      routedGoal: { workspaceId: 'other-workspace', goalId: 'paper' },
     } })
     renderBrief()
-    await say('fix conflict in 2641')
-    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('ws', 'fix conflict in 2641', undefined, undefined, { routeOnly: true })
-    expect(done()).toContain('Sent to Repair checkout in Safer checkout')
-    expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/ws/owner-ws/goals/safer-checkout/tasks/shop/run-12')
-    expect(yes()).toBeNull()
+    await send('Fix conflict in 12')
+    expect(open()).toBe('/ws/other-workspace/goals/paper/tasks/sample/run-12')
+    expect(receipt()).toContain('Sent to Repair the rollers in Paper samples')
     expect(api.createWorkspaceTask).not.toHaveBeenCalled()
   })
 
-  it('sends an ownerless PR choice back to the routing card', async () => {
+  it('uses the existing routing choice for ambiguous work', async () => {
     api.sendManagerMessage.mockResolvedValueOnce({ routing: {
-      id: 'routing-card',
-      kind: 'assistant',
-      text: 'PR #2641 has no owning task. Start new work in a goal?',
+      id: 'route-card', kind: 'assistant', text: 'Which goal?',
       ask: { questions: [{
-        header: 'Work',
-        question: 'PR #2641 has no owning task. Start new work in a goal?',
-        options: [{ label: '1. Start in Safer checkout' }, { label: 'Leave it' }],
+        header: 'Work', question: 'Where should this go?',
+        options: [{ label: 'Start in Paper samples' }, { label: 'Leave it' }],
       }] },
     } }).mockResolvedValueOnce({ routing: {
-      kind: 'assistant',
-      text: 'Started a quick task in Safer checkout',
-      sourceTasks: [{ projectId: 'shop', runId: 'run-12' }],
+      kind: 'assistant', text: 'Started a quick task in Paper samples',
+      sourceTasks: [{ projectId: 'sample', runId: 'run-12' }],
     } })
     renderBrief()
-    await say('fix conflict in 2641')
-    expect(api.sendManagerMessage).toHaveBeenCalledOnce()
-    fireEvent.click(screen.getByRole('button', { name: '1. Start in Safer checkout' }))
-    await waitFor(() => expect(done()).toContain('Started a quick task in Safer checkout'))
-    expect(api.sendManagerMessage).toHaveBeenLastCalledWith('ws', 'Work: 1. Start in Safer checkout', undefined, 'routing-card')
+    await send('Fix conflict in 12')
+    expect(receipt()).toBeUndefined()
     expect(api.createWorkspaceTask).not.toHaveBeenCalled()
+    await act(() => fireEvent.click(button('Start in Paper samples')))
+    expect(api.sendManagerMessage).toHaveBeenLastCalledWith(workspace.id, 'Work: Start in Paper samples', undefined, 'route-card')
+    expect(open()).toBe('/w/tasks/sample/run-12')
   })
 
-  it('starts a workspace task and files it under Quick tasks', async () => {
-    api.createWorkspaceTask.mockResolvedValue({ runId: 'r1' })
-    api.createGoal.mockResolvedValue({ goal: { id: 'quick', title: 'Quick tasks' } })
-    api.linkTaskToGoal.mockResolvedValue({})
+  it('sends changes to running work through the existing proposal flow', async () => {
     renderBrief()
-    await say('bump the lockfile', 'One-off task')
-    fireEvent.click(yes()!)
-    await waitFor(() => expect(done()).toContain('filed under Quick tasks'))
-    expect(api.createWorkspaceTask).toHaveBeenCalledWith('ws', { projectId: 'shop', workflow: 'quick-task', task: 'bump the lockfile' })
-    expect(api.linkTaskToGoal).toHaveBeenCalledWith('ws', 'quick', { projectId: 'shop', runId: 'r1' })
-  })
-
-  it('reuses an open Quick tasks goal', async () => {
-    api.goals = { data: { goals: [goal({ id: 'quick', title: 'Quick tasks' })] }, isError: false, refetch: vi.fn() }
-    api.createWorkspaceTask.mockResolvedValue({ runId: 'r1' })
-    api.linkTaskToGoal.mockResolvedValue({})
-    renderBrief()
-    await say('bump the lockfile', 'One-off task')
-    fireEvent.click(yes()!)
-    await waitFor(() => expect(done()).toContain('filed under Quick tasks'))
+    await send('Close the paper samples goal')
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'Close the paper samples goal', undefined, undefined, { propose: true })
     expect(api.createGoal).not.toHaveBeenCalled()
+    expect(open()).toBe('/ws/sample-workspace/chat')
   })
 
-  it('says a started task could not be filed, and offers no retry that would start a second one', async () => {
-    api.createWorkspaceTask.mockResolvedValue({ runId: 'r1' })
-    api.createGoal.mockRejectedValue(new Error('goals down'))
+  it('automatically creates a new goal and retries its exact first message on the same goal', async () => {
+    const draft = '  Make the trays easier to reload\nPreserve the guide marks  '
+    api.createGoal.mockResolvedValue({ goal: { id: 'trays', title: 'Easier tray loading' } })
+    api.sendGoalMessage.mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce({})
     renderBrief()
-    await say('bump the lockfile', 'One-off task')
-    fireEvent.click(yes()!)
-    await waitFor(() => expect(done()).toContain('It could not be filed under Quick tasks.'))
-    expect(yes()).toBeNull()
-    expect(api.createWorkspaceTask).toHaveBeenCalledOnce()
+    await send(draft)
+    expect(screen.getByRole('alert').textContent).toContain('couldn’t confirm delivery')
+    expect(receipt()).toBeUndefined()
+    await act(() => fireEvent.click(button('Retry')))
+    expect(receipt()).toContain('New goal: Easier tray loading')
+    expect(open()).toBe('/ws/sample-workspace/goals/trays')
+    expect(api.createGoal).toHaveBeenCalledOnce()
+    expect(api.sendGoalMessage).toHaveBeenCalledTimes(2)
+    expect(api.sendGoalMessage.mock.calls[0]).toEqual([workspace.id, 'trays', { text: draft, idempotencyKey: expect.any(String) }])
+    expect(api.sendGoalMessage.mock.calls[1]).toEqual(api.sendGoalMessage.mock.calls[0])
+    expect(input().value).toBe('')
   })
 
-  it('does not start a task twice while the first press is in flight', async () => {
-    let resolve!: (value: { runId: string }) => void
-    api.createWorkspaceTask.mockReturnValue(new Promise((settle) => { resolve = settle }))
-    api.createGoal.mockResolvedValue({ goal: { id: 'quick', title: 'Quick tasks' } })
+  it('files the automatic quick task under its existing goal and blocks overlapping sends', async () => {
+    let finish!: (value: { runId: string }) => void
+    api.createWorkspaceTask.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    api.goals = [goal('quick', 'Quick tasks')]
     api.linkTaskToGoal.mockResolvedValue({})
     renderBrief()
-    await say('bump the lockfile', 'One-off task')
-    fireEvent.click(yes()!)
-    await waitFor(() => expect(yes()!.disabled).toBe(true))
-    fireEvent.click(yes()!)
-    resolve({ runId: 'r1' })
-    await waitFor(() => expect(done()).toContain('filed under Quick tasks'))
+    await send('Bump the fixture lockfile')
+    expect(button('Send').disabled).toBe(true)
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    await act(() => finish({ runId: 'fixture-task' }))
+    expect(api.createWorkspaceTask).toHaveBeenCalledExactlyOnceWith(workspace.id, { projectId: 'sample', workflow: 'quick-task', task: 'Bump the fixture lockfile' })
+    expect(api.createGoal).not.toHaveBeenCalled()
+    expect(api.linkTaskToGoal).toHaveBeenCalledExactlyOnceWith(workspace.id, 'quick', { projectId: 'sample', runId: 'fixture-task' })
+    expect(open()).toBe('/ws/sample-workspace/goals/quick/tasks/sample/fixture-task')
+  })
+
+  it('uses the queue status in the task receipt', async () => {
+    api.goals = [goal('quick', 'Quick tasks')]
+    api.linkTaskToGoal.mockResolvedValue({})
+    api.createWorkspaceTask.mockResolvedValue({ runId: 'fixture-task', agent: { queuedUntil: '2026-01-03T00:00:00.000Z' } })
+    renderBrief()
+    await send('Bump the fixture lockfile')
+    expect(receipt()).toContain('Queued task: Bump the fixture lockfile')
+    expect(open()).toBe('/ws/sample-workspace/goals/quick/tasks/sample/fixture-task')
+  })
+
+  it('links an actual task even when filing it fails', async () => {
+    api.createWorkspaceTask.mockResolvedValue({ runId: 'fixture-task' })
+    api.createGoal.mockRejectedValue(new Error('Could not create goal'))
+    renderBrief()
+    await send('Bump the fixture lockfile')
+    expect(receipt()).toContain('Could not file it under Quick tasks.')
+    expect(open()).toBe('/w/tasks/sample/fixture-task')
     expect(api.createWorkspaceTask).toHaveBeenCalledOnce()
   })
 
-  it('a failure before anything started keeps the preview for a retry', async () => {
-    api.createWorkspaceTask.mockRejectedValue(new Error('no slot'))
+  it('keeps the original draft and permits a retry after an explicit rejection', async () => {
+    api.createWorkspaceTask.mockRejectedValue(new ApiError(409, 'No slot available'))
     renderBrief()
-    await say('bump the lockfile', 'One-off task')
-    fireEvent.click(yes()!)
-    await waitFor(() => expect(yes()!.disabled).toBe(false))
-    expect(done()).toBe('')
+    await send('  Bump the fixture lockfile  ')
+    expect(screen.getByRole('alert').textContent).toContain('No slot available')
+    expect(input().value).toBe('  Bump the fixture lockfile  ')
+    expect(button('Send').disabled).toBe(false)
+    expect(receipt()).toBeUndefined()
+  })
+
+  it('does not retry the same draft when the task start is unconfirmed', async () => {
+    api.createWorkspaceTask.mockRejectedValue(new ApiError(0, 'Connection dropped'))
+    renderBrief()
+    await send('Bump the fixture lockfile')
+    expect(screen.getByRole('alert').textContent).toContain('Could not confirm whether work started')
+    expect(input().value).toBe('Bump the fixture lockfile')
+    expect(button('Send').disabled).toBe(true)
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    expect(api.createWorkspaceTask).toHaveBeenCalledOnce()
+  })
+
+  it('waits for explicit routine approval and preserves current jobs and the fitting goal', async () => {
+    api.goals = [goal('paper', 'Paper samples')]
+    api.getManagers.mockResolvedValue({ managers: [{ id: workspace.id, jobs: [job('old'), job('added-meanwhile')] }] })
+    api.updateManager.mockResolvedValue({ jobs: [job('old'), job('added-meanwhile'), job('new')] })
+    api.linkRoutineToGoal.mockResolvedValue({})
+    renderBrief()
+    await send('Check paper samples every day')
+    expect(api.updateManager).not.toHaveBeenCalled()
+    expect(receipt()).toBeUndefined()
+    fireEvent.click(button('Enable routine'))
+    expect(api.updateManager).not.toHaveBeenCalled()
+    await act(() => fireEvent.click(button('Confirm and enable')))
+    expect(receipt()).toContain('Enabled Check paper samples in Paper samples')
+    expect(api.createGoal).not.toHaveBeenCalled()
+    expect(api.linkRoutineToGoal).toHaveBeenCalledWith(workspace.id, 'paper', { kind: 'manager-job', jobId: 'new' })
+    expect(api.updateManager.mock.calls[0]?.[1].jobs.map((entry: { id?: string }) => entry.id)).toEqual(['old', 'added-meanwhile', undefined])
   })
 })

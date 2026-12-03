@@ -1,16 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { askReplyText, changesSentence } from './workspace-brief'
-
-const counts = { landed: 0, routine: 0, done: 0, waiting_on_you: 0, failed: 0, in_progress: 0 }
-
-describe('changesSentence', () => {
-  it('counts each state in words, in a fixed order', () => {
-    expect(changesSentence({ ...counts, done: 2, waiting_on_you: 1, failed: 1 })).toBe('Two tasks finished, one ready for you, one failed')
-    expect(changesSentence({ ...counts, in_progress: 1 })).toBe('One in progress')
-    expect(changesSentence({ ...counts, landed: 2, routine: 1 })).toBe('Two changes landed, routines reported once')
-  })
-})
+import { askReplyText } from './workspace-brief'
 
 describe('askReplyText', () => {
   const chat = [

@@ -4,7 +4,6 @@ import { Link, Navigate, Route, Routes, useLocation, useParams, useSearchParams 
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { managerRowPreview } from '@/lib/managers'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
@@ -17,7 +16,6 @@ import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shel
 import { useWorkspaces } from './new-view-sidebar'
 import { PhoneMore } from './phone-more'
 import { PhoneWorkspaces } from './phone-workspaces'
-import { ReferenceText } from './reference-text'
 import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
@@ -175,8 +173,6 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
     return (
       <NewViewPage
         title={workspace.name}
-        subtitle={<ReferenceText text={managerRowPreview(workspace)} projectIds={workspace.connectedProjectIds ?? workspace.projects} about={workspace.name} />}
-        // The prototype's phone Brief header has no avatar: back, name and purpose, settings.
         leading={phone ? undefined : <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-[30px]" sizes="30px" />}
         actions={(
           <>
