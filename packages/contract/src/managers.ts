@@ -492,6 +492,7 @@ export type ManagerCommand = z.infer<typeof managerCommandSchema>;
 
 /** Same shape as goals.ts `goalIdSchema`; goals.ts imports this file, so it cannot be imported here. */
 const splitGoalId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+export const goalCompletionEvidenceSchema = z.string().trim().min(1).max(2000);
 
 /** What a manager may only PROPOSE: the user approves it in the chat, the server then does it. */
 export const managerActionRequestSchema = z.discriminatedUnion('type', [
@@ -575,6 +576,12 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** Stamped on approval: the task and the goal it started in `workspaceId`. */
     runId: boundedId.optional(),
     resultGoalId: splitGoalId.optional(),
+  }),
+  /** Stored in the goal's own chat. Only the goal's decision route can act on it. */
+  z.object({
+    type: z.literal('complete-goal'),
+    goalTitle: z.string().max(160),
+    evidence: goalCompletionEvidenceSchema,
   }),
   /**
    * The workspace chat's proposal (WORKSPACE-CHAT.md, #uc=wc-chat, wcj-bug, wcj-idea, wcj-drop, wcj-shipped, wcj-follow, wcj-log, wcj-multi, wcj-move, route, handoff):

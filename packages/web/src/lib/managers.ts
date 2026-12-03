@@ -149,6 +149,7 @@ export function actionTitle(action: ManagerActionRequest): string {
     case 'split': return `Move “${action.title}” out of ${action.goalTitle ?? 'its goal'}`
     case 'goal-proposal': return goalProposalQuestion(action)
     case 'handoff': return handoffQuestion(action)
+    case 'complete-goal': return `“${action.goalTitle}” looks reached. Mark it as done?`
   }
 }
 

@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import type {
   addGoalChecklistItemInputSchema,
   createGoalInputSchema,
+  decideGoalCompletionInputSchema,
   goalChecklistItemResponseSchema,
   goalDetailResponseSchema,
   goalLifecycleResponseSchema,
@@ -22,6 +23,8 @@ import type {
   mergeGoalResponseSchema,
   moveGoalInputSchema,
   moveGoalResponseSchema,
+  proposeGoalCompletionInputSchema,
+  proposeGoalCompletionResponseSchema,
   putManagerMemoryInputSchema,
   reorderGoalChecklistInputSchema,
   resumeGoalInputSchema,
@@ -44,6 +47,8 @@ describe('src/contract/goals.ts and routines.ts match the goals & routines route
   type OneManager = (typeof client.api.v1.workspace.managers)[':id'];
   type Goals = OneManager['goals'];
   type OneGoal = Goals[':goalId'];
+  type Completions = OneGoal['completion-proposals'];
+  type CompletionDecision = Completions[':actionId']['decision']['$post'];
   type Ok = z.infer<typeof managerOkResponseSchema>;
   type Body<R extends { json: unknown }> = R['json'];
 
@@ -54,6 +59,8 @@ describe('src/contract/goals.ts and routines.ts match the goals & routines route
     Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['$patch'], 200>>>,
     Assert<Mutual<Ok, InferResponseType<OneGoal['$delete'], 200>>>,
     Assert<Mutual<z.infer<typeof goalLifecycleResponseSchema>, InferResponseType<OneGoal['done']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof proposeGoalCompletionResponseSchema>, InferResponseType<Completions['$post'], 201>>>,
+    Assert<Mutual<Ok, InferResponseType<CompletionDecision, 200>>>,
     Assert<Mutual<z.infer<typeof mergeGoalResponseSchema>, InferResponseType<OneGoal['merge']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof moveGoalResponseSchema>, InferResponseType<OneGoal['move']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof undoMoveGoalResponseSchema>, InferResponseType<Goals['undo-move']['$post'], 200>>>,
@@ -77,6 +84,8 @@ describe('src/contract/goals.ts and routines.ts match the goals & routines route
 
     Assert<Mutual<z.input<typeof createGoalInputSchema>, Body<InferRequestType<Goals['$post']>>>>,
     Assert<Mutual<z.input<typeof updateGoalInputSchema>, Body<InferRequestType<OneGoal['$patch']>>>>,
+    Assert<Mutual<z.input<typeof proposeGoalCompletionInputSchema>, Body<InferRequestType<Completions['$post']>>>>,
+    Assert<Mutual<z.input<typeof decideGoalCompletionInputSchema>, Body<InferRequestType<CompletionDecision>>>>,
     Assert<Mutual<z.input<typeof mergeGoalInputSchema>, Body<InferRequestType<OneGoal['merge']['$post']>>>>,
     Assert<Mutual<z.input<typeof moveGoalInputSchema>, Body<InferRequestType<OneGoal['move']['$post']>>>>,
     Assert<Mutual<z.input<typeof undoMoveGoalInputSchema>, Body<InferRequestType<Goals['undo-move']['$post']>>>>,

@@ -26,7 +26,7 @@ import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import type { AttachmentEntry, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { AttachmentEntry, DecideGoalCompletionInput, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { backLabel, goalPath, goalTaskPath, NEW_VIEW_HOME, type TaskFrom } from '../paths'
@@ -35,6 +35,7 @@ import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
 import {
   undoMoveGoal,
+  useGoalCompletionDecision,
   useGoalDecide,
   useGoalDetail,
   useGoalList,
@@ -58,7 +59,8 @@ import { AskedLine, GoalReplyLine } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
 import { GoalChecklistSection } from './goal-checklist-section'
 import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask, useGoalTasks } from './goal-tasks'
-import { GoalWhatsLeftControl } from './goal-whats-left'
+import { deriveWhatsLeftItems, GoalWhatsLeftControl } from './goal-whats-left'
+import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 
@@ -192,6 +194,7 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
             return <AskedLine key={message.id} decision={decision} held={held} />
           }
           if (isMergeDecision(message)) return <MergeLine key={message.id} decision={message} task={taskOfMerge(tasks, message)} settingsHref={settingsHref} />
+          if (isGoalCompletion(message)) return <GoalCompletionHistory key={message.id} message={message} />
           // An unanswered question removed from the stack is already superseded. Its old
           // stream row must never reopen it with the workspace manager's delivery callback.
           const superseded = message.kind === 'assistant' && !!message.ask && message.askAnswer === undefined && !message.askClosed
@@ -289,6 +292,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const answerSplit = useGoalSplitAnswer(manager.id, goalId)
   const decide = useGoalDecide(manager.id, goalId)
   const markDone = useMarkGoalDone(manager.id, goalId)
+  const completion = useGoalCompletionDecision(manager.id, goalId)
   const updateGoal = useUpdateGoal(manager.id, goalId)
   const mergeGoal = useMergeGoal(manager.id, goalId)
   const moveTask = useMoveGoalTask(manager.id)
@@ -493,6 +497,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const openMerge = decisions.find(isMergeDecision)
   const mergeLinks = new Map(decisions.filter(isMergeDecision).flatMap((merge) =>
     merge.action.type === 'merge-pr' ? [[`${merge.action.projectId}#${merge.action.number}`, decisionHref(manager.id, goalId, merge.id)] as const] : []))
+  const completionOpenItems = replying && isGoalCompletion(replying) && goal.kind !== 'ongoing'
+    ? deriveWhatsLeftItems(goal, tasks, mergeLinks, scope, taskView.prStatuses).filter((item) => !item.done).map((item) => item.title)
+    : []
   const checklistProps = { manager, goal, view: taskView, mergeLinks, scope }
   const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = []) => {
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
@@ -716,6 +723,13 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   onAnswerAsk={answerAsk}
                   onSkipAsk={shown.length > 1 ? async () => cursor.next() : undefined}
                   onSend={(text) => sendToGoal(text, replying)}
+                  {...(isGoalCompletion(replying) ? {
+                    completion: {
+                      openItems: completionOpenItems,
+                      busy: completion.isPending || markDone.isPending,
+                      decide: (input: DecideGoalCompletionInput) => completion.mutateAsync({ actionId: replying.id, input }),
+                    },
+                  } : {})}
                 />
               ) : (
                 <GoalReplyBox

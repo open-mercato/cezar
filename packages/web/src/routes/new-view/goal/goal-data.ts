@@ -4,13 +4,14 @@
  */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
-import type { GoalResponse, ManagerMessagesResponse, ManagerSplitChoice, ReorderGoalChecklistInput, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
+import type { DecideGoalCompletionInput, GoalResponse, ManagerMessagesResponse, ManagerSplitChoice, ReorderGoalChecklistInput, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
 
 import { decideManagerAction, managerKeys } from '@/api/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 
 import {
   addGoalChecklistItem,
+  decideGoalCompletion,
   goalQueryKeys,
   linkTaskToGoal,
   markGoalDone,
@@ -118,6 +119,19 @@ export function useReorderGoalChecklist(managerId: string, goalId: string) {
 export function useMarkGoalDone(managerId: string, goalId: string) {
   return useGoalWrite<readonly string[] | undefined>(managerId, goalId, (openChecklistItems) =>
     markGoalDone(managerId, goalId, openChecklistItems))
+}
+
+export function useGoalCompletionDecision(managerId: string, goalId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ actionId, input }: { actionId: string; input: DecideGoalCompletionInput }) =>
+      decideGoalCompletion(managerId, goalId, actionId, input),
+    onSettled: () => Promise.all([
+      client.invalidateQueries({ queryKey: goalQueryKeys.messages(managerId, goalId), exact: true }),
+      client.invalidateQueries({ queryKey: goalQueryKeys.detail(managerId, goalId), exact: true }),
+      client.invalidateQueries({ queryKey: goalQueryKeys.list(managerId), exact: true }),
+    ]),
+  })
 }
 
 export function useUpdateGoal(managerId: string, goalId: string) {

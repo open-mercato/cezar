@@ -11,6 +11,7 @@ import {
   type GoalChecklistItemResponse,
   type GoalChecklistUserItem,
   type GoalDetailResponse,
+  type DecideGoalCompletionInput,
   type GoalLifecycleResponse,
   type GoalListResponse,
   type GoalMessageResponse,
@@ -156,6 +157,16 @@ export async function markGoalDone(
       json: openChecklistItems && openChecklistItems.length > 0 ? { openChecklistItems: [...openChecklistItems] } : {},
     }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/done`),
+  )
+}
+
+export async function decideGoalCompletion(managerId: string, goalId: string, actionId: string, input: DecideGoalCompletionInput) {
+  return unwrap(
+    await managers()[':id'].goals[':goalId']['completion-proposals'][':actionId'].decision.$post({
+      param: { ...goalParam(managerId, goalId), actionId },
+      json: input,
+    }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/completion-proposals/${encodeURIComponent(actionId)}/decision`),
   )
 }
 

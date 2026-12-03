@@ -12,12 +12,14 @@ import {
   type TaskGoalItemsResponse,
   completeGoalInputSchema,
   createGoalInputSchema,
+  decideGoalCompletionInputSchema,
   goalChecklistFinalRole,
   goalChecklistItemParamSchema,
   goalChecklistOutcome,
   updateGoalChecklistItemInputSchema,
   type GoalChecklistItemResponse,
   goalMemoryParamSchema,
+  goalCompletionDecisionParamSchema,
   goalParamSchema,
   goalReviewReceiptParamSchema,
   goalReviewReceiptInputSchema,
@@ -31,6 +33,8 @@ import {
   managerMessagesQuerySchema,
   mergeGoalInputSchema,
   moveGoalInputSchema,
+  proposeGoalCompletionInputSchema,
+  type ProposeGoalCompletionResponse,
   putManagerMemoryInputSchema,
   reorderGoalChecklistInputSchema,
   resumeGoalInputSchema,
@@ -83,6 +87,8 @@ export interface GoalsRoutesDeps {
   /** Pause or enable a linked project automation; returns true if its state actually changed. */
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
+  proposeGoalCompletion?: ManagerEngine['proposeGoalCompletion'];
+  settleGoalCompletion?: ManagerEngine['settleGoalCompletion'];
   /** Blind publish cards in a goal's thread take the drafts their task already stored (#2616). */
   withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
   reviewReceipts?: ReturnType<typeof createReviewPublishReceipts>;
@@ -255,6 +261,38 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     return goal ? resumePausedRoutines(deps, manager, goal, iso()) : [];
   }
 
+  const completionInFlight = new Set<string>();
+
+  async function completeGoal(manager: Manager, goal: Goal, openChecklistItems?: string[], actionId?: string): Promise<{ goal: Goal; pausedRoutineIds: string[] } | ManagerRefusal> {
+    const key = `${manager.id}/${goal.id}`;
+    if (completionInFlight.has(key)) return { error: 'This goal’s completion is already being decided.', status: 409 };
+    completionInFlight.add(key);
+    try {
+      const pausedRoutineIds = await pauseLinkedRoutines(manager, goal.id);
+      const at = iso();
+      const updated = deps.goalsStore.setLifecycle(manager.id, goal.id, 'done', at, {
+        markPausedRoutineIds: new Set(pausedRoutineIds),
+      });
+      if (!updated) return { ...GOAL_NOT_FOUND, status: 404 };
+      if (openChecklistItems?.length) {
+        deps.goalsStore.appendQuietNote(
+          manager.id,
+          goal.id,
+          `Marked done with ${openChecklistItems.length} ${openChecklistItems.length === 1 ? 'item' : 'items'} still open: ${openChecklistItems.join('; ')}.`,
+          at,
+        );
+      }
+      const pending = deps.goalsStore.pendingCompletion(manager.id, goal.id);
+      if (pending) {
+        const approved = pending.id === actionId;
+        deps.settleGoalCompletion?.(manager.id, goal.id, pending, approved ? 'done' : 'dismissed', approved ? 'Marked done' : 'Already marked done');
+      }
+      return { goal: updated, pausedRoutineIds };
+    } finally {
+      completionInFlight.delete(key);
+    }
+  }
+
   /** The workspace goal a run's dispatch root, or the run itself, is filed under. */
   async function goalOfRun(projectId: string, runId: string): Promise<
     | { error: string; status: 404 }
@@ -412,31 +450,73 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     })
     .post('/workspace/managers/:id/goals/:goalId/done', paramZodValidator(goalParamSchema), jsonZodValidator(completeGoalInputSchema, { absent: ({}) }), async (c) => {
       const { id, goalId } = c.req.valid('param');
+      // The internal workspace-action call is made after approval and carries no turn token.
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined) return c.json({ error: 'Only the user can mark a goal done.' }, 403);
       const manager = deps.managerStore.get(id);
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-      if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+      const goal = deps.goalsStore.get(id, goalId);
+      if (!goal) return c.json(GOAL_NOT_FOUND, 404);
       const { openChecklistItems } = c.req.valid('json');
-      const pausedRoutineIds = await pauseLinkedRoutines(manager, goalId);
-      const at = iso();
-      const updated = deps.goalsStore.setLifecycle(id, goalId, 'done', at, {
-        markPausedRoutineIds: new Set(pausedRoutineIds),
-      });
-      if (!updated) return c.json(GOAL_NOT_FOUND, 404);
-      if (openChecklistItems && openChecklistItems.length > 0) {
-        deps.goalsStore.appendQuietNote(
-          id,
-          goalId,
-          `Marked done with ${openChecklistItems.length} ${openChecklistItems.length === 1 ? 'item' : 'items'} still open: ${openChecklistItems.join('; ')}.`,
-          at,
-        );
-      }
-      const sources = await deps.projectSources(manager);
-      const body: GoalLifecycleResponse = {
-        goal: summarize(manager, updated, sources),
-        pausedRoutineIds,
-      };
+      const result = await completeGoal(manager, goal, openChecklistItems);
+      if ('error' in result) return c.json({ error: result.error }, result.status);
+      const body: GoalLifecycleResponse = { ...result, goal: summarize(manager, result.goal, await deps.projectSources(manager)) };
       return c.json(body);
     })
+    .post(
+      '/workspace/managers/:id/goals/:goalId/completion-proposals',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(proposeGoalCompletionInputSchema),
+      (c) => {
+        const { id, goalId } = c.req.valid('param');
+        const result: ProposeGoalCompletionResponse | ManagerRefusal = deps.proposeGoalCompletion?.(
+          id, goalId, c.req.valid('json').evidence, c.req.header(MANAGER_TURN_TOKEN_HEADER),
+        ) ?? { error: 'Goal completion proposals are unavailable.', status: 409 };
+        return 'error' in result ? c.json({ error: result.error }, result.status) : c.json(result, 201);
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/completion-proposals/:actionId/decision',
+      paramZodValidator(goalCompletionDecisionParamSchema),
+      jsonZodValidator(decideGoalCompletionInputSchema),
+      async (c) => {
+        const { id, goalId, actionId } = c.req.valid('param');
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+          return c.json({ error: 'Only the user can decide goal completion.' }, 403);
+        }
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const goal = deps.goalsStore.get(id, goalId);
+        if (!goal) return c.json(GOAL_NOT_FOUND, 404);
+        if (!deps.settleGoalCompletion) return c.json({ error: 'Goal completion proposals are unavailable.' }, 409);
+        const proposal = deps.goalsStore.message(id, goalId, actionId);
+        if (proposal?.kind !== 'action' || proposal.action.type !== 'complete-goal') {
+          return c.json({ error: 'Completion proposal not found.' }, 404);
+        }
+        const key = `${id}/${goalId}`;
+        if (proposal.status !== 'pending' || goal.status === 'done' || completionInFlight.has(key)) {
+          return c.json({ error: 'This goal’s completion proposal is no longer waiting for a decision.' }, 409);
+        }
+        const input = c.req.valid('json');
+        if (input.decision === 'approve') {
+          const result = await completeGoal(manager, goal, input.openChecklistItems, actionId);
+          if ('error' in result) return c.json({ error: result.error }, result.status);
+        } else {
+          completionInFlight.add(key);
+          try {
+            if (input.remaining) {
+              // An explicit reply stays in this goal rather than going through work routing.
+              const sent = await deps.sendGoalMessage?.(id, goalId, input.remaining, actionId);
+              if (!sent) return c.json({ error: 'Goal chat is unavailable.' }, 409);
+              if ('error' in sent) return c.json({ error: sent.error }, sent.status);
+            }
+            deps.settleGoalCompletion(id, goalId, proposal, 'rejected', 'Kept open');
+          } finally {
+            completionInFlight.delete(key);
+          }
+        }
+        return c.json({ ok: true as const });
+      },
+    )
     .post(
       '/workspace/managers/:id/goals/:goalId/merge',
       paramZodValidator(goalParamSchema),
@@ -449,6 +529,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (goalId === targetGoalId) return c.json({ error: 'cannot merge a goal into itself' }, 400);
         const result = deps.goalsStore.merge(id, goalId, targetGoalId, iso());
         if (!result) return c.json(GOAL_NOT_FOUND, 404);
+        const pending = deps.goalsStore.pendingCompletion(id, goalId);
+        if (pending) deps.settleGoalCompletion?.(id, goalId, pending, 'dismissed', 'Goal merged');
         const sources = await deps.projectSources(manager);
         const runs = runsMapOf(sources);
         const body: MergeGoalResponse = {
@@ -528,6 +610,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const currentGoal = deps.goalsStore.get(id, goalId);
         if (!currentGoal) return c.json(GOAL_NOT_FOUND, 404);
+        // A restart between persisting the done state and its history must not revive the approval.
+        if (currentGoal.status === 'done') {
+          const pending = deps.goalsStore.pendingCompletion(id, goalId);
+          if (pending) deps.settleGoalCompletion?.(id, goalId, pending, 'dismissed', 'Already marked done');
+        }
         const previouslyPausedIds = currentGoal.routineRefs
           .filter((ref) => ref.pausedWithGoal === true)
           .map((ref) => routineIdOf(ref));
@@ -780,8 +867,13 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const { id, goalId } = c.req.valid('param');
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
-        const page = deps.goalsStore.messages(id, goalId, c.req.valid('query'));
+        const query = c.req.valid('query');
+        const page = deps.goalsStore.messages(id, goalId, query);
         const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)).map((message) => [message.id, message]));
+        // Keep the actionable card in the live thread even after its original row ages out of the page.
+        const pending = query.before === undefined ? [...read.values()].findLast((message) =>
+          message.kind === 'action' && message.action.type === 'complete-goal' && message.status === 'pending') : undefined;
+        if (pending && !page.messages.some((message) => message.id === pending.id)) page.messages.unshift(pending);
         const messages = await Promise.all(page.messages.map(async (row) => {
           const message = read.get(row.id) ?? row;
           if (message.kind !== 'assistant' || message.reviewPublishReceipt?.status !== 'posting' || !deps.reviewReceipts) return message;

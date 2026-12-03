@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  goalCompletionEvidenceSchema,
   managerMemoryKeySchema,
   managerMessageSchema,
   mergeProposalsModeSchema,
@@ -297,6 +298,7 @@ export const goalParamSchema = z.object({
 });
 
 export const goalReviewReceiptParamSchema = goalParamSchema.extend({ messageId: boundedId });
+export const goalCompletionDecisionParamSchema = goalParamSchema.extend({ actionId: boundedId });
 export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
   z.strictObject({
     operation: z.literal('submit'),
@@ -420,6 +422,18 @@ export const completeGoalInputSchema = z.object({
   openChecklistItems: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
 });
 export type CompleteGoalInput = z.infer<typeof completeGoalInputSchema>;
+
+export const proposeGoalCompletionInputSchema = z.object({
+  evidence: goalCompletionEvidenceSchema,
+});
+export const proposeGoalCompletionResponseSchema = z.object({ actionId: boundedId });
+export type ProposeGoalCompletionResponse = z.infer<typeof proposeGoalCompletionResponseSchema>;
+
+export const decideGoalCompletionInputSchema = z.discriminatedUnion('decision', [
+  completeGoalInputSchema.extend({ decision: z.literal('approve') }),
+  z.object({ decision: z.literal('reject'), remaining: z.string().trim().min(1).max(20_000).optional() }),
+]);
+export type DecideGoalCompletionInput = z.infer<typeof decideGoalCompletionInputSchema>;
 
 export const resumeGoalInputSchema = z.object({
   /** When true, re-enables linked routines that were paused with this goal. */
