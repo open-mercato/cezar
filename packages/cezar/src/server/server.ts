@@ -140,6 +140,7 @@ import {
   type RunsIndexResponse,
   type StarCountPayload,
   designProxyRequestSchema,
+  pickerScriptQuerySchema,
   type WorkspaceConfigResponse,
   workspaceBrandingLogoResponseSchema,
   githubAssetInputSchema,
@@ -436,7 +437,8 @@ import { agentHomePaths, cezarHomeDir, expandTilde, isAbsolutePath } from '../pa
 import { renameWithRetry } from '../fs-rename.ts';
 import { narrowForRelay, inRelayScope, outsideRelayScope, relayDeviceId } from '../relay/scope.ts';
 import { PairingStartError, RelayAccountActionError, RelayAddressError, RelayService, pushBlocked } from '../relay/service.ts';
-import { agentAccountsEnabled, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
+import { agentAccountsEnabled, isLocalOrigin, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
+import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
@@ -4045,14 +4047,37 @@ export function createAppParts(deps: ServerDeps) {
   const designProxies = deps.designProxies ?? new DesignProxies();
   deps.onDispose?.(() => designProxies.closeAll());
   const previewRoutes = new Hono().post('/preview/design-proxy', jsonZodValidator(designProxyRequestSchema), async (c) => {
-    if (!capabilities().designMode) {
+    if (capabilities().designPicker !== 'mirror') {
       return c.json({ error: 'Design Mode is not available on this cockpit' }, 409);
     }
     const host = c.req.header('host');
     const opened = await designProxies.open({ ...c.req.valid('json'), forbidden: host ? [`http://${host}`] : [] });
     if (!opened.ok) return c.json({ error: opened.reason }, 400);
     return c.json({ origin: opened.origin });
-  });
+  })
+    // Hosted cockpit (spec 2026-11-28-hosted-design-mode): nothing is proxied here. The host's
+    // ingress fetches this script and serves it on the app's own origin; it only prints text.
+    .get('/preview/picker.js', queryZodValidator(pickerScriptQuerySchema), (c) => {
+      if (capabilities().designPicker !== 'host') {
+        return c.json({ error: 'Design Mode is not hosted on this cockpit' }, 409);
+      }
+      const { upstream, parent } = c.req.valid('query');
+      // The portable contract checks the shape. Match the browser's canonical origins here.
+      if (![upstream, ...parent].every((origin) => URL.canParse(origin) && new URL(origin).origin === origin)) {
+        return c.json({ error: 'expected canonical http(s) origins' }, 400);
+      }
+      const host = c.req.header('host');
+      const requestOrigins = host ? [`http://${host}`, `https://${host}`] : [];
+      if (parent.includes(upstream) || requestOrigins.some((origin) => URL.canParse(origin) && new URL(origin).origin === upstream)) {
+        return c.json({ error: 'upstream is this cockpit' }, 400);
+      }
+      if (isLocalOrigin(new URL(upstream))) return c.json({ error: 'upstream must be a public address' }, 400);
+      return c.body(pickerScript({ parentOrigins: parent, upstreamOrigin: upstream }), 200, {
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+    });
 
   const selfUpdateRoutes = new Hono()
     .get('/workspace/self-update', async (c) => c.json(await selfUpdate.status()))
