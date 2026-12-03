@@ -350,6 +350,17 @@ export function isClaudeBackend(backend: AgentBackend): boolean {
   return backend === 'claude' || backend === 'claude-cli';
 }
 
+/** A nested cockpit must strip its parent account's credentials from unrelated launches. */
+export function inheritedEndpointEnvFilter(source: NodeJS.ProcessEnv): (name: string) => boolean {
+  const managedClaudeKey = readVar(source, 'CEZAR_MANAGED_ANTHROPIC_KEY') === '1';
+  return (name) => {
+    const key = name.toUpperCase();
+    return key.startsWith('CEZAR_ENDPOINT_')
+      || key === 'CEZAR_MANAGED_ANTHROPIC_KEY'
+      || (managedClaudeKey && (key === 'ANTHROPIC_AUTH_TOKEN' || key === 'ANTHROPIC_API_KEY' || key === 'ANTHROPIC_BASE_URL'));
+  };
+}
+
 export interface BuildChildEnvOptions {
   backend: AgentBackend;
   /** Per-run env (CEZ_HANDOFF_FILE etc.) — always applied, wins over host. */
@@ -366,12 +377,7 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
   const source = opts.source ?? process.env;
   const extra = Object.fromEntries(Object.entries(opts.extraEnv ?? {}).filter(([name]) => name === 'CEZAR_ENDPOINT_API_KEY' || !name.startsWith('CEZAR_ENDPOINT_')));
   const endpointSession = opts.extraEnv?.CEZAR_ENDPOINT_ACCOUNT !== undefined;
-  const accountOnly = (name: string) => {
-    const key = name.toUpperCase();
-    return key.startsWith('CEZAR_ENDPOINT_')
-      || (source.CEZAR_MANAGED_ANTHROPIC_KEY === '1' && (key === 'ANTHROPIC_AUTH_TOKEN' || key === 'ANTHROPIC_API_KEY' || key === 'ANTHROPIC_BASE_URL'))
-      || key === 'CEZAR_MANAGED_ANTHROPIC_KEY';
-  };
+  const accountOnly = inheritedEndpointEnvFilter(source);
   if (endpointSession && isClaudeBackend(opts.backend)) extra.CEZAR_MANAGED_ANTHROPIC_KEY = '1';
 
   // Names `extra` is about to define, normalized. The host copy of a var the

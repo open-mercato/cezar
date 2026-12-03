@@ -10,9 +10,21 @@ test('API-key account setup, model choice, replacement and sign-out', { timeout:
   const valid = 'fixture-browser-credential';
   const upstream = createServer((request, response) => {
     response.setHeader('content-type', 'application/json');
-    const accepted = request.url === '/v1/models' && request.headers.authorization === `Bearer ${valid}`;
-    response.statusCode = accepted ? 200 : 403;
-    response.end(JSON.stringify(accepted ? { data: [{ id: 'vendor/served-model' }] } : { error: 'Bad key' }));
+    request.resume();
+    if (request.headers.authorization !== `Bearer ${valid}`) {
+      response.statusCode = 403;
+      response.end(JSON.stringify({ error: 'Bad key' }));
+    } else if (request.method === 'POST' && request.url === '/v1/responses') {
+      response.end(JSON.stringify({
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi' }] }],
+      }));
+    } else if (request.method === 'GET' && request.url === '/v1/models') {
+      response.end(JSON.stringify({ data: [{ id: 'vendor/served-model' }] }));
+    } else {
+      response.statusCode = 404;
+      response.end();
+    }
   });
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
@@ -65,6 +77,7 @@ test('API-key account setup, model choice, replacement and sign-out', { timeout:
     await row.getByRole('button', { name: 'Replace key', exact: true }).click();
     await expect(screen.getByRole('dialog')).toBeVisible();
     await screen.getByLabel('API key', { exact: true }).fill(valid);
+    await screen.getByLabel('Run a short billable model check').check();
     await screen.getByRole('button', 'Check and save key').click();
     await expect(screen.getByRole('dialog')).toBeHidden();
     await row.getByRole('button', { name: 'Sign out', exact: true }).click();

@@ -2259,6 +2259,28 @@ describe('the composer runner pill carries the account', () => {
       await startTask()
       expect(document.querySelector('[data-slot="account-signed-out"]')).toBeNull()
     })
+
+    it('lets the server try an automatic backup for an implicit held API-key account', async () => {
+      const profiles = signedOut()
+      serve({
+        providerStatus: { providers: [{ provider: 'claude', status: 'disconnected', enabled: true }] },
+        agentProfiles: {
+          ...profiles,
+          profiles: profiles.profiles.map((profile) => profile.isDefault ? profile : {
+            ...profile, apiKey: { endpoint: 'https://gateway.example.test', state: 'no-credit', models: [] },
+          }),
+        },
+        accountStatus: { klaudiusz: 'disconnected' },
+      })
+      renderNewTask()
+      await pillReady()
+      await waitFor(() => expect(requests.some((r) => r.url.endsWith('/klaudiusz/status'))).toBe(true))
+
+      fireEvent.change(textarea(), { target: { value: 'do the thing' } })
+      await startTask()
+      expect(postedBody()).not.toHaveProperty('agentProfile')
+      expect(document.querySelector('[data-slot="account-signed-out"]')).toBeNull()
+    })
   })
 
   it('drops an account belonging to another runner when the runner switches', async () => {

@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cezarHomeDir } from '../paths.ts';
 import { RunStore } from '../runs/store.ts';
 import { managerFallbackPolicy, putAgentFallbackPolicy, setManagerTaskAccountsLookup, type AgentFallbackPolicy } from '../workspace/agent-fallback.ts';
+import { saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
+import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager, setFallbackProviderCheck } from './run.ts';
 import { managerAccountLimit } from '../managers/account-limit.ts';
@@ -111,6 +113,30 @@ describe('automatic agent fallback', () => {
     expect(messages(started.id)).toContain('claude · Default reached its usage limit — claude · Second · auto model continues this task');
     expect(manager.accountHolds().deadline.has('claude:default')).toBe(true);
     expect(store.listRuns()).toHaveLength(1);
+  }, 40_000);
+
+  it('falls back on API endpoint credit failure and skips an unavailable API-key backup', async () => {
+    registerAccounts(['primary', 'held', 'second']);
+    await mergeWriteAgentAccounts((accounts) => {
+      for (const account of accounts.accounts) {
+        if (account.id === 'primary' || account.id === 'held') account.apiKeyAccount = true;
+      }
+    });
+    const endpoint = 'https://gateway.example.test';
+    const account = (id: string) => ({ provider: 'claude' as const, id, path: join(cezarHomeDir(), `claude-${id}`) });
+    await saveApiKeyAccount(account('primary'), { endpoint, key: 'synthetic-primary-key' }, {
+      endpoint, auth: 'bearer', state: 'connected', models: [],
+    });
+    await saveApiKeyAccount(account('held'), { endpoint, key: 'synthetic-held-key' }, {
+      endpoint, auth: 'bearer', state: 'no-credit', models: [],
+    });
+    await enable([{ provider: 'claude', profileId: 'held' }, { provider: 'claude', profileId: 'second' }]);
+    manager = new RunManager(store, repoRoot);
+    const started = manager.startRun(workflow, { task: 'fix the bug mock:credit', agentProfile: 'primary', worktree: false });
+    await until(() => store.getRun(started.id)?.agentProfile === 'second', 'working backup to take over');
+    expect(store.getRun(started.id)?.fallbackEpisode?.attempted).toEqual(['claude:primary', 'claude:held', 'claude:second']);
+    expect(messages(started.id)).toContain('fallback skipped claude · held — API-key account is unavailable');
+    expect(messages(started.id).join('\n')).toContain('lost access to its API endpoint');
   }, 40_000);
 
   it('returns a fallback successor to the native effort instead of carrying the previous choice', async () => {

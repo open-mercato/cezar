@@ -22,13 +22,16 @@ export interface AgentAccountChoices {
   /** What the active project's selection resolves to per runner — the row selected until the
    *  surface's own override replaces it. */
   repoAccount?: Partial<Record<Runner, string>>
+  /** Runners with a connected API-key account or a held endpoint selected for this project. */
+  endpointRunners: ReadonlySet<Runner>
 }
 
 export function useAgentAccounts(): AgentAccountChoices {
   const profiles = useAgentProfiles()
   const repo = useRepo()
   // A pending account (added from the cockpit, never signed in) is not offered yet.
-  const accounts = (profiles.data?.profiles ?? []).filter((profile) => !profile.pending).map((profile) => ({
+  const active = (profiles.data?.profiles ?? []).filter((profile) => !profile.pending)
+  const accounts = active.map((profile) => ({
     provider: profile.provider as Runner,
     id: profile.id,
     label: profile.label,
@@ -38,12 +41,17 @@ export function useAgentAccounts(): AgentAccountChoices {
   // `useRepo` is project-scoped, so it already answers for the ACTIVE project; going through the
   // projects list would mean re-deriving a mapping the API has already done.
   const repoRoot = repo.data?.info?.root
+  const repoAccount = resolveRepoAccounts(
+    repoRoot ? profiles.data?.selections?.[repoRoot] : undefined,
+    profiles.data?.defaults,
+  )
   return {
     accounts,
-    repoAccount: resolveRepoAccounts(
-      repoRoot ? profiles.data?.selections?.[repoRoot] : undefined,
-      profiles.data?.defaults,
-    ),
+    repoAccount,
+    endpointRunners: new Set(active.filter((profile) => profile.apiKey?.state === 'connected'
+      || (repoAccount?.[profile.provider] === profile.id
+        && (profile.apiKey?.state === 'no-credit' || profile.apiKey?.state === 'key-rejected')))
+      .map((profile) => profile.provider)),
   }
 }
 
@@ -75,6 +83,8 @@ export function signedOutAccountMessage(runner: Runner, account: string): string
 export interface SelectedAccountCheck {
   /** Why a task on this account cannot start, or null when nothing says so. */
   blocked: string | null
+  /** The server may apply automatic fallback on an implicit account with an endpoint failure. */
+  endpointHeld: boolean
   /** Re-probe before refusing, as the server does: the reason that survives a fresh answer. */
   verify: () => Promise<string | null>
 }
@@ -106,6 +116,7 @@ export function useSelectedAccountCheck(
       : null
   return {
     blocked: reasonFor(status?.status),
+    endpointHeld: account?.apiKey?.state === 'no-credit' || account?.apiKey?.state === 'key-rejected',
     verify: async () => {
       if (!account) return null
       try {

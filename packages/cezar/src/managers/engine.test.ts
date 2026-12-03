@@ -3705,6 +3705,19 @@ describe('ManagerEngine', () => {
         });
       });
 
+      it('does not send an old endpoint model to an unpinned fallback account', async () => {
+        const old = { id: 'old', task: 'Retry this', workflow: 'quick-task', status: 'failed', runner: 'claude', agentProfile: 'second', model: 'gateway/old-model', steps: [] } as unknown as RunRecord;
+        const engine = makeEngine({
+          projects: async () => [{ ...connected, runs: () => [old] }],
+          accountLimit: async (_runner, agentProfile = 'default') => ({
+            account: agentProfile, label: agentProfile, endpointState: agentProfile === 'second' ? 'no-credit' : 'connected',
+          }),
+        });
+        const id = await managerWith(engine);
+        expect(await engine.retryTask(id, { projectId: 'alpha', runId: 'old' })).toMatchObject({ agent: { agentProfile: 'first' } });
+        expect(requests.at(-1)?.body).not.toHaveProperty('model');
+      });
+
       it('refuses task creation with a 409 when every configured API-key account is unavailable', async () => {
         const engine = makeEngine({
           accountLimit: async (_runner, agentProfile = 'default') => ({
@@ -4040,6 +4053,10 @@ describe('ManagerEngine', () => {
       expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: override.model });
       expect(await engine.retryTask(id, override)).toMatchObject({ runId: 'owned' });
       expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: override.model });
+
+      await engine.update(id, { taskAgents: [{ runner: 'claude', agentProfile: 'api-account' }] });
+      expect(await engine.switchTask(id, input)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: '' });
     });
 
     it('forwards only explicit model and effort pins when there is no configured account model', async () => {

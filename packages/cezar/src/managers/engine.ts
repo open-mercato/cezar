@@ -3477,9 +3477,16 @@ export class ManagerEngine {
       return configuredModelFor(candidateRunner, candidateProfile) ?? projectModel;
     };
     const requestedModel = input.model;
-    const inheritedModelFor = (candidateRunner: RunnerId, candidateProfile?: string) =>
-      retry?.model && !configuredModelFor(candidateRunner, candidateProfile) ? retry.model : undefined;
-    const inheritedModel = inheritedModelFor(runner, agentProfile);
+    const retryAccount = !modelsLocked && retry?.model && retry.runner && isRunnerId(retry.runner)
+      ? await this.accountOption(retry.runner, retry.agentProfile, root)
+      : undefined;
+    const inheritedModelFor = (option: AccountOption) => {
+      if (!retryAccount || configuredModelFor(option.runner, option.agentProfile)) return undefined;
+      if ((retryAccount.endpointState || option.endpointState)
+        && (retryAccount.runner !== option.runner || retryAccount.account !== option.account)) return undefined;
+      return retry?.model;
+    };
+    const inheritedModel = inheritedModelFor(choice.chosen);
     if (!requestedModel && inheritedModel) input = { ...input, model: inheritedModel };
     // Antigravity's effort is a model variant: --effort becomes the matching model id. Asked for
     // explicitly (--runner antigravity, an antigravity --model, the first listed agent) a missing
@@ -3535,7 +3542,7 @@ export class ManagerEngine {
     const modelValidOn = new Map<string, boolean>();
     const fallback: Array<{ provider: RunnerId; profileId: string; model?: string }> | undefined = fallbackOptions && [];
     for (const option of fallbackOptions ?? []) {
-      const model = requestedModel || inheritedModelFor(option.runner, option.agentProfile);
+      const model = requestedModel || inheritedModelFor(option);
       if (model && !option.endpointState && !modelValidOn.has(option.runner)) {
         modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, model, undefined)));
       }
@@ -3804,15 +3811,24 @@ export class ManagerEngine {
       ({ model, note: effortNote } = mapped);
       effort = undefined;
     }
+    const changedAccount = runner === current.runner && agentProfile !== undefined && agentProfile !== currentAccount;
+    const account = model || effort || (changedAccount && !configuredModel)
+      ? await this.accountOption(runner, agentProfile, repoRoot)
+      : undefined;
     if (model || effort) {
-      const option = await this.accountOption(runner, agentProfile, repoRoot);
-      const issue = await this.modelIssue(runner, model, effort, option.endpointState !== undefined);
+      const issue = await this.modelIssue(runner, model, effort, account?.endpointState !== undefined);
       if (issue) return issue;
     }
+    // An unpinned endpoint uses its own default when the same CLI switches accounts.
+    const previous = changedAccount && !model && !configuredModel && account
+      ? await this.accountOption(runner, currentAccount, repoRoot)
+      : undefined;
+    const clearModel = previous && account && previous.account !== account.account
+      && (previous.endpointState || account.endpointState);
     const response = await this.forward(`/p/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(run.id)}/switch-agent`, {
       method: 'POST',
       body: {
-        runner, agentProfile, model: model ?? configuredModel,
+        runner, agentProfile, model: model ?? configuredModel ?? (clearModel ? '' : undefined),
         reasoningEffort: effort,
         changedBy: manager.name,
       },

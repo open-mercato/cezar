@@ -184,6 +184,7 @@ import { hostUsageSampler, type HostSampler } from '../core/host-usage.ts';
 import { RUNNER_IDS, type RunnerId } from '../core/agent-runner.ts';
 import type { ContentBlock } from '../core/agent-runner.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
+import { canEnforceReadOnly } from '../core/runner-factory.ts';
 import { discoverClaudeModels } from '../core/claude-model-catalog.ts';
 import { discoverCodexModels } from '../core/codex-model-catalog.ts';
 import { discoverCursorModels } from '../core/cursor-model-catalog.ts';
@@ -214,9 +215,9 @@ import { currentUsage, currentTimedUsage, onUsage } from '../core/process-usage.
 import { DashboardReader } from '../workspace/dashboard.ts';
 import { dashboardRoutes } from './dashboard.ts';
 import { planUsageRoutes } from './plan-usage.ts';
-import { apiKeyConnectionInputSchema, apiKeyProviderSchema, createApiKeyAccountSchema } from '@open-mercato/cezar-contract';
+import { apiKeyConnectionInputSchema, apiKeyProviderSchema, apiKeyRecheckInputSchema, createApiKeyAccountSchema } from '@open-mercato/cezar-contract';
 import { checkApiKeyEndpoint } from '../core/api-key-endpoint.ts';
-import { apiKeyAccountInfo, apiKeyProviderStatus, recheckApiKeyAccount, removeApiKeyAccount, saveApiKeyAccount, signOutApiKeyAccount } from '../workspace/agent-api-keys.ts';
+import { apiKeyAccountInfo, apiKeyProviderStatus, recheckApiKeyAccount, removeApiKeyAccount, replaceApiKeyAccount, saveApiKeyAccount, signOutApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { managerAccountLimit } from '../managers/account-limit.ts';
 
 /** Authenticates the manager engine's in-process calls that assign or switch a task's agent. */
@@ -399,6 +400,7 @@ import {
   resolveProfileEnvForRoot,
   resolveStoredProfile,
   sameProfileDir,
+  selectProfile,
   type ResolvedAgentProfile,
 } from '../workspace/agent-profiles.ts';
 import { PROFILE_CAPABLE_PROVIDERS, profileEnv, supportsProfiles } from '../core/agent-profiles.ts';
@@ -417,11 +419,16 @@ import {
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import {
   candidateKey,
+  eligibleFallbackCandidates,
   FallbackPolicyBusyError,
   FallbackPolicyInputError,
+  fallbackConsentCurrent,
   getAgentFallbackPolicy,
+  getAgentFallbackPolicySync,
+  loadFallbackAccounts,
   putAgentFallbackPolicy,
   setManagerTaskAccountsLookup,
+  type AgentFallbackCandidate,
 } from '../workspace/agent-fallback.ts';
 import { mergeWriteWorkspaceUiState, readWorkspaceUiState } from '../workspace/ui-state.ts';
 import { checkoutRepo, type CloneRunner } from './checkout.ts';
@@ -3049,30 +3056,49 @@ export function createAppParts(deps: ServerDeps) {
         const provider = apiKeyProviderSchema.safeParse(account?.provider);
         if (!account?.apiKeyAccount || !provider.success) return c.json({ error: 'API-key account not found.' }, 404);
         if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
-        const input = c.req.valid('json');
-        const checked = await checkApiKeyEndpoint(provider.data, { ...input, saveWithoutCredit: false });
-        if ('problem' in checked) return c.json(checked, 422);
         try {
-          await saveApiKeyAccount({ ...account, provider: provider.data }, input, checked);
+          const problem = await replaceApiKeyAccount({ ...account, provider: provider.data }, c.req.valid('json'));
+          if (problem) return c.json({ problem } as const, 422);
         } catch {
           return c.json({ error: 'Could not save the API key.' }, 500);
         }
         providerAuth.forgetProfile(account.provider, account.id);
         void loginSessions.accountConnected(account.provider, account.id);
-        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) });
+        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) }, 200);
+      })
+    .post('/workspace/agent-profiles/:id/api-key/recheck', paramZodValidator(z.object({ id: z.string() })),
+      jsonZodValidator(apiKeyRecheckInputSchema, { message: 'Confirm the inference check.' }), async (c) => {
+        if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+        const account = await accountById(c.req.valid('param').id);
+        const provider = apiKeyProviderSchema.safeParse(account?.provider);
+        if (!account?.apiKeyAccount || !provider.success) return c.json({ error: 'API-key account not found.' }, 404);
+        if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
+        try {
+          const problem = await recheckApiKeyAccount({ ...account, provider: provider.data }, c.req.valid('json'));
+          if (problem) return c.json({ problem } as const, 422);
+        } catch {
+          return c.json({ error: 'Could not verify the API key with the endpoint.' }, 500);
+        }
+        providerAuth.forgetProfile(account.provider, account.id);
+        const profile = await agentProfileBody(account, { hostPaths: !inRelayScope() });
+        if ('apiKey' in profile && profile.apiKey?.state === 'connected' && await blockedOnAccount(account.provider, account.id)) {
+          void loginSessions.accountConnected(account.provider, account.id);
+        }
+        return c.json({ profile }, 200);
       })
     .delete('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })), async (c) => {
       if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
       const account = await accountById(c.req.valid('param').id);
       if (!account?.apiKeyAccount) return c.json({ error: 'API-key account not found.' }, 404);
-      if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
       try {
-        await signOutApiKeyAccount(account);
+        const result = await signOutApiKeyAccount(account, {
+          cleanupConfig: await isManagedAccountDir(account).catch(() => false),
+        });
+        providerAuth.forgetProfile(account.provider, account.id);
+        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }), ...result }, 200);
       } catch {
         return c.json({ error: 'Could not sign out of the API-key account.' }, 500);
       }
-      providerAuth.forgetProfile(account.provider, account.id);
-      return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) });
     })
 
     .post('/workspace/agent-profiles', jsonZodValidator(() => createAgentProfileSchema), async (c) => {
@@ -5930,7 +5956,38 @@ export function createAppParts(deps: ServerDeps) {
         repoRoot,
         profileFor: (provider) => (provider === fallback ? parsed.data.agentProfile : undefined),
       });
-      if (blocked) return c.json({ error: blocked }, 409);
+      let replacement: AgentFallbackCandidate | undefined;
+      let replacementPolicy: Awaited<ReturnType<typeof getAgentFallbackPolicy>> | undefined;
+      if (blocked && parsed.data.agentProfile === undefined && !parsed.data.startedByManager && requiredProviders.includes(fallback)) {
+        const policy = await getAgentFallbackPolicy(repoRoot);
+        const accounts = policy.enabled ? await loadFallbackAccounts() : null;
+        const primary = accounts && selectProfile(accounts, { provider: fallback, repoRoot });
+        const state = primary?.apiKeyAccount ? (await apiKeyAccountInfo(primary)).state : undefined;
+        if (primary && (state === 'no-credit' || state === 'key-rejected')) {
+          const attempted = new Set([candidateKey({ provider: fallback, profileId: primary.id })]);
+          const { eligible } = eligibleFallbackCandidates(policy, attempted, manager.accountHolds().deadline, accounts, repoRoot, fallback);
+          for (const candidate of eligible) {
+            if (parsed.data.enforceReadOnly && !canEnforceReadOnly(candidate.provider)) continue;
+            const providers = providersRequiredByWorkflow(workflow, candidate.provider);
+            if (!providers.includes(candidate.provider)) continue;
+            const checked = workflow.graph?.nodes.some((node) => node.type === 'workflow')
+              ? [...new Set([...providers, candidate.provider])]
+              : providers;
+            if (!parsed.data.enforceReadOnly && checked.some((provider) => readOnlyWorkflowRefusal(workflow, provider, workflowCatalog))) continue;
+            const refusal = await providerActionError(providers, {
+              repoRoot,
+              profileFor: (provider) => provider === candidate.provider ? candidate.profileId : undefined,
+            });
+            if (!fallbackConsentCurrent(policy, getAgentFallbackPolicySync(repoRoot))) break;
+            if (!refusal) {
+              replacement = candidate;
+              replacementPolicy = policy;
+              break;
+            }
+          }
+        }
+      }
+      if (blocked && !replacement) return c.json({ error: blocked }, 409);
       // A composer override names an account the user just picked, so a stale id (deleted since
       // the page loaded) is answered honestly instead of quietly running on the default — the
       // opposite of how RESOLUTION treats a dangling reference, and deliberately so: a run
@@ -5967,10 +6024,10 @@ export function createAppParts(deps: ServerDeps) {
       const input = {
         ...(tags.length > 0 ? { tags } : {}),
         task: parsed.data.task,
-        model: parsed.data.model,
-        reasoningEffort: parsed.data.reasoningEffort,
-        runner: parsed.data.runner,
-        agentProfile: parsed.data.agentProfile,
+        model: replacement ? replacement.model : parsed.data.model,
+        reasoningEffort: replacement ? undefined : parsed.data.reasoningEffort,
+        runner: replacement?.provider ?? parsed.data.runner,
+        agentProfile: replacement?.profileId ?? parsed.data.agentProfile,
         images,
         systemPrompt: parsed.data.systemPrompt,
         ...(parsed.data.startedByManager ? { startedByManager: parsed.data.startedByManager } : {}),
@@ -5990,6 +6047,12 @@ export function createAppParts(deps: ServerDeps) {
         ...(parsed.data.dispatch && capabilities().dispatch ? { dispatchIntent: parsed.data.dispatch } : {}),
         deviceSid: deviceSid(c.req.header('x-cezar-sid')),
       };
+      if (blocked && replacementPolicy) {
+        const currentPolicy = getAgentFallbackPolicySync(repoRoot);
+        if (currentPolicy.revision !== replacementPolicy.revision || !fallbackConsentCurrent(replacementPolicy, currentPolicy)) {
+          return c.json({ error: blocked }, 409);
+        }
+      }
       if (variants > 1) {
         const runs = manager.startVariants(workflow, input, variants);
         // The entry points at the first variant — the thread the composer navigates to.

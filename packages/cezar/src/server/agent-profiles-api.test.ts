@@ -8,6 +8,7 @@ import { agentAccountsPath } from '../paths.ts';
 import { RunStore } from '../runs/store.ts';
 import { RunManager } from '../workflows/run.ts';
 import { loadAgentAccounts, mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
+import { putAgentFallbackPolicy } from '../workspace/agent-fallback.ts';
 import { clearProjectProbeCache, listProjects, registerProject } from '../workspace/projects.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { resolveProfileEnvForRoot } from '../workspace/agent-profiles.ts';
@@ -122,6 +123,10 @@ describe('agent profiles API', () => {
     const model = 'vendor/model';
     const fetcher = vi.fn<typeof fetch>();
     const models = () => Response.json({ data: [{ id: model }] });
+    const inference = () => Response.json({
+      id: 'resp_fixture', object: 'response', status: 'completed', model,
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }],
+    });
 
     beforeEach(() => {
       fetcher.mockReset();
@@ -131,6 +136,42 @@ describe('agent profiles API', () => {
       vi.stubGlobal('fetch', fetcher);
     });
 
+    it('uses the project backup for a held implicit account and honors an explicit pick', async () => {
+      const create = (label: string, key: string, saveWithoutCredit = false) =>
+        send('POST', route, { provider: 'codex', endpoint, key, label, saveWithoutCredit });
+      fetcher.mockImplementation(async (_url, init) => new Headers(init?.headers).get('authorization') === `Bearer ${key}`
+        ? models()
+        : new Response(null, { status: 402 }));
+      const primary = (await create('Primary', 'fixture-held-primary', true)).body.profile;
+      const heldBackup = (await create('Held backup', 'fixture-held-backup', true)).body.profile;
+      const backup = (await create('Backup', key)).body.profile;
+      await mergeWriteAgentAccounts((accounts) => { accounts.defaults.codex = primary.id; });
+
+      const startRun = vi.fn((_workflow: unknown, input: { task: string }) =>
+        store.createRun({ title: input.task, workflow: 'quick-task', task: input.task, steps: [] }));
+      const app = makeApp({ manager: { startRun, accountHolds: () => ({ deadline: new Set<string>() }) } as unknown as RunManager });
+      const start = (agentProfile?: string) => apiRequest(app, '/api/v1/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ task: 'Do the work', workflow: 'quick-task', runner: 'codex', model: 'primary/model', agentProfile }),
+      });
+
+      expect((await start()).status).toBe(409);
+      await putAgentFallbackPolicy(repoRoot, {
+        expectedRevision: 0, expectedIncarnation: null, enabled: true,
+        candidates: [
+          { provider: 'codex', profileId: heldBackup.id },
+          { provider: 'codex', profileId: backup.id, model: 'backup/model' },
+        ],
+      });
+      expect((await start(primary.id)).status).toBe(409);
+      expect(startRun).not.toHaveBeenCalled();
+      expect((await start()).status).toBe(201);
+      expect(startRun).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        runner: 'codex', agentProfile: backup.id, model: 'backup/model',
+      }));
+    });
+
     it('checks before creating, isolates the key and keeps it through a failed replacement', async () => {
       const bad = await send('POST', route, { provider: 'codex', endpoint, key: replacement, label: 'Gateway' });
       expect(bad).toMatchObject({ status: 422, body: { problem: 'invalid-key' } });
@@ -138,6 +179,7 @@ describe('agent profiles API', () => {
 
       const created = await send('POST', route, { provider: 'codex', endpoint, key, label: 'Gateway' });
       expect(created.status).toBe(201);
+      expect(fetcher.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true);
       const profile = created.body.profile;
       expect(profile.apiKey).toEqual({ endpoint, state: 'connected', lastFour: '-key', models: [model] });
       expect(profile.status).toMatchObject({ status: 'connected', profileId: profile.id });
@@ -152,7 +194,15 @@ describe('agent profiles API', () => {
       expect(buildChildEnv({ backend: 'codex', source: { CEZ_AGENT_ENV_FULL: '1', ...env } }).CEZAR_ENDPOINT_API_KEY).toBeUndefined();
       expect((await resolveProfileEnvForRoot(repoRoot, 'claude')).env).toEqual({});
       const replaceRoute = `/api/v1/workspace/agent-profiles/${profile.id}/api-key`;
-      expect((await send('PUT', replaceRoute, { endpoint, key: replacement })).status).toBe(422);
+      expect((await send('PUT', replaceRoute, { endpoint, key: replacement })).body).toMatchObject({ problem: 'probe-required' });
+      fetcher.mockImplementationOnce(async () => models());
+      expect(await send('PUT', replaceRoute, { endpoint, key: replacement, model, allowInference: true }))
+        .toMatchObject({ status: 422, body: { problem: 'model-check-failed' } });
+      for (const [status, problem] of [[401, 'invalid-key'], [402, 'no-credit'], [403, 'invalid-key']] as const) {
+        fetcher.mockImplementationOnce(async () => new Response(null, { status }));
+        const failed = await send('PUT', replaceRoute, { endpoint, key: replacement, model, allowInference: true, saveWithoutCredit: true });
+        expect(failed).toMatchObject({ status: 422, body: { problem } });
+      }
       expect((await resolveProfileEnvForRoot(repoRoot, 'codex', profile.id)).env.CEZAR_ENDPOINT_API_KEY).toBe(key);
 
       const events: unknown[] = [];
@@ -164,8 +214,21 @@ describe('agent profiles API', () => {
       expect((await list()).profiles.find((item) => item.id === profile.id)?.apiKey?.state).toBe('no-credit');
       expect(() => apiKeySession('codex', { cwd: repoRoot, env: { CEZAR_ENDPOINT_STATE: 'no-credit' }, userPrompt: 'test' })).toThrow('credit balance is too low');
 
-      fetcher.mockResolvedValueOnce(models());
-      const changed = await send('PUT', replaceRoute, { endpoint: 'https://other.example.test/api', key: replacement });
+      const statusRoute = `/api/v1/workspace/agent-profiles/${profile.id}/status?refresh=1&recheck=1`;
+      const recheckRoute = `${replaceRoute}/recheck`;
+      fetcher.mockClear();
+      expect(await (await apiRequest(makeApp(), statusRoute)).json()).toMatchObject({ status: { status: 'disconnected' } });
+      expect(fetcher).not.toHaveBeenCalled();
+      fetcher.mockImplementationOnce(async () => models());
+      expect(await send('POST', recheckRoute, { allowInference: true, model })).toMatchObject({ status: 422, body: { problem: 'model-check-failed' } });
+      fetcher.mockImplementationOnce(async () => new Response(null, { status: 402 }));
+      expect(await send('POST', recheckRoute, { allowInference: true, model })).toMatchObject({ status: 422, body: { problem: 'no-credit' } });
+      expect((await managerAccountLimit(() => undefined, 'codex', profile.id)).endpointState).toBe('no-credit');
+      fetcher.mockImplementationOnce(async () => inference());
+      expect((await send('POST', recheckRoute, { allowInference: true, model })).body.profile.apiKey?.state).toBe('connected');
+
+      fetcher.mockImplementationOnce(async () => inference());
+      const changed = await send('PUT', replaceRoute, { endpoint: 'https://other.example.test/api', key: replacement, model, allowInference: true });
       expect(changed.body.profile.apiKey?.state).toBe('connected');
       session?.onEvent({ type: 'error', message: 'unexpected status 403 Forbidden' });
       await session?.settle(Promise.resolve({ text: '', toolCalls: [], tokensUsed: 0 }));
@@ -175,9 +238,9 @@ describe('agent profiles API', () => {
       const rejected = apiKeySession('codex', { cwd: repoRoot, env: latest.env, userPrompt: 'test' });
       await expect(rejected?.settle(Promise.reject(new Error('unexpected status 401 Unauthorized')))).rejects.toThrow('authentication failed');
       expect((await list()).profiles.find((item) => item.id === profile.id)?.apiKey?.state).toBe('key-rejected');
-      fetcher.mockResolvedValueOnce(models());
-      const recheck = await apiRequest(makeApp(), `/api/v1/workspace/agent-profiles/${profile.id}/status?refresh=1&recheck=1`);
-      expect(await recheck.json()).toMatchObject({ status: { status: 'connected' } });
+      expect(await (await apiRequest(makeApp(), statusRoute)).json()).toMatchObject({ status: { status: 'disconnected' } });
+      fetcher.mockImplementationOnce(async () => inference());
+      expect((await send('POST', recheckRoute, { allowInference: true, model })).body.profile.apiKey?.state).toBe('connected');
 
       const out = await send('DELETE', replaceRoute);
       expect(out.body.profile.apiKey?.state).toBe('signed-out');
@@ -203,6 +266,23 @@ describe('agent profiles API', () => {
       const child = buildChildEnv({ backend: 'claude', extraEnv: env });
       expect(child.ANTHROPIC_API_KEY).toBe(key);
       expect(buildChildEnv({ backend: 'claude', source: child }).ANTHROPIC_API_KEY).toBeUndefined();
+    });
+
+    it.each(['malformed config', 'missing folder'])('revokes the key despite a %s', async (failure) => {
+      const created = await send('POST', route, { provider: 'codex', endpoint, key, label: 'Gateway' });
+      const { id, path } = created.body.profile;
+      const config = join(path, 'config.toml');
+      if (failure === 'malformed config') writeFileSync(config, '[invalid');
+      else rmSync(path, { recursive: true, force: true });
+
+      const out = await send('DELETE', `/api/v1/workspace/agent-profiles/${id}/api-key`);
+      expect(out).toMatchObject({ status: 200, body: { profile: { apiKey: { state: 'signed-out' } } } });
+      expect(readFileSync(join(home, 'agent-credentials', `codex-${id}.json`), 'utf8')).not.toContain('ciphertext');
+      expect((await resolveProfileEnvForRoot(repoRoot, 'codex', id)).env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
+      if (failure === 'malformed config') {
+        expect(out.body).toHaveProperty('warning', expect.any(String));
+        expect(readFileSync(config, 'utf8')).toBe('[invalid');
+      }
     });
 
     it('probes no-model-list endpoints only after a model is provided and can save an account without credit', async () => {

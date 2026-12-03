@@ -80,7 +80,7 @@ import {
   orderSkillsByUsage,
 } from '@/lib/skills'
 import { cn } from '@/lib/utils'
-import { usableRunners } from '@/lib/provider-status'
+import { RUNNER_ORDER, usableRunners } from '@/lib/provider-status'
 
 import {
   bookmarkletRunBody,
@@ -315,7 +315,10 @@ export function NewTaskRoute() {
   }, [autoText, sourcesReady])
 
   const providers = useProviderStatus()
-  const runners = usableRunners(providers.data)
+  const { accounts: accountChoices, repoAccount, endpointRunners } = useAgentAccounts()
+  const usable = usableRunners(providers.data)
+  const runners = RUNNER_ORDER.filter((id) => usable.includes(id) || (endpointRunners.has(id)
+    && providers.data?.providers.some((row) => row.provider === id && row.enabled && row.status !== 'not-installed')))
   const defaultRunner = config.data?.defaultRunner
   const preferredRunner = defaultRunner ?? 'claude'
   const runner = runners.length > 0 ? resolveRunner(draft.runner, runners, preferredRunner) : null
@@ -340,7 +343,6 @@ export function NewTaskRoute() {
   // a pill of their own — `claude · Default` / `claude · Klaudiusz` / `codex` — so what will run is
   // readable at a glance instead of assembled from two controls. An agent with a single login stays
   // a single row, which is why a host with no extra accounts sees the list it always saw.
-  const { accounts: accountChoices, repoAccount } = useAgentAccounts()
   // A draft account belonging to ANOTHER runner is ignored rather than sent: switching runner must
   // not silently carry a foreign account along.
   const agentProfile = accountChoices.some(
@@ -573,6 +575,10 @@ export function NewTaskRoute() {
   }, [notice, sourcesReady]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [startChoice, setStartChoice] = useState<StartChoice | null>(null)
+  // The immediate-start route resolves automatic fallback for implicit endpoint accounts.
+  const accountBlock = agentProfile === null && startChoice === null && accountCheck.endpointHeld
+    ? null
+    : accountCheck.blocked
   const [scheduleBlocked, setScheduleBlocked] = useState<string>()
   const [scheduleLabel, setScheduleLabel] = useState<{ text: string; title: string }>()
   const [scheduleOpen, setScheduleOpen] = useState(false)
@@ -699,7 +705,7 @@ export function NewTaskRoute() {
             : 'Connect an agent provider before starting a task.',
       )
     }
-    if (accountCheck.blocked !== null) {
+    if (accountBlock !== null) {
       const blocked = await accountCheck.verify()
       if (blocked !== null) throw new Error(blocked)
     }
@@ -1203,13 +1209,13 @@ export function NewTaskRoute() {
           </p>
         ) : null}
 
-        {accountCheck.blocked !== null ? (
+        {accountBlock !== null ? (
           <p
             data-slot="account-signed-out"
             role="alert"
             className="mt-2 rounded-md border border-destructive/30 bg-destructive/[0.07] px-3 py-1.5 text-xs text-muted-foreground"
           >
-            {accountCheck.blocked}{' '}
+            {accountBlock}{' '}
             {/* Global settings sit outside every project scope — react-router's own Link. */}
             <GlobalLink
               to="/settings/global/accounts"

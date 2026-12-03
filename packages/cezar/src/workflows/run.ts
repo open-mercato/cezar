@@ -47,6 +47,7 @@ import {
   type RestartPredecessor,
 } from '../core/task-processes.ts';
 import { isApiKeyAccountFailure } from '../core/api-key-session.ts';
+import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { apiKeyAccountInfo } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
@@ -4473,13 +4474,15 @@ export class RunManager {
     const attempted = new Set(run.fallbackEpisode?.attempted ?? []);
     if (!snapshot) return;
     const label = (key: string) => fallbackLabel(key, accounts);
+    const failureReason = startFailure !== undefined ? 'could not start'
+      : isApiKeyAccountFailure(run.error) ? 'lost access to its API endpoint' : 'reached its usage limit';
     if (startFailure !== undefined) {
       this.store.appendEvent(runId, { type: 'note', message: `${label(fromKey)} could not start — ${startFailure}` });
     }
     // Say why a listed agent is not used when it is the one that just ran out.
     // A manager list always holds the task's own account; skipping it there is expected, not news.
     if (startFailure === undefined && snapshot.source !== 'manager' && snapshot.candidates.some((candidate) => candidateKey(candidate) === fromKey)) {
-      this.store.appendEvent(runId, { type: 'note', message: `fallback skipped ${label(fromKey)} — it is the agent that just reached its limit` });
+      this.store.appendEvent(runId, { type: 'note', message: `fallback skipped ${label(fromKey)} — it is the agent that just ${isApiKeyAccountFailure(run.error) ? 'lost access to its API endpoint' : 'reached its limit'}` });
     }
     const workflowDef = run.enforceReadOnly ? undefined : run.workflowDef;
     const { eligible, skipped } = eligibleFallbackCandidates(snapshot, attempted, this.semaphore.accountHolds().deadline, accounts, this.repoRoot, fromKey.split(':')[0], this.semaphore.accountLoad(), workflowDef);
@@ -4538,7 +4541,7 @@ export class RunManager {
       this.store.appendEvent(runId, {
         type: 'lifecycle',
         tone: 'info',
-        message: `${label(fromKey)} ${startFailure !== undefined ? 'could not start' : isApiKeyAccountFailure(run.error) ? 'lost access to its API endpoint' : 'reached its usage limit'} — ${label(key)} · ${model ?? 'auto model'} continues this task`,
+        message: `${label(fromKey)} ${failureReason} — ${label(key)} · ${model ?? 'auto model'} continues this task`,
       });
       void this.pump();
       return;
@@ -11688,10 +11691,11 @@ export class RunManager {
     // login shell `runCheckStep` spawns sources the user's profile after this, so the guarantee
     // is about the server's environment, not about a profile that exports one of these names.
     const base: NodeJS.ProcessEnv = { ...process.env };
-    // Parent task authority never belongs to a check, including trusted checks.
+    // Parent task authority and managed account credentials never belong to a check.
     // Match case-insensitively as agent env filtering does (and Windows requires).
+    const accountOnly = inheritedEndpointEnvFilter(base);
     for (const name of Object.keys(base)) {
-      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY') delete base[name];
+      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY' || accountOnly(name)) delete base[name];
     }
     for (const name of CHECK_CONTEXT_VARS) {
       // `CEZ_PROJECT_ID` is the one context name that is ALSO a documented CLI input
