@@ -163,17 +163,17 @@ describe('drafts cezar already has', () => {
   })
 })
 
-describe('a publish-review card with its preview (PR 5700)', () => {
+describe('a publish-review card with its preview (PR 4242)', () => {
   const reviewed = {
     ...blind,
-    id: 'm5700',
+    id: 'm4242',
     ask: {
-      id: 'pr-5700-final-post',
-      about: [{ pr: 5700 }],
+      id: 'pr-4242-final-post',
+      about: [{ pr: 4242 }],
       preview: {
-        summary: 'APPROVE on 5700, with up to 3 non-blocking inline comments and no body text',
+        summary: 'APPROVE on 4242, with up to 3 non-blocking inline comments and no body text',
         recommendation: { state: 'approve', reason: 'All five earlier points are fixed.' },
-        prUrl: 'https://github.com/acme/shop/pull/5700',
+        prUrl: 'https://github.com/acme/shop/pull/4242',
         items: [
           { file: 'src/WidgetRoute.php', line: 249, severity: 'non-blocking', body: 'Every `WidgetError` becomes a 400.' },
           { file: 'src/widget.json', line: 1339, severity: 'non-blocking', body: 'Consider `widget-expired`.' },
@@ -181,8 +181,8 @@ describe('a publish-review card with its preview (PR 5700)', () => {
         ],
       },
       questions: [{
-        header: '5700 post',
-        question: 'Approve [[pr:shop/5700]] with which inline comments (no body text)?',
+        header: '4242 post',
+        question: 'Approve [[pr:shop/4242]] with which inline comments (no body text)?',
         options: [{ label: 'Approve with A, B, C (recommended)' }, { label: 'Approve, no comments' }, { label: "Don't post" }],
       }],
     },
@@ -191,13 +191,13 @@ describe('a publish-review card with its preview (PR 5700)', () => {
   it('shows the summary, the recommendation, each item with file:line and severity, tickable, and the PR link', () => {
     const { view } = renderLine(reviewed)
     expect(screen.queryByText('Drafts not attached.')).toBeNull()
-    expect(screen.getByText(/APPROVE on 5700/)).toBeTruthy()
+    expect(screen.getByText(/APPROVE on 4242/)).toBeTruthy()
     expect(view.container.querySelector('[data-slot="ask-preview-recommendation"]')?.textContent).toMatch(/Recommended: Approve — All five earlier points are fixed/)
     const where = [...view.container.querySelectorAll('[data-slot="ask-preview-where"]')].map((node) => node.textContent)
     expect(where).toEqual(['src/WidgetRoute.php:249', 'src/widget.json:1339', 'src/widget.json:1364'])
     expect([...view.container.querySelectorAll('[data-slot="ask-preview-severity"]')].map((node) => node.textContent)).toEqual(['non-blocking', 'non-blocking', 'nit'])
     expect(screen.getAllByRole('checkbox')).toHaveLength(3)
-    expect(screen.getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe('https://github.com/acme/shop/pull/5700/files')
+    expect(screen.getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe('https://github.com/acme/shop/pull/4242/files')
   })
 })
 

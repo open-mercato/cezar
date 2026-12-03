@@ -58,7 +58,7 @@ describe('ManagerMessageRow', () => {
 
   it('draws a card the server recovered from an old reply as closed, above the live one, with no source row', () => {
     const live = { id: 'pr-466-rereview-post', questions: [{ header: '466 post', question: 'Post the 5 drafts?', options: [{ label: 'Post all 5' }, { label: "Don't post" }] }] }
-    const recovered = { id: 'pr-5700-final-post', about: [{ pr: 5700 }], questions: [{ header: '5700 post', question: 'Approve 5700 with which inline comments?', options: [{ label: 'Approve with A, B, C' }, { label: "Don't post" }] }] }
+    const recovered = { id: 'pr-4242-final-post', about: [{ pr: 4242 }], questions: [{ header: '4242 post', question: 'Approve 4242 with which inline comments?', options: [{ label: 'Approve with A, B, C' }, { label: "Don't post" }] }] }
     renderMessage(assistantMessage(1003, {
       text: 'The re-review recommends approving.',
       ask: live,
@@ -66,7 +66,7 @@ describe('ManagerMessageRow', () => {
     }))
     expect(document.querySelector('[data-slot="manager-ask-source"]')).toBeNull()
     const stacked = document.querySelector('[data-slot="manager-stacked-ask"] [data-slot="ask-closed"]')!
-    expect(stacked.textContent).toContain('5700 post')
+    expect(stacked.textContent).toContain('4242 post')
     expect(stacked.textContent).toContain('never showed it as a card')
     expect(document.querySelector('[data-slot="manager-stacked-ask"] button')).toBeNull()
     const cards = [...document.querySelectorAll('[data-slot="manager-stacked-ask"], [data-slot="manager-ask"]')]
@@ -467,7 +467,7 @@ describe('ManagerMessageRow', () => {
     it('a relayed publishing card shows the drafts, and its answer carries the kept subset', async () => {
       const ask = {
         questions: [{ header: '466 POST', question: 'How should the re-review drafts go on [[pr:alpha/466]]?', options: [{ label: 'Comment only (recommended)' }, { label: 'Don’t post' }] }],
-        preview: { summary: 'One bug, one nit.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Nit.', severity: 'nit' }] },
+        preview: { kind: 'review', summary: 'One bug, one nit.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Nit.', severity: 'nit' }] },
       }
       renderMessage(assistantMessage(2, { text: 'Drafts ready.', ask }), vi.fn(), projects)
       const preview = document.querySelector('[data-slot="manager-ask"] [data-slot="ask-preview"]')!

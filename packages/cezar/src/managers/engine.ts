@@ -651,7 +651,7 @@ function judged(raw: string): Judged {
   const closes = parseAskCloseMarkers(raw);
   // Before the ask parse: a close line after `CEZ:ASK` would end up in its JSON.
   const plain = closes.length > 0 ? stripAskCloseMarkers(raw) : raw;
-  // Every stacked card, not just the last (PR 5700); a refused card reads as prose, never as its JSON.
+  // Every stacked card, not just the last (PR 4242); a refused card reads as prose, never as its JSON.
   const { text: body, results } = splitAskMarkers(plain);
   const asks = results.flatMap((result) => (result.kind === 'valid' ? [result.request] : []));
   const refused = results.flatMap((result) => {
@@ -2018,7 +2018,7 @@ export class ManagerEngine {
       ...(authFailure ? { authFailure } : {}),
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
-    // Each further card the reply stacked is its own message, right below it (PR 5700).
+    // Each further card the reply stacked is its own message, right below it (PR 4242).
     const extras = judgement.moreAsks.map((ask) => publishTurnMessage({
       ...base, id: randomUUID(), seq: nextSeq(), at: this.iso(), text: '', ask, streaming: false, commands: [],
     }, true));

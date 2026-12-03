@@ -510,14 +510,14 @@ describe('liveAuthFailures (spec 2026-11-18-inline-account-reconnect)', () => {
   })
 })
 
-describe('parseManagerText: a CEZ:ASK line no card was made from (PR 5700)', () => {
-  const stored = 'The re-review recommends approving.\n\nCEZ:ASK {"id":"pr-5700-final-post","preview":{"items":[{"body":"Core uses `const` (`\\"apiAlias\\": {\\"type\\": \\"string\\"}`)."}]},"questions":[{"header":"5700 post","question":"Approve [[pr:shop/5700]]?","options":[{"label":"Yes"},{"label":"No"}]}]}'
+describe('parseManagerText: a CEZ:ASK line no card was made from (PR 4242)', () => {
+  const stored = 'The re-review recommends approving.\n\nCEZ:ASK {"id":"pr-4242-final-post","preview":{"items":[{"body":"Core uses `const` (`\\"apiAlias\\": {\\"type\\": \\"string\\"}`)."}]},"questions":[{"header":"4242 post","question":"Approve [[pr:shop/4242]]?","options":[{"label":"Yes"},{"label":"No"}]}]}'
 
   it('folds it into one ask-source segment, never markdown', () => {
     const segments = parseManagerText(stored)
     expect(segments.map((segment) => segment.kind)).toEqual(['markdown', 'ask-source'])
     expect(segments.some((segment) => segment.kind === 'markdown' && segment.text.includes('CEZ:ASK'))).toBe(false)
-    expect(segments[1]).toMatchObject({ kind: 'ask-source', source: expect.stringMatching(/^CEZ:ASK \{"id":"pr-5700-final-post".*\]\}$/) })
+    expect(segments[1]).toMatchObject({ kind: 'ask-source', source: expect.stringMatching(/^CEZ:ASK \{"id":"pr-4242-final-post".*\]\}$/) })
   })
 
   it('takes a payload wrapped over lines, and keeps prose after it', () => {
