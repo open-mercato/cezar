@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon, XIcon } from 'lucide-react'
+import { CheckIcon, ChevronRightIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -256,15 +256,17 @@ function SidebarItem({ item, expanded, onExpand, onToggle, onDismiss, detail, on
 }
 
 /**
- * The goal's checklist at the top of its sidebar (and phone sheet): open items, then a folded
- * "Done (n)"; each item expands to its detail; "Add your own item" closes it.
+ * The sidebar lists open checklist items. The goal's Done view lists the completed items
+ * with the same row actions.
  */
-export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, focusNonce = 0, renderItemDetail, markingDone = false, onMarkDone }: {
+export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, mode = 'sidebar', onShowDone, focusNonce = 0, renderItemDetail, markingDone = false, onMarkDone }: {
   manager: ManagerSummary
   goal: GoalSummary
   view: GoalTasksView
   mergeLinks?: ReadonlyMap<string, string> | undefined
   scope: GoalScope
+  mode?: 'sidebar' | 'done'
+  onShowDone?: () => void
   /** Bumped by the header's "N left": scroll to the checklist and focus it. */
   focusNonce?: number
   /** An expanded item's detail; defaults to its status line. */
@@ -276,7 +278,6 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, f
   const checklist = useGoalChecklist({ manager, goal, view, mergeLinks, scope })
   const { openItems, doneItems } = checklist
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const [doneOpen, setDoneOpen] = useState(false)
   const [newItemText, setNewItemText] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
 
@@ -319,6 +320,16 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, f
     checklist.addItem(title)
   }
 
+  if (mode === 'done') {
+    return (
+      <section aria-label="Done checklist items" data-slot="goal-checklist-done-list" className="flex flex-col gap-1">
+        {doneItems.length
+          ? doneItems.map(row)
+          : <p className="px-2 py-1 text-meta text-muted-foreground">No completed checklist items.</p>}
+      </section>
+    )
+  }
+
   return (
     <section id="goal-checklist" aria-labelledby="goal-checklist-heading" data-slot="goal-checklist" className="flex flex-col gap-0.5">
       <h3
@@ -327,7 +338,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, f
         tabIndex={-1}
         className="flex scroll-mt-3 items-center gap-1.5 rounded px-2 pt-1 pb-0.5 text-meta font-semibold text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
       >
-        TODO Checklist
+        TODO Checklist{' '}
         <span data-slot="goal-checklist-count" className={cn('font-normal tabular-nums', openItems.length === 0 && doneItems.length > 0 && 'text-success-strong')}>
           {openItems.length === 0 ? (doneItems.length ? 'Nothing left' : '') : `${openItems.length} left`}
         </span>
@@ -340,20 +351,16 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, f
           {openItems.map(row)}
         </div>
       ) : null}
-      {doneItems.length ? (
-        <div className="flex flex-col gap-0.5" data-slot="whats-left-done">
-          <button
-            type="button"
-            aria-expanded={doneOpen}
-            data-slot="goal-checklist-done-toggle"
-            onClick={() => setDoneOpen(!doneOpen)}
-            className="flex items-center gap-1 self-start rounded-md px-2 py-1 text-meta text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            {doneOpen ? <ChevronDownIcon className="size-3.5" aria-hidden="true" /> : <ChevronRightIcon className="size-3.5" aria-hidden="true" />}
-            Done <span className="tabular-nums">({doneItems.length})</span>
-          </button>
-          {doneOpen ? doneItems.map(row) : null}
-        </div>
+      {doneItems.length > 0 && onShowDone ? (
+        <button
+          type="button"
+          data-slot="goal-checklist-done-toggle"
+          onClick={onShowDone}
+          className="flex items-center gap-1 self-start rounded-md px-2 py-1 text-meta text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <ChevronRightIcon className="size-3.5" aria-hidden="true" />
+          Done <span className="tabular-nums">({doneItems.length})</span>
+        </button>
       ) : null}
       <form
         className="mt-0.5 flex items-center gap-1 px-1"

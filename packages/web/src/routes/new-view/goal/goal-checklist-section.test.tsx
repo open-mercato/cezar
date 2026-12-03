@@ -68,6 +68,8 @@ const task = (over: Partial<GoalTask> = {}): GoalTask => ({
 function renderSection(props: {
   goal: GoalSummary
   tasks?: GoalTask[]
+  mode?: 'sidebar' | 'done'
+  onShowDone?: () => void
   onMarkDone?: (open?: readonly string[]) => void
   renderItemDetail?: (item: WhatsLeftItem) => React.ReactNode
 }) {
@@ -80,6 +82,8 @@ function renderSection(props: {
           goal={props.goal}
           view={{ tasks: props.tasks ?? [], prStatuses: new Map() }}
           scope={{ workspaceId: 'ws', goalId: props.goal.id }}
+          {...(props.mode ? { mode: props.mode } : {})}
+          {...(props.onShowDone ? { onShowDone: props.onShowDone } : {})}
           {...(props.onMarkDone ? { onMarkDone: props.onMarkDone } : {})}
           {...(props.renderItemDetail ? { renderItemDetail: props.renderItemDetail } : {})}
         />
@@ -91,29 +95,43 @@ function renderSection(props: {
 const mine = (id: string, title: string, done: boolean, over: object = {}) => ({ id, title, done, ...over })
 
 describe('GoalChecklistSection', () => {
-  it('lists open items first, then a folded Done (n), and the add field last', () => {
+  it('lists open items first, then the Done view shortcut, and the add field last', () => {
+    const onShowDone = vi.fn()
     renderSection({
       goal: baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false), mine('c', 'Badge overlaps', false)] } }),
+      onShowDone,
     })
     const section = document.querySelector('[data-slot="goal-checklist"]')!
+    expect(screen.getByRole('heading', { name: 'TODO Checklist 2 left' })).toBeTruthy()
     expect(section.querySelector('[data-slot="goal-checklist-count"]')!.textContent).toBe('2 left')
     const open = section.querySelector('[data-slot="whats-left-open"]')!
     expect([...open.querySelectorAll('[data-slot="checklist-item-expand"]')].map((el) => el.textContent)).toEqual(['Drafts card blocks the view', 'Badge overlaps'])
     const toggle = section.querySelector('[data-slot="goal-checklist-done-toggle"]')!
     expect(toggle.textContent).toBe('Done (1)')
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(section.textContent).not.toContain('Phone rows too small')
     fireEvent.click(toggle)
-    expect(section.querySelector('[data-slot="whats-left-done"]')!.textContent).toContain('Phone rows too small')
+    expect(onShowDone).toHaveBeenCalledOnce()
+    expect(section.textContent).not.toContain('Phone rows too small')
     // Add your own item closes the list.
     const children = [...section.children]
-    expect(children.indexOf(section.querySelector('form')!)).toBeGreaterThan(children.indexOf(section.querySelector('[data-slot="whats-left-done"]')!))
+    expect(children.indexOf(section.querySelector('form')!)).toBeGreaterThan(children.indexOf(toggle))
 
     fireEvent.change(section.querySelector('[data-slot="whats-left-add-input"]')!, { target: { value: 'Check metrics' } })
     fireEvent.click(section.querySelector('[data-slot="whats-left-add-btn"]')!)
     // Through the item route, so a manager's item added meanwhile is never overwritten.
     expect(mocks.addItem).toHaveBeenCalledWith({ title: 'Check metrics', addedBy: 'user' }, expect.anything())
     expect(mocks.updateGoal).not.toHaveBeenCalled()
+  })
+
+  it('lists only completed items in the Done view and can restore them', () => {
+    renderSection({
+      mode: 'done',
+      goal: baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false)] } }),
+    })
+    expect(screen.queryByText('Drafts card blocks the view')).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Mark Phone rows too small not done' }))
+    expect(mocks.updateItem).toHaveBeenCalledWith({ itemId: 'a', done: false, by: 'user' }, expect.anything())
   })
 
   it('expands an item to its status, its task and where it was raised', () => {
