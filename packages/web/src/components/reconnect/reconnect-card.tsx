@@ -49,6 +49,27 @@ export interface ReconnectCardProps {
   className?: string
 }
 
+function ApiKeyReconnect({ profile, who, className, switchMenu, blocked }: {
+  profile: AgentProfile
+  who: string
+  className: string | undefined
+  switchMenu: ReactNode
+  blocked: ReactNode
+}) {
+  const addAccount = useAddAccount()
+  return (
+    <div data-slot="reconnect-card" data-state="expired" data-provider={profile.provider} className={cn(CARD, className)}>
+      <div className={TITLE}><RunnerMark provider={profile.provider} small /> {who} needs an API key</div>
+      <p className={SUB}>Connect a valid key to use this account again.</p>
+      <div className={ACTIONS}>
+        {addAccount ? <Button type="button" variant="contrast" size="sm" onClick={() => addAccount.open({ editApiKey: profile })}>Paste a new key</Button> : null}
+        {switchMenu}
+      </div>
+      {blocked}
+    </div>
+  )
+}
+
 export function ReconnectCard({ provider, profileId, place, compact = false, inSheet = false, blocked, className }: ReconnectCardProps) {
   const { session, news, profiles, profile, account, who, remote, narrow, view, startError, start, recheck, reconnect: begin, checkAgain, stop } = useReconnect(provider, profileId)
   const surface = useReconnectSurface()
@@ -79,6 +100,10 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
       onKey={KEY_CAPABLE.has(provider) ? () => reconnect('key') : undefined}
     />
   ) : null
+
+  if (profile?.apiKey && view !== 'success') {
+    return <ApiKeyReconnect profile={profile} who={who} className={className} switchMenu={switchMenu} blocked={blocked} />
+  }
 
   if (view === 'signing' && session) {
     const body = (

@@ -8,6 +8,7 @@ import type { brandingLogoUploadSchema } from './server.ts';
 import type {
   agentAccountDetailsResponseSchema,
   agentAccountStatusResponseSchema,
+  apiKeyProblemResponseSchema,
   agentProfileResponseSchema,
   agentProfileSelectionsResponseSchema,
   agentProfilesResponseSchema,
@@ -216,6 +217,10 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     (typeof client.api.v1.workspace)['agent-profiles']['$post'],
     201
   >;
+  type CreateApiKey201 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles']['api-key']['$post'], 201>;
+  type CreateApiKey422 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles']['api-key']['$post'], 422>;
+  type ReplaceApiKey200 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles'][':id']['api-key']['$put'], 200>;
+  type SignOutApiKey200 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles'][':id']['api-key']['$delete'], 200>;
   type UpdateAgentProfile200 = InferResponseType<
     (typeof client.api.v1.workspace)['agent-profiles'][':id']['$patch'],
     200
@@ -326,6 +331,10 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     Assert<Exact<z.infer<typeof agentProfilesResponseSchema>, AgentProfiles200>>,
     Assert<Exact<z.infer<typeof agentProfileResponseSchema>, CreateAgentProfile201>>,
     Assert<Exact<z.infer<typeof agentProfileResponseSchema>, UpdateAgentProfile200>>,
+    Assert<Exact<z.infer<typeof agentProfileResponseSchema>, CreateApiKey201>>,
+    Assert<Exact<z.infer<typeof apiKeyProblemResponseSchema>, CreateApiKey422>>,
+    Assert<Exact<z.infer<typeof agentProfileResponseSchema>, ReplaceApiKey200>>,
+    Assert<Exact<z.infer<typeof agentProfileResponseSchema>, SignOutApiKey200>>,
     Assert<Exact<z.infer<typeof removeAgentProfileResponseSchema>, RemoveAgentProfile200>>,
     Assert<Exact<z.infer<typeof agentProfileSelectionsResponseSchema>, SelectAgentProfile200>>,
     Assert<Exact<z.infer<typeof agentAccountDetailsResponseSchema>, AgentAccountDetails200>>,

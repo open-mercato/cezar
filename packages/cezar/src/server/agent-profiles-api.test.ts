@@ -10,6 +10,10 @@ import { RunManager } from '../workflows/run.ts';
 import { loadAgentAccounts, mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
 import { clearProjectProbeCache, listProjects, registerProject } from '../workspace/projects.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
+import { resolveProfileEnvForRoot } from '../workspace/agent-profiles.ts';
+import { buildChildEnv } from '../core/agent-env.ts';
+import { apiKeySession } from '../core/api-key-session.ts';
+import { managerAccountLimit } from '../managers/account-limit.ts';
 import { PROFILE_CAPABLE_PROVIDERS } from '../core/agent-profiles.ts';
 import { ProviderAuthService } from '../core/provider-auth.ts';
 import { RunnerModelCatalog } from '../core/runner-model-catalog.ts';
@@ -67,6 +71,7 @@ describe('agent profiles API', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     store.flush();
     // Boot warming can still be writing into `home` as the test ends; retry instead of ENOTEMPTY.
     for (const dir of [home, repoRoot]) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -108,6 +113,126 @@ describe('agent profiles API', () => {
     writeFileSync(join(dir, 'settings.json'), '{}', 'utf8');
     return dir;
   };
+
+  describe('API-key account', () => {
+    const route = '/api/v1/workspace/agent-profiles/api-key';
+    const endpoint = 'https://gateway.example.test/v1';
+    const key = 'fixture-original-key';
+    const replacement = 'fixture-replacement-key';
+    const model = 'vendor/model';
+    const fetcher = vi.fn<typeof fetch>();
+    const models = () => Response.json({ data: [{ id: model }] });
+
+    beforeEach(() => {
+      fetcher.mockReset();
+      fetcher.mockImplementation(async (_url, init) => new Headers(init?.headers).get('authorization') === `Bearer ${key}`
+        ? models()
+        : Response.json({ message: 'Bad key' }, { status: 403 }));
+      vi.stubGlobal('fetch', fetcher);
+    });
+
+    it('checks before creating, isolates the key and keeps it through a failed replacement', async () => {
+      const bad = await send('POST', route, { provider: 'codex', endpoint, key: replacement, label: 'Gateway' });
+      expect(bad).toMatchObject({ status: 422, body: { problem: 'invalid-key' } });
+      expect((await loadAgentAccounts()).accounts).toEqual([]);
+
+      const created = await send('POST', route, { provider: 'codex', endpoint, key, label: 'Gateway' });
+      expect(created.status).toBe(201);
+      const profile = created.body.profile;
+      expect(profile.apiKey).toEqual({ endpoint, state: 'connected', lastFour: '-key', models: [model] });
+      expect(profile.status).toMatchObject({ status: 'connected', profileId: profile.id });
+      expect(JSON.stringify(await list())).not.toContain(key);
+      const file = join(profile.path, 'config.toml');
+      expect(readFileSync(file, 'utf8')).toContain('wire_api = "responses"');
+      expect(readFileSync(file, 'utf8')).not.toContain(key);
+      const vaultFile = join(home, 'agent-credentials', `codex-${profile.id}.json`);
+      expect(readFileSync(vaultFile, 'utf8')).not.toContain(key);
+      const { env } = await resolveProfileEnvForRoot(repoRoot, 'codex', profile.id);
+      expect(buildChildEnv({ backend: 'codex', extraEnv: env }).CEZAR_ENDPOINT_API_KEY).toBe(key);
+      expect(buildChildEnv({ backend: 'codex', source: { CEZ_AGENT_ENV_FULL: '1', ...env } }).CEZAR_ENDPOINT_API_KEY).toBeUndefined();
+      expect((await resolveProfileEnvForRoot(repoRoot, 'claude')).env).toEqual({});
+      const replaceRoute = `/api/v1/workspace/agent-profiles/${profile.id}/api-key`;
+      expect((await send('PUT', replaceRoute, { endpoint, key: replacement })).status).toBe(422);
+      expect((await resolveProfileEnvForRoot(repoRoot, 'codex', profile.id)).env.CEZAR_ENDPOINT_API_KEY).toBe(key);
+
+      const events: unknown[] = [];
+      const session = apiKeySession('codex', { cwd: repoRoot, env, userPrompt: 'test' }, (event) => events.push(event));
+      session?.onEvent({ type: 'error', message: `unexpected status 402 Payment Required: ${key}` });
+      await expect(session?.settle(Promise.reject(new Error(`unexpected status 402: ${key}`)))).rejects.toThrow('credit balance is too low');
+      expect(JSON.stringify(events)).not.toContain(key);
+      expect((await managerAccountLimit(() => undefined, 'codex', profile.id)).endpointState).toBe('no-credit');
+      expect((await list()).profiles.find((item) => item.id === profile.id)?.apiKey?.state).toBe('no-credit');
+      expect(() => apiKeySession('codex', { cwd: repoRoot, env: { CEZAR_ENDPOINT_STATE: 'no-credit' }, userPrompt: 'test' })).toThrow('credit balance is too low');
+
+      fetcher.mockResolvedValueOnce(models());
+      const changed = await send('PUT', replaceRoute, { endpoint: 'https://other.example.test/api', key: replacement });
+      expect(changed.body.profile.apiKey?.state).toBe('connected');
+      session?.onEvent({ type: 'error', message: 'unexpected status 403 Forbidden' });
+      await session?.settle(Promise.resolve({ text: '', toolCalls: [], tokensUsed: 0 }));
+      expect((await managerAccountLimit(() => undefined, 'codex', profile.id)).endpointState).toBe('connected');
+
+      const latest = await resolveProfileEnvForRoot(repoRoot, 'codex', profile.id);
+      const rejected = apiKeySession('codex', { cwd: repoRoot, env: latest.env, userPrompt: 'test' });
+      await expect(rejected?.settle(Promise.reject(new Error('unexpected status 401 Unauthorized')))).rejects.toThrow('authentication failed');
+      expect((await list()).profiles.find((item) => item.id === profile.id)?.apiKey?.state).toBe('key-rejected');
+      fetcher.mockResolvedValueOnce(models());
+      const recheck = await apiRequest(makeApp(), `/api/v1/workspace/agent-profiles/${profile.id}/status?refresh=1&recheck=1`);
+      expect(await recheck.json()).toMatchObject({ status: { status: 'connected' } });
+
+      const out = await send('DELETE', replaceRoute);
+      expect(out.body.profile.apiKey?.state).toBe('signed-out');
+      expect(out.body.profile.apiKey).not.toHaveProperty('lastFour');
+      expect(readFileSync(vaultFile, 'utf8')).not.toContain('ciphertext');
+      expect(readFileSync(file, 'utf8')).not.toContain('base_url');
+      expect((await loadAgentAccounts()).accounts.map((entry) => entry.id)).toContain(profile.id);
+    });
+
+    it('uses Anthropic x-api-key for a compatible Messages endpoint', async () => {
+      fetcher.mockImplementation(async (url, init) => {
+        expect(String(url)).toBe('https://gateway.example.test/v1/models');
+        const headers = new Headers(init?.headers);
+        expect(headers.get('anthropic-version')).toBe('2023-06-01');
+        return headers.get('x-api-key') === key ? models() : new Response(null, { status: 401 });
+      });
+      const created = await send('POST', route, { provider: 'claude', endpoint: 'https://gateway.example.test/', key, label: 'Endpoint' });
+      expect(created.status).toBe(201);
+      const { id, path } = created.body.profile;
+      const { env } = await resolveProfileEnvForRoot(repoRoot, 'claude', id);
+      expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: path, ANTHROPIC_API_KEY: key, ANTHROPIC_AUTH_TOKEN: '' });
+      expect(JSON.parse(readFileSync(join(path, 'settings.json'), 'utf8'))).toEqual({ env: { ANTHROPIC_BASE_URL: 'https://gateway.example.test' } });
+      const child = buildChildEnv({ backend: 'claude', extraEnv: env });
+      expect(child.ANTHROPIC_API_KEY).toBe(key);
+      expect(buildChildEnv({ backend: 'claude', source: child }).ANTHROPIC_API_KEY).toBeUndefined();
+    });
+
+    it('probes no-model-list endpoints only after a model is provided and can save an account without credit', async () => {
+      fetcher.mockImplementation(async (url, init) => {
+        if (String(url).endsWith('/models')) return new Response(null, { status: 404 });
+        expect(String(url)).toBe(`${endpoint}/responses`);
+        expect(JSON.parse(String(init?.body))).toEqual({ model, input: 'Hi', max_output_tokens: 16, store: false });
+        return Response.json({ message: 'Insufficient funds' }, { status: 402 });
+      });
+      const input = { provider: 'codex', endpoint, key, label: 'Endpoint' };
+      expect((await send('POST', route, input)).body).toEqual({ problem: 'no-models' });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect((await send('POST', route, { ...input, model })).body).toEqual({ problem: 'no-credit' });
+      expect((await loadAgentAccounts()).accounts).toHaveLength(0);
+      const saved = await send('POST', route, { ...input, model, saveWithoutCredit: true });
+      expect(saved.body.profile.apiKey).toMatchObject({ state: 'no-credit', models: [model] });
+    });
+
+    it('refuses invalid URLs and does not send keys across redirects', async () => {
+      const input = { provider: 'codex', key };
+      for (const endpoint of ['http://gateway.example.test/api', 'https://user:pass@gateway.example.test', 'https://gateway.example.test/?key=abc']) {
+        expect((await send('POST', route, { ...input, endpoint })).body).toEqual({ problem: 'invalid-url' });
+      }
+      expect(fetcher).not.toHaveBeenCalled();
+      fetcher.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'https://elsewhere.test' } }));
+      expect((await send('POST', route, { ...input, endpoint })).body).toEqual({ problem: 'invalid-url' });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenCalledWith(`${endpoint}/models`, expect.objectContaining({ redirect: 'manual' }));
+    });
+  });
 
   describe('fallback policy project availability', () => {
     const path = '/api/v1/workspace/agent-profiles/fallback-policy';

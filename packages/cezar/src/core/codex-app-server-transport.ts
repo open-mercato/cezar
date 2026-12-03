@@ -1,3 +1,4 @@
+import { codexEndpointConfig, ENDPOINT_URL } from './api-key-endpoint.ts';
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { installHintCommand } from './agent-install.ts';
 import { dirname, resolve as resolvePath } from 'node:path';
@@ -45,7 +46,12 @@ export function spawnCodexAppServer(
 ): ChildProcessWithoutNullStreams {
   try {
     const env = isolatedEnv ?? buildCodexAppServerEnv(extraEnv);
-    const [file, argv] = disclaimedCommand(bin, ['app-server', ...(isolatedEnv ? ['--strict-config'] : [])], env);
+    const endpoint = extraEnv?.[ENDPOINT_URL];
+    const provider = endpoint && !isolatedEnv ? [
+      '-c', 'model_provider="cezar-endpoint"',
+      ...Object.entries(codexEndpointConfig(endpoint)).flatMap(([name, value]) => ['-c', `model_providers.cezar-endpoint.${name}=${JSON.stringify(value)}`]),
+    ] : [];
+    const [file, argv] = disclaimedCommand(bin, [...provider, 'app-server', ...(isolatedEnv ? ['--strict-config'] : [])], env);
     return nodeSpawn(file, argv, { cwd, env });
   } catch (error) {
     throw codexSpawnError(error, bin);

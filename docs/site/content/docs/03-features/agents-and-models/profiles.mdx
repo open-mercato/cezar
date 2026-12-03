@@ -39,3 +39,16 @@ The phone app can add accounts the same way. It never sees or sends folder paths
 Removing an account cezar created signs it out and deletes its folder. Removing an account at a folder you chose only removes it from cezar's list.
 
 > **Good to know**: Each account has a separate provider configuration directory. A sign-in that is never finished is cleaned up after 24 hours. Account editing is disabled by default in remote mode. A trusted self-hosted installation can enable it with `CEZ_REMOTE_AGENT_ACCOUNTS=1`.
+
+## Connect with an API key
+
+Claude Code and Codex accounts can also use an API key instead of a plan sign-in. These accounts are billed per token by the endpoint.
+
+1. In **Add account**, pick Claude Code or Codex, then choose **Connect with API key**.
+2. Enter the endpoint's base URL and the key. Claude Code needs an Anthropic Messages-compatible endpoint, and Codex needs an OpenAI Responses-compatible one. Use HTTPS, or HTTP for an endpoint on this computer.
+3. cezar checks the key before it saves anything. If the endpoint lists no models, enter a model ID. cezar then sends one short request, which the endpoint bills.
+4. If the endpoint is out of credit, you can still save the account and check it again later.
+
+The account row shows **Pay per token**, the endpoint host and the last four characters of the key. You can replace the key or sign out without removing the account. When the endpoint rejects the key or runs out of credit, cezar marks the account. Tasks then continue on your configured fallback accounts. For a manager on an API-key account, pick a model from the endpoint's list or enter its model ID.
+
+> **Good to know**: The key is stored encrypted in `~/.cezar/agent-credentials/` and never appears in the cockpit or in task events. The agent process receives the key, so commands that the agent runs can read it.

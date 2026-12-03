@@ -117,6 +117,7 @@ const agentAccountSchema = z
     managed: z.boolean().optional().catch(undefined),
     /** Added from the cockpit and no sign-in confirmed yet: pickers and selections skip it. */
     pending: z.boolean().optional().catch(undefined),
+    apiKeyAccount: z.literal(true).optional().catch(undefined),
   })
   .passthrough();
 
