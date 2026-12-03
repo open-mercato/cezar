@@ -591,7 +591,7 @@ describe('cez manager', () => {
       expect(await run('task', 'foo')).toBe(1);
       expect(errors.at(-1)).toContain("unknown subcommand 'foo' for 'task'. Valid: create, say, switch, cancel, retry, follow, unfollow, or a run id");
       expect(await run('job', 'frob')).toBe(1);
-      expect(errors.at(-1)).toContain("unknown subcommand 'frob' for 'job'. Valid: add, list, remove");
+      expect(errors.at(-1)).toContain("unknown subcommand 'frob' for 'job'. Valid: add, list, run, remove");
       expect(calls).toEqual([]);
     });
 
