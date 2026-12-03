@@ -16,6 +16,7 @@ import { loadWorkspaceConfig } from '../workspace/config.ts';
 import type { QuestionChange, QuestionProvider, QuestionResult } from '../questions/types.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
 import type { RunRecord, RunStore } from './store.ts';
+import { taskDraftReference, readTaskDrafts } from './task-drafts.ts';
 import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREADY_CLOSED, taskAskPreview } from './task-asks.ts';
 
 export interface TaskQuestionDeps {
@@ -23,6 +24,8 @@ export interface TaskQuestionDeps {
   /** The live context for a project id. Server passes one that maps the boot project to its own
    *  context: building a second one would run recovery again and stop the boot manager's agents. */
   context?: (projectId: string) => Promise<ProjectContext>;
+  /** When set, only this project is visible, including when its context is still cold. */
+  projectScope?: () => Promise<string | undefined>;
   /** Registered projects (id, root). Default: the workspace registry, read without probing. */
   listProjects?: () => Promise<ReadonlyArray<{ id: string; root: string }>>;
   /** A cold project's runs, read-only. Default: `readRunIndexFromDisk`. */
@@ -64,7 +67,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
   /** Whether each run was already final, so the about-task sweep runs on the transition only. */
   const wasFinal = new Map<string, boolean>();
   let projectsCache: { at: number; list: ReadonlyArray<{ id: string; root: string }> } | undefined;
-  const coldCache = new Map<string, { mtimeMs: number; runs: RunRecord[] }>();
+  const coldCache = new Map<string, { dataDir: string; mtimeMs: number; runs: RunRecord[] }>();
 
   const fire = (change: QuestionChange) => {
     for (const listener of [...listeners]) {
@@ -95,13 +98,19 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
     ...(ask.closed ? { closed: ask.closed } : {}),
   });
 
-  const itemsOf = (projectId: string, runs: readonly RunRecord[]): QuestionItem[] => {
+  const itemsOf = async (projectId: string, runs: readonly RunRecord[], dataDir: string): Promise<QuestionItem[]> => {
     const since = now() - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
     const out: QuestionItem[] = [];
     for (const run of runs) {
       for (const ask of run.asks ?? []) {
         if (ask.closed && Date.parse(ask.closed.at) < since) continue;
-        out.push(item(projectId, run, ask));
+        const row = item(projectId, run, ask);
+        const task = ask.closed ? undefined : taskDraftReference(ask, `${projectId}/${run.id}`);
+        if (task?.projectId === projectId && task.runId === run.id) {
+          const preview = await readTaskDrafts(projectId, dataDir, run, ask);
+          if (preview) row.preview = preview;
+        }
+        out.push(row);
       }
     }
     return out;
@@ -205,9 +214,9 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       return [];
     }
     const cached = coldCache.get(projectId);
-    if (cached?.mtimeMs === mtimeMs) return cached.runs;
+    if (cached?.dataDir === dataDir && cached.mtimeMs === mtimeMs) return cached.runs;
     const runs = readRuns(dataDir).filter((run) => (run.asks?.length ?? 0) > 0);
-    coldCache.set(projectId, { mtimeMs, runs });
+    coldCache.set(projectId, { dataDir, mtimeMs, runs });
     return runs;
   };
 
@@ -227,6 +236,8 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
   const resolve = async (key: string) => {
     const parsed = parseQuestionKey(key);
     if (parsed?.kind !== 'task') return notFound;
+    const scope = await deps.projectScope?.();
+    if (scope !== undefined && scope !== parsed.projectId) return notFound;
     const ctx = await contextFor(parsed.projectId);
     if ('ok' in ctx) return ctx;
     const run = ctx.store.getRun(parsed.runId);
@@ -243,12 +254,14 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
 
   return {
     async list() {
-      const built = builtContexts();
+      const scope = await deps.projectScope?.();
+      const built = builtContexts().filter((ctx) => scope === undefined || scope === ctx.id);
       const builtIds = new Set(built.map((ctx) => ctx.id));
-      const out = built.flatMap((ctx) => itemsOf(ctx.id, ctx.store.listRuns()));
+      const out: QuestionItem[] = [];
+      for (const ctx of built) out.push(...await itemsOf(ctx.id, ctx.store.listRuns(), ctx.dataDir));
       for (const project of await projects()) {
-        if (builtIds.has(project.id)) continue;
-        out.push(...itemsOf(project.id, coldRuns(project.id, project.root)));
+        if ((scope !== undefined && scope !== project.id) || builtIds.has(project.id)) continue;
+        out.push(...await itemsOf(project.id, coldRuns(project.id, project.root), join(project.root, '.ai', 'cezar')));
       }
       return out;
     },

@@ -22,6 +22,7 @@ import type { RunRecord } from '../runs/store.ts';
 import { ManagerStore } from './store.ts';
 import { RestartGate } from '../workspace/restart-gate.ts';
 import { createManagerQuestionProvider } from './questions.ts';
+import { goalsRoutinesRoutes } from '../server/goals-routes.ts';
 import { PR_4242_CARD, PR_4242_REPLY } from '../core/__fixtures__/ask-pr-4242.ts';
 import { STORED_SEQ_1003 } from './__fixtures__/stored-seq-1003.ts';
 
@@ -2305,6 +2306,99 @@ describe('ManagerEngine', () => {
       await engine.send(id, 'again');
       await settled(engine);
       expect(assistants(id).at(-1)?.ask?.preview).toEqual({ summary: 'Mine.' });
+    });
+
+    describe('drafts-extract: recover stored publish previews', () => {
+      const judge = 'Verdict: changes — the widget can reset.\n\n## Findings\n- `src/widget.ts:42` — shows the default on reload.\n\n## Draft comments\n### `src/widget.ts:42`\n> Restore the saved widget before reading it.';
+      const blind: ManagerAsk = {
+        about: [{ task: 'alpha/r1' }],
+        questions: [{ header: 'Post 12', question: 'Post the draft review on [[pr:alpha/12]]?', options: [{ label: 'Post' }, { label: 'Skip' }] }],
+      };
+      const reviewer = {
+        id: 'r1', title: 'Review', task: 'Review the widget', status: 'waiting', archived: false, workflow: 'review-pr', steps: [], tokensUsed: 0, createdAt: new Date().toISOString(),
+        referencedPullRequestUrl: 'https://github.com/acme/widget/pull/12',
+        graphState: { loops: {}, taken: [], outputs: { judge: { verdict: 'changes', summary: judge } } },
+      } satisfies RunRecord;
+      const preview = {
+        kind: 'review' as const,
+        items: ['Keep the saved widget.', 'Check the count.', 'Close the details panel.', 'Clear the timer.'].map((body, index) => ({
+          file: 'src/widget.ts', line: 42 + index, body,
+        })),
+      };
+      const taskWithCard = {
+        ...reviewer,
+        asks: [{
+          requestId: 'draft-request', askedAt: new Date().toISOString(), cardId: 'post',
+          about: [{ pr: 12 }], questions: blind.questions, preview,
+        }],
+      } satisfies RunRecord;
+
+      it('on build: chat cards carry the judge’s draft and nothing is sent to the task', async () => {
+        const engine = makeEngine({ projects: async () => [{ ...connected, runs: () => [reviewer] }] });
+        const id = await create(engine, 0);
+        backend.scripts.push(say(`Drafts are ready.\nCEZ:ASK ${JSON.stringify(blind)}`));
+        await engine.send(id, 'review please');
+        await settled(engine);
+        expect(assistants(id).at(-1)?.ask?.preview).toMatchObject({
+          report: 'alpha/r1', prUrl: reviewer.referencedPullRequestUrl, recommendation: { state: 'request-changes' },
+          items: [{ file: 'src/widget.ts', line: 42, body: 'Restore the saved widget before reading it.' }],
+        });
+        expect(requests.some((request) => request.path.includes('/runs/r1'))).toBe(false);
+      });
+
+      it('a restart reads the stored chat card in Questions, without writing or starting a turn', async () => {
+        const initial = makeEngine();
+        const id = await create(initial, 0);
+        persistCard(id, 'blind', blind);
+        const restarted = makeEngine({ projects: async () => [{ ...connected, runs: () => [taskWithCard] }] });
+        const [item] = await createManagerQuestionProvider(restarted).list();
+        expect(item?.key).toBe(`m:${id}:blind`);
+        expect(item?.preview?.items).toEqual(preview.items);
+        const page = await restarted.withStoredDrafts(id, restarted.messages(id, {}).messages);
+        const [read] = page.filter((message) => message.kind === 'assistant');
+        expect(read?.ask?.preview?.items).toEqual(preview.items);
+        expect(byId(id, 'blind')?.ask?.preview).toBeUndefined();
+        expect(backend.specs).toEqual([]);
+        expect(requests.some((request) => request.path.includes('/runs/r1'))).toBe(false);
+      });
+
+      it('a stored goal card with a PR marker and task ref without an ask ID reads all four drafts', async () => {
+        const goalsStore = new GoalsStore(() => {});
+        const outside = vi.fn(() => [taskWithCard]);
+        const engine = makeEngine({ goalsStore, projects: async () => [
+          { ...connected, runs: () => [taskWithCard] },
+          { ...connected, id: 'elsewhere', runs: outside },
+        ] });
+        const manager = await engine.create({ instructions: 'Watch', projects: ['alpha'], cronMinutes: 0 });
+        if ('error' in manager) throw new Error(manager.error);
+        const id = manager.id;
+        const goal = goalsStore.create(id, { title: 'Ship the widget' }, new Date().toISOString());
+        goalsStore.persistMessage(id, goal.id, {
+          id: 'g-blind', seq: 1, at: new Date().toISOString(), kind: 'assistant', turn: 'chat', text: '', streaming: false, commands: [], ask: blind,
+        });
+        goalsStore.persistMessage(id, goal.id, {
+          id: 'outside', seq: 2, at: new Date().toISOString(), kind: 'assistant', turn: 'chat', text: '', streaming: false, commands: [],
+          ask: { about: [{ task: 'elsewhere/r1' }], questions: blind.questions.map((question) => ({ ...question, question: 'Post the draft review on [[pr:elsewhere/12]]?' })) },
+        });
+        const routes = goalsRoutinesRoutes({
+          requireManagers: async (_c, next) => { await next(); },
+          managerStore: store,
+          goalsStore,
+          projectSources: async () => [],
+          setAutomationEnabled: async () => false,
+          withStoredDrafts: (managerId, messages) => engine.withStoredDrafts(managerId, messages),
+        });
+        const response = await routes.request(`/workspace/managers/${id}/goals/${goal.id}/messages`);
+        expect(response.status).toBe(200);
+        const { messages } = await response.json() as { messages: ManagerMessage[] };
+        const [read, blocked] = messages;
+        expect(read?.kind === 'assistant' && read.ask?.preview).toEqual({ ...preview, report: 'alpha/r1', prUrl: reviewer.referencedPullRequestUrl });
+        expect(blocked?.kind === 'assistant' && blocked.ask?.preview).toBeUndefined();
+        const stored = goalsStore.message(id, goal.id, 'g-blind');
+        expect(stored?.kind === 'assistant' && stored.ask?.preview).toBeUndefined();
+        expect(outside).not.toHaveBeenCalled();
+        expect(backend.specs).toEqual([]);
+      });
     });
 
     describe('provider', () => {

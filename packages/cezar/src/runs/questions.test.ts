@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -49,8 +49,8 @@ describe('createTaskQuestionProvider', () => {
     ctx.store.updateRun(id, { status });
     return id;
   };
-  const provider = () => {
-    const p = createTaskQuestionProvider({ contexts, listProjects: async () => registry });
+  const provider = (projectScope?: () => Promise<string | undefined>) => {
+    const p = createTaskQuestionProvider({ contexts, listProjects: async () => registry, projectScope });
     disposers.push(() => p.dispose());
     return p;
   };
@@ -122,6 +122,48 @@ describe('createTaskQuestionProvider', () => {
     const [closed] = await provider().list();
     expect(closed?.preview).toBeUndefined();
     expect(closed?.closed?.answer).toContain('Post items: 1');
+  });
+
+  it('drafts-extract: a publish card asked without drafts lists with the ones the task stored, built or cold', async () => {
+    const ctx = project('alpha');
+    const runId = newRun(ctx);
+    ctx.store.updateRun(runId, { referencedPullRequestUrl: 'https://github.com/acme/widget/pull/12' });
+    const publish = ask('post', { questions: [{ header: 'Post', question: 'Post these review comments to the PR?', options: [{ label: 'Post them' }, { label: "Don't post" }] }] });
+    ctx.store.recordTaskAsk(runId, publish);
+    ctx.store.recordTaskAsk(runId, ask('scope'));
+    ctx.store.flush();
+    const judge = '## Draft comments\n- `src/cart/total.ts:42` — **important** Read the discount after restoration.';
+    writeFileSync(join(ctx.dataDir, 'runs', `${runId}.ndjson`), `${JSON.stringify({ type: 'text', text: judge, stepId: 'task', seq: 1, ts: new Date().toISOString() })}\n`);
+    // Cold: the project was never opened in this process.
+    registry = [{ id: 'alpha', root: ctx.root }];
+    const cold = await provider().list();
+    expect(cold.find((item) => item.key.endsWith(':post'))?.preview).toMatchObject({
+      report: `alpha/${runId}`, prUrl: 'https://github.com/acme/widget/pull/12', items: [{ file: 'src/cart/total.ts', line: 42, severity: 'important' }],
+    });
+    // Not a publish question: untouched.
+    expect(cold.find((item) => item.key.endsWith(':scope'))?.preview).toBeUndefined();
+    build(ctx);
+    const live = await provider().list();
+    expect(live.find((item) => item.key.endsWith(':post'))?.preview?.items).toHaveLength(1);
+  });
+
+  it('drafts-extract: a fixed workspace reads no blind questions or drafts from another cold project', async () => {
+    const current = project('alpha');
+    const other = project('elsewhere');
+    build(current);
+    const runId = newRun(other);
+    other.store.updateRun(runId, { referencedPullRequestUrl: 'https://github.com/acme/widget/pull/12' });
+    other.store.recordTaskAsk(runId, ask('post', {
+      about: [{ pr: 12 }],
+      questions: [{ header: 'Post', question: 'Post the review comments?', options: [{ label: 'Post' }, { label: 'Skip' }] }],
+    }));
+    other.store.flush();
+    writeFileSync(join(other.dataDir, 'runs', `${runId}.ndjson`), JSON.stringify({
+      type: 'text', text: '## Draft comments\n- `src/widget.ts:2` — Use the saved value.', stepId: 'task',
+    }));
+    registry = [{ id: other.id, root: other.root }];
+    expect((await provider().list())[0]?.preview?.items).toHaveLength(1);
+    expect(await provider(async () => 'alpha').list()).toEqual([]);
   });
 
   it('a session closed on its question reads as waiting, not failed', async () => {

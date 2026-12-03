@@ -1,0 +1,468 @@
+import { constants } from 'node:fs';
+import { lstat, open, realpath } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
+
+import {
+  QUESTION_PREVIEW_ITEMS_MAX,
+  questionPreviewItemSchema,
+  questionPreviewSchema,
+  type ManagerAsk,
+  type QuestionPreview,
+  type QuestionPreviewItem,
+  type QuestionReviewState,
+  type TaskAskRecord,
+} from '@open-mercato/cezar-contract';
+
+import { parseAskCloseMarkers, splitAskMarkers } from '../core/ask.ts';
+import { handoffPath } from '../handoff.ts';
+import { artifactsDir, type RunRecord } from './store.ts';
+
+type TaskRef = { projectId: string; runId: string };
+type PrRef = { projectId?: string; number: number };
+type Card = Pick<ManagerAsk, 'questions' | 'about' | 'preview'>;
+export type DraftsRun = Pick<RunRecord, 'id' | 'asks' | 'workflow' | 'graphState' | 'pullRequestUrl' | 'referencedPullRequestUrl' | 'prRefs' | 'markerRefs'>;
+
+export interface DraftsSource {
+  projectId: string;
+  dataDir: string;
+  runs: () => readonly DraftsRun[];
+}
+
+const TASK = /\[\[task:([^/\]\s]+\/[^/\]\s]+)\]\]/g;
+const PR = /\[\[pr:([^/\]\s]+)\/(\d+)\]\]/g;
+const PUBLISH = /\b(?:post(?:ed|ing)?|publish)\b/i;
+const REVIEW_ACTION = /\b(?:submit|approve|request changes|review state|inline comments?|drafts?|pr body|release note)\b/i;
+const REVIEW_CONTENT = /\b(?:reviews?|comments?|drafts?|replies|pr body|release note)\b/i;
+
+function cardText(card: Card): string {
+  return card.questions.flatMap((question) => [
+    question.header, question.question,
+    ...question.options.flatMap((option) => [option.label, option.description ?? '']),
+  ]).join('\n');
+}
+
+function taskRefs(card: Card): Set<string> {
+  const refs = new Set([...cardText(card).matchAll(TASK)].map((match) => match[1]!));
+  for (const ref of card.about ?? []) if ('task' in ref) refs.add(ref.task);
+  return refs;
+}
+
+function prsIn(text: string): PrRef[] {
+  return [
+    ...[...text.matchAll(PR)].map((match) => ({ projectId: match[1]!, number: Number(match[2]) })),
+    ...[...text.matchAll(/\bPR\s+#?(\d+)\b/gi)].map((match) => ({ number: Number(match[1]) })),
+  ];
+}
+
+function prRefs(card: Card): PrRef[] {
+  return [
+    ...prsIn(cardText(card)),
+    ...(card.about ?? []).flatMap((ref) => 'pr' in ref ? [{ number: ref.pr }] : []),
+  ];
+}
+
+function publishes(card: Card): boolean {
+  const text = cardText(card);
+  return PUBLISH.test(text) || (REVIEW_ACTION.test(text) && REVIEW_CONTENT.test(text));
+}
+
+function prUrl(value: string | undefined) {
+  if (!value || !questionPreviewSchema.shape.prUrl.safeParse(value).success) return undefined;
+  try {
+    const url = new URL(value);
+    const match = /^\/(.+)\/pull\/(\d+)\/?$/.exec(url.pathname);
+    if (!match || url.username || url.password) return undefined;
+    return { value, key: `${url.host}/${match[1]!.toLowerCase()}/pull/${match[2]}`, number: Number(match[2]) };
+  } catch {
+    return undefined;
+  }
+}
+
+function runPullRequests(run: DraftsRun) {
+  return [run.referencedPullRequestUrl, run.pullRequestUrl, ...(run.prRefs ?? []).map((ref) => ref.url)]
+    .flatMap((url) => {
+      const parsed = prUrl(url);
+      return parsed ? [parsed] : [];
+    });
+}
+
+/** Only a single task can be the source. A conflicting reference leaves the card unchanged. */
+export function taskDraftReference(card: Card, ownTask?: string): TaskRef | undefined {
+  if (card.preview) return undefined;
+  const refs = taskRefs(card);
+  if (refs.size > 1) return undefined;
+  const ref = refs.values().next().value ?? ownTask;
+  const match = ref?.match(/^([^/\s]+)\/([^/\s]+)$/);
+  if (!match) return undefined;
+  const explicitAsk = card.about?.some((about) => 'task' in about && about.ask);
+  if (!explicitAsk && (!publishes(card) || (!ownTask && !prRefs(card).length))) return undefined;
+  return { projectId: match[1]!, runId: match[2]! };
+}
+
+// The persisted judge summary can contain both terse findings and separate, ready-to-paste drafts.
+const DRAFT_SECTION = /^(?:drafts?|(?:draft|proposed|suggested) (?:(?:pr|inline|review) )*comments?|(?:inline |review )?comments? to post)(?: \([^)]*\))?$/i;
+const FINDINGS_SECTION = /^(?:(?:review |confirmed )?findings)(?: \([^)]*\))?$/i;
+const HEADING = /^(#{1,6})[ \t]+(.+)$/;
+const VERDICT = /^\s*(?:#{1,6}[ \t]+)?(?:\*\*)?verdict(?:\*\*)?[ \t*:]+(approve|request[- ]changes|changes|reject|comment)\b[ \t*:—–-]*(.*)$/i;
+const SEVERITY = '(critical|blocker|high|major|important|medium|moderate|minor|low|nitpick|nit|suggestion|non-blocking)';
+const SEVERITY_TAG = new RegExp(`^(?:(?:\\*\\*|__|[[(])${SEVERITY}(?:\\*\\*|__|[\\])])(?:[ \\t]*[:—–-])?|${SEVERITY}[ \\t]*[:—–-])[ \\t]*`, 'i');
+const LOCATION = /^(?:\*\*|__)?`?([A-Za-z0-9_@~+.\-/]+\.[A-Za-z0-9]+):(\d+)(?:[-–]\d+)?`?(?:\*\*|__)?(?=$|[ \t:—–(-])/;
+const FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*([\w-]*)/;
+
+function reviewState(word: string): QuestionReviewState {
+  const lower = word.toLowerCase();
+  if (lower === 'approve' || lower === 'comment') return lower;
+  return 'request-changes';
+}
+
+function locationLine(raw: string) {
+  let text = raw.replace(/^[ \t]*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|\d+[.)])[ \t]+)?/, '');
+  const before = SEVERITY_TAG.exec(text);
+  if (before) text = text.slice(before[0].length);
+  const location = LOCATION.exec(text);
+  if (!location) return undefined;
+  text = text.slice(location[0].length).replace(/^[ \t]*(?:[:—–-][ \t]?)?/, '');
+  const after = before ? null : SEVERITY_TAG.exec(text);
+  const severity = (before?.[1] ?? before?.[2] ?? after?.[1] ?? after?.[2])?.toLowerCase();
+  return { file: location[1]!, line: Number(location[2]), severity, rest: after ? text.slice(after[0].length) : text };
+}
+
+type Entry = { file: string; line: number; severity?: string | undefined; body: string[]; quoted?: boolean; hunk?: string | undefined };
+
+function entryBody(lines: string[], newline: string): string {
+  // Remove separators outside the comment. Quoted blank lines and indentation within it survive.
+  let start = 0;
+  let end = lines.length;
+  while (start < end && !lines[start]!.trim()) start += 1;
+  while (end > start && !lines[end - 1]!.trim()) end -= 1;
+  return lines.slice(start, end).map((line) => line.replace(/^[ \t]*>[ \t]?/, '')).join(newline);
+}
+
+/** A labeled draft section takes precedence as a whole, including when its locations differ. */
+function parseDraftsMarkdown(text: string, allowFindings: boolean): QuestionPreview | undefined {
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split('\n').map((line) => line.endsWith('\r') ? line.slice(0, -1) : line);
+  const drafts: Entry[] = [];
+  const findings: Entry[] = [];
+  let section: { kind: 'drafts' | 'findings'; depth: number } | undefined;
+  let hasDraftSection = false;
+  let current: Entry | undefined;
+  let verdict: RegExpExecArray | null = null;
+  let fence: { marker: string; quoted: boolean; hunk: boolean; lines: string[] } | undefined;
+  for (const raw of lines) {
+    const quoted = /^[ \t]*>/.test(raw);
+    const unquoted = raw.replace(/^[ \t]*>[ \t]?/, '');
+    if (fence) {
+      if (fence.quoted === quoted && unquoted.trim() === fence.marker) {
+        if (fence.hunk && current) current.hunk = fence.lines.join('\n');
+        else current?.body.push(raw);
+        fence = undefined;
+      } else if (fence.hunk) fence.lines.push(raw);
+      else current?.body.push(raw);
+      continue;
+    }
+    if (quoted && current) current.quoted = true;
+    const startFence = FENCE.exec(unquoted);
+    if (startFence) {
+      const hunk = !quoted && startFence[2]?.toLowerCase() === 'diff';
+      fence = { marker: startFence[1]!, quoted, hunk, lines: [] };
+      if (!hunk) current?.body.push(raw);
+      continue;
+    }
+    if (quoted) {
+      current?.body.push(raw);
+      continue;
+    }
+    const heading = HEADING.exec(raw);
+    const label = (heading?.[2] ?? raw).trim().replace(/^(?:\*\*|__)|(?:\*\*|__):?$/g, '').replace(/:$/, '');
+    if (DRAFT_SECTION.test(label) || FINDINGS_SECTION.test(label)) {
+      const kind = DRAFT_SECTION.test(label) ? 'drafts' : 'findings';
+      if (kind === 'drafts') hasDraftSection = true;
+      section = { kind, depth: heading?.[1]?.length ?? 0 };
+      current = undefined;
+      continue;
+    }
+    const nextVerdict = VERDICT.exec(raw);
+    if (nextVerdict && !section) {
+      verdict ??= nextVerdict;
+      current = undefined;
+      continue;
+    }
+    if (heading && section && heading[1]!.length <= section.depth) {
+      section = undefined;
+      current = undefined;
+    }
+    const at = locationLine(raw);
+    if (at && (section || (allowFindings && verdict))) {
+      current = { ...at, body: at.rest ? [at.rest] : [] };
+      (section?.kind === 'drafts' ? drafts : findings).push(current);
+      continue;
+    }
+    if (heading || (!section && current && !raw.trim())) current = undefined;
+    else if (!current?.quoted) current?.body.push(raw);
+  }
+
+  const entries = hasDraftSection ? drafts : allowFindings ? findings : [];
+  if (!entries.length || entries.length > QUESTION_PREVIEW_ITEMS_MAX) return undefined;
+  if (entries.some((entry) => !Number.isSafeInteger(entry.line) || entry.line <= 0 || entry.file.length > 500)) return undefined;
+  const items = entries.map(({ body, file, line, severity, hunk }) => {
+    const exact = entryBody(body, newline);
+    const finding = hasDraftSection ? findings.find((entry) => entry.file === file && entry.line === line) : undefined;
+    return { file, line, body: exact, severity: severity ?? finding?.severity, hunk };
+  });
+  const reason = verdict?.[2]?.trim();
+  return checkedPreview({
+    kind: 'review', items,
+    ...(reason ? { summary: reason.slice(0, 500), recommendation: { state: reviewState(verdict![1]!), reason: reason.slice(0, 800) } } : {}),
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Invalid metadata can be omitted. Draft bodies and the order used to select them must survive whole. */
+function checkedPreview(value: Record<string, unknown>, allowMetadataOnly = false): QuestionPreview | undefined {
+  const { items, ...metadata } = value;
+  if (typeof metadata.body === 'string' && metadata.body.trim()
+    && !questionPreviewSchema.shape.body.safeParse(metadata.body).success) return undefined;
+  const kept: Record<string, unknown> = {};
+  for (const key of Object.keys(questionPreviewSchema.shape) as Array<keyof QuestionPreview>) {
+    if (key === 'items') continue;
+    const field = questionPreviewSchema.shape[key].safeParse(metadata[key]);
+    if (field.success && field.data !== undefined) kept[key] = field.data;
+  }
+  if (items !== undefined) {
+    if (!Array.isArray(items) || items.length > QUESTION_PREVIEW_ITEMS_MAX) return undefined;
+    const parsed: QuestionPreviewItem[] = [];
+    for (const item of items) {
+      if (!isRecord(item) || typeof item.body !== 'string' || !item.body.trim()) return undefined;
+      const fields: Record<string, unknown> = {};
+      for (const key of Object.keys(questionPreviewItemSchema.shape) as Array<keyof QuestionPreviewItem>) {
+        const field = questionPreviewItemSchema.shape[key].safeParse(item[key]);
+        if (field.success && field.data !== undefined) fields[key] = field.data;
+      }
+      const checked = questionPreviewItemSchema.safeParse(fields);
+      if (!checked.success || (item.id !== undefined && checked.data.id !== item.id)) return undefined;
+      parsed.push(checked.data);
+    }
+    kept.items = parsed;
+  }
+  const preview = questionPreviewSchema.safeParse(kept);
+  return preview.success && (allowMetadataOnly || preview.data.items?.length || preview.data.body?.trim()) ? preview.data : undefined;
+}
+
+/** Impact models have findings for navigation. A review draft asset carries comment bodies. */
+function parseDraftsJson(text: string, allowFindings: boolean): QuestionPreview | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (Array.isArray(value)) value = { items: value };
+  if (!isRecord(value) || 'schema_version' in value) return undefined;
+  if (!allowFindings && !isRecord(value.preview) && !value.kind && !value.drafts && !value.comments) return undefined;
+  const draft = isRecord(value.preview) ? { ...value, ...value.preview } : value;
+  const list = draft.items ?? draft.drafts ?? draft.comments ?? (allowFindings ? draft.findings : undefined);
+  const items = Array.isArray(list) ? list.map((item) => {
+    if (!isRecord(item)) return item;
+    const line = item.line ?? item.startLine ?? item.original_line;
+    return {
+      id: item.id, file: item.file ?? item.path, line: typeof line === 'string' && /^\d+$/.test(line) ? Number(line) : line,
+      body: item.body ?? item.draft ?? item.comment,
+      hunk: item.hunk ?? item.diff_hunk, severity: item.severity,
+    };
+  }) : undefined;
+  const verdict = draft.verdict;
+  const recommendation = draft.recommendation ?? (typeof verdict === 'string' && /^(approve|changes|request[- ]changes|reject|comment)$/i.test(verdict)
+    ? { state: reviewState(verdict), reason: draft.summary ?? verdict } : undefined);
+  // A malformed target must not be reinterpreted as a preview for this task.
+  if ((draft.prUrl !== undefined && !prUrl(typeof draft.prUrl === 'string' ? draft.prUrl : undefined))
+    || !questionPreviewSchema.shape.report.safeParse(draft.report).success) return undefined;
+  return checkedPreview({ ...draft, kind: draft.kind ?? 'review', recommendation, items });
+}
+
+const FILE_BYTES = 512 * 1024;
+const LAST_MESSAGES = 20;
+
+/** Async and bounded. O_NONBLOCK covers an open racing with a FIFO replacement. */
+async function readFile(dataDir: string, path: string, tail = false): Promise<string | undefined> {
+  try {
+    const root = await realpath(dataDir);
+    const directory = join(root, relative(dataDir, dirname(path)));
+    if (await realpath(directory) !== directory) return undefined;
+    if (!(await lstat(path)).isFile()) return undefined;
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || (!tail && stat.size > FILE_BYTES)) return undefined;
+      const size = Math.min(stat.size, FILE_BYTES);
+      const offset = stat.size - size;
+      const buffer = Buffer.alloc(size);
+      let read = 0;
+      while (read < size) {
+        const { bytesRead } = await file.read(buffer, read, size - read, offset + read);
+        if (!bytesRead) break;
+        read += bytesRead;
+      }
+      if (read !== size) return undefined;
+      if (!tail) {
+        const after = await file.stat();
+        if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) return undefined;
+      }
+      const text = buffer.toString('utf8', 0, read);
+      if (!offset) return text;
+      const newline = text.indexOf('\n');
+      return newline >= 0 ? text.slice(newline + 1) : undefined;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function lastMessages(dataDir: string, run: DraftsRun): Promise<Array<{ text: string; judge: boolean }>> {
+  const tail = await readFile(dataDir, join(dataDir, 'runs', `${run.id}.ndjson`), true);
+  const messages: Array<{ text: string; judge: boolean }> = [];
+  for (const line of (tail ?? '').split('\n').reverse()) {
+    if (messages.length >= LAST_MESSAGES) break;
+    if (!/"type"\s*:\s*"text"/.test(line)) continue;
+    try {
+      const event: unknown = JSON.parse(line);
+      if (!isRecord(event) || event.type !== 'text' || typeof event.text !== 'string') continue;
+      if (run.workflow === 'review-pr' && ['checkout', 'correctness', 'security', 'tests'].includes(String(event.stepId))) continue;
+      messages.push({ text: event.text, judge: run.workflow === 'review-pr' && event.stepId === 'judge' });
+    } catch {
+      // The window can start or end partway through an event.
+    }
+  }
+  return messages;
+}
+
+function stepSummaries(run: DraftsRun) {
+  const outputs = run.graphState?.outputs ?? {};
+  if (run.workflow === 'review-pr') return [outputs.judge?.summary];
+  return Object.entries(outputs).filter(([id]) => id !== 'checkout').slice(-LAST_MESSAGES).reverse().map(([, output]) => output.summary);
+}
+
+function sameCard(marker: ManagerAsk, record: TaskAskRecord): boolean {
+  return marker.id === record.cardId && marker.questions.length === record.questions.length
+    && marker.questions.every((question, index) => question.question === record.questions[index]?.question);
+}
+
+/** Read the drafting task's own output. No project recovery, model turn, or task message. */
+export async function readTaskDrafts(projectId: string, dataDir: string, run: DraftsRun, card: Card): Promise<QuestionPreview | undefined> {
+  const report = `${projectId}/${run.id}`;
+  if (!questionPreviewSchema.shape.report.safeParse(report).success || run.id.includes('\\') || run.id === '.' || run.id === '..') return undefined;
+  const targets = prRefs(card);
+  if (targets.some((ref) => ref.projectId !== undefined && ref.projectId !== projectId)) return undefined;
+  const wanted = new Set(targets.map((ref) => ref.number));
+  if (wanted.size > 1) return undefined;
+  const urls = runPullRequests(run);
+  const identities = new Set(urls.map((url) => url.key));
+  const numbers = new Set([...urls.map((url) => url.number), ...(run.prRefs ?? []).map((ref) => ref.number), ...(run.markerRefs?.pr ? [run.markerRefs.pr] : [])]);
+  const ownPr = identities.size <= 1 && numbers.size === 1 ? numbers.values().next().value : undefined;
+  const askRefs = card.about?.flatMap((ref) => 'task' in ref && ref.task === report && ref.ask ? [ref.ask] : []) ?? [];
+  if (new Set(askRefs).size > 1) return undefined;
+  const askId = askRefs[0];
+
+  const match = (preview: QuestionPreview, sourcePrs: PrRef[] = [], sourceTasks: Iterable<string> = [], linked = false): QuestionPreview | undefined => {
+    const targetUrl = prUrl(preview.prUrl);
+    const number = targetUrl?.number ?? ownPr;
+    if (preview.report && preview.report !== report) return undefined;
+    if (preview.prUrl && (!targetUrl || (identities.size && !identities.has(targetUrl.key)))) return undefined;
+    if (targetUrl && numbers.size && !numbers.has(targetUrl.number)) return undefined;
+    if ([...sourceTasks].some((task) => task !== report)) return undefined;
+    if (sourcePrs.some((ref) => (ref.projectId !== undefined && ref.projectId !== projectId) || ref.number !== number)) return undefined;
+    if (wanted.size && (number === undefined || !wanted.has(number))) return undefined;
+    if (number === undefined && !askId) return undefined;
+    return checkedPreview({ ...preview, report, prUrl: targetUrl?.value ?? (number === ownPr ? urls[0]?.value : undefined) }, linked);
+  };
+
+  const reportText = (text: string, allowFindings: boolean, json = false): QuestionPreview | undefined => {
+    if (json || /^\s*[\[{]/.test(text)) {
+      const preview = parseDraftsJson(text, allowFindings);
+      return preview ? match(preview) : undefined;
+    }
+    // Review titles can name their own subject. Mentions inside a comment belong to its body.
+    const subject = text.split('\n', 1)[0]?.trim();
+    const heading = subject && /^#{1,2}\s+.*\b(?:review|drafts?)\b/i.test(subject) ? subject : '';
+    const url = heading.match(/https?:\/\/[^\s)>]+\/pull\/\d+/i)?.[0];
+    const preview = parseDraftsMarkdown(text, allowFindings);
+    return preview ? match({ ...preview, prUrl: url }, prsIn(heading), [...heading.matchAll(TASK)].map((ref) => ref[1]!)) : undefined;
+  };
+
+  const asks = run.asks ?? [];
+  if (askId) {
+    const linked = [...asks].reverse().find((ask) => ask.requestId === askId || ask.cardId === askId);
+    if (!linked || linked.closed) return undefined;
+    if (linked.preview) return match(linked.preview, prRefs(linked), taskRefs(linked), true);
+    // A linked question may itself be blind. Only its own legacy marker or a report can fill it.
+    if (!publishes(linked)) return undefined;
+  } else {
+    const previews = asks.flatMap((ask) => {
+      if (ask.closed || !ask.preview || !publishes(ask)) return [];
+      const preview = match(ask.preview, prRefs(ask), taskRefs(ask));
+      return preview ? [preview] : [];
+    });
+    if (previews.length) return previews.length === 1 ? previews[0] : undefined;
+  }
+
+  const messages = await lastMessages(dataDir, run);
+  const summaries = stepSummaries(run).filter((value): value is string => typeof value === 'string' && value.length <= FILE_BYTES);
+  const closed = new Set<string>();
+  let sawMarker = false;
+  const parseMarkers = (text: string) => {
+    for (const marker of parseAskCloseMarkers(text)) closed.add(marker.id);
+    const { results } = text.includes('CEZ:ASK') ? splitAskMarkers(text) : { results: [] };
+    // Legacy marker text has no durable card metadata to check after a repair or normalization.
+    const markers = results.flatMap((result) => result.kind === 'valid' && !result.repaired && !result.normalized ? [result.request] : []);
+    if (results.length) {
+      const wasNewer = sawMarker;
+      sawMarker = true;
+      const candidates = markers.flatMap((marker) => {
+        if (!marker.preview || (marker.id && closed.has(marker.id)) || !publishes(marker)) return [];
+        const record = [...asks].reverse().find((ask) => sameCard(marker, ask));
+        if (record?.closed || (asks.length > 0 && !record) || (!record && wasNewer)) return [];
+        if (askId && record?.cardId !== askId && record?.requestId !== askId) return [];
+        const preview = match(marker.preview, prRefs(marker), taskRefs(marker));
+        return preview ? [preview] : [];
+      });
+      return candidates.length === 1 ? candidates[0] : undefined;
+    }
+    return undefined;
+  };
+  const hasAsk = (text: string) => /^[ \t]*CEZ:ASK(?:-CLOSE)?(?:[ \t]|$)/m.test(text);
+
+  for (const message of messages) {
+    const found = parseMarkers(message.text);
+    if (found) return found;
+  }
+  for (const message of messages) {
+    const found = hasAsk(message.text) ? undefined : reportText(message.text, message.judge);
+    if (found) return found;
+  }
+  const directory = artifactsDir(dataDir, run.id);
+  for (const path of [join(directory, 'review.json'), join(directory, 'review-report.md'), handoffPath(dataDir, run.id)]) {
+    const text = await readFile(dataDir, path);
+    if (!text) continue;
+    const found = reportText(text, true, path.endsWith('.json'));
+    if (found) return found;
+  }
+  for (const summary of summaries) {
+    const found = parseMarkers(summary) ?? (hasAsk(summary) ? undefined : reportText(summary, run.workflow === 'review-pr'));
+    if (found) return found;
+  }
+  return undefined;
+}
+
+export async function askWithTaskDrafts<A extends Card>(ask: A, sources: readonly DraftsSource[]): Promise<A> {
+  const task = taskDraftReference(ask);
+  if (!task) return ask;
+  const source = sources.find((candidate) => candidate.projectId === task.projectId);
+  const run = source?.runs().find((candidate) => candidate.id === task.runId);
+  const preview = source && run ? await readTaskDrafts(task.projectId, source.dataDir, run, ask) : undefined;
+  return preview ? { ...ask, preview } : ask;
+}

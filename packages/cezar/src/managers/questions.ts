@@ -192,9 +192,21 @@ export function createManagerQuestionProvider(engine: ManagerEngine): QuestionPr
   return {
     list: async () => {
       const cutoff = engine.clock() - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
-      return engine.askCards(cutoff)
-        .map(questionItemOf)
-        .filter((item) => !item.closed || msOf(item.closed.at) >= cutoff);
+      const byManager = new Map<string, ManagerAskCard[]>();
+      for (const card of engine.askCards(cutoff)) {
+        const cards = byManager.get(card.managerId);
+        if (cards) cards.push(card);
+        else byManager.set(card.managerId, [card]);
+      }
+      const items: QuestionItem[] = [];
+      for (const [id, cards] of byManager) {
+        const messages = await engine.withStoredDrafts(id, cards.map((card) => card.message));
+        for (const [index, card] of cards.entries()) {
+          const item = questionItemOf({ ...card, message: messages[index]! });
+          if (!item.closed || msOf(item.closed.at) >= cutoff) items.push(item);
+        }
+      }
+      return items;
     },
     owns: (key) => target(key) !== undefined,
     answer: async (key, text, options) => {

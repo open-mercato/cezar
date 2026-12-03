@@ -72,6 +72,8 @@ export interface GoalsRoutesDeps {
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
   /** The manager turn a request's token belongs to (`MANAGER_TURN_TOKEN_HEADER`); no token is the cockpit (#2616). */
   callerTurn?: (managerId: string, token: string | undefined) => ManagerTurnKind | 'ended' | undefined;
+  /** Blind publish cards in a goal's thread take the drafts their task already stored (#2616). */
+  withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
   /** Notify manager scheduler/UI after a manager's jobs were paused or resumed. */
   onManagerJobsChanged?: (managerId: string) => void;
   /** Wake the workspace manager with the goal as context and stream its reply into the goal's thread. */
@@ -672,13 +674,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       '/workspace/managers/:id/goals/:goalId/messages',
       paramZodValidator(goalParamSchema),
       queryZodValidator(managerMessagesQuerySchema),
-      (c) => {
+      async (c) => {
         const { id, goalId } = c.req.valid('param');
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const page = deps.goalsStore.messages(id, goalId, c.req.valid('query'));
         const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)).map((message) => [message.id, message]));
-        return c.json({ ...page, messages: page.messages.map((message) => read.get(message.id) ?? message) });
+        const messages = page.messages.map((message) => read.get(message.id) ?? message);
+        return c.json({ ...page, messages: await deps.withStoredDrafts?.(id, messages) ?? messages });
       },
     )
     .post(

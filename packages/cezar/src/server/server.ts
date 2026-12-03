@@ -9504,6 +9504,7 @@ export function createAppParts(deps: ServerDeps) {
         name: project.name || basename(project.root),
         root: project.root,
         available: existsSync(project.root),
+        ...(owned ? { dataDir: owned.dataDir } : {}),
         runs: () => {
           if (owned) return owned.store.listRuns();
           const dataDir = join(project.root, '.ai/cezar');
@@ -9626,6 +9627,7 @@ export function createAppParts(deps: ServerDeps) {
     // Same mapping as `resolveProjectScope`: the boot project is never built a second time.
     context: async (projectId) =>
       projectId === 'default' || projectId === (await resolveBootProject()) ? bootContext : contexts.context(projectId),
+    projectScope: async () => capabilities().singleProject ? resolveBootProject() : undefined,
     // The gate the messages and Continue routes meet before an answer reaches the agent.
     providerBlocked: (ctx, run) => {
       const live = ['running', 'waiting'].includes(run.status) && run.idleClosedAt === undefined && run.awaitingAnswerSince === undefined;
@@ -9904,9 +9906,11 @@ export function createAppParts(deps: ServerDeps) {
     })
     .delete('/workspace/managers/:id', paramZodValidator(managerIdParamSchema), async (c) =>
       (await managerEngine.remove(c.req.valid('param').id, { sid: deviceSid(c.req.header('x-cezar-sid')) })) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
-    .get('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), queryZodValidator(managerMessagesQuerySchema), (c) => {
+    .get('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), queryZodValidator(managerMessagesQuerySchema), async (c) => {
       const { id } = c.req.valid('param');
-      return managerStore.get(id) ? c.json(managerEngine.messages(id, c.req.valid('query'))) : c.json(MANAGER_NOT_FOUND, 404);
+      if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+      const page = managerEngine.messages(id, c.req.valid('query'));
+      return c.json({ ...page, messages: await managerEngine.withStoredDrafts(id, page.messages) });
     })
     .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), async (c) => {
       const { text, images, askId, idempotencyKey, reactivate, propose } = c.req.valid('json');
@@ -10051,6 +10055,7 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   const goalsRoutes = goalsRoutinesRoutes({
+    withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
     requireManagers,
     managerStore,
     goalsStore,

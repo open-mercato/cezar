@@ -151,7 +151,7 @@ import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoa
 import { effectiveMergeProposals, withLandedChecklist } from './routines.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
-import { taskAskPreview } from '../runs/task-asks.ts';
+import { askWithTaskDrafts, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
   ageLabel,
   cardHeaders,
@@ -699,6 +699,13 @@ export const alertBody = ({ important, headline, ask, text }: Pick<Judged, 'impo
   const body = important ? headline ?? onePlainLine(text) : ask ? 'Has a question for you' : undefined;
   return body === undefined ? undefined : askVisibleText(body);
 };
+
+/** Connected projects as the drafts extraction reads them. */
+const draftsSources = (sources: readonly ManagerProjectSource[]): DraftsSource[] =>
+  sources.filter((source) => source.available).map((source) => {
+    let runs: ReturnType<ManagerProjectSource['runs']> | undefined;
+    return { projectId: source.id, dataDir: source.dataDir ?? join(source.root, '.ai', 'cezar'), runs: () => runs ??= source.runs() };
+  });
 
 /** The end of a task's assistant text, off its event file. Best effort: a task may have none. */
 function lastAssistantText(root: string, runId: string): string | undefined {
@@ -2367,17 +2374,35 @@ export class ManagerEngine {
 
   private async relayedPreview(id: string, ask: ManagerAsk): Promise<ManagerAsk> {
     const manager = this.deps.store.get(id);
-    if (ask.preview || !manager) return ask;
-    for (const ref of ask.about ?? []) {
-      if (!('task' in ref) || !ref.ask) continue;
-      const [projectId, runId] = ref.task.split('/');
-      const source = (await this.sources(manager)).find((candidate) => candidate.id === projectId && candidate.available);
-      const run = source?.runs().find((candidate) => candidate.id === runId);
-      const record = run?.asks?.find((candidate) => !candidate.closed && (candidate.requestId === ref.ask || candidate.cardId === ref.ask));
-      const preview = run && record ? taskAskPreview(projectId!, run, record) : undefined;
-      if (preview) return { ...ask, preview };
+    if (!manager || !taskDraftReference(ask)) return ask;
+    try {
+      return await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
+    } catch {
+      return ask;
     }
-    return ask;
+  }
+
+  /** Decorate open cards on read, including cards stored before draft recovery was available. */
+  async withStoredDrafts<T extends ManagerMessage>(id: string, messages: readonly T[]): Promise<T[]> {
+    const manager = this.deps.store.get(id);
+    const needsDrafts = (message: ManagerMessage): message is AskMessage =>
+      openAsk(message) && !message.streaming && taskDraftReference(message.ask) !== undefined;
+    if (!manager || !messages.some(needsDrafts)) return [...messages];
+    try {
+      const sources = draftsSources(await this.sources(manager));
+      const read: T[] = [];
+      for (const message of messages) {
+        if (!needsDrafts(message)) {
+          read.push(message);
+          continue;
+        }
+        const ask = await askWithTaskDrafts(message.ask, sources).catch(() => message.ask);
+        read.push(ask === message.ask ? message : { ...message, ask });
+      }
+      return read;
+    } catch {
+      return [...messages];
+    }
   }
 
   /** A turn's reply: its `CEZ:ASK-CLOSE` lines first, then a new card replaces the ones it re-asks. */
