@@ -3089,6 +3089,14 @@ export async function scheduleSelfUpdate(version: string): Promise<SelfUpdateSta
   )
 }
 
+/** Restart into the already-active managed install (works over the relay and in hosted mode too). */
+export async function restartCezar(opts?: { whenIdle?: boolean }): Promise<SelfUpdateStatus> {
+  return unwrap(
+    await cez.api.v1.workspace['self-update'].restart.$post({ json: opts?.whenIdle ? { whenIdle: true } : {} }),
+    '/workspace/self-update/restart',
+  )
+}
+
 export async function cancelScheduledSelfUpdate(): Promise<SelfUpdateStatus> {
   return unwrap(
     await cez.api.v1.workspace['self-update'].scheduled.$delete({}),
