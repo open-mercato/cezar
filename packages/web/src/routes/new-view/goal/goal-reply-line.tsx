@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 
 import { useManagerChat } from '@/api/managers'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
+import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
@@ -463,7 +464,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       </div>
       {sub}
       {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
-      {decision.kind === 'action' && decision.reason ? <p className="mb-[7px] text-ui leading-normal text-muted-foreground max-md:text-ui"><ManagerReferenceText text={decision.reason} /></p> : null}
+      {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
       {evidence ? <p className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</p> : null}
       {input === null ? buttons : (
         <>

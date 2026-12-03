@@ -42,7 +42,7 @@ export function SessionCard({
 }: {
   projectId: string
   runId: string
-  origin: ManagerOrigin
+  origin?: ManagerOrigin | undefined
 }) {
   const index = useRunsIndex()
   const run = index.data?.runs.find((entry) => entry.projectId === projectId && entry.id === runId)
@@ -56,7 +56,7 @@ export function SessionCard({
     <div className="my-3">
       <Link
         to={taskPath(projectId, runId)}
-        state={{ manager: origin }}
+        state={origin ? { manager: origin } : undefined}
         data-slot="session-card"
         data-run={runId}
         className="flex w-full max-w-sm items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 outline-none transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50"

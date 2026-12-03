@@ -5,6 +5,8 @@ import { Link } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
 import { decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
+import { ChatMessageBody } from '@/components/chat/chat-message-body'
+import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
 import { Composer as TaskComposer } from '@/components/composer/composer'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer, type ChatComposerBinding } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
@@ -13,7 +15,8 @@ import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type Goal
 import { cn } from '@/lib/utils'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
-import type { AttachmentEntry, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
+import { supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
 import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
@@ -84,11 +87,9 @@ type Found = NonNullable<Extract<ManagerMessage, { kind: 'assistant' }>['found']
 const FIND_ROW = 'flex w-full items-center gap-2.5 rounded-[10px] border border-border bg-card px-3 py-2 text-left hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-primary'
 
 /** "Where is…": its line and the goals and tasks it names, each opening its page (prototype `wcFindMsg`, #uc=palette). */
-export function FindReply({ text, found, workspaceId }: { text: string; found: Found; workspaceId: string }) {
+function FindResults({ found, workspaceId }: { found: Found; workspaceId: string }) {
   return (
     <div data-slot="wc-find" className="flex max-w-[640px] flex-col gap-2">
-      <p className="text-meta text-soft-foreground">Manager</p>
-      <p className="text-body">{text}</p>
       {found.goals.length + found.tasks.length > 0 ? (
         <div className="flex flex-col gap-1.5">
           {found.goals.map((goal) => (
@@ -112,6 +113,16 @@ export function FindReply({ text, found, workspaceId }: { text: string; found: F
       ) : null}
     </div>
   )
+}
+
+/** Older clients read these generated result lines as prose. The links below replace that suffix. */
+function findLead(text: string, found: Found): string {
+  const suffix = [
+    '',
+    ...found.goals.map((goal) => `- ${goal.title}${goal.done ? ' (done)' : ''}`),
+    ...found.tasks.map((task) => `[[task:${task.projectId}/${task.runId}]]`),
+  ].join('\n')
+  return suffix && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text
 }
 
 /** The reply line while a proposal is open (prototype `responseArea`): its question, why, and the picks. */
@@ -140,7 +151,7 @@ function ProposalReplyLine({ card, position, total, onPrev, onNext, onPick, onSe
         {canMove ? <QuestionNav onPrev={onPrev} onNext={onNext} /> : null}
       </div>
       <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{goalProposalQuestion(card.action)}</p>
-      {card.reason ? <p className="mb-[7px] text-ui leading-normal text-muted-foreground max-md:text-ui">{card.reason}</p> : null}
+      {card.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={card.reason} taskCards={false} /></div> : null}
       <div className="mb-2.5 flex flex-wrap items-center gap-2">
         {goalProposalOptions(card.action).map((option, index) => (
           <Button key={option.pick} size="sm" variant={index === 0 ? 'primary' : option.pick === 'keep' ? 'ghost' : 'outline'} disabled={busy || card.status !== 'pending'} data-slot="wc-proposal-pick" data-pick={option.pick} onClick={() => pick(option.pick)}>
@@ -194,7 +205,10 @@ export const WORKSPACE_CHAT_HINT = 'I propose where it goes… Nothing happens u
  */
 export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const queryClient = useQueryClient()
+  const connected = useChatProjects(workspace.connectedProjectIds)
   const { messages, isLoading } = useManagerChat(workspace.id)
+  const prTitles = usePrTitles(messages)
+  const superseded = useMemo(() => supersededAskIds(messages), [messages])
   const box = useRef<HTMLDivElement>(null)
   const origin = useMemo(() => ({ id: workspace.id, name: workspace.name }), [workspace.id, workspace.name])
   // One question at a time in the reply line, oldest first; ‹ › move through the open ones.
@@ -236,6 +250,9 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   }, [messages.length, open?.id])
 
   return (
+    <ChatOriginContext.Provider value={origin}>
+    <ManagerProjectsContext.Provider value={connected}>
+    <PrTitlesContext.Provider value={prTitles}>
     <div data-slot="workspace-chat" className="flex min-h-0 flex-1 flex-col">
       <section ref={box} aria-label={`Conversation with ${workspace.name}`} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
         <div className="mx-auto flex w-full max-w-[860px] flex-col gap-4 px-4 py-6 md:px-6">
@@ -244,11 +261,12 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
           ) : null}
           {stream.map((message) => {
             const outcomes = message.kind === 'user' ? outcomesOf(message, messages) : []
+            const found = message.kind === 'assistant' ? message.found : undefined
+            const row = found && message.kind === 'assistant' ? { ...message, text: findLead(message.text, found) } : message
             return (
               <div key={message.id} className="flex flex-col gap-1">
-                {message.kind === 'assistant' && message.found
-                  ? <FindReply text={message.text.split('\n', 1)[0] ?? ''} found={message.found} workspaceId={workspace.id} />
-                  : <ManagerMessageRow message={message} origin={origin} onDecide={decide} />}
+                <ManagerMessageRow message={row} origin={origin} onDecide={decide} superseded={superseded.has(message.id)} />
+                {found ? <FindResults found={found} workspaceId={workspace.id} /> : null}
                 {outcomes.map((outcome, index) => <OutcomeLine key={index} outcome={outcome} workspaceId={workspace.id} />)}
               </div>
             )
@@ -274,6 +292,9 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         )}
       </div>
     </div>
+    </PrTitlesContext.Provider>
+    </ManagerProjectsContext.Provider>
+    </ChatOriginContext.Provider>
   )
 }
 

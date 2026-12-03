@@ -10,7 +10,6 @@ import {
   GlobeIcon,
   ListTodoIcon,
   LoaderCircleIcon,
-  PaperclipIcon,
   SearchIcon,
   SparklesIcon,
   SquarePenIcon,
@@ -22,6 +21,8 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 
 import { Link as GlobalLink } from 'react-router'
 import { useAgentProfiles, useRefreshSkillCatalog } from '@/api/queries'
+import { ChatMessageBody } from '@/components/chat/chat-message-body'
+import { ChatAttachments } from '@/components/chat/chat-attachments'
 import { ReconnectCard, ReconnectedLine } from '@/components/reconnect/reconnect-card'
 import { AgentSetupSheet } from '@/components/agent-setup-sheet'
 import { Button } from '@/components/ui/button'
@@ -30,12 +31,10 @@ import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { toast } from '@/components/ui/toaster'
 import { ZoomableImage } from '@/components/zoomable-image'
 import { Link } from '@/lib/project-router'
-import { isImageAttachmentName, type FileDiff, type ToolKind, type UiToolItem } from '@open-mercato/cezar-api-client'
+import { type FileDiff, type ToolKind, type UiToolItem } from '@open-mercato/cezar-api-client'
 import { cn } from '@/lib/utils'
 
-import { parseReviewMessage } from './diff-comments'
 import { Markdown } from './markdown'
-import { ReviewCommentsBlock } from './review-comments-block'
 import { useDraft } from './thread-draft'
 import { splitToolTitle, type ActivityGroupBlock, type NoteGroupBlock } from './thread-groups'
 import { shortenWorktreePaths } from './thread-paths'
@@ -290,35 +289,8 @@ export function UserBubble({
         </span>
       ) : null}
       {actionError ? <p role="alert" className="mb-1 text-xs text-danger">{actionError}</p> : null}
-      <UserText text={text} />
-      {images.length > 0 ? (
-        <span data-slot="user-images" className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
-          {/* One list carries both kinds (#950), so the NAME decides how each entry renders: an
-              image is shown, a file is offered as a download — rendering a `.pdf` in an `<img>`
-              would show the user a broken image where their attachment should be. */}
-          {images.map((url) =>
-            isImageAttachmentName(url.split('/').pop() ?? '') ? (
-              <ZoomableImage
-                key={url}
-                src={url}
-                alt="attached"
-                className="max-h-40 max-w-[220px] rounded-md border border-border object-contain"
-              />
-            ) : (
-              <a
-                key={url}
-                href={url}
-                download
-                data-slot="user-file"
-                className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border border-border bg-background/60 px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
-              >
-                <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">{url.split('/').pop()}</span>
-              </a>
-            ),
-          )}
-        </span>
-      ) : null}
+      <ChatMessageBody text={text} user taskReviewLinks />
+      <ChatAttachments surface="task" attachments={images.map((url) => ({ url, file: url.split('/').pop() ?? '' }))} />
       {missing > 0 ? (
         <span className="mt-1 block text-label text-muted-foreground">
           {missing} image{missing > 1 ? 's' : ''} attached
@@ -333,22 +305,6 @@ export function UserBubble({
   )
 }
 
-/**
- * A user message's text. A message that carries a diff review (comments drafted on the Changes
- * tab) renders the review as comment cards under whatever was typed; anything else is the plain
- * Markdown it always was.
- */
-function UserText({ text }: { text: string }) {
-  const review = useMemo(() => parseReviewMessage(text), [text])
-  if (!review) return <Markdown breaks>{text}</Markdown>
-  return (
-    <>
-      {review.lead !== '' ? <Markdown breaks>{review.lead}</Markdown> : null}
-      <ReviewCommentsBlock items={review.items} />
-    </>
-  )
-}
-
 /** An assistant message item, as markdown. */
 export function AssistantMessage({ text }: { text: string }) {
   return (
@@ -356,7 +312,7 @@ export function AssistantMessage({ text }: { text: string }) {
       {text.trim() !== '' ? (
         <div className="mb-1 flex justify-end"><CopyMessageButton text={text} /></div>
       ) : null}
-      <Markdown>{text}</Markdown>
+      <ChatMessageBody text={text} askSources={false} />
     </div>
   )
 }

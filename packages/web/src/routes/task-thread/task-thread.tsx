@@ -3,7 +3,7 @@ import { MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useParams } from 'react-router'
 
-import { Link } from '@/lib/project-router'
+import { Link, useActiveProjectId } from '@/lib/project-router'
 
 import { ApiError } from '@/api/client'
 import {
@@ -13,10 +13,12 @@ import {
   useRemoveQueuedMessage,
   useRun,
   useProjectRepoBase,
+  useProjects,
   useRunArtifacts,
   useRuns,
   useContinueRun,
 } from '@/api/queries'
+import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
 import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
 import { ReconnectCard } from '@/components/reconnect/reconnect-card'
 import { useRunHistory, type RunHistoryState } from '@/api/run-history'
@@ -342,7 +344,12 @@ export function ThreadView({
   }, [edit, run.queuedMessages])
   // #526: the footer's issue link may be synthesized from the CEZ:ISSUE marker, and the only
   // repository it may ever name is the one on screen — never the transcript's.
-  const issueUrl = taskIssueUrl(run, useProjectRepoBase())
+  const activeProject = useActiveProjectId()
+  const projects = useProjects().data
+  const projectId = activeProject ?? projects?.bootProject
+  const repoUrl = useProjectRepoBase(activeProject)
+  const issueUrl = taskIssueUrl(run, repoUrl)
+  const chatProjects = useMemo(() => projectId ? [{ id: projectId, repoUrl }] : [], [projectId, repoUrl])
   const { search, hash } = useLocation()
   // "Continue with a hint" and Now's Reply (`#reply`) both end in the composer: the next message
   // is the hint. Reached by slot rather than a ref because the composer is the dock's.
@@ -397,6 +404,8 @@ export function ThreadView({
   )
 
   return (
+    <ChatOriginContext.Provider value={undefined}>
+    <ManagerProjectsContext.Provider value={chatProjects}>
     <ReconnectSurfaceContext.Provider value={reconnectSurface}>
     <div data-route="task-thread" data-run-id={run.id} className="flex min-h-full flex-col">
       <ReplySelection
@@ -636,6 +645,8 @@ export function ThreadView({
       </TaskDock>
     </div>
     </ReconnectSurfaceContext.Provider>
+    </ManagerProjectsContext.Provider>
+    </ChatOriginContext.Provider>
   )
 }
 

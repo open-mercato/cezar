@@ -19,7 +19,8 @@ import {
   useManagers,
   useUpdateManager,
 } from '@/api/managers'
-import { useHealth, useProjects } from '@/api/queries'
+import { useHealth } from '@/api/queries'
+import { useChatProjects } from '@/components/chat/chat-reference-scope'
 import type { AttachmentEntry } from '@open-mercato/cezar-api-client'
 import { MyMessagesPill } from '@/components/my-messages/my-messages-pill'
 import { useShellManagerMode, useShellTasksTab } from '@/components/app-shell'
@@ -512,11 +513,7 @@ function inactiveLine(manager: ManagerSummary): string {
 function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const { id } = manager
   const chat = useManagerChat(id)
-  const registry = useProjects().data?.projects
-  const connected = useMemo(
-    () => (registry ?? []).filter((project) => manager.connectedProjectIds.includes(project.id)),
-    [registry, manager.connectedProjectIds],
-  )
+  const connected = useChatProjects(manager.connectedProjectIds)
   const update = useUpdateManager(id)
   useChatRecovery(chat, id)
   useMarkRead(manager)
