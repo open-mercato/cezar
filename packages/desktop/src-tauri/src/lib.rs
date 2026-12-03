@@ -26,11 +26,12 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod child_process;
 #[cfg(unix)]
 mod cli_command;
 mod disclaim;
@@ -41,9 +42,12 @@ mod notch;
 mod notch_geometry;
 #[cfg(any(target_os = "macos", test))]
 mod notch_model;
+#[cfg(target_os = "macos")]
+mod provider_handoff;
 mod telemetry;
 pub use disclaim::disclaim_exec_if_asked;
 
+use child_process::{command, ChildCommand};
 use telemetry::Failure;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -728,6 +732,10 @@ fn register_task_switch_shortcuts(app: &AppHandle) {
 }
 
 pub fn run() {
+    if let Err(error) = child_process::prepare_tauri_environment() {
+        eprintln!("could not start desktop with a filtered environment: {error}");
+        std::process::exit(1);
+    }
     telemetry::install_panic_hook();
     let shell = Arc::new(Shell {
         child: Mutex::new(None),
@@ -1159,7 +1167,7 @@ fn check_node() -> Result<String, String> {
 }
 
 /// Runs `node -p process.versions.node` and judges the answer.
-fn node_version(mut command: Command) -> Result<String, String> {
+fn node_version(mut command: ChildCommand) -> Result<String, String> {
     let not_found = || "Node.js was not found on your PATH.".to_string();
     let (success, stdout) = output_with_timeout(command.stdin(Stdio::null()), Duration::from_secs(30)).ok_or_else(not_found)?;
     let version = stdout.trim().to_string();
@@ -1176,7 +1184,7 @@ fn node_version(mut command: Command) -> Result<String, String> {
 /// The first folder whose own `node` is 20+, asked directly rather than through any PATH.
 fn find_node_in(dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
     dirs.iter().find_map(|dir| {
-        let mut command = Command::new(dir.join(NODE_EXE));
+        let mut command = command(dir.join(NODE_EXE));
         command.arg("-p").arg("process.versions.node");
         hide_console(&mut command);
         node_version(command).ok().map(|version| (dir.clone(), version))
@@ -1187,7 +1195,7 @@ const NODE_EXE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 
 /// Waits at most `timeout` for `command`; `(exit success, stdout)`, or `None` when it could not
 /// start or ran out of time (then it is killed). Stderr is discarded.
-fn output_with_timeout(command: &mut Command, timeout: Duration) -> Option<(bool, String)> {
+fn output_with_timeout(command: &mut ChildCommand, timeout: Duration) -> Option<(bool, String)> {
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let (sender, output) = std::sync::mpsc::channel();
@@ -1453,7 +1461,7 @@ fn channel_tag(channel: Option<&str>) -> Option<&'static str> {
 /// The restart marker for a sidecar replacing an exited one: cezar verifies it against
 /// `CEZ_SUPERVISOR_PID` and a free pid before adopting that sidecar's leftovers. Without one,
 /// a marker inherited from the launching shell is removed, never passed through.
-fn apply_restart_env(command: &mut Command, predecessor: Option<u32>) {
+fn apply_restart_env(command: &mut ChildCommand, predecessor: Option<u32>) {
     match predecessor {
         Some(pid) => command.env("CEZ_RESTARTED_FROM", pid.to_string()),
         None => command.env_remove("CEZ_RESTARTED_FROM"),
@@ -1494,7 +1502,7 @@ fn spawn_sidecar(
     // app (`disclaim.rs`). The cockpit server itself stays the app's own.
     if cfg!(target_os = "macos") {
         if let Ok(exe) = std::env::current_exe() {
-            command.env("CEZ_DISCLAIM_EXEC", exe);
+            command.env("CEZ_DISCLAIM_EXEC", exe).env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
         }
     }
     persist_sidecar_line(&format!("--- starting the cockpit: {} (port {port})", entry.display()));
@@ -1530,11 +1538,11 @@ fn spawn_sidecar(
 /// (installers write it to the registry), and `cmd` understands none of POSIX quoting — so
 /// nothing here is ever a script on Windows, only a program and its arguments.
 /// Either way the PATH is the one `check_node` settled on (`ToolPath`).
-fn tool_command(program: &str, args: &[&str]) -> Command {
+fn tool_command(program: &str, args: &[&str]) -> ChildCommand {
     let path = tool_path();
     #[cfg(windows)]
     {
-        let mut command = Command::new(program);
+        let mut command = command(program);
         command.args(args);
         hide_console(&mut command);
         if path.node_dir.is_some() || path.base.is_some() {
@@ -1548,14 +1556,14 @@ fn tool_command(program: &str, args: &[&str]) -> Command {
     #[cfg(not(windows))]
     {
         let node_dir = path.node_dir.map(|dir| dir.to_string_lossy().into_owned());
-        let mut command = Command::new(user_shell());
+        let mut command = command(user_shell());
         command.args(["-lc", &posix_script(node_dir.as_deref(), path.base.as_deref(), program, args)]);
         command
     }
 }
 
 /// No console window flashing up behind the app for every node and npm call.
-fn hide_console(command: &mut Command) {
+fn hide_console(command: &mut ChildCommand) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1600,7 +1608,7 @@ fn resolve_base_path() -> Option<String> {
     {
         let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         let powershell = Path::new(&system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let mut command = Command::new(if powershell.is_file() { powershell } else { PathBuf::from("powershell.exe") });
+        let mut command = command(if powershell.is_file() { powershell } else { PathBuf::from("powershell.exe") });
         command.args([
             "-NoProfile",
             "-NonInteractive",
@@ -1643,7 +1651,7 @@ const PATH_MARKER: &str = "__CEZ_DESKTOP_PATH__";
 #[cfg(not(windows))]
 fn resolve_interactive_path(shell: &str, timeout: Duration) -> Option<String> {
     let script = format!("echo; echo {PATH_MARKER}; printenv PATH; echo {PATH_MARKER}");
-    let mut command = Command::new(shell);
+    let mut command = command(shell);
     command.args(["-ilc", &script]).stdin(Stdio::null());
     parse_marked_path(&output_with_timeout(&mut command, timeout)?.1)
 }
@@ -2046,13 +2054,13 @@ fn openable_url(raw: &str) -> Option<String> {
 fn open_url(url: &str) {
     let Some(url) = openable_url(url) else { return };
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(&url).spawn();
+    let _ = command("open").arg(&url).spawn();
     // Never through `cmd /C start`: cmd.exe re-parses `&`, `|`, `^` in the URL as commands
     // (GHSA-7359-xf8g-8826). `FileProtocolHandler` takes the URL as one plain argument.
     #[cfg(windows)]
-    let _ = Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url.as_str()]).spawn();
+    let _ = command("rundll32.exe").args(["url.dll,FileProtocolHandler", url.as_str()]).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = Command::new("xdg-open").arg(&url).spawn();
+    let _ = command("xdg-open").arg(&url).spawn();
 }
 
 /// A one-shot HTTP GET to `/api/v1/health` without an HTTP client dependency. Answers the
@@ -2567,9 +2575,13 @@ mod tests {
     #[test]
     fn marks_only_a_sidecar_that_replaces_an_exited_one() {
         let marker = |predecessor| {
-            let mut command = Command::new("node");
+            let mut command = command("node");
             apply_restart_env(&mut command, predecessor);
-            command.get_envs().map(|(key, value)| (key.to_owned(), value.map(|v| v.to_owned()))).collect::<Vec<_>>()
+            command
+                .get_envs()
+                .filter(|(key, _)| *key == "CEZ_RESTARTED_FROM")
+                .map(|(key, value)| (key.to_owned(), value.map(|v| v.to_owned())))
+                .collect::<Vec<_>>()
         };
         let key = std::ffi::OsString::from("CEZ_RESTARTED_FROM");
         assert_eq!(marker(Some(4242)), vec![(key.clone(), Some(std::ffi::OsString::from("4242")))]);
@@ -2636,7 +2648,7 @@ mod tests {
     #[test]
     fn stop_sidecar_logs_only_when_stopping_a_live_child() {
         // Already exited before stop_sidecar runs: must not claim the app stopped it.
-        let mut dead = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut dead = command("sh").args(["-c", "exit 0"]).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if matches!(dead.try_wait(), Ok(Some(_))) {
@@ -2649,7 +2661,7 @@ mod tests {
         assert_eq!(logged_dead, None);
 
         // Live child: logs its pid and terminates it.
-        let mut live = Command::new("sh").args(["-c", "sleep 30"]).spawn().unwrap();
+        let mut live = command("sh").args(["-c", "sleep 30"]).spawn().unwrap();
         let live_pid = live.id();
         let mut logged_live = None;
         stop_sidecar_with(&mut live, |pid| logged_live = Some(pid));
@@ -2669,10 +2681,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_killed_child_reports_its_signal_and_an_exited_one_none() {
-        let killed = Command::new("sh").args(["-c", "kill -9 $$"]).status().unwrap();
+        let killed = command("sh").args(["-c", "kill -9 $$"]).status().unwrap();
         assert_eq!(killed.code(), None);
         assert_eq!(exit_signal(killed), Some(9));
-        let exited = Command::new("sh").args(["-c", "exit 3"]).status().unwrap();
+        let exited = command("sh").args(["-c", "exit 3"]).status().unwrap();
         assert_eq!(exit_signal(exited), None);
     }
 
@@ -2821,7 +2833,7 @@ mod tests {
         let script = html.split("<script>").nth(1).and_then(|rest| rest.split("</script>").next()).expect("an inline script");
         let file = std::env::temp_dir().join(format!("cezar-splash-{}.js", std::process::id()));
         std::fs::write(&file, script).unwrap();
-        let output = Command::new("node").arg("--check").arg(&file).output().expect("node on PATH");
+        let output = command("node").arg("--check").arg(&file).output().expect("node on PATH");
         let _ = std::fs::remove_file(&file);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
@@ -3102,7 +3114,7 @@ mod tests {
         fake_node(&root.join("nvm"), "new");
         let base = format!("{}:/usr/bin:/bin", root.join("system").display());
         let script = posix_script(Some(&root.join("nvm").to_string_lossy()), Some(&base), "node", &[]);
-        let output = Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
+        let output = command("/bin/sh").args(["-c", &script]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "new");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3177,7 +3189,13 @@ mod tests {
             &entry,
             r#"const args = process.argv.slice(2);
 const port = Number(args[args.indexOf('--port') + 1]);
-const ok = args[0] === 'serve' && args.includes('--no-open') && process.env.CEZ_DESKTOP === '1'
+const hasManagedEnv = Object.keys(process.env).some((name) => {
+  const key = name.toUpperCase();
+  return key.startsWith('CEZAR_ENDPOINT_') || key === 'CEZAR_MANAGED_ANTHROPIC_KEY';
+});
+const supportsNativeHandoff = process.platform !== 'darwin' || process.env.CEZAR_DISCLAIM_PROVIDER_EXEC === '1';
+const ok = !hasManagedEnv && supportsNativeHandoff
+  && args[0] === 'serve' && args.includes('--no-open') && process.env.CEZ_DESKTOP === '1'
   && process.env.CEZ_SUPERVISED === '1' && Number(process.env.CEZ_SUPERVISOR_PID) > 0
   && require('node:fs').realpathSync(args[args.indexOf('--repo') + 1]) === __dirname && process.cwd() !== __dirname;
 require('node:http').createServer((req, res) => {

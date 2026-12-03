@@ -463,7 +463,7 @@ mod tests {
         .unwrap();
         assert_eq!(dir, root.join("22.11.0"));
         assert_eq!(std::fs::read_link(dir.join("bin/npm")).unwrap(), PathBuf::from("../lib/node_modules/npm/bin/npm-cli.js"));
-        let output = std::process::Command::new(dir.join("bin/node")).output().unwrap();
+        let output = crate::child_process::command(dir.join("bin/node")).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "22.11.0", "the executable bit survived");
         assert_eq!(installed(&root), vec![("22.11.0".to_string(), dir)]);
         assert_eq!(entries(&root), ["22.11.0"], "no staging left behind");
