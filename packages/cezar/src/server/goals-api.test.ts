@@ -425,15 +425,17 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(fetchGithubBranchPrs).toHaveBeenCalledExactlyOnceWith(join(home, 'repo'), ['cez/checkout', 'cez/payment']);
     expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.map((item) => item.title)).toEqual(initial.map((item) => item.title));
 
-    for (const [input, title] of [
-      [{ title: 'Merge PR 42', addedBy: 'manager' }, 'Retry checkout after a timeout'],
-      [{ title: 'Merge #42: Child task', addedBy: 'manager', task: child }, 'Keep focus on the payment form'],
-      [{ title: 'Merged PR 42', addedBy: 'user', task }, 'Merged PR 42'],
+    for (const [input, title, finalRole] of [
+      [{ title: 'Merge PR 42', addedBy: 'manager' }, 'Retry checkout after a timeout', 'merge'],
+      [{ title: 'Merge #42: Child task', addedBy: 'manager', task: child }, 'Keep focus on the payment form', 'merge'],
+      [{ title: 'Review PR #42', addedBy: 'manager' }, goal.title, 'review'],
+      [{ title: 'Merged PR 42', addedBy: 'user', task }, 'Merged PR 42', undefined],
     ] as const) {
       expect(await jsonReq(`${path}/items`, { method: 'POST', body: input })).toMatchObject({
-        status: 201, body: { item: { ...input, title } },
+        status: 201, body: { item: { ...input, title, ...(finalRole ? { finalRole } : {}) } },
       });
       expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.at(-1)?.title).toBe(title);
+      expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.at(-1)?.finalRole).toBe(finalRole);
     }
   });
 
@@ -454,7 +456,13 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'check' }, at);
     const sources = [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }];
     projectSources.mockResolvedValue(sources);
-    expect((await jsonReq(path)).body).not.toHaveProperty('checklistPriorities');
+    expect((await jsonReq(path)).body.checklistPriorities).toEqual([
+      expect.objectContaining({ id: 'task:p1/check' }),
+      expect.objectContaining({ id: 'gap:release' }),
+      expect.objectContaining({ id: first.item.id }),
+      expect.objectContaining({ id: closing.item.id }),
+      expect.objectContaining({ id: 'pr:p1#42', finalRole: 'merge' }),
+    ]);
     projectSources.mockImplementationOnce(async () => {
       goalsStore.addChecklistItem('m1', goal.id, { title: 'Concurrent addition' }, at);
       goalsStore.updateChecklistItem('m1', goal.id, closing.item.id, { done: true, by: 'manager' }, at);
@@ -473,10 +481,73 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       expect.objectContaining({ id: 'gap:release', kind: 'gap' }),
       expect.objectContaining({ id: first.item.id, addedBy: 'user' }),
       expect.objectContaining({ id: 'task:p1/check', kind: 'task' }),
-      expect.objectContaining({ id: 'pr:p1#42', kind: 'pr' }),
       expect.objectContaining({ title: 'Concurrent addition', done: false }),
+      expect.objectContaining({ id: 'pr:p1#42', kind: 'pr', finalRole: 'merge' }),
       expect.objectContaining({ id: closing.item.id, done: true, doneBy: 'manager' }),
     ]);
+  });
+
+  it('places adds and moves atomically, persists explicit exceptions through reload, and leaves later work before the trailing gates', async () => {
+    const at = '2026-12-01T10:00:00Z';
+    const goal = goalsStore.create('m1', { title: 'Ship checkout' }, at);
+    const path = `/workspace/managers/m1/goals/${goal.id}`;
+    const add = async (title: string, placement?: object) =>
+      jsonReq(`${path}/items`, { method: 'POST', body: { title, ...(placement ? { placement } : {}) } });
+    const addId = async (title: string, placement?: object) => {
+      const { status, body } = await add(title, placement);
+      expect(status).toBe(201);
+      return (body.item as { id: string }).id;
+    };
+    const move = (itemId: string, placement: object) =>
+      jsonReq(`${path}/checklist-order`, { method: 'PATCH', body: { itemId, placement } });
+    const ids = async () => ((await jsonReq(path)).body.checklistPriorities as { id: string }[]).map((item) => item.id);
+    const merge = 'pr:p1#42';
+    const run = { workflow: 'quick-task', task: 't', status: 'running', archived: false, steps: [], tokensUsed: 0, createdAt: at } as const;
+    projectSources.mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs: [
+      { ...run, steps: [], id: 'impl', title: 'Retry checkout', pullRequestUrl: 'https://github.com/o/r/pull/42' },
+    ] }]);
+    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'impl' }, at);
+    const ordinary = await addId('Fix banner');
+    const review = await addId('Final review');
+    const audit = await addId('Audit checkout');
+    const followup = await addId('Fix review findings');
+    expect(await ids()).toEqual([ordinary, followup, audit, review, merge]);
+
+    const initial = goalsStore.get('m1', goal.id);
+    expect(await add('Fix spacing', { before: 'missing' })).toMatchObject({ status: 400, body: { error: expect.stringContaining('missing') } });
+    expect(await add('Fix spacing', { top: true, after: audit })).toMatchObject({ status: 400 });
+    expect(await add('Fix spacing', { position: 7 })).toMatchObject({ status: 400 });
+    expect(await move(review, { before: review })).toMatchObject({ status: 400, body: { error: expect.stringContaining('own placement anchor') } });
+    expect(await move('missing', { top: true })).toMatchObject({ status: 400 });
+    expect(goalsStore.get('m1', goal.id)).toEqual(initial);
+
+    const urgent = await addId('Fix spacing', { top: true });
+    const verification = await addId('Verify checkout', { after: merge });
+    expect(await ids()).toEqual([urgent, ordinary, followup, audit, review, merge, verification]);
+    expect(await move(merge, { position: 2 })).toMatchObject({ status: 200 });
+    expect(await move(review, { before: urgent })).toMatchObject({ status: 200 });
+    expect(await move(followup, { bottom: true })).toMatchObject({ status: 200 });
+    expect(await ids()).toEqual([review, urgent, merge, ordinary, audit, verification, followup]);
+    const afterMoves = new GoalsStore(() => {}).get('m1', goal.id);
+    expect(afterMoves?.checklistOrder).toEqual(await ids());
+
+    // Retrying either request keeps the existing rank and the original item identity.
+    expect(await move(followup, { bottom: true })).toMatchObject({ status: 200 });
+    expect(await addId('Verify checkout', { after: merge })).toBe(verification);
+    expect(goalsStore.get('m1', goal.id)).toEqual(afterMoves);
+
+    // A user drag can also place a final gate anywhere. The next ordinary addition preserves that drag.
+    const order = [audit, review, urgent, merge, ordinary, followup, verification];
+    expect(await jsonReq(`${path}/checklist-order`, { method: 'PATCH', body: { order } })).toMatchObject({ status: 200 });
+    const later = await addId('Fix keyboard focus');
+    expect(await ids()).toEqual([audit, review, urgent, merge, ordinary, followup, later, verification]);
+    expect(new GoalsStore(() => {}).get('m1', goal.id)?.checklistOrder).toEqual(order);
+
+    goalsStore.updateChecklistItem('m1', goal.id, verification, { done: true }, at);
+    const beforeRetry = goalsStore.get('m1', goal.id);
+    expect(await add('Fix another bug', { before: verification })).toMatchObject({ status: 400 });
+    expect(await move(urgent, { after: verification })).toMatchObject({ status: 400 });
+    expect(goalsStore.get('m1', goal.id)).toEqual(beforeRetry);
   });
 
   it('refuses malformed orders, an ended manager turn, a watch that starts during resolution, and a done goal', async () => {

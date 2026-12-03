@@ -294,14 +294,63 @@ describe('cez manager', () => {
     expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3`, method: 'PATCH', body: { task: { projectId: 'alpha', runId } } });
   });
 
-  it('lists mixed goal priorities top-down in text and JSON by reading goal detail', async () => {
+  it('uses the placement flags for add and move, and rejects invalid flags before writing', async () => {
+    const goal = { id: 'g1', title: 'Ship checkout' };
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      if (init?.method === 'POST') return Response.json({ goal, item: { id: 'item-new', title: 'Fix checkout' } }, { status: 201 });
+      if (init?.method === 'PATCH') return Response.json({ goal });
+      return Response.json({ goals: [goal] });
+    });
+    const { run, errors } = harness({ CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+    const placements = [
+      { flags: ['--top'], placement: { top: true } },
+      { flags: ['--before', 'pr:alpha#3'], placement: { before: 'pr:alpha#3' } },
+      { flags: ['--after', 'task:alpha/run'], placement: { after: 'task:alpha/run' } },
+      { flags: ['--position', '2'], placement: { position: 2 } },
+    ];
+    for (const { flags, placement } of placements) {
+      expect(await run('goal', 'item', 'add', ...flags, 'Fix checkout')).toBe(0);
+      expect(JSON.parse(String(fetcher.mock.lastCall?.[1]?.body))).toEqual({ title: 'Fix checkout', addedBy: 'manager', placement });
+    }
+    for (const { flags, placement } of [...placements, { flags: ['--bottom'], placement: { bottom: true } }]) {
+      expect(await run('goal', 'item', 'move', 'pr:alpha#3', ...flags)).toBe(0);
+      expect(fetcher.mock.lastCall?.[0]).toBe('http://x/api/v1/workspace/managers/m1/goals/g1/checklist-order');
+      expect(JSON.parse(String(fetcher.mock.lastCall?.[1]?.body))).toEqual({ itemId: 'pr:alpha#3', placement });
+    }
+    fetcher.mockClear();
+    for (const args of [
+      ['add', '--top', '--before', 'item-2', 'Fix checkout'],
+      ['add', '--before', 'item-1', '--before', 'item-2', 'Fix checkout'],
+      ['add', '--before', '', 'Fix checkout'],
+      ['add', '--bottom', 'Fix checkout'],
+      ['move', 'item-new'],
+      ['move', 'item-new', '--bottom', '--after', 'item-2'],
+      ['move', 'item-new', '--position=0'],
+      ['move', 'item-new', '--position=2.5'],
+      ['move', 'item-new', '--position=1e2'],
+    ]) {
+      expect(await run('goal', 'item', ...args)).toBe(1);
+    }
+    expect(errors).toEqual(expect.arrayContaining([
+      expect.stringContaining('choose exactly one placement flag'),
+      expect.stringContaining('--position needs a positive one-based integer'),
+    ]));
+    const watch = harness({ CEZ_MANAGER_TURN: 'watch', CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+    expect(await watch.run('goal', 'item', 'move', 'item-new', '--top')).toBe(1);
+    expect(watch.errors.at(-1)).toContain('read-only');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('lists mixed goal priorities and final roles top-down without saved ranks', async () => {
     const goalsUrl = 'http://x/api/v1/workspace/managers/m1/goals';
     const checklistPriorities = [
       { id: 'gap:acceptance', title: 'Confirm acceptance', done: false, kind: 'gap' },
       { id: 'item-x', title: 'Fix the banner', done: false },
-      { id: 'pr:alpha#3', title: 'Merge #3: Implement checkout', done: false, kind: 'pr' },
+      { id: 'item-verify', title: 'Audit checkout retries', done: false, finalRole: 'verify' },
+      { id: 'item-review', title: 'Final review', done: false, finalRole: 'review' },
+      { id: 'pr:alpha#3', title: 'Implement checkout', done: false, kind: 'pr', finalRole: 'merge' },
     ];
-    const goal = { id: 'g1', title: 'Ship checkout', checklistOrder: checklistPriorities.map((item) => item.id) };
+    const goal = { id: 'g1', title: 'Ship checkout' };
     const fetcher = vi.fn<typeof fetch>(async (url) => String(url) === goalsUrl
       ? Response.json({ goals: [goal] })
       : Response.json({ goal, checklistPriorities }));
@@ -311,7 +360,9 @@ describe('cez manager', () => {
     expect(logs).toEqual([
       'gap:acceptance  open  Confirm acceptance  (derived)',
       'item-x  open  Fix the banner',
-      'pr:alpha#3  open  Merge #3: Implement checkout  (derived)',
+      'item-verify  open  Audit checkout retries  (final: verify)',
+      'item-review  open  Final review  (final: review)',
+      'pr:alpha#3  open  Implement checkout  (derived)  (final: merge)',
     ]);
     expect(fetcher.mock.calls.map(([url, init]) => [String(url), init?.method])).toEqual([[goalsUrl, 'GET'], [`${goalsUrl}/g1`, 'GET']]);
     expect(await run('goal', 'item', 'list', '--json')).toBe(0);

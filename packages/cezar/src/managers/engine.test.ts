@@ -1681,7 +1681,7 @@ describe('ManagerEngine', () => {
       backend.scripts.push(say('ok'));
       engine.sendGoalMessage(id, goal.id, 'Where are we?');
       await settled(engine);
-      expect(backend.specs[0]?.userPrompt).toContain(`${added.item.id} (done, work landed) Drafts card [[task:alpha/landed]]; ${open.item.id} (open) Phone row`);
+      expect(backend.specs[0]?.userPrompt).toContain(`${open.item.id} (open) Phone row [[task:alpha/theirs]]; ${added.item.id} (done, work landed) Drafts card [[task:alpha/landed]]`);
     });
 
     it('passes the user’s checklist priority order into the goal chat prompt', async () => {

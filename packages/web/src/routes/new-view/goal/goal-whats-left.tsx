@@ -4,7 +4,7 @@ import { useMemo } from 'react'
 import type { GoalChecklist } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { goalChecklistTitle, goalPrChecklistTitle, type GoalItemWork, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
+import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, type GoalChecklistFinalRole, type GoalItemWork, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
 
 import type { GoalSummary, GoalTask } from './goal-data'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
@@ -15,6 +15,7 @@ export interface WhatsLeftItem {
   title: string
   sub?: string
   done: boolean
+  finalRole?: GoalChecklistFinalRole | undefined
   href?: string
   gap?: boolean
   gapId?: string
@@ -164,6 +165,7 @@ export function deriveWhatsLeftItems(
       title: goalPrChecklistTitle(goal.title, group.main, group.tasks),
       sub,
       done,
+      finalRole: 'merge',
       href: group.mergeLink ?? taskHref(group.main, scope),
       task: { projectId: group.main.projectId, runId: group.main.runId },
       pr: { projectId: group.projectId, number: group.prNumber, ...(group.prUrl ? { url: group.prUrl } : {}) },
@@ -183,6 +185,7 @@ export function deriveWhatsLeftItems(
         title: goalChecklistTitle([task.taskOutcome, task.title, goal.title]),
         sub: 'Retry it or drop it',
         done,
+        finalRole: goalChecklistFinalRole(task),
         href: taskHref(task, scope),
       })
     } else if (task.taskState === 'in_progress' || task.taskState === 'queued' || task.taskState === 'waiting_on_you') {
@@ -192,6 +195,7 @@ export function deriveWhatsLeftItems(
         title: goalChecklistTitle([task.taskOutcome, task.title, goal.title]),
         sub: task.taskState === 'waiting_on_you' ? 'Waiting on you' : task.taskState === 'queued' ? 'Queued' : 'Running',
         done,
+        finalRole: goalChecklistFinalRole(task),
         href: taskHref(task, scope),
       })
     }
@@ -212,6 +216,7 @@ export function deriveWhatsLeftItems(
         title: gap.title,
         sub: linked.taskState === 'done' ? 'Covered' : linked.taskState === 'failed' ? 'Task failed' : 'Task running',
         done,
+        finalRole: goalChecklistFinalRole({ title: gap.title }),
         href: taskHref(linked, scope),
         task: { projectId: linked.projectId, runId: linked.runId },
       })
@@ -221,6 +226,7 @@ export function deriveWhatsLeftItems(
         title: gap.title,
         sub: 'No task covers this yet',
         done,
+        finalRole: goalChecklistFinalRole({ title: gap.title }),
         gap: true,
         gapId: gap.id,
       })
@@ -235,6 +241,7 @@ export function deriveWhatsLeftItems(
       id: mine.id,
       title: mine.title,
       done: mine.done,
+      finalRole: goalChecklistFinalRole(mine),
       ...(mine.doneBy ? { doneBy: mine.doneBy } : {}),
       ...(work ? { work } : {}),
       mine: true,

@@ -4,18 +4,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NewViewPhoneProvider } from '../new-view-shell'
 import { GoalChecklistOrderList } from './goal-checklist-order'
 
-const mutateAsync = vi.hoisted(() => vi.fn(async ({ order }: { order: string[] }) => ({ goal: { checklistOrder: order } })))
-vi.mock('./goal-data', () => ({ useReorderGoalChecklist: () => ({ mutateAsync, isPending: false }) }))
+const { mutateAsync, pending } = vi.hoisted(() => ({
+  mutateAsync: vi.fn(async ({ order }: { order: string[] }) => ({ goal: { checklistOrder: order } })),
+  pending: { order: undefined as string[] | undefined },
+}))
+vi.mock('./goal-data', () => ({
+  useReorderGoalChecklist: () => ({ mutateAsync, isPending: !!pending.order, variables: { order: pending.order } }),
+}))
 
 const rows = [{ id: 'task:shop/one', title: 'Check the release' }, { id: 'gap:docs', title: 'Document the risks' }]
 
-function renderOrder(phone: boolean, savedOrder?: string[]) {
+function renderOrder(phone: boolean, savedOrder?: string[], items = rows) {
   return render(
     <NewViewPhoneProvider value={phone}>
       <GoalChecklistOrderList
         managerId="m1"
         goalId="g1"
-        items={rows}
+        items={items}
         savedOrder={savedOrder}
         renderRow={(row, control) => <div>{row.title}{control}</div>}
       />
@@ -24,7 +29,10 @@ function renderOrder(phone: boolean, savedOrder?: string[]) {
 }
 
 describe('goal checklist reorder controls', () => {
-  beforeEach(() => { mutateAsync.mockClear() })
+  beforeEach(() => {
+    mutateAsync.mockClear()
+    pending.order = undefined
+  })
   afterEach(cleanup)
 
   it('preserves the input order until the user moves a focused row with the arrow keys', async () => {
@@ -45,5 +53,14 @@ describe('goal checklist reorder controls', () => {
     expect(screen.getByRole('menuitem', { name: 'Move up' }).getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move down' }))
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith({ order: ['task:shop/one', 'gap:docs'] }))
+  })
+
+  it('uses the saved position for an addition concurrent with an earlier drag', () => {
+    pending.order = ['gap:docs', 'task:shop/one']
+    const urgent = { id: 'item-urgent', title: 'Restore checkout' }
+    renderOrder(false, [urgent.id, 'task:shop/one', 'gap:docs'], [...rows, urgent])
+    expect(screen.getAllByRole('button', { name: /^Reorder/ }).map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Reorder Restore checkout', 'Reorder Check the release', 'Reorder Document the risks',
+    ])
   })
 })

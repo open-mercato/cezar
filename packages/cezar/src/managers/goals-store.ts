@@ -13,6 +13,8 @@ import {
   type CreateGoalInput,
   type Goal,
   type GoalChecklist,
+  type GoalChecklistFinalRole,
+  type GoalChecklistPlacement,
   type GoalChecklistUserItem,
   type GoalHandedFrom,
   type GoalHandoff,
@@ -22,6 +24,7 @@ import {
   type ManagerMemoryResponse,
   type ManagerMessage,
   type ManagerMessagesResponse,
+  type MoveGoalChecklistPlacement,
   type PutManagerMemoryInput,
   type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
@@ -72,6 +75,43 @@ export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
 export const GOAL_CHECKLIST_ITEMS_MAX = 100;
 export const GOAL_CHECKLIST_FULL = { error: `a goal holds at most ${GOAL_CHECKLIST_ITEMS_MAX} checklist items: remove a finished one first`, status: 409 } as const;
+type ChecklistPlacementError = { error: string; status: 400 | 409 };
+type OpenChecklistRows = (goal: Goal) => ReadonlySet<string>;
+
+/** Replace the submitted rows' ranks and keep slots for rows that are currently absent. */
+function saveChecklistOrder(goal: Goal, order: readonly string[], open: ReadonlySet<string>, at: string): Goal {
+  const submitted = new Set(order);
+  const ranked = [...new Set([...(goal.checklistOrder ?? []), ...order])];
+  // Old derived ids can accumulate on a long-lived goal. Keep current open ranks if space runs out.
+  const excess = ranked.length - GOAL_CHECKLIST_ORDER_MAX;
+  const retired = excess > 0 ? new Set(ranked.filter((id) => !open.has(id)).slice(0, excess)) : undefined;
+  let index = 0;
+  const next = ranked.filter((id) => !retired?.has(id)).map((id) => submitted.has(id) ? order[index++]! : id);
+  if (isDeepStrictEqual(next, goal.checklistOrder)) return goal;
+  return { ...goal, checklistOrder: next, updatedAt: at };
+}
+
+function placeChecklistRow(goal: Goal, id: string, placement: MoveGoalChecklistPlacement, openRows: OpenChecklistRows, at: string): Goal | ChecklistPlacementError {
+  const open = new Set(openRows(goal));
+  if (!open.delete(id)) return { error: `no open checklist item ${id} in this goal`, status: 400 };
+  const order = [...open];
+  let index = 0;
+  if ('before' in placement || 'after' in placement) {
+    const anchor = 'before' in placement ? placement.before : placement.after;
+    if (anchor === id) return { error: 'a checklist item cannot be its own placement anchor', status: 400 };
+    index = order.indexOf(anchor);
+    if (index === -1) return { error: `no open checklist anchor ${anchor} in this goal`, status: 400 };
+    if ('after' in placement) index += 1;
+  } else if ('position' in placement) {
+    index = placement.position - 1;
+    if (index < 0 || index > order.length) return { error: `checklist position must be from 1 to ${order.length + 1}`, status: 400 };
+  } else if ('bottom' in placement) {
+    index = order.length;
+  }
+  order.splice(index, 0, id);
+  open.add(id);
+  return saveChecklistOrder(goal, order, open, at);
+}
 
 /** Equal but for `updatedAt`: a write that changes nothing else is a no-op. */
 function sameGoal(a: Goal, b: Goal): boolean {
@@ -294,7 +334,7 @@ export class GoalsStore {
     managerId: string,
     goalId: string,
     order: readonly string[],
-    openIdsOf: (goal: Goal) => ReadonlySet<string>,
+    openIdsOf: OpenChecklistRows,
     at: string,
   ): Goal | 'done' | undefined {
     let updated: Goal | 'done' | undefined;
@@ -310,15 +350,23 @@ export class GoalsStore {
         updated = goal;
         return goal;
       }
-      const submitted = new Set(requested);
-      const ranked = [...new Set([...(goal.checklistOrder ?? []), ...requested])];
-      // Old derived ids can accumulate on a long-lived goal. Keep current open ranks if space runs out.
-      const excess = ranked.length - GOAL_CHECKLIST_ORDER_MAX;
-      const retired = excess > 0 ? new Set(ranked.filter((id) => !open.has(id)).slice(0, excess)) : undefined;
-      let index = 0;
-      const next = ranked.filter((id) => !retired?.has(id)).map((id) => submitted.has(id) ? requested[index++]! : id);
-      updated = { ...goal, checklistOrder: next, updatedAt: at };
+      updated = saveChecklistOrder(goal, requested, open, at);
       return updated;
+    }));
+    return updated;
+  }
+
+  /** Resolve the target and its anchor inside the same mutation that saves the new ranks. */
+  moveChecklistItem(managerId: string, goalId: string, id: string, placement: MoveGoalChecklistPlacement, openRows: OpenChecklistRows, at: string): Goal | ChecklistPlacementError | 'done' | undefined {
+    let updated: Goal | ChecklistPlacementError | 'done' | undefined;
+    this.mutate(managerId, (goals) => goals.map((goal) => {
+      if (goal.id !== goalId) return goal;
+      if (goal.status === 'done') {
+        updated = 'done';
+        return goal;
+      }
+      updated = placeChecklistRow(goal, id, placement, openRows, at);
+      return 'error' in updated ? goal : updated;
     }));
     return updated;
   }
@@ -456,17 +504,27 @@ export class GoalsStore {
   addChecklistItem(
     managerId: string,
     goalId: string,
-    input: AddGoalChecklistItemInput,
+    input: Omit<AddGoalChecklistItemInput, 'placement'>,
     at: string,
-  ): { goal: Goal; item: GoalChecklistUserItem } | typeof GOAL_CHECKLIST_FULL | undefined {
-    let result: { goal: Goal; item: GoalChecklistUserItem } | undefined;
-    let full = false;
+    options?: { finalRole?: GoalChecklistFinalRole; placement?: { key: string; target: GoalChecklistPlacement; openRows: OpenChecklistRows } },
+  ): { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | typeof GOAL_CHECKLIST_FULL | undefined {
+    let result: { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | typeof GOAL_CHECKLIST_FULL | undefined;
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
         if (goal.id !== goalId) return goal;
         const mine = goal.checklist?.mine ?? [];
+        const placement = options?.placement;
+        const prior = placement && mine.find((item) => item.placementKey === placement.key);
+        if (prior) {
+          result = { goal, item: prior };
+          return goal;
+        }
+        if (placement && goal.status === 'done') {
+          result = { error: 'a done goal has no open checklist to reorder', status: 409 };
+          return goal;
+        }
         if (mine.length >= GOAL_CHECKLIST_ITEMS_MAX) {
-          full = true;
+          result = GOAL_CHECKLIST_FULL;
           return goal;
         }
         const taken = new Set(mine.map((item) => item.id));
@@ -480,12 +538,20 @@ export class GoalsStore {
           ...(input.fromMessageId ? { fromMessageId: input.fromMessageId } : {}),
           addedBy: input.addedBy ?? 'user',
           addedAt: at,
+          ...(options?.finalRole ? { finalRole: options.finalRole } : {}),
+          ...(placement ? { placementKey: placement.key } : {}),
         };
-        result = { goal: { ...goal, checklist: { ...goal.checklist, mine: [...mine, item] }, updatedAt: at }, item };
-        return result.goal;
+        const next = { ...goal, checklist: { ...goal.checklist, mine: [...mine, item] }, updatedAt: at };
+        const placed = placement ? placeChecklistRow(next, item.id, placement.target, placement.openRows, at) : next;
+        if ('error' in placed) {
+          result = placed;
+          return goal;
+        }
+        result = { goal: placed, item };
+        return placed;
       }),
     );
-    return full ? GOAL_CHECKLIST_FULL : result;
+    return result;
   }
 
   /** Ticks, unticks, renames or (un)links one item; `null` when the goal has no such item. */

@@ -223,6 +223,34 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [newItemText, setNewItemText] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
+  const checklistKey = `${manager.id}/${goal.id}/${mode}`
+  const storedItems = goal.checklist?.mine
+  type ItemsInChecklist = { key: string; ids: ReadonlySet<string> }
+  const knownItems = useRef<ItemsInChecklist | undefined>(undefined)
+  const [highlighted, setHighlighted] = useState<ItemsInChecklist>()
+
+  useEffect(() => {
+    const previous = knownItems.current
+    const ids = new Set(storedItems?.map((item) => item.id))
+    knownItems.current = { key: checklistKey, ids }
+    if (previous?.key !== checklistKey) {
+      setHighlighted(undefined)
+      return
+    }
+    if (mode !== 'sidebar') return
+    const added = [...ids].filter((id) => !previous.ids.has(id))
+    if (!added.length) return
+    setHighlighted((current) => ({
+      key: checklistKey,
+      ids: new Set(current?.key === checklistKey ? [...current.ids, ...added] : added),
+    }))
+  }, [checklistKey, mode, storedItems])
+
+  useEffect(() => {
+    if (!highlighted) return
+    const timer = window.setTimeout(() => setHighlighted(undefined), 1800)
+    return () => window.clearTimeout(timer)
+  }, [highlighted])
 
   useEffect(() => {
     if (!focusNonce || !heading.current) return
@@ -252,6 +280,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
       <ChecklistSidebarItem
         key={item.id}
         item={item}
+        highlighted={highlighted?.key === checklistKey && highlighted.ids.has(item.id)}
         expanded={open}
         onExpand={() => toggleExpand(item.id)}
         onToggle={() => checklist.toggleItem(item)}

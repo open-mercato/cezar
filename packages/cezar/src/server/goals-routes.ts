@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { Hono, type Context, type Next } from 'hono';
 import { withStackedAsksAll } from '../managers/stacked-asks.ts';
 import {
@@ -11,6 +12,7 @@ import {
   type TaskGoalItemsResponse,
   completeGoalInputSchema,
   createGoalInputSchema,
+  goalChecklistFinalRole,
   goalChecklistItemParamSchema,
   goalChecklistOutcome,
   updateGoalChecklistItemInputSchema,
@@ -360,7 +362,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         goal: summary,
         tasks,
         routines,
-        ...(goal.checklistOrder ? { checklistPriorities: goalChecklistPriorities(goal, runsByProject, { tasks, prContext }) } : {}),
+        checklistPriorities: goalChecklistPriorities(goal, runsByProject, { tasks, prContext }),
       };
       return c.json(body);
     })
@@ -590,17 +592,29 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           if (!found) return c.json({ error: input.fromMessageId === 'last' ? 'this goal chat has no user message yet' : `no user message ${input.fromMessageId} in this goal's chat` }, 400);
           fromMessageId = found.id;
         }
-        let title = input.title;
-        if (input.addedBy === 'manager') {
-          let prContext: GoalPrContext | undefined;
-          if (legacyGoalChecklistPrNumber(title) !== undefined || (input.task && !goalChecklistOutcome([title]))) {
-            prContext = await loadGoalPrContext(projectRootsOf(sources), runs, input.task ? [input.task] : goal.taskRefs);
-            const refusal = refuseGoalWrite(c, id);
-            if (refusal) return refusal;
-          }
-          title = automaticChecklistItemTitle(goal, input, runs, prContext);
+        const titleNeedsPr = input.addedBy === 'manager' && (legacyGoalChecklistPrNumber(input.title) !== undefined || (input.task && !goalChecklistOutcome([input.title])));
+        const placement = input.placement;
+        let prContext: GoalPrContext | undefined;
+        if (placement || titleNeedsPr) {
+          const ownRefs = placement ? goalRunRefs(goal) : input.task ? [] : goal.taskRefs;
+          prContext = await loadGoalPrContext(projectRootsOf(sources), runs, [...ownRefs, ...(input.task ? [input.task] : [])]);
+          const latestRefusal = refuseGoalWrite(c, id);
+          if (latestRefusal) return latestRefusal;
         }
-        const added = deps.goalsStore.addChecklistItem(id, goalId, { ...input, title, ...(fromMessageId ? { fromMessageId } : {}) }, iso());
+        const title = input.addedBy === 'manager' ? automaticChecklistItemTitle(goal, input, runs, prContext) : input.title;
+        const roleFromInput = goalChecklistFinalRole({ title: input.title });
+        const preservedRole = roleFromInput && roleFromInput !== goalChecklistFinalRole({ title }) ? roleFromInput : undefined;
+        const placementOptions = placement && {
+          key: createHash('sha256').update(JSON.stringify([
+            input.title, input.task?.projectId, input.task?.runId, fromMessageId, input.addedBy ?? 'user', placement,
+          ])).digest('hex'),
+          target: placement,
+          openRows: (current: Goal) => reorderableGoalChecklistIds(current, runs, { prContext }),
+        };
+        const added = deps.goalsStore.addChecklistItem(id, goalId, { ...input, title, ...(fromMessageId ? { fromMessageId } : {}) }, iso(), {
+          ...(preservedRole ? { finalRole: preservedRole } : {}),
+          ...(placementOptions ? { placement: placementOptions } : {}),
+        });
         if (!added) return c.json(GOAL_NOT_FOUND, 404);
         if ('error' in added) return c.json({ error: added.error }, added.status);
         const body: GoalChecklistItemResponse = { goal: summarize(manager, added.goal, sources, runs), item: added.item };
@@ -619,15 +633,20 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
         const runs = runsMapOf(sources);
-      const current = deps.goalsStore.get(id, goalId);
-      const prContext = await loadGoalPrContext(projectRootsOf(sources), runs, current ? goalRunRefs(current) : []);
+        const current = deps.goalsStore.get(id, goalId);
+        const prContext = await loadGoalPrContext(projectRootsOf(sources), runs, current ? goalRunRefs(current) : []);
         const currentRefusal = refuseGoalWrite(c, id);
         if (currentRefusal) return currentRefusal;
-        const { order } = c.req.valid('json');
-      const updated = deps.goalsStore.reorderChecklist(id, goalId, order, (goal) => reorderableGoalChecklistIds(goal, runs, { prContext }), iso());
+        const input = c.req.valid('json');
+        const openIds = (goal: Goal) => reorderableGoalChecklistIds(goal, runs, { prContext });
+        const at = iso();
+        const updated = 'order' in input
+          ? deps.goalsStore.reorderChecklist(id, goalId, input.order, openIds, at)
+          : deps.goalsStore.moveChecklistItem(id, goalId, input.itemId, input.placement, openIds, at);
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === 'done') return c.json({ error: 'a done goal has no open checklist to reorder' }, 409);
-      const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs, prContext) };
+        if ('error' in updated) return c.json({ error: updated.error }, updated.status);
+        const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs, prContext) };
         return c.json(body);
       },
     )

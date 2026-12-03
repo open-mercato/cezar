@@ -3,7 +3,7 @@ import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } 
 import { CSS } from '@dnd-kit/utilities'
 import { ArrowDownIcon, ArrowUpIcon, EllipsisIcon, GripVerticalIcon } from 'lucide-react'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { sortGoalChecklistItems } from '@open-mercato/cezar-api-client'
+import { sortGoalChecklistItems, type GoalChecklistFinalRole } from '@open-mercato/cezar-api-client'
 
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -11,7 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useNewViewPhone } from '../new-view-shell'
 import { useReorderGoalChecklist } from './goal-data'
 
-type OpenRow = { id: string; title: string }
+type OpenRow = { id: string; title: string; finalRole?: GoalChecklistFinalRole | undefined }
 
 export function useGoalChecklistOrder<T extends OpenRow>(
   managerId: string,
@@ -22,7 +22,10 @@ export function useGoalChecklistOrder<T extends OpenRow>(
   const write = useReorderGoalChecklist(managerId, goalId)
   const writing = useRef(false)
   const [announcement, setAnnouncement] = useState('')
-  const items = sortGoalChecklistItems(rows, write.isPending ? write.variables.order : savedOrder)
+  const pendingOrder = write.isPending ? write.variables.order : undefined
+  const pendingIds = pendingOrder && new Set(pendingOrder)
+  // A concurrent add can arrive with a saved placement the earlier drag didn't include.
+  const items = sortGoalChecklistItems(rows, pendingIds && rows.every((row) => pendingIds.has(row.id)) ? pendingOrder : savedOrder)
   const ids = items.map((item) => item.id)
 
   async function move(id: string, to: number) {
