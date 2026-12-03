@@ -7,6 +7,7 @@ import type {
 import { PROVIDER_IDS } from '../core/provider-auth.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { loadAgentAccounts, type AgentAccountStore } from '../workspace/agent-accounts.ts';
+import { apiKeyProviderStatus } from '../workspace/agent-api-keys.ts';
 import { selectProfile } from '../workspace/agent-profiles.ts';
 import { stepKind, type WorkflowDef } from '../workflows/types.ts';
 
@@ -108,16 +109,18 @@ export async function withSelectedAccounts(
   }
   const accountLabels: Partial<Record<ProviderId, string>> = {};
   const providers = await Promise.all(response.providers.map(async (row) => {
-    if (!required.includes(row.provider) || row.enabled === false || row.authFailureId) return row;
+    if (!required.includes(row.provider) || row.enabled === false) return row;
     const profile = selectProfile(store, {
       provider: row.provider,
       repoRoot: scope.repoRoot,
       profileId: scope.profileFor?.(row.provider),
     });
-    if (profile.isDefault) return row;
+    if (profile.isDefault || (row.authFailureId && !profile.apiKeyAccount)) return row;
     if (options.refresh) auth.forgetProfileStatus(row.provider, profile.id);
-    const account = await auth.profileStatus(row.provider, { id: profile.id, configDir: profile.path });
+    const account = profile.apiKeyAccount ? await apiKeyProviderStatus(row.provider, profile.id)
+      : await auth.profileStatus(row.provider, { id: profile.id, configDir: profile.path });
     const answered: ProviderStatus = { ...row, status: account.status, profileId: profile.id };
+    if (profile.apiKeyAccount) delete answered.authFailureId;
     if (account.hint !== undefined) answered.hint = account.hint;
     else delete answered.hint;
     accountLabels[row.provider] = profile.label || profile.id;

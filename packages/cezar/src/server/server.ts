@@ -230,6 +230,9 @@ import { currentUsage, currentTimedUsage, onUsage } from '../core/process-usage.
 import { DashboardReader } from '../workspace/dashboard.ts';
 import { dashboardRoutes } from './dashboard.ts';
 import { planUsageRoutes } from './plan-usage.ts';
+import { apiKeyConnectionInputSchema, apiKeyProviderSchema, createApiKeyAccountSchema } from '@open-mercato/cezar-contract';
+import { checkApiKeyEndpoint } from '../core/api-key-endpoint.ts';
+import { apiKeyAccountInfo, apiKeyProviderStatus, recheckApiKeyAccount, removeApiKeyAccount, saveApiKeyAccount, signOutApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { managerAccountLimit } from '../managers/account-limit.ts';
 
 /** Authenticates the manager engine's in-process calls that assign or switch a task's agent. */
@@ -2384,7 +2387,7 @@ export function createAppParts(deps: ServerDeps) {
     if (!accountsEnabled()) return;
     const store = await loadAgentAccounts().catch(() => defaultAgentAccountStore());
     for (const account of listAgentProfiles(store, PROVIDER_IDS)) {
-      if (account.isDefault) continue; // covered by `status()` above
+      if (account.isDefault || account.apiKeyAccount) continue; // defaults are covered by status(); API keys need no CLI probe
       await providerAuth
         .profileStatus(account.provider, { id: account.id, configDir: account.path })
         .catch(() => {});
@@ -2530,7 +2533,12 @@ export function createAppParts(deps: ServerDeps) {
 
   // Inline account reconnect (spec 2026-11-18-inline-account-reconnect).
   const loginSessions = deps.loginSessions ?? new LoginSessionManager({
-    resolveProfile: resolveWorkspaceProfile,
+    resolveProfile: async (provider, id) => {
+      const resolved = await resolveWorkspaceProfile(provider, id);
+      return 'profile' in resolved && resolved.profile.apiKeyAccount
+        ? { error: 'Manage the API key in Settings → Agents → Accounts.' }
+        : resolved;
+    },
     loginCommand: (provider, configDir) => providerAuth.loginCommand(provider, configDir),
     // The user's completed login is the evidence the provider-auth spec asks for, so the incident
     // is lifted before the fresh probe that must answer connected.
@@ -2655,6 +2663,7 @@ export function createAppParts(deps: ServerDeps) {
       const resolved = await resolveWorkspaceProfile(provider, body.data.profileId);
       if ('error' in resolved) return c.json({ error: resolved.error }, 400);
       const { profile } = resolved;
+      if (profile.apiKeyAccount) return c.json({ error: 'Manage the API key in Settings → Agents → Accounts.' }, 409);
       const command = providerAuth.loginCommand(provider, profile.isDefault ? null : profile.path);
       // Fail closed: a config dir that cannot be embedded safely in this platform's shell has no
       // safe degradation. Running the bare command would sign the user into a DIFFERENT account
@@ -2826,37 +2835,40 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   /** Build the wire row for one resolved profile: its dir state plus whatever auth is cached. */
-  const agentProfileBody = async (profile: ResolvedAgentProfile, options: { hostPaths?: boolean } = {}) => ({
-    id: profile.id,
-    provider: profile.provider,
-    label: profile.label,
-    // A phone never receives a host path (spec 2026-11-24-add-account-in-cockpit).
-    configDir: options.hostPaths === false ? '' : profile.configDir,
-    path: options.hostPaths === false ? '' : profile.path,
-    ...(profile.managed ? { managed: true as const } : {}),
-    ...(profile.pending ? { pending: true as const } : {}),
-    ...(await profileDirState(profile.provider, profile.path)),
-    isDefault: profile.isDefault,
-    // CACHED auth only — this listing must never pay a CLI spawn.
-    //
-    // Probing here cost a shell-out per provider PLUS one per extra account: ~0.7s with no extra
-    // accounts and over 2s with a few, on every cold load, for a route whose real job (what
-    // accounts exist) is a JSON read and a handful of stats. `GET /api/v1/health` already
-    // established the rule — it serves whatever the cache holds and never pays a `gh` shell-out.
-    // An absent `status` means "not determined yet", which the cockpit renders as Checking… and
-    // then fills in from the per-account status route below.
-    //
-    // SPREAD, not `status: maybeUndefined`: hono would type the key as always-present while
-    // `JSON.stringify` drops it, which is exactly the drift `contract-parity` catches (AGENTS.md
-    // names this as one of the two recurring mismatches).
-    ...(() => {
-      const cached = profile.isDefault
-        ? providerAuth.peekStatus()?.providers.find((row) => row.provider === profile.provider)
-        : providerAuth.peekProfileStatus(profile.provider, profile.id);
-      return cached ? { status: cached } : {};
-    })(),
-    files: options.hostPaths === false ? [] : await accountFiles(profile),
-  });
+  const agentProfileBody = async (profile: ResolvedAgentProfile, options: { hostPaths?: boolean } = {}) => {
+    const apiKey = profile.apiKeyAccount ? await apiKeyAccountInfo(profile) : undefined;
+    return {
+      id: profile.id,
+      provider: profile.provider,
+      label: profile.label,
+      // A phone never receives a host path (spec 2026-11-24-add-account-in-cockpit).
+      configDir: options.hostPaths === false ? '' : profile.configDir,
+      path: options.hostPaths === false ? '' : profile.path,
+      ...(profile.managed ? { managed: true as const } : {}),
+      ...(profile.pending ? { pending: true as const } : {}),
+      ...(await profileDirState(profile.provider, profile.path)),
+      isDefault: profile.isDefault,
+      // CACHED auth only — this listing must never pay a CLI spawn.
+      //
+      // Probing here cost a shell-out per provider PLUS one per extra account: ~0.7s with no extra
+      // accounts and over 2s with a few, on every cold load, for a route whose real job (what
+      // accounts exist) is a JSON read and a handful of stats. `GET /api/v1/health` already
+      // established the rule — it serves whatever the cache holds and never pays a `gh` shell-out.
+      // An absent `status` means "not determined yet", which the cockpit renders as Checking… and
+      // then fills in from the per-account status route below.
+      //
+      // SPREAD, not `status: maybeUndefined`: hono would type the key as always-present while
+      // `JSON.stringify` drops it, which is exactly the drift `contract-parity` catches (AGENTS.md
+      // names this as one of the two recurring mismatches).
+      ...(apiKey ? { apiKey, status: await apiKeyProviderStatus(profile.provider, profile.id, apiKey.state) } : (() => {
+        const cached = profile.isDefault
+          ? providerAuth.peekStatus()?.providers.find((row) => row.provider === profile.provider)
+          : providerAuth.peekProfileStatus(profile.provider, profile.id);
+        return cached ? { status: cached } : {};
+      })()),
+      files: options.hostPaths === false ? [] : await accountFiles(profile),
+    };
+  };
 
   /**
    * Resolve `:id` to an account for the per-account reads below. Unlike `resolveWorkspaceProfile`
@@ -3019,6 +3031,77 @@ export function createAppParts(deps: ServerDeps) {
       });
     })
 
+    .post('/workspace/agent-profiles/api-key', jsonZodValidator(createApiKeyAccountSchema, { message: 'Enter an endpoint URL and API key.' }), async (c) => {
+      if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+      const input = c.req.valid('json');
+      const checked = await checkApiKeyEndpoint(input.provider, input);
+      if ('problem' in checked) return c.json(checked, 422);
+      let dir: string | undefined;
+      let id: string | undefined;
+      try {
+        const taken = (await loadAgentAccounts()).accounts.map((account) => account.id);
+        for (let attempt = 0; dir === undefined; attempt++) {
+          id = allocateAgentProfileId(input.label || input.provider, taken);
+          try {
+            dir = await createManagedAccountDir(input.provider, id);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 20) throw error;
+            taken.push(id);
+          }
+        }
+        if (id === undefined) throw new Error('Account ID unavailable.');
+        const account: AgentAccount = {
+          id, provider: input.provider, configDir: dir, label: input.label || id,
+          addedAt: new Date().toISOString(), managed: true, apiKeyAccount: true,
+        };
+        await saveApiKeyAccount({ provider: input.provider, id: account.id, path: dir }, input, checked);
+        const profile = await agentProfileBody(resolveStoredProfile(account), { hostPaths: !inRelayScope() });
+        await mergeWriteAgentAccounts((store) => {
+          if (store.accounts.some((entry) => entry.id === account.id)) throw new Error('Account ID already exists.');
+          store.accounts.push(account);
+        });
+        return c.json({ profile }, 201);
+      } catch {
+        if (dir && id) {
+          await removeApiKeyAccount({ provider: input.provider, id }).catch(() => undefined);
+          await removeManagedAccountDir(dir).catch(() => false);
+        }
+        return c.json({ error: 'Could not save the API-key account.' }, 500);
+      }
+    })
+    .put('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })),
+      jsonZodValidator(apiKeyConnectionInputSchema, { message: 'Enter an endpoint URL and API key.' }), async (c) => {
+        if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+        const account = await accountById(c.req.valid('param').id);
+        const provider = apiKeyProviderSchema.safeParse(account?.provider);
+        if (!account?.apiKeyAccount || !provider.success) return c.json({ error: 'API-key account not found.' }, 404);
+        if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
+        const input = c.req.valid('json');
+        const checked = await checkApiKeyEndpoint(provider.data, { ...input, saveWithoutCredit: false });
+        if ('problem' in checked) return c.json(checked, 422);
+        try {
+          await saveApiKeyAccount({ ...account, provider: provider.data }, input, checked);
+        } catch {
+          return c.json({ error: 'Could not save the API key.' }, 500);
+        }
+        providerAuth.forgetProfile(account.provider, account.id);
+        void loginSessions.accountConnected(account.provider, account.id);
+        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) });
+      })
+    .delete('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })), async (c) => {
+      if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+      const account = await accountById(c.req.valid('param').id);
+      if (!account?.apiKeyAccount) return c.json({ error: 'API-key account not found.' }, 404);
+      if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
+      try {
+        await signOutApiKeyAccount(account);
+      } catch {
+        return c.json({ error: 'Could not sign out of the API-key account.' }, 500);
+      }
+      providerAuth.forgetProfile(account.provider, account.id);
+      return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) });
+    })
+
     .post('/workspace/agent-profiles', jsonZodValidator(() => createAgentProfileSchema), async (c) => {
       const body = c.req.valid('json');
       if (body.managed) {
@@ -3139,6 +3222,7 @@ export function createAppParts(deps: ServerDeps) {
         }
         const current = existing.find((a) => a.id === id);
         if (!current) return c.json({ error: `unknown account: ${id}` }, 404);
+        if (current.apiKeyAccount && configDir !== undefined) return c.json({ error: 'API-key accounts use a managed folder.' }, 409);
         if (configDir !== undefined) {
           const conflict = await conflictingProfile(existing, current.provider, expandTilde(configDir), id);
           if (conflict !== null) return c.json({ error: conflict }, 409);
@@ -3213,6 +3297,21 @@ export function createAppParts(deps: ServerDeps) {
         if (refresh) providerAuth.forgetProfileStatus(account.provider, account.id);
         const hadIncident = recheck && providerAuth.peekProfileStatus(account.provider, account.id)?.authFailureId !== undefined;
         if (recheck) providerAuth.recheckProfileAuthFailure(account.provider, account.id);
+        if (account.apiKeyAccount) {
+          const provider = apiKeyProviderSchema.parse(account.provider);
+          if (recheck) {
+            const problem = await recheckApiKeyAccount({ ...account, provider }).catch(() => 'check-failed' as const);
+            if (!problem) {
+              providerAuth.forgetProfile(provider, account.id);
+              if ((await apiKeyProviderStatus(provider, account.id)).status === 'connected' && await blockedOnAccount(provider, account.id)) {
+                void loginSessions.accountConnected(provider, account.id);
+              }
+            } else if (problem !== 'no-credit' && problem !== 'invalid-key') {
+              return c.json({ error: 'Could not verify the API key with the endpoint.' }, 409);
+            }
+          }
+          return c.json({ status: await apiKeyProviderStatus(provider, account.id) });
+        }
         const status = await providerAuth.profileStatus(account.provider, {
           id: account.id,
           configDir: account.path,
@@ -3242,6 +3341,17 @@ export function createAppParts(deps: ServerDeps) {
         if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
         const account = await accountById(c.req.param('id'));
         if (!account) return c.json({ error: `unknown account: ${c.req.param('id')}` }, 404);
+        if (account.apiKeyAccount) {
+          const info = await apiKeyAccountInfo(account);
+          return c.json({
+            available: true,
+            fields: [
+              { label: 'Billing', value: 'Pay per token' },
+              ...(info.endpoint ? [{ label: 'Endpoint', value: new URL(info.endpoint).host }] : []),
+              ...(info.lastFour ? [{ label: 'API key', value: `••••${info.lastFour}` }] : []),
+            ],
+          });
+        }
         return c.json(await readAccountIdentity(account.provider, account.path));
       },
     )
@@ -3377,7 +3487,10 @@ export function createAppParts(deps: ServerDeps) {
         // Log out first, so a Keychain item tied to the folder does not outlive it.
         if (target && managed) {
           loginSessions.cancelAccount?.(target.provider, target.id);
-          if (process.env.CEZ_DRY_RUN !== '1') await logoutManagedAccount(target);
+          if (target.apiKeyAccount) {
+            try { await removeApiKeyAccount(target); }
+            catch { return c.json({ error: 'Could not remove the stored API key.' }, 500); }
+          } else if (process.env.CEZ_DRY_RUN !== '1') await logoutManagedAccount(target);
         }
         let removed = false;
         // Captured inside the mutator, because after the write there is nothing left to ask which

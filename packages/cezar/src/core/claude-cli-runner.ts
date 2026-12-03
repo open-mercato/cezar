@@ -20,6 +20,7 @@ import type {
 export type { AgentSession, SessionOptions } from './agent-runner.ts';
 import { isSignalTerminationExit, trackChildExit } from './agent-runner.ts';
 import { unwrapJsonErrorEnvelope } from './agent-errors.ts';
+import { ENDPOINT_URL } from './api-key-endpoint.ts';
 import { buildChildEnv } from './agent-env.ts';
 import { holdForOwnShutdown, ownShutdownExitMessage, ownSignalBehindExit, receivedOwnSignalSince, watchOwnSignals } from './process-signals.ts';
 import { disclaimedCommand } from './disclaim-spawn.ts';
@@ -129,9 +130,20 @@ export class ClaudeCliRunner implements AgentRunner {
   ): AgentSession {
     const mcpConfig = writeClaudeMcpConfig(spec.mcpServers);
     const promptFile = writeClaudeSystemPromptFile(appendClaudeSystemPrompt(spec.systemPrompt));
-    const settingsFile = writeClaudeSettingsFile(spec.claudeSettings);
+    const endpoint = spec.env?.[ENDPOINT_URL];
+    const settings = endpoint ? {
+      ...spec.claudeSettings,
+      env: {
+        ...spec.claudeSettings?.env as Record<string, unknown> | undefined,
+        ANTHROPIC_BASE_URL: endpoint,
+        CLAUDE_CODE_USE_BEDROCK: '',
+        CLAUDE_CODE_USE_VERTEX: '',
+        CLAUDE_CODE_USE_FOUNDRY: '',
+      },
+    } : spec.claudeSettings;
+    const settingsFile = writeClaudeSettingsFile(settings);
     // A fence that could not be written must not run unfenced.
-    if (spec.claudeSettings && !settingsFile) {
+    if (settings && !settingsFile) {
       mcpConfig?.cleanup();
       promptFile?.cleanup();
       throw new Error('claude: could not write the --settings file');
@@ -530,7 +542,8 @@ export function buildClaudeArgs(
     args.push('--add-dir', dir);
   }
   if (artifactsRule && !spec.additionalDirectories?.includes(spec.artifactsWriteDir!)) args.push('--add-dir', spec.artifactsWriteDir!);
-  if (settingsPath && spec.claudeSettings) args.push('--settings', settingsPath);
+  // The runner writes a settings file for an API-key endpoint even without spec settings.
+  if (settingsPath && (spec.claudeSettings || spec.env?.[ENDPOINT_URL])) args.push('--settings', settingsPath);
   return args;
 }
 

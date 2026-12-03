@@ -73,6 +73,8 @@ import { shownAskIds, withStackedAsks, withStackedAsksAll } from './stacked-asks
 import { askVisibleText, describeAskIssues, parseAskCloseMarkers, splitAskMarkers, stripAskCloseMarkers, type AskCloseMarker } from '../core/ask.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
+import type { ManagerAccountLimit } from './account-limit.ts';
+import { ENDPOINT_KEY } from '../core/api-key-endpoint.ts';
 import { chooseTaskAgent, type AccountOption, type RoleRouting, type TaskAgentChoice } from './task-agent-choice.ts';
 import { fiveHourUsedPercent } from '../workspace/usage-windows.ts';
 import {
@@ -209,7 +211,7 @@ export interface ManagerEngineDeps {
   accountError: (runner: RunnerId, agentProfile: string) => Promise<string | null>;
   /** An account's resolved id, label and usage-limit reset (epoch ms) from the workspace holds.
    *  Absent: every account has capacity. */
-  accountLimit?: (runner: RunnerId, agentProfile: string | undefined, repoRoot?: string) => Promise<{ account: string; label: string; until?: number }>;
+  accountLimit?: (runner: RunnerId, agentProfile: string | undefined, repoRoot?: string) => Promise<ManagerAccountLimit>;
   /** Running tasks per `runner:account` across the workspace (spec 2026-11-25-manager-task-routing). Absent: none. */
   accountLoad?: () => ReadonlyMap<string, number>;
   /** The cockpit's own routes, in process: POST /runs, merge, enable have exactly one implementation. */
@@ -265,6 +267,7 @@ interface RowInfo {
   accountKey: string;
   /** A workspace hold on this account (a task hit its limit), epoch ms. */
   workspaceUntil?: number;
+  endpointState?: ManagerAccountLimit['endpointState'];
 }
 
 interface ChainPlan {
@@ -3188,7 +3191,7 @@ export class ManagerEngine {
     const profile = supportsProfiles(runner) ? await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile) : { env: {} };
     const planProvider = runner === 'claude' || runner === 'codex' ? runner : undefined;
     const planProfile = 'profile' in profile ? profile.profile : undefined;
-    turn.planAccount = planProvider && planProfile
+    turn.planAccount = planProvider && planProfile && !planProfile.apiKeyAccount
       ? await ledgerAccountRef(planProvider, planProfile).catch(() => undefined)
       : undefined;
     const planAccount = turn.planAccount;
@@ -3292,7 +3295,10 @@ export class ManagerEngine {
       ...(manager.effort && runnerSupportsReasoningEffort(runner) ? { reasoningEffort: manager.effort } : {}),
     };
     // Claude's Bash inherits the cockpit's env plus the turn's; the broker runs Codex's commands in the same.
-    if (runner === 'codex') base.brokeredShell = codexManagerShell(manager.bashAllow, { ...process.env, ...base.env });
+    if (runner === 'codex') {
+      const { [ENDPOINT_KEY]: _endpointKey, ...shellEnv } = { ...process.env, ...base.env };
+      base.brokeredShell = codexManagerShell(manager.bashAllow, shellEnv);
+    }
     // A retry is the same user turn: it counts once, measured from the session as it stood before.
     const origin: TurnOrigin = { startedAt: this.now(), ...(resumeId && state.sessions[turn.kind] ? { prior: state.sessions[turn.kind]! } : {}) };
     const first = await this.session(id, base, sessionKey, runner, resumeId, turn, onProgress, origin);
@@ -3577,13 +3583,17 @@ export class ManagerEngine {
       key: rowKey(runner, account),
       accountKey: `${runner}:${account}`,
       ...(limit?.until !== undefined ? { workspaceUntil: limit.until } : {}),
+      ...(limit?.endpointState ? { endpointState: limit.endpointState } : {}),
     };
   }
 
   /** Why this row cannot answer now: its own hold, or a workspace hold on its account. */
   private rowHold(id: string, info: RowInfo, now: number): ChainHold | undefined {
+    if (info.endpointState && info.endpointState !== 'connected') {
+      return { reason: info.endpointState === 'no-credit' ? 'billing' : 'auth', until: '' };
+    }
     const own = this.deps.store.state(id).chain?.holds[info.key];
-    if (own && msOf(own.until) > now) return own;
+    if (own && msOf(own.until) > now && !(info.endpointState === 'connected' && (own.reason === 'auth' || own.reason === 'billing'))) return own;
     if (info.workspaceUntil !== undefined && info.workspaceUntil > now) return { until: new Date(info.workspaceUntil).toISOString(), reason: 'held' };
     return undefined;
   }
@@ -3751,7 +3761,7 @@ export class ManagerEngine {
       agent: info.ref,
       reason: active.reason,
       since: active.since,
-      ...(hold ? { primaryBackAt: hold.until } : {}),
+      ...(hold?.until ? { primaryBackAt: hold.until } : {}),
     };
   }
 
@@ -4208,10 +4218,12 @@ export class ManagerEngine {
       const allowed = await Promise.all([...compatibleAgents].sort((a, b) => rank(a) - rank(b)).map(async (agent) => {
         const option = await this.accountOption(agent.runner, agent.agentProfile, root);
         if (!roles) return option;
-        const usage = fiveHourUsedPercent(option.runner, option.account, now);
+        const usage = option.endpointState ? undefined : fiveHourUsedPercent(option.runner, option.account, now);
         return { ...option, role: agent.role ?? 'main', load: load?.get(`${option.runner}:${option.account}`) ?? 0, ...(usage !== undefined ? { usage } : {}) };
       }));
-      const options = ordered.map((agent) => allowed.find((option) => option.runner === agent.runner && option.agentProfile === agent.agentProfile)!);
+      const options = ordered.map((agent) => allowed.find((option) => option.runner === agent.runner && option.agentProfile === agent.agentProfile)!)
+        .filter((option) => !option.endpointState || option.endpointState === 'connected');
+      if (options.length === 0) return { error: 'The selected API-key accounts need a valid key or credit. Check them in Settings → Agents → Accounts.', status: 409 };
       const own = roles && retry?.allowed && input.agentProfile === undefined
         ? options.find((option) => option.runner === retry.runner && option.agentProfile === retry.agentProfile && option.role === 'main')
         : undefined;
@@ -4241,7 +4253,11 @@ export class ManagerEngine {
     }
     const accountIssue = await this.accountIssue(runner, agentProfile);
     if (accountIssue) return accountIssue;
-    choice ??= chooseTaskAgent([await this.accountOption(runner, agentProfile, root)], { explicitAccount: agentProfile !== undefined, fromSettings: false, now });
+    if (!choice) {
+      const option = await this.accountOption(runner, agentProfile, root);
+      if (option.endpointState && option.endpointState !== 'connected') return { error: 'This API-key account needs a valid key or credit. Check it in Settings → Agents → Accounts.', status: 409 };
+      choice = chooseTaskAgent([option], { explicitAccount: agentProfile !== undefined, fromSettings: false, now });
+    }
     // --model/--effort are checked on the runner the task really landed on. A runner the flags did not
     // pin (a limit skip off the first listed runner, a retry on another runner) drops only what fails
     // there; anywhere else a bad flag is refused with the valid choices, as before.
@@ -4281,7 +4297,7 @@ export class ManagerEngine {
     }
     let carried = input;
     if (input.model || input.effort) {
-      const issue = await this.modelIssue(runner, input.model, input.effort);
+      const issue = await this.modelIssue(runner, input.model, input.effort, choice.chosen.endpointState !== undefined);
       if (issue && !unpinned) return issue;
       if (issue) {
         // Dropped only when another allowed runner can use it: a flag the manager typed that no listed
@@ -4292,7 +4308,7 @@ export class ManagerEngine {
           for (const other of runners) if (!(await check(other))) return true;
           return false;
         };
-        const refusedHere = (model?: string, effort?: string) => this.modelIssue(runner, model, effort);
+        const refusedHere = (model?: string, effort?: string) => this.modelIssue(runner, model, effort, choice!.chosen.endpointState !== undefined);
         // Refused as if nothing had moved: the valid choices of the first listed runner, not the landed one.
         const asFirst = (firstRunner ?? runner) as RunnerId;
         if (!retry && input.model && (await refusedHere(input.model)) && !(await usable((other) => this.modelIssue(other, input.model, undefined)))) {
@@ -4301,8 +4317,8 @@ export class ManagerEngine {
         if (!retry && input.effort && (await refusedHere(undefined, input.effort)) && !(await usable((other) => this.modelIssue(other, undefined, input.effort)))) {
           return (await this.modelIssue(asFirst, undefined, input.effort)) ?? issue;
         }
-        const model = input.model && !(await this.modelIssue(runner, input.model, undefined)) ? input.model : undefined;
-        const effort = input.effort && !(await this.modelIssue(runner, model, input.effort)) ? input.effort : undefined;
+        const model = input.model && !(await refusedHere(input.model)) ? input.model : undefined;
+        const effort = input.effort && !(await refusedHere(model, input.effort)) ? input.effort : undefined;
         carried = { ...input, model, effort };
         const dropped = [input.model && !model && `--model ${input.model}`, input.effort && !effort && `--effort ${input.effort}`].filter(Boolean).join(' and ');
         choice = { ...choice, reason: `${choice.reason}; ${dropped} dropped: not valid on ${runner}` };
@@ -4313,9 +4329,11 @@ export class ManagerEngine {
     const modelValidOn = new Map<string, boolean>();
     const fallback: Array<{ provider: RunnerId; profileId: string; model?: string }> | undefined = fallbackOptions && [];
     for (const option of fallbackOptions ?? []) {
-      if (requested.model && !modelValidOn.has(option.runner)) modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, requested.model, undefined)));
+      if (requested.model && !option.endpointState && !modelValidOn.has(option.runner)) {
+        modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, requested.model, undefined)));
+      }
       const entryModel = requested.model
-        ? (modelValidOn.get(option.runner) ? requested.model : undefined)
+        ? (option.endpointState || modelValidOn.get(option.runner) ? requested.model : undefined)
         : defaultModelFor(option.runner, option.agentProfile);
       fallback!.push({ provider: option.runner, profileId: option.account, ...(entryModel ? { model: entryModel } : {}) });
     }
@@ -4423,6 +4441,7 @@ export class ManagerEngine {
       account: state?.account ?? agentProfile ?? 'default',
       label: state?.label ?? agentProfile ?? 'automatic account',
       ...(state?.until !== undefined ? { until: state.until } : {}),
+      ...(state?.endpointState ? { endpointState: state.endpointState } : {}),
     };
   }
 
@@ -4521,14 +4540,14 @@ export class ManagerEngine {
   }
 
   /** `--model`/`--effort` against the runner and the host's model catalog; a 400 naming the valid ones. */
-  private async modelIssue(runner: string, model: string | undefined, effort: string | undefined): Promise<ManagerRefusal | undefined> {
+  private async modelIssue(runner: string, model: string | undefined, effort: string | undefined, apiKeyAccount = false): Promise<ManagerRefusal | undefined> {
     if (!isRunnerId(runner)) return undefined;
     let catalog: TaskModelCatalog | undefined;
-    if ((MODEL_DISCOVERY_RUNNERS as readonly string[]).includes(runner)) {
+    if (!apiKeyAccount && (MODEL_DISCOVERY_RUNNERS as readonly string[]).includes(runner)) {
       const response = await this.forward(`/models?${new URLSearchParams({ runner })}`).catch(() => undefined);
       if (response?.ok) catalog = (await response.json().catch(() => undefined)) as TaskModelCatalog | undefined;
     }
-    const issue = taskModelIssue({ runner, model, effort, catalog });
+    const issue = taskModelIssue({ runner, model: apiKeyAccount ? undefined : model, effort, catalog });
     return issue ? { error: issue, status: 400 } : undefined;
   }
 

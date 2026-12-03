@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect an agent account with an API key: design</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/inter@5.1.0/index.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/jetbrains-mono@5.1.0/index.css">
+<style>
+/* Tokens copied from packages/web/src/styles/index.css (same as the add-account design page) */
+:root{
+  --background:#0d0d0d;--foreground:#fff;--card:#171717;--card-2:#1c1c1c;--sidebar:#171717;--muted:#262626;
+  --muted-foreground:#a3a3a3;--soft-foreground:#8a8a8a;--border:#2a2a2a;
+  --contrast:#ebebeb;--contrast-foreground:#171717;--violet:#8f86e8;--ring:#8f86e8;
+  --danger:#ef4444;--success:#10b981;--pending:#fbbf24;
+  --pending-strong:#fbbf24;--success-strong:#34d399;--danger-strong:#f87171;
+  --grad:linear-gradient(135deg,#b4f372 12%,#eefb63 58%,#bc9aff 100%);
+  --sans:'Inter Variable','Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'JetBrains Mono Variable','JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;
+  --shadow-modal:0 16px 48px 0 rgba(0,0,0,.45);
+}
+[data-theme=light]{
+  --background:#fff;--foreground:#171717;--card:#fff;--card-2:#fbfbfb;--sidebar:#fafafa;--muted:#f2f2f2;
+  --muted-foreground:#5c5c5c;--soft-foreground:#767676;--border:#e5e5e5;
+  --contrast:#262626;--contrast-foreground:#fff;--violet:#5b52c7;--ring:#5b52c7;
+  --pending-strong:#b45309;--success-strong:#047857;--danger-strong:#b91c1c;
+  --shadow-modal:0 16px 48px 0 rgba(0,0,0,.12);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+code,.mono{font-family:var(--mono);font-size:12px}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:inherit}
+.wrap{max-width:1240px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:26px;letter-spacing:-.02em;margin:0 0 6px}
+h2{font-size:18px;margin:48px 0 10px;letter-spacing:-.01em}
+h3{font-size:14px;margin:18px 0 6px}
+.lead{color:var(--muted-foreground);max-width:820px;margin:0}
+.grad-rule{height:3px;border-radius:2px;background:var(--grad);width:96px;margin:14px 0 20px}
+.muted{color:var(--muted-foreground)}.soft{color:var(--soft-foreground)}.small{font-size:12px}.xs{font-size:11px}
+.controls{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--background) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--border);margin:14px -24px 0;padding:10px 24px;display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center}
+.ctl{display:flex;align-items:center;gap:8px}
+.ctl>label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--soft-foreground)}
+.seg{display:inline-flex;flex-wrap:wrap;background:var(--muted);border-radius:8px;padding:2px}
+.seg button{border:0;background:transparent;padding:4px 10px;border-radius:6px;font-size:12px;color:var(--muted-foreground)}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.rec{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;border-radius:999px;padding:1px 8px;background:color-mix(in srgb,var(--success) 15%,transparent);color:var(--success-strong);border:1px solid color-mix(in srgb,var(--success) 35%,transparent)}
+.note{border-left:3px solid var(--violet);padding:6px 12px;background:var(--card);border-radius:0 8px 8px 0;color:var(--muted-foreground);max-width:880px;margin:10px 0}
+.label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--soft-foreground);margin:0 0 8px}
+.stage{display:flex;flex-wrap:wrap;gap:28px;align-items:flex-start;margin-top:14px}
+.vdesc{max-width:880px;color:var(--muted-foreground);margin:8px 0 0}
+table{border-collapse:collapse;width:100%;max-width:1040px;font-size:13px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--soft-foreground);font-weight:600}
+
+/* ---------- mock app ---------- */
+.win{border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--background);position:relative;box-shadow:var(--shadow-modal);width:820px;max-width:100%}
+.win .bar{height:30px;background:var(--sidebar);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:6px;padding:0 10px}
+.win .bar i{width:10px;height:10px;border-radius:50%;background:var(--muted);display:block}
+.settings{display:grid;grid-template-columns:170px 1fr;min-height:500px}
+.snav{background:var(--sidebar);border-right:1px solid var(--border);padding:14px 10px;font-size:13px}
+.snav div{padding:5px 8px;border-radius:6px;color:var(--muted-foreground)}
+.snav .on{background:var(--muted);color:var(--foreground)}
+.spane{padding:18px 22px}
+.phead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.phead h4{margin:0;font-size:16px}
+.agent{border:1px solid var(--border);border-radius:10px;margin-bottom:10px;background:var(--card)}
+.agent .h{display:flex;align-items:center;gap:8px;padding:9px 12px;font-weight:600;font-size:13px}
+.agent .h .sp{flex:1}
+.acct{padding:9px 12px;border-top:1px solid var(--border);font-size:13px}
+.acct .top{display:flex;align-items:center;gap:10px}
+.acct .n{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 12px;border-radius:7px;border:1px solid var(--border);background:transparent;font-size:12.5px;font-weight:500;white-space:nowrap}
+.btn.c{background:var(--contrast);color:var(--contrast-foreground);border-color:var(--contrast)}
+.btn.g{border-color:transparent;color:var(--muted-foreground)}
+.btn.d{color:var(--danger-strong);border-color:color-mix(in srgb,var(--danger) 40%,transparent)}
+.btn.sm{height:26px;padding:0 9px;font-size:12px}
+.btn.lg{height:40px;font-size:14px}
+.btn.w{width:100%}
+.btn[disabled]{opacity:.5;cursor:default}
+.lnk{border:0;background:none;padding:0;font-size:12px;color:var(--muted-foreground);text-decoration:underline;text-underline-offset:2px}
+.pill{display:inline-flex;align-items:center;height:18px;border-radius:999px;border:1px solid var(--border);padding:0 7px;font-size:10.5px;font-weight:600;white-space:nowrap;color:var(--muted-foreground)}
+.pill.ok{border-color:color-mix(in srgb,var(--success) 35%,transparent);background:color-mix(in srgb,var(--success) 10%,transparent);color:var(--success-strong)}
+.pill.bad{border-color:color-mix(in srgb,var(--danger) 35%,transparent);background:color-mix(in srgb,var(--danger) 10%,transparent);color:var(--danger-strong)}
+.pill.wait{border-color:color-mix(in srgb,var(--pending) 40%,transparent);background:color-mix(in srgb,var(--pending) 10%,transparent);color:var(--pending-strong)}
+.mark{width:22px;height:22px;border-radius:6px;display:inline-grid;place-items:center;font-size:11px;font-weight:700;color:#fff;flex:none}
+.mark.claude{background:#d97757}.mark.codex{background:#10a37f}.mark.kimi{background:#2563eb}.mark.omp{background:#6457e8}
+.mark.rq{background:transparent;border:1px solid var(--border);color:var(--foreground);font-size:10px}
+.mark.sm{width:16px;height:16px;font-size:9px;border-radius:4px}
+.spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--muted);border-top-color:var(--foreground);display:inline-block;animation:sp 1s linear infinite;flex:none}
+@keyframes sp{to{transform:rotate(360deg)}}
+.scrim{position:absolute;inset:30px 0 0 0;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:20px}
+.dlg{width:100%;max-width:500px;background:var(--card);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-modal);padding:18px 20px}
+.dlg h5,.sheet h5{margin:0;font-size:16px;display:flex;align-items:center;gap:8px}
+.stepper{display:flex;gap:6px;margin:10px 0 14px;font-size:11px;color:var(--soft-foreground)}
+.stepper span{display:flex;align-items:center;gap:5px;flex:1;border-top:2px solid var(--muted);padding-top:6px}
+.stepper span.done{border-color:var(--success);color:var(--success-strong)}
+.stepper span.now{border-color:var(--foreground);color:var(--foreground)}
+.foot{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;align-items:center}
+.foot .sp{flex:1}
+.runners{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.runner{border:1px solid var(--border);border-radius:9px;padding:8px 10px;display:flex;gap:9px;align-items:flex-start;font-size:13px;background:var(--card-2);text-align:left}
+.runner.sel{border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 25%,transparent)}
+.runner small{display:block;color:var(--soft-foreground);font-size:11px;line-height:1.35}
+.ways{display:flex;flex-direction:column;gap:6px;margin-top:4px}
+.way{display:flex;align-items:flex-start;gap:9px;border:1px solid var(--border);border-radius:9px;padding:8px 10px;background:var(--card-2);font-size:13px;text-align:left;width:100%}
+.way.sel{border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 25%,transparent)}
+.way small{display:block;color:var(--soft-foreground);font-size:11px}
+.radio{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--soft-foreground);margin-top:2px;flex:none;display:grid;place-items:center}
+.way.sel .radio{border-color:var(--ring)}.way.sel .radio::after{content:'';width:6px;height:6px;border-radius:50%;background:var(--ring)}
+.field{display:flex;flex-direction:column;gap:5px;margin-top:12px;font-size:12px;color:var(--muted-foreground)}
+.in{height:32px;border:1px solid var(--border);border-radius:7px;background:var(--background);padding:0 10px;font-size:13px;color:var(--foreground);font-family:var(--mono);width:100%;outline:none}
+.in:focus{border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 25%,transparent)}
+.in.err{border-color:color-mix(in srgb,var(--danger) 60%,transparent)}
+.body{font-size:13px;color:var(--muted-foreground)}
+.body b{color:var(--foreground);font-weight:600}
+.err-line{color:var(--danger-strong);font-size:12px;margin-top:6px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.steps{display:flex;flex-wrap:wrap;gap:14px;font-size:11px;color:var(--soft-foreground);margin-top:10px;padding:0;list-style:none}
+.steps .d{color:var(--success-strong)}.steps .n{color:var(--foreground)}
+.cmd{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:8px;background:var(--background);padding:4px 4px 4px 9px;margin-top:8px}
+.cmd code{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+dl.id{display:grid;grid-template-columns:110px 1fr;gap:4px 10px;margin:10px 0 0;font-size:12.5px}
+dl.id dt{color:var(--soft-foreground)}dl.id dd{margin:0}
+.calm{font-size:12px;color:var(--soft-foreground);margin-top:8px;display:flex;gap:6px;align-items:flex-start}
+.sel-mock{display:flex;align-items:center;justify-content:space-between;height:30px;border:1px solid var(--border);border-radius:7px;padding:0 10px;font-size:13px;background:var(--background);min-width:260px}
+.menu{border:1px solid var(--border);border-radius:9px;background:var(--card);box-shadow:var(--shadow-modal);padding:4px;margin-top:4px;font-size:13px;width:320px}
+.menu div{padding:5px 8px;border-radius:6px;display:flex;justify-content:space-between;gap:10px}
+.menu .hd{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--soft-foreground)}
+.menu .on{background:var(--muted)}
+/* phone */
+.phone{width:360px;height:720px;border:1px solid var(--border);border-radius:34px;overflow:hidden;position:relative;background:var(--background);box-shadow:var(--shadow-modal);flex:none}
+.phone .notch{height:30px}
+.phone .ptop{padding:4px 16px 10px;font-weight:600;font-size:16px;border-bottom:1px solid var(--border)}
+.phone .pbody{padding:12px 14px;font-size:13px}
+.pscrim{position:absolute;inset:0;background:rgba(0,0,0,.5)}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--border);border-radius:18px 18px 0 0;padding:10px 16px 26px;max-height:88%;overflow:auto}
+.grab{width:36px;height:4px;border-radius:2px;background:var(--muted);margin:0 auto 10px}
+.phone .runners{grid-template-columns:1fr}
+.phone .foot{flex-direction:column-reverse;align-items:stretch}
+.phone .foot .btn{height:40px;font-size:14px}
+.phone .foot .sp{display:none}
+.toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:var(--contrast);color:var(--contrast-foreground);font-size:12px;border-radius:8px;padding:6px 12px;white-space:nowrap}
+.tiny-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;max-width:1040px;margin-top:10px}
+.tiny{border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--card)}
+.tiny h4{margin:0 0 6px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Connect an agent account with an API key</h1>
+<p class="lead">A second way to sign an agent account in, beside the plan's browser login: paste an <b>endpoint URL</b> and an <b>API key</b>. cezar checks them, keeps the key encrypted, and creates a new account with its own settings, exactly like a new browser login does. The endpoint must speak the agent’s API: the vendor's own API, a company proxy, or a gateway such as Requesty. No gateway is named in the UI. Everything below is clickable; the bars switch theme, device, variant and state.</p>
+<div class="grad-rule"></div>
+
+<div class="note"><b>Recommendation</b> — <b>Variant A</b>: Add account's first step asks "How it signs in": <i>Sign in with your plan (browser)</i> or <i>Connect with API key</i>. Step 2 is then URL + key. Scope: <b>Claude Code</b> (Anthropic-compatible) and <b>Codex</b> (OpenAI-compatible), the two agents with a per-account folder. The key is encrypted in cezar's home; the account folder holds only the endpoint.</div>
+
+<div class="controls">
+  <div class="ctl"><label>Theme</label><div class="seg" data-ctl="theme"><button data-v="dark">Dark</button><button data-v="light">Light</button></div></div>
+  <div class="ctl"><label>Device</label><div class="seg" data-ctl="dev"><button data-v="desktop">Desktop</button><button data-v="phone">Phone</button><button data-v="both">Both</button></div></div>
+</div>
+
+<!-- ====================================================== 1 -->
+<h2>1 · Add account → Connect with API key</h2>
+<div class="controls" style="position:static;margin:0;border:0;padding:6px 0">
+  <div class="ctl"><label>Variant</label><div class="seg" data-ctl="rv"><button data-v="A">A · choice in step 1 ★</button><button data-v="B">B · link under the browser sign-in</button></div></div>
+</div>
+<div class="controls" style="position:static;margin:0;border:0;padding:0 0 6px">
+  <div class="ctl"><label>State</label><div class="seg" data-ctl="rq"><button data-v="pick">Pick</button><button data-v="empty">Empty</button><button data-v="filled">Filled</button><button data-v="validating">Validating</button><button data-v="badurl">Invalid URL</button><button data-v="unreachable">Unreachable</button><button data-v="badkey">Invalid key</button><button data-v="nomodels">No models list</button><button data-v="nocredit">No credit</button><button data-v="signed">Signed in</button></div></div>
+</div>
+<p class="vdesc" id="rv-desc"></p>
+<div class="stage" id="rq-stage"></div>
+
+<!-- ====================================================== 2 -->
+<h2>2 · The account afterwards — Settings → Agent accounts</h2>
+<p class="vdesc">An API-key account has no 5-hour or weekly limit, so the plan-usage block becomes one neutral line, "Pay per token", with the endpoint host beside it. No provider balance link: cezar learns about credit only from the endpoint's answers.</p>
+<div class="controls" style="position:static;margin:0;border:0;padding:6px 0">
+  <div class="ctl"><label>State</label><div class="seg" data-ctl="ac"><button data-v="ok">Signed in</button><button data-v="replace">Replace key</button><button data-v="nocredit">No credit</button><button data-v="rejected">Key rejected</button><button data-v="confirm">Sign out?</button><button data-v="out">Signed out</button></div></div>
+</div>
+<div class="stage" id="ac-stage"></div>
+
+<!-- ====================================================== 3 -->
+<h2>3 · Model, failover and billing</h2>
+<div class="stage" id="mdl-stage"></div>
+
+<!-- ====================================================== 4 -->
+<h2>4 · How it works</h2>
+<table>
+<tr><th>Agent</th><th>Endpoint kind</th><th>What cezar writes in the account folder</th><th>Secret, injected at spawn for this account only</th></tr>
+<tr><td>Claude Code</td><td>Anthropic-compatible (Messages API). Default URL <code>https://api.anthropic.com</code></td><td><code>settings.json</code> → <code>env.ANTHROPIC_BASE_URL</code> (merged with the other settings).</td><td><code>ANTHROPIC_AUTH_TOKEN</code> (Bearer) or <code>ANTHROPIC_API_KEY</code> (<code>x-api-key</code>) — whichever the endpoint accepted during the check</td></tr>
+<tr><td>Codex</td><td>OpenAI-compatible (Responses API). Default URL <code>https://api.openai.com/v1</code></td><td><code>config.toml</code> → <code>model_provider = "cezar-endpoint"</code> + <code>[model_providers.cezar-endpoint]</code> with <code>base_url</code> and <code>env_key = "CEZAR_ENDPOINT_API_KEY"</code>.</td><td><code>CEZAR_ENDPOINT_API_KEY</code></td></tr>
+<tr><td>pi, OpenCode, others</td><td colspan="3">Not in this change: cezar has no per-account folder for them, and the only route today is the computer-wide <code>OPENAI_*</code>/<code>ANTHROPIC_*</code> pass-through in <code>agent-env.ts</code>, which this deliberately does not widen.</td></tr>
+</table>
+
+<h3>Checking the URL and key</h3>
+<table>
+<tr><th>Step</th><th>Claude Code</th><th>Codex</th></tr>
+<tr><td>1 · URL</td><td colspan="2"><code>https://</code> required (plain <code>http://</code> only for loopback). Trailing slashes trimmed; for Codex a missing <code>/v1</code> is not guessed — whatever the user typed is the base. Bad shape → <i>Invalid URL</i>, nothing sent.</td></tr>
+<tr><td>2 · List models</td><td><code>GET {base}/v1/models</code> with <code>anthropic-version</code>, first as Bearer, then as <code>x-api-key</code></td><td><code>GET {base}/models</code> with Bearer</td></tr>
+<tr><td>2xx with a model list</td><td colspan="2">Valid. The ids are saved with the account and feed the model picker. No tokens spent.</td></tr>
+<tr><td>401 / 403</td><td colspan="2"><i>Invalid key</i>: "The endpoint didn't accept that key."</td></tr>
+<tr><td>402</td><td colspan="2"><i>No credit</i>: the key works but has no balance. "Save anyway" keeps the account and the picker skips it until a later check passes.</td></tr>
+<tr><td>404 / 405 / 501 (no models list)</td><td colspan="2"><i>No models list</i>: a model id field appears; cezar sends one short billable request using that model. Claude uses <code>POST /v1/messages</code> with <code>max_tokens: 1</code>. Codex uses <code>POST /responses</code> with <code>max_output_tokens: 16</code>. The endpoint sets the price.</td></tr>
+<tr><td>DNS / TLS / timeout (10 s)</td><td colspan="2"><i>Unreachable</i>: "Couldn't reach the endpoint." Nothing saved.</td></tr>
+<tr><td>2xx that isn't JSON</td><td colspan="2"><i>Invalid URL</i>: "That address doesn't look like an Anthropic-compatible (or OpenAI-compatible) API."</td></tr>
+</table>
+
+<h3>Rules</h3>
+<ul class="muted" style="max-width:920px">
+<li><b>Storage</b>: the key is sealed in <code>cezarHomeDir()/agent-credentials/</code> with the same encrypted-record helper tracker connections use, and decrypted only into that account's agent process — never <code>process.env</code>, a log, the event stream, or an API response (the UI sees only the last 4 characters).</li>
+<li><b>Status</b>: the account reports <i>Signed in · API key</i> from the stored key, not from <code>claude auth status</code>.</li>
+<li><b>Failover</b>: at run time 401/403 marks the account <i>key rejected</i> (signed out; the reconnect card offers "Paste a new key"); 402 marks it <i>no credit</i>, held like an account at its limit. In both cases the account picker skips it for tasks and managers and moves to the next account. "Check again" re-runs the check.</li>
+<li><b>Replace key</b>: the old key stays in use until the new URL + key pass the check. <b>Sign out</b>: deletes the sealed key and only the lines cezar added to <code>settings.json</code>/<code>config.toml</code>; the account and its history stay.</li>
+<li><b>Codex today</b> already has a key-only sign-in (OpenAI key into <code>auth.json</code>, reconnect card). The new path replaces it for new accounts with the same default URL; the reconnect card's existing "Sign in with an API key" keeps working.</li>
+</ul>
+<h3>Decided</h3>
+<p class="muted small" style="max-width:920px">No named gateways or presets in the UI (the URL field takes any endpoint) · no balance polling · the key field never enters React state (same <code>SecretForm</code> rule as today) · an API-key account is always a named account, never the discovered default login · desktop "sign in with a code" is a separate task and untouched here.</p>
+</div>
+
+<script>
+const S={theme:'dark',dev:'both',rv:'A',rq:'pick',ac:'ok',way:'key',agent:'claude'};
+const FAKE='sk-••••••••••••••••••••3f9c';
+const URLS={claude:'https://api.anthropic.com',codex:'https://api.openai.com/v1'};
+const GW={claude:'https://llm-gateway.example.com',codex:'https://llm-gateway.example.com/v1'};
+const KIND={claude:'Anthropic-compatible',codex:'OpenAI-compatible'};
+const RV_DESC={
+ A:'<span class="rec">Recommended</span> Step 1 already asks "which agent" and "what name"; a third question, "How it signs in", sits under the agent. The billing choice (plan vs pay per token) happens before cezar makes a folder, and step 2 is just URL + key.',
+ B:'Step 1 stays as today. Step 2 starts the browser sign-in and offers "Connect with API key instead" under it. Smaller change, but cezar has already started a vendor login you then throw away, and the option is easy to miss.'};
+
+const mark=(p,sm)=>p==='key'?`<span class="mark rq ${sm?'sm':''}">⌘</span>`:`<span class="mark ${p} ${sm?'sm':''}">${p==='claude'?'C':'X'}</span>`;
+const agentLabel=p=>p==='claude'?'Claude Code':'Codex';
+const stepper=i=>`<div class="stepper">${['Agent','Sign in','Ready'].map((t,k)=>`<span class="${k<i?'done':k===i?'now':''}">${k<i?'✓':k+1} ${t}</span>`).join('')}</div>`;
+
+function keyFields(st){
+  const a=S.agent;
+  const empty=st==='empty';
+  const url=empty?URLS[a]:st==='badurl'?'llm-gateway.example.com/v1':GW[a];
+  const dis=st==='validating'?'disabled':'';
+  const msg={
+    badurl:['err',`That address doesn't look like an ${KIND[a]} API. Use the full https:// URL your provider gives for it.`,'url'],
+    unreachable:['err','Couldn\'t reach the endpoint (no answer in 10 s). Check the URL and your network, then try again.','url'],
+    badkey:['err','The endpoint didn\'t accept that key. Copy it again from your provider and paste it here.','key'],
+    nocredit:['warn','The key works, but the endpoint says there is no credit left. Top up with your provider, or save now and cezar uses your other accounts until it has credit.',''],
+  }[st];
+  const line=msg?`<div class="err-line" ${msg[0]==='warn'?'style="color:var(--pending-strong)"':''}>${msg[1]}</div>`:'';
+  const model=st==='nomodels'?`<div class="field">Model to check with<input class="in" placeholder="${a==='claude'?'claude-sonnet-5-5':'gpt-5.5'}" value=""></div><div class="calm">ⓘ <span>This endpoint doesn't list its models, so cezar checks the key with one short billable request to this model.</span></div>`:'';
+  return `<div class="field">Endpoint URL
+   <input class="in ${msg&&msg[2]==='url'?'err':''}" value="${url}" ${dis} spellcheck="false">
+   <span class="soft xs">${KIND[a]}. Leave as is for an ${a==='claude'?'Anthropic':'OpenAI'} API key, or paste your gateway's or proxy's URL.</span>
+  </div>
+  <div class="field">API key
+   <input class="in ${msg&&msg[2]==='key'?'err':''}" type="password" placeholder="Paste the key" value="${empty?'':FAKE}" ${dis} data-act="keyinput" autocomplete="off">
+  </div>${line}${model}
+  <div class="calm">ⓘ <span>Pay per token, billed by whoever runs the endpoint, not from a plan. cezar keeps the key encrypted on this computer.</span></div>`;
+}
+function keyFoot(st){
+  const primary=st==='validating'?`<button class="btn c" disabled><span class="spin"></span> Checking…</button>`:
+    st==='nocredit'?`<button class="btn" data-go="validating">Check again</button><button class="btn c" data-go="signed">Save anyway</button>`:
+    st==='nomodels'?`<button class="btn c" data-go="validating">Check with this model</button>`:
+    `<button class="btn c" ${st==='empty'?'disabled':''} data-go="validating">Check &amp; connect</button>`;
+  return `<div class="foot"><button class="btn g" data-go="pick">Back</button><span class="sp"></span>${primary}</div>`;
+}
+function runnerGrid(){
+  return `<div class="runners">${['claude','codex'].map(p=>`<button class="runner ${S.agent===p?'sel':''}" data-agent="${p}">${mark(p)}<span><b style="font-weight:500">${agentLabel(p)}</b><small>${S.rv==='A'?'Plan or API key':'Signs in through its web page'}</small></span></button>`).join('')}</div>`;
+}
+function pickA(){
+  const plan=S.agent==='claude'?'Your Claude Pro or Max plan':'Your ChatGPT plan';
+  const ways=[['plan','Sign in with your plan (browser)',plan],['key','Connect with API key',`Endpoint URL + key · ${KIND[S.agent]} · pay per token`]];
+  return `${stepper(0)}${runnerGrid()}
+  <div class="field">How it signs in<div class="ways">${ways.map(([k,t,d])=>`<button class="way ${S.way===k?'sel':''}" data-way="${k}"><span class="radio"></span><span><b style="font-weight:500">${t}</b><small>${d}</small></span></button>`).join('')}</div></div>
+  <div class="field">Account name<input class="in" style="font-family:var(--sans)" placeholder="${S.way==='key'?'Gateway':'Work'}"></div>
+  <div class="foot"><button class="btn g">Cancel</button><span class="sp"></span><button class="btn c" data-go="${S.way==='key'?'empty':'vendor'}">Continue · ${S.way==='key'?'add key':'sign in'}</button></div>`;
+}
+function pickB(){
+  return `${stepper(0)}${runnerGrid()}
+  <div class="field">Account name<input class="in" style="font-family:var(--sans)" placeholder="Work"></div>
+  <div class="foot"><button class="btn g">Cancel</button><span class="sp"></span><button class="btn c" data-go="empty">Continue · sign in</button></div>`;
+}
+function signStep(st){
+  if(S.rv==='B'){
+    return `${stepper(1)}
+    <p class="body">Open this link in the browser you sign in to ${S.agent==='claude'?'Claude':'ChatGPT'} with, then approve access.</p>
+    <div class="cmd"><code>https://${S.agent==='claude'?'claude.ai':'auth.openai.com'}/oauth/authorize?…</code><button class="btn g sm">Copy link</button></div>
+    <div style="border-top:1px dashed var(--border);margin-top:12px;padding-top:6px"><span class="small"><b>Connect with API key instead</b></span>${keyFields(st)}</div>
+    ${keyFoot(st)}`;
+  }
+  return `${stepper(1)}<p class="body">Paste the endpoint and key from your provider. cezar checks them before saving.</p>${keyFields(st)}${keyFoot(st)}`;
+}
+function ready(){
+  return `${stepper(2)}
+  <p class="body" style="display:flex;align-items:center;gap:8px"><span style="color:var(--success-strong)">✓</span><b>${agentLabel(S.agent)} · Gateway</b> is connected</p>
+  <dl class="id"><dt>Signed in with</dt><dd>API key <span class="pill">••3f9c</span></dd>
+  <dt>Endpoint</dt><dd class="mono">llm-gateway.example.com</dd>
+  <dt>Billing</dt><dd>Pay per token</dd>
+  <dt>Models</dt><dd>42 listed by the endpoint · <a href="#" onclick="return false">choose in Manager Settings</a></dd></dl>
+  <div class="foot"><button class="btn g">Remove account</button><span class="sp"></span><button class="btn c" data-go="pick">Done</button></div>`;
+}
+function rqDialog(){
+  const st=S.rq;
+  const inner=st==='pick'?(S.rv==='A'?pickA():pickB()):st==='signed'?ready():signStep(st);
+  return `<h5>${mark(S.agent)} Add agent account</h5>`+inner;
+}
+function settingsShell(content,nav='Agent accounts'){
+  return `<div class="win"><div class="bar"><i></i><i></i><i></i></div><div class="settings"><div class="snav">${['General','Agent accounts','Manager','Phones','Privacy'].map(n=>`<div class="${n===nav?'on':''}">${n}</div>`).join('')}</div><div class="spane">${content}</div></div></div>`;
+}
+const accountsList=(extra='')=>`<div class="phead"><h4>Agent accounts</h4><button class="btn sm">+ Add account</button></div>
+  <div class="agent"><div class="h">${mark('claude')} Claude Code<span class="sp"></span></div>
+  <div class="acct"><div class="top"><span class="n">Personal <span class="soft small">· default</span></span><span class="pill ok">Signed in</span></div></div>${extra}</div>`;
+function phone(content,sheet){
+  return `<div class="phone"><div class="notch"></div><div class="ptop">Agent accounts</div><div class="pbody">${content}</div>${sheet?`<div class="pscrim"></div><div class="sheet"><div class="grab"></div>${sheet}</div>`:''}</div>`;
+}
+function pick(d,p){return S.dev==='desktop'?d:S.dev==='phone'?p:d+p}
+function renderRq(){
+  document.getElementById('rq-stage').innerHTML=pick(settingsShell(accountsList()+`<div class="scrim"><div class="dlg">${rqDialog()}</div></div>`),phone(accountsList(),rqDialog()));
+  document.getElementById('rv-desc').innerHTML=RV_DESC[S.rv];
+}
+
+function keyAccount(ph){
+  const st=S.ac;
+  const pill={ok:'<span class="pill ok">Signed in · API key</span>',replace:'<span class="pill ok">Signed in · API key</span>',nocredit:'<span class="pill wait">No credit</span>',rejected:'<span class="pill bad">Key rejected</span>',confirm:'<span class="pill ok">Signed in · API key</span>',out:'<span class="pill">Signed out</span>'}[st];
+  let body='';
+  if(st==='ok') body=`<dl class="id"><dt>Billing</dt><dd>Pay per token</dd><dt>Endpoint</dt><dd class="mono">llm-gateway.example.com</dd><dt>Key</dt><dd class="mono">••3f9c</dd><dt>Model</dt><dd>Set per manager · 42 listed</dd></dl>
+    <div class="row"><button class="btn sm" data-ac="replace">Replace key</button><button class="btn g sm" data-ac="confirm">Sign out</button></div>`;
+  if(st==='replace') body=`<div class="field">Endpoint URL<input class="in" value="https://llm-gateway.example.com"></div><div class="field">New API key<input class="in" type="password" placeholder="Paste the key"></div><div class="row"><button class="btn c sm" data-ac="ok">Check &amp; save</button><button class="btn g sm" data-ac="ok">Cancel</button></div><div class="calm">The current key stays in use until the new one passes the check.</div>`;
+  if(st==='nocredit') body=`<p class="body" style="margin:8px 0 0">The endpoint reported no credit at 14:20. Tasks and managers use your other Claude Code accounts until it has credit again.</p><div class="row"><button class="btn sm" data-ac="ok">Check again</button><button class="btn g sm" data-ac="replace">Replace key</button></div>`;
+  if(st==='rejected') body=`<p class="body" style="margin:8px 0 0">The endpoint stopped accepting this key. Paste a new one to continue; until then other accounts take over.</p><div class="field"><input class="in" type="password" placeholder="Paste the key"></div><div class="row"><button class="btn c sm" data-ac="ok">Check &amp; save</button><button class="btn g sm" data-ac="confirm">Sign out</button></div>`;
+  if(st==='confirm') body=`<p class="body" style="margin:8px 0 0">Sign out? cezar deletes the key and the endpoint setting from this account. Its tasks and history stay.</p><div class="row"><button class="btn d sm" data-ac="out">Sign out</button><button class="btn g sm" data-ac="ok">Keep</button></div>`;
+  if(st==='out') body=`<div class="row"><button class="btn c sm" data-ac="replace">Connect with API key</button><button class="btn g sm">Sign in with your plan</button><button class="btn g sm">Remove account</button></div>`;
+  return `<div class="acct"><div class="top">${mark('key',true)}<span class="n">Gateway <span class="soft small">· ${ph?'API key':'~/.cezar/accounts/claude-gateway'}</span></span>${pill}</div>${body}</div>`;
+}
+function renderAc(){
+  document.getElementById('ac-stage').innerHTML=pick(settingsShell(accountsList(keyAccount(false))),phone(accountsList(keyAccount(true))))+
+   (S.ac==='nocredit'||S.ac==='rejected'?`<div class="tiny" style="max-width:380px"><h4>Elsewhere</h4><p class="small muted" style="margin:0">Task header: <span class="pill">Ran on Claude Code · Personal</span> and a quiet line "Gateway ${S.ac==='nocredit'?'had no credit':'key was rejected'}, so this task used Personal." Same wording as today's switch when an account hits its limit; no alert.</p></div>`:'');
+}
+
+function renderMdl(){
+  const m=`<div class="phead"><h4>Manager</h4></div>
+  <div class="field" style="margin-top:0">Agent accounts this manager may use
+   <div class="agent" style="margin:4px 0 0"><div class="acct" style="border-top:0"><div class="top">${mark('claude',true)}<span class="n">Claude Code · Personal</span><span class="sel-mock" style="min-width:220px">Plan default <span class="soft">▾</span></span></div></div>
+   <div class="acct"><div class="top">${mark('key',true)}<span class="n">Claude Code · Gateway <span class="pill">pay per token</span></span><span class="sel-mock" style="min-width:220px">anthropic/claude-sonnet-5-5 <span class="soft">▾</span></span></div>
+   <div class="menu" style="margin-left:auto"><div class="hd">Listed by llm-gateway.example.com</div><div class="on">anthropic/claude-sonnet-5-5 <span class="soft">✓</span></div><div>anthropic/claude-haiku-5-5</div><div>claude-fable-5</div><div>openai/gpt-5.5</div><div style="color:var(--soft-foreground)">Type any model id…</div></div></div></div>
+   <span class="soft xs">Order is the failover order. An API-key account with no credit or a rejected key is skipped, like an account at its limit.</span></div>`;
+  document.getElementById('mdl-stage').innerHTML=settingsShell(m,'Manager')+`<div class="tiny-cards" style="max-width:380px;grid-template-columns:1fr">
+  <div class="tiny"><h4>Model ids</h4><p class="small muted" style="margin:0">The picker offers what the endpoint's models list returned (refreshed by "Check again") and accepts any typed id, in whatever form the endpoint uses (<code>provider/model</code>, bare names, routing aliases). With no list, it is a plain text field with the id used for the check prefilled.</p></div>
+  <div class="tiny"><h4>Billing, calmly</h4><p class="small muted" style="margin:0">One grey "pay per token" pill wherever the account is picked and one line in its Settings row. No cost warnings, no modals.</p></div></div>`;
+}
+
+function syncSegs(){document.querySelectorAll('.seg[data-ctl]').forEach(seg=>{const k=seg.dataset.ctl;seg.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(S[k]===b.dataset.v)))})}
+function render(){document.documentElement.dataset.theme=S.theme;syncSegs();renderRq();renderAc();renderMdl()}
+function toastMsg(m){const d=document.createElement('div');d.className='toast';d.style.position='fixed';d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),1800)}
+let cycle=0;
+document.addEventListener('click',e=>{
+  const t=e.target.closest('button');if(!t)return;
+  const seg=t.closest('.seg[data-ctl]');
+  if(seg){S[seg.dataset.ctl]=t.dataset.v;if(seg.dataset.ctl==='rq'&&t.dataset.v!=='pick')S.way='key';render();return}
+  if(t.dataset.agent){S.agent=t.dataset.agent;render();return}
+  if(t.dataset.way){S.way=t.dataset.way;render();return}
+  if(t.dataset.go){
+    const g=t.dataset.go;
+    if(g==='vendor'){toastMsg('Continues with the plan\'s browser sign-in, unchanged.');return}
+    S.rq=g;render();
+    if(g==='validating'){const next=['signed','badkey','nomodels','nocredit'][cycle++%4];setTimeout(()=>{S.rq=next;render()},1300)}
+    return}
+  if(t.dataset.ac){S.ac=t.dataset.ac;render();return}
+});
+document.addEventListener('input',e=>{
+  if(e.target.matches('[data-act=keyinput]')){const btn=e.target.closest('.dlg,.sheet').querySelector('[data-go=validating]');if(btn)btn.disabled=!e.target.value.trim()}
+});
+render();
+</script>
+</body>
+</html>

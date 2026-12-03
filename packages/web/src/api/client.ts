@@ -1,3 +1,4 @@
+import { apiKeyProblemResponseSchema, type ApiKeyConnectionInput, type CreateApiKeyAccountInput } from '@open-mercato/cezar-api-client'
 import type { GithubAssetResponse } from '@open-mercato/cezar-api-client'
 import type { z } from 'zod'
 import type {
@@ -2927,6 +2928,23 @@ export async function createAgentProfile(
     await cez.api.v1.workspace['agent-profiles'].$post({ json: input }),
     '/workspace/agent-profiles',
   )
+}
+
+export async function connectApiKeyAccount(input: CreateApiKeyAccountInput | { id: string; connection: ApiKeyConnectionInput }) {
+  const routes = cez.api.v1.workspace['agent-profiles']
+  const response = 'id' in input
+    ? await routes[':id']['api-key'].$put({ param: { id: encodeURIComponent(input.id) }, json: input.connection })
+    : await routes['api-key'].$post({ json: input })
+  if (response.status === 422) {
+    const problem = apiKeyProblemResponseSchema.safeParse(await response.clone().json().catch(() => undefined))
+    if (problem.success) return problem.data
+  }
+  return unwrap(response, '/workspace/agent-profiles/api-key')
+}
+
+export async function signOutApiKeyAccount(id: string): Promise<AgentProfileResponse> {
+  const response = await cez.api.v1.workspace['agent-profiles'][':id']['api-key'].$delete({ param: { id: encodeURIComponent(id) } })
+  return unwrap(response, '/workspace/agent-profiles/:id/api-key')
 }
 
 /** One account's auth state, probed for real (spec 2026-07-29-agent-profiles). Off the listing on

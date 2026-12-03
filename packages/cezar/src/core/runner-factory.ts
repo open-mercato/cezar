@@ -15,6 +15,8 @@ import { diskFloorRefusal } from '../disk-space.ts';
 import { instructSpec } from './global-instructions.ts';
 import { resolveClaudeBin } from './claude-bin.ts';
 import { trialRealAi } from '../trial.ts';
+import { apiKeySession } from './api-key-session.ts';
+import { ENDPOINT_ACCOUNT, ENDPOINT_STATE } from './api-key-endpoint.ts';
 
 /**
  * The single place that maps a backend id onto a concrete runner. Everything
@@ -149,11 +151,17 @@ function guardWorkingDirectory(runner: AgentRunner): AgentRunner {
   guarded.startSession = function (spec, onEvent, opts) {
     check(spec);
     // The one place every model call passes, so no caller can forget Settings → Global instructions.
-    return runner.startSession.call(this, instructSpec(spec), onEvent, opts);
+    const prepared = apiKeySession(runner.backend, spec, onEvent, opts);
+    const session = runner.startSession.call(this, instructSpec(spec), prepared?.onEvent ?? onEvent, prepared?.options ?? opts);
+    if (prepared) session.result = prepared.settle(session.result);
+    return session;
   };
   guarded.run = function (spec, onEvent) {
     try {
       check(spec);
+      if (spec.env?.[ENDPOINT_ACCOUNT] || spec.env?.[ENDPOINT_STATE]) {
+        return guarded.startSession.call(this, spec, onEvent, { autoEndAfterFirstTurn: true }).result;
+      }
     } catch (err) {
       return Promise.reject(err);
     }
