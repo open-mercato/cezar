@@ -33,13 +33,9 @@ import type { WorkflowDef } from './types.ts';
  * profile is loaded once, never under errexit; `-eo pipefail` then makes a failing line or a failing
  * stage of `… | tail` fail the check.
  */
-/**
- * Docs no test reads, so a diff touching them stays on the related tests instead of the whole suite:
- * ERE fragments matched outside `packages/` only (a `.md` there may be a fixture or a read README).
- */
-export const UNTESTED_DOC_PATHS = ['^\\.ai/specs/', '^docs/site/', '\\.mdx?$'];
-const UNTESTED_DOC_FILTER =
-  `awk '/^packages\\// || !/${UNTESTED_DOC_PATHS.map((re) => re.replaceAll('/', '\\/')).join('|')}/'`;
+/** Tests can read Markdown directly, so exempt only specs and the docs site from the fallback. */
+export const UNTESTED_DOC_PATHS = ['^\\.ai/specs/', '^docs/site/'];
+const UNTESTED_DOC_FILTER = `grep -vE '${UNTESTED_DOC_PATHS.join('|')}'`;
 
 export const RELATED_TESTS_COMMAND =
   'f="${CEZ_TEST_COMMAND_FILE:-}"; ' +
