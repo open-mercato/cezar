@@ -90,6 +90,8 @@ export interface RestartPredecessor {
  * ownership, and its start token fences later probes against a reused pid. The parent exits 300 ms
  * after spawning us (restart.ts), often before the module graph has loaded: an orphan adopted by
  * pid 1 whose marker pid is free takes that as the handoff, with no start token left to fence.
+ * Under the desktop supervisor (`CEZ_SUPERVISOR_PID` is our parent) the marker names the sidecar
+ * it reaped before relaunching us, so a free marker pid is the same verified handoff.
  */
 export async function takeRestartPredecessor(
   env: NodeJS.ProcessEnv = process.env,
@@ -98,7 +100,9 @@ export async function takeRestartPredecessor(
   const pid = Number(env.CEZ_RESTARTED_FROM);
   delete env.CEZ_RESTARTED_FROM;
   if (process.platform !== 'linux' && process.platform !== 'darwin') return undefined;
-  if (!Number.isInteger(pid) || pid <= 1 || (pid !== parentPid && parentPid !== 1)) return undefined;
+  const supervisor = Number(env.CEZ_SUPERVISOR_PID);
+  const adopted = parentPid === 1 || (Number.isInteger(supervisor) && supervisor > 1 && parentPid === supervisor);
+  if (!Number.isInteger(pid) || pid <= 1 || (pid !== parentPid && !adopted)) return undefined;
   const starts = await processStarts([pid]).catch(() => undefined);
   if (!starts) return undefined;
   const start = starts.get(pid);
@@ -110,9 +114,20 @@ export async function takeRestartPredecessor(
   return start === undefined ? { pid, start: '' } : undefined;
 }
 
+let handoff: Promise<RestartPredecessor | undefined> | undefined;
+
+/** index.ts only: the one handoff this process took, shared by every project's recovery. */
+export function setRestartHandoff(predecessor: Promise<RestartPredecessor | undefined>): void {
+  handoff = predecessor;
+}
+
+export function restartHandoff(): Promise<RestartPredecessor | undefined> {
+  return handoff ?? Promise.resolve(undefined);
+}
+
 export interface OwnershipOptions {
   homeId?: string;
-  /** Boot project only: verified parent that restarted cezar with the same project arguments. */
+  /** Recovery only: the verified cezar this process replaced (`takeRestartPredecessor`). */
   predecessor?: RestartPredecessor;
   /**
    * Boot only: live task ids whose UNTAGGED processes (a cezar older than the tags) may be stopped
@@ -309,23 +324,51 @@ async function listLinux(): Promise<TaskProcess[]> {
 
 function darwinPs(args: string[]): Promise<string> {
   return new Promise((resolve) => {
-    execFile('/bin/ps', args, { maxBuffer: 64 * 1024 * 1024, timeout: 5_000 }, (err, stdout) => {
+    // A pinned locale and zone keep `lstart` comparable between the two listings.
+    const env = { ...process.env, LC_ALL: 'C', TZ: 'UTC' };
+    execFile('/bin/ps', args, { env, maxBuffer: 64 * 1024 * 1024, timeout: 5_000 }, (err, stdout) => {
       resolve(err ? '' : stdout);
     });
   });
 }
 
+const LSTART = String.raw`\w{3}\s+\w{3}\s+\d{1,2}\s+\d\d:\d\d:\d\d\s+\d{4}`;
+
+/** Drop the `lstart` column that follows `lead` numeric columns of a `ps` listing, keyed by pid. */
+export function splitPsStarts(text: string, lead: number): { text: string; starts: Map<number, string> } {
+  const row = new RegExp(String.raw`^(\s*(\d+)\s+${String.raw`\d+\s+`.repeat(lead - 1)})(${LSTART}) (.*)$`);
+  const starts = new Map<number, string>();
+  const lines = text.split('\n').map((line) => {
+    const match = row.exec(line);
+    if (!match) return line;
+    starts.set(Number(match[2]), match[3]!.replace(/\s+/g, ' '));
+    return `${match[1]}${match[4]}`;
+  });
+  return { text: lines.join('\n'), starts };
+}
+
+/** Argv-only commands from `ps -axww -o pid=,lstart=,command=`, kept only for the process the
+ *  environment listing saw: a pid reused between the two snapshots has another start. */
+export function fencedDarwinCommands(envStarts: Map<number, string>, argvListing: string): Map<number, string> {
+  const { text, starts } = splitPsStarts(argvListing, 1);
+  const commands = new Map<number, string>();
+  for (const line of text.split('\n')) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    const pid = Number(match?.[1]);
+    const start = starts.get(pid);
+    if (match?.[2] && start !== undefined && start === envStarts.get(pid)) commands.set(pid, capCommand(match[2]));
+  }
+  return commands;
+}
+
 async function listDarwin(): Promise<TaskProcess[]> {
-  const { procs, parents } = parsePsEnvOutput(await darwinPs(['-axwwE', '-o', 'pid=,ppid=,command=']));
+  const listing = splitPsStarts(await darwinPs(['-axwwE', '-o', 'pid=,ppid=,lstart=,command=']), 2);
+  const { procs, parents } = parsePsEnvOutput(listing.text);
   const excluded = excludedPids((pid) => parents.get(pid));
   const found = procs.filter(({ pid }) => !excluded.has(pid));
   if (found.length === 0) return found;
   // The environment listing has no reliable argv boundary. Only argv-only output can reach a note.
-  const commands = new Map<number, string>();
-  for (const line of (await darwinPs(['-axww', '-o', 'pid=,command='])).split('\n')) {
-    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (match?.[2]) commands.set(Number(match[1]), capCommand(match[2]));
-  }
+  const commands = fencedDarwinCommands(listing.starts, await darwinPs(['-axww', '-o', 'pid=,lstart=,command=']));
   return found.map((p) => ({ ...p, command: commands.get(p.pid) ?? '' }));
 }
 
