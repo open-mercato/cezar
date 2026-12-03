@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
@@ -182,6 +182,16 @@ export type AgentAccountStore = z.infer<typeof storeSchema>;
 /** The in-memory default — what a missing file behaves like, and the zero-config state. */
 export function defaultAgentAccountStore(): AgentAccountStore {
   return storeSchema.parse({});
+}
+
+/** Capture enrolled accounts before a synchronous task admission. Legacy import remains async. */
+export function readCurrentAgentAccountsSync(): AgentAccountStore | undefined {
+  try {
+    const parsed = storeSchema.safeParse(JSON.parse(readFileSync(agentAccountsPath(), 'utf8')));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
