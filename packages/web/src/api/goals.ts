@@ -14,6 +14,8 @@ import {
   type GoalLifecycleResponse,
   type GoalListResponse,
   type GoalMessageResponse,
+  type GoalReviewReceiptInput,
+  type GoalReviewReceiptResponse,
   type GoalResponse,
   type GoalSummary,
   type GoalTaskEntry,
@@ -388,6 +390,21 @@ export async function sendGoalMessage(
   )
 }
 
+export async function updateGoalReviewReceipt(
+  client: QueryClient, managerId: string, goalId: string, messageId: string, input: GoalReviewReceiptInput,
+): Promise<GoalReviewReceiptResponse> {
+  const result = await unwrap(
+    await managers()[':id'].goals[':goalId']['review-receipts'][':messageId'].$post({
+      param: { ...goalParam(managerId, goalId), messageId }, json: input,
+    }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/review-receipts/${encodeURIComponent(messageId)}`),
+  )
+  const key = goalQueryKeys.messages(managerId, goalId)
+  // SSE can deliver a later receipt before this request finishes. Re-read the persisted row.
+  await client.invalidateQueries({ queryKey: key, exact: true })
+  return result
+}
+
 // ---- unified routines read model ------------------------------------------------------------
 
 export async function getWorkspaceRoutines(
@@ -468,6 +485,8 @@ export function useGoalMessages(managerId: string | undefined, goalId: string | 
         : ['workspace', 'managers', 'none', 'goals', 'none', 'messages'],
     queryFn: ({ signal }) => getGoalMessages(managerId!, goalId!, { signal }),
     enabled: Boolean(managerId && goalId),
+    refetchInterval: (query) => query.state.data?.messages.some((message) =>
+      message.kind === 'assistant' && message.reviewPublishReceipt?.status === 'posting') ? 3_000 : false,
   })
 }
 

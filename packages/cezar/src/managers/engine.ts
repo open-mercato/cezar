@@ -1472,7 +1472,7 @@ export class ManagerEngine {
    * `propose`: the new view's workspace chat. `goals` are the workspace's goals with their tasks
    * resolved (`workspaceChatGoals`); absent, the goals alone.
    */
-  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[] } = {}): boolean {
+  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string } = {}): boolean {
     if (!this.deps.store.get(id)) return false;
     const messages = this.deps.store.messages(id);
     // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
@@ -1529,12 +1529,12 @@ export class ManagerEngine {
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
-    const item: QueueItem = { kind: 'chat', text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId] };
+    const item: QueueItem = { kind: 'chat', text: opts.reviewResultInstruction ? `${opts.reviewResultInstruction}\n\n${turnText}` : turnText, images, paths: files.map((file) => file.path), messageIds: [messageId] };
     // A message typed while a limit holds carries the one waiting for it, and runs now.
     const pending = this.deps.store.state(id).resume?.chat;
     if (pending) {
       this.clearResume(id, true);
-      item.text = [pending.text, text].filter(Boolean).join('\n\n');
+      item.text = [pending.text, opts.reviewResultInstruction ? item.text : text].filter(Boolean).join('\n\n');
       item.paths = [...pending.paths, ...item.paths];
       item.messageIds = [...pending.messageIds, ...item.messageIds];
     }
@@ -1547,7 +1547,7 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = []): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
@@ -1574,6 +1574,7 @@ export class ManagerEngine {
         kind: 'user',
         sourceTasks: taskSources(text),
         text,
+        ...(reviewResultInstruction ? { reviewReceiptAnswer: true as const } : {}),
         ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
       },
       true,
@@ -1581,7 +1582,8 @@ export class ManagerEngine {
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
-    this.enqueue(id, { kind: 'chat', goalId, text, images, paths: files.map((file) => file.path), messageIds: [messageId] });
+    const turnText = reviewResultInstruction ? `${reviewResultInstruction}\n\n${text}` : text;
+    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId] });
     return written;
   }
 

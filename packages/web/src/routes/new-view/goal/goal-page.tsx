@@ -59,6 +59,7 @@ import { useQuestionCursor } from './question-nav'
 import { GoalChecklistSection } from './goal-checklist-section'
 import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask, useGoalTasks } from './goal-tasks'
 import { GoalWhatsLeftControl } from './goal-whats-left'
+import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 
 const safeDecode = (value: string) => {
@@ -159,6 +160,16 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
         {goal.purpose ? <p className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
         {stream.length === 0 ? <p className="py-8 text-center text-ui text-muted-foreground">Ask how it is going, or say what to do next.</p> : null}
         {stream.map((message) => {
+          if (message.kind === 'user' && message.reviewReceiptAnswer) return null
+          if (message.kind === 'assistant' && message.reviewPublishReceipt) {
+            const { ask: _ask, ...said } = message
+            return (
+              <div key={message.id} className="flex flex-col gap-2">
+                {said.text.trim() || said.commands.length ? <ManagerMessageRow message={said} origin={origin} onDecide={decide} /> : null}
+                <ReviewPublishReceiptLine id={message.id} managerId={manager.id} goalId={goal.id} receipt={message.reviewPublishReceipt} />
+              </div>
+            )
+          }
           if (open.has(message.id)) {
             const decision = message as Decision
             // A question keeps its words in the stream; its choices are in the reply line.

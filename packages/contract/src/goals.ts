@@ -296,6 +296,21 @@ export const goalParamSchema = z.object({
   goalId: goalIdSchema,
 });
 
+export const goalReviewReceiptParamSchema = goalParamSchema.extend({ messageId: boundedId });
+export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
+  z.strictObject({
+    operation: z.literal('submit'),
+    // Keep the entire approved answer, including its recovered ID mapping and any edit line.
+    answer: z.string().min(1).max(100_000),
+    taskQuestionKey: z.string().min(3).max(400).optional(),
+  }),
+  z.strictObject({ operation: z.literal('retry'), attemptId: z.uuid() }),
+  z.strictObject({ operation: z.literal('check'), attemptId: z.uuid() }),
+]);
+export type GoalReviewReceiptInput = z.infer<typeof goalReviewReceiptInputSchema>;
+export const goalReviewReceiptResponseSchema = z.object({ message: managerMessageSchema });
+export type GoalReviewReceiptResponse = z.infer<typeof goalReviewReceiptResponseSchema>;
+
 export const goalMemoryParamSchema = z.object({
   id: managerIdParam,
   goalId: goalIdSchema,

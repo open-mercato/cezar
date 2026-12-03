@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
-import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionClosedSchema, questionStaleSchema } from './questions.ts';
+import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
 
 /**
@@ -683,6 +683,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     attachments: z.array(managerAttachmentSchema).optional(),
     /** The new view's workspace chat: the goal a plain question was about, for its "Answered" line. */
     aboutGoalId: splitGoalId.optional(),
+    /** The approval is displayed on its receipt in the goal transcript. */
+    reviewReceiptAnswer: z.literal(true).optional(),
   }),
   z.object({
     ...managerMessageBase,
@@ -704,6 +706,7 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     ask: managerAskSchema.optional(),
     /** What the user answered; the next message they send answers an open card. */
     askAnswer: z.string().optional(),
+    reviewPublishReceipt: reviewPublishReceiptSchema.optional(),
     /** Closed without a card answer: dismissed, replaced, withdrawn, expired, or answered on its linked copy. */
     askClosed: questionClosedSchema.optional(),
     /** Suspected out of date: still open and counted, with the reason shown on the card. */

@@ -19,6 +19,8 @@ import {
   type GoalChecklistItemResponse,
   goalMemoryParamSchema,
   goalParamSchema,
+  goalReviewReceiptParamSchema,
+  goalReviewReceiptInputSchema,
   goalRoutineLinkParamSchema,
   goalTaskLinkParamSchema,
   legacyGoalChecklistPrNumber,
@@ -43,6 +45,7 @@ import {
   type GoalListResponse,
   type GoalMessageResponse,
   type GoalResponse,
+  type GoalReviewReceiptResponse,
   type Manager,
   type ManagerMessage,
   type MergeGoalResponse,
@@ -68,6 +71,7 @@ import { openAsk } from '../managers/questions.ts';
 import type { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { MessageReceipts } from './message-receipts.ts';
+import type { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
 export interface GoalsRoutesDeps {
@@ -81,6 +85,8 @@ export interface GoalsRoutesDeps {
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
   /** Blind publish cards in a goal's thread take the drafts their task already stored (#2616). */
   withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
+  reviewReceipts?: ReturnType<typeof createReviewPublishReceipts>;
+  isManagerAgent?: (c: Context) => boolean;
   /** Notify manager scheduler/UI after a manager's jobs were paused or resumed. */
   onManagerJobsChanged?: (managerId: string) => void;
   /** Wake the workspace manager with the goal as context and stream its reply into the goal's thread. */
@@ -764,8 +770,31 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const page = deps.goalsStore.messages(id, goalId, c.req.valid('query'));
         const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)).map((message) => [message.id, message]));
-        const messages = page.messages.map((message) => read.get(message.id) ?? message);
+        const messages = await Promise.all(page.messages.map(async (row) => {
+          const message = read.get(row.id) ?? row;
+          if (message.kind !== 'assistant' || message.reviewPublishReceipt?.status !== 'posting' || !deps.reviewReceipts) return message;
+          const refreshed = await deps.reviewReceipts.refresh({ managerId: id, goalId, messageId: message.id });
+          return 'message' in refreshed ? refreshed.message : message;
+        }));
         return c.json({ ...page, messages: await deps.withStoredDrafts?.(id, messages) ?? messages });
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/review-receipts/:messageId',
+      paramZodValidator(goalReviewReceiptParamSchema),
+      jsonZodValidator(goalReviewReceiptInputSchema),
+      async (c) => {
+        const { id, goalId, messageId } = c.req.valid('param');
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+          return c.json({ error: 'Only the user can publish or retry a review.' }, 403);
+        }
+        if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+        if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
+        if (!deps.reviewReceipts) return c.json({ error: 'Review publishing is unavailable.' }, 409);
+        const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, c.req.valid('json'));
+        if ('error' in result) return c.json({ error: result.error }, result.status);
+        const body: GoalReviewReceiptResponse = result;
+        return c.json(body, 200);
       },
     )
     .post(

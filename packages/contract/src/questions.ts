@@ -82,6 +82,45 @@ export const questionPreviewKindSchema = z.enum(['review', 'comment', 'pr-body',
 export const questionReviewStateSchema = z.enum(['comment', 'approve', 'request-changes']);
 export type QuestionReviewState = z.infer<typeof questionReviewStateSchema>;
 
+const reviewPublishBase = {
+  action: questionReviewStateSchema,
+  prNumber: z.number().int().positive(),
+  prUrl: previewUrlSchema.optional(),
+  commentCount: z.number().int().min(0).max(QUESTION_PREVIEW_ITEMS_MAX),
+  /** One identifier per delivery attempt. Stale Retry clicks and late results use this same fence. */
+  attemptId: z.uuid(),
+  startedAt: z.string(),
+  taskQuestionKey: z.string().max(400).optional(),
+  workspace: z.literal(true).optional(),
+};
+
+export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('discarded'), prNumber: z.number().int().positive().optional() }),
+  z.object({ ...reviewPublishBase, status: z.literal('posting') }),
+  z.object({ ...reviewPublishBase, status: z.literal('posted'), reviewUrl: previewUrlSchema }),
+  z.object({
+    ...reviewPublishBase,
+    status: z.literal('failed'),
+    error: z.string().max(600),
+    /** True only when the delivery layer positively refused the answer before dispatch. */
+    retryable: z.boolean(),
+  }),
+]);
+export type ReviewPublishReceipt = z.infer<typeof reviewPublishReceiptSchema>;
+
+export const REVIEW_DISCARD_ANSWER = 'Don’t post. Publish nothing; keep the drafts local.';
+
+/** Match the explicit review controls. Revisions and free-form replies keep their normal path. */
+export function reviewPublishChoice(answer: string) {
+  const first = answer.split('\n', 1)[0] ?? '';
+  if (first.endsWith(`: ${REVIEW_DISCARD_ANSWER}`)) {
+    return answer === first ? { action: 'discard' as const } : undefined;
+  }
+  if (!first.endsWith(': Post selected')) return undefined;
+  const selection = parsePreviewKept(answer);
+  return selection?.state ? { action: selection.state, selection } : undefined;
+}
+
 export const questionPreviewSchema = z.object({
   kind: questionPreviewKindSchema.optional(),
   /** One line: what the review found. */

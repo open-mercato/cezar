@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MANAGER_TURN_TOKEN_HEADER, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { goalReviewReceiptResponseSchema, MANAGER_TURN_TOKEN_HEADER, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { AgentRunner, AgentRunSpec } from '../core/agent-runner.ts';
 import { ManagerEngine } from '../managers/engine.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { ManagerStore } from '../managers/store.ts';
+import { createReviewPublishReceipts, type ReviewPublishDeps } from '../managers/review-publish-receipts.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { goalsRoutinesRoutes, type GoalsRoutesDeps } from './goals-routes.ts';
 import { fetchGithubBranchPrs } from './forge/github.ts';
@@ -26,6 +27,8 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   let app: ReturnType<typeof goalsRoutinesRoutes>;
   const goalWriteRefusal = vi.fn<GoalsRoutesDeps['goalWriteRefusal']>();
   const projectSources = vi.fn<GoalsRoutesDeps['projectSources']>();
+  const deliverReview = vi.fn<ReviewPublishDeps['deliver']>();
+  const reviewEvidence = vi.fn<ReviewPublishDeps['evidence']>();
 
   const jsonReq = async (path: string, init?: { method?: string; body?: unknown; token?: string }) => {
     const headers: Record<string, string> = {
@@ -86,6 +89,8 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     ];
 
     goalWriteRefusal.mockReset();
+    deliverReview.mockReset().mockResolvedValue(undefined);
+    reviewEvidence.mockReset().mockResolvedValue({});
     projectSources.mockReset().mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }]);
     app = goalsRoutinesRoutes({
       requireManagers: async (_c, next) => {
@@ -101,6 +106,19 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         return true;
       },
       goalWriteRefusal,
+      reviewReceipts: createReviewPublishReceipts({
+        goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
+        workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
+        decorate: async (_id, message) => message,
+        taskQuestions: async () => [],
+        nextSeq: ({ managerId, goalId }) => goalsStore.nextSeq(managerId, goalId),
+        persist: ({ managerId, goalId }, message) => goalsStore.persistMessage(managerId, goalId, message),
+        closeWorkspace: () => undefined,
+        closeTask: async () => undefined,
+        deliver: deliverReview,
+        evidence: reviewEvidence,
+        verify: async (_receipt, url) => url,
+      }),
       now: () => new Date('2026-12-01T12:00:00.000Z'),
     });
   });
@@ -110,6 +128,37 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     if (prevHome === undefined) delete process.env.CEZ_HOME;
     else process.env.CEZ_HOME = prevHome;
     rmSync(home, { recursive: true, force: true });
+  });
+
+  it('accepts a user review approval and reads the confirmed receipt in the same transcript slot', async () => {
+    const at = '2026-12-01T12:00:00.000Z';
+    const goal = goalsStore.create('m1', { title: 'Review receipt' }, at);
+    const prUrl = 'https://github.com/acme/widget/pull/42';
+    goalsStore.persistMessage('m1', goal.id, {
+      id: 'review', at, seq: 2, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
+      ask: {
+        questions: [{ header: 'Publish', question: 'Approve the review?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+        preview: { kind: 'review', prUrl, body: 'Review body' },
+      },
+    });
+    const base = `/workspace/managers/m1/goals/${goal.id}`;
+    const path = `${base}/review-receipts/review`;
+    const body = { operation: 'submit', answer: 'Publish: Post selected\nPost items: none · state: approve · body: keep' };
+    expect(await jsonReq(path, { method: 'POST', body, token: 'agent' })).toMatchObject({ status: 403 });
+    expect(deliverReview).not.toHaveBeenCalled();
+    const submitted = await jsonReq(path, { method: 'POST', body });
+    expect(submitted.status).toBe(200);
+    const { message } = goalReviewReceiptResponseSchema.parse(submitted.body);
+    const receipt = message.kind === 'assistant' && message.reviewPublishReceipt;
+    if (!receipt || receipt.status !== 'posting') throw new Error('Expected the persisted posting receipt');
+    expect(receipt).toMatchObject({ action: 'approve', prNumber: 42, commentCount: 0 });
+
+    const reviewUrl = `${prUrl}#pullrequestreview-88`;
+    reviewEvidence.mockResolvedValue({ text: `CEZ:REVIEW-RESULT ${receipt.attemptId} ${reviewUrl}` });
+    const page = await jsonReq(`${base}/messages`);
+    expect(page.body.messages).toMatchObject([{ id: 'review', seq: 2, reviewPublishReceipt: { status: 'posted', reviewUrl } }]);
+    expect(await jsonReq(path, { method: 'POST', body })).toMatchObject({ status: 200, body: { message: { reviewPublishReceipt: { status: 'posted', reviewUrl } } } });
+    expect(deliverReview).toHaveBeenCalledTimes(1);
   });
 
   it('resolves a checklist lead against its actual worktree head before stale refs or child PRs', async () => {

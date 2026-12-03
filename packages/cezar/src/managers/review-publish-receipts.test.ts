@@ -1,0 +1,158 @@
+import { describe, expect, it, vi } from 'vitest';
+import { managerMessageSchema, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { createReviewPublishReceipts, type ReviewPublishDeps } from './review-publish-receipts.ts';
+import { verifyPublishedReview } from '../server/forge/review-publish-result.ts';
+
+const scope = { managerId: 'ws', goalId: 'goal', messageId: 'review' };
+const prUrl = 'https://github.com/acme/widget/pull/42';
+const reviewUrl = `${prUrl}#pullrequestreview-88`;
+const taskKey = 'r:widget:run:ask';
+const approval = [
+  'Publish: Post selected',
+  'Match these selected IDs to the exact recovered drafts from task "widget/run".',
+  'Review draft edits: {"first":"the edited comment"}',
+  'Post items: first · skip: second · state: request-changes · body: skip',
+].join('\n');
+const discard = 'Publish: Don’t post. Publish nothing; keep the drafts local.';
+const asked: ManagerMessage = {
+  id: scope.messageId,
+  kind: 'assistant',
+  seq: 4,
+  streaming: false,
+  commands: [],
+  turn: 'chat',
+  at: '2026-12-03T10:00:00.000Z',
+  text: 'Ready to review.',
+  ask: {
+    about: [{ pr: 42 }, { task: 'widget/run', ask: 'ask' }],
+    questions: [{ header: 'Publish', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Discard' }] }],
+    preview: {
+      kind: 'review',
+      prUrl,
+      recoveredItems: true,
+      items: [{ id: 'first', body: 'First comment' }, { id: 'second', body: 'Second comment' }],
+    },
+  },
+};
+
+function fixture() {
+  let disk = JSON.stringify(asked);
+  const deliver = vi.fn<ReviewPublishDeps['deliver']>(async () => undefined);
+  const evidence = vi.fn<ReviewPublishDeps['evidence']>(async () => ({}));
+  const verify = vi.fn<ReviewPublishDeps['verify']>(async () => undefined);
+  const closeTask = vi.fn<ReviewPublishDeps['closeTask']>(async () => undefined);
+  const deps: ReviewPublishDeps = {
+    goalMessage: () => managerMessageSchema.parse(JSON.parse(disk)),
+    workspaceMessage: () => undefined,
+    decorate: async (_id, message) => message,
+    taskQuestions: async () => [{
+      key: taskKey, source: { kind: 'task', projectId: 'widget', runId: 'run', title: 'Review', status: 'waiting' },
+      cardId: 'ask', askedAt: asked.at, questions: asked.ask!.questions, preview: asked.ask!.preview,
+      older: false,
+    }],
+    nextSeq: () => 10,
+    persist: (_scope, message) => {
+      disk = JSON.stringify(message);
+      return managerMessageSchema.parse(JSON.parse(disk));
+    },
+    closeWorkspace: vi.fn(),
+    closeTask,
+    deliver,
+    evidence,
+    verify,
+    now: () => Date.parse('2026-12-03T10:01:00.000Z'),
+  };
+  return { deps, deliver, evidence, verify, closeTask, service: createReviewPublishReceipts(deps) };
+}
+
+const receiptFrom = (reply: Awaited<ReturnType<ReturnType<typeof createReviewPublishReceipts>['mutate']>>) => {
+  if (!('message' in reply) || reply.message.kind !== 'assistant' || !reply.message.reviewPublishReceipt) throw new Error(JSON.stringify(reply));
+  return reply.message.reviewPublishReceipt;
+};
+
+describe('review publish receipt', () => {
+  it('keeps the approved card slot and only posts after confirming the bound result on the forge', async () => {
+    const { service, deps, deliver, evidence, verify } = fixture();
+    const selected = { operation: 'submit', answer: approval, taskQuestionKey: taskKey } as const;
+    const posting = receiptFrom(await service.mutate(scope, selected));
+    expect(posting).toMatchObject({ status: 'posting', action: 'request-changes', prNumber: 42, commentCount: 1 });
+    expect(deps.goalMessage(scope)).toMatchObject({ id: asked.id, seq: asked.seq, askAnswer: approval });
+    expect(deliver).toHaveBeenCalledWith(scope, posting, approval, expect.stringContaining('CEZ:REVIEW-RESULT'));
+    if (posting.status !== 'posting') throw new Error('Expected posting');
+
+    const restarted = createReviewPublishReceipts(deps);
+    evidence.mockResolvedValueOnce({ text: `I posted the review. ${reviewUrl}` });
+    expect(receiptFrom(await restarted.refresh(scope))).toEqual(posting);
+    expect(verify).not.toHaveBeenCalled();
+
+    evidence.mockResolvedValue({ text: `CEZ:REVIEW-RESULT ${posting.attemptId} ${reviewUrl}` });
+    verify.mockResolvedValue(reviewUrl);
+    const posted = receiptFrom(await restarted.refresh(scope));
+    expect(posted).toMatchObject({ status: 'posted', reviewUrl });
+    expect(receiptFrom(await restarted.mutate(scope, selected))).toEqual(posted);
+    expect(receiptFrom(await restarted.mutate(scope, { operation: 'retry', attemptId: posting.attemptId }))).toEqual(posted);
+    expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a definite refusal once per attempt and replays the entire persisted answer after reload', async () => {
+    const { service, deps, deliver } = fixture();
+    deliver.mockResolvedValueOnce({ refused: 'Account disconnected.' });
+    const first = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval }));
+    expect(first).toMatchObject({ status: 'failed', retryable: true, error: 'Account disconnected.' });
+    if (first.status !== 'failed') throw new Error('Expected failure');
+    const restarted = createReviewPublishReceipts(deps);
+    const retry = { operation: 'retry', attemptId: first.attemptId } as const;
+    const results = await Promise.all([restarted.mutate(scope, retry), restarted.mutate(scope, retry)]);
+    const second = receiptFrom(results[0]!);
+    expect(second).toMatchObject({ status: 'posting', action: 'request-changes', commentCount: 1 });
+    expect(second).not.toHaveProperty('attemptId', first.attemptId);
+    expect(receiptFrom(results[1]!)).toEqual(second);
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls.map((call) => call[2])).toEqual([approval, approval]);
+  });
+
+  it('checks an uncertain submission without dispatching it again', async () => {
+    const { service, deliver, evidence, verify } = fixture();
+    deliver.mockRejectedValueOnce(new Error('Lost delivery connection'));
+    const failed = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval }));
+    expect(failed).toMatchObject({ status: 'failed', retryable: false });
+    if (failed.status !== 'failed') throw new Error('Expected failure');
+    await service.mutate(scope, { operation: 'retry', attemptId: failed.attemptId });
+    evidence.mockResolvedValue({ text: `CEZ:REVIEW-RESULT ${failed.attemptId} ${reviewUrl}` });
+    verify.mockResolvedValue(reviewUrl);
+    expect(receiptFrom(await service.mutate(scope, { operation: 'check', attemptId: failed.attemptId }))).toMatchObject({ status: 'posted', reviewUrl });
+    expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists discard and closes the linked task draft without sending a posting message', async () => {
+    const { service, deps, deliver, closeTask } = fixture();
+    const selected = { operation: 'submit', answer: discard, taskQuestionKey: taskKey } as const;
+    expect(receiptFrom(await service.mutate(scope, selected))).toEqual({ status: 'discarded', prNumber: 42 });
+    expect(receiptFrom(await createReviewPublishReceipts(deps).mutate(scope, selected))).toEqual({ status: 'discarded', prNumber: 42 });
+    expect(closeTask).toHaveBeenCalledExactlyOnceWith(taskKey);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('refuses to deliver through the manager when the linked task question has already closed', async () => {
+    const { deps, deliver } = fixture();
+    const service = createReviewPublishReceipts({ ...deps, taskQuestions: async () => [] });
+    expect(await service.mutate(scope, { operation: 'submit', answer: approval })).toMatchObject({ status: 409 });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('verifies a specific submitted review on the selected PR and rejects stale or pending reviews', async () => {
+    const { service } = fixture();
+    const posting = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval }));
+    if (posting.status !== 'posting') throw new Error('Expected posting');
+    const row = { id: 88, state: 'CHANGES_REQUESTED', submitted_at: posting.startedAt, html_url: reviewUrl };
+    const read = vi.fn(async () => JSON.stringify(row));
+    await expect(verifyPublishedReview(posting, reviewUrl.replace('/widget/', '/other/'), read)).resolves.toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    await expect(verifyPublishedReview(posting, reviewUrl, read)).resolves.toBe(reviewUrl);
+    expect(read).toHaveBeenCalledExactlyOnceWith('github.com', 'repos/acme/widget/pulls/42/reviews/88');
+    read.mockResolvedValueOnce(JSON.stringify({ ...row, state: 'PENDING' }));
+    await expect(verifyPublishedReview(posting, reviewUrl, read)).resolves.toBeUndefined();
+    read.mockResolvedValueOnce(JSON.stringify({ ...row, submitted_at: asked.at }));
+    await expect(verifyPublishedReview(posting, reviewUrl, read)).resolves.toBeUndefined();
+  });
+});
