@@ -8,28 +8,32 @@ import { managerRowPreview } from '@/lib/managers'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
+import { useGoalDetail, useGoalMessages } from '@/api/goals'
+import { lazyRoute } from '@/lib/telemetry'
 import { useSetupPlan } from '@/api/new-view-setup'
 
-import { DoneGoalsPage } from './goal/done-goals'
-import { NewViewFirstRun } from './first-run'
-import { NewViewFirstVisit } from './first-visit'
-import { GoalPage } from './goal/goal-page'
-import { NewGoalPage } from './new-goal-page'
+import { briefRoute, goalRoute, nowRoute } from './cold-routes'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
-import { NowPage } from './now-page'
 import { useWorkspaces } from './new-view-sidebar'
-import { NewViewTaskRoute } from './new-view-task-page'
-import { NewViewTasksTab } from './new-view-tasks-tab'
 import { PhoneMore } from './phone-more'
 import { PhoneWorkspaces } from './phone-workspaces'
-import { RoutinesPage } from './routines-page'
 import { ReferenceText } from './reference-text'
 import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
-import { WorkflowDetailPage } from './workflow-page'
-import { WorkspaceBrief } from './workspace-brief'
-import { WorkspaceChatRoute } from './workspace-chat'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
-import { WorkspaceSettingsPage } from './workspace-settings-page'
+
+const DoneGoalsPage = lazyRoute('new-view/goal/done-goals', () => import('./goal/done-goals').then((module) => ({ default: module.DoneGoalsPage })))
+const NewViewFirstRun = lazyRoute('new-view/first-run', () => import('./first-run').then((module) => ({ default: module.NewViewFirstRun })))
+const NewViewFirstVisit = lazyRoute('new-view/first-visit', () => import('./first-visit').then((module) => ({ default: module.NewViewFirstVisit })))
+const GoalPage = goalRoute.Route
+const NewGoalPage = lazyRoute('new-view/new-goal-page', () => import('./new-goal-page').then((module) => ({ default: module.NewGoalPage })))
+const NowPage = nowRoute.Route
+const NewViewTaskRoute = lazyRoute('new-view/new-view-task-page', () => import('./new-view-task-page').then((module) => ({ default: module.NewViewTaskRoute })))
+const NewViewTasksTab = lazyRoute('new-view/new-view-tasks-tab', () => import('./new-view-tasks-tab').then((module) => ({ default: module.NewViewTasksTab })))
+const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
+const WorkflowDetailPage = lazyRoute('new-view/workflow-page', () => import('./workflow-page').then((module) => ({ default: module.WorkflowDetailPage })))
+const WorkspaceBrief = briefRoute.Route
+const WorkspaceChatRoute = lazyRoute('new-view/workspace-chat', () => import('./workspace-chat').then((module) => ({ default: module.WorkspaceChatRoute })))
+const WorkspaceSettingsPage = lazyRoute('new-view/workspace-settings-page', () => import('./workspace-settings-page').then((module) => ({ default: module.WorkspaceSettingsPage })))
 
 /** Every new-view page. Mounted under `/w/*` and `/ws/*` by `AppRoutes`. Preview merge of F1–F8 (STACK.md). */
 export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
@@ -127,6 +131,10 @@ type WorkspacePage = 'chat' | 'brief' | 'new-goal' | 'goal' | 'goal-settings' | 
 function WorkspaceScope({ page }: { page: WorkspacePage }) {
   const { workspaceId = '', goalId = '', workflowName = '' } = useParams()
   const { workspaces, loading } = useWorkspaces()
+  const onGoal = page === 'goal' || page === 'goal-settings'
+  // Goal URLs carry both ids, so the detail and chat can load alongside the manager list.
+  useGoalDetail(onGoal ? workspaceId : undefined, onGoal ? goalId : undefined)
+  useGoalMessages(onGoal ? workspaceId : undefined, onGoal ? goalId : undefined)
   if (loading) return <ScreenLoading label="Loading workspace…" />
   const workspace = workspaces.find((candidate) => candidate.id === workspaceId)
   if (!workspace) {

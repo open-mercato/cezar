@@ -1,12 +1,12 @@
-import { useQueries, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2Icon, ChevronRightIcon, MessageSquareIcon, PlayIcon, RepeatIcon, SendIcon, SettingsIcon, SparklesIcon, TargetIcon } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 
+import { useBriefRuns } from '@/api/new-view-runs'
 import { useAttention } from '@/api/attention'
-import { createGoal, getGoalDetail, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, useGoals, useWorkspaceRoutines, type GoalSummary, type GoalTaskEntry } from '@/api/goals'
-import { createWorkspaceTask, getManagers, sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
-import { useSetupPlan } from '@/api/new-view-setup'
+import { createGoal, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, useGoals, useWorkspaceRoutines, type GoalSummary } from '@/api/goals'
+import { createWorkspaceTask, getManagerMessages, getManagers, sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -16,7 +16,7 @@ import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { cn } from '@/lib/utils'
 import { Markdown } from '@/routes/task-thread/markdown'
 import { AskForm } from '@/routes/task-thread/ask-card'
-import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { BriefChange, BriefHintRun, BriefRunsResponse, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { GoalFirstMessageRecovery, useGoalFirstMessage } from './goal-first-message'
 import { openClosedWorkspacesSection } from './new-view-sidebar'
@@ -36,10 +36,13 @@ export function WorkspaceBrief({ workspace }: { workspace: ManagerSummary }) {
     const names = new Map((projectList?.projects ?? []).map((project) => [project.id, project.name]))
     return workspace.connectedProjectIds.map((id) => ({ id, name: names.get(id) ?? id }))
   }, [projectList, workspace.connectedProjectIds])
+  const [storedSeenAt, markSeen] = useSeenAt(workspace.id)
+  const seenAt = storedSeenAt && Number.isFinite(Date.parse(storedSeenAt)) ? new Date(storedSeenAt).toISOString() : null
+  const brief = useBriefRuns(workspace.id, seenAt ?? startOfToday())
   return (
     <div data-slot="workspace-brief" className="flex flex-col gap-0.5">
-      <StatusLines workspace={workspace} />
-      <SayLine key={workspace.id} workspace={workspace} projects={projects} />
+      <StatusLines workspace={workspace} brief={brief} seenAt={seenAt} markSeen={markSeen} />
+      <SayLine key={workspace.id} workspace={workspace} projects={projects} candidates={brief.data?.candidates} />
       <SettingsRow workspace={workspace} />
     </div>
   )
@@ -47,56 +50,17 @@ export function WorkspaceBrief({ workspace }: { workspace: ManagerSummary }) {
 
 // ---- the two lines ----------------------------------------------------------------------------
 
-interface Change {
-  key: string
-  at: string
-  goal: GoalSummary
-  task: GoalTaskEntry
-}
-
-const CHANGE_STATES = new Set(['done', 'waiting_on_you', 'failed', 'in_progress'])
-
 function startOfToday(): string {
   const day = new Date()
   day.setHours(0, 0, 0, 0)
   return day.toISOString()
 }
 
-/** Tasks of the workspace's goals that moved after `since`, newest first, one row per task. */
-function useChanges(workspaceId: string, goals: readonly GoalSummary[], since: string): Change[] {
-  const withTasks = goals.filter((goal) => goal.taskCount > 0)
-  const details = useQueries({
-    queries: withTasks.map((goal) => ({
-      queryKey: goalQueryKeys.detail(workspaceId, goal.id),
-      queryFn: ({ signal }: { signal: AbortSignal }) => getGoalDetail(workspaceId, goal.id, { signal }),
-      staleTime: 30_000,
-    })),
-  })
-  const stamp = details.map((detail) => detail.dataUpdatedAt).join(',')
-  return useMemo(() => {
-    const byTask = new Map<string, Change>()
-    details.forEach((detail, index) => {
-      const goal = withTasks[index]
-      if (!goal || !detail.data) return
-      for (const task of detail.data.tasks) {
-        if (!CHANGE_STATES.has(task.taskState)) continue
-        const at = task.finishedAt ?? task.lastActivityAt
-        if (at <= since) continue
-        const key = `${task.projectId}/${task.runId}`
-        const known = byTask.get(key)
-        if (!known || known.at < at) byTask.set(key, { key, at, goal, task })
-      }
-    })
-    return [...byTask.values()].sort((a, b) => (a.at < b.at ? 1 : -1))
-    // `stamp` and the ids stand for the query results and goals, which are new arrays every render.
-  }, [stamp, since, withTasks.map((goal) => goal.id).join(',')])
-}
-
 const count = (n: number, one: string, many = `${one}s`) => `${n === 1 ? 'one' : n === 2 ? 'two' : n === 3 ? 'three' : String(n)} ${n === 1 ? one : many}`
 
 /** "Two tasks finished, one ready for you, one failed" (prototype `changesLine`). */
-export function changesSentence(changes: readonly Pick<Change, 'task'>[]): string {
-  const n = (state: string) => changes.filter((change) => change.task.taskState === state).length
+export function changesSentence(counts: BriefRunsResponse['changeCounts']): string {
+  const n = (state: keyof typeof counts) => counts[state]
   const parts: string[] = []
   if (n('done')) parts.push(`${count(n('done'), 'task')} finished`)
   if (n('waiting_on_you')) parts.push(`${count(n('waiting_on_you'), 'ready', 'ready')} for you`)
@@ -122,15 +86,20 @@ const LINE = 'flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5 text-ui text-mut
 const LINE_KEY = 'mr-1 text-meta text-soft-foreground max-sm:basis-full'
 const LINK = 'text-foreground underline decoration-foreground/35 underline-offset-2 hover:decoration-foreground'
 
-function StatusLines({ workspace }: { workspace: ManagerSummary }) {
+function StatusLines({ workspace, brief, seenAt, markSeen }: {
+  workspace: ManagerSummary
+  brief: ReturnType<typeof useBriefRuns>
+  seenAt: string | null
+  markSeen: (at: string) => void
+}) {
   const goalsQuery = useGoals(workspace.id)
   const goals = goalsQuery.data?.goals
   // A failed load must not read as "Nothing needs you" (an empty list); a failed refetch keeps the list.
   const goalsFailed = goalsQuery.isError && !goalsQuery.data
   const live = useMemo(() => (goals ?? []).filter((goal) => goal.status !== 'done'), [goals])
-  const [seenAt, markSeen] = useSeenAt(workspace.id)
-  const since = seenAt ?? startOfToday()
-  const changes = useChanges(workspace.id, live, since)
+  const changes = brief.data?.changes ?? []
+  const counts = brief.data?.changeCounts
+  const changeCount = counts ? Object.values(counts).reduce((sum, total) => sum + total, 0) : 0
   const [listOpen, setListOpen] = useState(false)
   const attention = useAttention().data?.items
   const goalTasks = useMemo(() => new Set(live.flatMap((goal) => goal.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`))), [live])
@@ -139,7 +108,7 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
   const needGoals = live.filter((goal) => goal.waitingTaskCount > 0)
   const setActive = useSetManagerActive()
   const updateManager = useUpdateManager(workspace.id)
-  const tidy = useSetupPlan().data?.tidy
+  const tidy = brief.data?.tidy
 
   const onSeen = () => {
     markSeen(changes[0]?.at ?? new Date().toISOString())
@@ -197,10 +166,14 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
       ) : null}
       {goalsFailed ? null : <p className={cn(LINE, 'mb-1.5')} data-slot="ws-changed">
         <span className={LINE_KEY}>{seenAt ? `Since you looked at ${clock(seenAt)}` : 'Today'}</span>
-        {changes.length ? (
+        {brief.isError && !brief.data ? (
+          <span role="alert">Changes did not load. <button type="button" className={LINK} onClick={() => void brief.refetch()}>Try again</button></span>
+        ) : brief.isPending ? (
+          <span className="text-soft-foreground">Checking for changes…</span>
+        ) : counts && changes.length ? (
           <>
             <button type="button" className={LINK} aria-expanded={listOpen} onClick={() => setListOpen((open) => !open)} data-slot="ws-changes">
-              {changesSentence(changes)}
+              {changesSentence(counts)}
             </button>
             <button type="button" className="text-meta text-muted-foreground hover:text-foreground max-sm:basis-full max-sm:text-left" onClick={onSeen} data-slot="ws-seen">Mark as seen</button>
           </>
@@ -208,7 +181,7 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
           <span className="text-soft-foreground">nothing new.</span>
         )}
       </p>}
-      {listOpen && changes.length ? <ChangeList workspaceId={workspace.id} changes={changes} /> : null}
+      {listOpen && changes.length ? <ChangeList workspaceId={workspace.id} changes={changes} total={changeCount} /> : null}
       {needGoals.length || ownItems.length ? (
         <p className={cn(LINE, 'mb-1.5')} data-slot="ws-needs">
           <span className={cn(LINE_KEY, 'text-pending-strong')}>Needs you</span>
@@ -238,23 +211,24 @@ function StatusLines({ workspace }: { workspace: ManagerSummary }) {
   )
 }
 
-function ChangeList({ workspaceId, changes }: { workspaceId: string; changes: readonly Change[] }) {
+function ChangeList({ workspaceId, changes, total }: { workspaceId: string; changes: readonly BriefChange[]; total: number }) {
   return (
     <ul data-slot="ws-change-list" className="mb-2 flex flex-col rounded-xl border border-border bg-card py-1">
-      {changes.map(({ key, at, goal, task }) => (
-        <li key={key}>
-          <Link to={newViewTaskPath(task.projectId, task.runId)} className="flex items-center gap-2.5 px-3 py-1.5 text-ui hover:bg-muted">
+      {changes.map(({ projectId, runId, at, goalTitle, title, taskState }) => (
+        <li key={`${projectId}/${runId}`}>
+          <Link to={newViewTaskPath(projectId, runId)} className="flex items-center gap-2.5 px-3 py-1.5 text-ui hover:bg-muted">
             <span className="w-14 shrink-0 text-meta text-soft-foreground tabular-nums">{clock(at)}</span>
-            <StatusDot tone={STATE_TONE[task.taskState as keyof typeof STATE_TONE] ?? 'neutral'} pulse={task.taskState === 'in_progress'} />
+            <StatusDot tone={STATE_TONE[taskState as keyof typeof STATE_TONE] ?? 'neutral'} pulse={taskState === 'in_progress'} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate">{task.title}</span>
-              <span className="block truncate text-meta text-soft-foreground">{goal.title}</span>
+              <span className="block truncate">{title}</span>
+              <span className="block truncate text-meta text-soft-foreground">{goalTitle}</span>
             </span>
           </Link>
         </li>
       ))}
+      {total > changes.length ? <li className="px-3 py-1 text-meta text-soft-foreground">Showing the latest {changes.length} of {total} changes.</li> : null}
       <li className="px-3 pt-1 pb-1.5 text-meta text-soft-foreground">
-        Goals keep their own history: <Link to={goalPath(workspaceId, changes[0]!.goal.id)} className={LINK}>open {changes[0]!.goal.title}</Link>
+        Goals keep their own history: <Link to={goalPath(workspaceId, changes[0]!.goalId)} className={LINK}>open {changes[0]!.goalTitle}</Link>
       </li>
     </ul>
   )
@@ -307,7 +281,7 @@ function findFittingGoalForSay(goals: readonly GoalSummary[], name: string, prom
   return best?.goal
 }
 
-function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects: readonly SayProject[] }) {
+function SayLine({ workspace, projects, candidates }: { workspace: ManagerSummary; projects: readonly SayProject[]; candidates: readonly BriefHintRun[] | undefined }) {
   const [text, setText] = useState('')
   const [card, setCard] = useState<Card | null>(null)
   const [routing, setRouting] = useState(false)
@@ -317,11 +291,14 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
   const [routineGoalId, setRoutineGoalId] = useState<string>(NEW_RECURRING_GOAL)
   const updateManager = useUpdateManager(workspace.id)
   const goals = useGoals(workspace.id).data?.goals
-  // Loaded before a question is asked, so its reply is told apart from the chat's history.
-  const chat = useManagerChat(workspace.id)
+  // Only an unseen reply or an active question needs the workspace's recent transcript.
+  const chat = useManagerChat(workspace.id, (workspace.unread > 0 && workspace.pendingQuestions === 0) || card?.state === 'asked')
 
   const ask = async (said: string) => {
-    const floor = chat.isSuccess ? (chat.messages.at(-1)?.seq ?? -1) : null
+    const floor = chat.isSuccess
+      ? chat.messages.at(-1)?.seq ?? -1
+      : await getManagerMessages(workspace.id, undefined, { limit: 1 })
+        .then((response) => response.messages.at(-1)?.seq ?? -1, () => null)
     setCard({ state: 'asked', text: said, askedAt: Date.now(), floor })
     try {
       const result = await sendManagerMessage(workspace.id, said, undefined, undefined, workspace.inactive ? { reactivate: true } : undefined)
@@ -548,8 +525,8 @@ function SayLine({ workspace, projects }: { workspace: ManagerSummary; projects:
           </Button>
         </div>
       </div>
-      <LatestInChat workspace={workspace} />
-      <WorkspaceHint workspace={workspace} />
+      <LatestInChat workspace={workspace} messages={chat.messages} />
+      <WorkspaceHint workspace={workspace} runs={candidates} />
       {showExamples ? (
         <p className="mt-2 flex flex-wrap gap-1.5" data-slot="ws-say-examples">
           {suggestions.map((example) => (
@@ -777,8 +754,7 @@ export function latestChatLine(
 }
 
 /** One quiet line under the say line while the workspace chat waits on the user, with a way there. */
-function LatestInChat({ workspace }: { workspace: ManagerSummary }) {
-  const { messages } = useManagerChat(workspace.id)
+function LatestInChat({ workspace, messages }: { workspace: ManagerSummary; messages: readonly ManagerMessage[] }) {
   const line = latestChatLine(messages, workspace)
   if (!line) return null
   return (

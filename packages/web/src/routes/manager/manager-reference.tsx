@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useProjects, useRunsIndex } from '@/api/queries'
+import { useProjects } from '@/api/queries'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ResolveConflictsForPr, TaskReferenceChip } from '@/components/reference-conflict-action'
 import { ReferenceStatusProvider } from '@/components/reference-status'
@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils'
 import { AskTextContext, type AskTextRenderer } from '@/routes/task-thread/ask-text'
 import type { ManagerAsk, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
 
+import { useReferenceRows } from './reference-rows'
 import { TaskChipLabel, taskPath } from './manager-session-card'
 
 /** Pull request titles the chat already knows, from its merge proposals, keyed `project/number`. */
@@ -50,7 +51,7 @@ export function MarkerReference({ kind, projectId, number, title, tight = false 
   const project = useProjects().data?.projects.find((entry) => entry.id === projectId)
   const proposed = useContext(PrTitlesContext).get(`${projectId}/${number}`)
   // Named by the reference, not the manager: its title, the task that opened it, else its project.
-  const task = useRunsIndex().data?.runs.find((run) =>
+  const task = useReferenceRows(known && kind === 'PR' && !title && !proposed ? [{ projectId, pr: String(number) }] : []).runs?.find((run) =>
     kind === 'PR' && run.projectId === projectId && (run.prNumber === number || run.markerRefs?.pr === number))
   const about = title ?? (kind === 'PR' ? proposed : undefined) ?? (task ? runTitle(task as unknown as RunRecord) : project?.name)
   return (
@@ -66,7 +67,7 @@ export function MarkerReference({ kind, projectId, number, title, tight = false 
 /** A `[[task:…]]`: the task's title as a link into its thread, then its PR or issue as the tasks
  *  list paints it (`TaskReferenceChip`). */
 export function TaskMarker({ projectId, runId, origin }: { projectId: string; runId: string; origin?: ManagerOrigin | undefined }) {
-  const run = useRunsIndex().data?.runs.find((entry) => entry.projectId === projectId && entry.id === runId)
+  const run = useReferenceRows([{ projectId, runId }]).runs?.find((entry) => entry.projectId === projectId && entry.id === runId)
   const repoBase = useProjects().data?.projects.find((project) => project.id === projectId)?.repoUrl
   const references = run ? taskReferences(run as unknown as TaskReferenceInput, repoBase) : []
   const reference = references[0]

@@ -13,7 +13,12 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../pr-task-reuse', () => ({ continueExistingPrRun: api.continueRun }))
 vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
-vi.mock('@/api/queries', async (load) => ({ ...(await load<object>()), useRunsIndex: () => ({ data: { runs: api.runs }, isPending: false }) }))
+vi.mock('@/api/new-view-runs', async (load) => ({
+  ...(await load<object>()),
+  useRunReference: (projectId?: string, runId?: string) => ({
+    data: projectId && runId ? { runs: api.runs.filter((run) => run.projectId === projectId && run.id === runId) } : undefined,
+  }),
+}))
 vi.mock('@/api/questions', async (load) => ({
   ...(await load<object>()),
   useQuestions: () => ({ data: { open: api.open, closed: [], counts: { live: 0, older: 0 }, olderAfterDays: 7 } }),

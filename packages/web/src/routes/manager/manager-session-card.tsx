@@ -1,7 +1,7 @@
 import { ChevronRightIcon } from 'lucide-react'
 import { Link } from 'react-router'
 
-import { useProjects, useRunsIndex } from '@/api/queries'
+import { useProjects } from '@/api/queries'
 import { DiffStatLabel } from '@/components/diff-stat'
 import { StatusDot } from '@/components/status-dot'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -12,10 +12,12 @@ import { runTitle } from '@/lib/task-groups'
 import { useNow } from '@/lib/use-now'
 import type { RunRecord } from '@open-mercato/cezar-api-client'
 
+import { useReferenceRows } from './reference-rows'
+
 /** The chip inside a sentence names the task; its card follows the block. */
 export function TaskChipLabel({ projectId, runId }: { projectId: string; runId: string }) {
-  const index = useRunsIndex()
-  const run = index.data?.runs.find((entry) => entry.projectId === projectId && entry.id === runId)
+  const index = useReferenceRows([{ projectId, runId }])
+  const run = index.runs?.find((entry) => entry.projectId === projectId && entry.id === runId)
   if (index.isPending) {
     return (
       <span className="max-w-56 truncate">
@@ -44,8 +46,8 @@ export function SessionCard({
   runId: string
   origin?: ManagerOrigin | undefined
 }) {
-  const index = useRunsIndex()
-  const run = index.data?.runs.find((entry) => entry.projectId === projectId && entry.id === runId)
+  const index = useReferenceRows([{ projectId, runId }])
+  const run = index.runs?.find((entry) => entry.projectId === projectId && entry.id === runId)
   const stat = run?.diffStat
   const attention = run ? deriveAttention(run as unknown as RunRecord) : undefined
   const project = useProjects().data?.projects.find((entry) => entry.id === projectId)?.name

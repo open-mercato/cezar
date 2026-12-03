@@ -1,11 +1,12 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, ChevronRightIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys, linkTaskToGoal, type GoalChecklist } from '@/api/goals'
+import { runReferenceQuery } from '@/api/new-view-runs'
 import { createWorkspaceTask } from '@/api/managers'
-import { useReferenceStatuses, useRunsIndex, workspaceQueryKeys } from '@/api/queries'
+import { useReferenceStatuses, workspaceQueryKeys } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toaster'
@@ -48,23 +49,36 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   const updateGoal = useUpdateGoal(manager.id, goal.id)
   const checklistItems = useGoalChecklistItems(manager.id, goal.id)
   const queryClient = useQueryClient()
-  const runsIndex = useRunsIndex()
   const { tasks, prStatuses } = view
 
   const derived = useMemo(() => deriveWhatsLeftItems(goal, tasks, mergeLinks, scope, prStatuses), [goal, tasks, mergeLinks, scope, prStatuses])
-  // Every item gets a work line; an older server's goal (no `itemWork`) falls back to its linked task.
+  // Older goals without a stored worker still resolve the linked task by its exact id.
+  const goalTasksByKey = useMemo(() => new Map(tasks.map((task) => [`${task.projectId}/${task.runId}`, task])), [tasks])
+  const missingWorkers = useMemo(() => {
+    const refs = new Map<string, NonNullable<WhatsLeftItem['task']>>()
+    for (const item of derived) {
+      if (!item.mine || item.work || !item.task) continue
+      const key = `${item.task.projectId}/${item.task.runId}`
+      if (!goalTasksByKey.has(key)) refs.set(key, item.task)
+    }
+    return [...refs.values()]
+  }, [derived, goalTasksByKey])
+  const workers = useQueries({
+    queries: missingWorkers.map((task) => runReferenceQuery(task.projectId, { runId: task.runId })),
+    combine: (queries) => queries.flatMap((query) => query.data?.runs ?? []),
+  })
   const items = useMemo(
     () =>
       derived.map((item) => {
         if (!item.mine || item.work) return item
-        const run = item.task ? runsIndex.data?.runs.find((entry) => entry.projectId === item.task!.projectId && entry.id === item.task!.runId) : undefined
-        const goalTask = item.task ? tasks.find((entry) => entry.projectId === item.task!.projectId && entry.runId === item.task!.runId) : undefined
+        const run = item.task ? workers.find((entry) => entry.projectId === item.task!.projectId && entry.id === item.task!.runId) : undefined
+        const goalTask = item.task ? goalTasksByKey.get(`${item.task.projectId}/${item.task.runId}`) : undefined
         const worker: ItemWorker | undefined = item.task && (run || goalTask)
           ? { ...item.task, title: run ? runTitle(run) : goalTask!.title, taskState: run ? taskState(run) : goalTask!.taskState }
           : undefined
         return { ...item, work: fallbackWork(item, worker) }
       }),
-    [derived, runsIndex.data, tasks],
+    [derived, goalTasksByKey, workers],
   )
   const links = useMemo(() => new Map(items.map((item) => {
     const linkedTasks = itemTasks(item, tasks)
@@ -119,7 +133,11 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     try {
       const promptText = `${item.title} (for goal: ${goal.title})`
       const prTask = classifyNewViewPrTask('quick-task', item.title)
-      const existing = prTask ? findExistingPrRun(runsIndex.data?.runs ?? [], projectId, prTask.prNumber, prTask.kind) : undefined
+      const matches = prTask ? await queryClient.fetchQuery({
+        ...runReferenceQuery(projectId, { pr: String(prTask.prNumber) }),
+        staleTime: 0,
+      }) : undefined
+      const existing = prTask ? findExistingPrRun(matches?.runs ?? [], projectId, prTask.prNumber, prTask.kind) : undefined
       let runId: string
       let continued = false
       if (prTask && existing) {

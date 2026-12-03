@@ -2,7 +2,7 @@ import type { ManagerAsk, ManagerMessage, QuestionItem, QuestionPreview, RunStat
 import { FileSearchIcon, Loader2Icon } from 'lucide-react'
 import { useState, useSyncExternalStore } from 'react'
 
-import { useRunsIndex } from '@/api/queries'
+import { useRunReference } from '@/api/new-view-runs'
 import { useNow } from '@/lib/use-now'
 import { useQuestions } from '@/api/questions'
 import { Button } from '@/components/ui/button'
@@ -205,7 +205,7 @@ type TaskRef = { projectId: string; runId: string }
 
 /**
  * The drafts round trip for one card, from persisted data (#2616): the "asked" mark in the browser,
- * the drafting task's run from the runs index, and its re-asked card from the live Questions list.
+ * the drafting task's scoped status and its re-asked card from the live Questions list.
  */
 export function useDraftsRequest({ decisionId, askedSince, ask }: {
   decisionId: string
@@ -222,10 +222,10 @@ export function useDraftsRequest({ decisionId, askedSince, ask }: {
   const task = draftingTask(ask)
   const askedAt = useSyncExternalStore(subscribeDraftsAsked, () => readDraftsAsked(decisionId), () => undefined)
   const [error, setError] = useState<string | undefined>(undefined)
-  const runs = useRunsIndex()
-  const questions = useQuestions(Boolean(task))
+  const requested = askedAt ? task : undefined
+  const run = useRunReference(requested?.projectId, requested?.runId).data?.runs[0]
+  const questions = useQuestions(Boolean(requested))
   const now = useNow(15_000, askedAt !== undefined)
-  const run = task ? runs.data?.runs.find((entry) => entry.projectId === task.projectId && entry.id === task.runId) : undefined
   const reasked = askedAt ? arrivedCard(questions.data?.open, task, askedSince) : undefined
   const phase = error !== undefined && !reasked ? 'idle' : draftsState({ askedAt, run, arrived: reasked !== undefined, now: Math.max(now, Date.now()) })
   const request = async () => {

@@ -1,5 +1,5 @@
 import { ProjectWebhookNotifications } from './hooks/use-webhook-toasts'
-import { lazy, memo, Suspense, useState, type ComponentType, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useEffect, type ReactNode } from 'react'
 import {
   matchPath,
   Navigate,
@@ -12,10 +12,11 @@ import {
 
 import { useHealth, useProjects, useProviderStatus, useWorkspaceUiState } from './api/queries'
 import { ProjectScopeProvider } from './api/project-scope-context'
-import { lazyRoute } from './lib/telemetry'
+import { lazyRoute, preloadableRoute } from './lib/telemetry'
 import { bareRootLanding, locationToRestore, readStoredLastLocation } from './lib/last-location'
 import { isCezarShell, isFirstLocation, isPhone, phoneLanding, rememberFirstLocation } from './lib/phone-app'
 import { noteManagerEntry } from './lib/manager-telemetry'
+import { preloadNewViewRoute } from './routes/new-view/cold-routes'
 import { NEW_VIEW_HOME } from './routes/new-view/paths'
 import { storedView } from './routes/new-view/view-preference'
 import { Navigate as ScopedNavigate, pathnameProjectId, stripProjectPrefix } from './lib/project-router'
@@ -25,10 +26,8 @@ import { ScreenLoading } from './components/loading-state'
 import { AutomationsLoading } from './routes/automations/automations-loading'
 import { CompareLoading } from './routes/compare-loading'
 import { GithubLoading } from './routes/github/github-loading'
-import { AssetsRoute } from './routes/assets/assets-route'
 import { InboxRoute } from './routes/inbox'
 import { ManagerChatLoading, ManagerIndexLoading } from './routes/manager/manager-loading'
-import { NewTaskRoute } from './routes/new-task'
 import { NotFoundRoute } from './routes/not-found'
 import { RepoGitLoading } from './routes/repo-git/repo-git-loading'
 import { SkillsLoading } from './routes/skills-loading'
@@ -42,10 +41,13 @@ import {
   SettingsSectionRoute,
   settingsSectionPath,
 } from './routes/settings/settings-shell'
-import { TasksOverviewRoute } from './routes/tasks-overview'
-import { NowRoute, nowScopeFromState } from './routes/now/now'
-import { GlobalTasksRoute } from './routes/global-tasks'
+import { nowScopeFromState } from './routes/now/now-attention-model'
 
+const TasksOverviewRoute = lazyRoute('tasks-overview', () => import('./routes/tasks-overview').then((module) => ({ default: module.TasksOverviewRoute })))
+const NowRoute = lazyRoute('now', () => import('./routes/now/now').then((module) => ({ default: module.NowRoute })))
+const GlobalTasksRoute = lazyRoute('global-tasks', () => import('./routes/global-tasks').then((module) => ({ default: module.GlobalTasksRoute })))
+const NewTaskRoute = lazyRoute('new-task', () => import('./routes/new-task').then((module) => ({ default: module.NewTaskRoute })))
+const AssetsRoute = lazyRoute('assets-route', () => import('./routes/assets/assets-route').then((module) => ({ default: module.AssetsRoute })))
 // Dashboard charts, drag controls and exports are paid for only on this route.
 const DashboardRoute = lazyRoute('dashboard', () =>
   import('./routes/dashboard').then((m) => ({ default: m.DashboardRoute })),
@@ -103,23 +105,6 @@ const ProjectTerminalRoute = lazyRoute('terminal', () =>
  *  thread carries — thread-chunk weight the home screen must not pay (it used to ride the main
  *  bundle as a static Settings section). */
 const SkillsRoute = lazyRoute('skills', () => import('./routes/skills').then((m) => ({ default: m.SkillsRoute })))
-
-/**
- * A lazy route that renders straight from its module once `preload` has fetched it. `lazy` alone
- * suspends on first render even with the chunk in memory, and React then holds the fallback for
- * its 300ms reveal throttle: the whole cost of the first switch to Manager.
- */
-function preloadableRoute(name: string, load: () => Promise<ComponentType>) {
-  let loaded: ComponentType | undefined
-  const remember = () => load().then((component) => (loaded = component))
-  const Lazy = lazyRoute(name, () => remember().then((component) => ({ default: component })))
-  function PreloadableRoute() {
-    // Fixed per mount: swapping types under a mounted route would remount it.
-    const [Component] = useState<ComponentType>(() => loaded ?? Lazy)
-    return <Component />
-  }
-  return { Route: PreloadableRoute, preload: remember }
-}
 
 /** Lazy for the transcript's markdown stack; the sidebar list rides the main bundle on its own. */
 const managerIndex = preloadableRoute('manager', () =>
@@ -294,7 +279,7 @@ function ProjectScopeRoute() {
  */
 function NewTaskProjectRoute() {
   const { projectId = '' } = useParams()
-  return <NewTaskRoute key={projectId} />
+  return <Suspense fallback={<ScreenLoading label="Loading…" />}><NewTaskRoute key={projectId} /></Suspense>
 }
 
 /**
@@ -481,6 +466,8 @@ function ManagersGate({ children, fallback }: { children: ReactNode; fallback: R
  *  stay stable — they are what teammates paste, and the legacy flat URLs redirect onto them.
  */
 export const AppRoutes = memo(function AppRoutes() {
+  const { pathname } = useLocation()
+  useEffect(() => preloadNewViewRoute(pathname), [pathname])
   const capabilities = useHealth().data?.capabilities
   return (
     <>
@@ -490,8 +477,8 @@ export const AppRoutes = memo(function AppRoutes() {
         {/* The project home is Now (spec: attention-first cockpit (2026-11-11), Proposal 2) — the
             triage board; the full table moved one segment down to `tasks`. The flat `/` still
             redirects here, so a remembered `/` lands on Now on purpose. */}
-        <Route index element={<NowRoute />} />
-        <Route path="tasks" element={<TasksOverviewRoute />} />
+        <Route index element={<Suspense fallback={<ScreenLoading label="Loading…" />}><NowRoute /></Suspense>} />
+        <Route path="tasks" element={<Suspense fallback={<ScreenLoading label="Loading…" />}><TasksOverviewRoute /></Suspense>} />
         <Route path="new" element={<NewTaskProjectRoute />} />
 
         <Route
@@ -761,7 +748,7 @@ export const AppRoutes = memo(function AppRoutes() {
 
         {/* The project Assets page (spec 2026-10-22-html-artifacts-and-impact, Phase 3): a table, no
             preview — light enough to ride the main bundle like the inbox. */}
-        <Route path="assets" element={<AssetsRoute />} />
+        <Route path="assets" element={<Suspense fallback={<ScreenLoading label="Loading…" />}><AssetsRoute /></Suspense>} />
         {/* #1608: preview + project terminal before any task; `cezar --preview-url` lands here. */}
         <Route path="workspace" element={<Suspense fallback={<ScopeResolving />}><ProjectWorkspaceRoute /></Suspense>} />
         <Route path="terminal" element={<Suspense fallback={<ScopeResolving />}><ProjectTerminalRoute /></Suspense>} />
@@ -830,7 +817,7 @@ export const AppRoutes = memo(function AppRoutes() {
           EXACTLY `/tasks`, never `/tasks/*`: `/tasks/:id` is a legacy flat task link and must
           keep redirecting to the boot project's thread (`LegacyPathRedirect` below owns it).
           React Router ranks this static segment above that `*`, so the two never compete. */}
-      <Route path="/tasks" element={<GlobalTasksRoute />} />
+      <Route path="/tasks" element={<Suspense fallback={<ScreenLoading label="Loading…" />}><GlobalTasksRoute /></Suspense>} />
       <Route path="/dashboard" element={<Suspense fallback={<ScreenLoading label="Loading dashboard…" />}><DashboardRoute /></Suspense>} />
 
       {/* Managers are global (spec 2026-10-31-managers): no project owns one. */}

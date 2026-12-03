@@ -264,25 +264,33 @@ const ROUTE_CASES: Array<[url: string, route: string, title: string]> = [
 ]
 
 describe('scoped route map (/p/:projectId)', () => {
+  beforeAll(async () => {
+    await Promise.all([
+      import('./routes/now/now'),
+      import('./routes/new-task'),
+      import('./routes/tasks-overview'),
+    ])
+  }, 30_000)
+
   for (const [url, route, title] of ROUTE_CASES) {
-    it(`/p/${BOOT}${url} → ${route}`, () => {
+    it(`/p/${BOOT}${url} → ${route}`, async () => {
       renderAt(`/p/${BOOT}${url}`)
-      expect(routeName()).toBe(route)
+      await waitFor(() => expect(routeName()).toBe(route))
       expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title)
     })
   }
 
   // Not in ROUTE_CASES: the flat `/tasks` is the GLOBAL page and must not redirect, while the
   // scoped spelling is the project's own table (moved off the root by the Now view).
-  it(`/p/${BOOT}/tasks → the project tasks table`, () => {
+  it(`/p/${BOOT}/tasks → the project tasks table`, async () => {
     renderAt(`/p/${BOOT}/tasks`)
-    expect(routeName()).toBe('tasks')
+    await waitFor(() => expect(routeName()).toBe('tasks'))
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Tasks')
   })
 
-  it('/tasks?q= opens the table with the search filled in', () => {
+  it('/tasks?q= opens the table with the search filled in', async () => {
     renderAt(`/p/${BOOT}/tasks?q=webhook`)
-    expect(routeName()).toBe('tasks')
+    await waitFor(() => expect(routeName()).toBe('tasks'))
     expect((screen.getByRole('textbox', { name: 'Search tasks' }) as HTMLInputElement).value).toBe('webhook')
   })
 

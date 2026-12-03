@@ -710,9 +710,10 @@ export function useRetryProviderAuth() {
 /** The workspace project registry (`GET /api/projects`): the `/p/:projectId` route gate's
  *  known/unknown answer, the boot slug behind the `/p/default` alias, and the list the
  *  unknown-project screen offers. Step 3.3's sidebar reads it too. */
-export function useProjects() {
+export function useProjects(enabled = true) {
   return useQuery({
     queryKey: workspaceQueryKeys.projects,
+    enabled,
     queryFn: ({ signal }) => getProjects({ signal }),
   })
 }
@@ -1422,12 +1423,20 @@ export function useProjectRuns<TData = ApiRun[]>(
   boot = false,
   select?: (runs: ApiRun[]) => TData,
 ) {
-  return useQuery({
+  return useQuery({ ...projectRunsQueryOptions(projectId, boot), enabled, select })
+}
+
+function projectRunsQueryOptions(projectId: string, boot: boolean) {
+  return {
     queryKey: [boot ? 'default' : projectId, 'runs', 'list'] as const,
-    queryFn: ({ signal }) => getProjectRuns(projectId, { signal }),
-    enabled,
-    select,
-  })
+    queryFn: ({ signal }: { signal: AbortSignal }) => getProjectRuns(projectId, { signal }),
+  }
+}
+
+export function runsForProjectQueryOptions(projectId: string | null, bootProjectId: string | null | undefined) {
+  const selected = projectId === 'default' ? null : projectId
+  const boot = selected === null || (bootProjectId != null && selected === bootProjectId)
+  return projectRunsQueryOptions(boot ? 'default' : selected ?? 'default', boot)
 }
 
 /**
@@ -1440,10 +1449,9 @@ export function useRunsForProject<TData = ApiRun[]>(
   projectId: string | null,
   bootProjectId: string | null | undefined,
   select?: (runs: ApiRun[]) => TData,
+  enabled = true,
 ) {
-  const selected = projectId === 'default' ? null : projectId
-  const boot = selected === null || (bootProjectId != null && selected === bootProjectId)
-  return useProjectRuns(boot ? 'default' : selected ?? 'default', true, boot, select)
+  return useQuery({ ...runsForProjectQueryOptions(projectId, bootProjectId), enabled, select })
 }
 
 /**

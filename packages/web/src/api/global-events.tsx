@@ -1,6 +1,7 @@
 import { worktreeLifecycleInvalidationSchema } from '@open-mercato/cezar-api-client'
 import { lifecycleQueryKeys } from './worktree-lifecycle'
 import { applyAccountReconnectedEvent, applyAgentLoginEvent } from './agent-login'
+import { newViewRunKeys } from './new-view-runs'
 import { applyGoalChange, noteGoalTaskChanged } from './goals'
 import { applyManagerEvent, managerKeys, MANAGER_EVENT_NAMES, refreshManagerApprovalLists, refreshManagerChats } from './managers'
 import { dashboardProjectTransition, dashboardTransition } from './dashboard-truth'
@@ -153,22 +154,46 @@ export const RECONCILE_TIMEOUT_MS = 15_000
  *  and one that outlives its provider would invalidate a cache nobody is reading. `cancel` runs
  *  in the effect cleanup. */
 function createRunsIndexRefresher(queryClient: QueryClient): {
-  onEvent: (event: GlobalEvent) => void
+  onEvent: (event: GlobalEvent, project?: string) => void
   cancel: () => void
 } {
   let pending: ReturnType<typeof setTimeout> | undefined
+  const changed = new Map<string, Set<string>>()
+  let unknownProject = false
   return {
-    onEvent(event) {
+    onEvent(event, project) {
       if (event.type !== 'run' && event.type !== 'run-deleted') return
+      if (project) {
+        const ids = changed.get(project) ?? new Set<string>()
+        ids.add(event.type === 'run' ? event.run.id : event.id)
+        changed.set(project, ids)
+      } else unknownProject = true
       if (pending !== undefined) return
       pending = setTimeout(() => {
         pending = undefined
         void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex })
+        void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+        void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+        void queryClient.invalidateQueries({
+          queryKey: newViewRunKeys.references,
+          predicate: ({ queryKey }) => {
+            if (unknownProject) return true
+            const projectId = queryKey[3]
+            const ids = typeof projectId === 'string' ? changed.get(projectId) : undefined
+            if (!ids) return false
+            const target = queryKey[4] as { runId?: string } | undefined
+            return !target?.runId || ids.has(target.runId)
+          },
+        })
+        changed.clear()
+        unknownProject = false
       }, RUNS_INDEX_REFRESH_DEBOUNCE_MS)
     },
     cancel() {
       clearTimeout(pending)
       pending = undefined
+      changed.clear()
+      unknownProject = false
     },
   }
 }
@@ -477,6 +502,7 @@ async function reconcile(queryClient: QueryClient): Promise<void> {
     // Events happened while we were disconnected, and the index is cross-project — nothing else
     // here covers it.
     workspaceQueryKeys.runsIndex,
+    newViewRunKeys.all,
     workspaceQueryKeys.dashboard,
     queryKeys.todos,
     queryKeys.health,
@@ -831,7 +857,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           // for. Dropping those events left the global Tasks page entirely poll-driven: a title
           // the namer had rewritten stayed stale until the next tick, and the tick does not run
           // in a background tab, so coming back to one showed yesterday's rows until a reload.
-          runsIndexRefresher.onEvent(parsed.event)
+          runsIndexRefresher.onEvent(parsed.event, parsed.project)
           // A goal's task panel spans projects too: its goals re-read whichever project the run is in.
           if (parsed.event.type === 'run' && parsed.project) noteGoalTaskChanged(queryClient, parsed.project, parsed.event.run.id)
           if (parsed.event.type === 'run' || parsed.event.type === 'run-deleted') {
@@ -940,6 +966,12 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.projects })
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.dashboard, refetchType: document.visibilityState === 'hidden' ? 'none' : 'active' })
           }
+          if (name === 'automation-change' || name === 'project-added' || name === 'project-removed') {
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+          }
+          if (name === 'project-added' || name === 'project-removed') {
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+          }
           for (const listener of [...workspaceListeners]) listener(name, payload)
         })
       }
@@ -951,6 +983,10 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           if (disposed || source !== current) return
           lastFrameAt = Date.now()
           applyManagerEvent(queryClient, name, (event as MessageEvent<string>).data)
+          if (name === 'manager-change') {
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+          }
           if (name !== 'manager-delta') {
             noteQuestionsMaybeChanged(queryClient)
             noteAttentionMaybeChanged(queryClient)
@@ -965,6 +1001,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
         lastFrameAt = Date.now()
         applyGoalChange(queryClient, (event as MessageEvent<string>).data)
         noteAttentionMaybeChanged(queryClient)
+        void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
       })
 
       current.addEventListener('attention-change', () => {

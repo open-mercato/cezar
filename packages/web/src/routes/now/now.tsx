@@ -75,6 +75,7 @@ import {
   projectManagerItems,
   readNowScope,
   saveNowScope,
+  nowScopeFromState,
   type NowScope,
 } from './now-attention-model'
 
@@ -699,17 +700,13 @@ function FinishedRowView({ run }: { run: RunRecord }) {
   )
 }
 
-/** `{ nowScope }` in a navigation's state, from the bottom bar's quick actions. */
-export function nowScopeFromState(state: unknown): NowScope | undefined {
-  const value = (state as { nowScope?: unknown } | null)?.nowScope
-  return value === 'all' || value === 'project' ? value : undefined
-}
-
 /**
  * Now wired to live data: `useRuns()` (kept fresh by the global SSE stream — no polling of its
  * own), the project's name from the registry, the archive-finished mutation the table uses, and
  * Retry through the same `POST /continue` the thread's footer sends.
  */
+export { nowScopeFromState } from './now-attention-model'
+
 export function NowRoute() {
   const runs = useRuns()
   // Project-scoped; a failed read falls back to "git", exactly as the table's first run does.

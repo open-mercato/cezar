@@ -28,7 +28,14 @@ vi.mock('@/api/queries', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useReferenceStatuses: () => (ref: { projectId: string; number: number }) =>
     mocks.prStatus[`${ref.projectId}#${ref.number}`] ? { state: 'ready', status: mocks.prStatus[`${ref.projectId}#${ref.number}`] } : { state: 'idle' },
-  useRunsIndex: () => ({ data: { runs: mocks.runs } }),
+}))
+
+vi.mock('@/api/new-view-runs', () => ({
+  runReferenceQuery: (projectId: string, target: { runId: string }) => ({
+    queryKey: ['run-reference', projectId, target.runId],
+    queryFn: async () => ({ runs: mocks.runs }),
+    initialData: { runs: mocks.runs },
+  }),
 }))
 
 afterEach(() => {

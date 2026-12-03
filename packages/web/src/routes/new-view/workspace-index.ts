@@ -58,7 +58,7 @@ const taskKey = (projectId: string, runId: string) => `${projectId}/${runId}`
  * started or follows it; then the smallest workspace whose projects cover its project, where it reads
  * as "Started in the classic view". A task no workspace sees has no place.
  */
-export function placeTasks(runs: readonly RunIndexEntry[], index: Pick<WorkspaceIndex, 'workspaces' | 'goals'>): Map<string, TaskPlace> {
+export function placeTasks(runs: readonly Pick<RunIndexEntry, 'projectId' | 'id'>[], index: Pick<WorkspaceIndex, 'workspaces' | 'goals'>): Map<string, TaskPlace> {
   const byGoal = new Map<string, { workspace: ManagerSummary; goal: GoalSummary }>()
   const byFollow = new Map<string, ManagerSummary>()
   for (const workspace of index.workspaces) {
@@ -97,8 +97,3 @@ export function placeTasks(runs: readonly RunIndexEntry[], index: Pick<Workspace
 
 export const placeOf = (places: ReadonlyMap<string, TaskPlace>, projectId: string, runId: string): TaskPlace =>
   places.get(taskKey(projectId, runId)) ?? { workspace: undefined, goal: undefined }
-
-/** A routine that needs you (prototype `rt-failing`): on, and its last run failed. */
-export function isFailingRoutine(routine: Routine): boolean {
-  return routine.enabled && routine.runs[0]?.outcome === 'failed'
-}

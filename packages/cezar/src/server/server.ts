@@ -72,7 +72,7 @@ import {
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
 import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps } from '../managers/engine.ts';
-import { readColdRuns, type ManagerProjectSource } from '../managers/snapshot.ts';
+import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
@@ -82,6 +82,8 @@ import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
 import { goalsRoutinesRoutes } from './goals-routes.ts';
+import { readSetupRecord } from '../managers/new-view-setup.ts';
+import { newViewRunRoutes } from './new-view-run-routes.ts';
 import { newViewSetupRoutes } from './new-view-setup-routes.ts';
 import { watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
@@ -9632,6 +9634,7 @@ export function createAppParts(deps: ServerDeps) {
   // Spec 2026-10-31-managers. Single-mount: a manager spans projects, so a scoped spelling would
   // be a contradiction. Explicit paths for the gate, for the reason `requireAutomations` spells out.
   const managerLoopback: { request?: (path: string, init?: RequestInit) => Response | Promise<Response> } = {};
+  const readCachedColdRuns = cachedColdRunsReader();
   const workspaceProjectSources = async ({ salvageColdRuns = false } = {}): Promise<ManagerProjectSource[]> => {
     const registry = await loadWorkspaceConfig().then((config) => config.projects).catch(() => []);
     const bootId = await resolveBootProject(registry);
@@ -9650,7 +9653,7 @@ export function createAppParts(deps: ServerDeps) {
         runs: () => {
           if (owned) return owned.store.listRuns();
           const dataDir = join(project.root, '.ai/cezar');
-          return salvageColdRuns ? readRunIndexDiagnostic(dataDir, project.root).runs : readColdRuns(dataDir);
+          return salvageColdRuns ? readRunIndexDiagnostic(dataDir, project.root).runs : readCachedColdRuns(dataDir);
         },
         automationFailures: () => {
           if (!owned) return [];
@@ -10265,14 +10268,14 @@ export function createAppParts(deps: ServerDeps) {
     sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent),
     readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
-    projectSources: async (manager) => {
+    projectSources: async (manager, projectIds) => {
       const all = await workspaceProjectSources();
       const connected =
         manager.projects === 'all'
           ? all
           : all.filter((source) => manager.projects.includes(source.id));
       return connected
-        .filter((source) => source.available)
+        .filter((source) => source.available && (projectIds === undefined || projectIds.has(source.id)))
         .map((source) => ({
           projectId: source.id,
           dataDir: join(source.root, '.ai/cezar'),
@@ -10282,6 +10285,21 @@ export function createAppParts(deps: ServerDeps) {
     setAutomationEnabled: setGoalAutomationEnabled,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
     goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
+  });
+
+  const newViewRuns = newViewRunRoutes({
+    requireManagers,
+    projects: workspaceProjectSources,
+    manager: (id) => managerStore.get(id),
+    managers: () => managerStore.list(),
+    messages: (id) => managerStore.messages(id),
+    goals: (id) => goalsStore.list(id),
+    followed: (id) => {
+      const { created, follows } = managerStore.state(id);
+      return [...Object.keys(created), ...Object.keys(follows)];
+    },
+    tidy: () => readSetupRecord().tidy,
+    indexEntry: runIndexEntry,
   });
 
   // New view first visit (spec 2026-11-26-manager-workspace, F7): adds goals only, never moves runs.
@@ -10521,6 +10539,7 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', managersRoutes)
     .route('/', goalsRoutes)
     .route('/', newViewSetup)
+    .route('/', newViewRuns)
     .route('/', questionsRoutes)
     .route('/', attentionRoutes)
     .route('/', phonesRoutes)

@@ -1,4 +1,4 @@
-import { lazy, useEffect, type ComponentType, type LazyExoticComponent } from 'react'
+import { createElement, lazy, useEffect, useState, type ComponentType, type LazyExoticComponent } from 'react'
 import { useLocation } from 'react-router'
 
 import {
@@ -582,6 +582,23 @@ export function lazyRoute<T extends ComponentType<any>>(
       throw error
     }),
   )
+}
+
+/** Render an already-loaded page directly, without a second Suspense reveal delay. */
+export function preloadableRoute<Props extends object>(name: string, load: () => Promise<ComponentType<Props>>) {
+  let loaded: ComponentType<Props> | undefined
+  let pending: Promise<ComponentType<Props>> | undefined
+  const preload = () => pending ??= load().then(
+    (component) => (loaded = component),
+    (error: unknown) => { pending = undefined; throw error },
+  )
+  const Lazy = lazyRoute(name, () => preload().then((component) => ({ default: component })))
+  function Route(props: Props) {
+    // Keep the chosen component type for this mount so a completed preload cannot reset page state.
+    const [Component] = useState(() => loaded ?? Lazy)
+    return createElement(Component as ComponentType<Props>, props)
+  }
+  return { Route, preload }
 }
 
 let handlersInstalled = false

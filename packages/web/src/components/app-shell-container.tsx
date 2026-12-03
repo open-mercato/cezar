@@ -114,10 +114,10 @@ export function sidebarCounts(runs: readonly RunRecord[]): SidebarCounts {
 export const AppShellContainer = memo(function AppShellContainer({ children }: { children: ReactNode }) {
   const { pathname, search, hash } = useLocation()
   const viewPref = useViewPreferenceSync()
-  const bootProject = useProjects().data?.bootProject ?? null
   // In the new view, every reachable route (workflow graph editor, settings, PR views, project
   // pages, usage, agents, etc.) stays inside the new-view shell — Classic's sidebar never appears.
   const newPath = isNewViewPathname(pathname)
+  const bootProject = useProjects(!newPath).data?.bootProject ?? null
   const useNewShell = shouldUseNewViewShell(pathname, viewPref === 'new')
   const intoNewView = !newPath && useNewShell ? newViewFromClassic(pathname, bootProject, search, hash) : null
   // Global settings and other shared pages keep the view they were opened from.
@@ -131,14 +131,14 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
 
 /** The new view's chrome (spec 2026-11-26-manager-workspace) around the same banners and palettes Classic has. */
 function NewViewShellContainer({ children }: { children: ReactNode }) {
-  const banner = useMemo(() => <><PrepBanner /><TrialBanner /><ConnectionBanner /><BuildSkewBanner /><ProviderBannerContainer /><RelayAccountNotice /></>, [])
+  const banner = useMemo(() => <><TrialBanner /><ConnectionBanner /><BuildSkewBanner /><ProviderBannerContainer /><RelayAccountNotice /></>, [])
   const footerBanner = useMemo(() => <TelemetryConsentBanner />, [])
   return (
     <ListViewProvider>
       <NewViewShell banner={banner} footerBanner={footerBanner}>{children}</NewViewShell>
       <CommandPalette />
       <TaskPalette />
-      <TaskSwitchShortcut />
+      <TaskSwitchShortcut onDemand />
     </ListViewProvider>
   )
 }

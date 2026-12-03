@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { AttentionItem, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
+import type { AttentionItem, ManagerSummary, NowSignInRun } from '@open-mercato/cezar-api-client'
 
 const state = vi.hoisted(() => ({
   attention: {} as Record<string, unknown>,
@@ -15,7 +15,7 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/attention', () => ({ useAttention: () => ({ refetch: state.refetch, ...state.attention }) }))
-vi.mock('@/api/queries', () => ({ useRunsIndex: () => ({ data: { runs: state.runs } }) }))
+vi.mock('@/api/new-view-runs', () => ({ useNowRuns: () => ({ data: { signIns: state.runs, failingRoutines: [] } }) }))
 vi.mock('./workspace-index', () => ({
   useWorkspaceIndex: () => ({ workspaces: state.workspaces, goals: new Map(), routines: new Map(), loading: false }),
   placeTasks: () => new Map(),
@@ -23,7 +23,6 @@ vi.mock('./workspace-index', () => ({
     workspace: (state.workspaces as ManagerSummary[]).find((workspace) => workspace.id === state.placeOf.get(`${projectId}/${runId}`)),
     goal: undefined,
   }),
-  isFailingRoutine: () => false,
 }))
 vi.mock('@/routes/now/use-needs-you-actions', () => ({
   useNeedsYouActions: () => ({ attentionActions: {}, triage: { dismissAll: vi.fn() }, pendingQuestions: new Set(), referenceProjects: [], stopDialog: null }),
@@ -56,8 +55,8 @@ import { NowPage, signInGroups } from './now-page'
 
 const ws = (id: string, name: string) => ({ id, name, jobs: [], connectedProjectIds: [] }) as unknown as ManagerSummary
 const item = (over: Partial<AttentionItem>) => ({ key: over.title, kind: 'question', since: '2026-12-01T00:00:00.000Z', counted: true, ...over }) as AttentionItem
-const parked = (id: string, provider: string, profileId: string, title: string) =>
-  ({ id, projectId: 'p', title, status: 'waiting', archived: false, parked: { kind: 'auth', provider, profileId } }) as unknown as RunIndexEntry
+const parked = (id: string, provider: NowSignInRun['provider'], profileId: string, title: string): NowSignInRun =>
+  ({ id, projectId: 'p', title, provider, profileId })
 
 function renderNow(path = '/w/now') {
   render(
@@ -130,17 +129,15 @@ describe('NowPage', () => {
 })
 
 describe('signInGroups', () => {
-  it('groups waiting auth-parked runs by account, skipping archived and other parks', () => {
+  it('groups waiting auth-parked runs by account', () => {
     const alpha = ws('a', 'Alpha')
     state.workspaces = [alpha]
     state.placeOf.set('p/r1', 'a').set('p/r2', 'a')
     const runs = [
       parked('r1', 'claude', 'work', 'One'),
-      { ...parked('r2', 'claude', 'work', 'Two'), titleSummary: 'Two, short' },
+      parked('r2', 'claude', 'work', 'Two, short'),
       parked('r3', 'codex', 'default', 'Three'),
-      { ...parked('r4', 'claude', 'work', 'Archived'), archived: true },
-      { ...parked('r5', 'claude', 'work', 'Running'), status: 'running' },
-    ] as RunIndexEntry[]
+    ]
     const groups = signInGroups(runs, new Map())
     expect(groups.map((group) => ({ key: group.key, titles: group.titles, workspaces: group.workspaces.map((w) => w.id) }))).toEqual([
       { key: 'claude:work', titles: ['One', 'Two, short'], workspaces: ['a'] },

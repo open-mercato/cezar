@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { BriefHintRun, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 const api = vi.hoisted(() => ({ updateManager: vi.fn(), createGoal: vi.fn(), deleteGoal: vi.fn(), linkTaskToGoal: vi.fn() }))
 vi.mock('@/api/goals', () => ({
@@ -18,7 +18,6 @@ vi.mock('@/api/managers', () => ({
   useUpdateManager: (id: string) => useMutation({ mutationFn: (patch: unknown) => api.updateManager(id, patch) }),
 }))
 vi.mock('@/api/queries', () => ({
-  useRunsIndex: () => ({ data: { runs: ['Search box', 'Search ranking', 'Search results'].map((title, i) => ({ id: `r${i}`, projectId: 'p', title, createdAt: '2026-12-01T00:00:00.000Z', status: 'done', archived: false })) } }),
   useProjects: () => ({ data: { projects: [{ id: 'p', name: 'Shop' }] } }),
 }))
 vi.mock('./workspace-index', () => ({
@@ -31,12 +30,16 @@ import { WorkspaceHint, useWorkspaceHints } from './workspace-hint'
 
 const LEGACY = 'cez-new-view-hints-dismissed:ws'
 const keys = ['p/r0', 'p/r1', 'p/r2']
+const runs: BriefHintRun[] = ['Search box', 'Search ranking', 'Search results'].map((title, i) => ({
+  id: `r${i}`, projectId: 'p', title, createdAt: '2026-12-01T00:00:00.000Z',
+  taskState: 'done',
+}))
 const workspace = (hints?: ManagerSummary['hints']) => ({ id: 'ws', name: 'Shop', ...(hints ? { hints } : {}) }) as ManagerSummary
 
 function setup(ws: ManagerSummary) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  return renderHook(() => useWorkspaceHints(ws), { wrapper })
+  return renderHook(() => useWorkspaceHints(ws, runs), { wrapper })
 }
 
 describe('hint dismissals on the workspace record', () => {
@@ -91,7 +94,7 @@ describe('Make it a goal', () => {
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <WorkspaceHint workspace={workspace()} />
+          <WorkspaceHint workspace={workspace()} runs={runs} />
         </MemoryRouter>
       </QueryClientProvider>,
     )

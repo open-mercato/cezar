@@ -2,7 +2,7 @@
  * The goal page's reads and writes, over the data layer's client (`@/api/goals`, STACK.md row 1).
  * The page imports nothing else about goals; the polls below stand in until goals have an SSE topic.
  */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import type { GoalResponse, ManagerMessagesResponse, ManagerSplitChoice, ReorderGoalChecklistInput, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
 
@@ -11,7 +11,6 @@ import type { DecideAction } from '@/routes/manager/manager-approval'
 
 import {
   addGoalChecklistItem,
-  getGoalDetail,
   goalQueryKeys,
   linkTaskToGoal,
   markGoalDone,
@@ -23,6 +22,7 @@ import {
   undoMoveGoal,
   updateGoal,
   updateGoalChecklistItem,
+  useGoalDetail as useGoalDetailQuery,
   useGoalMessages as useGoalMessagesQuery,
   useGoals,
   type AddGoalChecklistItemInput,
@@ -40,10 +40,7 @@ export function useGoalList(managerId: string) {
 
 /** The goal, its tasks (with the shared task state) and its routines. */
 export function useGoalDetail(managerId: string, goalId: string) {
-  return useQuery({
-    queryKey: goalQueryKeys.detail(managerId, goalId),
-    queryFn: ({ signal }) => getGoalDetail(managerId, goalId, { signal }),
-  })
+  return useGoalDetailQuery(managerId, goalId)
 }
 
 /** The goal's own chat: the user's messages and the manager's goal-scoped replies, kept live by

@@ -414,8 +414,10 @@ export function buildWorkspaceRoutines(params: {
   projects: readonly ProjectRoutineSource[];
   now?: Date;
   filterGoalId?: string;
+  /** Now only needs the outcome of the latest check for an enabled routine. */
+  latestEnabledOnly?: boolean;
 }): Routine[] {
-  const { manager, goals, messages, projects, filterGoalId } = params;
+  const { manager, goals, messages, projects, filterGoalId, latestEnabledOnly } = params;
   const nowMs = (params.now ?? new Date()).getTime();
 
   // Map routineId → { goalId, pausedWithGoal }
@@ -443,6 +445,7 @@ export function buildWorkspaceRoutines(params: {
 
   // 1. Manager jobs
   for (const job of manager.jobs) {
+    if (latestEnabledOnly && !job.enabled) continue;
     const id = routineIdOf({ kind: 'manager-job', jobId: job.id });
     const link = goalLinkByRoutineId.get(id);
     const goalId = link?.goalId ?? null;
@@ -456,7 +459,7 @@ export function buildWorkspaceRoutines(params: {
       .slice()
       .sort((a, b) => b.seq - a.seq);
 
-    const allRuns: RoutineRun[] = jobMessages.map((msg) => {
+    const allRuns: RoutineRun[] = (latestEnabledOnly ? jobMessages.slice(0, 1) : jobMessages).map((msg) => {
       const outcome: RoutineOutcome = msg.streaming
         ? 'running'
         : msg.error
@@ -535,7 +538,7 @@ export function buildWorkspaceRoutines(params: {
 
     for (const def of snap.definitions) {
       // Skip internal one-off composer deferred starts
-      if (def.deferredStart) continue;
+      if (def.deferredStart || (latestEnabledOnly && !def.enabled)) continue;
       const id = routineIdOf({ kind: 'automation', projectId: project.projectId, automationId: def.id });
       const link = goalLinkByRoutineId.get(id);
       const goalId = link?.goalId ?? null;
@@ -551,7 +554,10 @@ export function buildWorkspaceRoutines(params: {
           manager.id,
           goalId,
         );
-        if (mapped) allRuns.push(mapped);
+        if (mapped) {
+          allRuns.push(mapped);
+          if (latestEnabledOnly) break;
+        }
       }
 
       const nextRunAt = def.enabled ? (state?.nextRunAt ?? state?.nextCheckAt) : undefined;
