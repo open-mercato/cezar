@@ -1,63 +1,105 @@
 import { useQueryClient } from '@tanstack/react-query'
-import type { ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
-import { ExternalLinkIcon } from 'lucide-react'
-import { useState } from 'react'
+import type { GoalReviewReceiptInput, ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
+import { ExternalLinkIcon, LoaderCircleIcon } from 'lucide-react'
+import { useEffect, useState } from 'react'
 
 import { updateGoalReviewReceipt } from '@/api/goals'
+import { updateManagerReviewReceipt } from '@/api/managers'
 import { Button } from '@/components/ui/button'
-import { toast } from '@/components/ui/toaster'
 
 const ACTION = { approve: 'Approve', comment: 'Comment', 'request-changes': 'Request changes' }
+const POSTED = { approve: 'Approved', comment: 'Commented', 'request-changes': 'Requested changes' }
 
-export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt }: {
+export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, showNext }: {
   id: string
   managerId: string
-  goalId: string
+  goalId?: string | undefined
   receipt: ReviewPublishReceipt
+  showNext?: boolean
+  onNext?: () => void
+  onEdit?: (() => void) | undefined
 }) {
   const client = useQueryClient()
   const [busy, setBusy] = useState(false)
-  const failed = receipt.status === 'failed'
-  const checkOrRetry = async () => {
-    if (!failed || busy) return
+  const [error, setError] = useState<string>()
+  const attempt = receipt.status === 'posting' ? receipt.attemptId : undefined
+  useEffect(() => {
+    // The manager transcript is paginated. Reconcile this receipt without re-reading its pages.
+    if (goalId || !attempt) return
+    let cancelled = false
+    const poll = async () => {
+      await updateManagerReviewReceipt(client, managerId, id, { operation: 'check', attemptId: attempt }).catch(() => undefined)
+      if (!cancelled) timer = window.setTimeout(poll, 3_000)
+    }
+    let timer = window.setTimeout(poll, 3_000)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [attempt, client, goalId, id, managerId])
+  const operation = async (input: GoalReviewReceiptInput) => {
+    if (busy) return
     setBusy(true)
+    setError(undefined)
     try {
-      await updateGoalReviewReceipt(client, managerId, goalId, id, {
-        operation: receipt.retryable ? 'retry' : 'check',
-        attemptId: receipt.attemptId,
-      })
-    } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), { tone: 'danger' })
+      if (goalId) await updateGoalReviewReceipt(client, managerId, goalId, id, input)
+      else await updateManagerReviewReceipt(client, managerId, id, input)
+      if (input.operation === 'next') onNext?.()
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure))
     } finally {
       setBusy(false)
     }
   }
+  const includes = receipt.status === 'discarded' ? [] : [
+    ...(receipt.includesBody ? ['summary'] : []),
+    ...(receipt.commentCount ? [`${receipt.commentCount} ${receipt.commentCount === 1 ? 'comment' : 'comments'}`] : []),
+  ]
+  const closureAttempt = (receipt.status === 'posted' || receipt.status === 'discarded') && receipt.taskQuestionKey
+    && !receipt.taskQuestionSettled ? receipt.attemptId : undefined
+  const status = receipt.status === 'discarded' ? 'Discarded, nothing posted.'
+    : receipt.status === 'posting' ? `Posting: ${ACTION[receipt.action]}${includes.length ? ` with ${includes.join(' and ')}` : ''}…`
+      : receipt.status === 'posted' ? `Posted ✓ ${POSTED[receipt.action]} on PR ${receipt.prNumber}${includes.length ? ` · ${includes.join(' + ')}` : ''}`
+        : 'Review publish failed'
 
   return (
     <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border bg-card px-3 py-2 text-ui">
-      <div role="status" className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-        <strong className="font-semibold">
-          {receipt.status === 'discarded' ? 'Review discarded, nothing posted'
-            : receipt.status === 'posting' ? 'Posting review…'
-              : receipt.status === 'posted' ? 'Review posted'
-                : receipt.retryable ? 'Review publish failed' : 'Review status unconfirmed'}
-        </strong>
-        {receipt.prNumber ? <span className="text-muted-foreground">PR #{receipt.prNumber}</span> : null}
-        {receipt.status !== 'discarded' ? (
-          <span className="text-muted-foreground">{ACTION[receipt.action]} · {receipt.commentCount} {receipt.commentCount === 1 ? 'comment' : 'comments'}</span>
-        ) : null}
-        {failed ? <span className="basis-full break-words text-muted-foreground">{receipt.error}</span> : null}
+      <div role={receipt.status === 'failed' ? 'alert' : 'status'} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {receipt.status === 'posting' ? <LoaderCircleIcon aria-hidden="true" className="size-4 shrink-0 animate-spin" /> : null}
+        <strong className="font-semibold">{status}</strong>
+        {receipt.status === 'failed' ? <span className="basis-full break-words text-muted-foreground">{receipt.error}</span> : null}
       </div>
       {receipt.status === 'posted' ? (
         <a href={receipt.reviewUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-2">
-          View review <ExternalLinkIcon aria-hidden="true" className="size-3" />
+          View on GitHub <ExternalLinkIcon aria-hidden="true" className="size-3" />
         </a>
       ) : null}
-      {failed ? (
-        <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => void checkOrRetry()}>
-          {receipt.retryable ? 'Retry' : 'Check status'}
-        </Button>
+      {receipt.status === 'posted' && receipt.threads ? (
+        <details className="basis-full break-all text-muted-foreground" open={receipt.threads.unconfirmed.length > 0}>
+          <summary className="cursor-pointer">Earlier review threads</summary>
+          {receipt.threads.resolved.length ? <p>Resolved · {receipt.threads.resolved.join(', ')}</p> : null}
+          {receipt.threads.unconfirmed.length ? (
+            <>
+              <p>Unconfirmed · {receipt.threads.unconfirmed.join(', ')}</p>
+              <Button size="sm" variant="outline" type="button" disabled={busy}
+                onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check thread status</Button>
+            </>
+          ) : null}
+        </details>
       ) : null}
+      {closureAttempt ? (
+        <Button size="sm" variant="outline" type="button" disabled={busy}
+          onClick={() => void operation({ operation: 'check', attemptId: closureAttempt })}>Check linked question closure</Button>
+      ) : null}
+      {receipt.status === 'failed' ? (
+        <>
+          <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => void operation({
+            operation: receipt.retryable ? 'retry' : 'check', attemptId: receipt.attemptId,
+          })}>
+            {receipt.retryable ? 'Retry' : 'Check status'}
+          </Button>
+          {receipt.retryable && onEdit ? <Button size="sm" variant="outline" type="button" disabled={busy} onClick={onEdit}>Edit choices</Button> : null}
+        </>
+      ) : null}
+      {showNext ? <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => void operation({ operation: 'next' })}>Next question →</Button> : null}
+      {error ? <span role="alert" className="basis-full text-destructive">{error}</span> : null}
     </div>
   )
 }

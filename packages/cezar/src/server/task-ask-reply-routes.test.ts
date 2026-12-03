@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
+import { REVIEW_CHAT_REQUIRED } from '@open-mercato/cezar-contract';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -77,6 +78,24 @@ describe('askRequestId on POST /runs/:id/messages and /continue', () => {
     // A typed reply, or a card the run never recorded, still goes through.
     expect((await post(`/api/v1/runs/${run.id}/messages`, { text: 'go on' })).status).toBe(200);
     expect((await post(`/api/v1/runs/${run.id}/messages`, { text: 'x', askRequestId: 'graph-ask' })).status).toBe(200);
+  });
+
+  it('refuses review decisions on both native task routes with the chat alternative', async () => {
+    const run = store.createRun({ title: 'Review fixture', workflow: 'review-pr', task: 'Review a fixture', steps: [] });
+    store.updateRun(run.id, { status: 'waiting', enforceReadOnly: true });
+    store.recordTaskAsk(run.id, {
+      requestId: 'draft', askedAt: new Date().toISOString(),
+      questions: [{ header: 'Publish', question: 'Post the review?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+      preview: { kind: 'review', body: 'Fixture review' },
+    });
+    for (const action of ['Publish: Post selected\nPost items: none · state: approve · body: keep', 'Publish: Don’t post. Publish nothing; keep the drafts local.']) {
+      for (const route of ['messages', 'continue']) {
+        const response = await post(`/api/v1/runs/${run.id}/${route}`, { text: action, askRequestId: 'draft' });
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({ error: REVIEW_CHAT_REQUIRED });
+      }
+    }
+    expect(calls).toEqual([]);
   });
 
   it('settles the idempotency receipt on that 409, so a retry answers instead of hanging', async () => {

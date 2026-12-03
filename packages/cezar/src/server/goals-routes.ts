@@ -28,6 +28,9 @@ import {
   goalParamSchema,
   goalReviewReceiptParamSchema,
   goalReviewReceiptInputSchema,
+  REVIEW_CHAT_REQUIRED,
+  reviewChoiceNeedsChat,
+  reviewPublishChoice,
   goalRoutineLinkParamSchema,
   goalTaskLinkParamSchema,
   legacyGoalChecklistPrNumber,
@@ -84,6 +87,7 @@ import { openAsk } from '../managers/questions.ts';
 import type { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { MessageReceipts } from './message-receipts.ts';
+import type { createReviewApproval } from './review-approval.ts';
 import type { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
@@ -105,6 +109,7 @@ export interface GoalsRoutesDeps {
   withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
   reviewReceipts?: ReturnType<typeof createReviewPublishReceipts>;
   isManagerAgent?: (c: Context) => boolean;
+  reviewApproval?: ReturnType<typeof createReviewApproval>;
   /** Notify manager scheduler/UI after a manager's jobs were paused or resumed. */
   onManagerJobsChanged?: (managerId: string) => void;
   /** Wake the workspace manager with the goal as context and stream its reply into the goal's thread. */
@@ -981,11 +986,12 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (pending && !page.messages.some((message) => message.id === pending.id)) page.messages.unshift(pending);
         const messages = await Promise.all(page.messages.map(async (row) => {
           const message = read.get(row.id) ?? row;
-          if (message.kind !== 'assistant' || message.reviewPublishReceipt?.status !== 'posting' || !deps.reviewReceipts) return message;
+          if (message.kind !== 'assistant' || !message.reviewPublishReceipt || !deps.reviewReceipts) return message;
           const refreshed = await deps.reviewReceipts.refresh({ managerId: id, goalId, messageId: message.id });
-          return 'message' in refreshed ? refreshed.message : message;
+          return 'message' in refreshed ? refreshed.message : message.reviewPublishReceipt.workspace ? undefined : message;
         }));
-        return c.json({ ...page, messages: await deps.withStoredDrafts?.(id, messages) ?? messages });
+        const visible = messages.filter((message) => message !== undefined);
+        return c.json({ ...page, messages: await deps.withStoredDrafts?.(id, visible) ?? visible });
       },
     )
     .post(
@@ -994,13 +1000,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(goalReviewReceiptInputSchema),
       async (c) => {
         const { id, goalId, messageId } = c.req.valid('param');
-        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
-          return c.json({ error: 'Only the user can publish or retry a review.' }, 403);
+        const authorize = deps.reviewApproval?.authority(c);
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c) || !authorize) {
+          return c.json({ error: 'Open the review in the cockpit to approve it or check its status.' }, 403);
         }
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         if (!deps.reviewReceipts) return c.json({ error: 'Review publishing is unavailable.' }, 409);
-        const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, c.req.valid('json'));
+        const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, c.req.valid('json'), authorize);
         if ('error' in result) return c.json({ error: result.error }, result.status);
         const body: GoalReviewReceiptResponse = result;
         return c.json(body, 200);
@@ -1022,6 +1029,12 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           // A card answered elsewhere takes no second answer (#2179).
           const card = askId === undefined ? undefined : deps.goalsStore.message(id, goalId, askId);
           if (card?.kind === 'assistant' && card.ask && !openAsk(card)) return c.json({ error: 'question already closed' }, 409);
+          if (card?.kind === 'assistant' && card.ask && reviewPublishChoice(text)) {
+            const [decorated] = await deps.withStoredDrafts?.(id, [card]) ?? [card];
+            if (reviewChoiceNeedsChat(text, decorated?.kind === 'assistant' ? decorated.ask?.preview : undefined)) {
+              return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+            }
+          }
           const attachments = images?.length ? deps.readAttachments?.(images) ?? 'this cezar cannot take attachments in a goal chat' : [];
           if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
           if (deps.sendGoalMessage) {

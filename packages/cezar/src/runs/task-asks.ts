@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 
 import { questionCardPartlyReasked, questionCardReplaces, questionCardSharedHeaders, TASK_ASKS_MAX, type QuestionClosed, type QuestionPreview, type TaskAskRecord } from '@open-mercato/cezar-contract';
 
@@ -167,6 +168,25 @@ export function redactPreview(preview: QuestionPreview, redact: (text: string) =
   };
 }
 
+/** Apply local changes by request ID, keeping other writers' asks and newer versions of the same ask. */
+export function mergeTaskAskRecords(
+  baseline: readonly TaskAskRecord[], local: readonly TaskAskRecord[], durable: readonly TaskAskRecord[],
+): TaskAskRecord[] {
+  const prior = new Map(baseline.map((ask) => [ask.requestId, ask]));
+  const mine = new Map(local.map((ask) => [ask.requestId, ask]));
+  const merged = new Map(durable.map((ask) => [ask.requestId, ask]));
+  const json = (ask: TaskAskRecord | undefined): unknown => ask && JSON.parse(JSON.stringify(ask));
+  for (const [id, before] of prior) {
+    if (!mine.has(id) && isDeepStrictEqual(json(merged.get(id)), before)) merged.delete(id);
+  }
+  for (const [id, ask] of mine) {
+    const before = prior.get(id);
+    if (isDeepStrictEqual(json(ask), before) || !isDeepStrictEqual(json(merged.get(id)), before)) continue;
+    merged.set(id, ask);
+  }
+  return [...merged.values()].sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt));
+}
+
 /** A closed ask keeps no drafts: nobody can act on them, and runs.json stays small. */
 export function withoutPreview(ask: TaskAskRecord): TaskAskRecord {
   if (!ask.preview) return ask;
@@ -189,3 +209,5 @@ export function taskAskPreview(
 }
 
 const httpUrl = (url: string | undefined): string | undefined => (url && /^https?:\/\/\S+$/.test(url) ? url : undefined);
+
+export { reviewAskIsSuccessor } from '@open-mercato/cezar-contract';

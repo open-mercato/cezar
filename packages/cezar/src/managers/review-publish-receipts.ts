@@ -2,37 +2,54 @@ import { randomUUID } from 'node:crypto';
 import {
   parseQuestionKey,
   githubReviewPrRef,
+  hasReviewDraftBody,
+  type QuestionPreview,
   parseReviewThreadSelection,
   previewItemIds,
   reviewPublishChoice,
+  reviewPublishReceiptSchema,
   type GoalReviewReceiptInput,
   type ManagerMessage,
   type QuestionItem,
   type ReviewPublishReceipt,
+  type ReviewPublishThreads,
   type ReviewThreadSelection,
 } from '@open-mercato/cezar-contract';
 import { parsePrUrl } from '../workflows/pr-checkout.ts';
+import type { QuestionResult } from '../questions/types.ts';
+import { taskDraftReference } from '../runs/task-drafts.ts';
 import { openAsk } from './questions.ts';
 
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
 type Attempt = Exclude<ReviewPublishReceipt, { status: 'discarded' }>;
-type Scope = { managerId: string; goalId: string; messageId: string };
+type SettledReview = Extract<ReviewPublishReceipt, { status: 'posted' | 'discarded' }>;
+export type ReviewReceiptScope = { managerId: string; goalId?: string; messageId: string };
+type Scope = ReviewReceiptScope;
 type Refusal = { error: string; status: 404 | 409 };
 type Reply = { message: ManagerMessage } | Refusal;
 type Evidence = { text?: string; error?: string };
+export type ReviewPostingOutcome = { reviewUrl: string; submittedAt?: string; threads?: ReviewPublishThreads } | { error: string; retryable: boolean; forgeReviewId?: number };
+export type ApprovedReview = { receipt: Attempt; answer: string; preview: QuestionPreview };
+/** Approves just this saved draft and answer. A string is a refusal shown on the receipt. */
+export type AuthorizeReview = (approved: ApprovedReview) => Promise<string | undefined>;
 
 export interface ReviewPublishDeps {
-  goalMessage(scope: Scope): ManagerMessage | undefined;
+  goalMessage(scope: Scope & { goalId: string }): ManagerMessage | undefined;
   workspaceMessage(scope: Scope): ManagerMessage | undefined;
+  workspaceGoalMatches?(scope: Scope & { goalId: string }, message: Assistant): Promise<boolean>;
   decorate(managerId: string, message: Assistant): Promise<Assistant>;
   taskQuestions(managerId: string): Promise<QuestionItem[]>;
-  nextSeq(scope: Scope): number;
+  confirmSuccessor?(scope: Scope, report: string, linked: string, picked: string, linkedAt: string): Promise<boolean>;
+  nextSeq(scope: Scope & { goalId: string }): number;
   persist(scope: Scope, message: Assistant): ManagerMessage;
   closeWorkspace(scope: Scope): void;
-  closeTask(key: string): Promise<unknown>;
-  deliver(scope: Scope, receipt: Attempt, answer: string, instructions: string): Promise<{ refused: string } | undefined>;
-  evidence(scope: Scope, receipt: Attempt): Promise<Evidence>;
-  verify(receipt: Attempt, url: string): Promise<string | undefined>;
+  closeTask(key: string): Promise<QuestionResult>;
+  pin?(scope: Scope, report: string, prNumber: number, prUrl?: string): Promise<{ prUrl: string; headSha: string } | { error: string }>;
+  publish?(scope: Scope, approved: ApprovedReview, exactApproval: () => boolean): Promise<ReviewPostingOutcome>;
+  reconcile?(scope: Scope, receipt: Attempt): Promise<ReviewPostingOutcome | undefined>;
+  deliver?(scope: Scope, receipt: Attempt, answer: string, instructions: string): Promise<{ refused: string } | undefined>;
+  evidence?(scope: Scope, receipt: Attempt): Promise<Evidence>;
+  verify?(receipt: Attempt, url: string): Promise<string | undefined>;
   validateThreadTarget?(selection: ReviewThreadSelection): Promise<boolean>;
   now?: () => number;
 }
@@ -57,6 +74,14 @@ function taskRefMatches(ask: NonNullable<Assistant['ask']>, item: QuestionItem) 
   return ask.questions.some((question) => [question.question, question.header].some((text) => text.includes(`[[task:${ref}]]`)));
 }
 
+function exactDraft(a: QuestionPreview, b: QuestionPreview) {
+  const identity = (preview: QuestionPreview) => JSON.stringify([
+    preview.report ?? null, preview.reviewHeadSha?.toLowerCase() ?? null, githubReviewPrRef(preview.prUrl)?.url.toLowerCase() ?? null, preview.body ?? null,
+    previewItemIds(preview), preview.items?.map(({ file, line, side, body }) => [file, line, side, body]) ?? [],
+  ]);
+  return identity(a) === identity(b);
+}
+
 function receiptOf(message: ManagerMessage | undefined) {
   return message?.kind === 'assistant' && message.reviewPublishReceipt ? message as Assistant & { reviewPublishReceipt: ReviewPublishReceipt } : undefined;
 }
@@ -65,30 +90,78 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
   const now = deps.now ?? Date.now;
   const active = new Map<string, Promise<Reply>>();
   const checks = new Map<string, Promise<Reply>>();
-  const scopeKey = ({ managerId, goalId, messageId }: Scope) => JSON.stringify([managerId, goalId, messageId]);
+  const posting = new Map<string, Promise<void>>();
+  const settlements = new Map<string, Promise<Reply>>();
+  const stored = (scope: Scope) => {
+    const goal = scope.goalId ? deps.goalMessage({ ...scope, goalId: scope.goalId }) : undefined;
+    const workspace = deps.workspaceMessage(scope);
+    if (goal?.kind === 'assistant' && goal.reviewPublishReceipt?.workspace && receiptOf(workspace)) {
+      return { ...workspace, seq: goal.seq } as ManagerMessage;
+    }
+    return goal ?? workspace;
+  };
+  async function belongsToGoal(scope: Scope): Promise<boolean> {
+    if (!scope.goalId) return true;
+    const goal = deps.goalMessage({ ...scope, goalId: scope.goalId });
+    if (goal && (goal.kind !== 'assistant' || !goal.reviewPublishReceipt?.workspace)) return true;
+    const original = deps.workspaceMessage(scope);
+    return original?.kind === 'assistant'
+      && (await deps.workspaceGoalMatches?.({ ...scope, goalId: scope.goalId }, original)) === true;
+  }
+  // A workspace card may be open simultaneously in its own transcript and a goal.
+  const scopeKey = ({ managerId, messageId }: Scope) => JSON.stringify([managerId, messageId]);
 
   function update(scope: Scope, attemptId: string, change: (receipt: Attempt) => ReviewPublishReceipt): Reply {
-    const current = receiptOf(deps.goalMessage(scope));
+    const current = receiptOf(stored(scope));
     const receipt = current?.reviewPublishReceipt;
     if (!current || !receipt) return { error: 'Review receipt not found.', status: 404 };
-    if (receipt.status === 'discarded' || receipt.status === 'posted' || receipt.attemptId !== attemptId) return { message: current };
-    return { message: deps.persist(scope, { ...current, reviewPublishReceipt: change(receipt) }) };
+    if (receipt.status === 'discarded' || receipt.attemptId !== attemptId) return { message: current };
+    const changed = change(receipt);
+    return { message: changed === receipt ? current : deps.persist(scope, { ...current, reviewPublishReceipt: changed }) };
   }
 
-  async function deliver(scope: Scope, receipt: Attempt, answer: string): Promise<Reply> {
-    // The goals store scrubs registered secrets. If that changed the approval, a retry would
-    // otherwise submit an answer different from the one the user approved.
-    if (receiptOf(deps.goalMessage(scope))?.askAnswer !== answer) {
+  async function deliver(scope: Scope, receipt: Attempt, answer: string, expectedPreview?: QuestionPreview, authorize?: AuthorizeReview): Promise<Reply> {
+    // Both stores redact secrets. If persistence changed the approved draft or answer, it cannot
+    // be used for a publish or retry.
+    const current = receiptOf(stored(scope));
+    const preview = current?.ask?.preview;
+    if (current?.askAnswer !== answer || (expectedPreview && (!preview || !exactDraft(expectedPreview, preview)))) {
       return update(scope, receipt.attemptId, () => ({
-        ...receipt, status: 'failed', error: 'The exact approved answer could not be stored.', retryable: false,
+        ...receipt, status: 'failed', error: 'The exact approved review could not be stored.', retryable: false,
       }));
     }
+    if (deps.publish && current && preview) {
+      const publish = deps.publish;
+      const approved = { receipt, answer, preview };
+      const receiptIdentity = JSON.stringify(reviewPublishReceiptSchema.parse(receipt));
+      const askClosure = JSON.stringify(current.askClosed);
+      const exactApproval = () => {
+        const saved = receiptOf(stored(scope));
+        const active = saved?.reviewPublishReceipt;
+        return active?.status === 'posting' && JSON.stringify(reviewPublishReceiptSchema.parse(active)) === receiptIdentity
+          && JSON.stringify(saved?.askClosed) === askClosure && saved?.askAnswer === answer && !!saved.ask?.preview && exactDraft(saved.ask.preview, preview);
+      };
+      const attempt = Promise.resolve().then(async () => {
+        if (!exactApproval()) return { error: 'The exact review approval is no longer active.', retryable: false };
+        if (!authorize) return { error: 'The exact review requires user approval in the cockpit.', retryable: true };
+        const refusal = await authorize(approved);
+        if (refusal) return { error: refusal, retryable: true };
+        if (!exactApproval()) return { error: 'The exact review approval is no longer active.', retryable: false };
+        return publish(scope, approved, exactApproval);
+      })
+        .then(async (outcome) => { await applyOutcome(scope, receipt, outcome); })
+        .catch(async () => { await applyOutcome(scope, receipt, { error: UNCERTAIN, retryable: false }); })
+        .finally(() => { posting.delete(receipt.attemptId); });
+      posting.set(receipt.attemptId, attempt);
+      return { message: current };
+    }
     try {
+      if (!deps.deliver) throw new Error('Review posting unavailable');
       const result = await deps.deliver(scope, receipt, answer, reviewResultInstruction(receipt.attemptId));
       if (result) {
         return update(scope, receipt.attemptId, () => ({ ...receipt, status: 'failed', error: result.refused.slice(0, 600), retryable: true }));
       }
-      const current = deps.goalMessage(scope);
+      const current = stored(scope);
       if (current) return { message: current };
       return { error: 'Review receipt not found.', status: 404 };
     } catch {
@@ -96,29 +169,121 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     }
   }
 
-  async function submit(scope: Scope, input: Extract<GoalReviewReceiptInput, { operation: 'submit' }>): Promise<Reply> {
-    const { answer, taskQuestionKey } = input;
-    const goalMessage = deps.goalMessage(scope);
-    const workspace = !goalMessage;
+  function settleLinkedAsk(scope: Scope, receipt: SettledReview): Promise<Reply> {
+    const { attemptId } = receipt;
+    if (!attemptId) return Promise.resolve({ error: 'Review receipt not found.', status: 404 });
+    const pending = settlements.get(attemptId);
+    if (pending) return pending;
+    const settlement = Promise.resolve().then(async () => {
+      const current = receiptOf(stored(scope));
+      const saved = current?.reviewPublishReceipt;
+      if (!current || saved?.status !== receipt.status || saved.attemptId !== attemptId) {
+        return current ? { message: current } : { error: 'Review receipt not found.', status: 404 as const };
+      }
+      const key = saved.taskQuestionKey;
+      const task = key ? parseQuestionKey(key) : undefined;
+      if (!key || saved.taskQuestionSettled || task?.kind !== 'task' || `${task.projectId}/${task.runId}` !== saved.report) {
+        return { message: current };
+      }
+      const result = await deps.closeTask(key).catch(() => undefined);
+      const latest = receiptOf(stored(scope));
+      if (!latest) return { error: 'Review receipt not found.', status: 404 as const };
+      const recorded = latest.reviewPublishReceipt;
+      if (recorded.status !== saved.status || recorded.attemptId !== attemptId || recorded.taskQuestionKey !== key
+        || !result?.ok || result.item.key !== key || !result.item.closed) return { message: latest };
+      return { message: deps.persist(scope, { ...latest, reviewPublishReceipt: { ...recorded, taskQuestionSettled: true } }) };
+    }).finally(() => settlements.delete(attemptId));
+    settlements.set(attemptId, settlement);
+    return settlement;
+  }
+
+  async function applyOutcome(scope: Scope, receipt: Attempt, outcome: ReviewPostingOutcome): Promise<Reply> {
+    const result = update(scope, receipt.attemptId, (current) => {
+      if (current.status === 'posted') {
+        if (!('reviewUrl' in outcome) || outcome.reviewUrl !== current.reviewUrl) return current;
+        const resolved = [...new Set([...(current.threads?.resolved ?? []), ...(outcome.threads?.resolved ?? [])])];
+        const changed = {
+          ...current,
+          ...(outcome.submittedAt ? { submittedAt: outcome.submittedAt } : {}),
+          ...(outcome.threads ? { threads: { resolved, unconfirmed: outcome.threads.unconfirmed.filter((id) => !resolved.includes(id)) } } : {}),
+        };
+        return JSON.stringify(changed) === JSON.stringify(current) ? current : changed;
+      }
+      const { error: _error, retryable: _retryable, forgeReviewId: _reviewId, ...prior } = {
+        error: undefined, retryable: undefined, forgeReviewId: undefined, ...current,
+      };
+      return 'reviewUrl' in outcome
+        ? { ...prior, status: 'posted', reviewUrl: outcome.reviewUrl,
+            ...(outcome.submittedAt ? { submittedAt: outcome.submittedAt } : {}),
+            ...(outcome.threads ? { threads: outcome.threads } : {}) }
+        : { ...prior, status: 'failed', error: outcome.error.slice(0, 600), retryable: outcome.retryable, ...(outcome.forgeReviewId ? { forgeReviewId: outcome.forgeReviewId } : {}) };
+    });
+    const saved = 'message' in result ? receiptOf(result.message)?.reviewPublishReceipt : undefined;
+    return saved?.status === 'posted' && saved.attemptId === receipt.attemptId && saved.taskQuestionKey && !saved.taskQuestionSettled
+      ? settleLinkedAsk(scope, saved) : result;
+  }
+
+  async function submit(scope: Scope, input: Extract<GoalReviewReceiptInput, { operation: 'submit' }>, authorize?: AuthorizeReview): Promise<Reply> {
+    const { answer, taskQuestionKey, draftMessageId } = input;
+    const goalMessage = scope.goalId ? deps.goalMessage({ ...scope, goalId: scope.goalId }) : undefined;
+    const workspace = !goalMessage || (goalMessage.kind === 'assistant' && goalMessage.reviewPublishReceipt?.workspace === true);
     const source = goalMessage ?? deps.workspaceMessage(scope);
     if (!source || source.kind !== 'assistant' || !source.ask) return { error: 'Review question not found.', status: 404 };
     const choice = reviewPublishChoice(answer);
     if (!choice) return { error: 'Use the review card’s post or discard controls.', status: 409 };
     const decorated = await deps.decorate(scope.managerId, source);
     const ask = decorated.ask ?? source.ask;
-    const linked = ask.about?.find((ref) => 'task' in ref && ref.ask);
-    const candidate = taskQuestionKey || linked ? (await deps.taskQuestions(scope.managerId)).find((item) => {
-      if (item.closed || !taskRefMatches(ask, item)) return false;
-      if (taskQuestionKey) return item.key === taskQuestionKey;
-      const key = parseQuestionKey(item.key);
-      return linked && 'task' in linked && key?.kind === 'task' && linked.task === `${key.projectId}/${key.runId}`
-        && (linked.ask === item.cardId || linked.ask === key.requestId);
-    }) : undefined;
-    if ((taskQuestionKey || linked) && !candidate && choice.action !== 'discard') {
-      return { error: 'The task’s review draft was replaced or closed.', status: 409 };
+    const linkedRefs = (ask.about ?? []).flatMap((ref) => 'task' in ref && ref.ask ? [{ task: ref.task, ask: ref.ask }] : []);
+    if (new Set(linkedRefs.map(({ task, ask }) => JSON.stringify([task, ask]))).size > 1) {
+      return { error: 'The card names conflicting task questions.', status: 409 };
     }
-    const preview = taskQuestionKey ? candidate?.preview : ask.preview ?? candidate?.preview;
+    const linked = linkedRefs[0];
+    const matchesLinked = (item: QuestionItem) => {
+      const key = parseQuestionKey(item.key);
+      return linked && key?.kind === 'task' && linked.task === `${key.projectId}/${key.runId}`
+        && (linked.ask === item.cardId || linked.ask === key.requestId);
+    };
+    if (taskQuestionKey && (draftMessageId || parseQuestionKey(taskQuestionKey)?.kind !== 'task')) {
+      return { error: 'The submitted review source is not a task question.', status: 409 };
+    }
+    const candidates = taskQuestionKey || linked ? (await deps.taskQuestions(scope.managerId)).filter((item) =>
+      !item.closed && taskRefMatches(ask, item) && (!taskQuestionKey || item.key === taskQuestionKey),
+    ) : [];
+    const linkedCandidates = linked ? (await Promise.all(candidates.map(async (item) =>
+      (deps.confirmSuccessor ? await deps.confirmSuccessor(scope, linked.task, linked.ask, item.key, source.at) : matchesLinked(item))
+        ? item : undefined,
+    ))).filter((item) => item !== undefined) : candidates;
+    const candidate = linkedCandidates.length === 1 ? linkedCandidates[0] : undefined;
+    if (!candidate && (taskQuestionKey || linked)) {
+      return candidates.length && linked
+        ? { error: 'The selected task question is not the linked review or its confirmed replacement.', status: 409 }
+        : { error: 'The task’s review draft was replaced or closed.', status: 409 };
+    }
+    const donorScope = draftMessageId ? { managerId: scope.managerId, messageId: draftMessageId } : undefined;
+    const donor = donorScope && deps.workspaceMessage(donorScope);
+    let borrowed: QuestionPreview | undefined;
+    if (donorScope) {
+      // Only a blind goal card can borrow an open workspace ask. Its task is already known
+      // server-side. The client supplies a message reference and the bytes it saw as evidence.
+      const draftTask = taskDraftReference(source.ask);
+      if (!scope.goalId || !draftTask || input.replaceAttemptId || !donor || !openAsk(donor) || donor.streaming) {
+        return { error: 'The workspace review draft is no longer available.', status: 409 };
+      }
+      borrowed = (await deps.decorate(scope.managerId, donor)).ask?.preview;
+      const report = `${draftTask.projectId}/${draftTask.runId}`;
+      if (borrowed?.report !== report || !borrowed.prUrl || !borrowed.reviewHeadSha) {
+        return { error: 'The workspace review draft could not be verified against this task.', status: 409 };
+      }
+      if (linked && (!candidate?.preview || !exactDraft(candidate.preview, borrowed))) {
+        return { error: 'The workspace draft does not match the linked task question.', status: 409 };
+      }
+    }
+    const rawPreview = borrowed ?? (!input.replaceAttemptId && taskQuestionKey && candidate ? candidate.preview : ask.preview ?? candidate?.preview);
+    const preview = rawPreview?.kind === undefined && rawPreview?.recommendation?.state ? { ...rawPreview, kind: 'review' as const } : rawPreview;
     if (preview?.kind !== 'review') return { error: 'The review draft is no longer available.', status: 409 };
+    if (deps.publish && choice.action !== 'discard' && (!input.preview || !exactDraft(input.preview, preview))) {
+      return { error: 'The review drafts changed. Open the latest card to approve them.', status: 409 };
+    }
     // A linked question may only receive the approved selection for the draft actually displayed.
     if (choice.action !== 'discard' && !taskQuestionKey && candidate?.preview && ask.preview
       && (candidate.preview.body !== preview.body || JSON.stringify(candidate.preview.items) !== JSON.stringify(preview.items))) {
@@ -127,26 +292,45 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const threads = choice.action === 'discard' ? undefined : parseReviewThreadSelection(answer);
     if (threads === null) return { error: 'The selected review thread IDs are invalid.', status: 409 };
     const verifiedThreadTarget = threads ? await deps.validateThreadTarget?.(threads) : undefined;
-    const latestGoal = deps.goalMessage(scope);
-    const existing = receiptOf(latestGoal);
-    if (existing) return existing.askAnswer === answer ? { message: existing } : QUESTION_CLOSED;
-    const latest = latestGoal ?? deps.workspaceMessage(scope);
+    const latest = stored(scope);
+    const existing = receiptOf(latest);
+    const prior = existing?.reviewPublishReceipt;
+    const editing = prior?.status === 'failed' && prior.retryable && prior.attemptId === input.replaceAttemptId ? prior : undefined;
+    if (input.replaceAttemptId && !editing) return QUESTION_CLOSED;
+    if (existing && !editing) return existing.askAnswer === answer ? { message: existing } : QUESTION_CLOSED;
     // A held relay may already have expired when its replacement task question was shown.
     const held = taskQuestionKey && latest?.kind === 'assistant'
       && (latest.askClosed?.reason === 'replaced' || latest.askClosed?.reason === 'expired');
-    if (!latest || latest.id !== source.id || latest.kind !== 'assistant' || (!openAsk(latest) && !held)) return QUESTION_CLOSED;
+    const recovered = source.askClosed !== undefined && decorated.askClosed === undefined && preview.report !== undefined;
+    if (!latest || latest.id !== source.id || latest.kind !== 'assistant' || (!openAsk(latest) && !held && !editing && !recovered)) return QUESTION_CLOSED;
+    if (recovered && JSON.stringify(latest) !== JSON.stringify(source)) return QUESTION_CLOSED;
 
     const subjects = (candidate?.questions ?? ask.questions).map((question) => question.question).join('\n');
     const pr = parsePrUrl(preview.prUrl ?? candidate?.preview?.prUrl ?? subjects);
     const aboutPr = [...(candidate?.about ?? []), ...(ask.about ?? [])].find((ref) => 'pr' in ref);
     const mentioned = subjects.match(/\[\[pr:[^\]\s]+\/(\d+)\]\]|\bPR\s+#?(\d+)\b/i);
     const prNumber = pr?.number ?? aboutPr?.pr ?? (mentioned ? Number(mentioned[1] ?? mentioned[2]) : undefined);
-    const saved = { ...latest, ...(workspace ? { seq: deps.nextSeq(scope) } : {}), askAnswer: answer };
+    const saved = {
+      ...latest,
+      ...(workspace && scope.goalId && !goalMessage ? { seq: deps.nextSeq({ ...scope, goalId: scope.goalId }) } : {}),
+      ask: { ...ask, preview },
+      askAnswer: answer,
+    };
     if (choice.action === 'discard') {
-      const message = deps.persist(scope, { ...saved, reviewPublishReceipt: { status: 'discarded', ...(prNumber ? { prNumber } : {}) } });
-      if (workspace) deps.closeWorkspace(scope);
-      if (candidate) await deps.closeTask(candidate.key).catch(() => undefined);
-      return { message };
+      if (workspace && !(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
+      const task = candidate?.source.kind === 'task' ? candidate.source : undefined;
+      const receipt = {
+        status: 'discarded' as const,
+        ...(prNumber ? { prNumber } : {}),
+        ...(pr ? { prUrl: pr.url } : {}),
+        ...(workspace ? { workspace: true as const } : {}),
+        ...(candidate && task ? {
+          report: `${task.projectId}/${task.runId}`, taskQuestionKey: candidate.key, attemptId: randomUUID(),
+        } : {}),
+      };
+      const message = deps.persist(scope, { ...saved, reviewPublishReceipt: receipt });
+      if (workspace && !deps.publish) deps.closeWorkspace(scope);
+      return receipt.taskQuestionKey ? settleLinkedAsk(scope, receipt) : { message };
     }
 
     const ids = previewItemIds(preview);
@@ -166,49 +350,100 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     }
     const receiptPr = prNumber ?? threadPr?.number;
     if (!receiptPr) return { error: 'The review draft does not identify a pull request.', status: 409 };
+    const candidateRef = candidate?.source.kind === 'task' ? `${candidate.source.projectId}/${candidate.source.runId}` : undefined;
+    const refs = new Set([
+      preview.report, candidateRef,
+      ...(ask.about ?? []).flatMap((ref) => 'task' in ref ? [ref.task] : []),
+      ...[...subjects.matchAll(/\[\[task:([^/\]\s]+\/[^/\]\s]+)\]\]/g)].map((match) => match[1]),
+    ].filter((ref): ref is string => ref !== undefined));
+    if (refs.size > 1 || (deps.publish && refs.size === 0)) {
+      return { error: 'The exact review task could not be identified. Open its latest draft to approve it.', status: 409 };
+    }
+    const report = [...refs][0];
+    const declaredPrs = [...(candidate?.about ?? []), ...(ask.about ?? [])].flatMap((ref) => 'pr' in ref ? [ref.pr] : []);
+    const prMarkers = [...subjects.matchAll(/\[\[pr:([^/\]\s]+)\/(\d+)\]\]/g)];
+    const projectId = report?.split('/')[0];
+    if (declaredPrs.some((number) => number !== receiptPr)
+      || prMarkers.some(([, project, number]) => Number(number) !== receiptPr || (projectId && project !== projectId))) {
+      return { error: 'The review draft names conflicting pull requests.', status: 409 };
+    }
+    const proposedUrl = pr?.url ?? threadPr?.url;
+    const pinned = report ? await deps.pin?.(scope, report, receiptPr, proposedUrl) : undefined;
+    if (pinned && 'error' in pinned) return { error: pinned.error, status: 409 };
+    if (pinned && preview.reviewHeadSha?.toLowerCase() !== pinned.headSha.toLowerCase()) {
+      return { error: 'The reviewed commit changed or was missing. Open the latest review card to approve it.', status: 409 };
+    }
+    if (editing && pinned && pinned.headSha !== editing.headSha) return QUESTION_CLOSED;
+    if (deps.pin && JSON.stringify(stored(scope)) !== JSON.stringify(latest)) return QUESTION_CLOSED;
+    if (donorScope && JSON.stringify(deps.workspaceMessage(donorScope)) !== JSON.stringify(donor)) {
+      return { error: 'The workspace review draft changed. Open the latest card to approve it.', status: 409 };
+    }
+    if (workspace && !(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
+    const questionKey = editing?.taskQuestionKey ?? candidate?.key;
     const receipt = {
       status: 'posting' as const,
       action: choice.action,
       prNumber: receiptPr,
-      ...(pr ? { prUrl: pr.url } : threadPr ? { prUrl: threadPr.url } : {}),
+      ...(pinned ?? (proposedUrl ? { prUrl: proposedUrl } : {})),
       commentCount: kept.size,
+      includesBody: choice.selection.body !== 'skip' && hasReviewDraftBody(preview),
+      ...(report ? { report } : {}),
       attemptId: randomUUID(),
       startedAt: new Date(now()).toISOString(),
-      ...(candidate ? { taskQuestionKey: candidate.key } : {}),
+      ...(questionKey ? { taskQuestionKey: questionKey } : {}),
       ...(workspace ? { workspace: true as const } : {}),
     };
     deps.persist(scope, { ...saved, reviewPublishReceipt: receipt });
-    if (workspace) deps.closeWorkspace(scope);
-    return deliver(scope, receipt, answer);
+    if (workspace && !deps.publish) deps.closeWorkspace(scope);
+    return deliver(scope, receipt, answer, preview, authorize);
   }
 
-  async function manage(scope: Scope, input: GoalReviewReceiptInput): Promise<Reply> {
-    const existing = receiptOf(deps.goalMessage(scope));
+  async function manage(scope: Scope, input: GoalReviewReceiptInput, authorize?: AuthorizeReview): Promise<Reply> {
+    if (!(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
+    const existing = receiptOf(stored(scope));
     if (input.operation === 'submit') {
-      if (existing) return existing.askAnswer === input.answer ? { message: existing } : QUESTION_CLOSED;
-      return submit(scope, input);
+      if (existing && input.replaceAttemptId === undefined) return existing.askAnswer === input.answer ? { message: existing } : QUESTION_CLOSED;
+      return submit(scope, input, authorize);
     }
     if (!existing) return { error: 'Review receipt not found.', status: 404 };
     const receipt = existing.reviewPublishReceipt;
-    if (receipt.status === 'discarded' || receipt.attemptId !== input.attemptId) return { message: existing };
-    if (input.operation === 'check') return refresh(scope);
+    if (input.operation === 'next') return { message: deps.persist(scope, { ...existing, reviewPublishAdvanced: true }) };
+    if (receipt.attemptId !== input.attemptId) return { message: existing };
+    if (input.operation === 'check') return refresh(scope, true);
     if (receipt.status !== 'failed' || !receipt.retryable || existing.askAnswer === undefined) return { message: existing };
-    const { error: _error, retryable: _retryable, ...prior } = receipt;
+    const { error: _error, retryable: _retryable, forgeReviewId: _reviewId, ...prior } = receipt;
     const posting = { ...prior, status: 'posting' as const, attemptId: randomUUID(), startedAt: new Date(now()).toISOString() };
     deps.persist(scope, { ...existing, reviewPublishReceipt: posting });
-    return deliver(scope, posting, existing.askAnswer);
+    return deliver(scope, posting, existing.askAnswer, existing.ask?.preview, authorize);
   }
 
-  async function check(scope: Scope): Promise<Reply> {
-    const existing = receiptOf(deps.goalMessage(scope));
+  async function check(scope: Scope, explicitly: boolean): Promise<Reply> {
+    const existing = receiptOf(stored(scope));
     if (!existing) return { error: 'Review receipt not found.', status: 404 };
     const receipt = existing.reviewPublishReceipt;
-    if (receipt.status === 'discarded' || receipt.status === 'posted' || (receipt.status === 'failed' && receipt.retryable)) return { message: existing };
+    if (receipt.status === 'discarded') {
+      return receipt.attemptId && receipt.taskQuestionKey && !receipt.taskQuestionSettled
+        ? settleLinkedAsk(scope, receipt) : { message: existing };
+    }
+    if (receipt.status === 'failed' && receipt.retryable) return { message: existing };
+    if (receipt.status === 'posted' && (!explicitly || (!receipt.threads?.unconfirmed.length && receipt.submittedAt))) {
+      return receipt.taskQuestionKey && !receipt.taskQuestionSettled ? settleLinkedAsk(scope, receipt) : { message: existing };
+    }
 
-    const { text, error } = await deps.evidence(scope, receipt).catch(() => ({}) as Evidence);
+    if (receipt.status === 'posting' && posting.has(receipt.attemptId)) return { message: existing };
+    if (deps.publish) {
+      const outcome = await deps.reconcile?.(scope, receipt).catch(() => undefined);
+      if (outcome) return applyOutcome(scope, receipt, outcome);
+      if (receipt.status === 'posted') return receipt.taskQuestionKey && !receipt.taskQuestionSettled
+        ? settleLinkedAsk(scope, receipt) : { message: existing };
+      if (receipt.status === 'failed') return { message: existing };
+      return now() - Date.parse(receipt.startedAt) < RESULT_LIMIT_MS ? { message: existing }
+        : applyOutcome(scope, receipt, { error: UNCERTAIN, retryable: false });
+    }
+    const { text, error } = await deps.evidence?.(scope, receipt).catch(() => ({}) as Evidence) ?? {};
     const result = text?.match(new RegExp(`^CEZ:REVIEW-RESULT ${receipt.attemptId} (https://[^\\s]+)$`, 'm'))?.[1];
     if (result) {
-      const verified = await deps.verify(receipt, result).catch(() => undefined);
+      const verified = await deps.verify?.(receipt, result).catch(() => undefined);
       if (verified) {
         const { error: _error, retryable: _retryable, ...prior } = { error: undefined, retryable: undefined, ...receipt };
         return update(scope, receipt.attemptId, () => ({ ...prior, status: 'posted', reviewUrl: verified }));
@@ -220,28 +455,29 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     return update(scope, receipt.attemptId, () => ({ ...receipt, status: 'failed', error: failure.slice(0, 600), retryable: false }));
   }
 
-  function refresh(scope: Scope): Promise<Reply> {
-    const key = scopeKey(scope);
+  async function refresh(scope: Scope, explicitly = false): Promise<Reply> {
+    if (!(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
+    const key = JSON.stringify([scope.managerId, scope.goalId, scope.messageId, explicitly]);
     const previous = checks.get(key);
     if (previous) return previous;
-    const pending = active.get(key);
+    const pending = active.get(scopeKey(scope));
     if (pending) {
-      const current = receiptOf(deps.goalMessage(scope));
+      const current = receiptOf(stored(scope));
       return current ? Promise.resolve({ message: current }) : pending;
     }
-    const checking = check(scope).finally(() => checks.delete(key));
+    const checking = check(scope, explicitly).finally(() => checks.delete(key));
     checks.set(key, checking);
     return checking;
   }
 
   return {
-    mutate(scope: Scope, input: GoalReviewReceiptInput): Promise<Reply> {
-      if (input.operation === 'check') return manage(scope, input);
+    mutate(scope: Scope, input: GoalReviewReceiptInput, authorize?: AuthorizeReview): Promise<Reply> {
+      if (input.operation === 'check') return manage(scope, input, authorize);
       const key = scopeKey(scope);
       const previous = active.get(key);
       // A repeated request can observe a reserved receipt, but only its first caller delivers it.
-      if (previous) return previous.then(() => manage(scope, input));
-      const delivery = manage(scope, input).finally(() => active.delete(key));
+      if (previous) return previous.then(() => manage(scope, input, authorize));
+      const delivery = manage(scope, input, authorize).finally(() => active.delete(key));
       active.set(key, delivery);
       return delivery;
     },

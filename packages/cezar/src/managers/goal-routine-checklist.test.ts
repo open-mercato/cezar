@@ -116,7 +116,13 @@ describe('goal routine checklist', () => {
       expect(project([item], current, [receiptMessage(receipt)]).routine.items[0]?.state).not.toBe('done');
     }
     const posted = { ...publication, status: 'posted' } as const;
-    expect(project([item], current, [receiptMessage(posted)]).routine.items[0]).toMatchObject({ state: 'done', resultUrl: reviewUrl });
+    const legacy = project([item], current, [receiptMessage(posted)]).routine.items[0];
+    expect(legacy).toMatchObject({ state: 'done', resultUrl: reviewUrl });
+    expect(legacy?.doneAt).toBeUndefined();
+    const submittedAt = '2026-12-01T10:04:00.000Z';
+    expect(project([item], current, [receiptMessage({ ...posted, submittedAt })]).routine.items[0]).toMatchObject({
+      state: 'done', resultUrl: reviewUrl, doneAt: submittedAt,
+    });
     const again = { ...goal, taskRefs: [linked('review', rerun)] };
     expect(project([item], again, [receiptMessage(posted)]).routine.items[0]?.state).toBe('unconfirmed');
     const receiptSeenAfterDiscard = run('review', { prEnded: { number: 42, state: 'merged', at: rerun } });

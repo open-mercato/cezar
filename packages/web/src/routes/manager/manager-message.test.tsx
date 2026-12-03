@@ -491,7 +491,12 @@ describe('ManagerMessageRow', () => {
       vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
       fireEvent.click(screen.getByRole('button', { name: 'Comment with summary and 1 comment' }))
       await waitFor(() => expect(sent()).toHaveLength(1))
-      expect(JSON.parse(String((sent()[0]![1] as RequestInit).body)).text).toBe('466 POST: Post selected\nPost items: 1 · skip: 2 · state: comment · body: keep')
+      expect(String(sent()[0]![0])).toContain('/review-receipts/')
+      expect(JSON.parse(String((sent()[0]![1] as RequestInit).body))).toEqual({
+        operation: 'submit',
+        answer: '466 POST: Post selected\nPost items: 1 · skip: 2 · state: comment · body: keep',
+        preview: ask.preview,
+      })
     })
 
     it('resolves a bare #N against the only connected project, never a plain number', () => {

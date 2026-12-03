@@ -26,7 +26,7 @@ import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import type { AttachmentEntry, DecideGoalCompletionInput, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+import { reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { backLabel, goalPath, goalTaskPath, NEW_VIEW_HOME, type TaskFrom } from '../paths'
@@ -56,13 +56,12 @@ import { AllTasksView, GoalPanel, GoalScopeContext, GoalTaskListOriginContext, t
 import { GoalRoutines } from './goal-routines'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
-import { AskedLine, GoalReplyLine } from './goal-reply-line'
+import { AskedLine, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
 import { GoalChecklistSection } from './goal-checklist-section'
 import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask, useGoalTasks } from './goal-tasks'
 import { deriveWhatsLeftItems, GoalWhatsLeftControl } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
-import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 import { MemoryDialog } from '@/routes/manager/manager-memory'
 
@@ -142,9 +141,10 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
   const history = useDeferredValue(messages, EMPTY_GOAL_HISTORY)
   // A decision may come from the workspace chat (it names this goal's task or PR): it joins the stream by time.
   const stream = useMemo(() => {
-    const shown = new Set([...open, ...history.map((message) => message.id)])
-    return [...history.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
-  }, [history, decisions, merges, open])
+    const visibleHistory = history.filter((message) => message.kind !== 'assistant' || !message.reviewPublishReceipt?.workspace || reviewCardMatchesGoal(message, tasks))
+    const shown = new Set([...open, ...visibleHistory.map((message) => message.id)])
+    return [...visibleHistory.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
+  }, [history, decisions, merges, open, tasks])
   const pendingMerges = useMemo(() => visible ? merges.filter((merge) => merge.status === 'pending') : [], [merges, visible])
   useDismissStaleMerges(pendingMerges, decide)
   const wasVisible = useRef(false)
@@ -187,7 +187,7 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
             return (
               <div key={message.id} className="flex flex-col gap-2">
                 {said.text.trim() || said.commands.length ? <ManagerMessageRow message={said} origin={origin} onDecide={decide} /> : null}
-                <ReviewPublishReceiptLine id={message.id} managerId={manager.id} goalId={goal.id} receipt={message.reviewPublishReceipt} />
+                {message.id !== inReplyBox ? <GoalReviewReceipt decision={message} /> : null}
               </div>
             )
           }

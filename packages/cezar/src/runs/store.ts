@@ -1,4 +1,4 @@
-import { RUN_PR_REF_RANK, runPrEndedSchema, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
+import { RUN_PR_REF_RANK, isReviewPreview, reviewRunPrPin, runPrEndedSchema, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { EventEmitter } from 'node:events';
 import { runLifecycleSnapshot, type RunLifecycleObserver, type RunLifecycleSnapshot } from './lifecycle.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -35,7 +35,7 @@ import { track } from '../telemetry.ts';
 import { reportAgentError } from './agent-error-telemetry.ts';
 // Pure, dependency-free reference helpers — the same sanity bound the marker parser applies.
 import { MAX_REF } from './task-refs.ts';
-import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, redactPreview, withoutPreview } from './task-asks.ts';
+import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, mergeTaskAskRecords, redactPreview, withoutPreview } from './task-asks.ts';
 import { askClosedEvent } from '../core/ui-events.ts';
 // Type-only module (zod + nothing else), so this cannot cycle back into the store.
 import { workflowDefSchema } from '../workflows/types.ts';
@@ -689,6 +689,10 @@ export type RepoHandle = { owner: string; name: string };
  *  the worktree, so it never reaches autosave, Changes or a PR, and survives Discard. */
 export function artifactsDir(dataDir: string, runId: string): string {
   return join(dataDir, 'artifacts', runId);
+}
+
+export function reviewPublishDir(dataDir: string, runId: string): string {
+  return join(dataDir, 'runs', `${encodeURIComponent(runId)}.review-publish`);
 }
 
 /** Where an agent records the command that runs the tests related to its change, for the built-in
@@ -1996,6 +2000,8 @@ export class RunStore extends EventEmitter {
   recordTaskAsk(runId: string, ask: TaskAskRecord): TaskAskRecord[] {
     const run = this.runs.get(runId);
     if (!run) return [];
+    const head = reviewRunPrPin(run)?.headSha;
+    const reviewHeadSha = head && /^[a-f0-9]{40}$/i.test(head) && isReviewPreview(ask.preview) ? head : undefined;
     const redacted: TaskAskRecord = {
       ...ask,
       questions: ask.questions.map((question) => ({
@@ -2007,14 +2013,16 @@ export class RunStore extends EventEmitter {
           ...(option.description ? { description: this.redactText(option.description, runId) } : {}),
         })),
       })),
-      ...(ask.preview ? { preview: redactPreview(ask.preview, (text) => this.redactText(text, runId)) } : {}),
+      ...(ask.preview ? { preview: redactPreview({
+        ...ask.preview, ...(isReviewPreview(ask.preview) ? { reviewHeadSha } : {}),
+      }, (text) => this.redactText(text, runId)) } : {}),
     };
     const replaced = new Set(asksReplacedBy(run.asks, redacted).map((old) => old.requestId));
     const at = new Date().toISOString();
     const closed: TaskAskRecord[] = [];
     const asks = (run.asks ?? []).map((old) => {
       if (!replaced.has(old.requestId)) return old;
-      const next = { ...withoutPreview(old), closed: { reason: 'replaced' as const, at, replacedBy: ask.cardId ?? ask.requestId } };
+      const next = { ...withoutPreview(old), closed: { reason: 'replaced' as const, at, replacedBy: ask.cardId ?? ask.requestId, replacedByRequestId: ask.requestId } };
       closed.push(next);
       return next;
     });
@@ -2630,6 +2638,7 @@ export class RunStore extends EventEmitter {
         rmSync(join(this.dataDir, 'dispatch', tree), { recursive: true, force: true });
       }
       rmSync(this.eventsPath(id), { force: true });
+      rmSync(reviewPublishDir(this.dataDir, id), { recursive: true, force: true });
       rmSync(this.handoffPath(id), { force: true }); // spec 007: the journal goes with the task
       rmSync(this.imagesDir(id), { recursive: true, force: true }); // agent screenshots
       rmSync(artifactsDir(this.dataDir, id), { recursive: true, force: true });
@@ -2729,7 +2738,10 @@ export class RunStore extends EventEmitter {
       const combined = { ...disk } as unknown as Record<string, unknown>;
       for (const key of new Set([...Object.keys(baseline), ...Object.keys(local)])) {
         if (JSON.stringify(local[key]) === JSON.stringify(baseline[key])) continue;
-        if (key in local) combined[key] = local[key];
+        if (key === 'asks') {
+          const previous = (baseline.asks ?? []) as TaskAskRecord[];
+          combined.asks = mergeTaskAskRecords(previous, mine.asks ?? [], disk.asks ?? []);
+        } else if (key in local) combined[key] = local[key];
         else delete combined[key];
       }
       merged.set(mine.id, combined as RunRecord);

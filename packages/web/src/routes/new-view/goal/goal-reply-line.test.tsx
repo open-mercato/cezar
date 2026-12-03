@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   continueRun: vi.fn(async () => undefined),
   runs: [] as Array<{ projectId: string; id: string; status: string; lastActivityAt?: string }>,
   open: [] as unknown[],
+  closed: [] as unknown[],
   answer: vi.fn(async (key: string) => ({ key, closed: { reason: 'answered' } })),
 }))
 vi.mock('../pr-task-reuse', () => ({ continueExistingPrRun: api.continueRun }))
@@ -21,7 +22,7 @@ vi.mock('@/api/new-view-runs', async (load) => ({
 }))
 vi.mock('@/api/questions', async (load) => ({
   ...(await load<object>()),
-  useQuestions: () => ({ data: { open: api.open, closed: [], counts: { live: 0, older: 0 }, olderAfterDays: 7 } }),
+  useQuestions: () => ({ data: { open: api.open, closed: api.closed, counts: { live: 0, older: 0 }, olderAfterDays: 7 } }),
   answerQuestion: api.answer,
   settleQuestion: vi.fn(),
 }))
@@ -34,6 +35,7 @@ beforeEach(() => {
   localStorage.clear()
   api.runs = [{ projectId: 'p', id: 'r1', status: 'done', lastActivityAt: '2026-12-01T09:00:00.000Z' }]
   api.open = []
+  api.closed = []
   api.continueRun.mockClear()
   api.answer.mockClear()
 })
@@ -210,12 +212,15 @@ describe('resending and displaying drafts', () => {
     askedAt: new Date().toISOString(), older: false, questions: card.ask.questions,
     preview: { summary: 'Widget review draft', items: [{ file: 'widget.ts', line: 12, body: 'Handle an empty widget list.' }] },
   })
+  const originalDraft = () => ({
+    ...taskDrafts(), key: 'r:acme:widget-review:review', cardId: 'review', askedAt: card.at,
+  })
   const heldCard = (): Decision => ({ ...card, askClosed: { reason: 'replaced', at: new Date().toISOString() } })
   const current = (decision: Decision) => selectGoalDecisions([], [decision, other], [], 'card')[0]!
   const marker = 'cez:drafts-asked:publish-widget'
 
   it('Show drafts displays a known preview on the same card without sending or answering', async () => {
-    api.open = [taskDrafts()]
+    api.open = [originalDraft()]
     const { onAnswerAsk, onSkipAsk, onSend, view } = renderLine(current(card))
     expect(screen.queryByText('Widget review draft')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
@@ -239,7 +244,9 @@ describe('resending and displaying drafts', () => {
       rerender(current(held))
       expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
       expect(screen.getByText(/updates here when they arrive/)).toBeTruthy()
-      api.open = [taskDrafts()]
+      const replacement = taskDrafts()
+      api.closed = [{ ...originalDraft(), closed: { reason: 'replaced', at: replacement.askedAt, replacedByRequestId: 'replacement' } }]
+      api.open = [replacement]
       rerender(current(held))
       expect(await screen.findByText('Widget review draft')).toBeTruthy()
       expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)

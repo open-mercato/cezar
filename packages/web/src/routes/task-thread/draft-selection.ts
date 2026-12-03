@@ -1,4 +1,4 @@
-import { formatPreviewKept, githubReviewPrRef, hasReviewDraftBody, previewItemIds, REVIEW_THREADS_INSTRUCTION, REVIEW_THREADS_PREFIX, type ApiRun, type QuestionPreview, type QuestionReviewBodyChoice, type QuestionReviewState, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
+import { formatPreviewKept, githubReviewPrRef, hasReviewDraftBody, previewItemIds, REVIEW_DRAFT_EDITS_PREFIX, REVIEW_THREADS_INSTRUCTION, REVIEW_THREADS_PREFIX, type ApiRun, type QuestionPreview, type QuestionReviewBodyChoice, type QuestionReviewState, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
 
 import { previewFingerprint } from './publish-revise'
 
@@ -56,7 +56,7 @@ export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet
     ] : []),
     ...(replacements.length ? [
       'The user edited these selected inline drafts. Match the ID against the original draft first, then use the exact decoded JSON body at the original location. Forward the edits verbatim if you hand off the posting.',
-      `Review draft edits: ${JSON.stringify(replacements).replaceAll('[[', '\\u005b[')}`,
+      `${REVIEW_DRAFT_EDITS_PREFIX}${JSON.stringify(replacements).replaceAll('[[', '\\u005b[')}`,
     ] : []),
     ...(threads ? [
       REVIEW_THREADS_INSTRUCTION,

@@ -719,8 +719,10 @@ describe('references on the Questions page (#2306)', () => {
 })
 
 describe('a publishing question on the Questions page', () => {
-  it('shows the drafts and answers with the kept subset', async () => {
-    data.open = [taskItem('ask_p', 'POST', { preview: { kind: 'review', summary: 'Two bugs.', body: 'Details inline.', prUrl: 'https://github.com/o/r/pull/466', report: 'alpha/run1', items: [{ file: 'a.ts', line: 1, body: 'Bug one.' }, { file: 'b.ts', line: 2, body: 'Bug two.' }] } })]
+  it('shows review drafts and directs approval to the linked manager chat', async () => {
+    data.open = [taskItem('ask_p', 'POST', { preview: { kind: 'review', summary: 'Two bugs.', body: 'Details inline.', prUrl: 'https://github.com/o/r/pull/466', report: 'alpha/run1', items: [{ file: 'a.ts', line: 1, body: 'Bug one.' }, { file: 'b.ts', line: 2, body: 'Bug two.' }] },
+      linked: { key: 'm:manager-fixture:review', source: { kind: 'manager', managerId: 'manager-fixture', name: 'Fixture manager' } },
+    })]
     renderPage()
     const group = await screen.findByRole('group', { name: 'POST' })
     const preview = group.querySelector('[data-slot="ask-preview"]')!
@@ -729,8 +731,9 @@ describe('a publishing question on the Questions page', () => {
     fireEvent.click(preview.querySelectorAll('[data-slot="ask-preview-keep"]')[0]!)
     fireEvent.click(within(group).getByRole('checkbox', { name: 'Post review summary' }))
     expect(within(group).queryByRole('button', { name: 'SQLite' })).toBeNull()
-    fireEvent.click(within(group).getByRole('button', { name: 'Comment with 1 comment' }))
-    await waitFor(() => expect(posts).toEqual([{ path: 'answer r:alpha:run1:ask_p', body: { text: 'POST: Post selected\nPost items: 2 · skip: 1 · state: comment · body: skip' } }]))
+    expect(within(group).queryByRole('button', { name: /Comment with/ })).toBeNull()
+    expect(within(group).getByRole('link', { name: 'manager chat' }).getAttribute('href')).toBe('/manager/manager-fixture#decision-review')
+    expect(posts).toEqual([])
   })
 })
 

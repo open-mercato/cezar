@@ -52,6 +52,7 @@ import {
   type ManagerListResponse,
   type ManagerSummary,
   type QuestionClosed,
+  REVIEW_CHAT_REQUIRED,
   type QuestionItem,
   type QuestionSource,
   type WorkspaceUiState,
@@ -564,6 +565,11 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
   }
   const linked = item.linked
   const linkedManager = linked?.source.kind === 'manager' ? linked.source : undefined
+  const reviewChat = item.source.kind === 'manager' ? item : linkedManager && linked ? linked : undefined
+  const reviewRefusal = reviewChat ? (
+    <>Publish this review from its card in <Link to={questionContextHref(reviewChat)} className="underline underline-offset-2">manager chat</Link>.</>
+  ) : REVIEW_CHAT_REQUIRED
+
   const finished = state.kind === 'finished' ? state.row : undefined
   const fading = state.kind === 'finished' && state.fading
   return (
@@ -625,7 +631,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
       <div>
         <QuestionText item={item} managerById={managerById} ask={card}>
           {state.kind === 'open' ? (
-            <AskForm ask={card} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} />
+            <AskForm ask={card} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewPublishRefusal={reviewRefusal} />
           ) : (
             <LockedQuestion item={item}>
               {state.kind === 'dismissing' ? (

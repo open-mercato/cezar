@@ -9,6 +9,7 @@ const exec = promisify(execFile);
 const review = z.object({
   id: z.number().int().positive(),
   state: z.string(),
+  commit_id: z.string().optional(),
   submitted_at: z.iso.datetime({ offset: true }),
   html_url: z.string(),
 });
@@ -16,7 +17,7 @@ const STATES = { approve: 'APPROVED', comment: 'COMMENTED', 'request-changes': '
 const REVIEW_LINK = /^https:\/\/[a-z\d.-]+\/[a-z\d_.-]+\/[a-z\d_.-]+\/pull\/[1-9]\d*#pullrequestreview-([1-9]\d*)$/i;
 
 /** Verify the exact review reported by the posting turn. Never search for an approximate match. */
-export async function verifyPublishedReview(
+export async function readPublishedReview(
   receipt: Exclude<ReviewPublishReceipt, { status: 'discarded' }>,
   url: string,
   read: (host: string, endpoint: string) => Promise<string> = async (host, endpoint) => {
@@ -27,7 +28,8 @@ export async function verifyPublishedReview(
     });
     return stdout;
   },
-): Promise<string | undefined> {
+  expectedCommit?: string,
+): Promise<{ reviewUrl: string; submittedAt: string } | undefined> {
   if (process.env.CEZ_DRY_RUN === '1') return undefined;
   const match = REVIEW_LINK.exec(url);
   const target = match ? parsePrUrl(url) : undefined;
@@ -39,6 +41,11 @@ export async function verifyPublishedReview(
   // GitHub timestamps have second precision. A stale link must never acknowledge a new approval.
   const earliest = Math.floor(Date.parse(receipt.startedAt) / 1000) * 1000;
   if (!result.success || String(result.data.id) !== reviewId || result.data.state !== STATES[receipt.action]
+    || (expectedCommit !== undefined && result.data.commit_id?.toLowerCase() !== expectedCommit.toLowerCase())
     || Date.parse(result.data.submitted_at) < earliest || result.data.html_url.toLowerCase() !== url.toLowerCase()) return undefined;
-  return result.data.html_url;
+  return { reviewUrl: result.data.html_url, submittedAt: result.data.submitted_at };
+}
+
+export async function verifyPublishedReview(...args: Parameters<typeof readPublishedReview>) {
+  return (await readPublishedReview(...args))?.reviewUrl;
 }

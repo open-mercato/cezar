@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { hasReviewDraftBody, previewItemIds, questionKey, reviewPublishChoice, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { REVIEW_CHAT_REQUIRED, hasReviewDraftBody, isReviewPreview, parseQuestionKey, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -176,8 +176,14 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   // A typed reply flags the card on the run record rather than closing it (Questions inbox spec).
   const stale = run.asks?.find((record) => record.requestId === ask.id && !record.closed)?.stale
   const projectId = useActiveProjectId()
-  const recovered = useQuestions(!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`)).data?.open.find((item) => item.key === key)?.preview
-  const preview = ask.preview ?? recovered
+  const questions = useQuestions(isReviewPreview(ask.preview) || (!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`))).data
+  const listed = key ? questions?.open.find((item) => item.key === key || item.linked?.key === key) : undefined
+  const preview = ask.preview ?? listed?.preview
+  const managerQuestion = listed?.source.kind === 'manager' ? listed : listed?.linked
+  const reviewChat = managerQuestion && parseQuestionKey(managerQuestion.key)
+  const reviewRefusal = reviewChat?.kind === 'manager' ? (
+    <>Publish this review from its card in <Link to={`/manager/${encodeURIComponent(reviewChat.managerId)}#decision-${encodeURIComponent(reviewChat.messageId)}`} className="underline underline-offset-2">manager chat</Link>.</>
+  ) : REVIEW_CHAT_REQUIRED
   // The card's own id survives a re-ask, so a revised card is the next version of this one.
   const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId ?? ask.id
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
@@ -192,6 +198,7 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
         delivery={delivery}
         asker={ask.fromWorkflow ? 'The workflow is asking' : 'The agent is asking'}
         versionKey={cardId !== ask.id ? `${run.id}:${cardId}` : undefined}
+        reviewPublishRefusal={reviewRefusal}
         {...(projectId && !ask.fromWorkflow ? { revise: { askId: cardId, send: (text: string) => continueExistingPrRun(projectId, run.id, text) } } : {})}
       />
     </>
@@ -217,6 +224,8 @@ type AskFormProps = {
   revise?: { askId: string; previousKey?: string | undefined; send: (text: string) => Promise<unknown> } | undefined
   /** Who revises, for the Revising… line ("the task", a task chip). */
   reviseTarget?: ReactNode
+  initialReviewAnswer?: string | undefined
+  reviewPublishRefusal?: ReactNode
 }
 
 /**
@@ -238,6 +247,8 @@ function AskFormBody({
   versionKey,
   revise,
   reviseTarget,
+  initialReviewAnswer,
+  reviewPublishRefusal,
 }: AskFormProps) {
   const blocked = delivery.blockedBy !== undefined
   const questions = ask.questions
@@ -266,9 +277,15 @@ function AskFormBody({
   const draftVersionKey = preview?.kind === 'review' ? versionKey : undefined
   const reviewBody = hasReviewDraftBody(preview)
   const itemIds = preview ? previewItemIds(preview) : []
-  const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask, preview, draftVersionKey))
-  const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined)
-  const earlier = useReviewThreads(review ? preview : undefined)
+  const prior = initialReviewAnswer ? parsePreviewKept(initialReviewAnswer) : undefined
+  const [skipped, setSkipped] = useState<readonly string[]>(() => prior
+    ? [...itemIds.filter((id) => !prior.kept.includes(id)), ...(prior.body === 'skip' ? [REVIEW_BODY_DRAFT] : [])]
+    : readAskSkipped(ownerId, ask, preview, draftVersionKey))
+  const initialEdits = initialReviewAnswer ? new Map((parseReviewDraftEdits(initialReviewAnswer) ?? []).map(({ id, body }) =>
+    [id, { status: prior?.kept.includes(id) ? 'accepted' as const : 'dismissed' as const, body }])) : undefined
+  const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined, initialEdits)
+  const priorThreads = initialReviewAnswer ? parseReviewThreadSelection(initialReviewAnswer) : undefined
+  const earlier = useReviewThreads(review ? preview : undefined, initialReviewAnswer ? { prior: priorThreads ?? undefined } : undefined)
   const kept = new Set(itemIds.filter((id) => {
     const decision = decisions.get(id)
     return decision ? decision.status === 'accepted' : !skipped.includes(id)
@@ -299,7 +316,7 @@ function AskFormBody({
   // drafts still get the existing fresh state.
   const stateFingerprint = reviewBody ? previewFingerprint({ ...ask.preview, body: undefined }) : fingerprint
   const [state, setStateRaw] = useState<QuestionReviewState>(
-    () => readAskState(ownerId, ask, stateFingerprint, draftVersionKey) ?? ask.preview?.recommendation?.state ?? 'comment',
+    () => prior?.state ?? readAskState(ownerId, ask, stateFingerprint, draftVersionKey) ?? ask.preview?.recommendation?.state ?? 'comment',
   )
   const setState = (next: QuestionReviewState) => {
     writeAskState(ownerId, ask, next, stateFingerprint, draftVersionKey)
@@ -330,6 +347,7 @@ function AskFormBody({
   // Bumped once notes are sent: the note fields close with them.
   const [reviseRound, setReviseRound] = useState(0)
   const sendRevise = () => {
+    if (older) return
     if (!revise || !preview || !fingerprint) return
     setReviseSending(true)
     setReviseError(undefined)
@@ -426,7 +444,7 @@ function AskFormBody({
   const selection = preview && publish ? formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits, earlier.selection) : undefined
   const postText = selection ? `${questions[0]!.header}: Post selected\n${selection}` : undefined
   const post = () => {
-    if (!postText) return
+    if (older || !postText) return
     if (postText.length > 100_000) {
       setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
       return
@@ -434,7 +452,8 @@ function AskFormBody({
     setPublishError(undefined)
     void answer(postText).then((error) => { if (error) setPublishError(error) })
   }
-  const fixed = publish && preview ? (
+  const reviewRefusal = review ? reviewPublishRefusal : undefined
+  const fixed = publish && preview && !reviewRefusal ? (
     <PublishActions
       review={review}
       reviewState={reviewState}
@@ -444,7 +463,7 @@ function AskFormBody({
       body={review ? reviewBody && bodyKept : Boolean(preview.body?.trim())}
       total={itemIds.length}
       threadCount={earlier.selected.length}
-      disabled={delivery.isPending || blocked}
+      disabled={delivery.isPending || blocked || Boolean(older)}
       onPost={() => {
         if (earlier.selection) setConfirmThreads(postText)
         else post()
@@ -584,7 +603,7 @@ function AskFormBody({
           {confirmThreads === postText && earlier.selection ? <SelectedReviewThreads threads={earlier.selected} /> : <p role="status">The selection changed. Go back and review it again.</p>}
           <AlertDialogFooter>
             <AlertDialogCancel>Go back</AlertDialogCancel>
-            <AlertDialogAction disabled={delivery.isPending || blocked || !earlier.selection || confirmThreads !== postText} onClick={post}>
+            <AlertDialogAction disabled={delivery.isPending || blocked || Boolean(older) || !earlier.selection || confirmThreads !== postText} onClick={post}>
               Post review and resolve selected threads
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -599,7 +618,10 @@ function AskFormBody({
             framed ? 'bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]' : 'bg-card',
           )}
         >
-          {fixed}
+          {review && (older ?? preview)?.reviewHeadSha && !reviewRefusal ? (
+            <p className="mb-1.5 text-label text-muted-foreground" title={(older ?? preview)?.reviewHeadSha}>Reviewed commit <code>{(older ?? preview)?.reviewHeadSha?.slice(0, 12)}</code></p>
+          ) : null}
+          {reviewRefusal ? <p data-slot="review-chat-required" className="text-label text-muted-foreground">{reviewRefusal}</p> : fixed}
           {publishError ? <p role="alert" className="mt-2 text-label text-danger">{publishError}</p> : null}
         </div>
       ) : null}

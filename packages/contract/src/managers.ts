@@ -719,6 +719,7 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     /** What the user answered; the next message they send answers an open card. */
     askAnswer: z.string().optional(),
     reviewPublishReceipt: reviewPublishReceiptSchema.optional(),
+    reviewPublishAdvanced: z.literal(true).optional(),
     /** Closed without a card answer: dismissed, replaced, withdrawn, expired, or answered on its linked copy. */
     askClosed: questionClosedSchema.optional(),
     /** Suspected out of date: still open and counted, with the reason shown on the card. */

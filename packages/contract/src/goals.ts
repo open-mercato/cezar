@@ -4,12 +4,14 @@ import {
   goalCompletionEvidenceSchema,
   managerMemoryKeySchema,
   managerMessageSchema,
+  type ManagerMessage,
   mergeProposalsModeSchema,
   workspaceAutonomySchema,
   workspaceNotifyModeSchema,
 } from './managers.ts';
-import { referenceStatusSchema } from './github.ts';
+import { githubReviewPrRef, referenceStatusSchema } from './github.ts';
 import { goalAttentionSchema } from './goal-attention.ts';
+import { questionPreviewSchema } from './questions.ts';
 import { attachmentListSchema, runStatusSchema } from './runs.ts';
 import { taskStateSchema } from './task-state.ts';
 
@@ -326,6 +328,52 @@ export const goalTaskEntrySchema = z.object({
 });
 export type GoalTaskEntry = z.infer<typeof goalTaskEntrySchema>;
 
+/** Workspace review cards need a task or qualified PR in this goal before they can be projected. */
+export function reviewCardMatchesGoal(
+  message: Extract<ManagerMessage, { kind: 'assistant' }>,
+  tasks: readonly Pick<GoalTaskEntry, 'projectId' | 'runId' | 'prNumber' | 'prUrl'>[],
+): boolean {
+  const { ask, reviewPublishReceipt: receipt } = message;
+  const text = (ask?.questions ?? []).map(({ header, question }) => `${header} ${question}`).join('\n');
+  const reports = new Set([
+    ...(ask?.about ?? []).flatMap((ref) => 'task' in ref ? [ref.task] : []),
+    ...[...text.matchAll(/\[\[task:([^/\]\s]+\/[^/\]\s]+)\]\]/g)].map((match) => match[1]!),
+    ...[ask?.preview?.report, receipt?.report].filter((report): report is string => report !== undefined),
+  ]);
+  if (reports.size > 1) return false;
+  const report = [...reports][0];
+  const qualifiedPr = /\[\[pr:([^/\]\s]+)\/(\d+)\]\]/g;
+  const questionPrs = [...text.matchAll(qualifiedPr)];
+  const qualified = questionPrs.length ? questionPrs : [...message.text.matchAll(qualifiedPr)];
+  const projects = new Set(qualified.map((match) => match[1]!));
+  if (report) projects.add(report.split('/')[0]!);
+  if (projects.size > 1) return false;
+  const project = [...projects][0];
+
+  const urls = [ask?.preview?.prUrl, receipt?.prUrl].filter((url): url is string => url !== undefined);
+  const target = githubReviewPrRef(urls[0]);
+  if (urls.some((url) => githubReviewPrRef(url)?.url.toLowerCase() !== target?.url.toLowerCase()) || (urls.length && !target)) return false;
+  const numbers = new Set([
+    ...(ask?.about ?? []).flatMap((ref) => 'pr' in ref ? [ref.pr] : []),
+    ...qualified.map((match) => Number(match[2])),
+    ...[target?.number, receipt?.prNumber].filter((number): number is number => number !== undefined),
+  ]);
+  if (numbers.size > 1) return false;
+  const number = [...numbers][0];
+
+  return tasks.some((task) => {
+    if (project && task.projectId !== project) return false;
+    const goalPr = githubReviewPrRef(task.prUrl);
+    const goalNumber = goalPr?.number ?? task.prNumber;
+    if (report) {
+      return report === `${task.projectId}/${task.runId}` && (!number || !goalNumber || number === goalNumber)
+        && (!target || !goalPr || target.url.toLowerCase() === goalPr.url.toLowerCase());
+    }
+    if (target) return goalPr?.url.toLowerCase() === target.url.toLowerCase();
+    return project !== undefined && number !== undefined && goalNumber === number;
+  });
+}
+
 // ---- route params & inputs -----------------------------------------------------------------
 
 export const goalParamSchema = z.object({
@@ -333,7 +381,8 @@ export const goalParamSchema = z.object({
   goalId: goalIdSchema,
 });
 
-export const goalReviewReceiptParamSchema = goalParamSchema.extend({ messageId: boundedId });
+export const managerReviewReceiptParamSchema = z.object({ id: managerIdParam, messageId: boundedId });
+export const goalReviewReceiptParamSchema = managerReviewReceiptParamSchema.extend({ goalId: goalIdSchema });
 export const goalCompletionDecisionParamSchema = goalParamSchema.extend({ actionId: boundedId });
 export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
   z.strictObject({
@@ -341,9 +390,14 @@ export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
     // Keep the entire approved answer, including its recovered ID mapping and any edit line.
     answer: z.string().min(1).max(100_000),
     taskQuestionKey: z.string().min(3).max(400).optional(),
+    // An open workspace-manager card that supplied the displayed draft in a goal.
+    draftMessageId: boundedId.optional(),
+    replaceAttemptId: z.uuid().optional(),
+    preview: questionPreviewSchema.optional(),
   }),
   z.strictObject({ operation: z.literal('retry'), attemptId: z.uuid() }),
   z.strictObject({ operation: z.literal('check'), attemptId: z.uuid() }),
+  z.strictObject({ operation: z.literal('next') }),
 ]);
 export type GoalReviewReceiptInput = z.infer<typeof goalReviewReceiptInputSchema>;
 export const goalReviewReceiptResponseSchema = z.object({ message: managerMessageSchema });

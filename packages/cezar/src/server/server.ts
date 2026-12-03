@@ -32,7 +32,7 @@ import { trackerTaskContext, executeTrackerOperation } from './tracker/task-acce
 import { TrackerAgentBindingError } from './tracker/agent-credentials.ts';
 import { TrackerWatches } from './tracker/watch.ts';
 import { readTrackerAssociation, writeTrackerAssociation, clearTrackerAssociation } from '../tracker-association.ts';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import {
   detectedUrlsSchema, discoveredCommandsSchema, projectTerminalSessionParamsSchema,
   startAppSetSchema, startAppStateSchema, terminalCreateSchema, terminalInputSchema, terminalOutputQuerySchema, terminalOutputSchema,
@@ -44,6 +44,15 @@ import {
   managerActionParamSchema,
   managerCreateTaskInputSchema,
   managerIdParamSchema,
+  managerAccessOf,
+  goalReviewReceiptInputSchema,
+  managerReviewReceiptParamSchema,
+  REVIEW_CHAT_REQUIRED,
+  reviewChoiceNeedsChat,
+  reviewPublishChoice,
+  reviewRunPrPin,
+  reviewCardMatchesGoal,
+  type GoalReviewReceiptResponse,
   managerMemoryParamSchema,
   putManagerMemoryInputSchema,
   managerJobParamSchema,
@@ -76,9 +85,12 @@ import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/sna
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
+import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
+import { createReviewApproval } from './review-approval.ts';
+import type { NativeReviewConfirmation } from './review-native-confirmation.ts';
 import { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
-import { verifyPublishedReview } from './forge/review-publish-result.ts';
-import { fetchGithubReviewThreads, reviewThreadTarget } from './forge/github-review-threads.ts';
+import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget } from './forge/review-publish-task.ts';
+import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
@@ -90,8 +102,9 @@ import { newViewSetupRoutes } from './new-view-setup-routes.ts';
 import { watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
+import { readTaskDrafts } from '../runs/task-drafts.ts';
 import { createTaskQuestionProvider } from '../runs/questions.ts';
-import { askAlreadyClosed, QUESTION_ALREADY_CLOSED } from '../runs/task-asks.ts';
+import { askAlreadyClosed, QUESTION_ALREADY_CLOSED, reviewAskIsSuccessor } from '../runs/task-asks.ts';
 import { createQuestionInbox } from '../questions/inbox.ts';
 import { questionsTopic } from '../questions/topic.ts';
 import type { QuestionProvider } from '../questions/types.ts';
@@ -403,6 +416,7 @@ import {
   defaultWorkspaceConfig,
   effectiveSkillsAutoUpdate,
   loadWorkspaceConfig,
+  workspaceConfigBackupPath,
   mergeWriteWorkspaceConfig,
   effectiveComposerDefault,
   type WorkspaceConfig,
@@ -462,7 +476,7 @@ import { fetchRepo, pullRepo, pushRepo, repoSyncStatus, syncRepo, type SyncActio
 import type { RepoSync } from '@open-mercato/cezar-contract';
 import { assessedWithoutChanges, reviewGateEnabled } from '../runs/review-gate.ts';
 import { readUiState, uiStatePath } from '../ui-state.ts';
-import { agentHomePaths, cezarHomeDir, expandTilde, isAbsolutePath } from '../paths.ts';
+import { agentHomePaths, cezarHomeDir, expandTilde, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
 import { renameWithRetry } from '../fs-rename.ts';
 import { narrowForRelay, inRelayScope, outsideRelayScope, relayDeviceId } from '../relay/scope.ts';
 import { PairingStartError, RelayAccountActionError, RelayAddressError, RelayService, pushBlocked } from '../relay/service.ts';
@@ -593,6 +607,9 @@ export interface ServerDeps {
   managerRunnerFor?: ManagerEngineDeps['runnerFor'];
   /** Test seam: the Questions inbox's providers (spec 2026-11-17-questions-inbox); default the real ones. */
   questionProviders?: { task?: QuestionProvider; manager?: QuestionProvider };
+  reviewPublishTask?: ReturnType<typeof createReviewPublishTask>;
+  /** Synthetic native review confirmation for isolated fixtures. */
+  confirmNativeReview?: NativeReviewConfirmation;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-overrides.json`. */
   attentionOverrides?: AttentionOverrideStore;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-pr-ends.json`. */
@@ -1961,6 +1978,14 @@ export function createAppParts(deps: ServerDeps) {
   // what check 1 stops.
   const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
   const isHostedMode = () => !capabilities().localHandoff;
+  const isManagerRequest = (c: Context) =>
+    c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || c.req.header(MANAGER_AGENT_HEADER) !== undefined;
+  const reviewApproval = createReviewApproval(isManagerRequest, (c, url) => {
+    const host = c.req.header('host');
+    return Boolean(authorityOfHost(host)) && authorityOfOrigin(url) === authorityOfHost(host)
+      || (isLoopbackHostHeader(hostnameOfOrigin(url) ?? '') && isLoopbackHostHeader(hostnameOfHost(host)));
+  }, isHostedMode, deps.confirmNativeReview, deps.confirmNativeReview !== undefined || process.platform === 'darwin');
+
   app.use('/api/*', async (c, next) => {
     const hostName = hostnameOfHost(c.req.header('host'));
     // Strict twin of `isLoopbackHost`: a *missing* Host is untrusted here (an
@@ -2071,6 +2096,13 @@ export function createAppParts(deps: ServerDeps) {
       throw err;
     }
     return next();
+  };
+
+  const refusesTaskReviewReply = async (project: ProjectContext, run: RunRecord, requestId: string | undefined, text: string) => {
+    if (!requestId || !reviewPublishChoice(text)) return false;
+    const ask = run.asks?.find((row) => row.requestId === requestId);
+    const preview = ask?.preview ?? (ask ? await readTaskDrafts(project.id, project.dataDir, run, ask) : undefined);
+    return reviewChoiceNeedsChat(text, preview);
   };
 
   // ---- static GUI ----------------------------------------------------------
@@ -6217,6 +6249,9 @@ export function createAppParts(deps: ServerDeps) {
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       const parsed = { data: c.req.valid('json') };
+      if (await refusesTaskReviewReply(c.get('project'), run, parsed.data.askRequestId, parsed.data.text ?? '')) {
+        return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      }
       // A retried POST whose first attempt already landed answers as it did (message-receipts.ts).
       const receipt = parsed.data.idempotencyKey ? await messageReceipts.claim(`${id}:${parsed.data.idempotencyKey}`) : undefined;
       if (receipt && 'prior' in receipt) return c.json(receipt.prior);
@@ -6391,6 +6426,9 @@ export function createAppParts(deps: ServerDeps) {
       // Bounded resume text (#429); an empty/absent body still just re-runs on the
       // run's current backend, and a runner/model override reopens on that engine (#401).
       const parsed = { data: c.req.valid('json') };
+      if (await refusesTaskReviewReply(c.get('project'), run, parsed.data.askRequestId, parsed.data.text ?? '')) {
+        return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      }
       // A re-posted Continue whose first attempt landed — possibly as a Continue queued behind the
       // run's teardown, which adds no step yet — answers as it did instead of continuing twice.
       const receipt = parsed.data.idempotencyKey ? await continueReceipts.claim(`${id}:${parsed.data.idempotencyKey}`) : undefined;
@@ -9950,6 +9988,11 @@ export function createAppParts(deps: ServerDeps) {
     .get('/workspace/questions', async (c) => c.json(await questionInbox.list()))
     .post('/workspace/questions/:key/answer', paramZodValidator(questionKeyParamSchema), jsonZodValidator(answerQuestionInputSchema), async (c) => {
       const { text, reactivate } = c.req.valid('json');
+      const key = c.req.valid('param').key;
+      if (reviewPublishChoice(text)) {
+        const card = (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key);
+        if (reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      }
       const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true });
       return result.ok ? c.json({ ok: true as const, item: result.item }) : c.json({ error: result.error }, result.status);
     })
@@ -10084,7 +10127,24 @@ export function createAppParts(deps: ServerDeps) {
       const { id } = c.req.valid('param');
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
       const page = managerEngine.messages(id, c.req.valid('query'));
-      return c.json({ ...page, messages: await managerEngine.withStoredDrafts(id, page.messages) });
+      const messages = await Promise.all(page.messages.map(async (message) => {
+        if (message.kind !== 'assistant' || !message.reviewPublishReceipt) return message;
+        const refreshed = await reviewReceipts.refresh({ managerId: id, messageId: message.id });
+        return 'message' in refreshed ? refreshed.message : message;
+      }));
+      return c.json({ ...page, messages: await managerEngine.withStoredDrafts(id, messages) });
+    })
+    .post('/workspace/managers/:id/review-receipts/:messageId', paramZodValidator(managerReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
+      const { id, messageId } = c.req.valid('param');
+      const authorize = reviewApproval.authority(c);
+      if (!authorize) {
+        return c.json({ error: 'Open the review in the cockpit to approve it or check its status.' }, 403);
+      }
+      if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+      const result = await reviewReceipts.mutate({ managerId: id, messageId }, c.req.valid('json'), authorize);
+      if ('error' in result) return c.json({ error: result.error }, result.status);
+      const body: GoalReviewReceiptResponse = result;
+      return c.json(body, 200);
     })
     .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), async (c) => {
       const { text, images, askId, idempotencyKey, reactivate, propose, routeOnly } = c.req.valid('json');
@@ -10102,6 +10162,10 @@ export function createAppParts(deps: ServerDeps) {
         if (askId !== undefined && managerStore.get(id)) {
           const card = managerStore.message(id, askId);
           if (card && !openAsk(card)) return c.json({ error: 'question already closed' }, 409);
+          if (card?.kind === 'assistant' && card.ask && reviewPublishChoice(text)) {
+            const [decorated] = await managerEngine.withStoredDrafts(id, [card]);
+            if (reviewChoiceNeedsChat(text, decorated?.ask?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+          }
         }
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
         const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
@@ -10234,66 +10298,113 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   const reviewTaskQuestions = deps.questionProviders?.task ?? taskQuestions;
+  const reviewPostingTask = deps.reviewPublishTask ?? createReviewPublishTask();
+  const reviewProjectAccess = (managerId: string, projectId: string, requireWrite = true) => {
+    const manager = managerStore.get(managerId);
+    return !!manager && (manager.projects === 'all' || manager.projects.includes(projectId))
+      && (!requireWrite || managerAccessOf(manager, projectId) === 'write');
+  };
+  const reviewTask = async (managerId: string, report: string | undefined, requireWrite = true) => {
+    const [projectId, runId] = (report ?? '').split('/');
+    if (!projectId || !runId || report !== `${projectId}/${runId}` || !reviewProjectAccess(managerId, projectId, requireWrite)) return undefined;
+    const project = (await workspaceProjectSources()).find((source) => source.id === projectId && source.available);
+    const run = project?.runs().find((row) => row.id === runId);
+    if (!project || !run) return undefined;
+    const dataDir = project.dataDir ?? join(project.root, '.ai', 'cezar');
+    const currentRuns = () => {
+      // A resident context may not have adopted another cockpit's saved updates. An open
+      // question and pin must agree with both views. Cold checks never recover agents.
+      const saved = readRunIndexFromDisk(dataDir).find((row) => row.id === runId);
+      const owned = projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(projectId);
+      return owned ? [saved, owned.dataDir === dataDir ? owned.store.getRun(runId) : undefined] : [saved];
+    };
+    return { projectId, root: project.root, dataDir, run, currentRuns };
+  };
+  const reviewRegistryStamp = () => [workspaceConfigPath(), workspaceConfigBackupPath()].map((path) => {
+    const stat = statSync(path, { throwIfNoEntry: false });
+    return stat ? `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeMs}/${stat.ctimeMs}` : '-';
+  }).join(':');
   const reviewReceipts = createReviewPublishReceipts({
     goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
     workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
+    workspaceGoalMatches: async ({ managerId, goalId }, message) => {
+      const [sources, [decorated]] = await Promise.all([
+        workspaceProjectSources(), managerEngine.withStoredDrafts(managerId, [message]),
+      ]);
+      const goal = goalsStore.get(managerId, goalId);
+      const visible = new Set(goal ? goalRunRefs(goal).map((ref) => ref.projectId) : []);
+      const connected = sources.filter((source) => source.available && visible.has(source.id) && reviewProjectAccess(managerId, source.id, false));
+      if (!goal || !decorated || decorated.kind !== 'assistant') return false;
+      const runs = new Map(connected.map((source) => [source.id, new Map(source.runs().map((run) => [run.id, run]))]));
+      const prContext = cachedGoalPrContext(new Map(connected.map((source) => [source.id, source.root])));
+      return reviewCardMatchesGoal(decorated, resolveGoalTasks(goal, runs, prContext));
+    },
     decorate: async (id, message) => (await managerEngine.withStoredDrafts(id, [message]))[0] ?? message,
     taskQuestions: async (id) => {
       const projects = managerStore.get(id)?.projects;
       return (await reviewTaskQuestions.list()).filter((item) => item.source.kind === 'task' && (projects === 'all' || projects?.includes(item.source.projectId)));
     },
+    confirmSuccessor: async ({ managerId }, report, linked, picked, linkedAt) => {
+      const key = parseQuestionKey(picked);
+      if (key?.kind !== 'task' || `${key.projectId}/${key.runId}` !== report) return false;
+      const task = await reviewTask(managerId, report, false);
+      return task !== undefined && task.currentRuns().every((run) => run && reviewAskIsSuccessor(run.asks ?? [], linked, key.requestId, linkedAt));
+    },
     nextSeq: ({ managerId, goalId }) => goalsStore.nextSeq(managerId, goalId),
-    persist: ({ managerId, goalId }, message) => {
-      const saved = goalsStore.persistMessage(managerId, goalId, message);
+    persist: (scope, message) => {
+      const { managerId, goalId } = scope;
+      if (!goalId || message.reviewPublishReceipt?.workspace) {
+        const original = managerStore.message(managerId, message.id);
+        const saved = managerStore.persistMessage(managerId, { ...message, seq: original?.seq ?? message.seq });
+        workspaceEvents.emit('manager-message', { managerId, message: saved });
+        void refreshQuestions();
+        if (!goalId) return saved;
+      }
+      const goalMessage = goalsStore.message(managerId, goalId, message.id);
+      const seq = goalMessage?.seq ?? (message.reviewPublishReceipt?.workspace ? goalsStore.nextSeq(managerId, goalId) : message.seq);
+      const saved = goalsStore.persistMessage(managerId, goalId, { ...message, seq });
       workspaceEvents.emit('manager-message', { managerId, goalId, message: saved });
       return saved;
     },
     closeWorkspace: ({ managerId, messageId }) => {
       managerEngine.closeAsk(managerId, messageId, { reason: 'answered', at: new Date().toISOString() });
     },
-    closeTask: (key) => reviewTaskQuestions.close(key, { reason: 'answered', at: new Date().toISOString() }),
-    deliver: async ({ managerId, goalId, messageId }, receipt, answer, instructions) => {
-      if (receipt.taskQuestionKey) {
-        const outcome = await reviewTaskQuestions.answer(receipt.taskQuestionKey, `${instructions}\n\n${answer}`);
-        if (outcome.ok) return;
-        // A closed or disappeared question may have been answered on another surface.
-        if (outcome.status === 404 || outcome.error === 'question already closed') throw new Error(outcome.error);
-        return { refused: outcome.error };
-      }
-      if (managerStore.get(managerId)?.inactive) return { refused: MANAGER_INACTIVE };
-      if (receipt.workspace) {
-        if (!managerEngine.send(managerId, answer, [], messageId, { reviewResultInstruction: instructions })) return { refused: 'Workspace not found.' };
-        return;
-      }
-      const sent = managerEngine.sendGoalMessage(managerId, goalId, answer, undefined, [], instructions);
-      if ('error' in sent && !('kind' in sent)) return { refused: sent.error };
+    closeTask: (key) => reviewTaskQuestions.close(key, { reason: 'answered', at: new Date().toISOString() }, { durable: true }),
+    pin: async ({ managerId }, report, prNumber, prUrl) => {
+      const task = await reviewTask(managerId, report);
+      if (!task) return { error: 'The exact review task is unavailable or its project is read-only.' };
+      const target = await resolveReviewPublishTarget(task, prNumber, prUrl);
+      return 'error' in target ? { error: target.error } : { prUrl: target.target.url, headSha: target.headSha };
     },
-    evidence: async ({ managerId, goalId }, receipt) => {
-      if (receipt.taskQuestionKey) {
-        const task = parseQuestionKey(receipt.taskQuestionKey);
-        if (task?.kind !== 'task') return {};
-        const source = (await workspaceProjectSources()).find((project) => project.id === task.projectId && project.available);
-        const run = source?.runs().find((row) => row.id === task.runId);
-        if (!source || !run) return {};
-        const filepath = join(source.dataDir ?? join(source.root, '.ai', 'cezar'), 'runs', `${run.id}.ndjson`);
-        const { events } = await readEventsTail(filepath, { afterSeq: 0, maxBytes: 512 * 1024 });
-        const text = events.flatMap((event) => event.ts >= receipt.startedAt && event.type === 'text' && typeof event.text === 'string' ? [event.text] : []).join('\n');
-        const ended = run.lastActivityAt && run.lastActivityAt >= receipt.startedAt
-          && ['failed', 'cancelled', 'review', 'done'].includes(run.status)
-          && Date.now() - Date.parse(run.lastActivityAt) >= 5_000;
-        return { text, ...(ended ? { error: run.error ?? 'The posting task ended before its review was confirmed.' } : {}) };
+    publish: async ({ managerId }, approval, exactApproval) => {
+      const { receipt } = approval;
+      const task = await reviewTask(managerId, receipt.report);
+      if (!task) return { error: 'The exact review task is unavailable or its project is read-only.', retryable: true };
+      const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
+      if (receipt.taskQuestionKey && (key?.kind !== 'task' || `${key.projectId}/${key.runId}` !== receipt.report)) {
+        return { error: 'The exact review question could not be verified.', retryable: false };
       }
-      const messages = receipt.workspace ? managerStore.messages(managerId) : goalsStore.allMessages(managerId, goalId);
-      return { text: messages.flatMap((message) => message.kind === 'assistant' && !message.streaming && message.at >= receipt.startedAt ? [message.text] : []).join('\n') };
+      const prepareWrite = async () => {
+        if (!exactApproval()) return undefined;
+        const registry = reviewRegistryStamp();
+        const current = await reviewTask(managerId, receipt.report);
+        if (!current || current.root !== task.root || current.dataDir !== task.dataDir
+          || current.run.createdAt !== task.run.createdAt) return undefined;
+        const resolved = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
+        if ('error' in resolved || resolved.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return undefined;
+        return () => {
+          if (!exactApproval() || registry !== reviewRegistryStamp() || !existsSync(current.root)
+            || !reviewProjectAccess(managerId, current.projectId)
+            || (capabilities().singleProject && current.projectId !== (bootProjectCache ?? bootProjectFallback))) return false;
+          return matchesReviewPublishState(current.currentRuns(), task.run, resolved.target, resolved.headSha,
+            key?.kind === 'task' ? key.requestId : undefined);
+        };
+      };
+      return reviewPostingTask.run(task, approval, prepareWrite);
     },
-    verify: verifyPublishedReview,
-    validateThreadTarget: async ({ report, prUrl, headSha }) => {
-      const [projectId, runId] = report.split('/');
-      const project = (await workspaceProjectSources()).find((source) => source.id === projectId && source.available);
-      const run = project?.runs().find((row) => row.id === runId);
-      if (!project || !run) return false;
-      const target = await reviewThreadTarget(project.root, run, prUrl);
-      return target.available && (!target.headSha || target.headSha.toLowerCase() === headSha.toLowerCase());
+    reconcile: async ({ managerId }, receipt) => {
+      const task = await reviewTask(managerId, receipt.report, false);
+      return task ? reviewPostingTask.reconcile(task, receipt) : undefined;
     },
   });
   const goalsRoutes = goalsRoutinesRoutes({
@@ -10301,7 +10412,8 @@ export function createAppParts(deps: ServerDeps) {
     requestItemRemoval: (id, goalId, itemId, retry) => managerEngine.requestGoalItemRemoval(id, goalId, itemId, retry),
     completeItemRemoval: (id, goalId, requestId, token) => managerEngine.completeGoalItemRemoval(id, goalId, requestId, token),
     reviewReceipts,
-    isManagerAgent: (c) => managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER)),
+    isManagerAgent: (c) => c.req.header(MANAGER_AGENT_HEADER) !== undefined,
+    reviewApproval,
     requireManagers,
     managerStore,
     goalsStore,

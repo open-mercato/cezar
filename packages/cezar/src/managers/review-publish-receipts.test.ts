@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { managerMessageSchema, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { managerMessageSchema, reviewCardMatchesGoal, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { createReviewPublishReceipts, type ReviewPublishDeps } from './review-publish-receipts.ts';
 import { verifyPublishedReview } from '../server/forge/review-publish-result.ts';
 
@@ -38,10 +38,14 @@ const asked: ManagerMessage = {
 
 function fixture() {
   let disk = JSON.stringify(asked);
-  const deliver = vi.fn<ReviewPublishDeps['deliver']>(async () => undefined);
-  const evidence = vi.fn<ReviewPublishDeps['evidence']>(async () => ({}));
-  const verify = vi.fn<ReviewPublishDeps['verify']>(async () => undefined);
-  const closeTask = vi.fn<ReviewPublishDeps['closeTask']>(async () => undefined);
+  const deliver = vi.fn<NonNullable<ReviewPublishDeps['deliver']>>(async () => undefined);
+  const evidence = vi.fn<NonNullable<ReviewPublishDeps['evidence']>>(async () => ({}));
+  const verify = vi.fn<NonNullable<ReviewPublishDeps['verify']>>(async () => undefined);
+  const closeTask = vi.fn<ReviewPublishDeps['closeTask']>(async (key) => {
+    const item = (await deps.taskQuestions(scope.managerId)).find((candidate) => candidate.key === key);
+    return item ? { ok: true, item: { ...item, closed: { reason: 'answered', at: asked.at } } }
+      : { ok: false, status: 404, error: 'Question not found' };
+  });
   const deps: ReviewPublishDeps = {
     goalMessage: () => managerMessageSchema.parse(JSON.parse(disk)),
     workspaceMessage: () => undefined,
@@ -145,9 +149,32 @@ describe('review publish receipt', () => {
   it('persists discard and closes the linked task draft without sending a posting message', async () => {
     const { service, deps, deliver, closeTask } = fixture();
     const selected = { operation: 'submit', answer: discard, taskQuestionKey: taskKey } as const;
-    expect(receiptFrom(await service.mutate(scope, selected))).toEqual({ status: 'discarded', prNumber: 42 });
-    expect(receiptFrom(await createReviewPublishReceipts(deps).mutate(scope, selected))).toEqual({ status: 'discarded', prNumber: 42 });
+    const settled = receiptFrom(await service.mutate(scope, selected));
+    expect(settled).toMatchObject({ status: 'discarded', prNumber: 42, taskQuestionKey: taskKey, taskQuestionSettled: true });
+    expect(receiptFrom(await createReviewPublishReceipts(deps).mutate(scope, selected))).toEqual(settled);
     expect(closeTask).toHaveBeenCalledExactlyOnceWith(taskKey);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it.each(['refused', 'threw'] as const)('keeps discard when task closure %s and checks only that request again', async (failure) => {
+    const { deps, closeTask, deliver } = fixture();
+    const publish = vi.fn(async () => ({ reviewUrl }));
+    const reconcile = vi.fn(async () => ({ reviewUrl }));
+    if (failure === 'refused') closeTask.mockResolvedValueOnce({ ok: false, status: 409, error: 'Storage unavailable' });
+    else closeTask.mockRejectedValueOnce(new Error('Storage unavailable'));
+    const service = createReviewPublishReceipts({ ...deps, publish, reconcile });
+    const first = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: discard, taskQuestionKey: taskKey }));
+    if (first.status !== 'discarded' || !first.attemptId) throw new Error('Expected discard closure tracking');
+    expect(first.taskQuestionSettled).toBeUndefined();
+    const [original] = await deps.taskQuestions(scope.managerId);
+    deps.taskQuestions = async () => [{ ...original!, key: 'r:widget:run:successor' }, original!];
+    const restored = createReviewPublishReceipts({ ...deps, publish, reconcile });
+    const check = { operation: 'check', attemptId: first.attemptId } as const;
+    expect(receiptFrom(await restored.mutate(scope, check))).toMatchObject({ status: 'discarded', taskQuestionKey: taskKey, taskQuestionSettled: true });
+    expect(receiptFrom(await restored.mutate(scope, check))).toMatchObject({ status: 'discarded', taskQuestionSettled: true });
+    expect(closeTask.mock.calls).toEqual([[taskKey], [taskKey]]);
+    expect(publish).not.toHaveBeenCalled();
+    expect(reconcile).not.toHaveBeenCalled();
     expect(deliver).not.toHaveBeenCalled();
   });
 
@@ -155,6 +182,147 @@ describe('review publish receipt', () => {
     const { deps, deliver } = fixture();
     const service = createReviewPublishReceipts({ ...deps, taskQuestions: async () => [] });
     expect(await service.mutate(scope, { operation: 'submit', answer: approval })).toMatchObject({ status: 409 });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('refuses a second open question on the linked task for both post and discard', async () => {
+    const { deps, deliver, closeTask } = fixture();
+    const [original] = await deps.taskQuestions(scope.managerId);
+    const unrelated = { ...original!, key: 'r:widget:run:unrelated', cardId: 'unrelated' };
+    deps.taskQuestions = async () => [original!, unrelated];
+    const service = createReviewPublishReceipts(deps);
+    for (const answer of [approval, discard]) {
+      expect(await service.mutate(scope, { operation: 'submit', answer, taskQuestionKey: unrelated.key }))
+        .toMatchObject({ status: 409, error: expect.stringContaining('not the linked review') });
+    }
+    expect(deliver).not.toHaveBeenCalled();
+    expect(closeTask).not.toHaveBeenCalled();
+    deps.confirmSuccessor = async (_scope, report, linked, picked) => report === 'widget/run' && linked === 'ask' && picked === unrelated.key;
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer: discard, taskQuestionKey: unrelated.key }))).toMatchObject({ status: 'discarded' });
+    expect(closeTask).toHaveBeenCalledExactlyOnceWith(unrelated.key);
+  });
+
+  it('does not rebind an identical displayed draft to a changed head', async () => {
+    const { deps, deliver } = fixture();
+    const headA = 'a'.repeat(40);
+    const headB = 'b'.repeat(40);
+    const preview = { ...asked.ask!.preview!, reviewHeadSha: headA };
+    deps.decorate = async (_id, message) => ({ ...message, ask: { ...message.ask!, preview } });
+    deps.pin = async () => ({ prUrl, headSha: headB });
+    const service = createReviewPublishReceipts(deps);
+    expect(await service.mutate(scope, { operation: 'submit', answer: approval, preview }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('reviewed commit changed') });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('settles the linked ask on late success and checks unconfirmed posted threads without publishing again', async () => {
+    const { deps, closeTask } = fixture();
+    const preview = asked.ask!.preview!;
+    const publish = vi.fn(async () => ({ error: 'Synthetic lost response', retryable: false }));
+    const reconcile = vi.fn<NonNullable<ReviewPublishDeps['reconcile']>>(async () => undefined);
+    const service = createReviewPublishReceipts({ ...deps, publish, reconcile });
+    const first = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval, preview }, async () => undefined));
+    if (first.status !== 'posting') throw new Error('Expected posting');
+    await vi.waitFor(() => expect(deps.goalMessage(scope)).toMatchObject({ reviewPublishReceipt: { status: 'failed' } }));
+    expect(closeTask).not.toHaveBeenCalled();
+    reconcile.mockResolvedValueOnce({ reviewUrl, threads: { resolved: [], unconfirmed: ['PRRT_one'] } });
+    expect(receiptFrom(await service.refresh(scope))).toMatchObject({ status: 'posted', reviewUrl });
+    expect(closeTask).toHaveBeenCalledExactlyOnceWith(taskKey);
+    reconcile.mockResolvedValueOnce({ reviewUrl, threads: { resolved: ['PRRT_one'], unconfirmed: [] } });
+    const checked = receiptFrom(await service.mutate(scope, { operation: 'check', attemptId: first.attemptId }));
+    expect(checked).toMatchObject({ status: 'posted', threads: { resolved: ['PRRT_one'], unconfirmed: [] } });
+    expect(closeTask).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['provider refusal', 'thrown error'] as const)('retries exact ask settlement after a %s without reposting', async (failure) => {
+    const { deps, closeTask } = fixture();
+    const [original] = await deps.taskQuestions(scope.managerId);
+    const successor = { ...original!, key: 'r:widget:run:successor', cardId: 'ask' };
+    const submittedAt = '2026-12-03T10:01:07.000Z';
+    const publish = vi.fn(async () => ({ reviewUrl, submittedAt }));
+    if (failure === 'provider refusal') closeTask.mockResolvedValueOnce({ ok: false, status: 409, error: 'Project temporarily unavailable' });
+    else closeTask.mockRejectedValueOnce(new Error('Synthetic close error'));
+    const posting = createReviewPublishReceipts({ ...deps, publish });
+    const first = receiptFrom(await posting.mutate(scope, { operation: 'submit', answer: approval, preview: asked.ask!.preview! }, async () => undefined));
+    if (first.status !== 'posting') throw new Error('Expected posting');
+    await vi.waitFor(() => {
+      expect(deps.goalMessage(scope)).toMatchObject({ reviewPublishReceipt: { status: 'posted', reviewUrl } });
+      expect(closeTask).toHaveBeenCalledExactlyOnceWith(taskKey);
+    });
+    deps.taskQuestions = async () => [successor, original!];
+    const reloaded = createReviewPublishReceipts({ ...deps, publish });
+    const check = { operation: 'check', attemptId: first.attemptId } as const;
+    expect(receiptFrom(await reloaded.mutate(scope, check))).toMatchObject({ status: 'posted', reviewUrl, submittedAt, taskQuestionSettled: true });
+    await reloaded.mutate(scope, check);
+    expect(closeTask.mock.calls).toEqual([[taskKey], [taskKey]]);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
+  it.each(['none', '"none"'] as const)('binds only the explicitly selected none ID to an edit (%s)', async (wire) => {
+    const { deps, deliver } = fixture();
+    const preview = { ...asked.ask!.preview!, items: [{ id: 'none', body: 'Legacy comment' }] };
+    deps.decorate = async (_id, message) => ({ ...message, ask: { ...message.ask!, preview } });
+    deps.taskQuestions = async () => [{ key: taskKey, source: { kind: 'task', projectId: 'widget', runId: 'run', title: 'Review', status: 'waiting' },
+      cardId: 'ask', askedAt: asked.at, questions: asked.ask!.questions, preview, older: false }];
+    const service = createReviewPublishReceipts(deps);
+    const answer = `Publish: Post selected\nReview draft edits: [{"id":"none","body":"Exact edit."}]\nPost items: ${wire} · state: approve · body: skip`;
+    const sent = receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview }));
+    expect(sent).toMatchObject({ status: 'posting', action: 'approve', commentCount: wire === 'none' ? 0 : 1, includesBody: false });
+    expect(deliver).toHaveBeenCalledWith(scope, sent, answer, expect.any(String));
+  });
+
+  it('binds a blind goal to its workspace draft without accepting submitted draft bytes as authority', async () => {
+    const { deps } = fixture();
+    const headSha = 'a'.repeat(40);
+    const preview = { ...asked.ask!.preview!, reviewHeadSha: headSha };
+    let blind = { ...asked, ask: { about: [{ pr: 42 }, { task: 'widget/run' }], questions: asked.ask!.questions } } as ManagerMessage;
+    const donor = { ...asked, id: 'manager-draft', ask: { ...asked.ask!, preview } };
+    deps.goalMessage = () => blind;
+    deps.workspaceMessage = ({ messageId }) => messageId === donor.id ? donor : undefined;
+    deps.persist = (_scope, message) => (blind = message);
+    deps.pin = async () => ({ prUrl, headSha });
+    const publish = vi.fn(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    const service = createReviewPublishReceipts({ ...deps, publish });
+    const selected = { operation: 'submit', answer: approval, draftMessageId: donor.id, preview } as const;
+    expect(await service.mutate(scope, { ...selected, preview: { ...preview, body: 'Synthetic unapproved change' } }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('drafts changed') });
+    expect(await service.mutate(scope, { ...selected, draftMessageId: 'stale-draft' })).toMatchObject({ status: 409 });
+    expect(publish).not.toHaveBeenCalled();
+    const receipt = receiptFrom(await service.mutate(scope, selected, async () => undefined));
+    expect(receipt).toMatchObject({ status: 'posting', report: 'widget/run', prUrl, headSha });
+    expect(receipt).not.toHaveProperty('taskQuestionKey');
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+  });
+
+  it('keeps the workspace receipt on only the goal tied to its exact report', async () => {
+    const { deps, deliver } = fixture();
+    const goals = new Map<string, ManagerMessage>();
+    let original = asked;
+    const goalTasks = new Map([
+      ['correct', [{ projectId: 'widget', runId: 'run', prNumber: 42, prUrl }]],
+      ['other', [{ projectId: 'other', runId: 'run', prNumber: 42, prUrl: 'https://github.com/fixture-owner/other/pull/42' }]],
+    ]);
+    deps.workspaceMessage = () => original;
+    deps.goalMessage = ({ goalId }) => goals.get(goalId);
+    deps.workspaceGoalMatches = async ({ goalId }, source) => reviewCardMatchesGoal(source, goalTasks.get(goalId) ?? []);
+    deps.persist = ({ goalId }, message) => {
+      original = message;
+      if (goalId) goals.set(goalId, message);
+      return message;
+    };
+    const service = createReviewPublishReceipts(deps);
+    const selected = { operation: 'submit', answer: discard } as const;
+    expect(await service.mutate({ ...scope, goalId: 'other' }, selected)).toMatchObject({ status: 404 });
+    expect(goals.size).toBe(0);
+    const result = await service.mutate({ ...scope, goalId: 'correct' }, selected);
+    expect(receiptFrom(result)).toMatchObject({ status: 'discarded', workspace: true, report: 'widget/run' });
+    expect([...goals.keys()]).toEqual(['correct']);
+    const receipt = goals.get('correct')!;
+    goals.set('other', receipt);
+    const advancing = service.mutate({ ...scope, goalId: 'correct' }, { operation: 'next' });
+    expect(await service.refresh({ ...scope, goalId: 'other' })).toMatchObject({ status: 404 });
+    await advancing;
     expect(deliver).not.toHaveBeenCalled();
   });
 

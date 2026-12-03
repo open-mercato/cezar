@@ -67,10 +67,38 @@ describe('selectGoalDecisions', () => {
     expect(selectGoalDecisions(tasks, [], workspace, 'card').map((m) => m.id)).toEqual(['a1', 'm3', 'm4'])
   })
 
+  it('matches review cards and projected receipts by task or qualified PR across goals', () => {
+    const here = 'https://github.com/fixture-owner/goal-alpha/pull/42'
+    const other = 'https://github.com/fixture-owner/goal-beta/pull/42'
+    const owned = [task({ prNumber: 42, prUrl: here })]
+    const foreign = ask(1, [{ pr: 42 }], { ask: { questions: [], preview: { kind: 'review', prUrl: other, report: 'beta/run1' } } })
+    const exact = ask(2, [{ pr: 42 }], { ask: { questions: [], preview: { kind: 'review', prUrl: here, report: 'alpha/run1' } } })
+    const bare = ask(3, [{ pr: 42 }], { ask: { questions: [], preview: { kind: 'review', body: 'Review summary' } } })
+    const qualified = { ...bare, id: 'm4', text: 'Review [[pr:alpha/42]]' }
+    const projected = { ...foreign, reviewPublishReceipt: { status: 'discarded' as const, workspace: true as const, prNumber: 42, prUrl: other, report: 'beta/run1' } }
+    expect(selectGoalDecisions(owned, [projected], [foreign, exact, bare, qualified], 'card').map((message) => message.id))
+      .toEqual(['m2', 'm4'])
+    expect(selectGoalDecisions([task({ projectId: 'beta', prNumber: 42, prUrl: other })], [projected], [foreign, exact, bare, qualified], 'card').map((message) => message.id))
+      .toEqual(['m1'])
+  })
+
   it('keeps the goal’s own open decisions and orders everything oldest first', () => {
     const own = [ask(7, undefined), merge(2, 55)]
     const workspace = [merge(1, 12, '2026-11-30T10:05:00.000Z')]
     expect(selectGoalDecisions(tasks, own, workspace, 'card').map((m) => m.id)).toEqual(['a2', 'a1', 'm7'])
+  })
+
+  it('keeps the approved review current until the user chooses Next', () => {
+    const posting = {
+      status: 'posting' as const, action: 'request-changes' as const, attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e',
+      startedAt: '2026-11-30T10:01:00Z', prNumber: 12, commentCount: 4, includesBody: true,
+    }
+    const question = ask(1, [{ pr: 12 }], { askAnswer: 'Post selected', reviewPublishReceipt: posting })
+    const later = ask(2, undefined)
+    expect(selectGoalDecisions(tasks, [question, later], [], 'card').map((m) => m.id)).toEqual(['m1', 'm2'])
+    const posted = { ...question, reviewPublishReceipt: { ...posting, status: 'posted' as const, reviewUrl: 'https://github.com/acme/widget/pull/12#pullrequestreview-1' } }
+    expect(selectGoalDecisions(tasks, [posted, later], [], 'card').map((m) => m.id)).toEqual(['m1', 'm2'])
+    expect(selectGoalDecisions(tasks, [{ ...posted, reviewPublishAdvanced: true }, later], [], 'card').map((m) => m.id)).toEqual(['m2'])
   })
 
   it('drops answered, closed and settled items', () => {

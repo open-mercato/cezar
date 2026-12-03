@@ -305,8 +305,9 @@ export function projectGoalRoutineWork(
     const semiAuto = Boolean(latest || asks.some((ask) => ask.preview?.kind === 'review') || goalAsks.some((message) => message.ask?.preview?.kind === 'review'));
     const postedResult = posted && run.routineResults?.find((entry) =>
       entry.kind === 'review-posted' && entry.url === posted && after(entry.at, requestedAt));
+    const doneAt = latest?.status === 'posted' ? latest.submittedAt ?? postedResult?.at : undefined;
     const outcome: VerifiedOutcome | undefined = posted
-      ? { resultUrl: posted, ...(postedResult ? { doneAt: postedResult.at } : {}) }
+      ? { resultUrl: posted, ...(doneAt ? { doneAt } : {}) }
       : verifiedOutcome(match, subject, review, semiAuto, runs, context);
 
     const chatDecision = goalAsks.findLast((message) => openAsk(message)) ?? approvals.findLast((message) =>

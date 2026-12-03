@@ -36,6 +36,8 @@ export const questionClosedSchema = z.object({
   detail: z.string().max(300).optional(),
   /** The newer card's id in the same chat or run (`replaced`). */
   replacedBy: z.string().optional(),
+  /** Exact task request that replaced this ask, even when both share a stable card id. */
+  replacedByRequestId: z.string().optional(),
   /** The answer, when `answered`. */
   answer: z.string().max(4000).optional(),
   /** Answered on the linked copy: `task:<projectId>/<runId>` or `manager:<managerId>`. */
@@ -91,6 +93,9 @@ const reviewPublishBase = {
   prNumber: z.number().int().positive(),
   prUrl: previewUrlSchema.optional(),
   commentCount: z.number().int().min(0).max(QUESTION_PREVIEW_ITEMS_MAX),
+  includesBody: z.boolean().optional(),
+  report: z.string().max(300).optional(),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
   /** One identifier per delivery attempt. Stale Retry clicks and late results use this same fence. */
   attemptId: z.uuid(),
   startedAt: z.string(),
@@ -98,21 +103,65 @@ const reviewPublishBase = {
   workspace: z.literal(true).optional(),
 };
 
+const reviewThreadResultIds = z.array(z.string().max(128)).max(60);
+export const reviewPublishThreadsSchema = z.object({
+  resolved: reviewThreadResultIds,
+  unconfirmed: reviewThreadResultIds,
+});
+export type ReviewPublishThreads = z.infer<typeof reviewPublishThreadsSchema>;
+
 export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('discarded'), prNumber: z.number().int().positive().optional() }),
+  z.object({
+    status: z.literal('discarded'),
+    prNumber: z.number().int().positive().optional(),
+    prUrl: previewUrlSchema.optional(),
+    workspace: z.literal(true).optional(),
+    report: z.string().max(300).optional(),
+    attemptId: z.uuid().optional(),
+    taskQuestionKey: z.string().max(400).optional(),
+    taskQuestionSettled: z.literal(true).optional(),
+  }),
   z.object({ ...reviewPublishBase, status: z.literal('posting') }),
-  z.object({ ...reviewPublishBase, status: z.literal('posted'), reviewUrl: previewUrlSchema }),
+  z.object({
+    ...reviewPublishBase,
+    status: z.literal('posted'),
+    reviewUrl: previewUrlSchema,
+    /** Verified by reading this exact review back from the forge. Absent on older receipts. */
+    submittedAt: z.iso.datetime({ offset: true }).optional(),
+    /** Settlement of the exact linked question is independent of forge publication. */
+    taskQuestionSettled: z.literal(true).optional(),
+    threads: reviewPublishThreadsSchema.optional(),
+  }),
   z.object({
     ...reviewPublishBase,
     status: z.literal('failed'),
     error: z.string().max(600),
-    /** True only when the delivery layer positively refused the answer before dispatch. */
+    /** A forge response named this review before a later step failed. Readback only. */
+    forgeReviewId: z.number().int().positive().optional(),
+    /** True only when the posting action establishes that no review was created. */
     retryable: z.boolean(),
   }),
 ]);
 export type ReviewPublishReceipt = z.infer<typeof reviewPublishReceiptSchema>;
 
 export const REVIEW_DISCARD_ANSWER = 'Don’t post. Publish nothing; keep the drafts local.';
+export const REVIEW_DRAFT_EDITS_PREFIX = 'Review draft edits: ';
+const reviewDraftEditsSchema = z.array(z.strictObject({
+  id: questionPreviewItemIdSchema,
+  body: z.string().max(8000).refine((body) => Boolean(body.trim())),
+})).max(QUESTION_PREVIEW_ITEMS_MAX);
+
+export function parseReviewDraftEdits(answer: string) {
+  const lines = answer.split('\n').filter((line) => line.startsWith(REVIEW_DRAFT_EDITS_PREFIX));
+  if (lines.length === 0) return [];
+  if (lines.length !== 1) return null;
+  try {
+    return reviewDraftEditsSchema.parse(JSON.parse(lines[0]!.slice(REVIEW_DRAFT_EDITS_PREFIX.length)));
+  } catch {
+    return null;
+  }
+}
+
 
 /** Match the explicit review controls. Revisions and free-form replies keep their normal path. */
 export function reviewPublishChoice(answer: string) {
@@ -120,7 +169,7 @@ export function reviewPublishChoice(answer: string) {
   if (first.endsWith(`: ${REVIEW_DISCARD_ANSWER}`)) {
     return answer === first ? { action: 'discard' as const } : undefined;
   }
-  if (!first.endsWith(': Post selected')) return undefined;
+  if (!first.endsWith(': Post selected') || answer.split('\n').filter((line) => line.startsWith(PREVIEW_KEPT_PREFIX)).length !== 1) return undefined;
   const selection = parsePreviewKept(answer);
   return selection?.state ? { action: selection.state, selection } : undefined;
 }
@@ -144,11 +193,25 @@ export const questionPreviewSchema = z.object({
   recoveredItems: z.literal(true).optional(),
   /** The pull request the content goes to; the card links its diff. */
   prUrl: previewUrlSchema.optional(),
+  /** Reviewed commit shown with this draft and required for a publish approval. */
+  reviewHeadSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
   /** `<projectId>/<runId>` of the task whose report backs the content; the card links it. */
   report: z.string().min(3).max(300).regex(/^[^/\s]+\/[^/\s]+$/).optional(),
   links: z.array(z.object({ label: z.string().min(1).max(80), url: previewUrlSchema })).max(8).optional(),
 });
 export type QuestionPreview = z.infer<typeof questionPreviewSchema>;
+
+export const REVIEW_CHAT_REQUIRED = 'Publish this review from its card in goal or manager chat. Ask the workspace manager to show this task’s review drafts if the card is missing.';
+
+export function isReviewPreview(preview: QuestionPreview | undefined): boolean {
+  return preview?.kind === 'review' || (preview?.kind === undefined && preview?.recommendation?.state !== undefined);
+}
+
+export function reviewChoiceNeedsChat(answer: string, preview: QuestionPreview | undefined) {
+  const choice = reviewPublishChoice(answer);
+  return choice !== undefined && (isReviewPreview(preview) || (preview?.kind === undefined && choice.action !== 'discard'));
+}
+
 
 type PreviewItemsShape = {
   readonly kind?: string | undefined;
@@ -167,7 +230,7 @@ export function previewItemIds(preview: PreviewItemsShape): string[] {
 }
 
 export const PREVIEW_KEPT_PREFIX = 'Post items:';
-const PREVIEW_KEPT_RE = /^Post items: (none|[A-Za-z0-9._, -]+?)(?: · skip: ([A-Za-z0-9._, -]+?))?(?: · state: (comment|approve|request-changes))?(?: · body: (keep|skip))?$/m;
+const PREVIEW_KEPT_RE = /^Post items: ("none"|none|[A-Za-z0-9._, -]+?)(?: · skip: ([A-Za-z0-9._, -]+?))?(?: · state: (comment|approve|request-changes))?(?: · body: (keep|skip))?$/m;
 export type QuestionReviewBodyChoice = 'keep' | 'skip';
 
 /**
@@ -182,7 +245,8 @@ export function formatPreviewKept(preview: PreviewItemsShape, kept: Iterable<str
   const keep = new Set(kept);
   const posted = ids.filter((id) => keep.has(id));
   const skipped = ids.filter((id) => !keep.has(id));
-  return `${PREVIEW_KEPT_PREFIX} ${posted.length > 0 ? posted.join(', ') : 'none'}${skipped.length > 0 ? ` · skip: ${skipped.join(', ')}` : ''}${state ? ` · state: ${state}` : ''}${bodyChoice ? ` · body: ${bodyChoice}` : ''}`;
+  const selection = preview.kind === 'review' && posted.length === 1 && posted[0] === 'none' ? '"none"' : posted.join(', ') || 'none';
+  return `${PREVIEW_KEPT_PREFIX} ${selection}${skipped.length > 0 ? ` · skip: ${skipped.join(', ')}` : ''}${state ? ` · state: ${state}` : ''}${bodyChoice ? ` · body: ${bodyChoice}` : ''}`;
 }
 
 /** Read the kept subset (and the picked review state) back from an answer, or undefined without a `Post items:` line. */
@@ -192,7 +256,11 @@ export function parsePreviewKept(answer: string): { kept: string[]; skipped: str
   const list = (value: string | undefined) => (value ?? '').split(',').map((id) => id.trim()).filter(Boolean);
   const state = match[3] as QuestionReviewState | undefined;
   const body = match[4] as QuestionReviewBodyChoice | undefined;
-  return { kept: match[1] === 'none' ? [] : list(match[1]), skipped: list(match[2]), ...(state ? { state } : {}), ...(body ? { body } : {}) };
+  const skipped = list(match[2]);
+  // The documented bare sentinel always means empty. A sole item named none must be quoted.
+  const kept = match[1] === '"none"' ? ['none'] : match[1] === 'none' ? [] : list(match[1]);
+  if (kept.some((id) => skipped.includes(id))) return undefined;
+  return { kept, skipped, ...(state ? { state } : {}), ...(body ? { body } : {}) };
 }
 
 export const questionOptionSchema = z.object({ label: z.string(), description: z.string().optional() });
@@ -332,4 +400,28 @@ export function questionCardPartlyReasked(newer: QuestionCardShape, older: Quest
 export function questionCardSharedHeaders(newer: QuestionCardShape, older: QuestionCardShape): string[] {
   const headers = new Set(newer.questions.map((question) => questionHeaderKey(question.header)));
   return older.questions.filter((question) => headers.has(questionHeaderKey(question.header))).map((question) => question.header);
+}
+
+/** Follow only the run's persisted replacement chain to the selected, still-open request. */
+export function reviewAskIsSuccessor(asks: readonly Pick<TaskAskRecord, 'requestId' | 'cardId' | 'askedAt' | 'closed'>[], linked: string, selected: string, linkedAt: string): boolean {
+  const directlyNamed = asks.find((ask) => ask.requestId === linked);
+  const initial = directlyNamed ?? asks.findLast((ask) => ask.cardId === linked && Date.parse(ask.askedAt) <= Date.parse(linkedAt));
+  if (!initial) return false;
+  let index = asks.indexOf(initial);
+  while (index >= 0 && index < asks.length) {
+    const current = asks[index]!;
+    if (current.requestId === selected) return current.closed === undefined;
+    const closed = current.closed;
+    if (closed?.reason !== 'replaced') return false;
+    const successors = asks.flatMap((ask, next) => {
+      if (next <= index) return [];
+      const matches = closed.replacedByRequestId
+        ? ask.requestId === closed.replacedByRequestId
+        : closed.replacedBy !== undefined && (ask.requestId === closed.replacedBy || ask.cardId === closed.replacedBy);
+      return matches ? [next] : [];
+    });
+    if (successors.length !== 1) return false;
+    index = successors[0]!;
+  }
+  return false;
 }
