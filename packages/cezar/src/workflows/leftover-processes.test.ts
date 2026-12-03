@@ -9,8 +9,10 @@ import { RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from './run.ts';
 
+const MARKER = 'cez-leftover-marker';
+
 /** #1411: a process a task left running — re-parented by `setsid`, as in the issue — is stopped. */
-describe.runIf(process.platform === 'linux')('recover() reaps processes left by settled tasks', () => {
+describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('recover() reaps processes left by the previous cezar process', () => {
   let dataRoot: string;
   let store: RunStore;
   const spawned: string[] = [];
@@ -38,11 +40,15 @@ describe.runIf(process.platform === 'linux')('recover() reaps processes left by 
 
   const leave = async (taskId: string): Promise<void> => {
     spawned.push(taskId);
-    spawn('setsid', ['sleep', '100000'], { env: { ...process.env, CEZ_TASK_ID: taskId }, detached: true, stdio: 'ignore' }).unref();
+    // `detached` is a `setsid()` on its own; Linux re-parents through the `setsid` binary as in the issue.
+    // Node, not `sleep`: macOS `ps -E` hides the environment of SIP platform binaries.
+    const leftover = [process.execPath, '-e', 'setTimeout(() => {}, 1e8)', MARKER];
+    const [cmd, ...args] = process.platform === 'linux' ? ['setsid', ...leftover] : leftover;
+    spawn(cmd!, args, { env: { ...process.env, CEZ_TASK_ID: taskId }, detached: true, stdio: 'ignore' }).unref();
     await until(async () => await running(taskId));
   };
   const running = async (taskId: string): Promise<boolean> =>
-    (await listTaskProcesses()).some((p) => p.taskId === taskId && p.command.includes('sleep 100000'));
+    (await listTaskProcesses()).some((p) => p.taskId === taskId && p.command.includes(MARKER));
   const until = async (check: () => Promise<boolean>, ms = 8_000): Promise<boolean> => {
     const end = Date.now() + ms;
     while (Date.now() < end) {
@@ -62,27 +68,43 @@ describe.runIf(process.platform === 'linux')('recover() reaps processes left by 
       .filter((e) => e.type === 'lifecycle')
       .map((e) => String(e.message));
   };
-  const makeRun = (status: 'done' | 'queued'): string => {
+  const makeRun = (status: 'done' | 'queued' | 'running'): string => {
     const { id } = store.createRun({ title: 't', workflow: 'quick-task', task: 'x', steps: [{ id: 'work', name: 'Work', kind: 'agent' }] });
     store.updateRun(id, { status });
+    if (status === 'running') store.updateStep(id, 'work', { status: 'running', sessionId: randomUUID() });
     return id;
   };
   const manager = () => new RunManager(store, dataRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 0 } }) });
 
-  it('stops a settled run’s leftover and notes it, leaving live and foreign tasks alone', async () => {
+  it('stops a settled run’s leftover and notes it, leaving foreign tasks alone', async () => {
     const settled = makeRun('done');
-    const queued = makeRun('queued');
     const foreign = randomUUID();
     await leave(settled);
-    await leave(queued);
     await leave(foreign);
 
     await manager().recover();
 
-    expect(await until(async () => !(await running(settled)))).toBe(true);
-    expect(await until(async () => lifecycle(settled).some((m) => m.startsWith('stopped 1 process: sleep 100000')))).toBe(true);
-    expect(await running(queued)).toBe(true);
+    expect(await running(settled)).toBe(false);
+    expect(lifecycle(settled).some((m) => m.startsWith('stopped 1 process: ') && m.includes(MARKER))).toBe(true);
     expect(await running(foreign)).toBe(true);
+  });
+
+  it('stops the previous process’s agent of a live run BEFORE resuming it, so two sessions never share a worktree', async () => {
+    const interrupted = makeRun('running');
+    const queued = makeRun('queued');
+    await leave(interrupted);
+    await leave(queued);
+
+    await manager().recover();
+
+    // Awaited, not eventual: by the time recover() resumes the run, the old session is gone.
+    expect(await running(interrupted)).toBe(false);
+    expect(await running(queued)).toBe(false);
+    const notes = lifecycle(interrupted);
+    const stopped = notes.findIndex((m) => m.startsWith('stopped 1 process: ') && m.includes(MARKER) && m.includes('previous cezar process'));
+    const resumed = notes.findIndex((m) => m.startsWith('cezar restarted'));
+    expect(stopped).toBeGreaterThanOrEqual(0);
+    expect(resumed).toBeGreaterThan(stopped);
   });
 
   it('reaps nothing with CEZ_TASK_PROCESS_REAP=0', async () => {

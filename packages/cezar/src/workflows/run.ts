@@ -2938,13 +2938,10 @@ export class RunManager {
     // per-run directory here — bounded to `<dataDir>/tmp`, never a sibling.
     sweepAgentTmpDirs(this.dataDir, live.map((r) => r.id));
     // Same moment for processes (#1411): a run that settled while cezar was down, or whose
-    // session crashed, never reached `dropActive`'s reap.
-    const liveIds = new Set(live.map((r) => r.id));
-    this.reapLeftoverProcesses(
-      this.store.listRuns().filter((r) => !liveIds.has(r.id)).map((r) => r.id),
-      0,
-      'left running by a settled task (found at startup)',
-    );
+    // session crashed, never reached `dropActive`'s reap. A LIVE run's process is the previous
+    // cezar's agent, orphaned mid-turn: it must be gone before the resume below starts a second
+    // session in the same worktree, so this one is awaited.
+    await this.stopPreviousProcessSessions(new Set(live.map((r) => r.id)));
     for (const run of live) {
       if (this.lifecycle.isBlocked(run.id)) {
         this.store.updateRun(run.id, {status: 'waiting', error: 'Worktree scripts need an explicit recovery action'});
@@ -3371,6 +3368,30 @@ export class RunManager {
   private runSettled(runId: string): boolean {
     const run = this.store.getRun(runId);
     return !!run && !this.active.has(runId) && isTerminalStatus(run.status);
+  }
+
+  /**
+   * Boot only: stop every process carrying one of this store's run ids. Nothing in this process
+   * has started a session yet, so each one was left by the previous cezar process. Never throws.
+   */
+  private async stopPreviousProcessSessions(liveIds: Set<string>): Promise<void> {
+    if (!taskProcessReapEnabled()) return;
+    const ids = new Set(this.store.listRuns().map((r) => r.id));
+    if (ids.size === 0) return;
+    const reaped = await reapTaskProcesses({
+      match: (id) => ids.has(id),
+      stillSettled: (id) => !this.active.has(id),
+    }).catch(() => []);
+    for (const runId of ids) {
+      const mine = reaped.filter((p) => p.taskId === runId);
+      if (mine.length === 0) continue;
+      this.store.appendEvent(runId, {
+        type: 'lifecycle',
+        message: liveIds.has(runId)
+          ? `stopped ${describeReaped(mine)} — left running by the previous cezar process; stopped before resuming so two sessions never share the worktree`
+          : `stopped ${describeReaped(mine)} — left running by a settled task (found at startup)`,
+      });
+    }
   }
 
   /**
