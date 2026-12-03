@@ -309,15 +309,24 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       const found = await resolve(key);
       if ('ok' in found) return found;
       const { ctx, run, runId, requestId } = found;
+      const persisted = () => readRunIndexFromDisk(ctx.dataDir).find((row) => row.id === runId && row.createdAt === run.createdAt);
+      if (options?.durable) {
+        const saved = persisted();
+        const exact = saved?.asks?.find((ask) => ask.requestId === requestId && ask.askedAt === found.ask.askedAt);
+        if (!saved || !exact) return { ok: false, status: 409, error: 'The exact task question could not be found on disk.' };
+        if (exact.closed) return { ok: true, item: item(ctx.id, saved, exact) };
+      }
       if (!found.ask.closed) ctx.store.closeTaskAsks(runId, (ask) => ask.requestId === requestId, closed);
       if (options?.durable) {
         try {
           // A prior call may have closed the in-memory ask but failed to save it.
           ctx.store.flush({ throwOnError: true });
-          const saved = readRunIndexFromDisk(ctx.dataDir).find((row) => row.id === runId && row.createdAt === run.createdAt);
-          if (!saved?.asks?.some((ask) => ask.requestId === requestId && ask.closed)) {
+          const saved = persisted();
+          const exact = saved?.asks?.find((ask) => ask.requestId === requestId && ask.askedAt === found.ask.askedAt);
+          if (!saved || !exact?.closed) {
             return { ok: false, status: 409, error: 'The exact task question closure could not be confirmed on disk.' };
           }
+          return { ok: true, item: item(ctx.id, saved, exact) };
         } catch {
           return { ok: false, status: 409, error: 'Could not save the task question closure. Check it again.' };
         }

@@ -872,7 +872,6 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const { id, goalId } = c.req.valid('param');
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
-        deps.reviewApproval?.open(c);
         const query = c.req.valid('query');
         const page = deps.goalsStore.messages(id, goalId, query);
         const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)).map((message) => [message.id, message]));
@@ -884,9 +883,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           const message = read.get(row.id) ?? row;
           if (message.kind !== 'assistant' || !message.reviewPublishReceipt || !deps.reviewReceipts) return message;
           const refreshed = await deps.reviewReceipts.refresh({ managerId: id, goalId, messageId: message.id });
-          return 'message' in refreshed ? refreshed.message : message;
+          return 'message' in refreshed ? refreshed.message : message.reviewPublishReceipt.workspace ? undefined : message;
         }));
-        return c.json({ ...page, messages: await deps.withStoredDrafts?.(id, messages) ?? messages });
+        const visible = messages.filter((message) => message !== undefined);
+        return c.json({ ...page, messages: await deps.withStoredDrafts?.(id, visible) ?? visible });
       },
     )
     .post(

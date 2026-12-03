@@ -3,10 +3,10 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatPreviewKept, parsePreviewKept, type GithubReviewThreads } from '@open-mercato/cezar-contract';
+import { formatPreviewKept, githubReviewPrRef, parsePreviewKept, type GithubReviewThreads } from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../../managers/review-publish-receipts.ts';
 import { reviewPublishDir, RunStore } from '../../runs/store.ts';
-import { createReviewPublishTask, resolveReviewPublishTarget } from './review-publish-task.ts';
+import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget } from './review-publish-task.ts';
 
 const prUrl = 'https://github.com/fixture-owner/review-fixture/pull/42';
 const reviewUrl = `${prUrl}#pullrequestreview-88`;
@@ -295,6 +295,21 @@ describe('user-approved review posting action', () => {
     });
     expect(formatPreviewKept(preview, ['none'], 'approve', 'skip')).toContain('Post items: "none"');
     expect(parsePreviewKept(formatPreviewKept(preview, [], 'approve', 'skip')!)?.kept).toEqual([]);
+  });
+
+  it('requires the exact linked question to be open in both live and saved views', () => {
+    const { task } = fixture();
+    const target = githubReviewPrRef(prUrl)!;
+    const live = { ...task.run, asks: [{ requestId: 'original', askedAt: startedAt, questions: [] }] };
+    const saved = structuredClone(live);
+    expect(matchesReviewPublishState([live, saved], task.run, target, head, 'original')).toBe(true);
+    const closed = {
+      ...saved, asks: [{ ...saved.asks[0]!, closed: { reason: 'replaced' as const, at: startedAt, replacedByRequestId: 'successor' } },
+        { requestId: 'successor', askedAt: startedAt, questions: [] }],
+    };
+    expect(matchesReviewPublishState([live, closed], task.run, target, head, 'original')).toBe(false);
+    expect(matchesReviewPublishState([closed, live], task.run, target, head, 'original')).toBe(false);
+    expect(matchesReviewPublishState([live, undefined], task.run, target, head, 'original')).toBe(false);
   });
 
   it('refuses another repository, reviewed head or thread ID before any write', async () => {

@@ -347,6 +347,7 @@ function AskFormBody({
   // Bumped once notes are sent: the note fields close with them.
   const [reviseRound, setReviseRound] = useState(0)
   const sendRevise = () => {
+    if (older) return
     if (!revise || !preview || !fingerprint) return
     setReviseSending(true)
     setReviseError(undefined)
@@ -443,7 +444,7 @@ function AskFormBody({
   const selection = preview && publish ? formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits, earlier.selection) : undefined
   const postText = selection ? `${questions[0]!.header}: Post selected\n${selection}` : undefined
   const post = () => {
-    if (!postText) return
+    if (older || !postText) return
     if (postText.length > 100_000) {
       setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
       return
@@ -462,7 +463,7 @@ function AskFormBody({
       body={review ? reviewBody && bodyKept : Boolean(preview.body?.trim())}
       total={itemIds.length}
       threadCount={earlier.selected.length}
-      disabled={delivery.isPending || blocked}
+      disabled={delivery.isPending || blocked || Boolean(older)}
       onPost={() => {
         if (earlier.selection) setConfirmThreads(postText)
         else post()
@@ -602,7 +603,7 @@ function AskFormBody({
           {confirmThreads === postText && earlier.selection ? <SelectedReviewThreads threads={earlier.selected} /> : <p role="status">The selection changed. Go back and review it again.</p>}
           <AlertDialogFooter>
             <AlertDialogCancel>Go back</AlertDialogCancel>
-            <AlertDialogAction disabled={delivery.isPending || blocked || !earlier.selection || confirmThreads !== postText} onClick={post}>
+            <AlertDialogAction disabled={delivery.isPending || blocked || Boolean(older) || !earlier.selection || confirmThreads !== postText} onClick={post}>
               Post review and resolve selected threads
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -617,8 +618,8 @@ function AskFormBody({
             framed ? 'bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]' : 'bg-card',
           )}
         >
-          {review && preview?.reviewHeadSha && !reviewRefusal ? (
-            <p className="mb-1.5 text-label text-muted-foreground" title={preview.reviewHeadSha}>Reviewed commit <code>{preview.reviewHeadSha.slice(0, 12)}</code></p>
+          {review && (older ?? preview)?.reviewHeadSha && !reviewRefusal ? (
+            <p className="mb-1.5 text-label text-muted-foreground" title={(older ?? preview)?.reviewHeadSha}>Reviewed commit <code>{(older ?? preview)?.reviewHeadSha?.slice(0, 12)}</code></p>
           ) : null}
           {reviewRefusal ? <p data-slot="review-chat-required" className="text-label text-muted-foreground">{reviewRefusal}</p> : fixed}
           {publishError ? <p role="alert" className="mt-2 text-label text-danger">{publishError}</p> : null}

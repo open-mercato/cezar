@@ -1,4 +1,4 @@
-import { parseQuestionKey, type ManagerAsk, type ManagerMessage, type QuestionItem, type QuestionPreview, type RunStatus } from '@open-mercato/cezar-api-client'
+import { parseQuestionKey, reviewAskIsSuccessor, type ManagerAsk, type ManagerMessage, type QuestionItem, type QuestionPreview, type RunStatus } from '@open-mercato/cezar-api-client'
 import { FileSearchIcon, Loader2Icon } from 'lucide-react'
 import { useState, useSyncExternalStore } from 'react'
 
@@ -79,20 +79,37 @@ export function knownDrafts(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>,
 }
 
 /** The same, with who drafted them and on which card: a revise goes back to that task, on that card. */
-export function knownDraftsCard(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[]): { preview: QuestionPreview; task: TaskRef | undefined; cardId: string | undefined; source: DraftsSource | undefined } | undefined {
+export function knownDraftsCard(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[], linkedAt?: string): { preview: QuestionPreview; task: TaskRef | undefined; cardId: string | undefined; source: DraftsSource | undefined } | undefined {
   const task = draftingTask(ask)
-  let best: { candidate: DraftsCandidate & { preview: QuestionPreview }; rank: number } | undefined
+  const linked = (ask.about ?? []).flatMap((ref) => 'task' in ref && ref.ask ? [{ task: ref.task, ask: ref.ask }] : [])
+  if (new Set(linked.map((ref) => JSON.stringify(ref))).size > 1) return undefined
+
+  const link = linked[0]
+  if (link && (!task || link.task !== `${task.projectId}/${task.runId}`)) return undefined
+  const lineage = link ? candidates.flatMap((candidate) => {
+    const source = candidate.source
+    if (source?.kind !== 'task' || !sameTask(task, candidate.task)) return []
+    const { card } = source
+    const key = parseQuestionKey(card.key)
+    return key?.kind === 'task' ? [{ requestId: key.requestId, askedAt: card.askedAt, cardId: card.cardId, closed: card.closed }] : []
+  }).sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt)) : []
+
+  let best: { candidate: DraftsCandidate & { preview: QuestionPreview }; task: TaskRef | undefined; rank: number } | undefined
   candidates.forEach((candidate) => {
     if (!candidate.preview || candidate.open !== true) return
     const source = candidate.task ?? draftingTask(candidate) ?? previewTask(candidate.preview)
     if (!sameTask(task, source)) return
+    if (link) {
+      const key = candidate.source?.kind === 'task' ? parseQuestionKey(candidate.source.card.key) : undefined
+      if (key?.kind !== 'task' || !reviewAskIsSuccessor(lineage, link.ask, key.requestId, linkedAt ?? '')) return
+    }
     const rank = ask.id && candidate.cardId === ask.id ? 3 : 2
     // Ties go to the later candidate: lists are oldest first.
-    if (!best || rank >= best.rank) best = { candidate: { ...candidate, preview: candidate.preview }, rank }
+    if (!best || rank >= best.rank) best = { candidate: { ...candidate, preview: candidate.preview }, task: source, rank }
   })
   if (!best) return undefined
   const { candidate } = best
-  return { preview: candidate.preview, task: candidate.task ?? draftingTask(candidate) ?? previewTask(candidate.preview) ?? task, cardId: candidate.cardId, source: candidate.source }
+  return { preview: candidate.preview, task: best.task, cardId: candidate.cardId, source: candidate.source }
 }
 
 /** Every candidate cezar has in memory: the Questions list (open and closed) and the workspace chat. */
@@ -228,7 +245,7 @@ type TaskRef = { projectId: string; runId: string }
 export function useDraftsRequest({ decisionId, askedSince, ask }: {
   decisionId: string
   askedSince: string
-  ask: Pick<ManagerAsk, 'questions' | 'about'>
+  ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>
 }): {
   phase: DraftsState
   task: TaskRef | undefined
@@ -244,7 +261,14 @@ export function useDraftsRequest({ decisionId, askedSince, ask }: {
   const run = useRunReference(requested?.projectId, requested?.runId).data?.runs[0]
   const questions = useQuestions(Boolean(requested))
   const now = useNow(15_000, askedAt !== undefined)
-  const reasked = askedAt ? arrivedCard(questions.data?.open, task, askedSince) : undefined
+  const linked = ask.about?.some((ref) => 'task' in ref && ref.ask)
+  const known = askedAt && linked ? knownDraftsCard(ask, draftsCandidates([
+    ...(questions.data?.closed ?? []), ...(questions.data?.open ?? []),
+  ], []), askedSince) : undefined
+  const matched = known?.source?.kind === 'task' ? known.source.card : undefined
+  const reasked = !askedAt ? undefined : linked
+    ? matched && matched.askedAt >= askedSince ? matched : undefined
+    : arrivedCard(questions.data?.open, task, askedSince)
   const phase = error !== undefined && !reasked ? 'idle' : draftsState({ askedAt, run, arrived: reasked !== undefined, now: Math.max(now, Date.now()) })
   const request = async () => {
     if (!task) return

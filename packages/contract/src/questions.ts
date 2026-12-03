@@ -111,7 +111,16 @@ export const reviewPublishThreadsSchema = z.object({
 export type ReviewPublishThreads = z.infer<typeof reviewPublishThreadsSchema>;
 
 export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('discarded'), prNumber: z.number().int().positive().optional(), workspace: z.literal(true).optional() }),
+  z.object({
+    status: z.literal('discarded'),
+    prNumber: z.number().int().positive().optional(),
+    prUrl: previewUrlSchema.optional(),
+    workspace: z.literal(true).optional(),
+    report: z.string().max(300).optional(),
+    attemptId: z.uuid().optional(),
+    taskQuestionKey: z.string().max(400).optional(),
+    taskQuestionSettled: z.literal(true).optional(),
+  }),
   z.object({ ...reviewPublishBase, status: z.literal('posting') }),
   z.object({
     ...reviewPublishBase,
@@ -391,4 +400,28 @@ export function questionCardPartlyReasked(newer: QuestionCardShape, older: Quest
 export function questionCardSharedHeaders(newer: QuestionCardShape, older: QuestionCardShape): string[] {
   const headers = new Set(newer.questions.map((question) => questionHeaderKey(question.header)));
   return older.questions.filter((question) => headers.has(questionHeaderKey(question.header))).map((question) => question.header);
+}
+
+/** Follow only the run's persisted replacement chain to the selected, still-open request. */
+export function reviewAskIsSuccessor(asks: readonly Pick<TaskAskRecord, 'requestId' | 'cardId' | 'askedAt' | 'closed'>[], linked: string, selected: string, linkedAt: string): boolean {
+  const directlyNamed = asks.find((ask) => ask.requestId === linked);
+  const initial = directlyNamed ?? asks.findLast((ask) => ask.cardId === linked && Date.parse(ask.askedAt) <= Date.parse(linkedAt));
+  if (!initial) return false;
+  let index = asks.indexOf(initial);
+  while (index >= 0 && index < asks.length) {
+    const current = asks[index]!;
+    if (current.requestId === selected) return current.closed === undefined;
+    const closed = current.closed;
+    if (closed?.reason !== 'replaced') return false;
+    const successors = asks.flatMap((ask, next) => {
+      if (next <= index) return [];
+      const matches = closed.replacedByRequestId
+        ? ask.requestId === closed.replacedByRequestId
+        : closed.replacedBy !== undefined && (ask.requestId === closed.replacedBy || ask.cardId === closed.replacedBy);
+      return matches ? [next] : [];
+    });
+    if (successors.length !== 1) return false;
+    index = successors[0]!;
+  }
+  return false;
 }

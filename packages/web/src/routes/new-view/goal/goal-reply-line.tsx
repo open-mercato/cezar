@@ -228,8 +228,10 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
   const questionList = useQuestions()
   const chat = useManagerChat(ownerId)
   const known = useMemo(
-    () => knownDraftsCard(ask, draftsCandidates(questionList.data?.open ?? [], chat.messages, ownerId)),
-    [ask, questionList.data, chat.messages, ownerId],
+    () => knownDraftsCard(ask, draftsCandidates([
+      ...(questionList.data?.closed ?? []), ...(questionList.data?.open ?? []),
+    ], chat.messages, ownerId), decision.at),
+    [ask, questionList.data, chat.messages, ownerId, decision.at],
   )
   const [showKnown, setShowKnown] = useState(false)
   // Answered on the task's own card (it posts); the old card closes with that answer.

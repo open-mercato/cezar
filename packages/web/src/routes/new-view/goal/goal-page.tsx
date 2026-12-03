@@ -26,7 +26,7 @@ import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import type { AttachmentEntry, DecideGoalCompletionInput, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+import { reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { backLabel, goalPath, goalTaskPath, NEW_VIEW_HOME, type TaskFrom } from '../paths'
@@ -137,9 +137,10 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
   const history = useDeferredValue(messages, EMPTY_GOAL_HISTORY)
   // A decision may come from the workspace chat (it names this goal's task or PR): it joins the stream by time.
   const stream = useMemo(() => {
-    const shown = new Set([...open, ...history.map((message) => message.id)])
-    return [...history.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
-  }, [history, decisions, merges, open])
+    const visible = history.filter((message) => message.kind !== 'assistant' || !message.reviewPublishReceipt?.workspace || reviewCardMatchesGoal(message, tasks))
+    const shown = new Set([...open, ...visible.map((message) => message.id)])
+    return [...visible.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
+  }, [history, decisions, merges, open, tasks])
   const pendingMerges = useMemo(() => merges.filter((merge) => merge.status === 'pending'), [merges])
   useDismissStaleMerges(pendingMerges, decide)
   useLayoutEffect(() => {

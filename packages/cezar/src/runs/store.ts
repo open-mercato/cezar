@@ -35,7 +35,7 @@ import { track } from '../telemetry.ts';
 import { reportAgentError } from './agent-error-telemetry.ts';
 // Pure, dependency-free reference helpers — the same sanity bound the marker parser applies.
 import { MAX_REF } from './task-refs.ts';
-import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, redactPreview, withoutPreview } from './task-asks.ts';
+import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, mergeTaskAskRecords, redactPreview, withoutPreview } from './task-asks.ts';
 import { askClosedEvent } from '../core/ui-events.ts';
 // Type-only module (zod + nothing else), so this cannot cycle back into the store.
 import { workflowDefSchema } from '../workflows/types.ts';
@@ -2736,7 +2736,10 @@ export class RunStore extends EventEmitter {
       const combined = { ...disk } as unknown as Record<string, unknown>;
       for (const key of new Set([...Object.keys(baseline), ...Object.keys(local)])) {
         if (JSON.stringify(local[key]) === JSON.stringify(baseline[key])) continue;
-        if (key in local) combined[key] = local[key];
+        if (key === 'asks') {
+          const previous = (baseline.asks ?? []) as TaskAskRecord[];
+          combined.asks = mergeTaskAskRecords(previous, mine.asks ?? [], disk.asks ?? []);
+        } else if (key in local) combined[key] = local[key];
         else delete combined[key];
       }
       merged.set(mine.id, combined as RunRecord);

@@ -52,6 +52,8 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
     ...(receipt.includesBody ? ['summary'] : []),
     ...(receipt.commentCount ? [`${receipt.commentCount} ${receipt.commentCount === 1 ? 'comment' : 'comments'}`] : []),
   ]
+  const closureAttempt = (receipt.status === 'posted' || receipt.status === 'discarded') && receipt.taskQuestionKey
+    && !receipt.taskQuestionSettled ? receipt.attemptId : undefined
   const status = receipt.status === 'discarded' ? 'Discarded, nothing posted.'
     : receipt.status === 'posting' ? `Posting: ${ACTION[receipt.action]}${includes.length ? ` with ${includes.join(' and ')}` : ''}…`
       : receipt.status === 'posted' ? `Posted ✓ ${POSTED[receipt.action]} on PR ${receipt.prNumber}${includes.length ? ` · ${includes.join(' + ')}` : ''}`
@@ -82,9 +84,9 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
           ) : null}
         </details>
       ) : null}
-      {receipt.status === 'posted' && receipt.taskQuestionKey && !receipt.taskQuestionSettled ? (
+      {closureAttempt ? (
         <Button size="sm" variant="outline" type="button" disabled={busy}
-          onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check linked question closure</Button>
+          onClick={() => void operation({ operation: 'check', attemptId: closureAttempt })}>Check linked question closure</Button>
       ) : null}
       {receipt.status === 'failed' ? (
         <>

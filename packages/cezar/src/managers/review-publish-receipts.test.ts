@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { managerMessageSchema, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { managerMessageSchema, reviewCardMatchesGoal, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { createReviewPublishReceipts, type ReviewPublishDeps } from './review-publish-receipts.ts';
 import { verifyPublishedReview } from '../server/forge/review-publish-result.ts';
 
@@ -149,9 +149,32 @@ describe('review publish receipt', () => {
   it('persists discard and closes the linked task draft without sending a posting message', async () => {
     const { service, deps, deliver, closeTask } = fixture();
     const selected = { operation: 'submit', answer: discard, taskQuestionKey: taskKey } as const;
-    expect(receiptFrom(await service.mutate(scope, selected))).toEqual({ status: 'discarded', prNumber: 42 });
-    expect(receiptFrom(await createReviewPublishReceipts(deps).mutate(scope, selected))).toEqual({ status: 'discarded', prNumber: 42 });
+    const settled = receiptFrom(await service.mutate(scope, selected));
+    expect(settled).toMatchObject({ status: 'discarded', prNumber: 42, taskQuestionKey: taskKey, taskQuestionSettled: true });
+    expect(receiptFrom(await createReviewPublishReceipts(deps).mutate(scope, selected))).toEqual(settled);
     expect(closeTask).toHaveBeenCalledExactlyOnceWith(taskKey);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it.each(['refused', 'threw'] as const)('keeps discard when task closure %s and checks only that request again', async (failure) => {
+    const { deps, closeTask, deliver } = fixture();
+    const publish = vi.fn(async () => ({ reviewUrl }));
+    const reconcile = vi.fn(async () => ({ reviewUrl }));
+    if (failure === 'refused') closeTask.mockResolvedValueOnce({ ok: false, status: 409, error: 'Storage unavailable' });
+    else closeTask.mockRejectedValueOnce(new Error('Storage unavailable'));
+    const service = createReviewPublishReceipts({ ...deps, publish, reconcile });
+    const first = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: discard, taskQuestionKey: taskKey }));
+    if (first.status !== 'discarded' || !first.attemptId) throw new Error('Expected discard closure tracking');
+    expect(first.taskQuestionSettled).toBeUndefined();
+    const [original] = await deps.taskQuestions(scope.managerId);
+    deps.taskQuestions = async () => [{ ...original!, key: 'r:widget:run:successor' }, original!];
+    const restored = createReviewPublishReceipts({ ...deps, publish, reconcile });
+    const check = { operation: 'check', attemptId: first.attemptId } as const;
+    expect(receiptFrom(await restored.mutate(scope, check))).toMatchObject({ status: 'discarded', taskQuestionKey: taskKey, taskQuestionSettled: true });
+    expect(receiptFrom(await restored.mutate(scope, check))).toMatchObject({ status: 'discarded', taskQuestionSettled: true });
+    expect(closeTask.mock.calls).toEqual([[taskKey], [taskKey]]);
+    expect(publish).not.toHaveBeenCalled();
+    expect(reconcile).not.toHaveBeenCalled();
     expect(deliver).not.toHaveBeenCalled();
   });
 
@@ -270,6 +293,37 @@ describe('review publish receipt', () => {
     expect(receipt).toMatchObject({ status: 'posting', report: 'widget/run', prUrl, headSha });
     expect(receipt).not.toHaveProperty('taskQuestionKey');
     await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+  });
+
+  it('keeps the workspace receipt on only the goal tied to its exact report', async () => {
+    const { deps, deliver } = fixture();
+    const goals = new Map<string, ManagerMessage>();
+    let original = asked;
+    const goalTasks = new Map([
+      ['correct', [{ projectId: 'widget', runId: 'run', prNumber: 42, prUrl }]],
+      ['other', [{ projectId: 'other', runId: 'run', prNumber: 42, prUrl: 'https://github.com/fixture-owner/other/pull/42' }]],
+    ]);
+    deps.workspaceMessage = () => original;
+    deps.goalMessage = ({ goalId }) => goals.get(goalId);
+    deps.workspaceGoalMatches = async ({ goalId }, source) => reviewCardMatchesGoal(source, goalTasks.get(goalId) ?? []);
+    deps.persist = ({ goalId }, message) => {
+      original = message;
+      if (goalId) goals.set(goalId, message);
+      return message;
+    };
+    const service = createReviewPublishReceipts(deps);
+    const selected = { operation: 'submit', answer: discard } as const;
+    expect(await service.mutate({ ...scope, goalId: 'other' }, selected)).toMatchObject({ status: 404 });
+    expect(goals.size).toBe(0);
+    const result = await service.mutate({ ...scope, goalId: 'correct' }, selected);
+    expect(receiptFrom(result)).toMatchObject({ status: 'discarded', workspace: true, report: 'widget/run' });
+    expect([...goals.keys()]).toEqual(['correct']);
+    const receipt = goals.get('correct')!;
+    goals.set('other', receipt);
+    const advancing = service.mutate({ ...scope, goalId: 'correct' }, { operation: 'next' });
+    expect(await service.refresh({ ...scope, goalId: 'other' })).toMatchObject({ status: 404 });
+    await advancing;
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it('verifies a specific submitted review on the selected PR and rejects stale or pending reviews', async () => {

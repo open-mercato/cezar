@@ -51,6 +51,7 @@ import {
   reviewChoiceNeedsChat,
   reviewPublishChoice,
   reviewRunPrPin,
+  reviewCardMatchesGoal,
   type GoalReviewReceiptResponse,
   managerMemoryParamSchema,
   putManagerMemoryInputSchema,
@@ -84,10 +85,11 @@ import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/sna
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
+import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
 import { createReviewApproval } from './review-approval.ts';
 import type { NativeReviewConfirmation } from './review-native-confirmation.ts';
 import { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
-import { createReviewPublishTask, matchesReviewPublishPin, resolveReviewPublishTarget } from './forge/review-publish-task.ts';
+import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget } from './forge/review-publish-task.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
@@ -10112,7 +10114,6 @@ export function createAppParts(deps: ServerDeps) {
     .get('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), queryZodValidator(managerMessagesQuerySchema), async (c) => {
       const { id } = c.req.valid('param');
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
-      reviewApproval.open(c);
       const page = managerEngine.messages(id, c.req.valid('query'));
       const messages = await Promise.all(page.messages.map(async (message) => {
         if (message.kind !== 'assistant' || !message.reviewPublishReceipt) return message;
@@ -10293,13 +10294,14 @@ export function createAppParts(deps: ServerDeps) {
     const run = project?.runs().find((row) => row.id === runId);
     if (!project || !run) return undefined;
     const dataDir = project.dataDir ?? join(project.root, '.ai', 'cezar');
-    const readCurrentRun = () => {
+    const currentRuns = () => {
+      // A resident context may not have adopted another cockpit's saved updates. An open
+      // question and pin must agree with both views. Cold checks never recover agents.
+      const saved = readRunIndexFromDisk(dataDir).find((row) => row.id === runId);
       const owned = projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(projectId);
-      if (owned) return owned.dataDir === dataDir ? owned.store.getRun(runId) : undefined;
-      // A cold project can be checked without recovering its agents. Skip the cold snapshot cache.
-      return readRunIndexFromDisk(dataDir).find((row) => row.id === runId);
+      return owned ? [saved, owned.dataDir === dataDir ? owned.store.getRun(runId) : undefined] : [saved];
     };
-    return { projectId, root: project.root, dataDir, run, readCurrentRun };
+    return { projectId, root: project.root, dataDir, run, currentRuns };
   };
   const reviewRegistryStamp = () => [workspaceConfigPath(), workspaceConfigBackupPath()].map((path) => {
     const stat = statSync(path, { throwIfNoEntry: false });
@@ -10308,6 +10310,18 @@ export function createAppParts(deps: ServerDeps) {
   const reviewReceipts = createReviewPublishReceipts({
     goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
     workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
+    workspaceGoalMatches: async ({ managerId, goalId }, message) => {
+      const [sources, [decorated]] = await Promise.all([
+        workspaceProjectSources(), managerEngine.withStoredDrafts(managerId, [message]),
+      ]);
+      const goal = goalsStore.get(managerId, goalId);
+      const visible = new Set(goal ? goalRunRefs(goal).map((ref) => ref.projectId) : []);
+      const connected = sources.filter((source) => source.available && visible.has(source.id) && reviewProjectAccess(managerId, source.id, false));
+      if (!goal || !decorated || decorated.kind !== 'assistant') return false;
+      const runs = new Map(connected.map((source) => [source.id, new Map(source.runs().map((run) => [run.id, run]))]));
+      const prContext = cachedGoalPrContext(new Map(connected.map((source) => [source.id, source.root])));
+      return reviewCardMatchesGoal(decorated, resolveGoalTasks(goal, runs, prContext));
+    },
     decorate: async (id, message) => (await managerEngine.withStoredDrafts(id, [message]))[0] ?? message,
     taskQuestions: async (id) => {
       const projects = managerStore.get(id)?.projects;
@@ -10317,7 +10331,7 @@ export function createAppParts(deps: ServerDeps) {
       const key = parseQuestionKey(picked);
       if (key?.kind !== 'task' || `${key.projectId}/${key.runId}` !== report) return false;
       const task = await reviewTask(managerId, report, false);
-      return task !== undefined && reviewAskIsSuccessor(task.run.asks ?? [], linked, key.requestId, linkedAt);
+      return task !== undefined && task.currentRuns().every((run) => run && reviewAskIsSuccessor(run.asks ?? [], linked, key.requestId, linkedAt));
     },
     nextSeq: ({ managerId, goalId }) => goalsStore.nextSeq(managerId, goalId),
     persist: (scope, message) => {
@@ -10350,6 +10364,9 @@ export function createAppParts(deps: ServerDeps) {
       const task = await reviewTask(managerId, receipt.report);
       if (!task) return { error: 'The exact review task is unavailable or its project is read-only.', retryable: true };
       const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
+      if (receipt.taskQuestionKey && (key?.kind !== 'task' || `${key.projectId}/${key.runId}` !== receipt.report)) {
+        return { error: 'The exact review question could not be verified.', retryable: false };
+      }
       const prepareWrite = async () => {
         if (!exactApproval()) return undefined;
         const registry = reviewRegistryStamp();
@@ -10362,11 +10379,8 @@ export function createAppParts(deps: ServerDeps) {
           if (!exactApproval() || registry !== reviewRegistryStamp() || !existsSync(current.root)
             || !reviewProjectAccess(managerId, current.projectId)
             || (capabilities().singleProject && current.projectId !== (bootProjectCache ?? bootProjectFallback))) return false;
-          const latest = current.readCurrentRun();
-          return latest?.createdAt === task.run.createdAt && matchesReviewPublishPin(latest, resolved.target, resolved.headSha)
-            && (receipt.taskQuestionKey === undefined
-              || (key?.kind === 'task' && `${key.projectId}/${key.runId}` === receipt.report
-                && latest.asks?.some((ask) => ask.requestId === key.requestId && !ask.closed) === true));
+          return matchesReviewPublishState(current.currentRuns(), task.run, resolved.target, resolved.headSha,
+            key?.kind === 'task' ? key.requestId : undefined);
         };
       };
       return reviewPostingTask.run(task, approval, prepareWrite);

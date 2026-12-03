@@ -29,7 +29,6 @@ function fixture(hosted = false, available = true) {
     () => hosted, native, available,
   );
   app.get('/read', (c) => {
-    approval.open(c);
     return c.json({ ok: true });
   });
   app.post('/confirm', async (c) => {
@@ -85,21 +84,16 @@ describe('review approval principal', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('keeps authenticated hosted browsers behind their existing ingress', async () => {
+  it('offers paired approval to a hosted browser without a verified ingress principal', async () => {
     const { origin, post, native, read, confirm } = fixture(true);
-    const response = await read();
-    const cookie = response.headers.get('set-cookie')!;
-    expect(cookie).toContain('HttpOnly; SameSite=Strict; Secure');
-    const session = cookie.split(';')[0]!;
-    expect((await confirm()).status).toBe(403);
-    expect((await confirm({ ...browser, origin })).status).toBe(403);
-    expect((await confirm({ cookie: session })).status).toBe(403);
-    expect((await confirm({ ...browser, origin, cookie: session })).status).toBe(200);
-    expect((await confirm({ ...browser, origin, cookie: session, 'x-cez-manager-turn': 'fixture-agent' })).status).toBe(403);
-    expect((await confirm({ ...browser, origin: 'https://different.fixture.invalid', cookie: session })).status).toBe(403);
-    expect((await confirm({ ...browser, origin, cookie: `${session}0` })).status).toBe(403);
-    expect(post).toHaveBeenCalledOnce();
+    expect((await read()).headers.get('set-cookie')).toBeNull();
+    const response = await confirm({ ...browser, origin });
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain('open the same chat on a paired device');
     expect(native).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    expect((await runInRelayScope({ deviceId: 'fixture-phone' }, () => confirm())).status).toBe(200);
+    expect(post).toHaveBeenCalledOnce();
   });
 
   it('offers authenticated paired relay when native confirmation is unavailable', async () => {

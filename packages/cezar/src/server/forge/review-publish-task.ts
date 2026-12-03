@@ -139,12 +139,21 @@ function recordedReviewUrls(run: RunRecord, number: number) {
   ];
 }
 
-export function matchesReviewPublishPin(run: RunRecord, target: Target, headSha: string) {
+function matchesReviewPublishPin(run: RunRecord, target: Target, headSha: string) {
   const pin = reviewRunPrPin(run);
   const known = new Set(recordedReviewUrls(run, target.number).map((url) => githubReviewPrRef(url)?.url.toLowerCase()));
   return !run.archived && pin?.number === target.number && pin.headSha.toLowerCase() === headSha.toLowerCase()
     && known.size === 1 && known.has(target.url.toLowerCase())
     && (!('repo' in pin) || typeof pin.repo !== 'string' || pin.repo.toLowerCase() === `${target.owner}/${target.repo}`.toLowerCase());
+}
+
+/** Both the resident and durable views must still agree with the accepted approval. */
+export function matchesReviewPublishState(
+  views: readonly (RunRecord | undefined)[], task: RunRecord, target: Target, headSha: string, requestId?: string,
+): boolean {
+  return views.length > 0 && views.every((run) => run?.id === task.id && run.createdAt === task.createdAt
+    && matchesReviewPublishPin(run, target, headSha)
+    && (requestId === undefined || run.asks?.some((ask) => ask.requestId === requestId && !ask.closed) === true));
 }
 
 export async function resolveReviewPublishTarget(task: ReviewTask, number: number, requestedUrl?: string): Promise<

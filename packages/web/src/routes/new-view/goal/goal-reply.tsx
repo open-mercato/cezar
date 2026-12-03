@@ -10,7 +10,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
-import { MERGE_PROPOSALS_OFF_RESULT, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { MERGE_PROPOSALS_OFF_RESULT, isReviewPreview, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
 import { draftingTask, heldForDrafts, publishesBlind, readDraftsAsked, useDraftsAskedVersion } from './drafts-missing'
@@ -31,6 +31,8 @@ const pendingAction = (message: ManagerMessage): message is Action => message.ki
 /** A later card with a preview, about the same drafting task: the re-ask the blind card asked for. */
 function reasksWithDrafts(newer: Decision, older: Assistant): boolean {
   if (newer.kind !== 'assistant' || !newer.ask?.preview || newer.at <= older.at || !older.ask) return false
+  const exact = older.ask.about?.find((ref) => 'task' in ref && ref.ask)
+  if (exact && 'task' in exact && !newer.ask.about?.some((ref) => 'task' in ref && ref.task === exact.task && ref.ask === exact.ask)) return false
   const was = draftingTask(older.ask)
   const now = draftingTask(newer.ask) ?? (newer.ask.preview.report ? { projectId: newer.ask.preview.report.split('/')[0], runId: newer.ask.preview.report.split('/')[1] } : undefined)
   return was !== undefined && now !== undefined && was.projectId === now.projectId && was.runId === now.runId
@@ -56,10 +58,16 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
       return message.action.type === 'merge-pr' && prs.has(`${message.action.projectId}#${message.action.number}`)
     }
     if (!heldReview(message) && (!openAsk(message) || superseded.has(message.id))) return false
+    if (message.reviewPublishReceipt || isReviewPreview(message.ask?.preview) || (message.ask && publishesBlind(message.ask))) {
+      return reviewCardMatchesGoal(message, tasks)
+    }
     return (message.ask?.about ?? []).some((ref) => ('pr' in ref && prNumbers.has(ref.pr)) || ('task' in ref && runs.has(ref.task)))
   }
   const ownSuperseded = supersededAskIds(goalMessages)
-  const own = goalMessages.filter((message): message is Decision => pendingAction(message) || heldReview(message) || (openAsk(message) && !ownSuperseded.has(message.id)))
+  const own = goalMessages.filter((message): message is Decision => {
+    if (message.kind === 'assistant' && message.reviewPublishReceipt?.workspace && !reviewCardMatchesGoal(message, tasks)) return false
+    return pendingAction(message) || heldReview(message) || (openAsk(message) && !ownSuperseded.has(message.id))
+  })
   const ownIds = new Set([...own.map((decision) => decision.id), ...goalMessages.flatMap((message) =>
     message.kind === 'assistant' && message.reviewPublishReceipt ? [message.id] : [])])
   const open = [...own, ...all.filter(mine).filter((decision) => !ownIds.has(decision.id))]

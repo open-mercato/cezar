@@ -134,6 +134,34 @@ describe('knownDrafts', () => {
     expect(knownDraftsCard(blindCard, draftsCandidates([task], [], 'ws'))?.source).toEqual({ kind: 'task', card: task })
   })
 
+  it('uses the exact linked task ask or its recorded successor before ranking drafts', () => {
+    const linked = { ...blindCard, about: [{ task: 'p/r1', ask: 'linked-draft' }, { pr: 466 }] }
+    const source = { kind: 'task' as const, projectId: 'p', runId: 'r1', title: 'Review', status: 'waiting' }
+    const at = '2026-12-03T10:01:00Z'
+    const original = {
+      key: 'r:p:r1:original', source, askedAt: at, cardId: 'linked-draft', questions: [], older: false,
+      preview: preview('Exact draft'),
+    }
+    const successor = {
+      ...original, key: 'r:p:r1:successor', cardId: 'revised-draft',
+      askedAt: '2026-12-03T10:02:00Z', preview: preview('Revised draft'),
+    }
+    const unrelated = {
+      ...successor, key: 'r:p:r1:other', cardId: 'post-466',
+      askedAt: '2026-12-03T10:03:00Z', preview: preview('Other draft from the same task'),
+    }
+    const workspace = {
+      ...unrelated, key: 'm:ws:report', source: { kind: 'manager' as const, managerId: 'ws', name: 'Manager' },
+      preview: { ...preview('Workspace report'), report: 'p/r1' },
+    }
+    expect(knownDraftsCard(linked, draftsCandidates([original, unrelated, workspace], [], 'ws'), at)?.source)
+      .toEqual({ kind: 'task', card: original })
+    const replaced = { ...original, closed: { reason: 'replaced' as const, at: successor.askedAt, replacedByRequestId: 'successor' } }
+    expect(knownDraftsCard(linked, draftsCandidates([replaced, successor, unrelated, workspace], [], 'ws'), at)?.source)
+      .toEqual({ kind: 'task', card: successor })
+    expect(knownDraftsCard(linked, draftsCandidates([replaced, unrelated, workspace], [], 'ws'), at)).toBeUndefined()
+  })
+
   it('reads the Questions list and the workspace chat, open cards only', () => {
     const chat = (id: string, extra: object = {}) => ({ id, seq: 1, at: 't', kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: '', ...extra, ask: { id, questions: [], about: [{ task: 'p/r1' }], preview: preview(id) } })
     expect(knownDrafts(blindCard, draftsCandidates([], [chat('open') as never]))).toEqual(preview('open'))

@@ -497,9 +497,19 @@ async function main() {
       try {
         const headers = { origin: backend, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' };
         const chat = await request(sample.messages, undefined, { ...headers, referer: `${backend}/manager/fixture` });
-        const cookie = chat.headers.get('set-cookie')?.split(';')[0];
-        assert.ok(cookie);
-        assert.equal((await request(sample.receipts, body, { ...headers, cookie })).status, 200);
+        assert.equal(chat.headers.get('set-cookie'), null);
+        const response = await request(sample.receipts, body, headers);
+        assert.equal(response.status, 200);
+        const received = await response.json() as { message: ManagerMessage };
+        assert.ok(received.message.kind === 'assistant' && received.message.reviewPublishReceipt?.status === 'posting');
+        const { attemptId } = received.message.reviewPublishReceipt;
+        await poll(async () => {
+          const chat = await (await request(sample.messages)).json() as { messages: ManagerMessage[] };
+          return chat.messages.some((item) => item.id === 'none' && item.kind === 'assistant'
+            && item.reviewPublishReceipt?.status === 'failed' && /paired device/.test(item.reviewPublishReceipt.error));
+        });
+        assert.equal(writes.length, priorWrites);
+        assert.equal((await phoneRequest(sample.receipts, { operation: 'retry', attemptId })).status, 200);
       } finally {
         process.env.CEZ_REMOTE = '0';
       }
@@ -515,7 +525,7 @@ async function main() {
       commit_id: head, event: 'APPROVE',
       ...(sample.authority === 'hosted' ? { comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact synthetic none comment.' }] } : {}),
     });
-    console.log(`Pass ${sample.authority} approval: exact ${choice} selection sent to the fixture forge`);
+    console.log(`Pass ${sample.authority === 'hosted' ? 'hosted fallback to paired' : 'paired approval'}: exact ${choice} selection sent to the fixture forge`);
   }
 
   const sample = cases.find(({ surface }) => surface === 'manager')!;
