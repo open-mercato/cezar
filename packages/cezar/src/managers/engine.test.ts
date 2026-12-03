@@ -751,7 +751,7 @@ describe('ManagerEngine', () => {
         opts?.onResumeSession?.({ sessionId: resumeId });
         emit?.({ type: 'session', sessionId: resumeId });
         emit?.({ type: 'tool-call', id: 'tool-fixture', tool: 'Bash', input: { command } });
-        emit?.({ type: 'tool-result', toolCallId: 'tool-fixture', result: JSON.stringify({ fixture: endpointKey }) });
+        emit?.({ type: 'tool-result', toolCallId: 'tool-fixture', result: JSON.stringify({ fixture: endpointKey }), isError: false });
         emit?.({ type: 'text', text: `Finished ${endpointKey}` });
         return { text: '', toolCalls: [], tokensUsed: 0 };
       });

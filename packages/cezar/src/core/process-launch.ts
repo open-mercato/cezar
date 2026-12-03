@@ -49,6 +49,8 @@ export const execFileSync = ((file: string, argsOrOptions?: readonly string[] | 
 
 type ExecCallback = (err: ExecFileException | null, stdout: string | Buffer, stderr: string | Buffer) => void;
 
+// Node's type declarations call the custom promisifier "__promisify__". The
+// runtime uses the symbol, while the declared overloads are kept for callers.
 export const execFile = Object.assign(
   (file: string, argsOrOptions?: readonly string[] | ExecFileOptions | ExecCallback | null,
     optionsOrCallback?: ExecFileOptions | ExecCallback | null, callback?: ExecCallback | null) => {
@@ -67,7 +69,7 @@ export const execFile = Object.assign(
       return promisify(nodeExecFile)(file, args, { ...opts, env: safeEnv(opts?.env) });
     },
   },
-) as typeof nodeExecFile;
+) as unknown as typeof nodeExecFile;
 
 export function spawnPty(pty: PtyModule, file: string, args: string[], options: PtySpawnOptions) {
   return pty.spawn(file, args, { ...options, env: safeEnv(options.env) });
