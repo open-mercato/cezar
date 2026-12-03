@@ -66,18 +66,27 @@ export function goalActions(
   return [...actions.values()].sort((a, b) => rank[a.kind] - rank[b.kind])
 }
 
-export function goalAttentionReason(actions: readonly GoalAction[]): string | null {
+export function goalAttentionReason(
+  actions: readonly GoalAction[],
+  cards?: { questions: number; approvals: number },
+): string | null {
   const prs = actions.filter((action) => action.kind === 'merge')
-  const count = (kind: GoalAction['kind'], label: string) => {
-    const total = actions.filter((action) => action.kind === kind).length
-    return total > 0 ? `${total} ${label}${total === 1 ? '' : 's'}` : null
-  }
+  const count = (kind: GoalAction['kind']) => actions.filter((action) => action.kind === kind).length
+  const label = (total: number, kind: string) => total > 0 ? `${total} ${kind}${total === 1 ? '' : 's'}` : null
   return [
     prs.length === 1 ? prs[0]!.title : prs.length ? `${prs.length} PRs ready to merge` : null,
-    count('question', 'question'),
-    count('approval', 'approval'),
-    count('failure', 'failure'),
+    label(cards?.questions ?? count('question'), 'question'),
+    label(cards?.approvals ?? count('approval'), 'approval'),
+    label(count('failure'), 'failure'),
   ].filter(Boolean).join(' · ') || null
+}
+
+export function goalSidebarAttention(attention: GoalSummary['attention'], actions: readonly GoalAction[]) {
+  const cards = attention?.openCards ?? { questions: 0, approvals: 0 }
+  return {
+    hasOpenCard: cards.questions + cards.approvals > 0,
+    attentionReason: goalAttentionReason(actions, cards),
+  }
 }
 
 const NO_GOALS: readonly GoalSummary[] = []

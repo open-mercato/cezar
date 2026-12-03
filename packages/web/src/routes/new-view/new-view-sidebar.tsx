@@ -55,7 +55,7 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals, type ShellGoal } from './goals-source'
-import { GoalUnreadDot } from './goal-attention-dot'
+import { GoalAttentionDot } from './goal-attention-dot'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
@@ -251,13 +251,14 @@ export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: {
           to={to}
           onClick={onNavigate}
           aria-current={current ? 'page' : undefined}
+          aria-description={goal.attentionReason ?? undefined}
           data-slot="new-view-goal"
-          className={cn(SUB_ROW, subRowSize(dense).row, 'pr-8', current && 'bg-muted', goal.attentionReason ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
+          className={cn(SUB_ROW, subRowSize(dense).row, 'pr-8', current && 'bg-muted', goal.hasOpenCard ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
         >
           <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="truncate">{goal.title}</span>
-            {goal.unread ? <GoalUnreadDot /> : null}
+            {goal.unread || (!goal.hasOpenCard && goal.attentionReason) ? <GoalAttentionDot unread={goal.unread} /> : null}
           </span>
         </Link>
       </IconTooltip>

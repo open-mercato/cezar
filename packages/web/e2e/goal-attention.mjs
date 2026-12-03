@@ -1,12 +1,39 @@
 // Run from the repository root with CEZ_GOAL_ATTENTION_ORIGIN set to the frontend's loopback origin.
 // Every API response below is synthetic. Only code and assets come from that frontend.
 import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
+import { createServer, request } from 'node:http'
+import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 
 const frontend = new URL(process.env.CEZ_GOAL_ATTENTION_ORIGIN)
 assert.equal(frontend.protocol, 'http:')
 assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(frontend.hostname))
-const origin = frontend.origin
+const streams = new Set()
+const server = createServer((incoming, outgoing) => {
+  const path = new URL(incoming.url, frontend).pathname
+  if (path === '/api/v1/workspace/events' && incoming.method === 'GET') {
+    outgoing.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+    outgoing.write(': connected\n\n')
+    streams.add(outgoing)
+    outgoing.on('close', () => streams.delete(outgoing))
+    return
+  }
+  if (path.startsWith('/api/') || !['GET', 'HEAD'].includes(incoming.method)) {
+    outgoing.writeHead(404).end()
+    return
+  }
+  const assets = request(new URL(incoming.url, frontend), (response) => {
+    outgoing.writeHead(response.statusCode, response.headers)
+    response.pipe(outgoing)
+  })
+  assets.on('error', () => outgoing.writeHead(502).end())
+  outgoing.on('close', () => assets.destroy())
+  assets.end()
+})
+const emit = (event, data) => {
+  for (const stream of streams) stream.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+}
 const at = new Date().toISOString()
 const primary = 'paper-studio'
 const other = 'stone-studio'
@@ -20,7 +47,8 @@ const task = (runId, id = projectId) => ({ projectId: id, runId })
 const decision = (messageId, title) => ({ messageId, kind: 'question', title })
 const firstAsk = decision('paper-question-1', 'Which paper should we use?')
 const secondAsk = decision('paper-question-2', 'Which ink should we use?')
-const attentionOf = (fields) => ({ unread: false, tasks: [], pullRequests: [], decisions: [], ...fields })
+const cards = (questions = 0, approvals = 0) => ({ questions, approvals })
+const attentionOf = (fields) => ({ unread: false, tasks: [], pullRequests: [], decisions: [], openCards: cards(), ...fields })
 
 function goal(managerId, id, title, attention, waitingTaskCount = 0) {
   return {
@@ -36,11 +64,17 @@ const active = goal(primary, 'press', 'Print the catalogue', attentionOf({
   tasks: [task('print'), { ...task('broken'), failure: 'failed' }],
   decisions: [firstAsk, secondAsk],
   pullRequests: [pr(16), pr(18), pr(27)],
+  openCards: cards(2),
 }), 1)
 const failure = goal(primary, 'check', 'Check the dye', attentionOf({ tasks: [{ ...task('failed-check'), failure: 'failed' }] }))
-const approval = goal(primary, 'pack', 'Pack the sheets', attentionOf({}))
+const approval = goal(primary, 'pack', 'Pack the sheets', attentionOf({ openCards: cards(0, 1) }))
+const ready = goal(primary, 'proof', 'Review the print proof', attentionOf({ tasks: [task('proof')], pullRequests: [pr(21)] }))
+const answerAsk = decision('number-question', 'Should the pages be numbered?')
+const answerGoal = goal(primary, 'number', 'Number the pages', attentionOf({ decisions: [answerAsk], openCards: cards(1) }))
+const relayAsk = decision('fold-question', 'Which fold should we use?')
+const relayGoal = goal(primary, 'fold', 'Fold the booklet', attentionOf({ tasks: [task('folding')], openCards: cards(1) }), 1)
 const outOfScope = goal(other, 'press', 'Cut the stone', attentionOf({ tasks: [task('broken', otherProjectId)] }))
-const byWorkspace = { [primary]: [quiet, active, failure, approval], [other]: [outOfScope] }
+const byWorkspace = { [primary]: [quiet, ready, active, failure, approval, answerGoal, relayGoal], [other]: [outOfScope] }
 const projects = [
   { id: projectId, name: 'Paper fixture', root: '/fixture/paper', available: true },
   { id: otherProjectId, name: 'Stone fixture', root: '/fixture/stone', available: true },
@@ -52,9 +86,13 @@ const manager = (id, name, project) => ({
 })
 const managers = [manager(primary, 'Paper Studio', projectId), manager(other, 'Stone Studio', otherProjectId)]
 const workspaceAsk = (ask, seq) => ({
-  kind: 'assistant', id: ask.messageId, text: '', commands: [], at, seq,
+  kind: 'assistant', id: ask.messageId, text: '', commands: [], at, seq, turn: 'chat', streaming: false,
   ask: { id: ask.messageId, questions: [{ header: 'Finish', question: ask.title, multiSelect: false, options: [{ label: 'Matte' }, { label: 'Gloss' }] }] },
 })
+const relay = workspaceAsk(relayAsk, 2)
+relay.ask.about = [{ task: 'paper/folding', ask: 'fold-choice' }]
+let answerMessage
+let relayMessage
 const packAction = {
   kind: 'action', id: 'pack-action', seq: 1, at, status: 'pending',
   action: { type: 'split', goalId: approval.id, title: 'Pack the sheets' },
@@ -68,13 +106,15 @@ const attention = {
     item('failed', 'failure-print', 'Repair paper feed', task('broken')),
     item('failed', 'failure-dye', 'Investigate the dye check', task('failed-check')),
     item('approval', 'approval-paper-pack', 'Approve package', { managerId: primary, goalId: approval.id, actionId: packAction.id }),
+    // A linked task card can remain a go-to action even when there is no corresponding goal-chat card.
+    item('question', 'standalone-proof-question', 'Check the margins', { ...task('proof'), questionKey: 'r:paper:proof:margin-choice' }),
   ],
-  counts: { total: 3, task: 1, review: 1, question: 0, approval: 1, failed: 2, message: 0 },
+  counts: { total: 4, task: 1, review: 1, question: 1, approval: 1, failed: 2, message: 0 },
 }
 const routines = { routines: [], enabledCount: 0, needsAttention: 0 }
 const statuses = {
-  available: true, prs: { 16: 'ready', 18: 'ready', 27: 'ready' }, issues: {}, conflicts: [27],
-  mergeReady: { 16: prUrl(16), 18: prUrl(18), 99: prUrl(99) }, recheckAfterMs: null,
+  available: true, prs: { 16: 'ready', 18: 'ready', 21: 'ready', 27: 'ready' }, issues: {}, conflicts: [27],
+  mergeReady: { 16: prUrl(16), 18: prUrl(18), 21: prUrl(21), 99: prUrl(99) }, recheckAfterMs: null,
 }
 
 function fixture(path) {
@@ -85,20 +125,21 @@ function fixture(path) {
   if (path === '/workspace/config') return { resources: {}, branding: { name: 'Cockpit', logoUrl: null } }
   if (path === '/workspace/ui-state') return { view: 'new' }
   if (path === '/workspace/attention') return attention
+  if (path === '/workspace/questions') return { open: [], closed: [], counts: { live: 0, older: 0 }, olderAfterDays: 0 }
   if (path === '/workspace/new-view/setup') return { status: 'applied', found: { projects: [], tasks: 0, openTasks: 0, automations: 0, managers: 2, jobs: 0 }, workspaces: [], created: [] }
   if (path === '/workspace/managers') return { managers }
   if (path === `/p/${projectId}/github/ref-status`) return statuses
   const scope = /^\/workspace\/managers\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(path)
   if (!scope) return undefined
   const [, workspaceId, route, goalId, suffix] = scope
-  if (route === 'messages') return { messages: workspaceId === primary ? [packAction] : [], hasMore: false }
+  if (route === 'messages') return { messages: workspaceId === primary ? [packAction, relayMessage] : [], hasMore: false }
   if (route === 'routines') return routines
   if (route !== 'goals') return undefined
   const goals = byWorkspace[workspaceId] ?? []
   if (!goalId) return { goals }
   const found = goals.find((entry) => entry.id === goalId)
   if (!found) return undefined
-  if (suffix === 'messages') return { messages: found === active ? [workspaceAsk(firstAsk, 1), workspaceAsk(secondAsk, 2)] : [], hasMore: false }
+  if (suffix === 'messages') return { messages: found === active ? [workspaceAsk(firstAsk, 1), workspaceAsk(secondAsk, 2)] : found === answerGoal ? [answerMessage] : [], hasMore: false }
   if (suffix) return undefined
   const tasks = found.attention.tasks.map(({ projectId, runId, failure }) => ({
     projectId, runId, linkedAt: at, title: runId === 'verdict' ? 'Reviewer reported approve' : runId,
@@ -109,19 +150,27 @@ function fixture(path) {
   return { goal: found, routines, tasks, checklistPriorities: {} }
 }
 
-async function checkQuiet(row, phone, unread) {
-  await row.waitFor()
-  const label = row.getByText(unread ? quiet.title : outOfScope.title, { exact: true })
-  const weight = Number(await (phone ? label : row).evaluate((element) => getComputedStyle(element).fontWeight))
-  assert.ok(weight < 650, `quiet row font weight ${weight}`)
-  assert.equal(await row.locator('[data-slot="goal-unread"]').count(), Number(unread))
+async function checkRow(page, row, goal, emphasized, reason, dot) {
+  const label = row.getByText(goal.title, { exact: true })
+  const element = await label.elementHandle()
+  await page.waitForFunction(({ element, emphasized }) => (Number(getComputedStyle(element).fontWeight) >= 650) === emphasized,
+    { element, emphasized }, { timeout: 7500, polling: 100 })
+  assert.equal(await row.getAttribute('aria-description'), reason, goal.title)
+  const dots = row.locator('[data-slot="goal-unread"], [data-slot="goal-attention"]')
+  assert.equal(await dots.count(), dot ? 1 : 0)
+  if (dot) assert.equal(await dots.getAttribute('data-slot'), dot)
 }
 
-async function testLayout(browser, phone) {
+async function testLayout(browser, origin, phone) {
   const viewport = phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }
-  const context = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone, serviceWorkers: 'block' })
+  const context = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone, serviceWorkers: 'block', colorScheme: 'dark' })
+  answerMessage = workspaceAsk(answerAsk, 1)
+  relayMessage = relay
+  answerGoal.attention.openCards = cards(1)
+  answerGoal.attention.decisions = [answerAsk]
+  relayGoal.attention.openCards = cards(1)
   const reads = []
-  const forwardedWrites = []
+  const answers = []
   try {
     await context.addInitScript(() => localStorage.setItem('cez-view', 'new'))
     await context.routeWebSocket('**/*', (socket) => socket.close())
@@ -129,7 +178,19 @@ async function testLayout(browser, phone) {
       const request = route.request()
       const url = new URL(request.url())
       if (url.origin !== origin) return route.abort()
+      if (request.method() === 'POST' && url.pathname === `/api/v1/workspace/managers/${primary}/goals/${answerGoal.id}/messages`) {
+        const { askId, text } = request.postDataJSON()
+        assert.equal(askId, answerAsk.messageId)
+        assert.match(text, /Matte/)
+        answers.push(askId)
+        answerMessage = { ...answerMessage, askAnswer: text }
+        answerGoal.attention.openCards = cards()
+        answerGoal.attention.decisions = []
+        emit('manager-message', { managerId: primary, goalId: answerGoal.id, message: answerMessage })
+        return route.fulfill({ json: { message: { id: 'answered', seq: 2, at, text, kind: 'user' } } })
+      }
       if (!['GET', 'HEAD'].includes(request.method())) return route.abort()
+      if (url.pathname === '/api/v1/workspace/events') return route.continue()
       if (!url.pathname.startsWith('/api/')) return route.continue()
       reads.push(url.pathname)
       const json = fixture(url.pathname.slice('/api/v1'.length))
@@ -137,12 +198,51 @@ async function testLayout(browser, phone) {
     })
     const page = await context.newPage()
     page.setDefaultTimeout(7500)
-    page.on('requestfinished', (request) => {
-      if (!['GET', 'HEAD'].includes(request.method())) forwardedWrites.push(new URL(request.url()).pathname)
-    })
     const row = (title) => page.locator(`[data-slot="${phone ? 'phone-goal' : 'new-view-goal'}"]`).filter({ hasText: title })
+    const stream = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/workspace/events' && response.ok())
     await page.goto(origin + (phone ? '/w' : goalUrl(primary, quiet.id)))
-    await checkQuiet(row(quiet.title), phone, true)
+    await stream
+    await checkRow(page, row(quiet.title), quiet, false, null, 'goal-unread')
+    await row(ready.title).locator('[data-slot="goal-attention"]').waitFor()
+    await checkRow(page, row(ready.title), ready, false, 'PR #21 ready to merge', 'goal-attention')
+    await checkRow(page, row(failure.title), failure, false, '1 failure', 'goal-attention')
+    await checkRow(page, row(approval.title), approval, true, '1 approval', null)
+    await checkRow(page, row(answerGoal.title), answerGoal, true, '1 question', null)
+    await checkRow(page, row(relayGoal.title), relayGoal, true, '1 question', null)
+    const shots = process.env.CEZ_ARTIFACTS_DIR
+    if (shots) {
+      await mkdir(shots, { recursive: true })
+      await page.screenshot({ path: join(shots, `goal-attention-${viewport.width}-open.png`) })
+    }
+
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin)
+    const actor = await context.newPage()
+    actor.setDefaultTimeout(7500)
+    try {
+      await actor.goto(origin + goalUrl(primary, answerGoal.id))
+      const sent = actor.waitForResponse((response) => response.request().method() === 'POST' && response.ok())
+      await actor.getByRole('button', { name: 'Matte', exact: true }).click()
+      await sent
+      assert.deepEqual(answers, [answerAsk.messageId])
+    } finally {
+      await actor.close()
+    }
+    await checkRow(page, row(answerGoal.title), answerGoal, false, null, null)
+    // Task-originated closure can invalidate a relay even before the manager copy changes.
+    relayGoal.attention.openCards = cards()
+    emit('run', { id: 'folding', project: projectId, status: 'waiting' })
+    await checkRow(page, row(relayGoal.title), relayGoal, false, null, null)
+    // A newly opened workspace relay reaches the same already-mounted sidebar.
+    relayGoal.attention.openCards = cards(1)
+    emit('manager-message', { managerId: primary, message: relayMessage })
+    await checkRow(page, row(relayGoal.title), relayGoal, true, '1 question', null)
+    relayMessage = { ...relay, askClosed: { reason: 'retracted', at } }
+    relayGoal.attention.openCards = cards()
+    emit('manager-message', { managerId: primary, message: relayMessage })
+    await checkRow(page, row(relayGoal.title), relayGoal, false, null, null)
+    assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin)
+    if (shots) await page.screenshot({ path: join(shots, `goal-attention-${viewport.width}-settled.png`) })
+
     const waiting = row(active.title)
     const title = waiting.getByText(active.title, { exact: true })
     await page.waitForFunction(({ slot, text, phone }) => {
@@ -214,22 +314,26 @@ async function testLayout(browser, phone) {
 
     await page.goto(origin + (phone ? '/w' : goalUrl(other, outOfScope.id)))
     if (phone) await page.getByRole('button', { name: 'Stone Studio', exact: true }).click()
-    await checkQuiet(row(outOfScope.title), phone, false)
+    await checkRow(page, row(outOfScope.title), outOfScope, false, null, null)
     await row(outOfScope.title).click()
     await page.getByRole('heading', { name: outOfScope.title }).waitFor()
     assert.equal(await goalTop.count(), 0)
     assert.deepEqual(reads.filter((path) => path.includes('runs-index')), [])
-    assert.deepEqual(forwardedWrites, [])
-    console.log(`${viewport.width}×${viewport.height}: ${phone ? 'touch hold' : 'hover and focus'}, quiet unread, scoped merge/failure/approval, exact goal question and pager`)
+    console.log(`${viewport.width}×${viewport.height}: ready PR, failure and unread rows quiet; open direct, relayed and approval cards bold; answer, task closure and withdrawal cleared live; ${phone ? 'touch hold' : 'hover and focus'}; go-to-action links and pager retained`)
   } finally {
     await context.close()
   }
 }
 
-const browser = await chromium.launch({ headless: true, timeout: 15_000 })
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+const origin = `http://127.0.0.1:${server.address().port}`
+let browser
 try {
-  await testLayout(browser, false)
-  await testLayout(browser, true)
+  browser = await chromium.launch({ headless: true, timeout: 15_000 })
+  await testLayout(browser, origin, false)
+  await testLayout(browser, origin, true)
 } finally {
-  await browser.close()
+  await browser?.close()
+  for (const stream of streams) stream.end()
+  server.close()
 }

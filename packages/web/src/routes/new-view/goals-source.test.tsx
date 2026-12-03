@@ -25,6 +25,23 @@ function render(workspaceId: string | null, goals?: unknown[]) {
 }
 
 describe('useWorkspaceGoals', () => {
+  it('uses the scoped open-card count for emphasis even when task attention and navigation differ', () => {
+    const result = render('m1', [
+      {
+        id: 'release', title: 'Release notes', kind: 'once', status: 'active', waitingTaskCount: 1,
+        attention: { unread: false, tasks: [], pullRequests: [], decisions: [{ kind: 'question' }], openCards: { questions: 0, approvals: 0 } },
+      },
+      {
+        id: 'print', title: 'Print samples', kind: 'once', status: 'active', waitingTaskCount: 0,
+        attention: { unread: false, tasks: [], pullRequests: [], decisions: [], openCards: { questions: 1, approvals: 1 } },
+      },
+    ])
+    expect(result.goals.map(({ hasOpenCard, attentionReason }) => ({ hasOpenCard, attentionReason }))).toEqual([
+      { hasOpenCard: false, attentionReason: null },
+      { hasOpenCard: true, attentionReason: '1 question · 1 approval' },
+    ])
+  })
+
   it('keeps verdict-only waits quiet while showing unread finished work', () => {
     const result = render('m1', [{
       id: 'release', title: 'Release notes', kind: 'once', status: 'active', waitingTaskCount: 1,
@@ -41,8 +58,8 @@ describe('useWorkspaceGoals', () => {
     expect(result).toEqual({
       available: true,
       goals: [
-        { id: 'g1', title: 'Ship it', kind: 'one-off', done: false, attentionReason: null, unread: false },
-        { id: 'g2', title: 'Keep deps fresh', kind: 'recurring', done: true, attentionReason: null, unread: false },
+        { id: 'g1', title: 'Ship it', kind: 'one-off', done: false, hasOpenCard: false, attentionReason: null, unread: false },
+        { id: 'g2', title: 'Keep deps fresh', kind: 'recurring', done: true, hasOpenCard: false, attentionReason: null, unread: false },
       ],
     })
   })

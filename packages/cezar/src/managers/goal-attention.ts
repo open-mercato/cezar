@@ -1,19 +1,38 @@
-import { supersededAskIds, type Goal, type GoalSummary, type ManagerMessage, type MergeProposalsMode } from '@open-mercato/cezar-contract';
+import { MERGE_PROPOSALS_OFF_RESULT, supersededAskIds, type Goal, type GoalSummary, type ManagerMessage, type MergeProposalsMode } from '@open-mercato/cezar-contract';
 
+import { openTaskAsks } from '../runs/task-asks.ts';
+import type { RunRecord } from '../runs/store.ts';
 import { goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalRunsByProject } from './goal-prs.ts';
 import type { GoalRoutineProjection } from './goal-routine-checklist.ts';
-import { openAsk, type AskMessage } from './questions.ts';
+import { aboutPrProjects, openAsk, type AskMessage } from './questions.ts';
 import { withStackedAsksAll } from './stacked-asks.ts';
 
-/** Goal-chat decisions. Workspace decisions and task questions come from the separate attention read. */
-export function openGoalDecisions(messages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode) {
+type GoalDecision = AskMessage | Extract<ManagerMessage, { kind: 'action' }>;
+
+/** The open or pending cards from one chat, with superseded questions removed. */
+export function openGoalDecisions(messages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode): GoalDecision[] {
   const cards = withStackedAsksAll(messages);
   const superseded = supersededAskIds(cards);
-  return cards.flatMap<AskMessage | Extract<ManagerMessage, { kind: 'action' }>>((message) => {
+  return cards.flatMap<GoalDecision>((message) => {
     if (openAsk(message) && !superseded.has(message.id)) return [message];
     if (message.kind === 'action' && message.status === 'pending' && (message.action.type !== 'merge-pr' || mergeStyle !== 'off')) return [message];
     return [];
   });
+}
+
+function relaysOpenTaskAsk(run: RunRecord | undefined, id: string): boolean {
+  if (!run) return false;
+  const asks = run.asks ?? [];
+  if (openTaskAsks(asks).some((ask) => ask.requestId === id || ask.cardId === id)) return true;
+  // Older dispatch Guard cards may only have a pending ask. A closed record takes precedence.
+  const pending = run.dispatch?.pendingAsk;
+  return pending?.requestId === id && pending.questions.length > 0 && !asks.some((ask) => ask.requestId === id || ask.cardId === id);
+}
+
+interface WorkspaceDecisions {
+  decisions: readonly GoalDecision[];
+  mergeStyle: MergeProposalsMode;
+  projects: readonly string[];
 }
 
 /** Use only the scoped goal’s available runs and conversation. Forge readiness is verified separately. */
@@ -22,12 +41,16 @@ export function projectGoalAttention(
   refs: readonly { projectId: string; runId: string }[],
   runsByProject: GoalRunsByProject,
   context: GoalPrContext | undefined,
-  decisions: ReturnType<typeof openGoalDecisions>,
+  decisions: readonly GoalDecision[],
   routine?: GoalRoutineProjection,
+  workspace?: WorkspaceDecisions,
 ): NonNullable<GoalSummary['attention']> {
-  const attention: NonNullable<GoalSummary['attention']> = { unread: false, tasks: [], pullRequests: [], decisions: [] };
+  const openCards = { questions: 0, approvals: 0 };
+  const attention: NonNullable<GoalSummary['attention']> = { unread: false, tasks: [], pullRequests: [], decisions: [], openCards };
   const prs = new Set<string>();
   const projects = new Set(goal.projects);
+  const goalRuns = new Map<string, RunRecord>();
+  const prProjects = new Map<number, Set<string>>();
   const routineQuestions = new Map<string, string | null>(
     routine?.tasks.map(({ projectId, runId }) => [`${projectId}/${runId}`, null]),
   );
@@ -41,8 +64,15 @@ export function projectGoalAttention(
     const runs = runsByProject.get(projectId);
     const run = runs?.get(runId);
     if (!run || run.archived) continue;
+    goalRuns.set(`${projectId}/${runId}`, run);
     const source = context?.get(projectId);
-    const failed = run.status === 'failed' && goalRunTaskState(run, goalTaskPr(run, source)) === 'failed';
+    const taskPr = run.status === 'failed' || workspace?.decisions.length ? goalTaskPr(run, source) : undefined;
+    if (taskPr) {
+      const owners = prProjects.get(taskPr.number) ?? new Set<string>();
+      owners.add(projectId);
+      prProjects.set(taskPr.number, owners);
+    }
+    const failed = run.status === 'failed' && goalRunTaskState(run, taskPr) === 'failed';
     const failure = run.worktreeLifecycle?.needsAttention ? 'worktree' : failed ? 'failed' : undefined;
     const routineQuestionId = routineQuestions.get(`${projectId}/${runId}`);
     attention.tasks.push({
@@ -62,5 +92,36 @@ export function projectGoalAttention(
     if (message.kind === 'action') attention.decisions.push({ messageId: message.id, kind: 'approval', title: 'Review approval' });
     else if (message.ask.questions[0]) attention.decisions.push({ messageId: message.id, kind: 'question', title: message.ask.questions[0].question });
   }
+  // Linked task questions remain navigation targets. Only their live relay in chat counts here.
+  const counted = new Set<string>();
+  const count = (message: GoalDecision, inGoalChat: boolean) => {
+    if (counted.has(message.id)) return;
+    if (message.kind === 'action') {
+      const { action } = message;
+      if (message.result === MERGE_PROPOSALS_OFF_RESULT) return;
+      const scoped = action.type === 'split' || action.type === 'handoff'
+        ? action.goalId === goal.id
+        : action.type === 'merge-pr' && workspace?.mergeStyle !== 'off' && prProjects.get(action.number)?.has(action.projectId);
+      if (!inGoalChat && !scoped) return;
+      openCards.approvals += 1;
+    } else {
+      if (!message.ask.questions.length) return;
+      const about = message.ask.about ?? [];
+      const relays = about.flatMap((ref) => 'task' in ref && ref.ask ? [{ task: ref.task, ask: ref.ask }] : []);
+      if (relays.length > 0) {
+        if (!relays.some(({ task, ask }) => relaysOpenTaskAsk(goalRuns.get(task), ask))) return;
+      } else if (!inGoalChat && !about.some((ref) => {
+        if ('task' in ref) return goalRuns.has(ref.task);
+        if (!('pr' in ref)) return false;
+        const named = aboutPrProjects(message, ref.pr);
+        const scopedProjects = named.size > 0 ? named : workspace?.projects.length === 1 ? workspace.projects : [];
+        return [...scopedProjects].some((projectId) => prProjects.get(ref.pr)?.has(projectId));
+      })) return;
+      openCards.questions += 1;
+    }
+    counted.add(message.id);
+  };
+  for (const message of decisions) count(message, true);
+  for (const message of workspace?.decisions ?? []) count(message, false);
   return attention;
 }
