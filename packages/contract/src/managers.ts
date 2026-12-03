@@ -700,6 +700,9 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     text: z.string(),
     turn: managerTurnKindSchema,
     jobName: z.string().optional(),
+    jobId: z.string().optional(),
+    /** Tasks successfully created by this job turn, recorded by the server. */
+    jobStartedTasks: z.array(managerTaskSourceSchema).optional(),
     /** A job turn queued by Run now (the routine's button or `cez manager job run`). */
     manual: z.boolean().optional(),
     streaming: z.boolean(),

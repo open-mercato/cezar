@@ -23,6 +23,7 @@ import type {
   ManagerJob,
   ManagerSummary,
   Routine as ReadModelRoutine,
+  RoutineResult,
   RoutineRunDestination,
   WorkflowsResponse,
 } from '@open-mercato/cezar-api-client'
@@ -105,6 +106,7 @@ export interface Routine {
   runs7d: number
   /** The read model's tallies over every run of the week; `runs` holds only the newest few. */
   week?: { done: number; nothing: number; cancelled: number; failed: number }
+  results?: RoutineResult[]
   /** Newest first. */
   runs: RoutineRun[]
   canRunNow: boolean
@@ -214,6 +216,7 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     ...(routine.nextRunAt ? { nextRunAt: routine.nextRunAt } : {}),
     runs7d: routine.week.runs,
     week: { done: routine.week.done, nothing: routine.week.nothing, cancelled: routine.week.cancelled, failed: routine.week.failed },
+    ...(routine.week.results?.length ? { results: routine.week.results } : {}),
     runs: routine.runs.map((run) => runOf(run, workspace.id)),
     // Jobs run through the manager, schedules launch, event automations check now (Classic's Run now).
     canRunNow: true,

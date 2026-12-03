@@ -3519,13 +3519,16 @@ describe('ManagerEngine', () => {
       backend.scripts.push({ play: (emit) => emit({ type: 'text', text: 'Started the reviews.' }), hold: true });
       await engine.runJob(id, 'j1');
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
-      created = await engine.createTask(id, { projectId: 'alpha', task: 'Review PR 1' });
+      created = await engine.createTask(id, { projectId: 'alpha', task: 'Review PR 1' }, undefined, true, undefined, backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN);
       backend.open[0]?.finish();
       await settled(engine);
       expect(backend.specs[0]?.env?.CEZ_GOAL_ID).toBe(goal.id);
       expect(created).toMatchObject({ goal: { id: goal.id } });
       expect(goals.get(id, goal.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['new-run']);
-      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'assistant')).toMatchObject({ turn: 'job', jobName: 'OpenAPI PR reviews', text: 'Started the reviews.' });
+      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'assistant')).toMatchObject({
+        turn: 'job', jobId: 'j1', jobName: 'OpenAPI PR reviews', text: 'Started the reviews.',
+        jobStartedTasks: [{ projectId: 'alpha', runId: 'new-run' }],
+      });
       expect(assistants(id)).toEqual([]);
     });
 

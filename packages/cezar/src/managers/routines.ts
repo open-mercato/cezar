@@ -18,6 +18,7 @@ import {
   type Routine,
   type RoutineOutcome,
   type RoutineReportMode,
+  type RoutineResult,
   type RoutineRun,
   type RoutineRunDestination,
   type RoutineRunRef,
@@ -250,6 +251,44 @@ function tallyWeek(runs: readonly RoutineRun[], nowMs: number): RoutineWeekStats
   return stats;
 }
 
+function addWeeklyResults(
+  results: Map<string, RoutineResult>,
+  tasks: ReadonlyMap<string, RunRecord> | undefined,
+  runId: string,
+  nowMs: number,
+): void {
+  const task = tasks?.get(runId);
+  if (!task) return;
+  const record = (result: RoutineResult) => {
+    const at = Date.parse(result.at);
+    if (!Number.isFinite(at) || at < nowMs - WEEK_MS || at > nowMs || at < Date.parse(task.createdAt)) return;
+    let url: URL;
+    try { url = new URL(result.url); } catch { return; }
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return;
+    // Forge deep links and tracking parameters refer to the same PR, issue, or alert.
+    if (/\/(?:pull|issues|dependabot|code-scanning|secret-scanning)\/\d+\/?$/i.test(url.pathname)) {
+      url.pathname = url.pathname.replace(/\/$/, '').toLowerCase();
+      url.search = '';
+      url.hash = '';
+    }
+    const key = `${result.kind}:${url.href}`;
+    const prior = results.get(key);
+    if (!prior || at < Date.parse(prior.at)) results.set(key, { kind: result.kind, at: new Date(at).toISOString(), url: url.href });
+  };
+  for (const result of task.routineResults ?? []) record(result);
+  if (task.prEnded?.state !== 'merged') return;
+  // Use only a PR the task opened. An existing PR a task reviewed can merge without its help.
+  for (const pr of ownedGoalPrs(task, undefined, tasks)) {
+    if (pr.status === 'merged' && pr.endedAt && pr.url) record({ kind: 'pr-merged', url: pr.url, at: pr.endedAt });
+  }
+}
+
+function weekWithResults(runs: readonly RoutineRun[], nowMs: number, results: ReadonlyMap<string, RoutineResult>): RoutineWeekStats {
+  const week = tallyWeek(runs, nowMs);
+  if (results.size) week.results = [...results.values()].sort((a, b) => b.at.localeCompare(a.at));
+  return week;
+}
+
 function outcomeFromRun(run: RunRecord): RoutineOutcome {
   const state = deriveTaskState(run);
   switch (state) {
@@ -444,6 +483,8 @@ export function buildWorkspaceRoutines(params: {
   }
 
   const routines: Routine[] = [];
+  const runsByProject = latestEnabledOnly ? undefined
+    : new Map(projects.map((project) => [project.projectId, new Map(project.runs.map((run) => [run.id, run]))]));
 
   // 1. Manager jobs
   for (const job of manager.jobs) {
@@ -456,12 +497,24 @@ export function buildWorkspaceRoutines(params: {
     const jobMessages = messages
       .filter(
         (m): m is Extract<ManagerMessage, { kind: 'assistant' }> =>
-          m.kind === 'assistant' && m.turn === 'job' && m.jobName === job.name && m.automationReport === undefined,
+          m.kind === 'assistant' && m.turn === 'job' && (m.jobId ? m.jobId === job.id : m.jobName === job.name) && m.automationReport === undefined,
       )
       .slice()
-      .sort((a, b) => b.seq - a.seq);
+      // A linked job can move between goal and workspace chats, which have separate sequences.
+      .sort((a, b) => (latestEnabledOnly ? 0 : b.at.localeCompare(a.at)) || b.seq - a.seq);
 
+    const results = new Map<string, RoutineResult>();
+    const seenTasks = new Set<string>();
     const allRuns: RoutineRun[] = (latestEnabledOnly ? jobMessages.slice(0, 1) : jobMessages).map((msg) => {
+      if (runsByProject) {
+        for (const ref of msg.jobStartedTasks ?? []) {
+          const key = `${ref.projectId}/${ref.runId}`;
+          if (seenTasks.has(key)) continue;
+          seenTasks.add(key);
+          const tasks = runsByProject.get(ref.projectId);
+          if (tasks?.get(ref.runId)?.startedByManager?.id === manager.id) addWeeklyResults(results, tasks, ref.runId, nowMs);
+        }
+      }
       const outcome: RoutineOutcome = msg.streaming
         ? 'running'
         : msg.error
@@ -517,7 +570,7 @@ export function buildWorkspaceRoutines(params: {
       ...(nextRunAt !== undefined ? { nextRunAt } : {}),
       ...(job.lastRunAt !== undefined ? { lastRunAt: job.lastRunAt } : {}),
       runs: listedRuns(allRuns),
-      week: tallyWeek(allRuns, nowMs),
+      week: weekWithResults(allRuns, nowMs, results),
     };
     routines.push(routine);
     onRuns?.(routine, allRuns);
@@ -526,7 +579,7 @@ export function buildWorkspaceRoutines(params: {
   // 2. Project automations across connected projects
   for (const project of projects) {
     const snap = readProjectAutomationsFromDisk(project.dataDir);
-    const runById = new Map(project.runs.map((run) => [run.id, run]));
+    const runById = runsByProject?.get(project.projectId) ?? new Map(project.runs.map((run) => [run.id, run]));
     const logsByAuto = new Map<string, AutomationLogRecord[]>();
     for (const log of snap.logs) {
       const list = logsByAuto.get(log.automationId);
@@ -549,6 +602,8 @@ export function buildWorkspaceRoutines(params: {
       const state = snap.states[def.id];
       const rawLogs = foldRepeatDuplicates((logsByAuto.get(def.id) ?? []).slice().sort((a, b) => b.seq - a.seq));
       const allRuns: RoutineRun[] = [];
+      const results = new Map<string, RoutineResult>();
+      const seenTasks = new Set<string>();
       for (const log of rawLogs) {
         const mapped = mapAutomationLogToRoutineRun(
           log,
@@ -562,6 +617,12 @@ export function buildWorkspaceRoutines(params: {
           allRuns.push(mapped);
           if (latestEnabledOnly) break;
         }
+        if (!log.runId || seenTasks.has(log.runId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
+        const run = runById.get(log.runId);
+        const origin = run?.automation ?? run?.automationTracker ?? run?.automationTrigger;
+        if (origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
+        seenTasks.add(log.runId);
+        addWeeklyResults(results, runById, log.runId, nowMs);
       }
 
       const nextRunAt = def.enabled ? (state?.nextRunAt ?? state?.nextCheckAt) : undefined;
@@ -594,7 +655,7 @@ export function buildWorkspaceRoutines(params: {
         ...(nextRunAt !== undefined ? { nextRunAt } : {}),
         ...(lastRunAt !== undefined ? { lastRunAt } : {}),
         runs: listedRuns(allRuns),
-        week: tallyWeek(allRuns, nowMs),
+        week: weekWithResults(allRuns, nowMs, results),
       };
       routines.push(routine);
       onRuns?.(routine, allRuns);

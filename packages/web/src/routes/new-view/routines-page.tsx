@@ -27,8 +27,12 @@ import {
   readKeptApart,
   REPORT_WORDS,
   reportWords,
+  resultLabel,
+  resultSummary,
   rowActions,
   stateDot,
+  weekOf,
+  weeklyResults,
   word,
   writeKeptApart,
   type Attention,
@@ -265,7 +269,13 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
 function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: number; groups: number }) {
   if (data.routines.length === 0) return null
   let runs = 0
-  for (const routine of data.routines) runs += routine.runs7d
+  let failed = 0
+  for (const routine of data.routines) {
+    const week = weekOf(routine)
+    runs += week.runs
+    failed += week.failed
+  }
+  const summary = resultSummary(weeklyResults(data.routines))
   return (
     <p data-slot="routine-verdict" className="mb-4 text-ui leading-relaxed text-muted-foreground">
       {needs ? (
@@ -274,7 +284,7 @@ function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: numb
         <b className="text-success-strong">All routines are fine.</b>
       )}
       {needs ? ', flagged below. ' : ' '}
-      This week {runs} {runs === 1 ? 'run' : 'runs'} kept {word(groups).toLowerCase()} {groups === 1 ? 'line' : 'lines'} of work going.
+      This week, {runs} {runs === 1 ? 'run' : 'runs'} across {word(groups).toLowerCase()} {groups === 1 ? 'line' : 'lines'} of work{failed ? ` · ${failed} failed` : ''}{summary ? ` · ${summary}` : ''}.
     </p>
   )
 }
@@ -317,17 +327,18 @@ function GoalLine({
     ...overlaps.map((): Attention => ({ tone: 'warn', short: 'Overlap', text: '' })),
   ]
   const bad = flags.some((flag) => flag.tone === 'bad')
+  const results = useMemo(() => weeklyResults(group.routines), [group.routines])
   return (
     <div className="border-b border-border" data-slot="routine-goal-line">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex w-full items-center gap-3 px-1.5 py-3 text-left hover:bg-muted"
+        className="flex w-full items-center gap-x-3 gap-y-1 px-1.5 py-3 text-left hover:bg-muted max-sm:flex-wrap"
       >
         <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span className="max-w-[40%] shrink-0 truncate text-ui font-semibold">{group.title}</span>
-        <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{groupSummary(group)}</span>
+        <span className="min-w-0 max-w-[35%] truncate text-ui font-semibold max-sm:max-w-none max-sm:flex-1">{group.title}</span>
+        <span className="min-w-0 flex-1 text-meta text-muted-foreground max-sm:order-last max-sm:basis-full max-sm:pl-[26px]">{groupSummary(group, results)}</span>
         <span className="max-sm:hidden"><RunStrip states={groupStrip(group)} label="Recent runs of these routines" /></span>
         {flags.length ? (
           <span className={cn('shrink-0 rounded-full border px-2 py-0.5 text-meta', bad ? 'border-danger-strong/45 text-danger-strong' : 'border-pending/45 text-pending-strong')}>
@@ -339,11 +350,20 @@ function GoalLine({
       </button>
       {open ? (
         <div className="pb-3.5 pl-8">
-          {group.goalId ? (
-            <p className="mb-1.5 flex justify-end">
-              <Link to={goalPath(workspaceId, group.goalId)} className="text-xs text-muted-foreground hover:text-foreground hover:underline">Open the goal</Link>
-            </p>
-          ) : null}
+          {results.length || group.goalId ? <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            {results.length ? (
+              <ul aria-label="Recent weekly outcomes" className="flex flex-wrap gap-x-3 gap-y-1">
+                {results.slice(0, 3).map((result) => (
+                  <li key={`${result.kind}:${result.url}`}>
+                    <a href={result.url} target="_blank" rel="noreferrer" className="underline decoration-dotted underline-offset-2 hover:text-foreground">{resultLabel(result)}</a>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {group.goalId ? (
+              <Link to={goalPath(workspaceId, group.goalId)} className="ml-auto hover:text-foreground hover:underline">Open the goal</Link>
+            ) : null}
+          </div> : null}
           {overlaps.map((overlap) => <OverlapCard key={overlap.id} overlap={overlap} routines={all} onMerge={onMerge} onKeepApart={onKeepApart} />)}
           {group.routines.map((routine) => <RoutineRow key={routine.id} routine={routine} attention={attention.get(routine.id) ?? null} actions={actions} phone={phone} onOpen={() => onOpen(routine.id)} />)}
           <Button variant="ghost" size="sm" className="mt-1.5" onClick={onAdd}>

@@ -194,7 +194,7 @@ describe('useRoutineActions', () => {
     }
 
     it('runs a manager job through its run route', async () => {
-      const server = runServer(() => Response.json({ ok: true }))
+      const server = runServer(() => Response.json({ ok: true, queued: false }))
       try {
         const { runNow } = actions()
         const routine = routineOf('b')

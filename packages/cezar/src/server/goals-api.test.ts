@@ -329,9 +329,15 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((msgs.body.messages as unknown[]).length).toBe(1);
 
     // Unified routines endpoint
+    goalsStore.persistMessage('m1', goal.id, {
+      kind: 'assistant', id: 'job-reply', seq: goalsStore.nextSeq('m1', goal.id),
+      at: '2026-12-01T10:00:00.000Z', turn: 'job', jobId: 'j1', jobName: 'Hourly check',
+      text: 'Finished the check.', streaming: false, commands: [], manual: true,
+    });
     const routines = await jsonReq(`/workspace/managers/m1/routines?goalId=${goal.id}`);
     expect(routines.status).toBe(200);
     expect((routines.body.routines as Array<{ id: string }>).map((r) => r.id)).toEqual(['job:j1']);
+    expect(routines.body.routines).toMatchObject([{ runs: [{ id: 'job-reply', manual: true, destination: { goalId: goal.id } }] }]);
   });
 
   it('sets, keeps and clears a goal color through PATCH, refusing a color outside the presets', async () => {
