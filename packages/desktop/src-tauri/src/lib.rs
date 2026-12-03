@@ -979,6 +979,9 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         return;
     }
 
+    // The sidecar a restart replaced, once `try_wait` reaped it: the next one may adopt its
+    // leftover agents (`takeRestartPredecessor` in task-processes.ts).
+    let mut predecessor: Option<u32> = None;
     loop {
         let entry = match resolve_entry() {
             Some(entry) => entry,
@@ -1004,7 +1007,7 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         // Spawn first: the splash's navigation beat then overlaps Node's own start instead of
         // delaying it. The entry path goes to the sidecar log only, never on screen.
         let log: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let spawned = spawn_sidecar(&entry, port, project.as_deref(), log.clone());
+        let spawned = spawn_sidecar(&entry, port, project.as_deref(), predecessor.take(), log.clone());
         splash_reset(&window, "Starting cezar…", STARTING_DETAIL);
         let mut child = match spawned {
             Ok(child) => child,
@@ -1082,10 +1085,12 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         let requested = shell.restart_requested.swap(false, Ordering::SeqCst);
         match status.and_then(|s| s.code()) {
             Some(RESTART_EXIT_CODE) => {
+                predecessor = Some(pid);
                 splash_reset(&window, "Restarting cezar…", "Switching to the newly activated version.");
                 continue;
             }
             _ if requested => {
+                predecessor = status.map(|_| pid);
                 splash_reset(&window, "Restarting cezar…", "Switching to the newly installed version.");
                 continue;
             }
@@ -1445,7 +1450,19 @@ fn channel_tag(channel: Option<&str>) -> Option<&'static str> {
 
 // ---- process -------------------------------------------------------------------------------
 
-fn spawn_sidecar(entry: &Path, port: u16, project: Option<&Path>, log: Arc<Mutex<VecDeque<String>>>) -> Result<Child, String> {
+/// The restart marker for a sidecar replacing an exited one: cezar verifies it against
+/// `CEZ_SUPERVISOR_PID` and a free pid before adopting that sidecar's leftovers.
+fn restart_env(predecessor: Option<u32>) -> Vec<(&'static str, String)> {
+    predecessor.map(|pid| vec![("CEZ_RESTARTED_FROM", pid.to_string())]).unwrap_or_default()
+}
+
+fn spawn_sidecar(
+    entry: &Path,
+    port: u16,
+    project: Option<&Path>,
+    predecessor: Option<u32>,
+    log: Arc<Mutex<VecDeque<String>>>,
+) -> Result<Child, String> {
     let args = sidecar_args(entry, port, project);
     let mut command = tool_command(&node_program(), &args.iter().map(String::as_str).collect::<Vec<_>>());
     command
@@ -1460,6 +1477,9 @@ fn spawn_sidecar(entry: &Path, port: u16, project: Option<&Path>, log: Arc<Mutex
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (key, value) in restart_env(predecessor) {
+        command.env(key, value);
+    }
     // Its own process group: a group signal from anything the cockpit starts (a task's test
     // suite run as a check step SIGKILLed the shell's group twice on 2026-11-25) reaches the
     // cockpit's tree, never this shell, which then shows what happened.
@@ -2542,6 +2562,12 @@ fn urlencode(value: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn marks_only_a_sidecar_that_replaces_an_exited_one() {
+        assert!(restart_env(None).is_empty());
+        assert_eq!(restart_env(Some(4242)), vec![("CEZ_RESTARTED_FROM", "4242".to_string())]);
+    }
+
     fn url(raw: &str) -> url::Url {
         url::Url::parse(raw).unwrap()
     }
@@ -3154,7 +3180,7 @@ require('node:http').createServer((req, res) => {
         .unwrap();
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(VecDeque::new()));
-        let mut child = spawn_sidecar(&entry, port, Some(&scratch.0), log.clone()).expect("node starts");
+        let mut child = spawn_sidecar(&entry, port, Some(&scratch.0), None, log.clone()).expect("node starts");
         let version = wait_for_health(port, &mut child, Duration::from_secs(20));
         let _ = child.kill();
         let _ = child.wait();

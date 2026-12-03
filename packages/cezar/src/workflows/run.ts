@@ -3382,7 +3382,7 @@ export class RunManager {
 
   /**
    * Recover owned processes carrying this store's run ids before any of its sessions start.
-   * Only the boot project can inherit a verified self-update handoff.
+   * Every project inherits the process's verified restart handoff (`restartHandoff`).
    */
   private async stopPreviousProcessSessions(liveIds: Set<string>, predecessor?: RestartPredecessor): Promise<void> {
     if (!taskProcessReapEnabled()) return;
