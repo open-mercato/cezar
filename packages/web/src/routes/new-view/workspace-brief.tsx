@@ -314,6 +314,8 @@ function SayLine({ workspace, projects, candidates }: { workspace: ManagerSummar
     const task = reply.sourceTasks?.[0]
     if (task && !reply.ask) {
       setCard({ state: 'done', text: said, result: reply.text.split('\n', 1)[0] ?? '', open: { to: newViewTaskPath(task.projectId, task.runId), label: 'Open task' } })
+    } else if (reply.routedGoal && !reply.ask) {
+      setCard({ state: 'done', text: said, result: reply.text, open: { to: goalPath(reply.routedGoal.workspaceId, reply.routedGoal.goalId), label: 'Open goal' } })
     } else {
       setCard({ state: 'routing', text: said, reply })
     }
@@ -328,7 +330,7 @@ function SayLine({ workspace, projects, candidates }: { workspace: ManagerSummar
     else {
       setRouting(true)
       try {
-        const result = await sendManagerMessage(workspace.id, said, undefined, undefined, { routeOnly: true })
+        const result = await sendManagerMessage(workspace.id, text, undefined, undefined, { routeOnly: true })
         if (result.routing?.kind === 'assistant') {
           showRouted(said, result.routing)
           return
