@@ -1110,15 +1110,15 @@ describe('ManagerEngine', () => {
       expect(backend.specs.map((spec) => spec.env?.CEZ_MANAGER_TURN)).toEqual(['watch', 'chat']);
     });
 
-    it.each(['managed', 'unmanaged'])('filters the broker environment with a %s host endpoint', async (host) => {
-      const managed = host === 'managed';
-      vi.stubEnv('CEZAR_MANAGED_ANTHROPIC_KEY', managed ? '1' : undefined);
+    it.each(['marked', 'inferred', 'unmanaged'])('filters the broker environment with a %s host endpoint', async (host) => {
+      const managed = host !== 'unmanaged';
+      vi.stubEnv('CEZAR_MANAGED_ANTHROPIC_KEY', host === 'marked' ? '1' : undefined);
       vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'synthetic-host-token');
       vi.stubEnv('ANTHROPIC_API_KEY', 'synthetic-host-key');
       vi.stubEnv('ANTHROPIC_BASE_URL', 'https://parent.example.test');
       vi.stubEnv(ENDPOINT_ACCOUNT, 'parent-account');
       vi.stubEnv(ENDPOINT_REVISION, 'parent-revision');
-      vi.stubEnv(ENDPOINT_URL, 'https://parent.example.test');
+      vi.stubEnv(ENDPOINT_URL, managed ? 'https://parent.example.test' : 'https://other.example.test');
       vi.stubEnv(ENDPOINT_STATE, 'key-rejected');
       vi.stubEnv(ENDPOINT_KEY, 'synthetic-parent-endpoint-key');
       vi.stubEnv('CEZ_TRACKER_CAPABILITY', 'synthetic-existing-authority');

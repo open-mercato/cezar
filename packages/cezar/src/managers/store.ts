@@ -413,7 +413,7 @@ export class ManagerStore {
           answer: optionalText(message.askClosed.answer)?.slice(0, 4000),
         },
         askStale: message.askStale && { ...message.askStale, detail: text(message.askStale.detail).slice(0, 300) },
-        commands: message.commands.map((command) => ({
+        commands: (message.commands ?? []).map((command) => ({
           ...command, tool: text(command.tool), summary: text(command.summary), output: optionalText(command.output),
         })),
       };
