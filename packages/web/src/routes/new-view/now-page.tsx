@@ -1,5 +1,5 @@
 import type { AttentionItem, ManagerSummary, NowSignInRun, ProviderId } from '@open-mercato/cezar-api-client'
-import { CheckIcon, ChevronRightIcon, FilterIcon, InboxIcon, RepeatIcon } from 'lucide-react'
+import { CheckIcon, ChevronRightIcon, FilterIcon, InboxIcon, PlusIcon, RepeatIcon, SparklesIcon } from 'lucide-react'
 import * as React from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
@@ -25,7 +25,7 @@ import { useNeedsYouActions } from '@/routes/now/use-needs-you-actions'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { NowDecisionRow } from './now-decision-row'
 import { NOW_SCOPE_PARAM, isNowManagerDecision, nowDecisionFocusKey, nowItemHref } from './now-decision-target'
-import { routinesPath, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_WELCOME, routinesPath, workspaceSettingsPath } from './paths'
 import { placeOf, placeTasks, useWorkspaceIndex, type TaskPlace } from './workspace-index'
 
 export interface NowEntry {
@@ -115,6 +115,26 @@ export function NowPage() {
           action={
             <Button type="button" variant="outline" data-action="retry-new-view-now" onClick={() => void failed.refetch()}>
               Try again
+            </Button>
+          }
+        />
+      </NewViewPage>
+    )
+  }
+
+  if (nothing && settled.length === 0 && scopeId === undefined && index.confirmedEmpty) {
+    return (
+      <NewViewPage title="Now" slot="new-view-now-tab">
+        <CenteredState
+          icon={<SparklesIcon />}
+          tone="primary"
+          backdrop
+          heading="h2"
+          title="Start your first workspace"
+          subtitle="See questions, approvals, and updates from your workspaces here."
+          action={
+            <Button asChild>
+              <Link to={NEW_VIEW_WELCOME}><PlusIcon aria-hidden="true" />New workspace</Link>
             </Button>
           }
         />

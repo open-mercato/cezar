@@ -16,10 +16,11 @@ export interface WorkspaceIndex {
   goals: ReadonlyMap<string, readonly GoalSummary[]>
   routines: ReadonlyMap<string, readonly Routine[]>
   loading: boolean
+  confirmedEmpty: boolean
 }
 
 export function useWorkspaceIndex({ routines = false }: { routines?: boolean } = {}): WorkspaceIndex {
-  const { workspaces, loading } = useWorkspaces()
+  const { workspaces, loading, confirmedEmpty } = useWorkspaces()
   // `combine` keeps each map's identity until a query's data changes, so callers can memo on it.
   const goals = useQueries({
     queries: workspaces.map((workspace) => ({
@@ -37,7 +38,7 @@ export function useWorkspaceIndex({ routines = false }: { routines?: boolean } =
   })
   const goalMap = useMemo(() => byWorkspace(workspaces, goals), [workspaces, goals])
   const routineMap = useMemo(() => byWorkspace(routines ? workspaces : [], routineLists), [routines, workspaces, routineLists])
-  return useMemo(() => ({ workspaces, goals: goalMap, routines: routineMap, loading }), [workspaces, goalMap, routineMap, loading])
+  return useMemo(() => ({ workspaces, goals: goalMap, routines: routineMap, loading, confirmedEmpty }), [workspaces, goalMap, routineMap, loading, confirmedEmpty])
 }
 
 /** Pairs each workspace with its query's list, in the order the queries were built. */
