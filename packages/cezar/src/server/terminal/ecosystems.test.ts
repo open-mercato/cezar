@@ -155,6 +155,7 @@ describe('the ecosystem map (#2645)', () => {
 describe('the small parsers', () => {
   it('strips JSONC comments but not slashes inside strings', () => {
     expect(JSON.parse(stripJsonComments('{"a": "http://x", // c\n "b": [1,],}'))).toEqual({ a: 'http://x', b: [1] });
+    expect(JSON.parse(stripJsonComments('{"a": "x,}", "b": 1, // c\n}'))).toEqual({ a: 'x,}', b: 1 });
   });
 
   it('reads rake task spellings', () => {

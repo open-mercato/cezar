@@ -152,9 +152,11 @@ export function stripJsonComments(text: string): string {
       i = text.indexOf('*/', i + 2);
       if (i === -1) break;
       i += 1;
+    } else if (char === ',' && /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*[}\]]/.test(text.slice(i + 1))) {
+      // A trailing comma: dropped here, outside strings, so `",}"` inside a value survives.
     } else out += char;
   }
-  return out.replace(/,(\s*[}\]])/g, '$1');
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------
