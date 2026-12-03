@@ -4,6 +4,10 @@ import { type Runner, runnerSchema, perRunner } from './runners.ts';
 import { managerConfirmSchema } from './managers.ts';
 import { MAX_SAVED_WORKSPACE_LAYOUTS, savedWorkspaceLayoutSchema } from './workspace-layouts.ts';
 
+/** Settings → Global instructions → Response style: `short` (default) or the agent's `native` verbosity. */
+export const responseStyleSchema = z.enum(['short', 'native']);
+export type ResponseStyle = z.infer<typeof responseStyleSchema>;
+
 /**
  * The workspace + settings families: `~/.cezar/config.json`'s settings slice, both GUI-pref bags
  * (per-repo and workspace), the per-repo agent knobs, provider auth status, the host model
@@ -47,6 +51,8 @@ export const workspaceConfigResponseSchema = z.object({
   /** Global instructions for every task in every project; `null` = none. A project's own system
    *  prompt is appended after it and wins where they conflict. */
   systemPrompt: z.string().nullable(),
+  /** How verbose agents are: `short` (the default) adds a concise-response rule to every prompt. */
+  responseStyle: responseStyleSchema,
   composerDefaults: z.object({
     autonomous: z.boolean().nullable(),
     worktree: z.boolean().nullable(),
@@ -107,6 +113,7 @@ export const setWorkspaceConfigInputSchema = z.object({
     .optional(),
   /** Clears on `null` or `''`, like the project `systemPrompt`. */
   systemPrompt: z.string().trim().max(20_000).nullable().optional(),
+  responseStyle: responseStyleSchema.optional(),
   composerDefaults: z
     .object({
       autonomous: z.boolean().nullable().optional(),
