@@ -761,7 +761,7 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
         }),
       ])).max(9),
     }).optional(),
-    /** Where a confirmed routing choice passed the instruction into goal chat. */
+    /** The owning goal when an instruction was routed to a goal chat or filed task. */
     routedGoal: z.object({ workspaceId: managerIdSchema, goalId: splitGoalId }).optional(),
     /** Posted by the server when a task this manager follows settles or needs the user, with no
      *  model turn (`turn: 'watch'`, the card in `text`, so an older cockpit still renders it). */

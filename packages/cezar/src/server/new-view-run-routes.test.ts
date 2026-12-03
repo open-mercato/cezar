@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  BRIEF_CHANGE_LIMIT,
   BRIEF_RUN_LIMIT,
   briefRunsResponseSchema,
   goalSchema,
@@ -25,6 +26,12 @@ function setup() {
     run('same', { prNumber: 42, pullRequestUrl: 'https://github.com/example/local/pull/42' }),
     run('archived', { archived: true }),
     run('old', { createdAt: prior }),
+    run('merged', {
+      createdAt: prior, finishedAt: prior, prNumber: 52, pullRequestUrl: 'https://github.com/example/local/pull/52',
+      prEnded: { number: 52, state: 'merged', at },
+    }),
+    run('pending-pr', { status: 'review', pullRequestUrl: 'https://github.com/example/local/pull/53' }),
+    run('in-place', { createdAt: prior, landing: { status: 'landed', at } } as Partial<RunRecord>),
     run('auth', { status: 'waiting', titleSummary: 'Sign in', parked: { kind: 'auth', provider: 'codex', profileId: 'work', at } }),
     run('parked-but-archived', { status: 'waiting', archived: true, parked: { kind: 'auth', provider: 'codex', profileId: 'work', at } }),
     ...Array.from({ length: BRIEF_RUN_LIMIT }, (_, n) => run(`candidate-${n}`)),
@@ -45,8 +52,9 @@ function setup() {
     turn: 'job', jobName, streaming: false, ...(error ? { error } : {}),
   });
   const goal = goalSchema.parse({
-    id: 'goal', managerId: manager.id, title: 'Ship the change', kind: 'once', status: 'active', createdAt: at, updatedAt: at, routineRefs: [],
+    id: 'goal', managerId: manager.id, title: 'Ship the change', kind: 'once', status: 'active', createdAt: at, updatedAt: at,
     taskRefs: ['same', 'old'].map((runId) => ({ projectId: 'local', runId, linkedAt: prior })),
+    routineRefs: [{ kind: 'manager-job', jobId: 'disabled', linkedAt: prior }],
   });
   const app = newViewRunRoutes({
     projects: async () => [
@@ -62,6 +70,14 @@ function setup() {
       jobResult('Recovered job', 2, 'Check failed'),
       jobResult('Recovered job', 3),
       jobResult('Disabled job', 4, 'Check failed'),
+    ],
+    goalMessages: () => [
+      ...Array.from({ length: 110 }, (_, i) => jobResult('Disabled job', i + 10)),
+      ...[120, 121, 122].map((seq): ManagerMessage => ({
+        kind: 'assistant', id: String(seq), at, seq, turn: 'chat', streaming: false, text: '', commands: [],
+        ask: { id: seq === 122 ? 'answered' : 'go', questions: [{ header: 'Go', question: 'Ship the change?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+        ...(seq === 122 ? { askAnswer: 'Yes' } : {}),
+      })),
     ],
     goals: () => [goal],
     followed: () => ['external/followed'],
@@ -83,18 +99,35 @@ describe('new-view run reads', () => {
     });
   });
 
-  it('limits Brief candidates before projection and counts activity for its own goals', async () => {
+  it('projects scoped landings, followed work and routine outcomes with totals beyond the cap', async () => {
     const { app, external, unrelated } = setup();
     const res = await app.request('/workspace/managers/manager/brief-runs?since=2026-12-03T00:00:00.000Z');
     expect(res.status).toBe(200);
     const brief = briefRunsResponseSchema.strict().parse(await res.json());
     expect(brief.candidates).toHaveLength(BRIEF_RUN_LIMIT);
     expect(brief.candidates.every((candidate) => candidate.id !== 'archived' && (candidate.projectId === 'local' || candidate.id === 'followed'))).toBe(true);
-    expect(brief.changes).toEqual([{ projectId: 'local', runId: 'same', goalId: 'goal', goalTitle: 'Ship the change', title: 'same', at, taskState: 'done' }]);
-    expect(brief.changeCounts.done).toBe(1);
+    expect(brief.changes).toHaveLength(BRIEF_CHANGE_LIMIT);
+    expect(brief.changes).toEqual(expect.arrayContaining([
+      { kind: 'task', projectId: 'local', runId: 'same', goalId: 'goal', goalTitle: 'Ship the change', title: 'same', at, taskState: 'done' },
+      { kind: 'task', projectId: 'local', runId: 'merged', title: 'merged', at, taskState: 'landed', prNumber: 52 },
+      { kind: 'task', projectId: 'local', runId: 'in-place', title: 'in-place', at, taskState: 'landed' },
+      { kind: 'task', projectId: 'external', runId: 'followed', title: 'followed', at, taskState: 'done' },
+      expect.objectContaining({ kind: 'routine', routineId: 'job:disabled', goalId: 'goal', outcome: 'done' }),
+    ]));
+    expect(brief.changes.some((change) => change.runId === 'pending-pr')).toBe(false);
+    expect(brief.changeCounts).toEqual({ done: 2, landed: 2, routine: 114, failed: 0, in_progress: 0, waiting_on_you: 0 });
+    expect(brief.enabledRoutineCount).toBe(2);
+    expect(brief.goalDecisionCount).toBe(1);
+    expect(brief.goalDecisions).toEqual([{ goalId: 'goal', goalTitle: 'Ship the change', messageId: '121', title: 'Ship the change?', at }]);
+    expect(brief.failedRoutineCount).toBe(1);
+    expect(brief.failedRoutines).toEqual([expect.objectContaining({ routineId: 'job:failed', summary: 'Check failed', canRerun: true })]);
     expect(external).toHaveBeenCalledOnce();
     expect(unrelated).not.toHaveBeenCalled();
     expect((await app.request('/workspace/managers/manager/brief-runs?since=invalid')).status).toBe(400);
+    const seen = await app.request(`/workspace/managers/manager/brief-runs?since=${at}`);
+    const after = briefRunsResponseSchema.parse(await seen.json());
+    expect(after.changes).toEqual([]);
+    expect(after.failedRoutines).toHaveLength(1);
   });
 
   it('reads one project for an exact run or a PR', async () => {

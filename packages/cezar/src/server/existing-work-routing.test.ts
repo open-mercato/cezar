@@ -128,6 +128,7 @@ describe('user instructions addressed to existing work', () => {
     expect(reply).toMatchObject({
       text: `Sent to Repair checkout in Safer checkout\n\n[[task:shop/${runId}]]`,
       sourceTasks: [{ projectId: SHOP, runId }],
+      routedGoal: { workspaceId: managerId, goalId },
     });
     expect(live).toHaveBeenCalledTimes(1);
     expect(resume).toHaveBeenCalledExactlyOnceWith(runId, expect.objectContaining({ text: REPORTED }));

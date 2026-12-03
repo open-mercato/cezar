@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { providerIdSchema } from './workspace.ts';
 import { runIndexEntrySchema } from './runs.ts';
+import { routineRunDestinationSchema, routineSourceSchema } from './routines.ts';
 import { setupPlanResponseSchema } from './new-view-setup.ts';
 import { taskStateSchema } from './task-state.ts';
 
@@ -9,6 +10,8 @@ export const NOW_SIGN_IN_LIMIT = 200;
 export const NOW_FAILED_ROUTINE_LIMIT = 100;
 export const BRIEF_RUN_LIMIT = 120;
 export const BRIEF_CHANGE_LIMIT = 100;
+export const BRIEF_FAILED_ROUTINE_LIMIT = 12;
+export const BRIEF_GOAL_DECISION_LIMIT = 24;
 export const PR_RUN_LIMIT = 40;
 
 const id = z.string().min(1).max(200);
@@ -36,15 +39,44 @@ export type NowSignInRun = z.infer<typeof nowSignInRunSchema>;
 export type NowRunsResponse = z.infer<typeof nowRunsResponseSchema>;
 
 export const briefRunsQuerySchema = z.object({ since: z.iso.datetime() });
-export const briefChangeSchema = z.object({
+const briefTaskChangeSchema = z.object({
+  kind: z.literal('task'),
   projectId: id,
   runId: id,
-  goalId: id,
-  goalTitle: z.string(),
+  goalId: id.optional(),
+  goalTitle: z.string().optional(),
   title: z.string(),
   at: z.string(),
-  taskState: taskStateSchema,
+  prNumber: z.number().optional(),
+  taskState: z.enum(['landed', 'done', 'waiting_on_you', 'failed', 'in_progress']),
 });
+const briefRoutineChangeSchema = z.object({
+  kind: z.literal('routine'),
+  routineId: id,
+  runId: z.string(),
+  goalId: id.nullable(),
+  name: z.string(),
+  at: z.string(),
+  outcome: z.enum(['done', 'failed', 'cancelled']),
+  summary: z.string(),
+  destination: routineRunDestinationSchema.omit({ refs: true }),
+});
+export const briefChangeSchema = z.discriminatedUnion('kind', [briefTaskChangeSchema, briefRoutineChangeSchema]);
+const briefFailedRoutineSchema = briefRoutineChangeSchema.extend({
+  outcome: z.literal('failed'),
+  source: routineSourceSchema,
+  canRerun: z.boolean(),
+});
+const briefGoalDecisionSchema = z.object({
+  goalId: id,
+  goalTitle: z.string(),
+  messageId: z.string(),
+  title: z.string(),
+  at: z.string(),
+});
+export type BriefGoalDecision = z.infer<typeof briefGoalDecisionSchema>;
+export type BriefRoutineChange = z.infer<typeof briefRoutineChangeSchema>;
+export type BriefFailedRoutine = z.infer<typeof briefFailedRoutineSchema>;
 export const briefHintRunSchema = z.object({
   projectId: id,
   id,
@@ -59,7 +91,14 @@ export const briefRunsResponseSchema = z.object({
   tidy: setupPlanResponseSchema.shape.tidy,
   candidates: z.array(briefHintRunSchema).max(BRIEF_RUN_LIMIT),
   changes: z.array(briefChangeSchema).max(BRIEF_CHANGE_LIMIT),
+  enabledRoutineCount: z.number().int().nonnegative(),
+  failedRoutines: z.array(briefFailedRoutineSchema).max(BRIEF_FAILED_ROUTINE_LIMIT),
+  failedRoutineCount: z.number().int().nonnegative(),
+  goalDecisions: z.array(briefGoalDecisionSchema).max(BRIEF_GOAL_DECISION_LIMIT),
+  goalDecisionCount: z.number().int().nonnegative(),
   changeCounts: z.object({
+    landed: z.number().int().nonnegative(),
+    routine: z.number().int().nonnegative(),
     done: z.number().int().nonnegative(),
     waiting_on_you: z.number().int().nonnegative(),
     failed: z.number().int().nonnegative(),

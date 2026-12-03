@@ -470,10 +470,14 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     if (!parsed.success) return
     const { managerId, goalId } = parsed.data
     let message = parsed.data.message
+    const jobMessage = message.kind === 'assistant' && message.turn === 'job'
     // A job's run is its assistant message (routines read model): its start and its end repaint Routines.
-    if (message.kind === 'assistant' && message.turn === 'job') {
+    if (jobMessage) {
       void queryClient.invalidateQueries({ queryKey: ['workspace', 'managers', managerId, 'routines'] })
       void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+    }
+    if (jobMessage || (goalId && (message.kind === 'action' || (message.kind === 'assistant' && message.ask)))) {
+      void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefWorkspace(managerId) })
     }
     if (message.kind === 'assistant') {
       if (message.streaming) {
