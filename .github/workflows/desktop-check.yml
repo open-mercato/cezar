@@ -5,9 +5,8 @@ name: Desktop check
 # runs on a `desktop-v*` tag — without this job the first thing to compile a change to
 # `src-tauri/` would be the release itself, on every runner at once.
 #
-# `cargo check` and `cargo test` only: no bundling, no signing, no secrets. Linux and Windows:
-# the two systems nobody builds on locally. macOS-only code is `cfg`-gated and stays the
-# release build's to prove.
+# No bundling, signing or secrets. Linux and Windows check the desktop shell.
+# A focused macOS job exercises the desktop executable's native trampoline.
 
 on:
   pull_request:
@@ -85,6 +84,10 @@ jobs:
         working-directory: packages/desktop/src-tauri
         run: cargo check --locked --all-targets
 
+      - name: Desktop process boundary guard
+        working-directory: packages/desktop/src-tauri
+        run: cargo test --locked --test process_boundary
+
       - name: cargo test
         working-directory: packages/desktop/src-tauri
         run: cargo test --locked --lib
@@ -104,3 +107,25 @@ jobs:
 
       - name: Self-update layout tests
         run: npm test -- packages/cezar/src/self-update/self-update.test.ts
+
+  macos-trampoline:
+    name: Desktop trampoline on macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: packages/desktop/src-tauri
+
+      - name: macOS trampoline integration tests
+        working-directory: packages/desktop/src-tauri
+        run: cargo test --locked --test disclaim_exec
