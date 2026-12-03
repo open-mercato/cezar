@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { useManagerChat } from '@/api/managers'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
+import { readChatDraft, useChatDraft } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
@@ -70,15 +71,25 @@ export function AskedLine({ decision, held = false }: { decision: Decision; held
 }
 
 /** The reply line's own input: your words answer the question (prototype `.compose.in`). */
-function ReplyInput({ placeholder, label, onSend }: { placeholder: string; label: string; onSend: (text: string) => Promise<unknown> }) {
-  const [text, setText] = useState('')
+function ReplyInput({ placeholder, label, onSend, draftKey }: {
+  placeholder: string
+  label: string
+  onSend: (text: string) => Promise<unknown>
+  draftKey: string | undefined
+}) {
+  const [text, setText] = useChatDraft(draftKey)
+  const latest = useRef(text)
+  latest.current = text
   const [busy, setBusy] = useState(false)
   const send = () => {
     const value = text.trim()
     if (!value || busy) return
     setBusy(true)
     void onSend(value)
-      .then(() => setText(''))
+      .then(() => {
+        const saved = draftKey === undefined ? latest.current : readChatDraft(draftKey)
+        if (latest.current === text && (saved === text || saved === '')) setText('')
+      })
       .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       .finally(() => setBusy(false))
   }
@@ -186,13 +197,14 @@ export const answeredInTask = (task: { projectId: string; runId: string }, answe
  * own words and Skip stay live; the drafts request is a quiet line that survives leaving the page;
  * and the drafting task's re-asked card, with its preview, takes this card's place as soon as it lands.
  */
-function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager, onSkip }: {
+function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager, onSkip, draftKey }: {
   decision: Assistant
   ask: NonNullable<Assistant['ask']>
   ownerId: string
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
   onAskManager: (text: string) => Promise<unknown>
   onSkip?: ((question: Assistant) => void | Promise<unknown>) | undefined
+  draftKey: string | undefined
 }) {
   const queryClient = useQueryClient()
   const drafts = useDraftsRequest({ decisionId: decision.id, askedSince: decision.at, ask })
@@ -269,6 +281,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
       )}
       {onSkip ? <div className="mb-2.5 flex flex-wrap items-center gap-2"><SkipAsk decision={decision} onSkip={onSkip} /></div> : null}
       <ReplyInput
+        draftKey={draftKey}
         placeholder="Or answer in your own words…"
         label="Answer: Needs your answer"
         onSend={answerReasked}
@@ -374,7 +387,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
-export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext }: {
+export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey }: {
   decision: Decision
   position: number
   total: number
@@ -392,6 +405,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   onSkipAsk?: ((question: Assistant) => void | Promise<unknown>) | undefined
   /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
   onSend: (text: string) => Promise<unknown>
+  draftKey?: string
 }) {
   const scope = useContext(GoalScopeContext)
   const label = `${replyLabel(decision)}${total > 1 ? ` · ${position} of ${total}` : ''}`
@@ -413,7 +427,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
     send = (text) => onAnswerAsk(decision, text)
     // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
     if (publishesBlind(ask)) {
-      buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} />
+      buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} draftKey={draftKey} />
       input = null
     } else {
       buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend} />
@@ -477,7 +491,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         <>
           <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
           {skip ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skip}</div> : null}
-          <ReplyInput placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
+          <ReplyInput draftKey={draftKey} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} />
         </>
       )}
     </div>

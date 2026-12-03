@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2Icon, ExternalLinkIcon, GitMergeIcon, XIcon } from 'lucide-react'
-import { useContext, useMemo, type ReactNode } from 'react'
+import { useContext, useMemo, type ReactNode, type Ref } from 'react'
 
 import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
-import { Composer } from '@/components/composer/composer'
+import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { ChatComposerBinding } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
@@ -153,11 +153,12 @@ export const isHandoffDecision = (message: ManagerMessage): message is HandoffAc
  * The goal's reply box: its composer, and nothing stacked on it. While a question or approval is open the
  * reply line (`GoalReplyLine`) takes its place. A done goal shows its done line with Reopen instead.
  */
-export function GoalReplyBox({ goal, decisions, composer, held, onSend, onReopen }: {
+export function GoalReplyBox({ goal, decisions, composer, composerRef, held, onSend, onReopen }: {
   goal: GoalSummary
   decisions: readonly Decision[]
   /** The goal's unsent reply and attachments (`useChatComposer`): they outlive the box while a question is opened early. */
   composer: ChatComposerBinding
+  composerRef?: Ref<ComposerHandle>
   /** Questions waiting behind the draft, shown as a quiet hint under the box. */
   held?: ReactNode
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
@@ -178,6 +179,7 @@ export function GoalReplyBox({ goal, decisions, composer, held, onSend, onReopen
   return (
     <div data-slot="goal-reply" className="flex flex-col gap-1">
       <Composer
+        ref={composerRef}
         dictation={false}
         {...composer}
         onSubmit={(text, attachments) => onSend(text, attachments)}

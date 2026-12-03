@@ -28,8 +28,8 @@ import { cachedAt } from '@/api/query-persist'
 import { CacheStatusChip } from '@/components/cache-status'
 import { CenteredState } from '@/components/centered-state'
 import { StatusDot } from '@/components/status-dot'
-import { Composer } from '@/components/composer/composer'
-import { chatDraftKey, useChatDraft } from '@/components/composer/held-draft'
+import { Composer, type ComposerHandle } from '@/components/composer/composer'
+import { chatDraftKey, useChatComposer } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { ChatSkeleton, LoadingState } from '@/components/loading-state'
@@ -56,7 +56,7 @@ import { trackManagerMessageSent, trackManagerQuestionAnswered, useManagerChatOp
 import { isNearBottom } from '@/routes/task-thread/thread-scroll'
 import { QuoteChips } from '@/routes/task-thread/diff-comment-chips'
 import { messageWithReview, useHeldQuotes } from '@/routes/task-thread/diff-comments'
-import { ReplySelection, useReplyQuoteActions, type ReplyScope } from '@/routes/task-thread/reply-selection'
+import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
 import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary, type PlanUsageProvider } from '@open-mercato/cezar-api-client'
 
 import { useDismissStaleMerges, type DecideAction } from './manager-approval'
@@ -86,7 +86,6 @@ const STOP_AFTER_SEND_GUARD_MS = 600
 /** What an empty draft offers on a phone, where typing `/` is slow (mobile spec, Composer). */
 
 /** Text selected in a reply's body (not its cards or meta line) can be quoted (#2554). */
-const REPLY_SCOPE: ReplyScope = { within: '[data-route="manager-chat"]', replies: '[data-slot="manager-assistant"] .thread-markdown' }
 
 
 const PENDING_CARD = '[data-slot="manager-action"][data-status="pending"]'
@@ -527,7 +526,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   // Read once: Composer's autoFocus is mount-only, and a later render must not re-ask.
   const [focusComposer] = useState(() => shouldFocusComposer(location.state))
   // Per-manager drafts in this browser: switching chats or reloading must not eat what was typed.
-  const [draft, setDraft] = useChatDraft(chatDraftKey.manager(id))
+  const { composer: binding } = useChatComposer(chatDraftKey.manager(id), undefined)
+  const draft = binding.value
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = chat
   const loadOlder = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage()
@@ -680,10 +680,15 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   // Quoted passages of replies ride the next message as one review block, like a task's (#2554).
   // A command (/stop, /check) is not a message: the quotes wait for the next one.
   const quotes = useHeldQuotes(id)
+  const replyScope = useRef<HTMLDivElement>(null)
+  const composer = useRef<ComposerHandle>(null)
   const focusBox = useCallback(() => {
-    document.querySelector<HTMLTextAreaElement>('[data-route="manager-chat"] [data-slot="composer"] textarea')?.focus()
+    replyScope.current?.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus()
   }, [])
-  const replyQuotes = useReplyQuoteActions({ held: quotes.all, addQuote: quotes.addQuote, focusComposer: focusBox })
+  const replyQuotes = useReplyQuoteActions({
+    composer,
+    review: { held: quotes.all, addQuote: quotes.addQuote, focusComposer: focusBox },
+  })
   const submit = (text: string, attachments: AttachmentEntry[]) => {
     if (quotes.all.length === 0) return deliver(text, attachments, 'composer')
     const command = attachments.length > 0 ? null : parseManagerCommand(text)
@@ -708,8 +713,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
     {/* `--kb` is the iOS lift; the shell's bottom safe-area row already sits under the keyboard. */}
-    <div data-route="manager-chat" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col pb-[max(0px,calc(var(--kb,0px)-env(safe-area-inset-bottom)))]">
-      <ReplySelection scope={REPLY_SCOPE} onAddToChat={replyQuotes.onAddToChat} onComment={replyQuotes.onComment} canComment />
+    <div ref={replyScope} data-route="manager-chat" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col pb-[max(0px,calc(var(--kb,0px)-env(safe-area-inset-bottom)))]">
+      <ReplySelection scope={{ within: replyScope }} {...replyQuotes} canComment />
       {/* One row on a phone (spec, Phones); the sub line, Check now and the panel fold are desktop. */}
       <header className="flex items-center gap-3 border-b border-border bg-card px-3 py-2.5 max-md:box-content max-md:h-13 max-md:gap-1 max-md:px-1 max-md:py-0 max-md:pt-[env(safe-area-inset-top)] md:px-5">
         <BackToList />
@@ -927,10 +932,10 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
         {usageProps ? <ManagerLimitStrip {...usageProps} /> : null}
         <Composer
           key={id}
+          ref={composer}
           dictation={false}
           autoFocus={focusComposer}
-          value={draft}
-          onValueChange={setDraft}
+          {...binding}
           onSubmit={submit}
           draftItems={quotes.all.length > 0 ? <QuoteChips comments={quotes.all} onRemove={quotes.remove} /> : undefined}
           allowEmptySubmit={quotes.all.length > 0}

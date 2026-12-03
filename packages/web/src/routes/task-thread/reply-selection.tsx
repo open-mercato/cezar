@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 
+import type { ComposerHandle } from '@/components/composer/composer'
 import { Kbd } from '@/components/kbd'
 import { toast } from '@/components/ui/toaster'
 import { isApplePlatform } from '@/lib/keybindings'
@@ -18,22 +19,21 @@ import { cn } from '@/lib/utils'
 import { holdsBareQuote, trimBlankEdges, type NewQuoteComment, type ReviewComment } from './diff-comments'
 
 /**
- * Text selected in the agent's replies gets a small toolbar (#2554): **Add to chat** puts the
- * passage in the composer as a quote chip; **Reply** opens a comment box under the quote first.
- * Either rides the next message as a review quote (`addQuote`). Hosted by the task thread and the
- * manager chat alike — a host names its transcript (`within`) and its reply bodies (`replies`).
+ * Text selected in an agent or manager reply can be quoted in the chat's draft. Classic manager
+ * and task chat also offer their review quote chip and comment actions (#2554).
  *
- * One listener set per chat, not per message: the toolbar follows the document selection and only
- * answers when BOTH ends of it sit in reply bodies of this chat.
+ * The toolbar follows the document selection when both ends sit in reply bodies of this chat.
  */
 
 /** Where a chat's replies are and what counts as one. */
 export interface ReplyScope {
-  /** A selector for this chat's transcript (one element on the page). */
-  within: string
+  /** This chat's transcript. */
+  within: string | RefObject<HTMLElement | null>
   /** A selector for a reply body inside it — what may be quoted. */
-  replies: string
+  replies?: string
 }
+
+const REPLY_BODIES = '[data-slot="manager-assistant"] [data-slot="chat-message-content"], [data-slot="assistant-message"] [data-slot="chat-message-content"]'
 /** How long a touch selection must stay unchanged before the toolbar reads it. */
 export const SETTLE_MS = 250
 
@@ -74,11 +74,11 @@ export function selectedExtent(range: Range): Range {
 export function replySelectionText(selection: Selection | null, scope: ReplyScope): string | undefined {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return undefined
   const range = selectedExtent(selection.getRangeAt(0))
-  const start = elementOf(range.startContainer)?.closest(scope.replies)
-  const end = elementOf(range.endContainer)?.closest(scope.replies)
+  const start = elementOf(range.startContainer)?.closest(scope.replies ?? REPLY_BODIES)
+  const end = elementOf(range.endContainer)?.closest(scope.replies ?? REPLY_BODIES)
   if (!start || !end) return undefined
-  const chat = start.closest(scope.within)
-  if (!chat || !chat.contains(end)) return undefined
+  const chat = typeof scope.within === 'string' ? start.closest(scope.within) : scope.within.current
+  if (!chat?.contains(start) || !chat.contains(end)) return undefined
   const text = trimBlankEdges(selection.toString())
   return text.trim() === '' ? undefined : text
 }
@@ -90,48 +90,54 @@ function rectOf(range: Range): Anchor['rect'] | undefined {
 }
 
 /**
- * The two actions, wired the same way for every host: Add to chat keeps ONE bare quote per passage
- * and focuses the composer; Reply keeps a quote with its note and says where it went.
+ * The Markdown action writes to the host's composer. Review actions keep their separate chips and
+ * keep one bare review quote per passage.
  */
 export function useReplyQuoteActions({
-  held,
-  addQuote,
-  focusComposer,
+  composer,
+  revealComposer,
+  review,
 }: {
-  held: readonly ReviewComment[]
-  addQuote: (comment: NewQuoteComment) => boolean
-  focusComposer: () => void
+  composer: RefObject<ComposerHandle | null>
+  /** A question can occupy the normal composer's place. */
+  revealComposer?: (excerpt: string) => boolean
+  review?: {
+    held: readonly ReviewComment[]
+    addQuote: (comment: NewQuoteComment) => boolean
+    focusComposer: () => void
+  }
 }) {
-  const onAddToChat = useCallback(
-    (excerpt: string) => {
-      if (holdsBareQuote(held, excerpt) || addQuote({ excerpt, body: '' })) focusComposer()
+  const onReplyWithQuote = useCallback((excerpt: string) =>
+    composer.current?.insertQuote(excerpt) ?? revealComposer?.(excerpt) ?? false, [composer, revealComposer])
+  if (!review) return { onReplyWithQuote }
+  return {
+    onReplyWithQuote,
+    onAddToChat: (excerpt: string) => {
+      if (holdsBareQuote(review.held, excerpt) || review.addQuote({ excerpt, body: '' })) review.focusComposer()
     },
-    [held, addQuote, focusComposer],
-  )
-  const onComment = useCallback(
-    (comment: NewQuoteComment) => {
-      const kept = addQuote(comment)
+    onComment: (comment: NewQuoteComment) => {
+      const kept = review.addQuote(comment)
       if (kept) toast('Comment added — it goes with your next message.')
       return kept
     },
-    [addQuote],
-  )
-  return { onAddToChat, onComment }
+  }
 }
 
 export function ReplySelection({
   scope,
+  onReplyWithQuote,
   onAddToChat,
   onComment,
   canComment,
 }: {
   scope: ReplyScope
+  onReplyWithQuote?: ((excerpt: string) => boolean) | undefined
   /** Attach the passage to the next message as a quote chip. */
-  onAddToChat: (excerpt: string) => void
+  onAddToChat?: (excerpt: string) => void
   /** Keep a comment on the passage; `false` when it could not be kept (the box stays open). */
-  onComment: (comment: { excerpt: string; body: string }) => boolean
-  /** The comment list has loaded — until then both actions are off, like the diff's "+". */
-  canComment: boolean
+  onComment?: (comment: NewQuoteComment) => boolean
+  /** The review comment list has loaded. */
+  canComment?: boolean
 }) {
   const { within, replies } = scope
   const [anchor, setAnchor] = useState<Anchor | null>(null)
@@ -143,6 +149,7 @@ export function ReplySelection({
   modeRef.current = mode
   const bodyRef = useRef(body)
   bodyRef.current = body
+  const touch = useRef(false)
 
   const close = useCallback(() => {
     range.current = null
@@ -154,7 +161,7 @@ export function ReplySelection({
   const read = useCallback(() => {
     if (modeRef.current === 'reply') return
     const selection = window.getSelection()
-    const text = replySelectionText(selection, { within, replies })
+    const text = replySelectionText(selection, { within, ...(replies ? { replies } : {}) })
     const picked = text !== undefined && selection ? selectedExtent(selection.getRangeAt(0)).cloneRange() : undefined
     const rect = picked ? rectOf(picked) : undefined
     if (text === undefined || !picked || !rect) {
@@ -170,25 +177,30 @@ export function ReplySelection({
     // collapses (a click elsewhere, typing) hides the toolbar straight away. A touch selection is
     // adjusted with the OS's handles, which fire no pointer events — there the toolbar follows the
     // selection once it has settled.
-    let touch = false
     let settle: number | undefined
+    const scheduleRead = (delay: number) => {
+      window.clearTimeout(settle)
+      settle = window.setTimeout(read, delay)
+    }
     const onPointerUp = (event: PointerEvent) => {
       if (surface.current?.contains(event.target as Node)) return
-      window.setTimeout(read, 0)
+      scheduleRead(touch.current ? SETTLE_MS : 0)
     }
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.shiftKey || event.key === 'Shift') read()
     }
     const onSelectionChange = () => {
       const collapsed = window.getSelection()?.isCollapsed !== false
+      // Native handles and the context menu can momentarily collapse or move the range.
+      // Keep the last passage available while tapping the toolbar or adjusting a handle.
+      if (touch.current) return scheduleRead(SETTLE_MS)
       if (modeRef.current === 'toolbar' && range.current && collapsed) close()
-      if (!touch) return
-      window.clearTimeout(settle)
-      if (!collapsed) settle = window.setTimeout(read, SETTLE_MS)
     }
     const onPointerDown = (event: PointerEvent) => {
-      touch = event.pointerType === 'touch'
-      if (modeRef.current !== 'reply' || surface.current?.contains(event.target as Node)) return
+      if (surface.current?.contains(event.target as Node)) return
+      touch.current = event.pointerType === 'touch'
+      window.clearTimeout(settle)
+      if (modeRef.current !== 'reply') return
       // A typed comment is never thrown away by a stray click — Escape or ✕ discard it.
       if (bodyRef.current.trim() === '') close()
     }
@@ -225,27 +237,37 @@ export function ReplySelection({
   }, [open, close])
 
   const addToChat = useCallback(() => {
-    if (!anchor) return
+    if (!anchor || !onAddToChat) return
     onAddToChat(anchor.text)
     window.getSelection()?.removeAllRanges()
     close()
   }, [anchor, close, onAddToChat])
 
-  // ⌘L / Ctrl+L, only while the toolbar is up — the browser keeps it the rest of the time.
+  const replyWithQuote = useCallback(() => {
+    if (!anchor || !onReplyWithQuote?.(anchor.text)) return
+    window.getSelection()?.removeAllRanges()
+    close()
+  }, [anchor, close, onReplyWithQuote])
+
+  // Keep the existing review shortcut, and give quoting into the draft its own chord.
   useEffect(() => {
     if (!anchor || mode !== 'toolbar') return
     const apple = isApplePlatform()
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') return close()
       const mod = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-      if (canComment && mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'l') {
+      if (!mod || event.altKey || event.key.toLowerCase() !== 'l') return
+      if (event.shiftKey && onReplyWithQuote) {
+        event.preventDefault()
+        replyWithQuote()
+      } else if (!event.shiftKey && canComment && onAddToChat) {
         event.preventDefault()
         addToChat()
       }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [anchor, mode, addToChat, canComment, close])
+  }, [anchor, mode, addToChat, canComment, close, onAddToChat, onReplyWithQuote, replyWithQuote])
 
   if (!anchor) return null
   return createPortal(
@@ -253,9 +275,11 @@ export function ReplySelection({
       <SelectionToolbar
         surface={surface}
         rect={anchor.rect}
-        canComment={canComment}
-        onAddToChat={addToChat}
-        onReply={() => setMode('reply')}
+        touch={touch.current}
+        canComment={canComment === true}
+        onReplyWithQuote={onReplyWithQuote ? replyWithQuote : undefined}
+        onAddToChat={onAddToChat ? addToChat : undefined}
+        onReply={onComment ? () => setMode('reply') : undefined}
       />
     : <ReplyBox
         surface={surface}
@@ -266,7 +290,7 @@ export function ReplySelection({
         onCancel={close}
         onSubmit={() => {
           if (body.trim() === '') return
-          if (onComment({ excerpt: anchor.text, body: body.trim() })) {
+          if (onComment?.({ excerpt: anchor.text, body: body.trim() })) {
             window.getSelection()?.removeAllRanges()
             close()
           }
@@ -281,45 +305,60 @@ const MARGIN = 8
 function SelectionToolbar({
   surface,
   rect,
+  touch,
   canComment,
+  onReplyWithQuote,
   onAddToChat,
   onReply,
 }: {
   surface: RefObject<HTMLDivElement | null>
   rect: Anchor['rect']
+  touch: boolean
   canComment: boolean
-  onAddToChat: () => void
-  onReply: () => void
+  onReplyWithQuote: (() => void) | undefined
+  onAddToChat: (() => void) | undefined
+  onReply: (() => void) | undefined
 }) {
   const apple = isApplePlatform()
-  // Above the passage; below it when there is no room above.
-  const above = rect.top > 56
-  const center = Math.min(Math.max(rect.left + rect.width / 2, 130), window.innerWidth - 130)
-  const style = above ?
-      { top: rect.top - MARGIN, left: center, transform: 'translate(-50%, -100%)' }
-    : { top: rect.bottom + MARGIN, left: center, transform: 'translateX(-50%)' }
+  useLayoutEffect(() => {
+    const toolbar = surface.current
+    if (!toolbar) return
+    const gap = touch ? 24 : MARGIN
+    const above = rect.top - gap - toolbar.offsetHeight
+    const below = rect.bottom + gap
+    const bottom = window.innerHeight - toolbar.offsetHeight - MARGIN
+    // Keep room for the native touch handles around the passage.
+    const top = touch ? (below <= bottom ? below : above) : (above >= MARGIN ? above : below)
+    const left = rect.left + (rect.width - toolbar.offsetWidth) / 2
+    toolbar.style.top = `${Math.max(MARGIN, Math.min(top, bottom))}px`
+    toolbar.style.left = `${Math.max(MARGIN, Math.min(left, window.innerWidth - toolbar.offsetWidth - MARGIN))}px`
+  })
   const button =
-    'flex h-8 items-center gap-1.5 rounded-md px-2.5 text-sm text-foreground hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50'
+    'flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-sm text-foreground hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 pointer-coarse:h-10'
   return (
     <div
       ref={surface}
       role="toolbar"
       aria-label="Selected text"
       data-slot="reply-selection-toolbar"
-      style={style}
-      // Keep the selection: a mousedown on a button would otherwise collapse it before the click.
-      onMouseDown={(event) => event.preventDefault()}
-      className="fixed z-50 flex items-center gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
+      // Only intercept toolbar presses. Native selection gestures in the transcript stay intact.
+      onPointerDown={(event) => event.preventDefault()}
+      className="fixed z-50 flex w-max max-w-[calc(100vw-1rem)] flex-wrap items-center justify-center gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
     >
-      <button type="button" className={button} onClick={onAddToChat} disabled={!canComment}>
+      {onReplyWithQuote ? <button type="button" className={button} aria-keyshortcuts={apple ? 'Meta+Shift+L' : 'Control+Shift+L'} onClick={onReplyWithQuote}>
+        <ReplyIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+        Reply with quote
+        <Kbd aria-hidden="true" className="ml-0.5 max-sm:hidden pointer-coarse:hidden">{apple ? '⌘⇧L' : 'Ctrl+Shift+L'}</Kbd>
+      </button> : null}
+      {onAddToChat ? <button type="button" className={button} onClick={onAddToChat} disabled={!canComment}>
         <MessageSquarePlusIcon aria-hidden="true" className="size-4 text-muted-foreground" />
         Add to chat
-        <Kbd className="ml-0.5">{apple ? '⌘L' : 'Ctrl+L'}</Kbd>
-      </button>
-      <button type="button" className={button} onClick={onReply} disabled={!canComment}>
+        <Kbd className="ml-0.5 max-sm:hidden pointer-coarse:hidden">{apple ? '⌘L' : 'Ctrl+L'}</Kbd>
+      </button> : null}
+      {onReply ? <button type="button" className={button} onClick={onReply} disabled={!canComment}>
         <ReplyIcon aria-hidden="true" className="size-4 text-muted-foreground" />
         Reply
-      </button>
+      </button> : null}
     </div>
   )
 }

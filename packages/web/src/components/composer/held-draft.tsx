@@ -15,13 +15,13 @@ import type { PendingAttachment } from './composer-attachments'
 export { chatDraftKey, readChatDraft, writeChatDraft }
 
 /** The draft for one chat: restored on mount and on a chat switch, written on every edit, empty once sent. */
-export function useChatDraft(key: string): [string, (text: string) => void] {
-  const [state, setState] = useState(() => ({ key, text: readChatDraft(key) }))
+export function useChatDraft(key: string | undefined): [string, (text: string) => void] {
+  const [state, setState] = useState(() => ({ key, text: key === undefined ? '' : readChatDraft(key) }))
   // Adjusted during render, so one frame never shows the previous chat's words in this one.
-  const current = state.key === key ? state : { key, text: readChatDraft(key) }
+  const current = state.key === key ? state : { key, text: key === undefined ? '' : readChatDraft(key) }
   if (current !== state) setState(current)
   const setText = useCallback((text: string) => {
-    writeChatDraft(key, text)
+    if (key !== undefined) writeChatDraft(key, text)
     setState({ key, text })
   }, [key])
   return [current.text, setText]
@@ -117,7 +117,7 @@ export function useChatComposer(key: string, questionId: string | undefined) {
     key,
     hold,
     track,
-    composer: { value: text, onValueChange: setText, images, onImagesChange: setImages },
+    composer: { draftKey: key, value: text, onValueChange: setText, images, onImagesChange: setImages },
   }
 }
 

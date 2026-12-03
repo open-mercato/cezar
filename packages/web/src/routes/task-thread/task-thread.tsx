@@ -1,6 +1,6 @@
 import { queueWaitLabel } from '@/lib/queue-wait-label'
 import { MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { useLocation, useParams } from 'react-router'
 
 import { Link, useActiveProjectId } from '@/lib/project-router'
@@ -19,6 +19,7 @@ import {
   useContinueRun,
 } from '@/api/queries'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
+import type { ComposerHandle } from '@/components/composer/composer'
 import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
 import { ReconnectCard } from '@/components/reconnect/reconnect-card'
 import { useRunHistory, type RunHistoryState } from '@/api/run-history'
@@ -42,7 +43,7 @@ import { usePromoteRun, useStartRunNow } from './use-start-run-now'
 import { E2eSetupVerdict } from './e2e-setup-verdict'
 import { useDraft } from './thread-draft'
 import { useDiffComments } from './diff-comments'
-import { ReplySelection, useReplyQuoteActions, type ReplyScope } from './reply-selection'
+import { ReplySelection, useReplyQuoteActions } from './reply-selection'
 import { TaskComposer, TaskDock } from './task-composer'
 import { WorkingIndicator } from './thread-items'
 import { useContinueAction } from './follow-up-engine'
@@ -290,7 +291,6 @@ export function ThreadView({
     [currentThread.turns, openAgentId],
   )
   // The reply composer's unsent content (#939) — server-side, per run, restored on return.
-  const draft = useDraft(run.id, 'composer')
   // Line comments left on the Changes tab — draft items that ride the next message (self-review).
   const diffComments = useDiffComments(run.id)
 
@@ -351,21 +351,20 @@ export function ThreadView({
   const issueUrl = taskIssueUrl(run, repoUrl)
   const chatProjects = useMemo(() => projectId ? [{ id: projectId, repoUrl }] : [], [projectId, repoUrl])
   const { search, hash } = useLocation()
+  const replyScope = useRef<HTMLDivElement>(null)
+  const composer = useRef<ComposerHandle>(null)
   // "Continue with a hint" and Now's Reply (`#reply`) both end in the composer: the next message
-  // is the hint. Reached by slot rather than a ref because the composer is the dock's.
+  // is the hint.
   const focusComposer = useCallback(() => {
-    document.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus()
+    replyScope.current?.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus()
   }, [])
   useEffect(() => {
     if (hash === '#reply') focusComposer()
   }, [hash, focusComposer, run.id])
-  // Text selected in the agent's replies rides the next message as a quote chip — bare (Add to
-  // chat) or with a note (Reply), in the same list as the diff comments.
-  const replyQuotes = useReplyQuoteActions({ held: diffComments.all, addQuote: diffComments.addQuote, focusComposer })
-  const replyScope = useMemo<ReplyScope>(
-    () => ({ within: `[data-route="task-thread"][data-run-id="${run.id}"]`, replies: '[data-slot="assistant-message"]' }),
-    [run.id],
-  )
+  const replyQuotes = useReplyQuoteActions({
+    composer,
+    review: { held: diffComments.all, addQuote: diffComments.addQuote, focusComposer },
+  })
   const mode = threadRenderMode(search, rows.length)
   // A wait can ask for a plain-text reply. Without an open question card to handle #ask,
   // reveal the latest request instead of restoring an unrelated reading position.
@@ -407,9 +406,11 @@ export function ThreadView({
     <ChatOriginContext.Provider value={undefined}>
     <ManagerProjectsContext.Provider value={chatProjects}>
     <ReconnectSurfaceContext.Provider value={reconnectSurface}>
-    <div data-route="task-thread" data-run-id={run.id} className="flex min-h-full flex-col">
+    <div ref={replyScope} data-route="task-thread" data-run-id={run.id} className="flex min-h-full flex-col">
       <ReplySelection
-        scope={replyScope}
+        key={run.id}
+        scope={{ within: replyScope }}
+        onReplyWithQuote={lifecycleGate ? undefined : replyQuotes.onReplyWithQuote}
         onAddToChat={replyQuotes.onAddToChat}
         onComment={replyQuotes.onComment}
         canComment={diffComments.ready}
@@ -622,9 +623,10 @@ export function ThreadView({
           </div>
         ) : null}
 
-        {!lifecycleGate ? <TaskComposer
+        {!lifecycleGate ? <ThreadComposer
+          key={run.id}
+          composerRef={composer}
           run={run}
-          draft={draft}
           diffComments={diffComments}
           continueAction={continueAction}
           getMentionCandidates={() => threadFilePaths(thread)}
@@ -648,6 +650,11 @@ export function ThreadView({
     </ManagerProjectsContext.Provider>
     </ChatOriginContext.Provider>
   )
+}
+
+function ThreadComposer(props: Omit<ComponentProps<typeof TaskComposer>, 'draft'>) {
+  const draft = useDraft(props.run.id, 'composer')
+  return <TaskComposer {...props} draft={draft} />
 }
 
 // On a phone the hint text wraps in its own column so End session stays one tappable line beside it.

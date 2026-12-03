@@ -9,6 +9,7 @@ const PREFIX = 'cez-chat-draft:'
 
 export const chatDraftKey = {
   goal: (workspaceId: string, goalId: string) => `goal:${workspaceId}:${goalId}`,
+  goalQuestion: (goalKey: string, questionId: string) => `${goalKey}:question:${questionId}`,
   workspace: (workspaceId: string) => `workspace:${workspaceId}`,
   manager: (managerId: string) => `manager:${managerId}`,
 }
@@ -55,7 +56,8 @@ function forget(matches: (key: string) => boolean): void {
 
 export function forgetGoalDrafts(workspaceId: string, goalId: string): void {
   const key = chatDraftKey.goal(workspaceId, goalId)
-  forget((candidate) => candidate === key)
+  const questions = chatDraftKey.goalQuestion(key, '')
+  forget((candidate) => candidate === key || candidate.startsWith(questions))
 }
 
 /** A workspace is a manager: its own chat, its Classic chat and every goal chat under it. */
