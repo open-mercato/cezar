@@ -316,7 +316,7 @@ export const REVIEW_PR = builtIn(
           'Use side ("LEFT" or "RIGHT") for the item’s diff coordinates and why for the reasoning shown separately from the posting text. ' +
           'Use preview.body for the exact top-level text if there is any. The user can choose the review state, body and inline comments independently. ' +
           'Discard (including the original no-post option on older cards) leaves all drafts local. ' +
-          'If an authorized posting task handles a publish answer, forward the original answer verbatim, including the selected items, body and state fields and any recovered-draft ID mapping.',
+          'If an authorized posting task handles a publish answer, forward the original answer verbatim, including the selected items, body and state fields, any recovered-draft ID mapping, and the explicit "Resolve review threads:" selection if present.',
       },
       { id: 'done', type: 'end', name: 'Reviewed', status: 'success' },
     ],

@@ -1,4 +1,4 @@
-import { PREVIEW_KEPT_PREFIX } from '@open-mercato/cezar-contract';
+import { parseReviewThreadSelection, PREVIEW_KEPT_PREFIX } from '@open-mercato/cezar-contract';
 
 /**
  * Forwarding a user's chat message into a task, and the guard against an objective that holds a
@@ -17,12 +17,19 @@ export function withForwarded(objective: string | undefined, text: string, attac
   return `${lead ? `${lead}\n\n` : ''}${FORWARD_OPEN}\n${text}${files}\n${FORWARD_CLOSE}`;
 }
 
-/** A copied selection line needs the mapping from the same answer and posting task. */
+/** A copied selection line needs the draft mapping and thread choices from its original answer. */
 export function withRecoveredDraftMapping(text: string, answers: readonly string[], task: string): string | { error: string; status: 409 } {
   const lines = text.split('\n');
   const index = lines.findIndex((line) => line.startsWith(`${PREVIEW_KEPT_PREFIX} `));
   if (index < 0) return text;
   const selection = `\n${lines[index]}`;
+  // The same draft choices can be approved with different resolutions. Never infer a
+  // resolution from a copied Post items line alone.
+  const withThreads = answers.filter((answer) => answer.endsWith(selection) && parseReviewThreadSelection(answer)?.report === task);
+  if (withThreads.length) {
+    if (withThreads.some((answer) => text.includes(answer))) return text;
+    return { error: 'Forward the exact review approval with --from-message to preserve the user’s thread choices.', status: 409 };
+  }
   // Match the source heading emitted by the review card, including its task-marker escaping.
   const report = JSON.stringify(task).replaceAll('[[', '\\u005b[');
   const heading = `\nMatch these selected IDs to the exact recovered drafts from task ${report}. `;

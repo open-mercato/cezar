@@ -2,9 +2,10 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { hasReviewDraftBody, previewItemIds, questionKey, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { hasReviewDraftBody, previewItemIds, questionKey, reviewPublishChoice, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { deriveAttention } from '@/lib/attention'
@@ -23,6 +24,7 @@ import { ManagerAskText } from '@/routes/manager/manager-reference'
 import { AskPreview } from './ask-preview'
 import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, withTaskReport } from './draft-selection'
 import { useReviewDraftDecisions, type ReviewDraftDecision } from './review-draft-decisions'
+import { ReviewThreadCard, ReviewThreadsStatus, SelectedReviewThreads, useReviewThreads } from './review-threads'
 import { continueExistingPrRun } from '@/routes/new-view/pr-task-reuse'
 import { previewFingerprint, REVIEW_BODY_DRAFT, reviseRequest, usePreviewVersions, useReviseMark, writeReviseMark } from './publish-revise'
 import { AskTextContext, PLAIN_ASK_TEXT } from './ask-text'
@@ -266,6 +268,7 @@ function AskFormBody({
   const itemIds = preview ? previewItemIds(preview) : []
   const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask, preview, draftVersionKey))
   const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined)
+  const earlier = useReviewThreads(review ? preview : undefined)
   const kept = new Set(itemIds.filter((id) => {
     const decision = decisions.get(id)
     return decision ? decision.status === 'accepted' : !skipped.includes(id)
@@ -346,6 +349,7 @@ function AskFormBody({
   const answer = async (text: string) => {
     const failed = await delivery.send(text)
     if (publish && failed === undefined) {
+      if (review && reviewPublishChoice(text)) earlier.clear()
       if (draftVersionKey) forgetAskDraftSelections(ownerId, ask, draftVersionKey)
       writeReviseMark(key, undefined)
     }
@@ -388,6 +392,19 @@ function AskFormBody({
           disabled={delivery.isPending || blocked}
           fold={fold}
           header={versionSwitch}
+          earlierThreads={review ? (
+            <section aria-label="Earlier review threads" className="flex min-w-0 flex-col gap-2">
+              <ReviewThreadsStatus loading={earlier.loading} reason={earlier.reason} />
+              {earlier.threads.length > 0 ? (
+                <details open={itemIds.length === 0 || undefined}>
+                  <summary className="cursor-pointer font-semibold text-foreground">Earlier review threads ({earlier.threads.length})</summary>
+                  <div className="mt-2 flex min-w-0 flex-col gap-2">
+                    {earlier.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} showLocation selected={earlier.selection?.ids.includes(thread.id) ?? false} disabled={delivery.isPending || blocked} onToggle={() => earlier.toggle(thread.id)} />)}
+                  </div>
+                </details>
+              ) : null}
+            </section>
+          ) : undefined}
           revise={publish && revise ? { notes, onNote: (id, text) => setNotes((prev) => ({ ...prev, [id]: text })), onSend: sendRevise, sending: reviseSending } : undefined}
         />
       )
@@ -405,6 +422,18 @@ function AskFormBody({
     </p>
   ) : null
   const [publishError, setPublishError] = useState<string>()
+  const [confirmThreads, setConfirmThreads] = useState<string>()
+  const selection = preview && publish ? formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits, earlier.selection) : undefined
+  const postText = selection ? `${questions[0]!.header}: Post selected\n${selection}` : undefined
+  const post = () => {
+    if (!postText) return
+    if (postText.length > 100_000) {
+      setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
+      return
+    }
+    setPublishError(undefined)
+    void answer(postText).then((error) => { if (error) setPublishError(error) })
+  }
   const fixed = publish && preview ? (
     <PublishActions
       review={review}
@@ -414,17 +443,11 @@ function AskFormBody({
       keptCount={kept.size}
       body={review ? reviewBody && bodyKept : Boolean(preview.body?.trim())}
       total={itemIds.length}
+      threadCount={earlier.selected.length}
       disabled={delivery.isPending || blocked}
       onPost={() => {
-        const selection = formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits)
-        if (!selection) return
-        const text = `${questions[0]!.header}: Post selected\n${selection}`
-        if (text.length > 100_000) {
-          setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
-          return
-        }
-        setPublishError(undefined)
-        void answer(text)
+        if (earlier.selection) setConfirmThreads(postText)
+        else post()
       }}
       onDecline={() => void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
     />
@@ -546,6 +569,27 @@ function AskFormBody({
       {/* A publishing card: the question, then every draft, then its actions in a footer that stays
           in sight however long the drafts run. A phone answers any other card first, drafts folded under. */}
       {publish ? <div className="mt-3">{previewBlock}</div> : null}
+      <AlertDialog open={confirmThreads !== undefined} onOpenChange={(open) => { if (!open) setConfirmThreads(undefined) }}>
+        <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          card.current?.querySelector<HTMLElement>('[data-slot="ask-post-selected"]')?.focus()
+        }}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Confirm review and thread resolutions</AlertDialogTitle>
+            <AlertDialogDescription>
+              {REVIEW_STATES.find((entry) => entry.value === state)?.label}{earlier.selection ? ` on PR #${earlier.selection.prUrl.split('/').at(-1)}` : ''}
+              {' · '}{kept.size} {kept.size === 1 ? 'comment' : 'comments'}{' · '}{reviewBody && bodyKept ? 'Include review summary' : 'Skip review summary'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {confirmThreads === postText && earlier.selection ? <SelectedReviewThreads threads={earlier.selected} /> : <p role="status">The selection changed. Go back and review it again.</p>}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Go back</AlertDialogCancel>
+            <AlertDialogAction disabled={delivery.isPending || blocked || !earlier.selection || confirmThreads !== postText} onClick={post}>
+              Post review and resolve selected threads
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {publish ? (
         <div
           data-slot="ask-publish-footer"
@@ -575,7 +619,7 @@ function AskFormBody({
         </p>
       ) : null}
       {/* A dropped answer used to be silent — the tap did nothing and said nothing. */}
-      {delivery.error ? (
+      {delivery.error && delivery.error !== publishError ? (
         <p data-slot="ask-error" role="alert" className="mt-3 text-label text-danger">
           {delivery.error}
         </p>
@@ -736,7 +780,7 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
   { value: 'request-changes', label: 'Request changes' },
 ]
 
-function PublishActions({ review, reviewState, state, onState, keptCount, body, total, disabled, onPost, onDecline }: {
+function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, onPost, onDecline }: {
   review: boolean
   reviewState: boolean
   state: QuestionReviewState
@@ -745,6 +789,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
   /** The selected content includes the body. */
   body: boolean
   total: number
+  threadCount: number
   disabled: boolean
   onPost: () => void
   onDecline: () => void
@@ -774,7 +819,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       )}
       onClick={onPost}
     >
-      {review ? postLabel : 'Post selected'}
+      {review ? `${postLabel}${threadCount ? ` · resolve ${threadCount} ${threadCount === 1 ? 'thread' : 'threads'}` : ''}` : 'Post selected'}
     </Button>
   )
   const decline = (

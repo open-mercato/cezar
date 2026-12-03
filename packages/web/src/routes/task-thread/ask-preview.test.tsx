@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { parsePreviewKept, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { parsePreviewKept, parseReviewThreadSelection, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 
 import { AskForm } from './ask-card'
 import { hunkFile, severitySummary } from './ask-preview'
@@ -54,6 +54,37 @@ function mount(preview: QuestionPreview | undefined, revise?: { askId: string; s
 }
 
 const section = () => document.querySelector('[data-slot="ask-preview"]') as HTMLElement
+
+it('confirms only the selected GitHub threads on a review with no new drafts', async () => {
+  const headSha = 'a'.repeat(40)
+  const makeThread = (id: string, body: string) => ({
+    id, path: 'src/checkout.ts', line: 42, originalLine: 30, side: 'RIGHT', outdated: false, resolved: false, canResolve: true,
+    comments: [{ author: 'reviewer', fromPrAuthor: false, body }, { author: 'author', fromPrAuthor: true, body: 'Added the check.' }],
+    moreReplies: false,
+  })
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    available: true, prUrl: PREVIEW.prUrl, headSha,
+    threads: [makeThread('PRRT_first', 'Check the timeout.'), makeThread('PRRT_second', 'Check the result.')],
+  })))
+  mount({ kind: 'review', report: PREVIEW.report, prUrl: PREVIEW.prUrl })
+  const [first, second] = await screen.findAllByRole('checkbox', { name: 'Resolve after posting' })
+  expect((first as HTMLInputElement).checked).toBe(false)
+  expect((second as HTMLInputElement).checked).toBe(false)
+  fireEvent.click(first!)
+  fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Approve, no comments · resolve 1 thread' }))
+  const dialog = within(screen.getByRole('alertdialog'))
+  expect(dialog.getByText('Check the timeout.')).toBeTruthy()
+  expect(dialog.queryByText('Check the result.')).toBeNull()
+  expect(send).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole('button', { name: 'Go back' }))
+  expect(send).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Approve, no comments · resolve 1 thread' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Post review and resolve selected threads' }))
+  const answer = send.mock.calls[0]![0]
+  expect(parsePreviewKept(answer)).toMatchObject({ kept: [], state: 'approve', body: 'skip' })
+  expect(parseReviewThreadSelection(answer)).toEqual({ report: PREVIEW.report, prUrl: PREVIEW.prUrl, headSha, ids: ['PRRT_first'] })
+})
 
 describe('a publishing question shows what it would post', () => {
   it('shows the count, summary, recommendation and its reason, and links to the PR diff and the report', () => {

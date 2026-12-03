@@ -53,7 +53,7 @@ export interface PreviewFold {
  * `fold` (a publishing card): the whole drafts section folds to one line with the severity counts;
  * the ticks live with the caller so folding never resets them.
  */
-export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKept = true, disabled, fold, revise, header }: {
+export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKept = true, disabled, fold, revise, header, earlierThreads }: {
   preview: QuestionPreview
   kept: ReadonlySet<string>
   onToggle: (id: string) => void
@@ -66,6 +66,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
   revise?: PreviewRevise | undefined
   /** Sits under the title: the "v1 · v2" switch, the Revising… line. */
   header?: ReactNode
+  earlierThreads?: ReactNode
 }) {
   const ids = previewItemIds(preview)
   const items = preview.items ?? []
@@ -97,7 +98,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
   const report = preview.report?.split('/')
   const managerId = workspaceIdOf(pathname)
   const goalId = goalIdOf(pathname)
-  const reportChanges = report?.length === 2 && preview.kind === 'review' && items.length > 0 && !disabled
+  const reportChanges = report?.length === 2 && preview.kind === 'review' && !disabled
     ? managerId && goalId ? goalTaskPath(managerId, goalId, report[0]!, report[1]!, 'changes')
       : isNewViewPathname(pathname) ? newViewTaskPath(report[0]!, report[1]!, 'changes')
         : `${taskPath(report[0]!, report[1]!)}/changes`
@@ -185,6 +186,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
         </div>
       ) : drafts}
       {revise && (items.length > 0 || reviewBody) ? <RevisionActions revise={revise} inline={items.length > 0} /> : null}
+      {earlierThreads}
     </section>
   )
 }
