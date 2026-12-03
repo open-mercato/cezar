@@ -2447,7 +2447,9 @@ export class ManagerEngine {
   // ---- followed tasks (spec § Followed tasks) --------------------------------------------
 
   /** The goal a task the manager starts or follows joins: `goalId`, else the goal chat this turn replies in; `noGoal` none. */
-  private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean } = {}): Goal | undefined | ManagerRefusal {
+  private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string } = {}): Goal | undefined | ManagerRefusal {
+    const kept = this.keepsUserWorkInGoal(id, input);
+    if (kept) return kept;
     if (input.noGoal) return undefined;
     const goalsStore = this.deps.goalsStore;
     if (input.goalId !== undefined) {
@@ -2458,6 +2460,30 @@ export class ManagerEngine {
     }
     const goalId = this.runtimes.get(id)?.active?.goalId;
     return goalId ? goalsStore?.get(id, goalId) : undefined;
+  }
+
+  /**
+   * Work from the user's own message in a goal chat stays in that goal: `--goal <other>`/`--no-goal` need
+   * `approved`, the id of a split card the user approved or a question card they answered in this goal.
+   * Routine, follow-up and watch turns carry no user message and may file anywhere.
+   */
+  private keepsUserWorkInGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string }): ManagerRefusal | undefined {
+    const active = this.runtimes.get(id)?.active;
+    const here = active?.kind === 'chat' ? active.goalId : undefined;
+    if (!here || !active?.messageIds?.length) return undefined;
+    if (!input.noGoal && (input.goalId === undefined || input.goalId === here)) return undefined;
+    if (input.approved !== undefined) {
+      const card = this.deps.goalsStore?.message(id, here, input.approved);
+      const ok = (card?.kind === 'action' && card.action.type === 'split' && card.status === 'done')
+        || (card?.kind === 'assistant' && card.askAnswer !== undefined);
+      if (ok) return undefined;
+      return { error: `--approved ${input.approved} is not a split card the user approved or a question they answered in this goal`, status: 403 };
+    }
+    return {
+      error: 'this work came from the user\'s message in this goal, so it stays here: drop --goal/--no-goal. '
+        + 'If it belongs elsewhere, ask first with `cez-manager propose-split` (or a question card); once the user approves, pass --approved <that card\'s id>.',
+      status: 403,
+    };
   }
 
   /** Files the task under `goal`; a line for the agent when it could not. */
@@ -2964,6 +2990,8 @@ export class ManagerEngine {
         CEZ_MANAGER_ID: id,
         CEZ_MANAGER_TURN: turn.kind,
         ...(goalId ? { CEZ_GOAL_ID: goalId } : {}),
+        // A chat turn with no user message is a follow-up (a task or routine event): it may file work anywhere.
+        CEZ_TURN_TRIGGER: turn.kind === 'chat' ? (turn.messageIds?.length ? 'user' : 'followup') : turn.kind,
         // One memory, cezar's: Claude's own would split it per runner and grow unseen.
         ...(runner === 'claude' ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
         ...(manager.bashAllow?.length ? { [MANAGER_BASH_ALLOW_ENV]: JSON.stringify(manager.bashAllow) } : {}),

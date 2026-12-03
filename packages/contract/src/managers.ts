@@ -999,6 +999,8 @@ const goalFilingFields = {
   goalId: boundedId.optional(),
   /** File it under no goal, even in a goal chat. */
   noGoal: z.boolean().optional(),
+  /** In a goal chat turn on the user's message, the approved split card or answered question that lets `goalId`/`noGoal` move it. */
+  approved: boundedId.optional(),
 };
 
 export const managerCreateTaskInputSchema = z.object({

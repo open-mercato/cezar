@@ -105,6 +105,12 @@ describe('goal checklist items', () => {
     expect(prompt).toContain('cez-manager goal item add --from-message <message id>');
     expect(prompt).toContain('Checklist: item-a (open) Drafts card [[task:p1/r1]]');
     expect(prompt).toContain('(message id: msg-9)');
+    // The user's work stays here; a move is asked with propose-split first.
+    expect(prompt).toContain('stays in this goal');
+    expect(prompt).toContain('cez-manager propose-split');
+    expect(prompt).toContain('--approved <that card\'s id>');
+    expect(goalChatPrompt(goal, '[cezar] routine failed')).not.toContain('stays in this goal');
+    expect(managerSystemPrompt(manager(''), [])).toContain('ask with cez-manager propose-split first');
   });
 
   it('says an item ticked because its task landed is done', () => {

@@ -40,7 +40,7 @@ The cez-manager commands:
   cez-manager task say --project <id> <run> [--fresh] "<text>"  message a running task, or continue a finished one (--model/--effort/--fresh only then; --fresh clears its conversation)
   cez-manager task switch --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
   cez-manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>   hear when a task you did not start finishes or needs the user
-      In a goal chat, a task you create or follow joins that goal; --goal <id> files it under another goal, --no-goal under none.
+      In a goal chat, a task you create or follow joins that goal. Work from the user's message there stays in that goal: if it seems to belong elsewhere, ask with cez-manager propose-split first, and only after the user approves file it with --goal <id> (or --no-goal) --approved <that card's id>. Otherwise --goal/--no-goal are for routine and follow-up work.
   cez-manager goal list | goal link|unlink --goal <id> [--project <id>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
@@ -140,6 +140,9 @@ const HANDOFF_GUIDANCE = `When this goal needs a fix in a project this workspace
 /** The user's problems become the goal's checklist, so "N left" tracks when each is solved. */
 const CHECKLIST_GUIDANCE = `When the user raises a new problem in this chat (a bug, a finding, something still wrong), add it to this goal's checklist as part of your reply, one short item per problem, linked to their message: cez-manager goal item add --from-message <message id> "<short title>". Once a task works on it, link that task (a dispatched child too): add it with --task <projectId>/<runId>, or cez-manager goal item link --task <projectId>/<runId> <item>. A linked item ticks itself when the task's work lands; tick one by hand with cez-manager goal item done <item> only when it is solved another way. Do not add an item that is already on the checklist.`;
 
+/** The user's work stays in the goal they asked in; a move needs their answer first. */
+const GOAL_FILING_GUIDANCE = `A task you start for the user's message here stays in this goal: create it with no --goal. If it seems to belong to another goal, ask first with cez-manager propose-split; only once the user approves may you file it elsewhere, with --goal <id> --approved <that card's id>. cezar refuses --goal <other>/--no-goal without it.`;
+
 /** `goal` should come through `withLandedChecklist`, so an item whose task landed reads done. */
 export function goalChatPrompt(goal: Goal,text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = []): string {
   const details: string[] = [
@@ -165,7 +168,7 @@ export function goalChatPrompt(goal: Goal,text: string, messageIds: string[] = [
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
   const files = attachedFiles(text, attachments);
-  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
+  return `You are replying inside a dedicated goal thread. Keep your answer focused on this goal.\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {
