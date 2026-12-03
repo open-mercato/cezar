@@ -157,6 +157,7 @@ import {
   handoffSectionExcerpt,
   inFlightChildren,
   isTerminalStatus,
+  nonImplementingOrder,
   pendingReportsBlock,
   progressingChildren,
   remainingBudgetUsd,
@@ -3978,6 +3979,7 @@ export class RunManager {
         parentRunId: parentId,
         ...(input.kind && input.kind !== 'implement' ? { kind: input.kind } : {}),
         ...(input.review_of?.length ? { reviewOf: input.review_of } : {}),
+        ...(input.kind !== 'review' && nonImplementingOrder(input) ? { verification: true as const } : {}),
         ...(budget.budgetUsd !== undefined ? { budgetUsd: budget.budgetUsd } : {}),
       },
     });

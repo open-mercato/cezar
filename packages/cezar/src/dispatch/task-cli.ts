@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { TASK_TAG_ID_RE } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
+import { CHECKLIST_FIXER_REQUIRED, nonImplementingOrder } from './engine.ts';
 
 export interface TaskCliEnv {
   CEZ_API_URL?: string;
@@ -27,12 +28,12 @@ export interface TaskCliIo {
 
 const USAGE = `cez task — dispatch cezar tasks from inside a task (on by default; CEZ_DISPATCH=0 on the cockpit turns it off)
 
-  cez task create "<objective>" [--title "…"] [--kind implement|review] [--review-of <branch|run>]
+  cez task create "<objective>" [--title "…"] [--kind implement|review] [--review-of <branch|run>] [--verify]
                   [--scope "…"] [--budget <usd>] [--success "…"] [--evidence "…"] [--tools A,B]
                   [--runner ${RUNNER_IDS.join('|')}] [--model <model>] [--account <profile>] [--retry-limit <0-3>]
                   [--tag <name|id>]… [--goal-item <goalId>/<itemId>]
-                                      --goal-item (or --item) links the new child to that checklist
-                                      item of your goal, so the item follows the child's work
+                                      --goal-item (or --item) links the child implementing the fix
+                                      --verify marks a check or QA task that reports its findings
   cez task items                      the checklist items of the goal this task's tree belongs to
   cez task item link <goalId>/<itemId> [<run id>]
                                       link an item of your goal to this task, or to one of its tree
@@ -149,6 +150,7 @@ export async function runTaskCommand(
           options: {
             title: { type: 'string' },
             kind: { type: 'string' },
+            verify: { type: 'boolean' },
             'review-of': { type: 'string', multiple: true },
             scope: { type: 'string' },
             budget: { type: 'string' },
@@ -168,11 +170,11 @@ export async function runTaskCommand(
         if (!objective) throw new Error('an objective is required: cez task create "<objective>"');
         if (!env.CEZ_TASK_ID) throw new Error('CEZ_TASK_ID is not set — only a running task can dispatch');
         const itemSpec = values['goal-item'] ?? values.item;
-        const goalItem = itemSpec ? await resolveGoalItem(itemSpec.trim(), api, env, io) : undefined;
         const body = {
           objective,
           ...(values.title ? { title: values.title } : {}),
           ...(values.kind ? { kind: values.kind } : {}),
+          ...(values.verify ? { verification: true as const } : {}),
           ...(values['review-of']?.length ? { review_of: values['review-of'] } : {}),
           ...(values.scope ? { scope: values.scope } : {}),
           ...(values.budget !== undefined ? { max_cost: number(values.budget, 'budget') } : {}),
@@ -185,6 +187,8 @@ export async function runTaskCommand(
           ...(values['retry-limit'] !== undefined ? { retry_limit: number(values['retry-limit'], 'retry-limit') } : {}),
           ...(values.tag?.length ? { tags: values.tag.filter((t) => t.trim()).map(tagRef) } : {}),
         };
+        if (itemSpec && nonImplementingOrder(body)) throw new Error(CHECKLIST_FIXER_REQUIRED);
+        const goalItem = itemSpec ? await resolveGoalItem(itemSpec.trim(), api, env, io) : undefined;
         const response = await io.fetch(`${api.scope}/runs/${encodeURIComponent(env.CEZ_TASK_ID)}/dispatch`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },

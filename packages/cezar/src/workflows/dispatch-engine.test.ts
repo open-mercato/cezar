@@ -167,6 +167,16 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
       const parent = await parkedRoot();
       const child = dispatchOk(parent.id, order('mock:done no tools', { allowed_tools: [], runner: 'codex' }));
       expect(store.getRun(child.id)?.workflowDef?.steps[0]?.allowedTools).toEqual([]);
+      expect(store.getRun(child.id)?.dispatch?.verification).toBe(true);
+    }, 40_000);
+
+    it('persists verification purpose independently of the title or tool grant', async () => {
+      reboot({ maxParallel: 1, maxMonitoringSessions: 0 });
+      const parent = await parkedRoot();
+      const created = dispatchOk(parent.id, order('mock:done QA', { title: 'Badge integration', verification: true, allowed_tools: ['Bash'] }));
+      const record = runRecordSchema.parse(store.getRun(created.id));
+      expect(record.dispatch?.verification).toBe(true);
+      expect(record.task).toContain('- Purpose: verification');
     }, 40_000);
 
     it('creates a child forked off the parent branch, with its order, budget and tree files', async () => {

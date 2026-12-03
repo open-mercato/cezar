@@ -58,7 +58,8 @@ import {
   type UndoMoveGoalResponse,
 } from '@open-mercato/cezar-contract';
 import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
-import { automaticChecklistItemTitle, detectFixedItems } from '../managers/goal-items.ts';
+import { CHECKLIST_FIXER_REQUIRED } from '../dispatch/engine.ts';
+import { automaticChecklistItemTitle, canFixChecklistItem, detectFixedItems } from '../managers/goal-items.ts';
 import { goalRoutineReads } from '../managers/goal-routine-reads.ts';
 import { projectGoalRoutineWork } from '../managers/goal-routine-checklist.ts';
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
@@ -150,16 +151,15 @@ async function withFixedItems(
   goalsStore: GoalsStore,
   managerId: string,
   goal: Goal,
-  sources: readonly ProjectRoutineSource[],
+  roots: ReadonlyMap<string, string>,
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   at: string,
   prContext: GoalPrContext,
 ): Promise<Goal> {
-  const roots = projectRootsOf(sources);
   const found = await detectFixedItems(goal, runsByProject, (projectId) => roots.get(projectId), undefined, prContext);
   let marked = false;
   for (const fix of found) {
-    marked = goalsStore.markItemFixed(managerId, goal.id, fix.itemId, { ...(fix.sha ? { sha: fix.sha } : {}), at }, fix.runId) || marked;
+    marked = goalsStore.markItemFixed(managerId, goal.id, fix.itemId, { ...(fix.sha ? { sha: fix.sha } : {}), at: fix.at ?? at }, fix.runId, at) || marked;
   }
   return marked ? goalsStore.get(managerId, goal.id) ?? goal : goal;
 }
@@ -333,11 +333,15 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const { projectId, runId } = c.req.valid('query');
       const owner = await goalOfRun(projectId, runId);
       if ('error' in owner) return c.json({ error: owner.error }, owner.status);
-      const body: TaskGoalItemsResponse = owner.goal
+      const runs = new Map([[projectId, owner.runs]]);
+      const roots = new Map([[projectId, owner.root]]);
+      const prContext = cachedGoalPrContext(roots);
+      const goal = owner.goal && await withFixedItems(deps.goalsStore, owner.manager.id, owner.goal, roots, runs, iso(), prContext);
+      const body: TaskGoalItemsResponse = goal
         ? {
-            goal: { managerId: owner.manager.id, id: owner.goal.id, title: owner.goal.title },
+            goal: { managerId: owner.manager.id, id: goal.id, title: goal.title },
             // As the goal reads elsewhere: an item whose task landed shows ticked.
-            items: withLandedChecklist(owner.goal, new Map([[projectId, owner.runs]]), cachedGoalPrContext(new Map([[projectId, owner.root]]))).checklist?.mine ?? [],
+            items: withLandedChecklist(goal, runs, prContext).checklist?.mine ?? [],
           }
         : { goal: null, items: [] };
       return c.json(body);
@@ -360,6 +364,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (target.id !== owner.caller.id && (target.dispatch?.rootRunId ?? target.id) !== owner.rootId) {
         return c.json({ error: `task ${target.id} is not in this task's dispatch tree` }, 403);
       }
+      if (!canFixChecklistItem(target)) return c.json({ error: CHECKLIST_FIXER_REQUIRED }, 409);
       const updated = deps.goalsStore.updateChecklistItem(owner.manager.id, owner.goal.id, input.itemId, { task: { projectId: input.projectId, runId: target.id } }, iso());
       if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
       if (updated === null) return c.json({ error: `no checklist item ${input.itemId} in goal ${owner.goal.id}` }, 404);
@@ -373,10 +378,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const routineReads = goalRoutineReads(manager, goalsToSummarize, deps.goalsStore, () => deps.managerStore.messages(manager.id));
       const sources = await deps.projectSources(manager, new Set([...goalProjectIds(goalsToSummarize), ...routineReads.projectIds]));
       const runsByProject = runsMapOf(sources);
-      const prContext = cachedGoalPrContext(projectRootsOf(sources));
+      const roots = projectRootsOf(sources);
+      const prContext = cachedGoalPrContext(roots);
       const at = iso();
       const stored = await Promise.all(
-        goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, sources, runsByProject, at, prContext)),
+        goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, roots, runsByProject, at, prContext)),
       );
       const routineMatches = routineReads.match(sources, runsByProject);
       const goals = stored.map((goal) => {
@@ -412,8 +418,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const sources = await deps.projectSources(manager, new Set([...goalProjectIds([found], true), ...routineReads.projectIds]));
       const runsByProject = runsMapOf(sources);
       const match = routineReads.match(sources, runsByProject).get(goalId);
-      const prContext = await loadGoalPrContext(projectRootsOf(sources), runsByProject, goalRunRefs(found));
-      const goal = await withFixedItems(deps.goalsStore, id, found, sources, runsByProject, iso(), prContext);
+      const roots = projectRootsOf(sources);
+      const prContext = await loadGoalPrContext(roots, runsByProject, goalRunRefs(found));
+      const goal = await withFixedItems(deps.goalsStore, id, found, roots, runsByProject, iso(), prContext);
       const routines = buildWorkspaceRoutines({
         manager,
         goals: deps.goalsStore.list(id),
@@ -444,12 +451,28 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const input = c.req.valid('json');
+      const links = input.checklist?.mine?.flatMap(({ id: itemId, task }) => task ? [{ itemId, task }] : []);
+      const sources = links?.length ? await deps.projectSources(manager) : undefined;
+      if (sources) {
+        const currentRefusal = refuseGoalWrite(c, id);
+        if (currentRefusal) return currentRefusal;
+        const current = deps.goalsStore.get(id, goalId);
+        if (!current) return c.json(GOAL_NOT_FOUND, 404);
+        const existing = new Map(current.checklist?.mine?.map((item) => [item.id, item.task]));
+        const runs = runsMapOf(sources);
+        for (const { itemId, task } of links ?? []) {
+          const previous = existing.get(itemId);
+          if (previous?.projectId === task.projectId && previous.runId === task.runId) continue;
+          const target = runs.get(task.projectId)?.get(task.runId);
+          if (!target) return c.json({ error: `no task ${task.runId} in a project this workspace sees (${task.projectId})` }, 400);
+          if (!canFixChecklistItem(target)) return c.json({ error: CHECKLIST_FIXER_REQUIRED }, 409);
+        }
+      }
         const updated = deps.goalsStore.update(id, goalId, input, iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if (input.settings?.mergeProposals !== undefined) deps.withdrawMergeProposals?.(id);
-        const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
-          goal: summarize(manager, updated, sources),
+        goal: summarize(manager, updated, sources ?? await deps.projectSources(manager)),
         };
         return c.json(body);
       },
@@ -698,8 +721,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const currentRefusal = refuseGoalWrite(c, id);
         if (currentRefusal) return currentRefusal;
         const runs = runsMapOf(sources);
-        if (input.task && !runs.get(input.task.projectId)?.has(input.task.runId)) {
-          return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
+        if (input.task) {
+          const target = runs.get(input.task.projectId)?.get(input.task.runId);
+          if (!target) return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
+          if (!canFixChecklistItem(target)) return c.json({ error: CHECKLIST_FIXER_REQUIRED }, 409);
         }
         let fromMessageId: string | undefined;
         if (input.fromMessageId !== undefined) {
@@ -788,8 +813,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const currentRefusal = refuseGoalWrite(c, id);
         if (currentRefusal) return currentRefusal;
         const runs = runsMapOf(sources);
-        if (input.task && !runs.get(input.task.projectId)?.has(input.task.runId)) {
-          return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
+        if (input.task) {
+          const target = runs.get(input.task.projectId)?.get(input.task.runId);
+          if (!target) return c.json({ error: `no task ${input.task.runId} in a project this workspace sees (${input.task.projectId})` }, 400);
+          if (!canFixChecklistItem(target)) return c.json({ error: CHECKLIST_FIXER_REQUIRED }, 409);
         }
         const stored = deps.goalsStore.get(id, goalId);
         const readLanded = stored ? withLandedChecklist(stored, runs, cachedGoalPrContext(projectRootsOf(sources))).checklist?.mine?.find((item) => item.id === itemId)?.doneBy === 'landed' : false;

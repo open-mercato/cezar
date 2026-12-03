@@ -631,9 +631,10 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const base = { workflow: 'quick-task', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-12-01T09:00:00.000Z' };
     const runs = [
       { ...base, id: 'lead', title: 'Lead', task: 't', status: 'running', branch: 'cez/lead', dispatch: { rootRunId: 'lead' } },
-      { ...base, id: 'child-1', title: 'Fix the badge', task: 't', status: 'running', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } },
+      { ...base, id: 'child-1', title: 'Fix the badge', titleSummary: 'verifying pr ui', task: 't', status: 'running', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } },
       { ...base, id: 'stranger', title: 'Other tree', task: 't', status: 'running' },
       { ...base, id: 'child-2', title: 'Fix the label', task: 't', status: 'running', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } },
+      { ...base, id: 'verify', title: 'Rendered badges', task: 't', status: 'done', dispatch: { rootRunId: 'lead', parentRunId: 'lead', verification: true } },
     ] as RunRecord[];
     app = goalsRoutinesRoutes({
       requireManagers: async (_c, next) => { await next(); },
@@ -659,6 +660,18 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const linked = await link({});
     expect(linked.status).toBe(200);
     expect(linked.body.item).toMatchObject({ id: itemId, task: { projectId: 'p1', runId: 'child-1' } });
+    expect(await link({ runId: 'verify' })).toMatchObject({ status: 409, body: { error: expect.stringContaining('only implementation tasks') } });
+    expect(await link({ callerRunId: 'verify', runId: 'verify' })).toMatchObject({ status: 409 });
+    const itemsPath = `/workspace/managers/m1/goals/${goal.id}/items`;
+    const task = { projectId: 'p1', runId: 'verify' };
+    expect(await jsonReq(itemsPath, { method: 'POST', body: { title: 'Verify the badge', task } })).toMatchObject({ status: 409 });
+    expect(await jsonReq(`${itemsPath}/${itemId}`, { method: 'PATCH', body: { task } })).toMatchObject({ status: 409 });
+    const goalPath = `/workspace/managers/m1/goals/${goal.id}`;
+    const patchMine = (mine: unknown[]) => jsonReq(goalPath, { method: 'PATCH', body: { checklist: { mine } } });
+    expect(await patchMine([{ ...added.item, task }])).toMatchObject({ status: 409 });
+    const forged = await patchMine([{ ...added.item, task: { projectId: 'p1', runId: 'child-1' }, fixedIn: { sha: '1111111', at: '2026-12-01T11:00:00Z' } }]);
+    expect(forged.status).toBe(200);
+    expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.[0]?.fixedIn).toBeUndefined();
     expect((await link({ runId: 'stranger' })).status).toBe(403);
     expect((await link({ callerRunId: 'stranger' })).status).toBe(403);
     expect((await link({ itemId: 'item-nope' })).status).toBe(404);
@@ -669,7 +682,18 @@ describe('goalsRoutinesRoutes HTTP API', () => {
 
     // The lead running does not make the item "being worked on" by the lead: it reads its child.
     const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
-    expect((detail.body.goal as { itemWork: Record<string, unknown> }).itemWork[itemId]).toMatchObject({ state: 'working', worker: { runId: 'child-1', title: 'Fix the badge' } });
+    expect((detail.body.goal as { itemWork: Record<string, unknown> }).itemWork[itemId]).toMatchObject({ state: 'working', worker: { runId: 'child-1', title: 'verifying pr ui' } });
+
+    // Simulate an old persisted automatic tick on a verification link, then a human decision.
+    const at = '2026-12-01T11:00:00Z';
+    goalsStore.mutate('m1', (goals) => goals.map((entry) => ({
+      ...entry,
+      checklist: { mine: [{ ...added.item, task, done: true, doneBy: 'landed', doneAt: at }] },
+    })));
+    const old = await jsonReq('/workspace/goal-items?projectId=p1&runId=lead');
+    expect(old.body.items).toMatchObject([{ id: itemId, done: false }]);
+    const manual = await jsonReq(`${itemsPath}/${itemId}`, { method: 'PATCH', body: { done: true, by: 'manager' } });
+    expect(manual.body.item).toMatchObject({ id: itemId, done: true, doneBy: 'manager' });
   });
 
   it('returns the scoped routine queue and historical runs in both goal reads', async () => {

@@ -15,6 +15,26 @@ import {
   type RunDispatch,
 } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
+import { grantsFileWrites, isReadOnlyWorkflow } from '../workflows/capabilities.ts';
+import type { WorkflowDef, WorkflowStepDef } from '../workflows/types.ts';
+
+export const CHECKLIST_FIXER_REQUIRED = 'only implementation tasks can be linked as checklist fixers';
+
+/** Whether the supplied policy permits a step to change the project. An unknown tool can write. */
+export function stepCanImplement(policy: Pick<WorkflowStepDef, 'allowedTools' | 'bashAllowlist'>): boolean {
+  const workflow: WorkflowDef = { name: '(planned)', source: 'built-in', steps: [{ id: 'task', prompt: '{{task}}', ...policy }] };
+  return grantsFileWrites(workflow) || !isReadOnlyWorkflow(workflow);
+}
+
+export function nonImplementingOrder(order: {
+  kind?: string;
+  verification?: true;
+  review_of?: string[];
+  allowed_tools?: string[];
+}): boolean {
+  return order.kind === 'review' || order.verification === true || Boolean(order.review_of?.length)
+    || (order.allowed_tools !== undefined && !stepCanImplement({ allowedTools: order.allowed_tools }));
+}
 
 /**
  * Children in flight under ONE parent — the CONTRACT's value, re-exported rather than restated.
@@ -115,6 +135,8 @@ export function childTaskEnvelope(
   const kind = child.kind ?? 'implement';
   if (kind === 'review') {
     lines.push('- Kind: review — you review the work named below and give a verdict; you do not implement it');
+  } else if (child.verification) {
+    lines.push('- Purpose: verification — check the requested outcome and report the evidence');
   }
   if (child.review_of?.length) lines.push(`- Review of: ${child.review_of.join(', ')}`);
   if (child.scope) lines.push(`- Scope: ${child.scope}`);

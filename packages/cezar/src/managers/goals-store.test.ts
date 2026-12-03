@@ -293,6 +293,21 @@ describe('GoalsStore', () => {
     expect(landed?.checklist?.mine?.[0]?.doneBy).toBeUndefined();
   });
 
+  it('only carries forward the server-written landing proof for the same worker', () => {
+    const at = '2026-12-01T10:00:00Z';
+    const goal = store.create('m1', { title: 'Ship it' }, at);
+    const task = { projectId: 'p1', runId: 'fix' };
+    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix the badge', task }, at);
+    if (!added || 'error' in added) throw new Error('not added');
+    const invented = { at, sha: '1111111' };
+    const patch = (item: typeof added.item) => store.update('m1', goal.id, { checklist: { mine: [item] } }, at)?.checklist?.mine?.[0];
+    expect(patch({ ...added.item, fixedIn: invented })?.fixedIn).toBeUndefined();
+    const proof = { at, sha: '2222222' };
+    expect(store.markItemFixed('m1', goal.id, added.item.id, proof, task.runId)).toBe(true);
+    expect(patch({ ...added.item, fixedIn: invented })?.fixedIn).toEqual(proof);
+    expect(patch({ ...added.item, task: { ...task, runId: 'other' }, fixedIn: proof })?.fixedIn).toBeUndefined();
+  });
+
   it('skips the file write and change event when a write changes nothing', () => {
     const changes: string[] = [];
     store = new GoalsStore(() => {}, (id) => changes.push(id));

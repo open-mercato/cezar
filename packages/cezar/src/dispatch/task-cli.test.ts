@@ -85,6 +85,24 @@ describe('cez task', () => {
       expect(h.calls.some((call) => call.url.includes('/dispatch'))).toBe(false);
     });
 
+    it.each([
+      ['--kind', 'review'],
+      ['--verify'],
+      ['--tools', 'Read,Grep,Glob'],
+      ['--review-of', 'cez/abc'],
+    ])('refuses --goal-item for a non-implementing order (%j)', async (...flags) => {
+      const h = routed({ '/goal-items?': items, '/dispatch': { status: 201, body: { id: 'child-1' } } });
+      expect(await runTaskCommand(['create', 'Check the outcome', '--goal-item', 'item-a1', ...flags], env, h.io)).toBe(1);
+      expect(h.err[0]).toContain('only implementation tasks');
+      expect(h.calls).toEqual([]);
+    });
+
+    it('sends verification intent with a dispatch that does not link an item', async () => {
+      const h = routed({ '/dispatch': { status: 201, body: { id: 'child-1' } } });
+      expect(await runTaskCommand(['create', 'Check the outcome', '--verify'], env, h.io)).toBe(0);
+      expect(h.calls[0]?.body).toEqual({ objective: 'Check the outcome', verification: true });
+    });
+
     it('item link defaults to this task; items lists the goal', async () => {
       const h = routed({ '/goal-items/link': { status: 200, body: {} }, '/goal-items?': items });
       expect(await runTaskCommand(['item', 'link', 'item-a1'], env, h.io)).toBe(0);

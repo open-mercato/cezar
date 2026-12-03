@@ -2398,6 +2398,7 @@ const branchPrNodeSchema = z.object({
   state: z.enum(['OPEN', 'MERGED', 'CLOSED']),
   isDraft: z.boolean(),
   headRefName: z.string(),
+  headRefOid: z.string().regex(/^[0-9a-f]{40}$/).nullish().catch(undefined),
   headRepository: z.object({ nameWithOwner: z.string() }).nullable(),
   updatedAt: z.string(),
   mergedAt: z.string().nullable(),
@@ -2420,6 +2421,7 @@ export interface GithubBranchPr {
   updatedAt: string;
   checkedAt: number;
   endedAt?: string;
+  headSha?: string;
   basePr?: { number: number; url: string };
 }
 
@@ -2463,7 +2465,7 @@ export async function fetchBranchPrs(
   const out = new Map<string, GithubBranchPr[]>();
   for (let start = 0; start < branches.length; start += GH_REF_STATUS_MAX) {
     const chunk = branches.slice(start, start + GH_REF_STATUS_MAX);
-    const fields = 'number url title state isDraft headRefName headRepository { nameWithOwner } updatedAt mergedAt closedAt';
+    const fields = 'number url title state isDraft headRefName headRefOid headRepository { nameWithOwner } updatedAt mergedAt closedAt';
     // At most one extra node per open result, in the same query. The count detects ambiguity
     // even when a branch is the head of several PRs, and no separate branch search is needed.
     const stack = 'baseRef { name associatedPullRequests(first: 1, states: [OPEN]) { totalCount nodes { number url } } }';
@@ -2493,6 +2495,7 @@ export async function fetchBranchPrs(
             ...(pr.title ? { title: pr.title } : {}),
             status: pr.state === 'OPEN' ? (pr.isDraft ? 'draft' : 'open') : pr.state === 'MERGED' ? 'merged' : 'closed',
             ...(endedAt ? { endedAt } : {}),
+            ...(pr.headRefOid ? { headSha: pr.headRefOid } : {}),
             ...(basePr ? { basePr } : {}),
           };
         }));
