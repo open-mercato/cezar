@@ -904,6 +904,30 @@ describe('memory and history (spec 2026-11-21-manager-short-sessions-and-memory)
     expect(calls.at(-1)).toMatchObject({ method: 'DELETE' });
   });
 
+  it('reviews workspace memory read-only in a goal turn and attaches the compact token to a retry', async () => {
+    const token = '30fdda6a-4c38-40c3-9dd7-c4d76d1a947e';
+    const review = {
+      ...memory,
+      entries: [{ key: 'full-prs', kind: 'feedback', text: 'Open full PRs' }],
+      duplicates: [{ source: 'goal checklist', keys: ['full-prs'] }],
+      longest: [{ key: 'full-prs', bytes: 36 }],
+      retry: { key: 'another-rule', token },
+    };
+    const fetch = vi.fn(async (url: string | URL | Request) => Response.json(String(url).endsWith('/compact') ? review : memory));
+    const { run, logs } = harness({ CEZ_GOAL_ID: 'goal-a', CEZ_MANAGER_TURN_TOKEN: 'turn-token' }, {}, [], { fetch });
+    expect(await run('memory', 'compact')).toBe(0);
+    expect(logs.join('\n')).toContain('Likely duplicates with goal checklist: full-prs');
+    expect(logs.join('\n')).toContain(`--after-compact ${token}`);
+    expect(logs.join('\n')).not.toContain(why);
+    expect(fetch).toHaveBeenLastCalledWith('http://x/api/v1/workspace/managers/m1/memory/compact', {
+      method: 'GET', headers: { [MANAGER_TURN_TOKEN_HEADER]: 'turn-token' },
+    });
+    expect(await run('memory', 'set', 'another-rule', '--kind', 'feedback', '--after-compact', token, 'Use UTC dates')).toBe(0);
+    expect(fetch).toHaveBeenLastCalledWith('http://x/api/v1/workspace/managers/m1/memory/another-rule', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ kind: 'feedback', text: 'Use UTC dates', source: 'manager', retryToken: token }),
+    }));
+  });
+
   it('refuses a bad key or kind, and any write during a watch', async () => {
     const { run, errors } = harness({}, {}, [], { fetch: fetchFor([]) });
     expect(await run('memory', 'set', 'Bad Key', '--kind', 'feedback', 'x')).not.toBe(0);

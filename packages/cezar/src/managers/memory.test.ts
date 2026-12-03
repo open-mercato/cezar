@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MANAGER_MEMORY_LIMITS, putManagerMemoryInputSchema } from '@open-mercato/cezar-contract';
-import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
+import { claudeAutoMemory, memoryBytes, memoryCompaction, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 
 const AT = '2026-11-21T08:00:00.000Z';
 
@@ -26,14 +26,29 @@ describe('manager memory', () => {
     expect(set(one, 'b', 'open FULL prs')).toEqual({ error: 'memory "a" already says this: replace that key instead', status: 409 });
   });
 
-  it('refuses a write past the budget and names the oldest entries', () => {
+  it('refuses a write past the budget and names the longest entries', () => {
     let file: MemoryFile = { entries: [] };
     for (let i = 0; i < MANAGER_MEMORY_LIMITS.entries; i++) file = set(file, `k${i}`, `fact number ${i}`) as MemoryFile;
     const refused = set(file, 'one-more', 'past the budget');
     expect(refused).toMatchObject({ status: 409 });
-    expect('error' in refused && refused.error).toContain('oldest: k0');
+    expect('error' in refused && refused.error).toContain('Longest rules: k10');
     expect(memoryBytes(file.entries)).toBeLessThanOrEqual(MANAGER_MEMORY_LIMITS.bytes);
     expect(file.entries).toHaveLength(40);
+  });
+
+  it('reviews existing rules by source and formatted length without exposing why or instruction text', () => {
+    let file: MemoryFile = { entries: [] };
+    file = setMemoryEntry(file, 'weekly', { kind: 'feedback', text: 'Write reports every week', why: 'Fixture reason' }, AT, 'user') as MemoryFile;
+    file = set(file, 'unicode', '字'.repeat(30)) as MemoryFile;
+    const review = memoryCompaction(file, [{ label: 'Goal scope', text: 'Write reports every week. Fixture scope detail.' }]);
+    expect(review.duplicates).toEqual([{ source: 'Goal scope', keys: ['weekly'] }]);
+    expect(review.longest.map(({ key }) => key)).toEqual(['unicode', 'weekly']);
+    expect(review.entries[0]).toEqual({ key: 'weekly', kind: 'feedback', text: 'Write reports every week' });
+    expect(JSON.stringify(review)).not.toContain('Fixture scope detail');
+    expect(JSON.stringify(review)).not.toContain('Fixture reason');
+    expect(file.entries[0]?.why).toBe('Fixture reason');
+    const shortened = set(file, 'weekly', 'Write weekly reports') as MemoryFile;
+    expect(shortened.entries[0]?.why).toBe('Fixture reason');
   });
 
   it('counts UTF-8 bytes of the rendered rules at the 6,144-byte boundary, excluding why', () => {

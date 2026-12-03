@@ -39,13 +39,33 @@ afterEach(() => {
 })
 
 describe('MemoryDialog (spec 2026-11-21-manager-short-sessions-and-memory § 2.1)', () => {
-  it('lists entries with their kind, why, source and the budget', async () => {
+  it('lists rules with the budget and discloses why on demand', async () => {
     stub({ get: memory() })
     renderDialog()
     expect(await screen.findByText('Open full PRs, not drafts')).toBeTruthy()
-    expect(screen.getByText('Why: reviews start sooner')).toBeTruthy()
-    expect(screen.getByText('Saved by imported')).toBeTruthy()
+    const why = screen.getByText('Why')
+    const disclosure = why.closest('details')!
+    expect(disclosure.open).toBe(false)
+    fireEvent.click(why)
+    expect(disclosure.open).toBe(true)
+    expect(disclosure.textContent).toContain('reviews start sooner')
     expect(screen.getByText('1 of 40 entries · 180 of 6144 bytes')).toBeTruthy()
+    expect(screen.queryByText('Manager memory full')).toBeNull()
+  })
+
+  it('shows the persisted full state and clears it after saving an edit that makes room', async () => {
+    const calls = stub({ get: { ...memory(), full: true }, write: memory([{ ...entry, text: 'Open full PRs' }]) })
+    renderDialog()
+    expect(await screen.findByText('Manager memory full')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit full-prs' }))
+    fireEvent.change(screen.getByLabelText('What to remember'), { target: { value: 'Open full PRs' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Open full PRs')).toBeTruthy()
+    expect(screen.queryByText('Manager memory full')).toBeNull()
+    expect(calls.at(-1)).toMatchObject({
+      method: 'PUT',
+      body: { kind: 'feedback', text: 'Open full PRs', why: 'reviews start sooner', source: 'user' },
+    })
   })
 
   it('adds an entry under a key made from its text, as the user', async () => {
