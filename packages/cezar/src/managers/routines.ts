@@ -690,6 +690,7 @@ export function resolveGoalTasks(
       ...(pr?.url !== undefined ? { prUrl: pr.url } : {}),
       ...(pr?.status !== undefined ? { prStatus: pr.status } : {}),
       ...(pr?.title ? { prTitle: pr.title } : {}),
+      ...(pr?.basePr ? { prBase: pr.basePr } : {}),
       ...(taskOutcome ? { taskOutcome } : {}),
       lastActivityAt: lastActivityAt(run),
       createdAt: run.createdAt,

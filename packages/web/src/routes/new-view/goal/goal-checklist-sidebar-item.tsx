@@ -1,10 +1,11 @@
 import { CheckIcon, XIcon } from 'lucide-react'
-import { useId, type ReactNode } from 'react'
+import { useContext, useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
+import { GoalTaskListOriginContext } from './goal-panel'
 import type { WhatsLeftItem } from './goal-whats-left'
 
 export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDismiss, detail, onStartGap, startingGap, chips, orderControl, highlighted }: {
@@ -20,6 +21,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
   orderControl?: ReactNode
   highlighted?: boolean
 }) {
+  const taskOrigin = useContext(GoalTaskListOriginContext)
   const detailId = useId()
   return (
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} className={cn(
@@ -75,7 +77,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
         <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-9.5 flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
           {detail}
           {item.href ? (
-            <Link to={item.href} className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">
+            <Link to={item.href} state={taskOrigin && item.href.startsWith(`${taskOrigin.fromGoalList.goal}/tasks/`) ? taskOrigin : undefined} className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">
               Open
             </Link>
           ) : null}

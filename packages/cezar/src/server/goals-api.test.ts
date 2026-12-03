@@ -182,7 +182,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const checkedAt = Date.now();
     vi.mocked(fetchGithubBranchPrs).mockResolvedValue(new Map([['cez/new-view', [
       { number: 2589, url: pr(2589), status: 'open', updatedAt: '2026-12-01T10:00:00Z', checkedAt },
-      { number: 2616, url: pr(2616), status: 'draft', updatedAt: '2026-12-01T11:00:00Z', checkedAt },
+      { number: 2616, url: pr(2616), status: 'draft', updatedAt: '2026-12-01T11:00:00Z', checkedAt, basePr: { number: 2589, url: pr(2589) } },
       { number: 2590, url: pr(2590), status: 'merged', updatedAt: '2026-12-02T10:00:00Z', endedAt: at, checkedAt },
     ]]]));
     const goal = goalsStore.create('m1', { title: 'New view' }, at);
@@ -198,10 +198,11 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         itemWork: { [added.item.id]: { state: 'finished', prs: [2616, 2589, 2590].map((number) => ({ projectId: 'p1', number, url: pr(number) })) } },
       },
       tasks: expect.arrayContaining([
-        expect.objectContaining({ runId: 'lead', branch: 'cez/new-view', prNumber: 2616, prUrl: pr(2616), prStatus: 'draft' }),
+        expect.objectContaining({ runId: 'lead', branch: 'cez/new-view', prNumber: 2616, prUrl: pr(2616), prStatus: 'draft', prBase: { number: 2589, url: pr(2589) } }),
         expect.objectContaining({ runId: 'review', prNumber: 2616, taskState: 'done' }),
       ]),
     } });
+    expect(detail.body.tasks.find((task: { runId: string }) => task.runId === 'review')).not.toHaveProperty('prBase');
     expect(fetchGithubBranchPrs).toHaveBeenCalledTimes(1);
     expect(fetchGithubBranchPrs).toHaveBeenCalledWith(expect.any(String), ['cez/new-view']);
 

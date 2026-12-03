@@ -273,6 +273,8 @@ export const goalTaskEntrySchema = z.object({
   prStatus: referenceStatusSchema.optional(),
   /** Title of the PR selected for this task, from the project's forge read. */
   prTitle: z.string().optional(),
+  /** The unique open PR whose head is this PR's base ref, verified in the same repository. */
+  prBase: z.object({ number: z.number().int().positive(), url: z.string().url() }).optional(),
   /** A short task objective for checklist rows when the PR title is unavailable. */
   taskOutcome: z.string().optional(),
   lastActivityAt: z.string(),

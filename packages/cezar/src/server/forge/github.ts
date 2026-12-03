@@ -2367,9 +2367,9 @@ const REF_STATUS_RETRY_MS = 5 * 60_000;
  * means the repo handle itself did not resolve — rethrows, so a real failure still degrades to
  * `{available: false}` instead of masquerading as "none of these exist".
  */
-function refStatusGraphql(repoRoot: string): GraphqlRunner {
+function refStatusGraphql(repoRoot: string, host?: string): GraphqlRunner {
   return async (query, variables) => {
-    const args = ['api', 'graphql', '-f', `query=${query}`];
+    const args = ['api', 'graphql', ...(host ? ['--hostname', host] : []), '-f', `query=${query}`];
     for (const [key, value] of Object.entries(variables)) args.push('-f', `${key}=${value}`);
     try {
       return await gh(repoRoot, args);
@@ -2392,6 +2392,13 @@ const branchPrNodeSchema = z.object({
   updatedAt: z.string(),
   mergedAt: z.string().nullable(),
   closedAt: z.string().nullable(),
+  baseRef: z.object({
+    name: z.string(),
+    associatedPullRequests: z.object({
+      totalCount: z.number(),
+      nodes: z.array(z.object({ number: z.number().int().positive(), url: z.string() }).nullable()),
+    }),
+  }).nullish().catch(undefined),
 });
 const branchPrPageSchema = z.object({ nodes: z.array(branchPrNodeSchema) });
 
@@ -2403,6 +2410,18 @@ export interface GithubBranchPr {
   updatedAt: string;
   checkedAt: number;
   endedAt?: string;
+  basePr?: { number: number; url: string };
+}
+
+function stackBasePr(pr: z.infer<typeof branchPrNodeSchema>, defaultBranch: string | undefined, repo: { owner: string; name: string }): GithubBranchPr['basePr'] {
+  const base = pr.baseRef;
+  if (!defaultBranch || !base || base.name === defaultBranch || pr.state !== 'OPEN') return;
+  const { totalCount, nodes: [parent] } = base.associatedPullRequests;
+  if (totalCount !== 1 || !parent || parent.number === pr.number) return;
+  // The ref is the parent's actual head. Check the URL namespace too: PR numbers belong to a repository.
+  const scope = /^https:\/\/[^/?#]+\/[^/?#]+\/[^/?#]+(?=\/pull\/\d+$)/i.exec(pr.url)?.[0];
+  if (!scope?.toLowerCase().endsWith(`/${repo.owner}/${repo.name}`.toLowerCase())) return;
+  if (parent.url.toLowerCase() === `${scope}/pull/${parent.number}`.toLowerCase()) return parent;
 }
 
 const branchPrCache = new Map<string, { at: number; prs?: GithubBranchPr[] }>();
@@ -2435,16 +2454,20 @@ export async function fetchBranchPrs(
   for (let start = 0; start < branches.length; start += GH_REF_STATUS_MAX) {
     const chunk = branches.slice(start, start + GH_REF_STATUS_MAX);
     const fields = 'number url title state isDraft headRefName headRepository { nameWithOwner } updatedAt mergedAt closedAt';
+    // At most one extra node per open result, in the same query. The count detects ambiguity
+    // even when a branch is the head of several PRs, and no separate branch search is needed.
+    const stack = 'baseRef { name associatedPullRequests(first: 1, states: [OPEN]) { totalCount nodes { number url } } }';
     const aliases = chunk.map((branch, i) => {
       const args = `first: 8, headRefName: ${JSON.stringify(branch)}, orderBy: {field: UPDATED_AT, direction: DESC}`;
-      return `open${i}: pullRequests(${args}, states: [OPEN]) { nodes { ${fields} } }
+      return `open${i}: pullRequests(${args}, states: [OPEN]) { nodes { ${fields} ${stack} } }
         ended${i}: pullRequests(${args}, states: [MERGED, CLOSED]) { nodes { ${fields} } }`;
     }).join('\n');
     try {
       const raw = JSON.parse(await runGraphql(
-        `query ($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${aliases} } }`, repo,
+        `query ($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name } ${aliases} } }`, repo,
       )) as { data?: { repository?: unknown } };
       const repository = ghRefStatusSchema.parse(raw?.data?.repository);
+      const defaultBranch = z.object({ name: z.string() }).safeParse(repository.defaultBranchRef).data?.name;
       const checkedAt = Date.now();
       chunk.forEach((branch, i) => {
         const open = branchPrPageSchema.safeParse(repository[`open${i}`]);
@@ -2454,11 +2477,13 @@ export async function fetchBranchPrs(
           pr.headRefName === branch && pr.headRepository?.nameWithOwner.toLowerCase() === headRepo.toLowerCase());
         out.set(branch, matches.map((pr) => {
           const endedAt = pr.mergedAt ?? pr.closedAt;
+          const basePr = stackBasePr(pr, defaultBranch, repo);
           return {
             number: pr.number, url: pr.url, updatedAt: pr.updatedAt, checkedAt,
             ...(pr.title ? { title: pr.title } : {}),
             status: pr.state === 'OPEN' ? (pr.isDraft ? 'draft' : 'open') : pr.state === 'MERGED' ? 'merged' : 'closed',
             ...(endedAt ? { endedAt } : {}),
+            ...(basePr ? { basePr } : {}),
           };
         }));
       });
@@ -2485,7 +2510,7 @@ export async function fetchGithubBranchPrs(repoRoot: string, branches: readonly 
         const head = remotes.push === remotes.base ? target : await remote(remotes.push);
         if (target && head?.host === target.host && isGithubHost(target.host)) {
           const repo = { owner: target.owner, name: target.repo };
-          results = await fetchBranchPrs(refStatusGraphql(repoRoot), repo, `${head.owner}/${head.repo}`, misses);
+          results = await fetchBranchPrs(refStatusGraphql(repoRoot, target.host), repo, `${head.owner}/${head.repo}`, misses);
         }
       }
     } catch { /* Unknown heads retain the goal's stored PR links. */ }
