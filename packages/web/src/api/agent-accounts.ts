@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { agentAccountRouteId, type ApiRun, type Runner } from '@open-mercato/cezar-api-client'
+import { agentAccountRouteId, type AgentProfile, type ApiKeyAccountState, type ApiRun, type Runner } from '@open-mercato/cezar-api-client'
 
 import { getAgentAccountDetails, getAgentAccountStatus } from '@/api/client'
 import { useHostTransport } from '@/api/host-usage'
@@ -22,11 +22,13 @@ export interface AgentAccountChoices {
   /** What the active project's selection resolves to per runner — the row selected until the
    *  surface's own override replaces it. */
   repoAccount?: Partial<Record<Runner, string>>
-  /** Runners with a connected API-key account or a held endpoint selected for this project. */
-  endpointRunners: ReadonlySet<Runner>
+  profiles: readonly AgentProfile[]
+  profilesVisible: boolean
+  /** Paired phones receive accounts without project selections or access to fallback policy. */
+  hostPaths: boolean
 }
 
-export function useAgentAccounts(): AgentAccountChoices {
+export function useAgentAccounts(projectRoot?: string): AgentAccountChoices {
   const profiles = useAgentProfiles()
   const repo = useRepo()
   // A pending account (added from the cockpit, never signed in) is not offered yet.
@@ -37,10 +39,9 @@ export function useAgentAccounts(): AgentAccountChoices {
     label: profile.label,
     configDir: profile.configDir,
   }))
-  // Selections are keyed by the project's realpath'd ROOT — the key the store itself uses — and
-  // `useRepo` is project-scoped, so it already answers for the ACTIVE project; going through the
-  // projects list would mean re-deriving a mapping the API has already done.
-  const repoRoot = repo.data?.info?.root
+  // Selections are keyed by the project's realpath'd root. The scoped repo answer supplies it
+  // for git repos; a caller that knows the project root can supply it for a non-git folder.
+  const repoRoot = repo.data?.info?.root ?? projectRoot
   const repoAccount = resolveRepoAccounts(
     repoRoot ? profiles.data?.selections?.[repoRoot] : undefined,
     profiles.data?.defaults,
@@ -48,10 +49,9 @@ export function useAgentAccounts(): AgentAccountChoices {
   return {
     accounts,
     repoAccount,
-    endpointRunners: new Set(active.filter((profile) => profile.apiKey?.state === 'connected'
-      || (repoAccount?.[profile.provider] === profile.id
-        && (profile.apiKey?.state === 'no-credit' || profile.apiKey?.state === 'key-rejected')))
-      .map((profile) => profile.provider)),
+    profiles: active,
+    profilesVisible: profiles.data?.editable === true,
+    hostPaths: profiles.data?.hostPaths !== false,
   }
 }
 
@@ -80,11 +80,15 @@ export function signedOutAccountMessage(runner: Runner, account: string): string
   return `${PROVIDER_LABELS[runner]} account "${account.replace(/"/g, '')}" is not signed in. Sign it in under Settings → Agents → Accounts, or choose another account for this task.`
 }
 
+export function isHeldApiKeyState(state: ApiKeyAccountState | undefined): state is 'no-credit' | 'key-rejected' {
+  return state === 'no-credit' || state === 'key-rejected'
+}
+
 export interface SelectedAccountCheck {
   /** Why a task on this account cannot start, or null when nothing says so. */
   blocked: string | null
-  /** The server may apply automatic fallback on an implicit account with an endpoint failure. */
-  endpointHeld: boolean
+  /** The endpoint's specific refusal, independent of the cached sign-in probe. */
+  held: string | null
   /** Re-probe before refusing, as the server does: the reason that survives a fresh answer. */
   verify: () => Promise<string | null>
 }
@@ -108,6 +112,7 @@ export function useSelectedAccountCheck(
   )
   const routeId = account ? agentAccountRouteId(account) : ''
   const listed = account?.status
+  const apiKeyState = account?.apiKey?.state
   const probed = useAgentAccountStatus(routeId, account !== undefined && listed?.status !== 'connected')
   const status = probed.data?.status ?? (listed?.status === 'connected' ? listed : undefined)
   const reasonFor = (state: string | undefined) =>
@@ -115,8 +120,10 @@ export function useSelectedAccountCheck(
       ? signedOutAccountMessage(runner, account.label || account.id)
       : null
   return {
-    blocked: reasonFor(status?.status),
-    endpointHeld: account?.apiKey?.state === 'no-credit' || account?.apiKey?.state === 'key-rejected',
+    blocked: apiKeyState === 'connected' ? null : reasonFor(status?.status),
+    held: account && isHeldApiKeyState(apiKeyState)
+      ? `${PROVIDER_LABELS[runner]} account "${(account.label || account.id).replace(/"/g, '')}" ${apiKeyState === 'no-credit' ? 'has no API credit.' : 'has a rejected API key.'}`
+      : null,
     verify: async () => {
       if (!account) return null
       try {
