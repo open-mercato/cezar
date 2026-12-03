@@ -23,7 +23,8 @@ vi.mock('./goal-data', async (importOriginal) => ({
   useUpdateGoal: () => ({ mutate: mocks.updateGoal, mutateAsync: vi.fn(), isPending: false }),
   useGoalChecklistItems: () => ({ add: { mutate: mocks.addItem }, update: { mutate: mocks.updateItem }, remove: { mutate: mocks.removeItem } }),
 }))
-vi.mock('@/api/queries', () => ({
+vi.mock('@/api/queries', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useReferenceStatuses: () => (ref: { projectId: string; number: number }) =>
     mocks.prStatus[`${ref.projectId}#${ref.number}`] ? { state: 'ready', status: mocks.prStatus[`${ref.projectId}#${ref.number}`] } : { state: 'idle' },
   useRunsIndex: () => ({ data: { runs: mocks.runs } }),
@@ -143,6 +144,7 @@ describe('GoalChecklistSection', () => {
     })
     const row = document.querySelector('[data-slot="whats-left-item-item-a"]')!
     expect(row.querySelector('[data-slot="checklist-item-detail"]')).toBeNull()
+    expect(row.querySelector('[data-slot="goal-checklist-task"]')?.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/child-1')
     const expand = row.querySelector('[data-slot="checklist-item-expand"]')!
     fireEvent.click(expand)
     expect(expand.getAttribute('aria-expanded')).toBe('true')
@@ -156,6 +158,18 @@ describe('GoalChecklistSection', () => {
     expect(mocks.updateItem).toHaveBeenCalledWith({ itemId: 'item-a', done: true, by: 'user' }, expect.anything())
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss Drafts card blocks the view' }))
     expect(mocks.removeItem).toHaveBeenCalledWith('item-a', expect.anything())
+  })
+
+  it('shows the batched PR status even when the checklist PR has no goal task', () => {
+    const url = 'https://github.com/acme/checkout/pull/42'
+    mocks.prStatus['shop#42'] = 'merged'
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Badge overlaps', false)] },
+        itemWork: { a: { state: 'fixed', prs: [{ projectId: 'shop', number: 42, url }] } },
+      }),
+    })
+    expect(screen.getByRole('link', { name: 'Pull request #42 · Merged' }).getAttribute('href')).toBe(url)
   })
 
   it('renders a caller’s item detail in place of the status line', () => {

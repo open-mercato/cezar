@@ -16,6 +16,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { goalPath } from '../paths'
+import { ChecklistQuickChips } from './goal-checklist-quick-chips'
 import { useGoalChecklistItems, useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { GoalItemTasks } from './goal-item-tasks'
@@ -72,9 +73,10 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     [items],
   )
   const prLookup = useReferenceStatuses(prRequests)
-  // In the sidebar an expanded item shows its own PR and worker, shared or not.
+  const statusOfPr = (pr: ItemPr) => prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status
+  // Each sidebar item has its own links, including when another item shares them.
   const linksOf = (item: WhatsLeftItem) => {
-    const links = deriveItemLinks([item], (pr) => prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status)
+    const links = deriveItemLinks([item], statusOfPr)
     return { pr: links.rowPr.get(item.id), worker: links.rowWorker.get(item.id) }
   }
 
@@ -144,6 +146,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     openItems: items.filter((item) => !item.done),
     doneItems: items.filter((item) => item.done),
     linksOf,
+    statusOfPr,
     toggleItem,
     dismissItem,
     addItem,
@@ -230,7 +233,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   const row = (item: WhatsLeftItem) => {
     const open = expanded.has(item.id)
-    const detail = open ? (renderItemDetail ? renderItemDetail(item) : <ItemStatusDetail item={item} {...checklist.linksOf(item)} scope={scope} tasks={view.tasks} />) : null
+    const links = checklist.linksOf(item)
+    const detail = open ? (renderItemDetail ? renderItemDetail(item) : <ItemStatusDetail item={item} {...links} scope={scope} tasks={view.tasks} />) : null
     return (
       <ChecklistSidebarItem
         key={item.id}
@@ -239,6 +243,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         onExpand={() => toggleExpand(item.id)}
         onToggle={() => checklist.toggleItem(item)}
         onDismiss={() => checklist.dismissItem(item)}
+        chips={<ChecklistQuickChips item={item} tasks={view.tasks} scope={scope} pr={links.pr} prStatus={links.pr && checklist.statusOfPr(links.pr)} />}
         detail={detail}
         onStartGap={item.gap ? () => void checklist.startGapTask(item) : undefined}
         startingGap={checklist.startingGapId === item.gapId}

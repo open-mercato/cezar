@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -34,7 +34,17 @@ vi.mock('../new-view-shell', () => ({
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useGoalList: () => ({ goals: [goal, otherGoal], available: true, loading: false, error: null }),
-  useGoalDetail: () => ({ isPending: false, isError: false, data: { goal, tasks } }),
+  useGoalDetail: () => ({
+    isPending: false,
+    isError: false,
+    data: {
+      goal: mocks.doneChecklist ? {
+        ...goal,
+        checklist: { mine: [{ id: 'todo-1', title: 'Verify the fix', done: true, task: { projectId: 'alpha', runId: 'r1' } }] },
+      } : goal,
+      tasks,
+    },
+  }),
   useGoalMessages: () => ({ data: [] }),
   useSendGoalMessage: () => ({ mutateAsync: mocks.send }),
   useGoalDecide: () => vi.fn(),
@@ -76,17 +86,6 @@ vi.mock('./goal-task-view', () => ({
     </div>
   ),
 }))
-vi.mock('./goal-checklist-section', async (importOriginal) => {
-  const { GoalChecklistSection } = await importOriginal<typeof import('./goal-checklist-section')>()
-  return {
-    GoalChecklistSection: (props: ComponentProps<typeof GoalChecklistSection> & { mode?: 'sidebar' | 'done'; onShowDone?: () => void }) => {
-      if (!mocks.doneChecklist) return <GoalChecklistSection {...props} />
-      return props.mode === 'done'
-        ? <Link to="/ws/ws/goals/g1/tasks/alpha/r1">Task for the completed item</Link>
-        : <button type="button" onClick={props.onShowDone}>Done (1)</button>
-    },
-  }
-})
 vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions: () => ({ reactivate: vi.fn(), dialog: null }) }))
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
@@ -232,7 +231,7 @@ describe('GoalPage on a phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Done (1)' }))
 
     expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Task for the completed item' })).toBeTruthy()
+    expect(screen.getByRole('checkbox', { name: 'Mark Verify the fix not done' })).toBeTruthy()
     expect(screen.queryByText('The task view')).toBeNull()
     expect(Boolean(document.querySelector('[data-slot="goal-panel"]'))).toBe(!phone)
     expect(screen.getByRole('button', { name: /^Tasks/ }).getAttribute('aria-pressed')).toBe(String(!phone))
@@ -275,7 +274,8 @@ describe('GoalPage on a phone', () => {
     expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
 
     fireEvent.click(done)
-    fireEvent.click(screen.getByRole('link', { name: 'Task for the completed item' }))
+    const completed = screen.getByRole('region', { name: 'Done checklist items' })
+    fireEvent.click(within(completed).getByRole('link', { name: 'Fix the thing · Done' }))
     expect(screen.getByText('The task view')).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Done checklist items' })).toBeNull()
     fireEvent.click(screen.getByRole('link', { name: 'Back to the goal’s chat' }))

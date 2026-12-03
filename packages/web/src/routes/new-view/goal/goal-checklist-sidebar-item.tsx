@@ -49,7 +49,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onToggle, onDis
             <span className={cn('wrap-anywhere', expanded ? 'block' : 'line-clamp-2')}>{item.title}</span>
           </button>
           {chips ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [&_:is(a,button)]:min-h-8 [&_:is(a,button)]:min-w-8">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 empty:hidden [&_:is(a,button)]:min-h-8 [&_:is(a,button)]:min-w-8">
               {chips}
             </div>
           ) : null}

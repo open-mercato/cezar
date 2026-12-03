@@ -18,11 +18,12 @@ const OPEN_PR_STATUSES = new Set<ReferenceStatus>([
   'open', 'draft', 'review-required', 'changes-requested', 'checks-pending', 'checks-failing', 'ready',
 ])
 
-export function ChecklistQuickChips({ item, tasks, scope, pr, onNavigate }: {
+export function ChecklistQuickChips({ item, tasks, scope, pr, prStatus, onNavigate }: {
   item: WhatsLeftItem
   tasks: readonly GoalTask[]
   scope: GoalScope
   pr?: ItemPr | undefined
+  prStatus?: ReferenceStatus | undefined
   onNavigate?: (() => void) | undefined
 }) {
   const task = directItemTask(item, tasks)
@@ -41,7 +42,8 @@ export function ChecklistQuickChips({ item, tasks, scope, pr, onNavigate }: {
   const prUrl = reference?.url ?? (reference && prRepo ? `${prRepo}/pull/${reference.number}` : undefined)
   const goalStatuses = useContext(GoalPrStatusesContext)
   const entry = useReferenceStatus('PR', reference?.number, reference?.projectId)
-  const status = reference ? goalStatuses.get(goalPrKey({ projectId: reference.projectId, prNumber: reference.number })) ?? entry.status : undefined
+  const checklistStatus = reference?.projectId === pr?.projectId && reference?.number === pr?.number ? prStatus : undefined
+  const status = reference ? goalStatuses.get(goalPrKey({ projectId: reference.projectId, prNumber: reference.number })) ?? entry.status ?? checklistStatus : undefined
   const prState = status === 'merged' ? 'Merged' : status === 'closed' ? 'Closed' : status && OPEN_PR_STATUSES.has(status) ? 'Open' : undefined
 
   if (!projectId) return null

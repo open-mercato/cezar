@@ -437,8 +437,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const mergeLinks = new Map(decisions.filter(isMergeDecision).flatMap((merge) =>
     merge.action.type === 'merge-pr' ? [[`${merge.action.projectId}#${merge.action.number}`, decisionHref(manager.id, goalId, merge.id)] as const] : []))
   const checklistProps = { manager, goal, view: taskView, mergeLinks, scope }
-  const doneChecklistProps = { ...checklistProps, mode: 'done' as const }
-  const sidebarChecklistProps = { ...checklistProps, onShowDone: () => openList({ kind: 'done' }) }
   const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = []) => {
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
     try {
@@ -626,7 +624,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               <AllTasksView tasks={tasks} initialFilter={activeList.filter} mergeLinks={mergeLinks} onClose={closeList} />
             ) : activeList?.kind === 'done' ? (
               <GoalListView slot="goal-done-checklist" onClose={closeList} heading={<h2 className="text-ui font-semibold">Done checklist items</h2>}>
-                <GoalChecklistSection {...doneChecklistProps} />
+                <GoalChecklistSection {...checklistProps} mode="done" />
               </GoalListView>
             ) : (
               <GoalChat manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !hold.held ? replying?.id : undefined} held={!done && hold.held} />
@@ -683,7 +681,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             {...(goal.kind === 'ongoing' ? {} : {
               checklist: (
                 <GoalChecklistSection
-                  {...sidebarChecklistProps}
+                  {...checklistProps}
+                  onShowDone={() => openList({ kind: 'done' })}
                   focusNonce={checklistFocus}
                   markingDone={markDone.isPending}
                   {...(phone && !done ? { onMarkDone: doMarkDone } : {})}
