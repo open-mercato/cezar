@@ -36,5 +36,6 @@ export const queueWaitReasonSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('account-resume') }),
   /** Every account a manager may route this task to already runs as many tasks as it allows. */
   z.object({ kind: z.literal('account-busy') }),
+  z.object({ kind: z.literal('api-key-hold'), reason: z.enum(['no-credit', 'key-rejected', 'signed-out']) }),
 ]);
 export type QueueWaitReason = z.infer<typeof queueWaitReasonSchema>;

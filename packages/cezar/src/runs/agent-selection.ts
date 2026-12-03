@@ -4,7 +4,10 @@ import { RUNNER_IDS, type RunnerId } from '../core/agent-runner.ts';
 import type { RunRecord } from './store.ts';
 
 type AgentPin = { runner?: RunnerId; model?: string; reasoningEffort?: string };
-type WorkflowSwitchInput = Pick<SwitchRunAgentInput, 'runner' | 'model' | 'reasoningEffort'> & { agentProfile: string };
+type WorkflowSwitchInput = Pick<SwitchRunAgentInput, 'runner' | 'model' | 'reasoningEffort'> & {
+  agentProfile: string;
+  agentProfileAddedAt?: string;
+};
 
 export function workflowAgentSwitch(
   run: RunRecord,
@@ -18,6 +21,7 @@ export function workflowAgentSwitch(
   const original = previous?.original ?? {
     runner: run.runner ?? defaultRunner,
     agentProfile: run.agentProfile,
+    ...(run.agentProfileAddedAt !== undefined ? { agentProfileAddedAt: run.agentProfileAddedAt } : {}),
     model: run.model,
     reasoningEffort: run.reasoningEffort,
   };
@@ -30,6 +34,7 @@ export function workflowAgentSwitch(
     overrides[slot] = {
       runner: target.runner,
       agentProfile: target.agentProfile,
+      ...(target.agentProfileAddedAt !== undefined ? { agentProfileAddedAt: target.agentProfileAddedAt } : {}),
       model: target.model === undefined ? (keepsRunner ? old?.model : null) : target.model || null,
       reasoningEffort: target.reasoningEffort ?? (keepsRunner && target.model === undefined ? old?.reasoningEffort : null),
     };
@@ -43,7 +48,7 @@ export function switchedWorkflowAgent(run: RunRecord, pin: AgentPin) {
   if (!plan) {
     // Older records applied the selected agent to every node.
     return run.agentSwitch?.workflow && run.runner
-      ? { runner: run.runner, model: run.model, reasoningEffort: run.reasoningEffort, agentProfile: run.agentProfile, replaced: true }
+      ? { runner: run.runner, model: run.model, reasoningEffort: run.reasoningEffort, agentProfile: run.agentProfile, agentProfileAddedAt: run.agentProfileAddedAt, replaced: true }
       : undefined;
   }
   const { original, overrides } = plan;
@@ -55,6 +60,7 @@ export function switchedWorkflowAgent(run: RunRecord, pin: AgentPin) {
   return {
     runner: override?.runner ?? runner,
     agentProfile: override ? override.agentProfile : usesTaskDefaults ? original.agentProfile : undefined,
+    agentProfileAddedAt: override ? override.agentProfileAddedAt : usesTaskDefaults ? original.agentProfileAddedAt : undefined,
     model: override?.model === undefined ? model : override.model ?? undefined,
     reasoningEffort: override?.reasoningEffort === undefined ? reasoningEffort : override.reasoningEffort ?? undefined,
     replaced: Boolean(override),
@@ -90,6 +96,8 @@ export function taskAgentSelection(run: RunRecord, defaultRunner: RunnerId = 'cl
   return {
     runner,
     agentProfile: live?.profileId ?? (usesTaskAgent ? run.agentProfile : undefined),
+    agentProfileAddedAt: usesTaskAgent && (live?.profileId === undefined || live.profileId === run.agentProfile)
+      ? run.agentProfileAddedAt : undefined,
     model: live?.model ?? definition?.model ?? (usesTaskAgent ? run.model : undefined),
     reasoningEffort: live?.reasoningEffort ?? definition?.reasoningEffort ?? (usesTaskAgent ? run.reasoningEffort : undefined),
     actualModel: live?.actualModel ?? (usesTaskAgent ? run.actualModel : undefined),

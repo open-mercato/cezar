@@ -8,7 +8,7 @@ import { cezarHomeDir } from '../paths.ts';
 import { RunStore } from '../runs/store.ts';
 import { managerFallbackPolicy, putAgentFallbackPolicy, setManagerTaskAccountsLookup, type AgentFallbackPolicy } from '../workspace/agent-fallback.ts';
 import { saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
-import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
+import { loadAgentAccounts, mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager, setFallbackProviderCheck } from './run.ts';
 import { managerAccountLimit } from '../managers/account-limit.ts';
@@ -18,6 +18,7 @@ import { setAntigravityEffortCatalog } from '../core/antigravity-effort.ts';
 
 const run = promisify(execFile);
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
+const ACCOUNT_ADDED_AT = '2026-10-21T00:00:00.000Z';
 
 /**
  * Automatic agent fallback through the real engine (spec 2026-10-20-agent-usage-limit-fallback).
@@ -49,7 +50,7 @@ describe('automatic agent fallback', () => {
       const configDir = join(home, `claude-${id}`);
       mkdirSync(configDir, { recursive: true });
       writeFileSync(join(configDir, '.claude.json'), '{}');
-      return { id, provider: 'claude', configDir, label: id === 'second' ? 'Second' : id, addedAt: '2026-10-21T00:00:00.000Z' };
+      return { id, provider: 'claude', configDir, label: id === 'second' ? 'Second' : id, addedAt: ACCOUNT_ADDED_AT };
     });
     writeFileSync(join(home, 'agent-accounts.json'), JSON.stringify({ version: 1, accounts, selections: {}, defaults: {} }));
   }
@@ -159,6 +160,71 @@ describe('automatic agent fallback', () => {
     await until(() => settled(started.id), 'the deleted backup to be rejected');
     expect(store.getRun(started.id)).toMatchObject({ status: 'failed', agentProfile: 'second', error: expect.stringContaining('account no longer exists') });
     expect(store.getRun(started.id)?.steps.some((step) => step.profileId === 'default')).toBe(false);
+  }, 40_000);
+
+  it.each([
+    { source: 'explicit account', recreate: false, startupFallback: undefined, error: 'account no longer exists' },
+    { source: 'startup fallback', recreate: true, startupFallback: { from: 'claude · Primary', to: 'claude · Second' }, error: 'account was replaced' },
+  ])('refuses to start a queued $source after restart if its account has changed', async ({ recreate, startupFallback, error }) => {
+    registerAccounts(['second']);
+    const dataDir = join(repoRoot, '.ai/cezar');
+    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 1 } });
+    semaphore.register({ busySlots: () => 1, oldestQueuedAt: () => null, pump: () => {} });
+    manager = new RunManager(store, repoRoot, { semaphore });
+    const started = manager.startRun(workflow, {
+      task: 'finish the task mock:done', runner: 'claude', agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT,
+      worktree: false, startupFallback,
+    });
+    expect(store.getRun(started.id)?.status).toBe('queued');
+    manager.dispose();
+    await store.flush();
+    const { accounts: [original] } = await loadAgentAccounts();
+    await mergeWriteAgentAccounts((accounts) => { accounts.accounts = []; });
+    if (recreate) {
+      await mergeWriteAgentAccounts((accounts) => {
+        accounts.accounts.push({ ...original!, addedAt: '2026-10-22T00:00:00.000Z' });
+      });
+    }
+    store = RunStore.open(dataDir, { keepLive: true });
+    manager = new RunManager(store, repoRoot);
+    await manager.recover();
+    await until(() => settled(started.id), 'the unavailable account to be rejected');
+    expect(store.getRun(started.id)).toMatchObject({
+      status: 'failed', agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT,
+      error: expect.stringContaining(error),
+    });
+    expect(store.getRun(started.id)?.steps[0]?.profileId).toBeUndefined();
+  }, 40_000);
+
+  it('keeps the previous default resolution for legacy runs with a missing account ID', async () => {
+    manager = new RunManager(store, repoRoot);
+    const started = manager.startRun(workflow, {
+      task: 'finish the legacy task mock:done', runner: 'claude', agentProfile: 'removed', worktree: false,
+    });
+    await until(() => settled(started.id), 'the legacy task to settle');
+    expect(store.getRun(started.id)?.status).toBe('done');
+    expect(store.getRun(started.id)?.steps[0]?.profileId).toBe('default');
+  }, 40_000);
+
+  it('binds a manually switched queued task to the newly selected account', async () => {
+    registerAccounts(['second', 'third']);
+    const addedAt = '2026-10-22T00:00:00.000Z';
+    await mergeWriteAgentAccounts(({ accounts }) => { accounts.find(({ id }) => id === 'third')!.addedAt = addedAt; });
+    let occupied = true;
+    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 1 } });
+    semaphore.register({ busySlots: () => occupied ? 1 : 0, oldestQueuedAt: () => null, pump: () => {} });
+    manager = new RunManager(store, repoRoot, { semaphore });
+    const queued = manager.startRun(workflow, {
+      task: 'finish the task mock:done', worktree: false, runner: 'claude', agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT,
+    });
+    expect(manager.switchAgent(queued.id, {
+      runner: 'claude', agentProfile: 'third', agentProfileAddedAt: addedAt, model: 'opus', changedBy: 'test',
+    })).toHaveProperty('summary');
+    occupied = false;
+    await semaphore.release();
+    await until(() => settled(queued.id), 'the switched task to settle');
+    expect(store.getRun(queued.id)).toMatchObject({ status: 'done', agentProfile: 'third', agentProfileAddedAt: addedAt, model: 'opus' });
+    expect(store.getRun(queued.id)?.steps[0]?.profileId).toBe('third');
   }, 40_000);
 
   it('returns a fallback successor to the native effort instead of carrying the previous choice', async () => {
@@ -938,6 +1004,46 @@ describe('automatic agent fallback', () => {
       semaphore.register({ busySlots: () => 1, oldestQueuedAt: () => null, pump: () => {}, accountLoad: () => new Map([['claude:default', load]]) });
       return semaphore;
     };
+
+    it.each(['removed', 'default'])('skips missing Manager routing entries from %s and uses the next backup model', async (agentProfile) => {
+      registerAccounts(['second']);
+      setManagerTaskAccountsLookup(() => ({
+        agents: [
+          { runner: 'claude', agentProfile: 'default', role: 'main' },
+          { runner: 'claude', agentProfile: 'removed', role: 'backup', model: 'haiku' },
+          { runner: 'claude', agentProfile: 'second', role: 'backup', model: 'opus' },
+        ],
+        maxRunning: 1,
+      }));
+      manager = new RunManager(store, repoRoot, { semaphore: fullQueue(1) });
+      const queued = manager.startRun(workflow, {
+        task: 'do the queued task', worktree: false, runner: 'claude', agentProfile, model: 'sonnet', startedByManager,
+        managerAgent: { note: 'chosen', routed: true, modelExplicit: false, fallback: [] },
+      });
+      await until(() => !(manager as unknown as { pumping: boolean }).pumping, 'the routing sweep to complete');
+      expect(store.getRun(queued.id)).toMatchObject({ agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT, model: 'opus' });
+    });
+
+    it.each(['no-credit', 'key-rejected'] as const)('reports an API-key hold for a queued %s account without an open backup', async (reason) => {
+      const held = `held-${reason}`;
+      registerAccounts([held]);
+      await mergeWriteAgentAccounts(({ accounts }) => { accounts.find(({ id }) => id === held)!.apiKeyAccount = true; });
+      const endpoint = 'https://gateway.example.test';
+      await saveApiKeyAccount({ provider: 'claude', id: held, path: join(cezarHomeDir(), `claude-${held}`) }, {
+        endpoint, key: 'synthetic-queue-credential',
+      }, { endpoint, auth: 'bearer', state: reason, models: [] });
+      setManagerTaskAccountsLookup(() => ({
+        agents: [{ runner: 'claude', agentProfile: held, role: 'main' }],
+        maxRunning: 1,
+      }));
+      manager = new RunManager(store, repoRoot);
+      const queued = manager.startRun(workflow, {
+        task: 'do the queued task', worktree: false, runner: 'claude', agentProfile: held, startedByManager,
+        managerAgent: { note: 'chosen', routed: true, fallback: [] },
+      });
+      await until(() => store.getRun(queued.id)?.queueWaitReason !== undefined, 'the queue reason to be written');
+      expect(store.getRun(queued.id)).toMatchObject({ status: 'queued', queueWaitReason: { kind: 'api-key-hold', reason } });
+    });
 
     it.each([
       { held: 'held-configured', modelExplicit: false, configured: 'opus', expected: 'opus', effort: 'high' as const },
