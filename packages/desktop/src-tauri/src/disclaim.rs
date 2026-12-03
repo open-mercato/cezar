@@ -14,6 +14,23 @@
 pub const FLAG: &str = "--cez-disclaim-exec";
 const PROVIDER_FLAG: &str = "--cez-disclaim-provider-exec";
 
+#[cfg(target_os = "macos")]
+pub(crate) fn uses_legacy_provider_launch(entry: &std::path::Path) -> bool {
+    use std::io::Read;
+
+    let Some(dist) = entry.parent() else { return false };
+    let transport = dist.join("core/codex-app-server-transport.js");
+    let Ok(file) = std::fs::File::open(transport) else { return false };
+    let mut head = Vec::new();
+    if file.take(8192).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    // #2642 configured the endpoint but called the generic trampoline with auth in env.
+    // Match that launch in the loaded module so stale files in dist cannot opt an older build in.
+    let source = String::from_utf8_lossy(&head);
+    source.contains("codexEndpointConfig(endpoint)") && source.contains("return nodeSpawn(file, argv, { cwd, env });")
+}
+
 /// Exec the requested program when invoked as the trampoline; return otherwise.
 pub fn disclaim_exec_if_asked() {
     let mut args = std::env::args_os().skip(1);

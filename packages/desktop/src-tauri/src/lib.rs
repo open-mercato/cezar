@@ -1501,10 +1501,15 @@ fn spawn_sidecar(
     // cezar starts agents through this binary so macOS privacy prompts name the agent, not the
     // app (`disclaim.rs`). The cockpit server itself stays the app's own.
     #[cfg(target_os = "macos")]
-    if let Ok(exe) = std::env::current_exe() {
-        command.env("CEZ_DISCLAIM_EXEC", exe).env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
-    } else {
-        command.env_remove("CEZAR_DISCLAIM_PROVIDER_EXEC");
+    {
+        let trampoline = (!disclaim::uses_legacy_provider_launch(entry)).then(std::env::current_exe).and_then(Result::ok);
+        if let Some(exe) = trampoline {
+            command.env("CEZ_DISCLAIM_EXEC", exe).env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
+        } else {
+            // The #2642 sidecar already supports direct agent launch. Its selected keys
+            // stay out of the generic native launcher, which always filters them.
+            command.env_remove("CEZ_DISCLAIM_EXEC").env_remove("CEZAR_DISCLAIM_PROVIDER_EXEC");
+        }
     }
     persist_sidecar_line(&format!("--- starting the cockpit: {} (port {port})", entry.display()));
     let mut child = command.spawn().map_err(|error| format!("could not start node: {error}"))?;
@@ -1837,12 +1842,18 @@ fn active_id(versions: &Path) -> Option<String> {
 
 /// The active version's entry file, or None when nothing usable is installed.
 fn managed_entry(versions: &Path) -> Option<PathBuf> {
-    let through_link = entry_under(&versions.join("current"));
-    if through_link.is_file() {
-        return Some(through_link);
+    let through_link = || {
+        let entry = entry_under(&versions.join("current"));
+        entry.is_file().then_some(entry)
+    };
+    let by_id = || active_id(versions).map(|id| entry_under(&versions.join(id))).filter(|entry| entry.is_file());
+    if cfg!(target_os = "macos") {
+        // Keep the sidecar we inspect stable across a current link flip while keeping
+        // the lexical versions path for the updater, including for a linked checkout.
+        by_id().or_else(through_link)
+    } else {
+        through_link().or_else(by_id)
     }
-    let by_id = entry_under(&versions.join(active_id(versions)?));
-    by_id.is_file().then_some(by_id)
 }
 
 /// Point `current` at an installed id.
@@ -3203,10 +3214,28 @@ assert.ok(process.env.ANTHROPIC_AUTH_TOKEN !== 'synthetic-desktop-sidecar-token'
 let version = '9.9.9-test';
 if (process.platform === 'darwin') {
   // The updater classifies the lexical argv entry, while Node loads the linked checkout's code.
-  assert.equal(process.argv[1], path.join(project, 'versions', 'current', 'node_modules', '@open-mercato', 'cezar', 'dist', 'index.js'));
-  assert.ok(path.isAbsolute(process.env.CEZ_DISCLAIM_EXEC || ''), 'generic trampoline missing');
-  assert.equal(process.env.CEZAR_DISCLAIM_PROVIDER_EXEC, '1', 'provider trampoline missing');
+  const versions = path.join(project, 'versions');
+  const active = path.basename(fs.readlinkSync(path.join(versions, 'current')));
+  assert.equal(process.argv[1], path.join(versions, active, 'node_modules', '@open-mercato', 'cezar', 'dist', 'index.js'));
   version = require('../package.json').version;
+  if (version === '9.9.7') {
+    assert.equal(process.env.CEZ_DISCLAIM_EXEC, undefined, 'legacy sidecar must launch providers directly');
+    assert.equal(process.env.CEZAR_DISCLAIM_PROVIDER_EXEC, undefined, 'legacy sidecar cannot send fd auth');
+    const { spawnSync } = require('node:child_process');
+    // The older sidecar sets only the selected provider's credentials at spawn.
+    for (const [name, env] of [
+      ['ANTHROPIC_AUTH_TOKEN', { CEZAR_MANAGED_ANTHROPIC_KEY: '1', ANTHROPIC_AUTH_TOKEN: 'synthetic-selected-key' }],
+      ['CEZAR_ENDPOINT_API_KEY', { CEZAR_ENDPOINT_API_KEY: 'synthetic-selected-key' }],
+    ]) {
+      const provider = spawnSync(process.execPath, [
+        '-e', "process.exit(process.env[process.argv[1]] === 'synthetic-selected-key' ? 0 : 1)", name,
+      ], { env: { ...process.env, ...env }, timeout: 5000 });
+      assert.equal(provider.status, 0, 'selected credential did not reach provider');
+    }
+  } else {
+    assert.ok(path.isAbsolute(process.env.CEZ_DISCLAIM_EXEC || ''), 'generic trampoline missing');
+    assert.equal(process.env.CEZAR_DISCLAIM_PROVIDER_EXEC, '1', 'provider trampoline missing');
+  }
 } else {
   assert.equal(fs.realpathSync(project), __dirname);
 }
@@ -3223,6 +3252,9 @@ require('node:http').createServer((req, res) => {
             std::fs::create_dir(checkout.join("src")).unwrap();
             std::fs::write(checkout.join("package.json"), r#"{"version":"9.9.9-test"}"#).unwrap();
             std::fs::write(checkout.join("dist/index.js"), script).unwrap();
+            std::fs::create_dir(checkout.join("dist/core")).unwrap();
+            std::fs::write(checkout.join("dist/core/codex-app-server-transport.js"),
+                "codexEndpointConfig(endpoint);\nreturn spawnProvider(file, argv, { cwd, env }, auth);\n").unwrap();
             let version = "9.9.9+linked";
             let scope = versions.join(version).join("node_modules/@open-mercato");
             std::fs::create_dir_all(&scope).unwrap();
@@ -3230,8 +3262,16 @@ require('node:http').createServer((req, res) => {
             let release = "9.9.8";
             fake_npm(release)(&versions.join(release)).unwrap();
             std::fs::write(entry_under(&versions.join(release)), script).unwrap();
+            let legacy = "9.9.7";
+            fake_npm(legacy)(&versions.join(legacy)).unwrap();
+            let legacy_entry = entry_under(&versions.join(legacy));
+            std::fs::write(&legacy_entry, script).unwrap();
+            let core = legacy_entry.parent().unwrap().join("core");
+            std::fs::create_dir(&core).unwrap();
+            std::fs::write(core.join("codex-app-server-transport.js"),
+                "codexEndpointConfig(endpoint);\nreturn nodeSpawn(file, argv, { cwd, env });\n").unwrap();
 
-            for (id, expected) in [(version, "9.9.9-test"), (release, release)] {
+            for (id, expected) in [(version, "9.9.9-test"), (legacy, legacy), (release, release)] {
                 activate(&versions, id).unwrap();
                 let entry = managed_entry(&versions).unwrap();
                 assert_sidecar_health(&entry, &scratch.0, expected);
