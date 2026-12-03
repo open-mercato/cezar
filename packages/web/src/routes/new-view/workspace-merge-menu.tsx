@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { GitMergeIcon, SettingsIcon } from 'lucide-react'
+import { CheckIcon, CircleDotIcon, GitMergeIcon, RepeatIcon, SettingsIcon } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 
@@ -11,8 +11,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 
-import { workspacePath, workspaceSettingsPath } from './paths'
+import { doneGoalsPath, NEW_VIEW_NOW, routinesPath, workspacePath, workspaceSettingsPath } from './paths'
 import { RowMenu, type RowMenuItem } from './row-menu'
+import { useNewViewPhone } from './new-view-shell'
 
 const UNDO_TOAST_MS = 10_000
 
@@ -74,14 +75,22 @@ export function WorkspaceMoreMenu({
   workspaces: readonly ManagerSummary[]
 }) {
   const [open, setOpen] = useState(false)
+  const phone = useNewViewPhone()
+  const navigate = useNavigate()
   const { items, dialog } = useWorkspaceMenu(workspace, workspaces)
+  const shortcuts: RowMenuItem[] = phone ? [
+    { key: 'routines', label: 'Routines', icon: RepeatIcon, onSelect: () => void navigate(routinesPath(workspace.id)) },
+    { key: 'done', label: 'Done', icon: CheckIcon, onSelect: () => void navigate(doneGoalsPath(workspace.id)) },
+  ] : [
+    { key: 'today', label: 'Today', icon: CircleDotIcon, onSelect: () => void navigate(`${NEW_VIEW_NOW}?ws=${encodeURIComponent(workspace.id)}`) },
+  ]
   return (
     <>
       <RowMenu
         label={`More for ${workspace.name}`}
         title={workspace.name}
         triggerTitle="More for this workspace"
-        items={items}
+        items={[...shortcuts, ...items]}
         open={open}
         onOpenChange={setOpen}
         reveal={null}
