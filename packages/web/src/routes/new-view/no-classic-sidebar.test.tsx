@@ -113,7 +113,7 @@ describe('No Classic sidebar in the new view', () => {
           expect(document.querySelector('[data-slot="new-view-sidebar-stub"]'), `expected new-view sidebar on ${route}`).not.toBeNull()
         }
         if (layout === 'phone' && !isSettings) {
-          expect(document.querySelector('[data-slot="new-view-tab-bar"]'), `expected new-view phone tab bar on ${route}`).not.toBeNull()
+          expect(document.querySelector('[data-slot="new-view-shell"][data-phone-nav]'), `expected compact new-view shell on ${route}`).not.toBeNull()
         }
       }
     })

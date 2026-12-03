@@ -4,9 +4,10 @@ import { Navigate, useLocation, useParams } from 'react-router'
 import { getGoals, goalQueryKeys } from '@/api/goals'
 import { LoadingState } from '@/components/loading-state'
 
+import { useNewViewPhone } from './new-view-shell'
 import { GoalTaskView, type TaskView } from './goal/goal-task-view'
 import { useWorkspaces } from './new-view-sidebar'
-import { backLabel, goalTaskPath, lastNewViewPage, NEW_VIEW_TASKS, type TaskFrom } from './paths'
+import { backLabel, goalTaskPath, lastNewViewPage, NEW_VIEW_HOME, NEW_VIEW_TASKS, type TaskFrom } from './paths'
 
 /** Classic's sub-page names → the task workspace's views (`routes.tsx`, `/p/:project/tasks/:id/…`). */
 const VIEW_OF: Record<string, TaskView | 'notes' | undefined> = {
@@ -46,16 +47,18 @@ export function useTaskGoal(projectId: string, runId: string): { workspaceId: st
 export function NewViewTaskRoute() {
   const { projectId = '', id = '', sub } = useParams()
   const location = useLocation()
+  const phone = useNewViewPhone()
   // A link that named no origin (a chat chip, a deep link) returns to the last new-view page shown.
-  const from = (location.state as TaskFrom | null)?.from ?? lastNewViewPage() ?? undefined
+  const from = phone ? undefined : (location.state as TaskFrom | null)?.from ?? lastNewViewPage() ?? undefined
   const goal = useTaskGoal(projectId, id)
   if (goal === undefined) return <LoadingState label="Loading task…" />
   const page = sub ?? (location.pathname.includes('/commits/') ? 'commits' : location.pathname.includes('/assets/') ? 'assets' : undefined)
   // The goal page shows a task's activity or its changes; deeper views stay on this page.
   if (goal && (page === undefined || page === 'chat' || page === 'changes')) {
-    return <Navigate to={goalTaskPath(goal.workspaceId, goal.goalId, projectId, id, page === 'changes' ? 'changes' : undefined)} replace state={from ? { from } : null} />
+    const to = goalTaskPath(goal.workspaceId, goal.goalId, projectId, id, page === 'changes' ? 'changes' : undefined)
+    return <Navigate to={`${to}${location.search}${location.hash}`} replace state={from ? { from } : location.state} />
   }
-  const back = from ?? NEW_VIEW_TASKS
+  const back = from ?? (phone ? NEW_VIEW_HOME : NEW_VIEW_TASKS)
   return (
     <div data-slot="new-view-task-page" className="flex h-full min-h-0 flex-col">
       <GoalTaskView key={`${projectId}/${id}`} projectId={projectId} view={page ? VIEW_OF[page] : undefined} backTo={back} backText={backLabel(back)} />

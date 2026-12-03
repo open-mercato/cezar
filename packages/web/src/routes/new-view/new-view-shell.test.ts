@@ -1,29 +1,23 @@
 import { describe, expect, it } from 'vitest'
 
 import { resolveSidebarMode } from './new-view-shell'
-import { phoneManagerDestination, phoneNowDestination, phoneTab } from './phone-navigation'
+import { phoneManagerDestination, phoneNowDestination } from './phone-navigation'
 
 describe('phone new-view navigation', () => {
-  it.each([
-    ['/w', 'workspaces'],
-    ['/ws/m1', 'workspaces'],
-    ['/ws/m1/goals/g1', 'workspaces'],
-    ['/ws/m1/goals/g1/tasks/project/run', 'workspaces'],
-    ['/w/chat', 'chat'],
-    ['/ws/m1/chat', 'chat'],
-    ['/w/more', 'more'],
-    ['/w/tasks', 'more'],
-    ['/w/tasks/project/run', 'more'],
-  ])('%s is under %s', (pathname, tab) => {
-    expect(phoneTab(pathname)).toBe(tab)
-  })
-
-  it('redirects old Now URLs to the workspace list or the scoped manager chat', () => {
+  it('redirects old Now URLs to phone home or the scoped manager chat', () => {
     expect(phoneNowDestination(null, '')).toBe('/w')
     expect(phoneNowDestination('m1', '')).toBe('/ws/m1/chat#needs-you')
     expect(phoneNowDestination('m1', '#now-decision-question%3Am%3Am1%3Amsg%20%2F%201')).toBe('/ws/m1/chat#decision-msg%20%2F%201')
     expect(phoneNowDestination('m1', '#now-decision-approval%3Am1%3Aaction')).toBe('/ws/m1/chat#decision-action')
     expect(phoneNowDestination('m1', '#now-decision-question%3Am%3Am2%3Amsg')).toBe('/ws/m1/chat#needs-you')
+  })
+
+  it('keeps task request IDs and explicit goals when resolving legacy URLs', () => {
+    expect(phoneNowDestination(null, '#now-decision-question%3Ar%3Ap1%3Arun%3Aask-2')).toBe('/w/tasks/p1/run#ask-ask-2')
+    expect(phoneNowDestination('m1', '#decision-review', '?goalId=checkout')).toBe('/ws/m1/goals/checkout#decision-review')
+    expect(phoneManagerDestination('/manager/m1/goals/checkout', '#ask-id', '?projectId=p1&runId=r1'))
+      .toBe('/ws/m1/goals/checkout/tasks/p1/r1#ask-id')
+    expect(phoneManagerDestination('/manager/now', '#now-decision-approval%3Am1%3Aact')).toBe('/ws/m1/chat#decision-act')
   })
 
   it('opens native manager notifications in the owning chat and preserves exact decision links', () => {

@@ -25,6 +25,8 @@ import { anchorTarget } from './anchor-seek'
 import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { goalDecisionPath, goalPath, newViewTaskPath } from './paths'
+import { questionStackWorkspace } from './phone-navigation'
+import { refreshPhoneQuestions } from './phone-questions'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
 export type GoalProposalCard = Action & { action: Extract<Action['action'], { type: 'goal-proposal' }> }
@@ -217,6 +219,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const { messages, isLoading, hasNextPage, fetchNextPage, isFetching, isFetchNextPageError } = useManagerChat(workspace.id)
   const location = useLocation()
   const phone = useNewViewPhone()
+  const inQuestionStack = phone && Boolean(questionStackWorkspace(location.state))
   const target = phone ? anchorTarget(location.hash) : null
   const navigationKey = target ? location.key : undefined
   const decisionId = decisionIdOf(target)
@@ -231,12 +234,14 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const proposals = useMemo(() => messages.filter((message): message is GoalProposalCard => isGoalProposal(message) && (message.status === 'pending' || message.status === 'running')), [messages])
   const linkedProposal = decisionId ?? (target === 'needs-you' ? proposals.find((proposal) => proposal.status === 'pending')?.id : undefined)
   const cursor = useQuestionCursor(proposals, workspace.id, linkedProposal && navigationKey ? { id: linkedProposal, key: navigationKey } : undefined)
-  const open = cursor.current
+  const exact = phone && decisionId ? proposals.find((proposal) => proposal.id === decisionId) : undefined
+  const open = inQuestionStack ? exact : cursor.current
   // A settled proposal is told by its outcome line; an open one sits in the reply line.
   const stream = useMemo(() => messages.filter((message) => !isGoalProposal(message)), [messages])
   // Your unsent words keep the reply box: a proposal waits behind them until it is empty (user, 3 Dec).
   const chat = useChatComposer(chatDraftKey.workspace(workspace.id), proposals[0]?.id)
   const { hold } = chat
+  const held = hold.held && !exact
   const waiting = proposals.length
   // When the draft starts in the proposal's reply box, keep that box open while editing it.
   const proposalComposer: ChatComposerBinding = {
@@ -259,11 +264,13 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
 
   const decide = useCallback(async (actionId: string, decision: Parameters<DecideAction>[1], opts?: Parameters<typeof decideManagerAction>[3]) => {
     try {
-      return await decideManagerAction(workspace.id, actionId, decision, opts)
+      const result = await decideManagerAction(workspace.id, actionId, decision, opts)
+      if (phone) refreshPhoneQuestions(queryClient, workspace.id)
+      return result
     } finally {
       await refresh()
     }
-  }, [refresh, workspace.id])
+  }, [phone, queryClient, refresh, workspace.id])
 
   const send = useCallback(async (text: string, attachments: AttachmentEntry[] = []) => {
     await sendManagerMessage(workspace.id, text, attachments, undefined, { propose: true, ...(workspace.inactive ? { reactivate: true } : {}) })
@@ -322,9 +329,9 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         </div>
       </section>
       <div className="mx-auto w-full max-w-[860px] px-4 pt-2 pb-4 md:px-6" data-slot="wc-reply">
-        {open && !hold.held ? (
+        {open && !held ? (
           <>
-            <ProposalReplyLine key={open.id} card={open} position={cursor.index + 1} total={proposals.length} onPrev={cursor.prev} onNext={cursor.next} onPick={pick(open)}>
+            <ProposalReplyLine key={open.id} card={open} position={inQuestionStack ? 1 : cursor.index + 1} total={inQuestionStack ? 1 : proposals.length} onPrev={cursor.prev} onNext={cursor.next} onPick={pick(open)}>
               <Composer
                 key={chat.key}
                 composerRef={composer}
@@ -345,7 +352,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
             placeholder="Tell me what you need: new work, a bug, a follow-up, or that something is finished or no longer wanted"
             hint={WORKSPACE_CHAT_HINT}
             chat={chat.composer}
-            held={hold.held ? <HeldQuestionsHint count={waiting} onOpen={hold.open} /> : null}
+            held={held ? <HeldQuestionsHint count={waiting} onOpen={hold.open} /> : null}
             onSend={chat.track(send)}
           />
         )}
@@ -360,14 +367,14 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
 export function WorkspaceChatRoute({ workspace, back }: { workspace: ManagerSummary; back: { to: string; label: string } }) {
   const crumb = useWorkspaceCrumb(workspace.id, 'Workspace chat')
   const phone = useNewViewPhone()
-  const { hash } = useLocation()
+  const { hash, state } = useLocation()
   const decisionId = phone ? decisionIdOf(anchorTarget(hash)) : undefined
   const goals = useGoals(decisionId ? workspace.id : undefined)
   // A legacy manager link can name a question that has since been filed in a goal.
   if (decisionId && goals.isLoading) return <ScreenLoading label="Opening question…" />
   const owners = decisionId ? goals.data?.goals.filter((goal) => goal.attention?.openCards?.messageIds?.includes(decisionId)) : undefined
   if (decisionId && owners?.length === 1 && owners[0]) {
-    return <Navigate to={goalDecisionPath(workspace.id, owners[0].id, decisionId)} replace />
+    return <Navigate to={goalDecisionPath(workspace.id, owners[0].id, decisionId)} state={state} replace />
   }
   return (
     <NewViewPage {...crumb} title={phone ? workspace.name : crumb.title} back={back} fill slot="new-view-workspace-chat-page">

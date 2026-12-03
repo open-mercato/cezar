@@ -20,7 +20,7 @@ export function preloadNewViewRoute(pathname: string): void {
   void newViewRoutes.preload().catch(() => undefined)
   const route = base === 'w' && page === 'now' && !isNewViewPhoneViewport() ? nowRoute
     : base === 'ws' && area === 'goals' && goal && goal !== 'new' ? goalRoute
-      : base === 'ws' && page && !area ? briefRoute
+      : base === 'ws' && page && !area && !isNewViewPhoneViewport() ? briefRoute
         : undefined
   void route?.preload().catch(() => undefined)
 }

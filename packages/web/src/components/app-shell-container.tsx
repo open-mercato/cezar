@@ -126,19 +126,19 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
   useEffect(() => {
     if (!neutral) noteShownView(useNewShell)
   }, [neutral, useNewShell])
-  const intoNow = intoNewView?.split('?')[0] === NEW_VIEW_NOW
-  if (intoNewView && !intoNow) return <Navigate to={intoNewView} replace state={{ from: lastNewViewPage() ?? undefined }} />
   return useNewShell ? (
     <NewViewShellContainer>
-      <NewViewManagerEntry desktopTarget={intoNow ? intoNewView : null}>{children}</NewViewManagerEntry>
+      <NewViewManagerEntry desktopTarget={intoNewView}>{children}</NewViewManagerEntry>
     </NewViewShellContainer>
   ) : <ClassicShellContainer>{children}</ClassicShellContainer>
 })
 
 function NewViewManagerEntry({ children, desktopTarget }: { children: ReactNode; desktopTarget: string | null }) {
-  const { pathname, hash } = useLocation()
+  const { pathname, search, hash } = useLocation()
   const phone = useNewViewPhone()
-  const target = phone ? phoneManagerDestination(pathname, hash) : desktopTarget
+  const target = phone
+    ? phoneManagerDestination(pathname, hash, search) ?? (desktopTarget?.split('?')[0] === NEW_VIEW_NOW ? null : desktopTarget)
+    : desktopTarget
   return target ? <Navigate to={target} replace state={{ from: lastNewViewPage() ?? undefined }} /> : children
 }
 
