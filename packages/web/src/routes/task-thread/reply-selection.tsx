@@ -48,39 +48,51 @@ function elementOf(node: Node | null): Element | null {
 }
 
 /**
- * The range pulled back to the last character it really selects. A triple-click selects a whole
- * paragraph by ending at the START of whatever follows it — the next block's text, or an empty
- * element — and for a reply's last paragraph that is outside the reply, which failed the end check.
+ * The range tightened to the text it really selects. A drag can start at the end of the timestamp
+ * above a reply, and a triple-click can end at the start of the next block. Neither boundary
+ * actually selects text in the neighboring element.
  */
 export function selectedExtent(range: Range): Range {
   const root = range.commonAncestorContainer
   if (root.nodeType === Node.TEXT_NODE) return range
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  let last: Node | null = null
+  let first: Text | undefined
+  let last: Text | undefined
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (!range.intersectsNode(node)) continue
-    const text = node.textContent ?? ''
+    const text = node as Text
     const from = node === range.startContainer ? range.startOffset : 0
     const to = node === range.endContainer ? range.endOffset : text.length
-    if (text.slice(from, to).trim() !== '') last = node
+    if (text.data.slice(from, to).trim() === '') continue
+    first ??= text
+    last = text
   }
-  if (!last || last === range.endContainer) return range
+  if (!first || !last || (first === range.startContainer && last === range.endContainer)) return range
   const trimmed = range.cloneRange()
-  trimmed.setEnd(last, (last.textContent ?? '').length)
+  if (first !== range.startContainer) trimmed.setStart(first, 0)
+  if (last !== range.endContainer) trimmed.setEnd(last, last.length)
   return trimmed
 }
 
-/** The selected text when the whole selection lies in this chat's replies, else undefined. */
-export function replySelectionText(selection: Selection | null, scope: ReplyScope): string | undefined {
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return undefined
-  const range = selectedExtent(selection.getRangeAt(0))
+function matchesReplyScope(range: Range, scope: ReplyScope): boolean {
   const start = elementOf(range.startContainer)?.closest(scope.replies ?? REPLY_BODIES)
   const end = elementOf(range.endContainer)?.closest(scope.replies ?? REPLY_BODIES)
-  if (!start || !end) return undefined
+  if (!start || !end) return false
   const chat = typeof scope.within === 'string' ? start.closest(scope.within) : scope.within.current
-  if (!chat?.contains(start) || !chat.contains(end)) return undefined
+  return chat?.isConnected === true && chat.contains(start) && chat.contains(end)
+}
+
+function readReplySelection(selection: Selection | null, scope: ReplyScope) {
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return undefined
+  const range = selectedExtent(selection.getRangeAt(0))
+  if (!matchesReplyScope(range, scope)) return undefined
   const text = trimBlankEdges(selection.toString())
-  return text.trim() === '' ? undefined : text
+  return text.trim() === '' ? undefined : { range, text }
+}
+
+/** The selected text when both ends are in this chat's replies, else undefined. */
+export function replySelectionText(selection: Selection | null, scope: ReplyScope): string | undefined {
+  return readReplySelection(selection, scope)?.text
 }
 
 function rectOf(range: Range): Anchor['rect'] | undefined {
@@ -160,16 +172,14 @@ export function ReplySelection({
 
   const read = useCallback(() => {
     if (modeRef.current === 'reply') return
-    const selection = window.getSelection()
-    const text = replySelectionText(selection, { within, ...(replies ? { replies } : {}) })
-    const picked = text !== undefined && selection ? selectedExtent(selection.getRangeAt(0)).cloneRange() : undefined
-    const rect = picked ? rectOf(picked) : undefined
-    if (text === undefined || !picked || !rect) {
+    const picked = readReplySelection(window.getSelection(), { within, replies })
+    const rect = picked ? rectOf(picked.range) : undefined
+    if (!picked || !rect) {
       if (range.current) close()
       return
     }
-    range.current = picked
-    setAnchor({ text, rect })
+    range.current = picked.range.cloneRange()
+    setAnchor({ text: picked.text, rect })
   }, [close, within, replies])
 
   useEffect(() => {
@@ -190,11 +200,13 @@ export function ReplySelection({
       if (event.shiftKey || event.key === 'Shift') read()
     }
     const onSelectionChange = () => {
-      const collapsed = window.getSelection()?.isCollapsed !== false
+      const selection = window.getSelection()
+      const collapsed = selection?.isCollapsed !== false
+      if (modeRef.current === 'toolbar' && range.current &&
+        (collapsed ? !touch.current : !readReplySelection(selection, { within, replies }))) close()
       // Native handles and the context menu can momentarily collapse or move the range.
       // Keep the last passage available while tapping the toolbar or adjusting a handle.
       if (touch.current) return scheduleRead(SETTLE_MS)
-      if (modeRef.current === 'toolbar' && range.current && collapsed) close()
     }
     const onPointerDown = (event: PointerEvent) => {
       if (surface.current?.contains(event.target as Node)) return
@@ -215,7 +227,7 @@ export function ReplySelection({
       document.removeEventListener('selectionchange', onSelectionChange)
       window.clearTimeout(settle)
     }
-  }, [close, read])
+  }, [close, read, within, replies])
 
   // The surfaces are `fixed`: follow the passage as the thread scrolls or the window resizes.
   const open = anchor !== null
@@ -244,10 +256,20 @@ export function ReplySelection({
   }, [anchor, close, onAddToChat])
 
   const replyWithQuote = useCallback(() => {
-    if (!anchor || !onReplyWithQuote?.(anchor.text)) return
-    window.getSelection()?.removeAllRanges()
+    if (!anchor || !onReplyWithQuote) return
+    const selection = window.getSelection()
+    const scope = { within, replies }
+    // The toolbar can outlive a change to the selection until the browser delivers its event.
+    // A native touch menu can also briefly collapse the selection while the passage stays here.
+    let text = readReplySelection(selection, scope)?.text
+    if (selection?.isCollapsed !== false && touch.current && range.current && matchesReplyScope(range.current, scope)) {
+      text = anchor.text
+    }
+    if (text === undefined) return close()
+    if (!onReplyWithQuote(text)) return
+    selection?.removeAllRanges()
     close()
-  }, [anchor, close, onReplyWithQuote])
+  }, [anchor, close, onReplyWithQuote, within, replies])
 
   // Keep the existing review shortcut, and give quoting into the draft its own chord.
   useEffect(() => {
