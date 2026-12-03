@@ -248,6 +248,7 @@ export const runRecordSchema = z.object({
   agentProfile: z.string().optional(),
   /** Creation timestamp of the explicitly selected or admitted registry account. */
   agentProfileAddedAt: z.string().optional(),
+  agentProfileIncarnation: z.uuid().optional(),
   /** Older startup fallback records only bound the account ID. */
   requireAgentProfile: z.literal(true).optional().catch(undefined),
   /** Task tags, id plus a display snapshot (spec 2026-11-23-task-tags). `.catch` so a hand-edited
@@ -1559,6 +1560,7 @@ export class RunStore extends EventEmitter {
     /** Composer's per-task agent account (spec 2026-07-29-agent-profiles). */
     agentProfile?: string;
     agentProfileAddedAt?: string;
+    agentProfileIncarnation?: string;
     /** Resolved task tags (spec 2026-11-23-task-tags); empty or absent stores nothing. */
     tags?: RunRecord['tags'];
     fallbackPolicy?: RunRecord['fallbackPolicy'];
@@ -1585,6 +1587,7 @@ export class RunStore extends EventEmitter {
       runner: input.runner,
       agentProfile: input.agentProfile,
       ...(input.agentProfileAddedAt !== undefined ? { agentProfileAddedAt: input.agentProfileAddedAt } : {}),
+      ...(input.agentProfileIncarnation !== undefined ? { agentProfileIncarnation: input.agentProfileIncarnation } : {}),
       ...(input.tags && input.tags.length > 0 ? { tags: input.tags.map((tag) => ({ ...tag })) } : {}),
       fallbackPolicy: input.fallbackPolicy,
       generateFollowups: input.generateFollowups,

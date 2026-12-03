@@ -266,6 +266,7 @@ import { getTeamSkillsCached, isSafeRef, refreshTeamSkills, safeRemoteFor, waitF
 import { appendHandoffHeartbeat, handoffProgressExcerpt, readHandoff } from '../handoff.ts';
 import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type TodoItem } from '../todos.ts';
 import type { RunEvent, RunRecord, RunStatus, RunStore } from '../runs/store.ts';
+import { runAccountBinding } from '../runs/agent-selection.ts';
 import { artifactsDir, authParkForAccount, isIdleParked } from '../runs/store.ts';
 import { artifactsCdnEnabled, existingVersionDir, findArtifact, scanArtifacts } from '../runs/artifacts.ts';
 import {
@@ -2433,6 +2434,12 @@ export function createAppParts(deps: ServerDeps) {
     const stored = accounts.find((a) => a.id === profileId && a.provider === provider);
     if (!stored) return { error: `unknown ${provider} account: ${profileId}` };
     return { profile: resolveStoredProfile(stored) };
+  };
+
+  const taskAdmissionProfile = async (repoRoot: string, provider: ProviderId, profileId?: string) => {
+    if (profileId !== undefined) return resolveWorkspaceProfile(provider, profileId);
+    const accounts = await loadFallbackAccounts();
+    return { profile: accounts ? selectProfile(accounts, { provider, repoRoot }) : defaultAgentProfile(provider) };
   };
 
   /**
@@ -5985,20 +5992,23 @@ export function createAppParts(deps: ServerDeps) {
           if (refusal) return c.json({ error: refusal }, 400);
         }
       }
+      const admitted = await taskAdmissionProfile(repoRoot, fallback, parsed.data.agentProfile);
+      const initialProfile = 'profile' in admitted ? admitted.profile : undefined;
+      let selectedProfile = parsed.data.agentProfile !== undefined || (initialProfile?.apiKeyAccount && requiredProviders.includes(fallback))
+        ? initialProfile : undefined;
       const blocked = await providerActionError(requiredProviders, {
         repoRoot,
-        profileFor: (provider) => (provider === fallback ? parsed.data.agentProfile : undefined),
+        profileFor: (provider) => (provider === fallback ? selectedProfile?.id ?? parsed.data.agentProfile : undefined),
       });
       let replacement: AgentFallbackCandidate | undefined;
       let replacementPolicy: Awaited<ReturnType<typeof getAgentFallbackPolicy>> | undefined;
       let startupFallback: { from: string; to: string } | undefined;
-      let agentProfileAddedAt: string | undefined;
       if (blocked && parsed.data.agentProfile === undefined && !parsed.data.startedByManager && requiredProviders.includes(fallback)) {
         const policy = await getAgentFallbackPolicy(repoRoot);
         const accounts = policy.enabled ? await loadFallbackAccounts() : null;
-        const primary = accounts && selectProfile(accounts, { provider: fallback, repoRoot });
+        const primary = initialProfile;
         const state = primary?.apiKeyAccount ? await apiKeyAccountState(primary) : undefined;
-        if (primary && (state === 'no-credit' || state === 'key-rejected')) {
+        if (accounts && primary && (state === 'no-credit' || state === 'key-rejected')) {
           const attempted = new Set([candidateKey({ provider: fallback, profileId: primary.id })]);
           const { eligible } = eligibleFallbackCandidates(policy, attempted, manager.accountHolds().deadline, accounts, repoRoot, fallback);
           for (const candidate of eligible) {
@@ -6019,7 +6029,7 @@ export function createAppParts(deps: ServerDeps) {
             if (!refusal) {
               replacement = candidate;
               replacementPolicy = policy;
-              agentProfileAddedAt = selected.profile.addedAt;
+              selectedProfile = selected.profile;
               startupFallback = {
                 from: `${fallback} · ${primary.label}`,
                 to: `${candidate.provider} · ${selected.profile.label}`,
@@ -6030,13 +6040,7 @@ export function createAppParts(deps: ServerDeps) {
         }
       }
       if (blocked && !replacement) return c.json({ error: blocked }, 409);
-      // Bind the account the user picked before queueing. The launcher checks the same
-      // account's creation timestamp, even if the ID has been reused by then.
-      if (parsed.data.agentProfile !== undefined) {
-        const account = await resolveWorkspaceProfile(fallback, parsed.data.agentProfile);
-        if ('error' in account) return c.json({ error: account.error }, 400);
-        agentProfileAddedAt = account.profile.addedAt;
-      }
+      if ('error' in admitted) return c.json({ error: admitted.error }, 400);
       const variants = parsed.data.variants ?? 1;
       if (variants > 1) {
         // Variants require git worktrees to isolate their changes.
@@ -6067,9 +6071,9 @@ export function createAppParts(deps: ServerDeps) {
         task: parsed.data.task,
         model: replacement ? replacement.model : parsed.data.model,
         reasoningEffort: replacement ? undefined : parsed.data.reasoningEffort,
-        runner: replacement?.provider ?? (parsed.data.agentProfile !== undefined ? fallback : parsed.data.runner),
-        agentProfile: replacement?.profileId ?? parsed.data.agentProfile,
-        agentProfileAddedAt,
+        runner: replacement?.provider ?? (selectedProfile ? fallback : parsed.data.runner),
+        agentProfile: selectedProfile?.id,
+        ...runAccountBinding(selectedProfile),
         ...(startupFallback ? { startupFallback } : {}),
         images,
         systemPrompt: parsed.data.systemPrompt,
@@ -6387,9 +6391,7 @@ export function createAppParts(deps: ServerDeps) {
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       const input = c.req.valid('json');
-      const account = input.agentProfile === undefined
-        ? await resolveProfileEnvForRoot(repoRoot, input.runner)
-        : await resolveWorkspaceProfile(input.runner, input.agentProfile);
+      const account = await taskAdmissionProfile(repoRoot, input.runner, input.agentProfile);
       if ('error' in account) return c.json({ error: account.error }, 400);
       const blocked = await providerActionError([input.runner], { repoRoot, profileFor: () => account.profile.id });
       if (blocked) return c.json({ error: blocked }, 409);
@@ -6397,7 +6399,7 @@ export function createAppParts(deps: ServerDeps) {
       const switched = manager.switchAgent(id, {
         ...input,
         agentProfile: account.profile.id,
-        agentProfileAddedAt: account.profile.addedAt,
+        ...runAccountBinding(account.profile),
       }, defaultRunner);
       return 'error' in switched ? c.json({ error: switched.error }, 409) : c.json(switched);
     })
@@ -6436,21 +6438,21 @@ export function createAppParts(deps: ServerDeps) {
         if (agentModelsLocked(repoRoot) && (parsed.data.model?.trim() || parsed.data.reasoningEffort?.trim())) {
           return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
         }
-        const blocked = await providerActionError([providerForExistingRun(run, parsed.data.runner)], {
+        const provider = providerForExistingRun(run, parsed.data.runner);
+        const sameRunner = provider === (run.runner ?? 'claude');
+        const inheritedProfile = sameRunner ? run.agentProfile : undefined;
+        const followsSession = sameRunner && !parsed.data.freshContext && parsed.data.agentProfile === undefined;
+        const recordedProfile = followsSession ? recordedProfileFor(run, provider) : undefined;
+        const admitted = parsed.data.agentProfile !== undefined || (inheritedProfile === undefined && recordedProfile === undefined)
+          ? await taskAdmissionProfile(repoRoot, provider, parsed.data.agentProfile) : undefined;
+        const profile = admitted && 'profile' in admitted ? admitted.profile : undefined;
+        const selectedProfile = parsed.data.agentProfile !== undefined || profile?.apiKeyAccount ? profile : undefined;
+        const blocked = await providerActionError([provider], {
           repoRoot,
-          // A runner switch drops the run's account (`continueRun`), so only the same runner inherits it.
-          profileFor: (provider) => parsed.data.agentProfile
-            ?? (provider === (run.runner ?? 'claude') ? recordedProfileFor(run, provider) : undefined),
+          profileFor: () => selectedProfile?.id ?? parsed.data.agentProfile ?? recordedProfile ?? inheritedProfile,
         });
         if (blocked) return c.json({ error: blocked }, 409);
-        // A follow-up can wait in the queue, so carry the admitted account's identity to launch.
-        let agentProfileAddedAt: string | undefined;
-        if (parsed.data.agentProfile !== undefined) {
-          const provider = providerForExistingRun(run, parsed.data.runner);
-          const account = await resolveWorkspaceProfile(provider, parsed.data.agentProfile);
-          if ('error' in account) return c.json({ error: account.error }, 400);
-          agentProfileAddedAt = account.profile.addedAt;
-        }
+        if (admitted && 'error' in admitted) return c.json({ error: admitted.error }, 400);
         const images = resolveAttachments(parsed.data.images);
         if (typeof images === 'string') return c.json({ error: images }, 400);
         const result = manager.continueRun(id, {
@@ -6459,8 +6461,8 @@ export function createAppParts(deps: ServerDeps) {
           runner: parsed.data.runner,
           model: parsed.data.model,
           reasoningEffort: parsed.data.reasoningEffort,
-          agentProfile: parsed.data.agentProfile,
-          agentProfileAddedAt,
+          agentProfile: selectedProfile?.id,
+          ...runAccountBinding(selectedProfile),
           ...(parsed.data.freshContext ? { freshContext: true } : {}),
           // The user's own Continue: answers its card, or flags open cards as replied in chat.
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
@@ -6777,26 +6779,24 @@ export function createAppParts(deps: ServerDeps) {
       if (agentModelsLocked(repoRoot) && body.model?.trim()) return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
       const workflow = (await loadWorkflows(repoRoot)).workflows.find((w) => w.name === ASSESS_IMPACT_WORKFLOW.name) ?? ASSESS_IMPACT_WORKFLOW;
       const fallback = body.runner ?? (await loadConfig(repoRoot)).defaultRunner;
+      const admitted = await taskAdmissionProfile(repoRoot, fallback, body.agentProfile);
+      const profile = 'profile' in admitted ? admitted.profile : undefined;
+      const selectedProfile = body.agentProfile !== undefined || profile?.apiKeyAccount ? profile : undefined;
       const blocked = await providerActionError(providersRequiredByWorkflow(workflow, fallback), {
         repoRoot,
-        profileFor: (provider) => (provider === fallback ? body.agentProfile : undefined),
+        profileFor: (provider) => (provider === fallback ? selectedProfile?.id ?? body.agentProfile : undefined),
       });
       if (blocked) return c.json({ error: blocked }, 409);
-      let agentProfileAddedAt: string | undefined;
-      if (body.agentProfile !== undefined) {
-        const account = await resolveWorkspaceProfile(fallback, body.agentProfile);
-        if ('error' in account) return c.json({ error: account.error }, 400);
-        agentProfileAddedAt = account.profile.addedAt;
-      }
+      if ('error' in admitted) return c.json({ error: admitted.error }, 400);
       const resolved = await resolveImpactSubject(repoRoot, body.subject);
       if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
       const { launch } = resolved;
       const run = manager.startRun(workflow, {
         task: launch.task,
         model: body.model,
-        runner: body.agentProfile !== undefined ? fallback : body.runner,
-        agentProfile: body.agentProfile,
-        agentProfileAddedAt,
+        runner: selectedProfile ? fallback : body.runner,
+        agentProfile: selectedProfile?.id,
+        ...runAccountBinding(selectedProfile),
         subject: launch.subject,
         ...(launch.forkRef ? { forkRef: launch.forkRef } : {}),
         deviceSid: deviceSid(c.req.header('x-cezar-sid')),

@@ -20,6 +20,8 @@ import { setAntigravityEffortCatalog } from '../core/antigravity-effort.ts';
 const run = promisify(execFile);
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
 const ACCOUNT_ADDED_AT = '2026-10-21T00:00:00.000Z';
+const ACCOUNT_INCARNATION = 'c1218533-3605-4975-aa15-1e955b6717aa';
+const REPLACEMENT_INCARNATION = '5eb4a489-0fde-4916-9791-ecf20f493511';
 
 /**
  * Automatic agent fallback through the real engine (spec 2026-10-20-agent-usage-limit-fallback).
@@ -1009,21 +1011,25 @@ describe('automatic agent fallback', () => {
     const routingSettled = () => !(manager as unknown as { pumping: boolean }).pumping;
 
     function pauseNextRoutingSweep(): () => void {
-      const routing = manager as unknown as { routeQueuedManagerTasks(holds: unknown): Promise<unknown> };
-      const sweep = routing.routeQueuedManagerTasks.bind(routing);
+      const routing = manager as unknown as { refreshQueueAccountWaits(holds: unknown, forced: boolean): Promise<unknown> };
+      const sweep = routing.refreshQueueAccountWaits.bind(routing);
       let resume!: () => void;
       const gate = new Promise<void>((resolve) => { resume = resolve; });
-      vi.spyOn(routing, 'routeQueuedManagerTasks').mockImplementationOnce(async (holds) => {
+      vi.spyOn(routing, 'refreshQueueAccountWaits').mockImplementationOnce(async (holds, forced) => {
         await gate;
-        return sweep(holds);
+        return sweep(holds, forced);
       });
       return resume;
     }
 
-    async function queueEndpoint(id: string) {
+    async function queueEndpoint(id: string, apiKeyIncarnation?: string) {
       registerAccounts([id]);
-      await mergeWriteAgentAccounts(({ accounts }) => { accounts.find((account) => account.id === id)!.apiKeyAccount = true; });
-      const account = { provider: 'claude' as const, id, path: join(cezarHomeDir(), `claude-${id}`), addedAt: ACCOUNT_ADDED_AT };
+      await mergeWriteAgentAccounts(({ accounts }) => {
+        const account = accounts.find((entry) => entry.id === id)!;
+        account.apiKeyAccount = true;
+        account.apiKeyIncarnation = apiKeyIncarnation;
+      });
+      const account = { provider: 'claude' as const, id, path: join(cezarHomeDir(), `claude-${id}`), addedAt: ACCOUNT_ADDED_AT, apiKeyIncarnation };
       const endpoint = 'https://gateway.example.test';
       const connect = () => saveApiKeyAccount(account, { endpoint, key: 'synthetic-queue-credential' }, {
         endpoint, auth: 'bearer', state: 'connected', models: [],
@@ -1033,12 +1039,121 @@ describe('automatic agent fallback', () => {
       await applyEndpointAuth(account, env);
       return {
         hold: (reason: 'no-credit' | 'key-rejected') => recordApiKeyFailure(account, env[ENDPOINT_REVISION]!, reason),
+        remove: () => removeApiKeyAccount(account),
         reconnect: async () => {
           await removeApiKeyAccount(account);
           await connect();
         },
       };
     }
+
+    it.each(['new task', 'continuation'] as const)('keeps an ordinary %s queued through an endpoint hold and restart', async (kind) => {
+      const id = kind === 'continuation' ? 'ordinary-continuation' : 'ordinary-endpoint';
+      const credential = await queueEndpoint(id, ACCOUNT_INCARNATION);
+      await mergeWriteAgentAccounts(({ defaults }) => { defaults.claude = id; });
+      let occupied = kind === 'new task';
+      const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 1 } });
+      const releaseCapacity = semaphore.register({ busySlots: () => occupied ? 1 : 0, oldestQueuedAt: () => null, pump: () => {} });
+      manager = new RunManager(store, repoRoot, { semaphore });
+      const run = manager.startRun(workflow, {
+        task: 'finish the work mock:done', worktree: false,
+        ...(kind === 'continuation' ? { runner: 'claude' as const, agentProfile: id } : {}),
+      });
+      if (kind === 'continuation') {
+        await until(() => settled(run.id) && !manager!.isActive(run.id), 'initial session to settle');
+        expect(manager.continueRun(run.id, { text: 'finish the follow-up mock:done' }, true)).toEqual({ ok: true });
+        occupied = true;
+      }
+      await until(routingSettled, 'the connected queue sweep');
+      const pendingStep = () => kind === 'continuation'
+        ? store.getRun(run.id)?.steps.find((step) => step.id === 'continue-1')
+        : store.getRun(run.id)?.steps[0];
+      expect(store.getRun(run.id)).toMatchObject({
+        status: 'queued', agentProfile: id, agentProfileIncarnation: ACCOUNT_INCARNATION,
+      });
+      expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
+      await credential.hold('key-rejected');
+      expect(await manager.startNow(run.id)).toBe('held');
+      releaseCapacity();
+      await semaphore.release();
+      expect(store.getRun(run.id)).toMatchObject({ status: 'queued', queueWaitReason: { kind: 'api-key-hold', reason: 'key-rejected' } });
+
+      manager.dispose();
+      const dataDir = join(repoRoot, '.ai/cezar');
+      await store.flush();
+      store = RunStore.open(dataDir, { keepLive: true });
+      manager = new RunManager(store, repoRoot, { semaphore });
+      await manager.recover();
+      await until(routingSettled, 'the restart queue sweep');
+      expect(store.getRun(run.id)).toMatchObject({
+        status: 'queued', agentProfileIncarnation: ACCOUNT_INCARNATION,
+        queueWaitReason: { kind: 'api-key-hold', reason: 'key-rejected' },
+      });
+      expect(pendingStep()?.startedAt).toBeUndefined();
+      await credential.reconnect();
+      await semaphore.release();
+      await until(() => pendingStep()?.startedAt !== undefined, 'reconnected account to start');
+      expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
+    }, 40_000);
+
+    it('refuses a recovered task bound to an account recreated with the same timestamp', async () => {
+      const id = 'recreated';
+      const credential = await queueEndpoint(id, ACCOUNT_INCARNATION);
+      manager = new RunManager(store, repoRoot, { semaphore: fullQueue(0) });
+      const run = manager.startRun(workflow, {
+        task: 'finish the work mock:done', worktree: false, runner: 'claude',
+        agentProfile: id,
+      });
+      await until(routingSettled, 'original task to queue');
+      manager.dispose();
+      await store.flush();
+
+      await credential.remove();
+      await queueEndpoint(id, REPLACEMENT_INCARNATION);
+      store = RunStore.open(join(repoRoot, '.ai/cezar'), { keepLive: true });
+      manager = new RunManager(store, repoRoot);
+      await manager.recover();
+      await until(() => settled(run.id), 'replaced account to be refused');
+      expect(store.getRun(run.id)).toMatchObject({
+        status: 'failed', agentProfileIncarnation: ACCOUNT_INCARNATION,
+        error: expect.stringContaining('account was replaced'),
+      });
+      expect(store.getRun(run.id)?.steps[0]?.profileId).toBeUndefined();
+    }, 40_000);
+
+    it('re-picks a recreated API-key account for a new continuation session', async () => {
+      const id = 'repicked';
+      const credential = await queueEndpoint(id, ACCOUNT_INCARNATION);
+      manager = new RunManager(store, repoRoot);
+      const run = manager.startRun(workflow, {
+        task: 'finish the work mock:done', worktree: false, runner: 'claude', agentProfile: id,
+      });
+      await until(() => settled(run.id) && !manager!.isActive(run.id), 'initial session to settle');
+      expect(store.getRun(run.id)?.steps[0]?.sessionId).toBeDefined();
+      await credential.remove();
+      await queueEndpoint(id, REPLACEMENT_INCARNATION);
+      expect(manager.continueRun(run.id, { agentProfile: id }, true)).toEqual({ ok: true });
+      expect(store.getRun(run.id)).toMatchObject({
+        status: 'queued', agentProfile: id, agentProfileAddedAt: ACCOUNT_ADDED_AT, agentProfileIncarnation: REPLACEMENT_INCARNATION,
+      });
+      expect(store.getRun(run.id)?.steps.at(-1)).toMatchObject({ id: 'continue-1', startNewSession: true });
+    }, 40_000);
+
+    it('keeps an explicit default account and a check-only workflow eligible during an endpoint hold', async () => {
+      const id = 'held-project-default';
+      const credential = await queueEndpoint(id, ACCOUNT_INCARNATION);
+      await mergeWriteAgentAccounts(({ defaults }) => { defaults.claude = id; });
+      await credential.hold('no-credit');
+      manager = new RunManager(store, repoRoot);
+      const optedOut = manager.startRun(workflow, { task: 'finish the work mock:done', worktree: false, agentProfile: 'default' });
+      const checkOnly = manager.startRun({
+        name: '(planned)', source: 'built-in', steps: [{ id: 'check', command: 'echo pass' }],
+      }, { task: 'check the work', worktree: false, runner: 'claude' });
+      await until(() => settled(optedOut.id) && settled(checkOnly.id), 'both tasks to finish');
+      expect(store.getRun(optedOut.id)).toMatchObject({ status: 'done', agentProfile: 'default', steps: [{ profileId: 'default' }] });
+      expect(store.getRun(checkOnly.id)).toMatchObject({ status: 'done', steps: [{ kind: 'check', status: 'done' }] });
+      expect(store.getRun(checkOnly.id)?.agentProfileIncarnation).toBeUndefined();
+    }, 40_000);
 
     it.each(['removed', 'default'])('skips missing Manager routing entries from %s and uses the next backup model', async (agentProfile) => {
       registerAccounts(['second']);

@@ -190,14 +190,21 @@ describe('agent profiles API', () => {
       expect((await start(primary.id)).status).toBe(409);
       expect(startRun).not.toHaveBeenCalled();
       expect((await start()).status).toBe(201);
-      const agentProfileAddedAt = (await loadAgentAccounts()).accounts.find((account) => account.id === backup.id)!.addedAt;
+      const { addedAt: agentProfileAddedAt, apiKeyIncarnation: agentProfileIncarnation } =
+        (await loadAgentAccounts()).accounts.find((account) => account.id === backup.id)!;
       expect(startRun).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, model: 'backup/model',
+        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, agentProfileIncarnation, model: 'backup/model',
         startupFallback: { from: 'codex · Primary', to: 'codex · Backup' },
       }));
       expect((await start(backup.id)).status).toBe(201);
       expect(startRun).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
-        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, model: 'primary/model',
+        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, agentProfileIncarnation, model: 'primary/model',
+      }));
+
+      await mergeWriteAgentAccounts((accounts) => { accounts.defaults.codex = backup.id; });
+      expect((await start()).status).toBe(201);
+      expect(startRun).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, agentProfileIncarnation, model: 'primary/model',
       }));
     });
 

@@ -121,7 +121,7 @@ import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflow
 import { getHeadCommit, getRepoInfo } from '../server/git.ts';
 import { loadWorkflows, newerCatalogWorkflow } from './load.ts';
 import type { QueuedMessage, RunRecord, RunStore, StepState } from '../runs/store.ts';
-import { switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch } from '../runs/agent-selection.ts';
+import { matchesRunAccountBinding, runAccountBinding, selectedApiKeyBinding, switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch, type RunAccountBinding } from '../runs/agent-selection.ts';
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
 import { instructionsConcernChecks, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
 import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
@@ -177,7 +177,7 @@ import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEO
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
 import { resolveAccountId, resolveProfileEnvForRoot, selectProfile } from '../workspace/agent-profiles.ts';
 import { recordedProfileFor } from '../server/recorded-profile.ts';
-import { DEFAULT_AGENT_ACCOUNT_ID, defaultAgentAccountStore, loadAgentAccounts, type AgentAccountStore } from '../workspace/agent-accounts.ts';
+import { DEFAULT_AGENT_ACCOUNT_ID, defaultAgentAccountStore, loadAgentAccounts, readCurrentAgentAccountsSync, type AgentAccountStore } from '../workspace/agent-accounts.ts';
 import {
   candidateKey,
   eligibleFallbackCandidates,
@@ -618,20 +618,23 @@ interface ContinueRunOptions {
   agentProfile?: string;
   /** Registry account identity from the explicit Continue admission. */
   agentProfileAddedAt?: string;
+  agentProfileIncarnation?: string;
   /** Open a new session with no prior conversation (#2513 re-reviews): same task, worktree and branch. */
   freshContext?: boolean;
 }
 
 class AgentAccountUnavailableError extends Error {}
 
-type WorkflowStepAccount = { agentProfile?: string; agentProfileAddedAt?: string; replaced: boolean };
-type AgentHandoff = Pick<SwitchRunAgentInput, 'runner' | 'model' | 'reasoningEffort'> & {
+type WorkflowStepAccount = RunAccountBinding & { agentProfile?: string; replaced: boolean };
+type AgentHandoff = Pick<SwitchRunAgentInput, 'runner' | 'model' | 'reasoningEffort'> & RunAccountBinding & {
   agentProfile: string;
-  agentProfileAddedAt?: string;
 };
 type ApiKeyHold = Exclude<ApiKeyAccountState, 'connected'>;
 type ManagerQueueWait = Extract<NonNullable<RunRecord['queueWaitReason']>, { kind: 'account-busy' | 'api-key-hold' }>
   | { kind: 'account-resume'; accounts: string[] };
+type QueueAccountWait = ManagerQueueWait | { kind: 'usage-hold' };
+type ManagerQueueRoute = { kind: 'stay'; key?: string } | { kind: 'wait'; reason: ManagerQueueWait }
+  | ({ kind: 'move'; key: string; from: string; ownAvailable: boolean; reason: ManagerQueueWait } & AgentHandoff);
 
 interface ActiveRun {
   /** `instructedCheckCommand`'s answers this session; lazily created, so neither construction site has to know. */
@@ -1035,11 +1038,11 @@ async function loadApiKeyHolds(accounts: AgentAccountStore): Promise<ReadonlyMap
   return holds;
 }
 
-function blocksStartNow(wait: ManagerQueueWait | undefined): boolean {
+function blocksStartNow(wait: QueueAccountWait | undefined): boolean {
   return wait !== undefined && wait.kind !== 'account-busy';
 }
 
-function waitingForManagerResume(wait: ManagerQueueWait | undefined, holds: AccountHolds): boolean {
+function waitingForManagerResume(wait: QueueAccountWait | undefined, holds: AccountHolds): boolean {
   return wait?.kind === 'account-resume'
     && wait.accounts.some((key) => holds.inFlight.has(key))
     && wait.accounts.every((key) => holds.deadline.has(key) || holds.inFlight.has(key));
@@ -1232,6 +1235,7 @@ export interface StartRunInput {
   agentProfile?: string;
   /** Creation timestamp from the exact profile admitted alongside `agentProfile`. */
   agentProfileAddedAt?: string;
+  agentProfileIncarnation?: string;
   /** Automatic pre-launch replacement. Keep the admitted profile bound through the queue. */
   startupFallback?: { from: string; to: string };
   /** Attachments pasted into the new-task form — persisted when the run is created and
@@ -1801,7 +1805,7 @@ export class RunManager {
    * `enterMonitoring` / `leaveMonitoring` — nothing else writes either set.
    */
   private readonly unitParents = new Set<string>();
-  private readonly pendingJobs = new Map<string, { workflow: WorkflowDef; input: StartRunInput }>();
+  private readonly pendingJobs = new Map<string, { workflow: WorkflowDef; input: StartRunInput; admission?: Promise<void> }>();
   /** The creation-time namer's branch answer per queued run (spec
    *  2026-10-11-branch-naming-instructions) — `execute` awaits it, bounded, before the fork. */
   private readonly pendingBranchNames = new Map<string, Promise<string | undefined>>();
@@ -2249,17 +2253,18 @@ export class RunManager {
       && this.store.getRun(runId)?.status !== 'cancelled';
     const selection = options.workflowAgent ?? (backend === (run?.runner ?? 'claude') ? run : undefined);
     const profileId = options.recordedProfileId ?? selection?.agentProfile;
-    const addedAt = profileId === selection?.agentProfile ? selection?.agentProfileAddedAt : undefined;
+    const binding = profileId === selection?.agentProfile ? selection : undefined;
     const resolved = await resolveProfileEnvForRoot(this.repoRoot, backend, profileId);
     const usesRunAccount = backend === run?.runner && profileId === run?.agentProfile;
     // Older startup fallback and workflow switch records tracked only the account ID.
     const requireKnownId = (run?.requireAgentProfile && usesRunAccount)
       || (options.workflowAgent?.replaced ?? (run?.agentSwitch && backend === run.runner))
       || (usesRunAccount && run?.fallbackPolicy?.routed && !run.steps.some((step) => step.profileId !== undefined));
-    if (profileId !== undefined && (addedAt !== undefined || requireKnownId) && profileId !== resolved.profile.id) {
+    if (profileId !== undefined && (binding?.agentProfileAddedAt !== undefined || binding?.agentProfileIncarnation !== undefined
+      || requireKnownId) && profileId !== resolved.profile.id) {
       throw new AgentAccountUnavailableError(`The selected ${backend} account no longer exists (${profileId}). Switch the task to an available account.`);
     }
-    if (addedAt !== undefined && resolved.profile.addedAt !== addedAt) {
+    if (!matchesRunAccountBinding(binding, resolved.profile)) {
       throw new AgentAccountUnavailableError(`The selected ${backend} account was replaced (${profileId}). Select the current account to use it.`);
     }
     const bound = run?.deferredBinding?.accounts.find(a => a.runner === backend);
@@ -2404,6 +2409,13 @@ export class RunManager {
     if (input.readOnly && !group) {
       input = { ...input, worktree: false, newBranch: undefined, dispatchIntent: undefined, forkRef: undefined };
     }
+    const admissionAccounts = input.agentProfile === DEFAULT_AGENT_ACCOUNT_ID
+      || input.agentProfileIncarnation !== undefined || input.agentProfileAddedAt !== undefined
+      || !workflow.steps.some((step) => stepKind(step) === 'agent') ? undefined : readCurrentAgentAccountsSync();
+    if (admissionAccounts && input.runner) {
+      const binding = selectedApiKeyBinding(admissionAccounts, this.repoRoot, input.runner, input.agentProfile);
+      if (binding) input = { ...input, ...binding };
+    }
     // Sanitize at the manager boundary so CLI runs, workflows, variants, and
     // direct callers cannot bypass the HTTP policy.
     const effectiveInput = {
@@ -2429,6 +2441,7 @@ export class RunManager {
       // so a queued run picks it up at dequeue and every later resume reads the same answer.
       agentProfile: input.agentProfile,
       agentProfileAddedAt: input.agentProfileAddedAt,
+      agentProfileIncarnation: input.agentProfileIncarnation,
       ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
       // Snapshotted only when on: an absent snapshot already means "this task never uses fallback".
       // A manager's task falls back within the manager's own allowed accounts (spec 2026-10-31-managers).
@@ -2460,7 +2473,8 @@ export class RunManager {
     this.store.updateRun(run.id, {
       workflowDef: workflow,
       ...(input.startedByManager ? { startedByManager: input.startedByManager } : {}),
-      ...(input.startupFallback && input.agentProfileAddedAt === undefined ? { requireAgentProfile: true as const } : {}),
+      ...(input.startupFallback && input.agentProfileAddedAt === undefined && input.agentProfileIncarnation === undefined
+        ? { requireAgentProfile: true as const } : {}),
     });
     // On the record, not only the input: restart recovery rebuilds the run from it.
     if (run.worktree === false && input.newBranch) {
@@ -2532,6 +2546,20 @@ export class RunManager {
       // their own fresh id and never masquerade as the scheduler's idempotent launch.
       this.store.flushCreatedRun(run);
     }
+    const job: { workflow: WorkflowDef; input: StartRunInput; admission?: Promise<void> } = { workflow, input: effectiveInput };
+    if (admissionAccounts?.accounts.some((account) => account.apiKeyAccount) && input.runner === undefined) {
+      // Resolve the configured runner against the accounts as they were when this task arrived.
+      // Queue checks wait for that binding before using the task's account.
+      job.admission = loadConfig(this.repoRoot).then(({ defaultRunner }) => {
+        delete job.admission;
+        if (this.disposed || this.pendingJobs.get(run.id) !== job) return;
+        const binding = selectedApiKeyBinding(admissionAccounts, this.repoRoot, defaultRunner, input.agentProfile);
+        if (binding) {
+          job.input = { ...job.input, ...binding };
+          this.store.updateRun(run.id, binding);
+        }
+      });
+    }
     // Fire-and-forget LLM naming (task auto-naming spec): the heuristic title
     // above shows instantly; the namer's short title replaces it when (and if)
     // the model answers. Never awaited here, never fails the run. The same call
@@ -2555,7 +2583,7 @@ export class RunManager {
     track('task_origin', { label: origin }, { sid: input.deviceSid });
     track('workflow_used', { label: workflowLabel(workflow, Boolean(input.dispatch?.parentRunId)) }, { sid: input.deviceSid });
     if (input.dispatchIntent && !group) track('dispatch_tree_started', { label: 'toggle' }, { sid: input.deviceSid });
-    this.pendingJobs.set(run.id, { workflow, input: effectiveInput });
+    this.pendingJobs.set(run.id, job);
     this.queue.push(run.id);
     void this.pump();
     return run;
@@ -2809,27 +2837,24 @@ export class RunManager {
         // leaks into the next ordinary one.
         const forced = this.forceNextPump;
         this.forceNextPump = false;
-        if (this.queue.length > 0 && !forced) await this.refreshAccounts();
+        const admissions = this.queue.flatMap((id) => this.pendingJobs.get(id)?.admission ?? []);
+        if (admissions.length > 0) await Promise.all(admissions);
+        if (this.queue.length > 0) await this.refreshAccounts();
         const holds = this.queue.length > 0 && !forced ? this.semaphore.accountHolds() : NO_HOLDS;
-        // A manager's routed task moves to an account that opened up, or waits while all are busy
-        // (spec 2026-11-25-manager-task-routing). Before `anyHold`: a move can lift its hold.
-        const routedWaits = forced ? undefined : await this.routeQueuedManagerTasks(holds);
+        const accountWaits = await this.refreshQueueAccountWaits(holds, forced);
         if (this.disposed) return;
-        const anyHold = holds.deadline.size > 0 || holds.inFlight.size > 0;
-        // Only pay for the config read when something is actually held: a queued record may name
-        // no runner, and then the account it would use is the configured default.
-        const defaultRunner = anyHold ? (await loadConfig(this.repoRoot)).defaultRunner : undefined;
         const startable = (id: string): boolean => {
           const queued = this.store.getRun(id);
           if (queued && this.heldForRestart(queued)) return false;
-          const routeWait = routedWaits?.get(id);
-          const usageHeld = queued && anyHold && accountHeldFor(queued, holds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(id)?.workflow);
-          if (blocksStartNow(routeWait) || usageHeld) {
+          if (this.pendingJobs.get(id)?.admission) return false;
+          if (!accountWaits.has(id)) return false;
+          const accountWait = accountWaits.get(id);
+          if (blocksStartNow(accountWait)) {
             // A hold discovered after "Start now" also retires the override. Recovery uses normal capacity.
             this.startNowRequested.delete(id);
             return false;
           }
-          if (routeWait && !this.startNowRequested.has(id)) return false;
+          if (accountWait && !this.startNowRequested.has(id)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
           if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
           return capacity();
@@ -2839,6 +2864,7 @@ export class RunManager {
         const catalog = this.queue.some((id) => this.pendingJobs.has(id) && startable(id))
           ? await loadWorkflows(this.repoRoot).then((loaded) => loaded.workflows, () => undefined)
           : undefined;
+        if (this.pumpAgain && !forced) continue;
         while (this.queue.length > 0) {
           // FIFO among the runs that CAN start; a held one keeps its place in the queue rather
           // than being dequeued and re-queued (which would churn its position and its record).
@@ -4603,7 +4629,7 @@ export class RunManager {
         runner: candidate.provider as RunnerId,
         model,
         agentProfile: candidate.profileId,
-        agentProfileAddedAt: accounts?.accounts.find(({ provider, id }) => provider === candidate.provider && id === candidate.profileId)?.addedAt,
+        ...runAccountBinding(accounts?.accounts.find(({ provider, id }) => provider === candidate.provider && id === candidate.profileId)),
       }, AGENT_FALLBACK_PROMPT);
       if (!switched.ok) {
         this.store.appendEvent(runId, { type: 'note', message: `fallback skipped ${label(key)} — ${switched.error ?? 'unknown error'}` });
@@ -4814,6 +4840,7 @@ export class RunManager {
       runner: run.runner,
       agentProfile: run.agentProfile,
       agentProfileAddedAt: run.agentProfileAddedAt,
+      agentProfileIncarnation: run.agentProfileIncarnation,
       // No `systemPrompt`: the record keeps only the COMPOSED prompt, never the bare override, so
       // feeding it back would re-compose it; a usage-limit resume reuses it verbatim in `execute`.
       generateFollowups: followupsEnabled() ? run.generateFollowups : false,
@@ -5031,7 +5058,7 @@ export class RunManager {
 
   private queueReasonRevision = 0;
   /** The latest routing waits, including reset holds on backups when the original account is gone. */
-  private managerQueueWaits: ReadonlyMap<string, ManagerQueueWait> = new Map();
+  private queueAccountWaits: ReadonlyMap<string, QueueAccountWait | undefined> = new Map();
   private refreshQueueReasons(): void {
     const revision = ++this.queueReasonRevision;
     const holds = this.semaphore.accountHolds();
@@ -5067,9 +5094,9 @@ export class RunManager {
     const until = holds.deadlines?.get(key);
     const reason: RunRecord['queueWaitReason'] = run.status !== 'queued' ? undefined
       : until !== undefined ? { kind: 'usage-reset', until: new Date(until).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
-      : (holds.inFlight.has(key) && !resumeInFlight(run)) || waitingForManagerResume(this.managerQueueWaits.get(run.id), holds)
+      : (holds.inFlight.has(key) && !resumeInFlight(run)) || waitingForManagerResume(this.queueAccountWaits.get(run.id), holds)
         ? { kind: 'account-resume' }
-      // The pump owns Manager routing waits; it knows which accounts are available.
+      // The pump owns endpoint and capacity waits; it knows which accounts are available.
       : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' ? run.queueWaitReason : undefined;
     if (JSON.stringify(reason) !== JSON.stringify(run.queueWaitReason)) this.store.updateRun(run.id, { queueWaitReason: reason });
   }
@@ -5083,8 +5110,7 @@ export class RunManager {
   private managerRoute(
     run: RunRecord, holds: AccountHolds, accounts: AgentAccountStore,
     load: ReadonlyMap<string, number>, endpointHolds: ReadonlyMap<string, ApiKeyHold>,
-  ): { kind: 'stay'; key?: string } | { kind: 'wait'; reason: ManagerQueueWait }
-    | ({ kind: 'move'; key: string; from: string; ownAvailable: boolean; reason: ManagerQueueWait } & AgentHandoff) {
+  ): ManagerQueueRoute {
     const policy = run.fallbackPolicy as AgentFallbackPolicy | undefined;
     if (run.status !== 'queued' || policy?.source !== 'manager' || !policy.routed) return { kind: 'stay' };
     // Continues, auto-resumes and requeues keep their account under the mid-task policy.
@@ -5100,7 +5126,7 @@ export class RunManager {
     const ownProfile = resolve(ownRunner, run.agentProfile);
     const own = candidateKey({ provider: ownRunner, profileId: run.agentProfile ?? ownProfile.id });
     const ownAvailable = (run.agentProfile === undefined || ownProfile.id === run.agentProfile)
-      && (run.agentProfileAddedAt === undefined || run.agentProfileAddedAt === ownProfile.addedAt);
+      && matchesRunAccountBinding(run, ownProfile);
     if (ownAvailable && open(own)) return { kind: 'stay', key: own };
     // A pinned model or effort belongs to its runner: such a task moves only between its accounts.
     const pinned = (policy.modelExplicit ?? run.model !== undefined) || run.reasoningEffort !== undefined;
@@ -5124,7 +5150,7 @@ export class RunManager {
       const taskModel = admitted ? admitted.model : policy.modelExplicit ? run.model : undefined;
       const model = (policy.modelExplicit === false ? undefined : taskModel) ?? target.model;
       return {
-        kind: 'move', runner: target.runner, agentProfile: target.profile.id, agentProfileAddedAt: target.profile.addedAt,
+        kind: 'move', runner: target.runner, agentProfile: target.profile.id, ...runAccountBinding(target.profile),
         key: target.key, model, from: own, ownAvailable, reason,
       };
     }
@@ -5137,62 +5163,98 @@ export class RunManager {
     return { kind: 'wait', reason };
   }
 
-  /** Moves routed queued tasks that can start elsewhere; answers the ones that must wait for a free account. */
-  private async routeQueuedManagerTasks(holds: AccountHolds): Promise<ReadonlyMap<string, ManagerQueueWait>> {
-    const waiting = new Map<string, ManagerQueueWait>();
-    if (!this.queue.some((id) => (this.store.getRun(id)?.fallbackPolicy as AgentFallbackPolicy | undefined)?.routed)) {
-      this.managerQueueWaits = waiting;
+  /** Shared by the queue and Start now. The latter can bypass only capacity waits. */
+  private queueAccountWait(
+    run: RunRecord, holds: AccountHolds, accounts: AgentAccountStore, defaultRunner: RunnerId,
+    endpointHolds: ReadonlyMap<string, ApiKeyHold>, routeWait?: ManagerQueueWait,
+  ): QueueAccountWait | undefined {
+    const workflow = this.pendingJobs.get(run.id)?.workflow;
+    if (endpointHolds.size > 0 && (!workflow || workflow.steps.some((step) => stepKind(step) === 'agent'))) {
+      const continuation = this.pendingContinuations.get(run.id);
+      const owningStep = continuation?.sessionId ? run.steps.find((step) => step.sessionId === continuation.sessionId) : undefined;
+      const agent = continuation
+        ? { runner: continuation.backend, agentProfile: owningStep?.profileId ?? run.agentProfile,
+          agentProfileAddedAt: run.agentProfileAddedAt, agentProfileIncarnation: run.agentProfileIncarnation }
+        : taskAgentSelection(run, defaultRunner);
+      const profile = selectProfile(accounts, { provider: agent.runner, repoRoot: this.repoRoot, profileId: agent.agentProfile });
+      const binding = continuation && agent.agentProfile !== run.agentProfile ? undefined : agent;
+      // A replacement or removal goes to the launch guard. Holding for the new enrollment
+      // would hide that refusal and keep the task waiting on an account it cannot use.
+      if (profile.apiKeyAccount && matchesRunAccountBinding(binding, profile)) {
+        const reason = endpointHolds.get(candidateKey({ provider: agent.runner, profileId: profile.id }));
+        if (reason) return { kind: 'api-key-hold', reason };
+      }
+    }
+    if ((holds.deadline.size > 0 || holds.inFlight.size > 0)
+      && accountHeldFor(run, holds, defaultRunner, { store: accounts, repoRoot: this.repoRoot }, workflow)) {
+      return { kind: 'usage-hold' };
+    }
+    return routeWait;
+  }
+
+  /** Route Manager tasks first, then publish the common eligibility result for the sweep. */
+  private async refreshQueueAccountWaits(holds: AccountHolds, forced: boolean): Promise<ReadonlyMap<string, QueueAccountWait | undefined>> {
+    const waiting = new Map<string, QueueAccountWait | undefined>();
+    if (this.queue.length === 0) {
+      this.queueAccountWaits = waiting;
       return waiting;
     }
     const accounts = this.accountStore ?? defaultAgentAccountStore();
-    const modelsLocked = agentModelsLocked(this.repoRoot);
+    const routed = !forced && this.queue.some((id) => this.store.getRun(id)?.fallbackPolicy?.routed);
+    const hasEndpointAccounts = accounts.accounts.some((account) => account.apiKeyAccount);
+    const modelsLocked = routed && agentModelsLocked(this.repoRoot);
     const [endpointHolds, projectConfig] = await Promise.all([
       loadApiKeyHolds(accounts),
-      modelsLocked ? undefined : loadConfig(this.repoRoot),
+      (routed && !modelsLocked) || hasEndpointAccounts || holds.deadline.size > 0 || holds.inFlight.size > 0
+        ? loadConfig(this.repoRoot) : undefined,
     ]);
     if (this.disposed) return waiting;
-    const previousWaits = this.managerQueueWaits;
-    this.managerQueueWaits = waiting;
-    const load = this.semaphore.accountLoad();
+    const previousWaits = this.queueAccountWaits;
+    this.queueAccountWaits = waiting;
+    const defaultRunner = projectConfig?.defaultRunner ?? 'claude';
+    const load = routed ? this.semaphore.accountLoad() : new Map<string, number>();
     for (const id of [...this.queue]) {
       const run = this.store.getRun(id);
-      if (!run) continue;
-      const route = this.managerRoute(run, holds, accounts, load, endpointHolds);
-      if (route.kind === 'stay') {
-        // Counted as starting there, so a burst in one sweep does not pile onto one account.
-        if (route.key) load.set(route.key, (load.get(route.key) ?? 0) + 1);
-        if (run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold') {
-          this.store.updateRun(id, { queueWaitReason: undefined });
-        } else if (previousWaits.get(id)?.kind === 'account-resume') {
-          this.applyQueueReason(run, holds, projectConfig?.defaultRunner ?? 'claude');
-        }
+      if (!run) {
+        waiting.set(id, undefined);
         continue;
       }
+      const route: ManagerQueueRoute = routed ? this.managerRoute(run, holds, accounts, load, endpointHolds) : { kind: 'stay' };
+      let routeWait = route.kind === 'stay' ? undefined : route.reason;
       if (route.kind === 'move') {
         const projectModel = projectConfig?.defaultModelsAuto?.[route.runner] ? undefined : projectConfig?.defaultModels?.[route.runner];
         const moved = this.switchAgent(id, {
           runner: route.runner,
           agentProfile: route.agentProfile,
           agentProfileAddedAt: route.agentProfileAddedAt,
+          agentProfileIncarnation: route.agentProfileIncarnation,
           model: modelsLocked ? undefined : route.model ?? projectModel ?? '',
           reasoningEffort: modelsLocked ? undefined : run.reasoningEffort,
           changedBy: 'manager routing',
         });
         if (!('error' in moved)) {
+          routeWait = undefined;
           // Counted as started there, so the next queued task spreads to another account.
           load.set(route.key, (load.get(route.key) ?? 0) + 1);
-          this.store.updateRun(id, { queueWaitReason: undefined });
           const reason = !route.ownAvailable ? 'is no longer available'
             : route.reason.kind === 'api-key-hold' ? 'needs credit or a valid API key'
             : holds.deadline.has(route.from) ? 'is out of usage limits'
             : holds.inFlight.has(route.from) ? 'is waiting for a usage-limit resume' : 'is busy';
           this.store.appendEvent(id, { type: 'note', message: `Routed to ${route.key.replace(':', ' · ')}: ${route.from.replace(':', ' · ')} ${reason}` });
-          continue;
         }
       }
-      waiting.set(id, route.reason);
-      if (route.reason.kind === 'account-resume') this.applyQueueReason(run, holds, projectConfig?.defaultRunner ?? 'claude');
-      else if (JSON.stringify(run.queueWaitReason) !== JSON.stringify(route.reason)) this.store.updateRun(id, { queueWaitReason: route.reason });
+      const current = this.store.getRun(id) ?? run;
+      const wait = this.queueAccountWait(current, holds, accounts, defaultRunner, endpointHolds, routeWait);
+      waiting.set(id, wait);
+      if (!wait && route.kind === 'stay' && route.key) load.set(route.key, (load.get(route.key) ?? 0) + 1);
+      if (wait?.kind === 'account-busy' || wait?.kind === 'api-key-hold') {
+        if (JSON.stringify(current.queueWaitReason) !== JSON.stringify(wait)) this.store.updateRun(id, { queueWaitReason: wait });
+      } else {
+        if (current.queueWaitReason?.kind === 'account-busy' || current.queueWaitReason?.kind === 'api-key-hold') {
+          this.store.updateRun(id, { queueWaitReason: undefined });
+        }
+        if (wait || previousWaits.get(id)?.kind === 'account-resume') this.applyQueueReason(current, holds, defaultRunner);
+      }
     }
     return waiting;
   }
@@ -5547,25 +5609,21 @@ export class RunManager {
    */
   async startNow(runId: string): Promise<'started' | 'not-queued' | 'held'> {
     if (!this.queue.includes(runId)) return 'not-queued';
-    const managerRouted = this.store.getRun(runId)?.fallbackPolicy?.routed;
-    const holds = this.semaphore.accountHolds();
-    if (managerRouted || holds.deadline.size > 0 || holds.inFlight.size > 0) {
-      const [{ defaultRunner }] = await Promise.all([loadConfig(this.repoRoot), this.refreshAccounts()]);
-      const accounts = this.accountStore ?? defaultAgentAccountStore();
-      const endpointHolds = managerRouted ? await loadApiKeyHolds(accounts) : undefined;
-      // The run may have started or been cancelled while reading account state.
-      if (!this.queue.includes(runId)) return 'not-queued';
-      const latestHolds = this.semaphore.accountHolds();
-      const run = this.store.getRun(runId);
-      if (run) {
-        const usageHeld = accountHeldFor(run, latestHolds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(runId)?.workflow);
-        const route = !usageHeld && endpointHolds
-          ? this.managerRoute(run, latestHolds, accounts, this.semaphore.accountLoad(), endpointHolds)
-          : undefined;
-        if (usageHeld || (route?.kind === 'wait' && blocksStartNow(route.reason))) {
-          this.startNowRequested.delete(runId);
-          return 'held';
-        }
+    await this.pendingJobs.get(runId)?.admission;
+    await this.refreshAccounts();
+    const accounts = this.accountStore ?? defaultAgentAccountStore();
+    const [endpointHolds, { defaultRunner }] = await Promise.all([loadApiKeyHolds(accounts), loadConfig(this.repoRoot)]);
+    // The run may have started or been cancelled while reading account state.
+    if (!this.queue.includes(runId)) return 'not-queued';
+    const run = this.store.getRun(runId);
+    if (run) {
+      const holds = this.semaphore.accountHolds();
+      const route = this.managerRoute(run, holds, accounts, this.semaphore.accountLoad(), endpointHolds);
+      if (route.kind !== 'move' && blocksStartNow(this.queueAccountWait(
+        run, holds, accounts, defaultRunner, endpointHolds, route.kind === 'wait' ? route.reason : undefined,
+      ))) {
+        this.startNowRequested.delete(runId);
+        return 'held';
       }
     }
     this.startNowRequested.add(runId);
@@ -6389,28 +6447,43 @@ export class RunManager {
       && selectProfile(this.accountStore, { provider: runner, repoRoot: this.repoRoot, profileId }).apiKeyAccount === true;
   }
 
+  private bindApiKeySelection(runner: RunnerId, profileId: string | undefined) {
+    if (profileId === DEFAULT_AGENT_ACCOUNT_ID) return undefined;
+    const accounts = readCurrentAgentAccountsSync();
+    return accounts && selectedApiKeyBinding(accounts, this.repoRoot, runner, profileId);
+  }
+
   /** Switch the queued job or hand the live run over after its current owner releases the tree. */
   switchAgent(runId: string, input: SwitchRunAgentInput & AgentHandoff, defaultRunner?: RunnerId): { summary: string } | { error: string } {
     const run = this.store.getRun(runId);
     if (!run) return { error: 'task not found' };
+    if (input.agentProfileAddedAt === undefined && input.agentProfileIncarnation === undefined) {
+      const binding = this.bindApiKeySelection(input.runner, input.agentProfile);
+      if (binding) input = { ...input, ...binding };
+    }
     const state = this.active.get(runId);
     const preparingContinue = state && this.openingContinuations.has(runId)
       && run.worktreeLifecycle?.phase === 'setup' && !run.worktreeLifecycle.needsAttention;
     if (!preparingContinue && this.lifecycle.isBlocked(runId)) return { error: 'Resolve the worktree lifecycle operation first' };
     const modelsLocked = agentModelsLocked(this.repoRoot);
     if (modelsLocked && (input.model || input.reasoningEffort)) return { error: AGENT_MODELS_LOCKED_ERROR };
-    if (input.model && !this.apiKeyRunAccount(input.runner, input.agentProfile) && modelConflictsWithRunner(input.model, input.runner)) return { error: `model '${input.model}' is not a ${input.runner} model` };
+    if (input.model && input.agentProfileIncarnation === undefined
+      && !this.apiKeyRunAccount(input.runner, input.agentProfile) && modelConflictsWithRunner(input.model, input.runner)) {
+      return { error: `model '${input.model}' is not a ${input.runner} model` };
+    }
     if (input.reasoningEffort && !runnerSupportsReasoningEffort(input.runner)) return { error: REASONING_EFFORT_UNSUPPORTED_ERROR };
     const refusal = run.enforceReadOnly ? undefined : readOnlyWorkflowRefusal(run.workflowDef, input.runner);
     if (refusal) return { error: refusal };
     if (state?.switchingAgent || this.cancelledStarting.has(runId)) return { error: 'the task is already stopping' };
     const current = taskAgentSelection(run, defaultRunner);
     const keepsRunner = current.runner === input.runner && !modelsLocked;
+    const sameAccount = current.runner === input.runner && current.agentProfile === input.agentProfile;
     const selection = {
       runner: input.runner,
       agentProfile: input.agentProfile,
-      agentProfileAddedAt: input.agentProfileAddedAt ?? (current.runner === input.runner && current.agentProfile === input.agentProfile
-        ? current.agentProfileAddedAt : undefined),
+      agentProfileAddedAt: input.agentProfileAddedAt ?? (sameAccount ? current.agentProfileAddedAt : undefined),
+      agentProfileIncarnation: input.agentProfileIncarnation ?? (input.agentProfileAddedAt === undefined && sameAccount
+        ? current.agentProfileIncarnation : undefined),
       model: input.model === undefined ? (keepsRunner ? current.model : undefined) : input.model || undefined,
       reasoningEffort: input.reasoningEffort ?? (keepsRunner && input.model === undefined ? current.reasoningEffort : undefined),
     };
@@ -6458,7 +6531,7 @@ export class RunManager {
       }
       const requeue = Boolean(savedWorkflow || state && checkpoint && (checkpoint.type === 'agent' || checkRepair?.checkId === checkpoint.id));
       const workflowSelection = workflowAgentSwitch(run, current.runner, {
-        ...input, agentProfileAddedAt: selection.agentProfileAddedAt,
+        ...input, agentProfileAddedAt: selection.agentProfileAddedAt, agentProfileIncarnation: selection.agentProfileIncarnation,
       }, defaultRunner ?? 'claude', !modelsLocked);
       this.clearAutoResume(runId);
       this.store.updateRun(runId, {
@@ -6562,6 +6635,14 @@ export class RunManager {
     }
     const run = this.store.getRun(runId);
     const agentSwitch = internal.agentSwitch;
+    if (run && opts.agentProfileAddedAt === undefined && opts.agentProfileIncarnation === undefined) {
+      const currentRunner = run.runner ?? 'claude';
+      const targetRunner = opts.runner ?? currentRunner;
+      if (opts.agentProfile !== undefined || targetRunner !== currentRunner || (opts.freshContext && run.agentProfile === undefined)) {
+        const binding = this.bindApiKeySelection(targetRunner, opts.agentProfile);
+        if (binding) opts = { ...opts, ...binding };
+      }
+    }
     if (!agentSwitch && (this.active.has(runId) || this.starting.has(runId))) {
       // The record already reads settled, but the turn-end autosave is still unwinding: take the
       // Continue now and start it from `dropActive`, the way Finish does (telemetry 77117b95).
@@ -6582,7 +6663,8 @@ export class RunManager {
         && (unwinding.cancelled ? run.status === 'cancelled' : unwinding.turnSettled === true);
       if (!settledTurn) return { ok: false, error: 'run is still active' };
       const runner = opts.runner ?? run.runner ?? 'claude';
-      if (opts.model && !this.apiKeyRunAccount(runner, opts.agentProfile ?? recordedProfileFor(run, runner)) && modelConflictsWithRunner(opts.model, runner)) {
+      if (opts.model && opts.agentProfileIncarnation === undefined
+        && !this.apiKeyRunAccount(runner, opts.agentProfile ?? recordedProfileFor(run, runner)) && modelConflictsWithRunner(opts.model, runner)) {
         return { ok: false, error: `model '${opts.model}' is not a ${runner} model` };
       }
       unwinding.continueOnDrop = { opts, deferForCapacity, ...(unwinding.cancelled ? { afterCancel: true } : {}) };
@@ -6622,9 +6704,13 @@ export class RunManager {
     // under the account the user switched away from.
     const targetAccount = opts.agentProfile
       ?? (targetRunner === (run.runner ?? 'claude') ? run.agentProfile : undefined);
-    const replacedAccount = targetRunner === (run.runner ?? 'claude') && targetAccount === run.agentProfile
-      && opts.agentProfileAddedAt !== undefined && run.agentProfileAddedAt !== undefined
-      && opts.agentProfileAddedAt !== run.agentProfileAddedAt;
+    const sameAccount = targetRunner === (run.runner ?? 'claude') && targetAccount === run.agentProfile;
+    const bindingSupplied = opts.agentProfileIncarnation !== undefined || opts.agentProfileAddedAt !== undefined;
+    const replacedAccount = sameAccount && bindingSupplied && (
+      opts.agentProfileIncarnation !== run.agentProfileIncarnation
+      || (opts.agentProfileIncarnation === undefined && run.agentProfileAddedAt !== undefined
+        && opts.agentProfileAddedAt !== run.agentProfileAddedAt)
+    );
     const accountSwitched = targetAccount !== undefined && (targetAccount !== sessionAccount || replacedAccount);
     const resume = !agentSwitch && !opts.freshContext && Boolean(sessionStep?.sessionId) && sessionBackend === targetRunner && !accountSwitched;
     // An agent switch replays the queued Continue it replaces, its fresh intent included. Once a
@@ -6647,7 +6733,8 @@ export class RunManager {
       // this continuation will actually use (`opts.runner ?? record.runner ?? 'claude'` — the
       // same resolution `runContinuation` reads off the record). A model that is recognizably
       // another runner's preset would corrupt the run; free-form/custom ids pass untouched.
-      if (opts.model && !this.apiKeyRunAccount(targetRunner, targetAccount ?? (resume ? sessionAccount : undefined)) && modelConflictsWithRunner(opts.model, targetRunner)) {
+      if (opts.model && opts.agentProfileIncarnation === undefined
+        && !this.apiKeyRunAccount(targetRunner, targetAccount ?? (resume ? sessionAccount : undefined)) && modelConflictsWithRunner(opts.model, targetRunner)) {
         return { ok: false, error: `model '${opts.model}' is not a ${targetRunner} model` };
       }
       // A runner switch that carries NO explicit model must not leave the previous backend's pin
@@ -6689,12 +6776,12 @@ export class RunManager {
         ...(opts.agentProfile !== undefined
           ? {
             agentProfile: opts.agentProfile,
-            agentProfileAddedAt: opts.agentProfileAddedAt ?? (!runnerChanged && opts.agentProfile === run.agentProfile
-              ? run.agentProfileAddedAt : undefined),
-            requireAgentProfile: !runnerChanged && opts.agentProfile === run.agentProfile ? run.requireAgentProfile : undefined,
+            agentProfileAddedAt: bindingSupplied ? opts.agentProfileAddedAt : sameAccount ? run.agentProfileAddedAt : undefined,
+            agentProfileIncarnation: bindingSupplied ? opts.agentProfileIncarnation : sameAccount ? run.agentProfileIncarnation : undefined,
+            requireAgentProfile: sameAccount ? run.requireAgentProfile : undefined,
           }
           : inheritedAccountIsForeign
-            ? { agentProfile: undefined, agentProfileAddedAt: undefined, requireAgentProfile: undefined }
+            ? { agentProfile: undefined, agentProfileAddedAt: undefined, agentProfileIncarnation: undefined, requireAgentProfile: undefined }
             : {}),
       });
     }
@@ -8275,7 +8362,10 @@ export class RunManager {
         usageLimitResume: interrupted,
         savedTools,
         portableContext: resumeSessionId ? undefined : freshContinuationContext(repairRun, events, this.attachmentsDir(runId)),
-        workflowAgent: { agentProfile: repairRun.agentProfile, agentProfileAddedAt: repairRun.agentProfileAddedAt, replaced: true },
+        workflowAgent: {
+          agentProfile: repairRun.agentProfile, agentProfileAddedAt: repairRun.agentProfileAddedAt,
+          agentProfileIncarnation: repairRun.agentProfileIncarnation, replaced: true,
+        },
       });
       if (state.cancelled || state.askPark === 'waiting' || this.idleParks(runId, state)) return null;
       const idleFailed = await this.idleClosedFails(runId, state);

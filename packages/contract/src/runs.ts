@@ -22,6 +22,7 @@ const workflowAgentBaseSchema = z.object({
   runner: runnerSchema,
   agentProfile: z.string().optional(),
   agentProfileAddedAt: z.string().optional(),
+  agentProfileIncarnation: z.uuid().optional(),
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
 });
@@ -29,6 +30,7 @@ const workflowAgentOverrideSchema = z.object({
   runner: runnerSchema,
   agentProfile: z.string(),
   agentProfileAddedAt: z.string().optional(),
+  agentProfileIncarnation: z.uuid().optional(),
   // Omission keeps the original step selection. Null uses the new runner's default.
   model: z.string().nullable().optional(),
   reasoningEffort: z.string().nullable().optional(),
@@ -283,6 +285,8 @@ export const runRecordSchema = z.object({
   agentProfile: z.string().optional(),
   /** Creation timestamp of the explicitly selected or admitted registry account. */
   agentProfileAddedAt: z.string().optional(),
+  /** Registry enrollment of a managed API-key account. */
+  agentProfileIncarnation: z.uuid().optional(),
   /** Older startup fallback records only bound the account ID. */
   requireAgentProfile: z.literal(true).optional(),
   /** Task tags: id plus a display snapshot (spec 2026-11-23-task-tags D4). Omitted, never `[]`,
