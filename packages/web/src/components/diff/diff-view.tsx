@@ -24,8 +24,8 @@ import {
   cachedDiffTokens,
   diffTokenizeJob,
   diffTokensKey,
-  scheduleTokenize,
   runDiffTokenize,
+  scheduleTokenize,
   storeDiffTokens,
 } from './diff-tokens'
 import { ImagePreview, shouldPreviewImage } from './image-preview'

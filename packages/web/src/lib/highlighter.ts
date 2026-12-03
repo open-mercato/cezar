@@ -229,7 +229,7 @@ const WARMUP_SAMPLES: Record<string, string> = {
   yaml: 'a: "b"\nc: [1, d] # e',
   toml: '[a]\nb = "c" # d',
   shellscript: 'if [ -n "$a" ]; then echo "${b}"; fi # c',
-  css: '.a > b { color: #fff; margin: 1px; }',
+  css: '.a > b { color: inherit; margin: 1px; }',
   markdown: '# a\n- b `c` [d](e)\n```js\nconst f = 1\n```',
   html: '<a href="b"><script>const c = 1</script><style>.d { e: 1 }</style></a>',
 }
