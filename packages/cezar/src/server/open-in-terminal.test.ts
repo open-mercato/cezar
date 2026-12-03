@@ -168,6 +168,8 @@ describe('openInTerminal env (spec 2026-07-29-agent-profiles)', () => {
     vi.stubEnv('WSLENV', 'CEZAR_ENDPOINT_API_KEY/u');
     vi.stubEnv('BASH_ENV', '/fixture/shell-startup');
     vi.stubEnv('LD_PRELOAD', '/fixture/loader.so');
+    vi.stubEnv('EDITOR', 'fixture-editor');
+    vi.stubEnv('OPENROUTER_BASE_URL', 'https://fixture.invalid');
     spawnMock.mockReturnValue({ once: vi.fn(), unref: vi.fn() });
 
     try {
@@ -179,6 +181,8 @@ describe('openInTerminal env (spec 2026-07-29-agent-profiles)', () => {
       expect(env).toMatchObject({
         PATH: '/fixture/bin:/mnt/c/Windows/System32',
         WSL_INTEROP: '/run/WSL/fixture_interop',
+        EDITOR: 'fixture-editor',
+        OPENROUTER_BASE_URL: 'https://fixture.invalid',
       });
       for (const name of ['WSLENV', 'BASH_ENV', 'LD_PRELOAD']) expect(env).not.toHaveProperty(name);
     } finally {

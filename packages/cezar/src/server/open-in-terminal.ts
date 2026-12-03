@@ -110,30 +110,22 @@ function windowsRoot(): string {
   return 'C:\\Windows';
 }
 
-/** Desktop/session data and the legacy unmanaged provider variables a direct CLI handoff uses.
- * The launcher gets no shell startup, loader, interpreter option, or WSL forwarding variables. */
-const TERMINAL_ENV_NAMES = new Set([
-  'HOME', 'USER', 'LOGNAME', 'USERPROFILE', 'USERNAME', 'USERDOMAIN', 'HOMEDRIVE', 'HOMEPATH',
-  'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432',
-  'TEMP', 'TMP', 'TMPDIR', 'TZ', 'LANG', 'LANGUAGE',
-  'TERM', 'COLORTERM', 'TERMINFO', 'TERMINFO_DIRS',
-  'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS',
-  'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS', 'XDG_DATA_HOME', 'XDG_DATA_DIRS',
-  'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE',
-  'SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
-  'WSL_INTEROP', 'WSL_DISTRO_NAME',
-  'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL',
+/** Environment variables that can change how the launcher executes the command. */
+const TERMINAL_STARTUP_ENV = new Set([
+  'BASH_ENV', 'ENV', 'NODE_OPTIONS', 'LD_PRELOAD', 'LD_AUDIT', 'DYLD_INSERT_LIBRARIES',
+  'WSLENV', 'CEZAR_TERMINAL_HANDOFF_COMMAND', 'PATH',
 ]);
+const WINDOWS_LAUNCHER_ENV = new Set(['SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'NODEFAULTCURRENTDIRECTORYINEXEPATH']);
 
 function terminalLauncherEnv(platform: NodeJS.Platform): Record<string, string> {
   const source = stripInheritedEndpointEnv();
-  const env = Object.fromEntries(Object.entries(source).filter(([name]) =>
-    TERMINAL_ENV_NAMES.has(name.toUpperCase()) || /^LC_[A-Z_]+$/.test(name),
-  ));
+  const windows = platform === 'win32';
+  const env = Object.fromEntries(Object.entries(source).filter(([name]) => {
+    const upper = name.toUpperCase();
+    return !TERMINAL_STARTUP_ENV.has(upper) && !(windows && WINDOWS_LAUNCHER_ENV.has(upper));
+  }));
   // Keep the host's absolute install directories in order, including WSL's Windows mount
   // entries. Empty/relative entries would let the cockpit's checkout select an executable.
-  const windows = platform === 'win32';
   const path = windows
     ? source.PATH ?? Object.entries(source).find(([name]) => name.toUpperCase() === 'PATH')?.[1]
     : source.PATH;
