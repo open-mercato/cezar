@@ -13,9 +13,10 @@ import {
   referenceProjectOf,
   UNKNOWN_PROJECT,
   type InlineReference,
-  type ManagerOrigin,
   type ManagerReferenceProject,
-} from '@/lib/managers'
+} from '@/components/chat/chat-message-parser'
+import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
+import type { ManagerOrigin } from '@/lib/managers'
 import { runTitle } from '@/lib/task-groups'
 import { taskReferences, type TaskReferenceInput } from '@/lib/tasks-table'
 import { cn } from '@/lib/utils'
@@ -108,7 +109,7 @@ function InlinePieces({ pieces, origin, tight = false }: { pieces: readonly Inli
 }
 
 /** The chat's connected projects, for card text a row draws outside the reply's own markdown. */
-export const ManagerProjectsContext = createContext<readonly ManagerReferenceProject[]>([])
+export { ManagerProjectsContext }
 
 /** The projects a question's markers resolve against: the chat's connected ones, else every
  *  registered project, so a task's card or a goal's reply line paints the same chips. */
@@ -125,9 +126,10 @@ function useReferenceProjects(): { projects: readonly ManagerReferenceProject[];
 /** One plain text with chips (a proposal's reason, a question's line), its own status lookup included.
  *  Without `origin` (a task's question) a task chip opens the thread with no manager to return to. */
 export function ManagerReferenceText({ text, origin }: { text: string; origin?: ManagerOrigin | undefined }) {
-  // Outside a manager's chat, a text with no marker has nothing to paint.
+  const chatOrigin = useContext(ChatOriginContext)
+  // Outside a chat, a text with no marker has nothing to paint.
   if (useContext(ManagerProjectsContext).length === 0 && !hasReferenceMarker(text)) return text
-  return <ReferenceText text={text} origin={origin} />
+  return <ReferenceText text={text} origin={origin ?? chatOrigin} />
 }
 
 function ReferenceText({ text, origin }: { text: string; origin?: ManagerOrigin | undefined }) {
@@ -151,8 +153,9 @@ function askTexts(ask: Pick<ManagerAsk, 'questions'>): string[] {
 
 /** A question card, a manager's or a task's, paints PR, issue and task references as the chat's chips. */
 export function ManagerAskText({ ask, origin, children }: { ask: Pick<ManagerAsk, 'questions'>; origin?: ManagerOrigin | undefined; children: ReactNode }) {
+  const chatOrigin = useContext(ChatOriginContext)
   if (useContext(ManagerProjectsContext).length === 0 && !askTexts(ask).some(hasReferenceMarker)) return children
-  return <AskReferences ask={ask} origin={origin}>{children}</AskReferences>
+  return <AskReferences ask={ask} origin={origin ?? chatOrigin}>{children}</AskReferences>
 }
 
 function AskReferences({ ask, origin, children }: { ask: Pick<ManagerAsk, 'questions'>; origin?: ManagerOrigin | undefined; children: ReactNode }) {

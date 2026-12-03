@@ -7,6 +7,7 @@ import { ApiError } from '@/api/client'
 import { goalQueryKeys } from '@/api/goals'
 import { managerKeys, sendManagerMessage } from '@/api/managers'
 import { useProjects } from '@/api/queries'
+import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
 import { CenteredState } from '@/components/centered-state'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
@@ -21,6 +22,7 @@ import { cn } from '@/lib/utils'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
 import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
+import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import type { AttachmentEntry, ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -161,7 +163,7 @@ function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, s
               const { ask: _ask, ...said } = decision
               return (
                 <div key={message.id} className="flex flex-col gap-2">
-                  {said.text.trim() ? <ManagerMessageRow message={said} origin={origin} onDecide={decide} /> : null}
+                  {said.text.trim() || said.commands.length || said.stackedAsks?.length ? <ManagerMessageRow message={said} origin={origin} onDecide={decide} /> : null}
                   {decision.id === inReplyBox ? <span id={`decision-${decision.id}`} hidden /> : <AskedLine decision={decision} held={held} />}
                 </div>
               )
@@ -170,7 +172,10 @@ function GoalChat({ manager, goal, messages, decisions, merges, decide, tasks, s
             return <AskedLine key={message.id} decision={decision} held={held} />
           }
           if (isMergeDecision(message)) return <MergeLine key={message.id} decision={message} task={taskOfMerge(tasks, message)} settingsHref={settingsHref} />
-          return <ManagerMessageRow key={message.id} message={message} origin={origin} onDecide={decide} />
+          // An unanswered question removed from the stack is already superseded. Its old
+          // stream row must never reopen it with the workspace manager's delivery callback.
+          const superseded = message.kind === 'assistant' && !!message.ask && message.askAnswer === undefined && !message.askClosed
+          return <ManagerMessageRow key={message.id} message={message} origin={origin} onDecide={decide} superseded={superseded} />
         })}
       </div>
     </section>
@@ -232,8 +237,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const phone = useNewViewPhone()
   const queryClient = useQueryClient()
   const projectsQuery = useProjects()
+  const origin = useMemo(() => ({ id: manager.id, name: manager.name }), [manager.id, manager.name])
   const detail = useGoalDetail(manager.id, goalId)
   const goal = detail.data?.goal
+  const connected = useChatProjects(goal?.projects?.length ? goal.projects : manager.connectedProjectIds)
   const rawTasks = useMemo(() => detail.data?.tasks ?? [], [detail.data])
   // One source for the rail, the full list and the header's "N left" (`useGoalTasks`).
   const taskView = useGoalTasks(rawTasks)
@@ -256,6 +263,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const openTask = taskProject && taskRun ? { projectId: taskProject, view: taskViewParam === 'changes' ? 'changes' as const : undefined } : null
   const scope = useMemo(() => ({ workspaceId: manager.id, goalId }), [manager.id, goalId])
   const { decisions, merges, withdrawn } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId)
+  const prTitles = usePrTitles([...goalMessages, ...merges])
   const answered = useAnswered(decisions, goalId, withdrawn)
   const answerSplit = useGoalSplitAnswer(manager.id, goalId)
   const decide = useGoalDecide(manager.id, goalId)
@@ -602,6 +610,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       slot="new-view-goal-page"
       fill
     >
+      <ChatOriginContext.Provider value={origin}>
+      <ManagerProjectsContext.Provider value={connected}>
+      <PrTitlesContext.Provider value={prTitles}>
       <GoalScopeContext.Provider value={scope}>
       <GoalPrStatusesContext.Provider value={taskView.prStatuses}>
       {/* The rail's PR chips read conflicts and the status card from here, as the tasks list's do. */}
@@ -697,6 +708,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </ReferenceStatusProvider>
       </GoalPrStatusesContext.Provider>
       </GoalScopeContext.Provider>
+      </PrTitlesContext.Provider>
+      </ManagerProjectsContext.Provider>
+      </ChatOriginContext.Provider>
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
         <DialogContent data-slot="goal-rename-dialog" className="max-w-md">
           <DialogHeader>

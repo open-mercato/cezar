@@ -74,9 +74,10 @@ describe('ManagerMessageRow', () => {
     expect(screen.getByRole('button', { name: /Post all 5/ })).toBeTruthy()
   })
 
-  it('puts the user in a bubble, verbatim', () => {
-    renderMessage(userMessage(1, '**not markdown**'))
-    expect(screen.getByText('**not markdown**')).toBeTruthy()
+  it('renders Markdown inside the user bubble', () => {
+    renderMessage(userMessage(1, '**formatted text**'))
+    const text = document.querySelector('[data-slot="manager-user-bubble"] [data-streamdown="strong"]')
+    expect(text?.textContent).toBe('formatted text')
   })
 
   it('renders a session card with live status and stats, leading into the task with the way home', async () => {
