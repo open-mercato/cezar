@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { disclaimedCommand } from './disclaim-spawn.ts';
-import { shimScript, shimTarget, spawnableCommand } from './windows-shim.ts';
+import { npmArgvCommand, shimScript, shimTarget, spawnableCommand } from './windows-shim.ts';
 
 // Verbatim shapes of what `npm i -g` (cmd-shim) and pnpm write on Windows.
 const NPM_SHIM = [
@@ -54,6 +54,20 @@ describe('spawnableCommand (telemetry a330744e)', () => {
     const { shim, script } = npmInstall();
     expect(spawnableCommand(shim, ['login', 'status'], { platform: 'win32', nodePath: 'NODE' }))
       .toEqual(['NODE', [script, 'login', 'status']]);
+  });
+
+  it('runs stock Windows npm with literal update paths and arguments', () => {
+    const script = join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    const node = join(dir, 'node.exe');
+    mkdirSync(join(script, '..'), { recursive: true });
+    writeFileSync(script, '');
+    writeFileSync(node, '');
+    writeFileSync(join(dir, 'npm.cmd'), '@ECHO off\r\n"%NODE_EXE%" "%NPM_CLI_JS%" %*\r\n');
+    const args = ['install', '--prefix', join(dir, 'data & cache'), join(dir, 'artifact % release.tgz')];
+    const options = { platform: 'win32' as const, env: { Path: dir }, nodePath: 'CURRENT_NODE' };
+    expect(npmArgvCommand(args, options)).toEqual([node, [script, ...args]]);
+    writeFileSync(join(dir, 'npm.exe'), '');
+    expect(npmArgvCommand(args, options)).toEqual(['npm', args]);
   });
 
   it('prefers the node.exe the shim ships beside it', () => {

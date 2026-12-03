@@ -199,10 +199,12 @@ export class CredentialPublication {
   #managed: readonly string[] = [];
   #values: readonly string[];
   #registeredAmbient = false;
+  #ambientEnabled: (() => boolean) | undefined;
 
-  constructor(hostValues: readonly string[] = [], private readonly ambientEnabled?: () => boolean) {
+  constructor(hostValues: readonly string[] = [], ambientEnabled?: () => boolean) {
     this.#ambient = [...new Set(hostValues.filter(Boolean))];
     this.#values = this.#ambient;
+    this.#ambientEnabled = ambientEnabled;
   }
 
   get hasManagedCredentials(): boolean {
@@ -210,11 +212,11 @@ export class CredentialPublication {
   }
 
   get hasRegisteredCredentials(): boolean {
-    return this.hasManagedCredentials || (this.#registeredAmbient && this.ambientEnabled?.() !== false);
+    return this.hasManagedCredentials || (this.#registeredAmbient && this.#ambientEnabled?.() !== false);
   }
 
   private get values(): readonly string[] {
-    return this.ambientEnabled?.() === false ? this.#managed : this.#values;
+    return this.#ambientEnabled?.() === false ? this.#managed : this.#values;
   }
 
   register(values: readonly string[]): void {
@@ -234,7 +236,7 @@ export class CredentialPublication {
 
   *spans(text: string, coveredPrefix = 0): Generator<Span> {
     const decoded = decodeJsonEscapes(text);
-    for (const span of secretRedactionSpans(text, this.values, coveredPrefix, decoded, this.ambientEnabled?.() !== false)) {
+    for (const span of secretRedactionSpans(text, this.values, coveredPrefix, decoded, this.#ambientEnabled?.() !== false)) {
       // Producers and sinks can share the context. Leave an existing mask
       // intact when a short credential is a substring of its spelling.
       if ((coveredPrefix && span.start === 0) || !withinMask(text, span)) yield span;

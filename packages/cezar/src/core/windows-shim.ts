@@ -98,15 +98,41 @@ export function shimScript(shimPath: string): string | null {
  * so an npm-installed `%APPDATA%\\npm\\codex.cmd` was ENOENT (#1948). A native binary on PATH is left to
  * libuv; null when nothing is found, so the spawn fails with its own error.
  */
+function windowsPathDirectories(env: NodeJS.ProcessEnv): string[] {
+  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path');
+  return (pathKey ? env[pathKey] : undefined)?.split(';').map((dir) => dir.replace(/^"|"$/g, '')).filter(Boolean) ?? [];
+}
+
 function resolveBareShim(program: string, env: NodeJS.ProcessEnv): string | null {
   if (/[\\/]/.test(program) || extname(program) !== '') return null;
-  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path');
-  const dirs = (pathKey ? env[pathKey] : undefined)?.split(';').map((dir) => dir.replace(/^"|"$/g, '')).filter(Boolean) ?? [];
-  for (const dir of dirs) {
+  for (const dir of windowsPathDirectories(env)) {
     if ([...NATIVE_EXTENSIONS].some((ext) => existsSync(join(dir, program + ext)))) return null;
     for (const ext of ['.cmd', '.bat', '.ps1']) if (existsSync(join(dir, program + ext))) return join(dir, program + ext);
   }
   return null;
+}
+
+/** Stock npm.cmd computes its script in the batch file. Resolve its installed CLI directly. */
+export function npmArgvCommand(args: readonly string[], opts: ShimOptions = {}): [string, string[]] {
+  const command = spawnableCommand('npm', args, opts);
+  if ((opts.platform ?? process.platform) !== 'win32') return command;
+  const unresolvedShim = SHIM_EXTENSIONS.has(extname(command[0]).toLowerCase());
+  if (command[0] !== 'npm' && !unresolvedShim) return command;
+  const node = opts.nodePath ?? process.execPath;
+  const directories = new Set([
+    ...(unresolvedShim ? [dirname(command[0])] : windowsPathDirectories(opts.env ?? process.env)),
+    dirname(node),
+  ]);
+  for (const directory of directories) {
+    if (!isAbsolute(directory)) continue;
+    if ([...NATIVE_EXTENSIONS].some((ext) => existsSync(join(directory, `npm${ext}`)))) return command;
+    if (!existsSync(join(directory, 'npm.cmd'))) continue;
+    const script = join(directory, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    if (!existsSync(script)) continue;
+    const bundledNode = join(directory, 'node.exe');
+    return [existsSync(bundledNode) ? bundledNode : node, [script, ...args]];
+  }
+  return command;
 }
 
 /**

@@ -13,6 +13,7 @@
  */
 
 import { spawn } from '../core/process-launch.ts';
+import { npmArgvCommand } from '../core/windows-shim.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -206,18 +207,15 @@ export function npmFallbackCache(env: NodeJS.ProcessEnv = process.env): string {
 
 /**
  * Run npm the way the repo's scripts do: through `npm_execpath` under the current node when we
- * were started by npm, else the `npm` on PATH (`npm.cmd` via a shell on Windows). Output is
+ * were started by npm, else the `npm` on PATH or its installed CLI on Windows. Output is
  * streamed line by line to `onLog` so the cockpit can show progress.
  */
 export function runNpm(args: string[], cwd: string, onLog?: (line: string) => void): Promise<void> {
   const npmExecpath = process.env.npm_execpath;
-  const viaNode = npmExecpath !== undefined && npmExecpath !== '';
-  const file = viaNode ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const full = npmExecpath ? [npmExecpath, ...args] : args;
+  const [file, full]: [string, string[]] = npmExecpath ? [process.execPath, [npmExecpath, ...args]] : npmArgvCommand(args);
   return new Promise((resolvePromise, reject) => {
     const child = spawn(file, full, {
       cwd,
-      shell: !viaNode && process.platform === 'win32',
       env: { ...process.env, NO_UPDATE_NOTIFIER: '1', npm_config_update_notifier: 'false' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
