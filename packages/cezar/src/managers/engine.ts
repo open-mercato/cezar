@@ -65,7 +65,7 @@ import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { agentModelsLocked } from '../core/agent-model-policy.ts';
-import { askMarkerAttempted, askVisibleText, describeAskIssues, parseAskCloseMarkers, parseAskMarkerResult, stripAskCloseMarkers, stripAskMarker, type AskCloseMarker } from '../core/ask.ts';
+import { askVisibleText, describeAskIssues, parseAskCloseMarkers, splitAskMarkers, stripAskCloseMarkers, type AskCloseMarker } from '../core/ask.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
 import { chooseTaskAgent, type AccountOption, type RoleRouting, type TaskAgentChoice } from './task-agent-choice.ts';
@@ -624,6 +624,8 @@ interface Judged {
   important: boolean;
   headline?: string;
   ask?: ManagerAsk;
+  /** Further cards the same reply stacked after `ask`: each is published as its own message. */
+  moreAsks: ManagerAsk[];
   /** `CEZ:ASK-CLOSE` lines, stripped from `text` (Questions inbox spec). */
   closes: AskCloseMarker[];
   /** Why a `CEZ:ASK` line became no card: the agent hears it on its next turn. */
@@ -634,19 +636,22 @@ function judged(raw: string): Judged {
   const closes = parseAskCloseMarkers(raw);
   // Before the ask parse: a close line after `CEZ:ASK` would end up in its JSON.
   const plain = closes.length > 0 ? stripAskCloseMarkers(raw) : raw;
-  const parsed = parseAskMarkerResult(plain);
-  const ask = parsed.kind === 'valid' ? parsed.request : undefined;
-  // Unparseable is only a refused card when the agent began one: "CEZ:ASK" in prose is not an ask.
-  const askRefused = askMarkerAttempted(plain) ? describeAskIssues(parsed) : undefined;
-  // A refused card reads as prose, never as its JSON.
-  const body = stripAskMarker(plain);
+  // Every stacked card, not just the last (PR 5700); a refused card reads as prose, never as its JSON.
+  const { text: body, results } = splitAskMarkers(plain);
+  const asks = results.flatMap((result) => (result.kind === 'valid' ? [result.request] : []));
+  const refused = results.flatMap((result) => {
+    const issues = describeAskIssues(result);
+    return issues ? [issues] : [];
+  });
+  const askRefused = refused.length > 0 ? refused.join(' | ') : undefined;
   const match = IMPORTANT_LINE.exec(body);
   const headline = (match?.[1] ?? '').trim().slice(0, HEADLINE_LIMIT);
   return {
     text: (match ? body.replace(IMPORTANT_LINE, '') : body).trim(),
     important: match !== null,
     ...(headline ? { headline } : {}),
-    ...(ask ? { ask } : {}),
+    ...(asks[0] ? { ask: asks[0] } : {}),
+    moreAsks: asks.slice(1),
     closes,
     ...(askRefused ? { askRefused } : {}),
   };
@@ -1952,8 +1957,13 @@ export class ManagerEngine {
       ...(authFailure ? { authFailure } : {}),
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
+    // Each further card the reply stacked is its own message, right below it (PR 5700).
+    const extras = judgement.moreAsks.map((ask) => publishTurnMessage({
+      ...base, id: randomUUID(), seq: nextSeq(), at: this.iso(), text: '', ask, streaming: false, commands: [],
+    }, true));
     if (!goalId) {
       this.settleAsks(id, final, judgement.closes);
+      for (const extra of extras) this.settleAsks(id, extra, []);
       if (judgement.askRefused && !turn.stopped) this.addNote(id, askRefusedNote(judgement.askRefused));
       if (resetAt) {
         this.armResume(id, resetAt, base.id, chat);
@@ -2280,9 +2290,17 @@ export class ManagerEngine {
    * the task's preview rides along unless the manager wrote its own.
    */
   private async withRelayedPreview(id: string, judgement: Judged): Promise<Judged> {
-    const ask = judgement.ask;
+    if (!judgement.ask) return judgement;
+    return {
+      ...judgement,
+      ask: await this.relayedPreview(id, judgement.ask),
+      moreAsks: await Promise.all(judgement.moreAsks.map((ask) => this.relayedPreview(id, ask))),
+    };
+  }
+
+  private async relayedPreview(id: string, ask: ManagerAsk): Promise<ManagerAsk> {
     const manager = this.deps.store.get(id);
-    if (!ask || ask.preview || !manager) return judgement;
+    if (ask.preview || !manager) return ask;
     for (const ref of ask.about ?? []) {
       if (!('task' in ref) || !ref.ask) continue;
       const [projectId, runId] = ref.task.split('/');
@@ -2290,9 +2308,9 @@ export class ManagerEngine {
       const run = source?.runs().find((candidate) => candidate.id === runId);
       const record = run?.asks?.find((candidate) => !candidate.closed && (candidate.requestId === ref.ask || candidate.cardId === ref.ask));
       const preview = run && record ? taskAskPreview(projectId!, run, record) : undefined;
-      if (preview) return { ...judgement, ask: { ...ask, preview } };
+      if (preview) return { ...ask, preview };
     }
-    return judgement;
+    return ask;
   }
 
   /** A turn's reply: its `CEZ:ASK-CLOSE` lines first, then a new card replaces the ones it re-asks. */
@@ -2732,6 +2750,14 @@ export class ManagerEngine {
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
     this.settleAsks(id, written, closes);
+    for (const ask of judgement.moreAsks) {
+      const extra = this.publish(id, {
+        id: randomUUID(), seq: store.nextSeq(id), at: this.iso(), kind: 'assistant', turn: 'watch', text: '', ask,
+        streaming: false, commands: [], ...agent,
+        ...(turn.sourceTasks ? { sourceTasks: turn.sourceTasks } : {}),
+      }, true);
+      this.settleAsks(id, extra, []);
+    }
     if (judgement.askRefused) this.addNote(id, askRefusedNote(judgement.askRefused));
     const body = alertBody(judgement);
     if (body) this.alert(id, written, body, judgement.important ? 'message' : 'question');
