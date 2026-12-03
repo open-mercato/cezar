@@ -1191,16 +1191,14 @@ describe('reduceThread — AskUser cards (#473)', () => {
     expect(msg?.text).toBe('Pick one.')
   })
 
-  // Review of #2616: the strip ran from the FIRST `CEZ:ASK` to the end, so a mid-sentence mention
-  // hid the prose after it, and a broken line in a stack vanished with the cards around it.
-  it('strips every stacked card line but keeps a prose mention and a broken line', () => {
+  it('strips stacked and broken card lines while keeping a prose mention', () => {
     const card = (id: string) => `CEZ:ASK ${JSON.stringify({ id, questions: ASK.questions })}`
     const raw = `As CEZ:ASK {"id":"x"} rules say, two cards follow.\n\n${card('a')}\nCEZ:ASK {broken\n${card('b')}`
     const msg = allItems([
       line(1, 'item.completed', { item: { kind: 'message', id: 'm1', role: 'assistant', text: raw } }),
       line(2, 'ask.requested', ASK),
     ]).find((i) => i.kind === 'message') as { text: string } | undefined
-    expect(msg?.text).toBe('As CEZ:ASK {"id":"x"} rules say, two cards follow.\n\nCEZ:ASK {broken')
+    expect(msg?.text).toBe('As CEZ:ASK {"id":"x"} rules say, two cards follow.')
   })
 
   it('suppresses a complete provisional marker during the active turn', () => {
@@ -1216,21 +1214,13 @@ describe('reduceThread — AskUser cards (#473)', () => {
     expect(msg?.text).toBe('Pick one.')
   })
 
-  // Regression (blank-question bug): a marker whose card never materialized —
-  // invalid payload, or the session died before turn-end emitted ask.requested —
-  // must stay visible. The card is the only other place the questions exist;
-  // stripping without it deletes the agent's question from the thread entirely.
-  it('keeps a CEZ:ASK marker visible when no ask card landed in the turn', () => {
-    const raw = 'Zanim pójdziemy dalej, trzy pytania:\n\nCEZ:ASK {"questions":[]}'
-    const msg = allItems([
-      line(1, 'item.completed', {
-        item: { kind: 'message', id: 'm1', role: 'assistant', text: raw },
-      }),
-    ]).find((i) => i.kind === 'message') as { text: string } | undefined
-    expect(msg?.text).toBe(raw)
+  it('hides a legacy v1 ask with no structured event and keeps adjacent prose and code', () => {
+    const raw = 'Before.\n\n```text\nCEZ:PR=2616\n```\n\nCEZ:ASK {"questions":[]}\nAfter.'
+    const msg = allItems([line(1, 'text', { text: raw })]).find((i) => i.kind === 'message')
+    expect(msg).toMatchObject({ text: 'Before.\n\n```text\nCEZ:PR=2616\n```\n\nAfter.' })
   })
 
-  it('restores a hard-invalid marker when the active turn settles without a card', () => {
+  it('keeps the raw marker hidden when the active turn settles without a card', () => {
     const raw = 'Pick one.\n\nCEZ:ASK {"questions":[]}'
     const events = [
       line(1, 'item.completed', {
@@ -1244,21 +1234,20 @@ describe('reduceThread — AskUser cards (#473)', () => {
       (item) => item.kind === 'message',
     ) as { text: string } | undefined
     expect(active?.text).toBe('Pick one.')
-    expect(settled?.text).toBe(raw)
+    expect(settled?.text).toBe('Pick one.')
   })
 
-  it("an ask card in ANOTHER turn does not license stripping this turn's marker", () => {
-    const raw = 'Second turn question:\n\nCEZ:ASK {"questions":[]}'
+  it('keeps a prior turn’s ask card when the current turn streams a partial directive', () => {
     const { turns } = reduceThread([
       line(1, 'text', { text: 'options' }),
       line(2, 'ask.requested', ASK),
       line(3, 'user-message', { text: 'Library: date-fns', imageCount: 0 }),
-      line(4, 'item.completed', {
-        item: { kind: 'message', id: 'm2', role: 'assistant', text: raw },
+      line(4, 'item.updated', {
+        item: { kind: 'message', id: 'm2', role: 'assistant', text: 'Second turn.\n\nCEZ:AS' },
       }),
-    ])
-    const msg = turns.at(-1)!.items.find((i) => i.kind === 'message') as { text: string } | undefined
-    expect(msg?.text).toBe(raw)
+    ], { activeTurn: true })
+    expect(turns[0]!.items).toContainEqual(expect.objectContaining({ kind: 'ask', id: ASK.requestId }))
+    expect(turns.at(-1)!.items.find((i) => i.kind === 'message')).toMatchObject({ text: 'Second turn.' })
   })
 })
 

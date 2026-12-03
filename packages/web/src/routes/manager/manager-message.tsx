@@ -302,7 +302,7 @@ function AssistantMessage({
       <CommandsRow commands={message.commands} />
       {message.streaming && message.text.trim() === '' ? <Thinking /> : null}
       <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
-        <ChatMessageBody text={message.text} commands={message.commands} />
+        <ChatMessageBody text={message.text} commands={message.commands} streaming={message.streaming === true} />
       </ClampedBody>
       {message.stackedAsks?.map((stacked, index) => (
         // Recovered by the server from an old reply's text: read-only, never a live form.

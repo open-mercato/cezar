@@ -1,5 +1,6 @@
 import type { QuestionPreview, RunEvent, RunStatus, Runner } from '@open-mercato/cezar-api-client'
 import { runItemKey } from '@/api/run-events'
+import { stripChatDirectives } from '@/components/chat/chat-protocol'
 import { isOutdatedBackendError } from '@/lib/agent-errors'
 import {
   runnerSchema,
@@ -145,9 +146,7 @@ export interface ThreadState {
 }
 
 export interface ThreadReduceOptions {
-  /** The current assistant turn still belongs to a running session. A complete
-   * trailing ask block is provisional protocol text until turn-end either
-   * emits its card or settles into the readable invalid-marker fallback. */
+  /** The current assistant turn can still be streaming a directive. */
   activeTurn?: boolean
   /** The run's runner, naming an outdated-CLI error raised before any `session.started`. */
   runner?: string
@@ -355,23 +354,11 @@ function stripAskCardLines(text: string): string {
     .join('\n\n')
 }
 
-/** The engine's turn-end markers (`CEZ:DONE`,`CEZ:MONITORING` from #490) plus the in-band
- *  task-reference marker lines (`CEZ:PR=` / `CEZ:ISSUE=` / `CEZ:TITLE=`, spec
- *  2026-07-18-task-ref-markers). v1 `text` lines arrive pre-stripped by the server; v2 message
- *  items carry the raw text, so display strips them here. Named `stripDoneMarker` for
- *  continuity — it now strips every protocol marker. Mirrors `stripTaskMarkers` in
- *  `src/runs/task-markers.ts`.
- *
- *  `stripAsk` gates the `CEZ:ASK` strip on the turn actually holding an ask card (#473): the
- *  card is the only other place the questions exist, so a marker whose card never materialized
- *  (invalid payload, or the session died before turn-end) must stay visible as raw text — the
- *  user can still read the question and answer via the composer. Hiding it would delete the
- *  question from the thread entirely. */
-function stripDoneMarker(text: string, stripAsk: boolean): string {
-  let trailing = text
+/** Normalize for replay deduplication using the same marker stripping as historical v1 text. */
+function textForLegacyMatch(text: string): string {
+  const trailing = stripAskCardLines(text
     .replace(/\s*CEZ:DONE\s*$/, '')
-    .replace(/\s*CEZ:MONITORING\s*$/, '')
-  if (stripAsk) trailing = stripAskCardLines(trailing)
+    .replace(/\s*CEZ:MONITORING\s*$/, ''))
   if (!trailing.includes('CEZ:')) return trailing
   return trailing
     .split('\n')
@@ -392,9 +379,7 @@ function stripDoneMarker(text: string, stripAsk: boolean): string {
  * which per-event stripping let through. A run that reassembles nothing is kept untouched.
  */
 function dropLegacyDeltaRuns(draft: DraftTurn): void {
-  // Marker-insensitive comparison (stripAsk: true): the v1 side may or may not carry the
-  // marker depending on server-side validation, so equality must ignore it either way.
-  const norm = (text: string) => stripDoneMarker(text, true).replace(/\s+/g, '')
+  const norm = (text: string) => textForLegacyMatch(text).replace(/\s+/g, '')
   const v2Norms = new Set<string>()
   const inOrder: string[] = []
   for (const { origin, entry } of draft.entries) {
@@ -977,26 +962,19 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
     if (!draft.v2Items) continue
     const v2Texts = new Set<string>()
     for (const { origin, entry } of draft.entries) {
-      // stripAsk: true — dedup equality must ignore the marker on both sides (see norm()).
-      if (origin === 'v2' && entry.kind === 'message') v2Texts.add(stripDoneMarker(entry.text, true).trim())
+      if (origin === 'v2' && entry.kind === 'message') v2Texts.add(textForLegacyMatch(entry.text).trim())
     }
     if (v2Texts.size === 0) continue
     draft.entries = draft.entries.filter(
       (e) =>
-        !(e.origin === 'v1' && e.entry.kind === 'message' && v2Texts.has(stripDoneMarker(e.entry.text, true).trim())),
+        !(e.origin === 'v1' && e.entry.kind === 'message' && v2Texts.has(textForLegacyMatch(e.entry.text).trim())),
     )
     dropLegacyDeltaRuns(draft)
   }
 
   return {
     turns: turns.map((draft, index) => {
-      // The ask card renders the questions, so only then is the marker redundant (#473).
-      const hasAskCard = draft.entries.some(({ entry }) => entry.kind === 'ask')
-      // A completed v2 assistant item lands before the v1 turn-end handler can
-      // parse the marker and emit ask.requested. Hide that provisional transport
-      // block only on the live latest turn. Once the run leaves `running`, a
-      // hard-invalid marker returns as readable fallback (#671).
-      const provisionalAsk = options.activeTurn === true && index === turns.length - 1
+      const streaming = options.activeTurn === true && index === turns.length - 1
       return {
         id: draft.id,
         ...(draft.turnId !== undefined ? { turnId: draft.turnId } : {}),
@@ -1006,7 +984,7 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
         ...(draft.completed !== undefined ? { completed: draft.completed } : {}),
         items: draft.entries.map(({ entry }) =>
           entry.kind === 'message' && entry.role === 'assistant'
-            ? { ...entry, text: stripDoneMarker(entry.text, hasAskCard || provisionalAsk) }
+            ? { ...entry, text: stripChatDirectives(entry.text, streaming) }
             : entry,
         ),
       }
