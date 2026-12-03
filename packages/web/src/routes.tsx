@@ -1,4 +1,5 @@
 import { ProjectWebhookNotifications } from './hooks/use-webhook-toasts'
+import { useQueryClient } from '@tanstack/react-query'
 import { lazy, memo, Suspense, useEffect, type ReactNode } from 'react'
 import {
   matchPath,
@@ -16,7 +17,7 @@ import { lazyRoute, preloadableRoute } from './lib/telemetry'
 import { bareRootLanding, locationToRestore, readStoredLastLocation } from './lib/last-location'
 import { isCezarShell, isFirstLocation, isPhone, phoneLanding, rememberFirstLocation } from './lib/phone-app'
 import { noteManagerEntry } from './lib/manager-telemetry'
-import { preloadNewViewRoute } from './routes/new-view/cold-routes'
+import { newViewRoutes, prefetchNewViewData, preloadNewViewRoute } from './routes/new-view/cold-routes'
 import { NEW_VIEW_HOME } from './routes/new-view/paths'
 import { storedView } from './routes/new-view/view-preference'
 import { Navigate as ScopedNavigate, pathnameProjectId, stripProjectPrefix } from './lib/project-router'
@@ -129,9 +130,7 @@ const QuestionsRoute = lazyRoute('questions', () =>
 )
 const ManagerIndexRoute = managerIndex.Route
 /** The new view (spec 2026-11-26-manager-workspace): its own chunk, nothing in Classic pays for it. */
-const NewViewRoutes = lazyRoute('new-view', () =>
-  import('./routes/new-view/new-view-routes').then((m) => ({ default: m.NewViewRoutes })),
-)
+const NewViewRoutes = newViewRoutes.Route
 const ManagerNewRoute = managerNew.Route
 const ManagerChatRoute = managerChat.Route
 
@@ -469,6 +468,11 @@ export const AppRoutes = memo(function AppRoutes() {
   const { pathname } = useLocation()
   useEffect(() => preloadNewViewRoute(pathname), [pathname])
   const capabilities = useHealth().data?.capabilities
+  const queryClient = useQueryClient()
+  const managersEnabled = capabilities?.managers === true
+  useEffect(() => {
+    if (managersEnabled) prefetchNewViewData(queryClient, pathname)
+  }, [managersEnabled, pathname, queryClient])
   return (
     <>
     <FirstLocationFlag />

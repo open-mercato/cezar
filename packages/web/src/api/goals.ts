@@ -440,15 +440,19 @@ export function useGoals(managerId: string | undefined) {
   })
 }
 
-export function useGoalDetail(managerId: string | undefined, goalId: string | undefined) {
-  return useQuery({
+export function goalDetailQuery(managerId: string | undefined, goalId: string | undefined) {
+  return {
     queryKey:
       managerId && goalId
         ? goalQueryKeys.detail(managerId, goalId)
         : ['workspace', 'managers', 'none', 'goals', 'none'],
-    queryFn: ({ signal }) => getGoalDetail(managerId!, goalId!, { signal }),
+    queryFn: ({ signal }: { signal: AbortSignal }) => getGoalDetail(managerId!, goalId!, { signal }),
     enabled: Boolean(managerId && goalId),
-  })
+  }
+}
+
+export function useGoalDetail(managerId: string | undefined, goalId: string | undefined) {
+  return useQuery(goalDetailQuery(managerId, goalId))
 }
 
 export function useGoalMemory(managerId: string | undefined, goalId: string | undefined) {
@@ -477,14 +481,20 @@ export function applyGoalMessage(
   return { ...data, messages: [...data.messages, message].sort((a, b) => a.seq - b.seq) }
 }
 
-export function useGoalMessages(managerId: string | undefined, goalId: string | undefined) {
-  return useQuery({
+export function goalMessagesQuery(managerId: string | undefined, goalId: string | undefined) {
+  return {
     queryKey:
       managerId && goalId
         ? goalQueryKeys.messages(managerId, goalId)
         : ['workspace', 'managers', 'none', 'goals', 'none', 'messages'],
-    queryFn: ({ signal }) => getGoalMessages(managerId!, goalId!, { signal }),
+    queryFn: ({ signal }: { signal: AbortSignal }) => getGoalMessages(managerId!, goalId!, { signal }),
     enabled: Boolean(managerId && goalId),
+  }
+}
+
+export function useGoalMessages(managerId: string | undefined, goalId: string | undefined) {
+  return useQuery({
+    ...goalMessagesQuery(managerId, goalId),
     refetchInterval: (query) => query.state.data?.messages.some((message) =>
       message.kind === 'assistant' && message.reviewPublishReceipt?.status === 'posting') ? 3_000 : false,
   })
