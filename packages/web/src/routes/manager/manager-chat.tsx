@@ -575,7 +575,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const planUsage = useManagerPlanUsage({ managerId: id, provider: usageProvider, agentProfile: manager.agentProfile }, chat.messages, now)
   const usageProps = usageProvider ? { usage: planUsage.usage, account: planUsage.account, provider: usageProvider, now } : null
   const subline = watchingLine({
-    names: connected.map((project) => project.name),
+    names: connected.map((project) => project.name ?? project.id),
     access: connected.map((project) => managerAccessOf(manager, project.id)),
     cronMinutes: manager.cronMinutes,
     nextCheckAt: manager.nextCheckAt,

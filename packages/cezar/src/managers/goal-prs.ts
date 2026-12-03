@@ -101,7 +101,8 @@ function withPrStatus(run: RunRecord, source: GoalProjectPrs | undefined, refere
   const storedEnd = run.prEnded?.number === pr.number ? run.prEnded : undefined;
   const isCachedOpen = cached && !['merged', 'closed', 'draft'].includes(cached.status);
   // Keep the richer by-number status unless the head lookup saw a newer state transition.
-  const newerBranch = 'checkedAt' in pr && (!cached || pr.checkedAt > cached.checkedAt) && !(pr.status === 'open' && isCachedOpen);
+  const newerBranch = 'checkedAt' in pr && typeof pr.checkedAt === 'number' &&
+    (!cached || pr.checkedAt > cached.checkedAt) && !(pr.status === 'open' && isCachedOpen);
   const status = pr.status === 'merged' || cached?.status === 'merged'
     ? 'merged'
     : (newerBranch ? pr.status : cached?.status ?? pr.status) ?? storedEnd?.state;

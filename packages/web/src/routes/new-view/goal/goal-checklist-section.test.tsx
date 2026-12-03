@@ -194,7 +194,7 @@ describe('GoalChecklistSection', () => {
       prStatuses: new Map([['shop#73', 'merged'], ['shop#72', 'draft'], ['shop#71', 'open']]),
     })
     const row = document.querySelector<HTMLElement>('[data-slot="whats-left-item-a"]')!
-    const button = within(row).getByRole('button', { name: title, exact: true })
+    const button = within(row).getByRole('button', { name: title })
     const primary = within(row).getByRole('link')
     expect(button.getAttribute('title')).toBe(title)
     expect(primary.getAttribute('href')).toBe(url(72))
@@ -261,13 +261,13 @@ describe('GoalChecklistSection', () => {
       ],
       prStatuses: new Map([['shop#2641', status]]),
     })
-    expect(screen.getByRole('button', { name: title, exact: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: title })).toBeTruthy()
     const pr = screen.getByRole('link', { name: `Open the pull request for ${title} — ${label}` })
     expect(pr.getAttribute('href')).toBe(url)
     expect(pr.classList.contains(tone)).toBe(true)
     expect(screen.queryByRole('link', { name: 'Tasks in shop' })).toBeNull()
     expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: title, exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: title }))
     expect(screen.getByRole('link', { name: 'Change checkout · Done' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
     expect(screen.getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
     expect(screen.getByText('Re-review PR #2641 after CI')).toBeTruthy()
