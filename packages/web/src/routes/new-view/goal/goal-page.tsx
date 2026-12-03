@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, RepeatIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -28,6 +28,7 @@ import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { backLabel, goalPath, goalTaskPath, NEW_VIEW_HOME, type TaskFrom } from '../paths'
 import { GoalTaskView } from './goal-task-view'
 import { GoalSettingsPopover } from '../goal-settings-page'
+import { GoalColorPicker } from '../goal-icon'
 import {
   undoMoveGoal,
   useGoalDecide,
@@ -427,7 +428,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     setChecklistFocus((count) => count + 1)
   }
   const itemTaskRefs = checklistTaskRefs(goal)
-  const KindIcon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
   const showPanel = panel && (!phone || !(allTasks && !openTask))
   const openMerge = decisions.find(isMergeDecision)
   const mergeLinks = new Map(decisions.filter(isMergeDecision).flatMap((merge) =>
@@ -593,11 +593,11 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       )}
       subtitle={phone ? (
         <span className="inline-flex items-center gap-1">
-          <KindIcon className="size-3" aria-hidden="true" />
+          <GoalColorPicker managerId={manager.id} goalId={goalId} kind={goal.kind} color={goal.color} className="size-3" />
           {goal.kind === 'ongoing' ? 'Recurring' : 'One-off'}
         </span>
       ) : undefined}
-      leading={phone ? undefined : <KindIcon className="size-4 text-muted-foreground" aria-label={goal.kind === 'ongoing' ? 'Recurring goal' : 'One-off goal'} />}
+      leading={phone ? undefined : <GoalColorPicker managerId={manager.id} goalId={goalId} kind={goal.kind} color={goal.color} className="size-4" tone="text-muted-foreground" />}
       actions={actions}
       back={phone ? { to: NEW_VIEW_HOME, label: 'Goals' } : back}
       slot="new-view-goal-page"

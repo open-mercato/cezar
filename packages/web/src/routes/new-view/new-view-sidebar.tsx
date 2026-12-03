@@ -13,8 +13,8 @@ import {
   SettingsIcon,
   StarIcon,
   SunIcon,
-  TargetIcon,
 } from 'lucide-react'
+import { GoalIcon } from './goal-icon'
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router'
 
@@ -242,7 +242,6 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
 }
 
 export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: ShellGoal; workspaceId: string; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
-  const Icon = goal.kind === 'recurring' ? RepeatIcon : TargetIcon
   const menu = useRowMenu()
   const navigate = useNavigate()
   return (
@@ -255,7 +254,7 @@ export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: {
         data-slot="new-view-goal"
         className={cn(SUB_ROW, subRowSize(dense).row, current && 'bg-muted', goal.needsYou ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
       >
-        <Icon className="size-3 shrink-0 text-soft-foreground" aria-label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
+        <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
         <span className="min-w-0 flex-1 truncate">{goal.title}</span>
       </Link>
       <RowMenu

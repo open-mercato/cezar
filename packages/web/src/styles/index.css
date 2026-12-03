@@ -169,6 +169,15 @@
   /* A closed pull request or a not-planned issue: finished without landing. A step dimmer than the
    * draft's --muted-foreground so the two greys stay apart; 4.9:1 on --card. */
   --closed: #858585;
+  /* Goal icon tints (cez-manager goal color): 400s, readable on the near-black. */
+  --goal-red: #f87171;
+  --goal-orange: #fb923c;
+  --goal-amber: #fbbf24;
+  --goal-green: #4ade80;
+  --goal-teal: #2dd4bf;
+  --goal-blue: #60a5fa;
+  --goal-violet: #a78bfa;
+  --goal-pink: #f472b6;
 
   /* diff tints */
   --diff-add-bg: rgba(16, 185, 129, 0.1);
@@ -251,6 +260,15 @@
   --merged: #8250df;
   /* Darker than the draft's #5c5c5c on light, 10.9:1 on white. */
   --closed: #3d3d3d;
+  /* Goal icon tints on white: 600/700s, every one ≥4.5:1. */
+  --goal-red: #dc2626;
+  --goal-orange: #c2410c;
+  --goal-amber: #b45309;
+  --goal-green: #15803d;
+  --goal-teal: #0f766e;
+  --goal-blue: #2563eb;
+  --goal-violet: #7c3aed;
+  --goal-pink: #db2777;
 
   /* orange-700, for the same reason the amber above darkens: orange-400 as ink on white is ~2:1.
    * Far enough from `--pending-strong` (amber-700) to stay a different colour, not a shade. */
@@ -412,6 +430,14 @@
   --color-warning: var(--pending-strong);
   --color-info: var(--info);
   --color-conflict: var(--conflict);
+  --color-goal-red: var(--goal-red);
+  --color-goal-orange: var(--goal-orange);
+  --color-goal-amber: var(--goal-amber);
+  --color-goal-green: var(--goal-green);
+  --color-goal-teal: var(--goal-teal);
+  --color-goal-blue: var(--goal-blue);
+  --color-goal-violet: var(--goal-violet);
+  --color-goal-pink: var(--goal-pink);
 
   --color-diff-add: var(--diff-add-bg);
   --color-diff-add-strong: var(--diff-add-strong);

@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 
 import { useGoals } from '@/api/goals'
+import type { GoalColor } from '@open-mercato/cezar-api-client'
 
 /**
  * What the shell needs to know about a workspace's goals: the sidebar's list and the goal header.
@@ -11,6 +12,8 @@ export interface ShellGoal {
   title: string
   /** One-off goals finish; recurring ones keep going (prototype: target vs repeat icon). */
   kind: 'one-off' | 'recurring'
+  /** The goal icon's tint; absent is the default. */
+  color?: GoalColor | undefined
   done: boolean
   /** Something in this goal waits on the user: the row reads bold. */
   needsYou: boolean
@@ -32,6 +35,7 @@ export function useWorkspaceGoals(workspaceId: string | null): WorkspaceGoals {
         id: goal.id,
         title: goal.title,
         kind: goal.kind === 'ongoing' ? 'recurring' : 'one-off',
+        ...(goal.color ? { color: goal.color } : {}),
         done: goal.status === 'done',
         needsYou: goal.waitingTaskCount > 0,
       })),

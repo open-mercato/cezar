@@ -1,5 +1,6 @@
 import { TASK_STATES, taskStateText, type GoalSummary, type ManagerSummary, type RunIndexEntry } from '@open-mercato/cezar-api-client'
-import { ArrowRightLeftIcon, ListChecksIcon, RepeatIcon, SearchIcon, TargetIcon, XIcon } from 'lucide-react'
+import { ArrowRightLeftIcon, ListChecksIcon, SearchIcon, XIcon } from 'lucide-react'
+import { GoalIcon } from './goal-icon'
 import * as React from 'react'
 import { Link, useSearchParams } from 'react-router'
 
@@ -320,11 +321,10 @@ export function NewViewTasksTab() {
 }
 
 function GoalHeading({ workspace, goal, count }: { workspace: ManagerSummary | undefined; goal: GoalSummary | undefined; count: number }) {
-  const Icon = goal?.kind === 'ongoing' ? RepeatIcon : TargetIcon
   const label = goal ? goal.title : workspace ? 'Started in the classic view' : 'Projects no workspace looks after'
   return (
     <p className="flex items-center gap-1.5 px-1 pb-1 eyebrow text-soft-foreground">
-      {goal ? <Icon className="size-3" aria-hidden="true" /> : null}
+      {goal ? <GoalIcon kind={goal.kind} color={goal.color} className="size-3" /> : null}
       {goal && workspace ? <Link to={goalPath(workspace.id, goal.id)} className="truncate hover:text-foreground hover:underline">{label}</Link> : <span className="truncate">{label}</span>}
       <span className="tabular-nums">{count}</span>
     </p>

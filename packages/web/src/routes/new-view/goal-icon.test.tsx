@@ -1,0 +1,60 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const updateGoal = vi.hoisted(() => vi.fn(async () => ({ goal: {} })))
+vi.mock('@/api/goals', async (original) => ({ ...(await original<typeof import('@/api/goals')>()), updateGoal }))
+
+import { GoalColorPicker, GoalIcon } from './goal-icon'
+
+const icon = () => document.querySelector('[data-slot="goal-icon"]') as SVGElement
+
+describe('GoalIcon', () => {
+  afterEach(() => cleanup())
+
+  it('tints with the goal color, else keeps the place\'s own tone', () => {
+    const { rerender } = render(<GoalIcon kind="once" tone="text-muted-foreground" />)
+    expect(icon().getAttribute('class')).toContain('text-muted-foreground')
+    expect(icon().getAttribute('class')).toContain('lucide-target')
+    expect(icon().getAttribute('aria-hidden')).toBe('true')
+    rerender(<GoalIcon kind="recurring" color="teal" tone="text-muted-foreground" label="Recurring" />)
+    expect(icon().getAttribute('class')).toContain('text-goal-teal')
+    expect(icon().getAttribute('class')).not.toContain('text-muted-foreground')
+    expect(icon().getAttribute('class')).toContain('lucide-repeat')
+    expect(icon().getAttribute('aria-label')).toBe('Recurring')
+  })
+})
+
+describe('GoalColorPicker', () => {
+  afterEach(() => { cleanup(); updateGoal.mockClear() })
+
+  const renderPicker = (color?: 'violet') =>
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <GoalColorPicker managerId="m1" goalId="g1" kind="once" color={color} />
+      </QueryClientProvider>,
+    )
+
+  it('opens eight presets plus Default and saves the one picked', async () => {
+    renderPicker()
+    fireEvent.click(screen.getByRole('button', { name: /Change color/ }))
+    const swatches = screen.getAllByRole('radio')
+    expect(swatches.map((swatch) => swatch.getAttribute('aria-label'))).toEqual(['Default', 'Red', 'Orange', 'Amber', 'Green', 'Teal', 'Blue', 'Violet', 'Pink'])
+    expect(screen.getByRole('radio', { name: 'Default' }).getAttribute('aria-checked')).toBe('true')
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Blue' })) })
+    expect(updateGoal).toHaveBeenCalledWith('m1', 'g1', { color: 'blue' })
+    expect(screen.queryByRole('radiogroup')).toBeNull()
+  })
+
+  it('Default clears the color, and the current color is a no-op', async () => {
+    renderPicker('violet')
+    expect(icon().getAttribute('class')).toContain('text-goal-violet')
+    fireEvent.click(screen.getByRole('button', { name: /violet\. Change color/ }))
+    expect(screen.getByRole('radio', { name: 'Violet' }).getAttribute('aria-checked')).toBe('true')
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Violet' })) })
+    expect(updateGoal).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Change color/ }))
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Default' })) })
+    expect(updateGoal).toHaveBeenCalledWith('m1', 'g1', { color: null })
+  })
+})

@@ -1,4 +1,5 @@
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SearchIcon, TargetIcon } from 'lucide-react'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, PlusIcon, SearchIcon } from 'lucide-react'
+import { GoalIcon } from './goal-icon'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
@@ -202,11 +203,10 @@ function PhoneGoalRow({ goal, workspaceId, dense, now }: { goal: GoalSummary; wo
   const menu = useRowMenu()
   const navigate = useNavigate()
   const next = goalNextLine(goal)
-  const Icon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
   return (
     <div {...menu.press} className={cn('flex items-center border-b border-border', menu.press.className)}>
       <Link to={goalPath(workspaceId, goal.id)} data-slot="phone-goal" className={cn(GOAL_ROW, 'min-w-0 flex-1 border-b-0', goalRowSize(dense))}>
-        <Icon className="mt-[3px] size-3.5 shrink-0 text-soft-foreground" aria-label={goal.kind === 'ongoing' ? 'Recurring' : 'One-off'} />
+        <GoalIcon kind={goal.kind} color={goal.color} className="mt-[3px] size-3.5" tone="text-soft-foreground" label={goal.kind === 'ongoing' ? 'Recurring' : 'One-off'} />
         <span className="min-w-0 flex-1">
           <span className={cn('block text-body', next ? 'font-bold text-foreground' : 'font-medium text-muted-foreground')}>{goal.title}</span>
           {next ? <span className="mt-0.5 block text-label font-semibold text-foreground">{next}</span> : null}

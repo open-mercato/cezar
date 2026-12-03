@@ -1,4 +1,5 @@
-import { BotIcon, CircleDotIcon, ListChecksIcon, ListIcon, PlusIcon, RepeatIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BotIcon, CircleDotIcon, ListChecksIcon, ListIcon, PlusIcon, RepeatIcon, SettingsIcon } from 'lucide-react'
+import { GoalIcon } from './goal-icon'
 
 import { CommandGroup, CommandItem } from '@/components/ui/command'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
@@ -37,7 +38,7 @@ export function NewViewPaletteGroups({ searching, go, close }: { searching: bool
         <CommandGroup heading="Goals">
           {index.workspaces.flatMap((workspace) => (index.goals.get(workspace.id) ?? []).map((goal) => (
             <CommandItem key={`${workspace.id}:${goal.id}`} value={`goal ${goal.title} ${workspace.name} ${goal.id}`} data-slot="palette-goal" onSelect={() => go(goalPath(workspace.id, goal.id))}>
-              {goal.kind === 'ongoing' ? <RepeatIcon aria-hidden="true" /> : <TargetIcon aria-hidden="true" />}
+              <GoalIcon kind={goal.kind} color={goal.color} />
               <span className="min-w-0 flex-1 truncate">{goal.title}</span>
               <span className="shrink-0 text-label text-muted-foreground">{workspace.name}{goal.status === 'done' ? ' · done' : ''}</span>
             </CommandItem>

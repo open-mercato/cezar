@@ -3,11 +3,10 @@ import {
   PauseIcon,
   PlayIcon,
   PlusIcon,
-  RepeatIcon,
   SettingsIcon,
-  TargetIcon,
   Trash2Icon,
 } from 'lucide-react'
+import { GoalIcon } from './goal-icon'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -357,7 +356,6 @@ function GoalSettingsBody({
   const workspaceMergeLabel =
     MERGE_PROPOSAL_OPTIONS.find((option) => option.value === (workspaceMerges === 'chip' ? 'card' : workspaceMerges))?.label ?? workspaceMerges
 
-  const Icon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
   const memoryEntries = memoryQuery.data?.entries ?? []
   const pausedWithGoalCount = goal.routineRefs.filter((ref) => ref.pausedWithGoal).length
 
@@ -366,7 +364,7 @@ function GoalSettingsBody({
       {/* Goal identity & kind */}
       <PopoverSection title="Goal">
         <div className="flex items-center gap-2">
-          <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <GoalIcon kind={goal.kind} color={goal.color} className="size-3.5" tone="text-muted-foreground" />
           <Input
             aria-label="Goal title"
             value={title}

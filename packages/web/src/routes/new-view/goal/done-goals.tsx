@@ -1,4 +1,5 @@
-import { CheckIcon, RepeatIcon, SearchIcon, TargetIcon } from 'lucide-react'
+import { CheckIcon, SearchIcon } from 'lucide-react'
+import { GoalIcon } from '../goal-icon'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
@@ -30,10 +31,9 @@ export function DoneGoals({ workspaceId }: { workspaceId: string }) {
   const shown = done.filter((goal) => !q || goal.title.toLowerCase().includes(q))
   const groups = BUCKETS.map((bucket) => [bucket, shown.filter((goal) => bucketOf(goal.doneAt) === bucket)] as const).filter(([, list]) => list.length > 0)
   const row = (goal: GoalSummary) => {
-    const Icon = goal.kind === 'ongoing' ? RepeatIcon : TargetIcon
     return (
       <Link key={goal.id} to={goalPath(workspaceId, goal.id)} data-slot="done-goal" className="flex min-h-10 items-center gap-2.5 rounded-lg px-2 py-1.5 text-ui hover:bg-muted">
-        <Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <GoalIcon kind={goal.kind} color={goal.color} className="size-3.5" tone="text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate">
           <b className="font-semibold">{goal.title}</b>
           {goal.purpose ? <span className="text-muted-foreground"> · {goal.purpose}</span> : null}
