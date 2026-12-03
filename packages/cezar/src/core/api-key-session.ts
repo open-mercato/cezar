@@ -15,7 +15,12 @@ export function isApiKeyAccountFailure(error: string | undefined): boolean {
   return [KEY_REJECTED, OUT_OF_CREDIT, SIGNED_OUT].some((message) => error?.includes(message));
 }
 
-export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, options?: SessionOptions) {
+export interface ApiKeySessionOptions extends SessionOptions {
+  /** The Manager appends text deltas across item IDs until v1 replaces its draft. */
+  joinTextDeltas?: boolean;
+}
+
+export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, options?: ApiKeySessionOptions) {
   const env = spec.env;
   const state = env?.[ENDPOINT_STATE];
   if (state) throw new Error(state === 'no-credit' ? OUT_OF_CREDIT : state === 'key-rejected' ? KEY_REJECTED : SIGNED_OUT);
@@ -25,8 +30,14 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
   if (!id || !revision || !key) return;
   const provider = backend === 'claude-cli' ? 'claude' : backend;
   const values = [key];
-  const stream = options?.onUiEvent ? new StreamRedaction() : undefined;
+  const stream = options?.onUiEvent ? new StreamRedaction(options.joinTextDeltas) : undefined;
+  let failed = false;
+  const discard = () => {
+    failed = true;
+    stream?.clear(id);
+  };
   const drain = (boundary: Pick<UiEvent, 'type'> | UiEvent) => {
+    if (failed) return;
     for (const tail of stream?.drain(id, boundary) ?? []) {
       options?.onUiEvent?.(redactDeep(tail, values));
     }
@@ -47,8 +58,14 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
     }
     return rejected ? KEY_REJECTED : OUT_OF_CREDIT;
   };
+  const startError = (error: unknown) => {
+    discard();
+    return new Error(safeError(error instanceof Error ? error.message : String(error)));
+  };
   return {
     onEvent(event: AgentEvent) {
+      if (event.type === 'error') discard();
+      if (event.type === 'text' && options?.joinTextDeltas) stream?.clearText(id);
       // v1 text is emitted in complete blocks. The v1 lifecycle also backs up
       // the v2 drain if the runner has no corresponding UI boundary.
       if (event.type === 'turn-end') drain({ type: 'turn.completed' });
@@ -60,17 +77,24 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
     options: stream ? {
       ...options,
       onUiEvent: (event: UiEvent) => {
+        if (event.type === 'turn.started') failed = false;
+        if ((event.type === 'session.error' && event.fatal) ||
+            (event.type === 'turn.completed' && event.stopReason === 'error') ||
+            (event.type === 'session.ended' && event.reason === 'error')) discard();
+        if (failed && event.type === 'item.delta') return;
         drain(event);
-        options?.onUiEvent?.(redactDeep(stream.transform(id, event, values), values));
+        options?.onUiEvent?.(redactDeep(failed ? event : stream.transform(id, event, values), values));
       },
     } : options,
+    startError,
     async settle(result: Promise<AgentRunResult>) {
       try {
-        return redactDeep(await result, values);
-      } catch (error) {
-        throw new Error(safeError(error instanceof Error ? error.message : String(error)));
-      } finally {
+        const safe = redactDeep(await result, values);
         drain({ type: 'session.ended' });
+        return safe;
+      } catch (error) {
+        throw startError(error);
+      } finally {
         await pending;
       }
     },

@@ -65,7 +65,9 @@ import { askMarkerAttempted, describeAskIssues, parseAskCloseMarkers, parseAskMa
 import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
 import type { ManagerAccountLimit } from './account-limit.ts';
+import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { ENDPOINT_KEY } from '../core/api-key-endpoint.ts';
+import type { ApiKeySessionOptions } from '../core/api-key-session.ts';
 import { chooseTaskAgent, type AccountOption, type RoleRouting, type TaskAgentChoice } from './task-agent-choice.ts';
 import { fiveHourUsedPercent } from '../workspace/usage-windows.ts';
 import {
@@ -2566,10 +2568,12 @@ export class ManagerEngine {
       // Another backend refuses an explicit effort, so a manager moved off one drops it.
       ...(manager.effort && runnerSupportsReasoningEffort(runner) ? { reasoningEffort: manager.effort } : {}),
     };
-    // Claude's Bash inherits the cockpit's env plus the turn's; the broker runs Codex's commands in the same.
+    // The broker inherits the host environment, with turn vars taking precedence.
     if (runner === 'codex') {
-      const { [ENDPOINT_KEY]: _endpointKey, ...shellEnv } = { ...process.env, ...base.env };
-      base.brokeredShell = codexManagerShell(manager.bashAllow, shellEnv);
+      const accountOnly = inheritedEndpointEnvFilter(process.env);
+      const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !accountOnly(name)));
+      const { [ENDPOINT_KEY]: _endpointKey, ...turnEnv } = base.env ?? {};
+      base.brokeredShell = codexManagerShell(manager.bashAllow, { ...hostEnv, ...turnEnv });
     }
     // A retry is the same user turn: it counts once, measured from the session as it stood before.
     const origin: TurnOrigin = { startedAt: this.now(), ...(resumeId && state.sessions[turn.kind] ? { prior: state.sessions[turn.kind]! } : {}) };
@@ -2690,10 +2694,12 @@ export class ManagerEngine {
     }, { part: turn.kind, ...(turn.ledgerMessageId ? { messageId: turn.ledgerMessageId } : {}), endOnClose: true }) : undefined;
     try {
       const runner = (this.deps.runnerFor ?? createRunner)(runnerId);
-      const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, {
+      const options: ApiKeySessionOptions = {
         autoEndAfterFirstTurn: true,
+        joinTextDeltas: true,
         onUiEvent: (event) => { planUsage?.ui(event); onUiEvent(event); },
-      });
+      };
+      const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, options);
       turn.session = session;
       if (turn.stopped) session.interrupt();
       await session.result;

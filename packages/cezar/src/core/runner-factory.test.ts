@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { RUNNER_IDS } from './agent-runner.ts';
+import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION } from './api-key-endpoint.ts';
 import { ClaudeCliRunner } from './claude-cli-runner.ts';
 import { createRunner, missingWorkingDirectoryMessage } from './runner-factory.ts';
 import { lowDiskSpaceMessage } from '../disk-space.ts';
@@ -72,6 +73,26 @@ describe('createRunner refuses a volume below the free-space floor', () => {
       expect(spawn).toHaveBeenCalledTimes(1);
     } finally {
       spawn.mockRestore();
+    }
+  });
+});
+
+describe('createRunner sanitizes API key launch failures', () => {
+  const key = 'synthetic-start-credential-for-tests';
+  const spec = { userPrompt: 'hi', cwd: tmpdir(), env: {
+    [ENDPOINT_ACCOUNT]: 'test-account', [ENDPOINT_REVISION]: 'test-revision', [ENDPOINT_KEY]: key,
+  } };
+
+  it('sanitizes a backend error thrown synchronously through both runner entry points', async () => {
+    const original = new Error(`backend start failed for ${key}`);
+    const start = vi.spyOn(ClaudeCliRunner.prototype, 'startSession').mockImplementation(() => { throw original; });
+    try {
+      const runner = createRunner('claude');
+      expect(() => runner.startSession(spec)).toThrow(/^backend start failed for \[REDACTED\]$/);
+      await expect(runner.run(spec)).rejects.toThrow(/^backend start failed for \[REDACTED\]$/);
+      expect(() => runner.startSession({ ...spec, env: {} })).toThrow(original);
+    } finally {
+      start.mockRestore();
     }
   });
 });

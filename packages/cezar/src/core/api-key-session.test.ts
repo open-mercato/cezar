@@ -9,7 +9,7 @@ const shapedKey = 'sk-syntheticOnly0123456789-do-not-use';
 const result = { text: '', toolCalls: [], tokensUsed: 0 };
 const spec: AgentRunSpec = { cwd: '.', userPrompt: 'test' };
 
-function session(secret = key) {
+function session(secret = key, joinTextDeltas = false) {
   const events: AgentEvent[] = [];
   const ui: UiEvent[] = [];
   const received: Array<AgentEvent | UiEvent> = [];
@@ -18,6 +18,7 @@ function session(secret = key) {
     events.push(event);
     received.push(event);
   }, {
+    joinTextDeltas,
     onUiEvent: (event) => {
       ui.push(event);
       received.push(event);
@@ -60,6 +61,32 @@ describe('API key session output', () => {
     expect(chunks()).toBe('[REDACTED]');
     expect(chunks('a', 'output')).toBe('tool output');
     expect(chunks('b')).toBe('other message');
+  });
+
+  it('resets the joined draft on a committed text block while keeping other fields separate', () => {
+    const { wrapper, delta, chunks, events } = session(key, true);
+    const prefix = key.slice(0, 7);
+    const suffix = key.slice(7);
+    delta(`discarded ${prefix}`);
+    delta(prefix, 'tool', 'output');
+    wrapper.onEvent({ type: 'text', text: `committed ${key}` });
+    delta(`${suffix} is ordinary here.`, 'new');
+    delta(suffix, 'tool', 'output');
+    expect(chunks()).toBe('discarded ');
+    expect(chunks('new')).toBe(`${suffix} is ordinary here.`);
+    expect(chunks('tool', 'output')).toBe('[REDACTED]');
+    expect(events).toEqual([{ type: 'text', text: 'committed [REDACTED]' }]);
+  });
+
+  it('only drains joined text when the session ends', () => {
+    const { wrapper, emit, delta, chunks } = session(key, true);
+    const prefix = key.slice(0, 7);
+    delta(`ordinary ${prefix}`);
+    emit({ type: 'turn.completed', turnId: 't', stopReason: 'end_turn' });
+    wrapper.onEvent({ type: 'turn-end' });
+    expect(chunks()).toBe('ordinary ');
+    emit({ type: 'session.ended', reason: 'end_turn' });
+    expect(chunks()).toBe(`ordinary ${prefix}`);
   });
 
   it('buffers the replacement snapshot tail and redacts the completed snapshot', () => {
@@ -122,18 +149,52 @@ describe('API key session output', () => {
     expect(chunks()).toBe('before [REDACTED]');
   });
 
-  it.each(['resolve', 'reject'])('drains on %s without a terminal frame', async (outcome) => {
+  it('drains on success without a terminal frame', async () => {
     const { wrapper, delta, chunks, ui } = session();
     const prefix = key.slice(0, 7);
     delta(`ordinary ${prefix}`);
     expect(chunks()).toBe('ordinary ');
-    if (outcome === 'resolve') {
-      await expect(wrapper.settle(Promise.resolve({ ...result, text: key }))).resolves.toEqual({ ...result, text: '[REDACTED]' });
-    } else {
-      await expect(wrapper.settle(Promise.reject(new Error(`gateway error ${key}`)))).rejects.toThrow('gateway error [REDACTED]');
-    }
+    await expect(wrapper.settle(Promise.resolve({ ...result, text: key }))).resolves.toEqual({ ...result, text: '[REDACTED]' });
     expect(chunks()).toBe(`ordinary ${prefix}`);
     expect(ui.at(-1)).toEqual({ type: 'item.delta', itemId: 'a', field: 'text', delta: prefix });
+  });
+
+  it('discards the pending tail when the result rejects without a terminal frame', async () => {
+    const { wrapper, delta, chunks } = session();
+    delta(`ordinary ${key.slice(0, 7)}`);
+    await expect(wrapper.settle(Promise.reject(new Error(`gateway error ${key}`)))).rejects.toThrow('gateway error [REDACTED]');
+    expect(chunks()).toBe('ordinary ');
+  });
+
+  it.each([
+    { type: 'error', message: key },
+    { type: 'session.error', fatal: true, message: key },
+    { type: 'turn.completed', turnId: 't', stopReason: 'error' },
+    { type: 'session.ended', reason: 'error' },
+  ] as const)('discards pending tails at a terminal $type frame', async (terminal) => {
+    const { wrapper, delta, emit, chunks, received } = session();
+    delta(`ordinary ${key.slice(0, 7)}`);
+    if (terminal.type === 'error') wrapper.onEvent(terminal);
+    else emit(terminal);
+    delta(key.slice(7));
+    emit({ type: 'item.completed', item: { id: 'a', kind: 'message', role: 'assistant', text: '' } });
+    wrapper.onEvent({ type: 'turn-end' });
+    wrapper.onEvent({ type: 'done' });
+    await wrapper.settle(Promise.resolve(result));
+    expect(chunks()).toBe('ordinary ');
+    expect(JSON.stringify(received)).not.toContain(key);
+  });
+
+  it('keeps buffering after a nonfatal warning and allows a new turn after a failure', () => {
+    const { delta, emit, chunks } = session();
+    delta(key.slice(0, 7));
+    emit({ type: 'session.error', fatal: false, message: 'recoverable' });
+    delta(key.slice(7));
+    expect(chunks()).toBe('[REDACTED]');
+    emit({ type: 'turn.completed', turnId: 't1', stopReason: 'error' });
+    emit({ type: 'turn.started', turnId: 't2' });
+    delta('next turn');
+    expect(chunks()).toBe('[REDACTED]next turn');
   });
 
   it('preserves complete v1 text blocks, deep scrubbing, and usage handling', () => {
