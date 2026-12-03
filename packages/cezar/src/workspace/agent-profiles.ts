@@ -2,7 +2,7 @@ import { readdir, realpath } from 'node:fs/promises';
 import { profileEnv, looksLikeProfileDir } from '../core/agent-profiles.ts';
 import type { ProviderId } from '../core/provider-auth.ts';
 import { agentHomePaths, expandTilde } from '../paths.ts';
-import { apiKeyLaunchEnv } from './agent-api-keys.ts';
+import { applyEndpointAuth } from './agent-api-keys.ts';
 import {
   DEFAULT_AGENT_ACCOUNT_ID,
   loadAgentAccounts,
@@ -181,8 +181,9 @@ export async function resolveProfileEnvForRoot(
   const profile = selectProfile(store, { provider, repoRoot, profileId, env });
   // The default account contributes nothing: `agentHomePaths()` already reflects whatever the host
   // env says, so re-exporting it would be a no-op at best and a surprise at worst.
-  const accountEnv = profile.apiKeyAccount ? await apiKeyLaunchEnv(profile) : {};
-  return { profile, env: profile.isDefault ? {} : { ...profileEnv(provider, profile.path), ...accountEnv } };
+  const launchEnv = profile.isDefault ? {} : profileEnv(provider, profile.path);
+  if (profile.apiKeyAccount) await applyEndpointAuth(profile, launchEnv);
+  return { profile, env: launchEnv };
 }
 
 /** Whether an account's directory exists and looks like the agent wrote it. Never throws. */

@@ -188,24 +188,34 @@ export async function recordApiKeyFailure(
   });
 }
 
-export async function apiKeyLaunchEnv(account: AccountRef): Promise<Record<string, string>> {
+/**
+ * Apply only the endpoint's own variables to the launch environment. Profile paths and
+ * executable lookup variables come from the normal launch configuration.
+ */
+export async function applyEndpointAuth(account: AccountRef, env: Record<string, string>): Promise<void> {
   const record = await readRecord(account.provider, account.id);
-  if (!record || record.state !== 'connected') return { [ENDPOINT_STATE]: record?.state ?? 'signed-out' };
+  if (!record || record.state !== 'connected') {
+    env[ENDPOINT_STATE] = record?.state ?? 'signed-out';
+    return;
+  }
   const key = await decrypt(account, record);
-  if (!key) return { [ENDPOINT_STATE]: 'signed-out' };
-  return {
-    [ENDPOINT_ACCOUNT]: account.id,
-    [ENDPOINT_REVISION]: record.revision,
-    [ENDPOINT_URL]: record.endpoint,
-    ...(account.provider === 'claude' ? {
-      ANTHROPIC_BASE_URL: record.endpoint,
-      ANTHROPIC_API_KEY: record.auth === 'x-api-key' ? key : '',
-      ANTHROPIC_AUTH_TOKEN: record.auth === 'bearer' ? key : '',
-      CLAUDE_CODE_USE_BEDROCK: '',
-      CLAUDE_CODE_USE_VERTEX: '',
-      CLAUDE_CODE_USE_FOUNDRY: '',
-    } : { [ENDPOINT_KEY]: key }),
-  };
+  if (!key) {
+    env[ENDPOINT_STATE] = 'signed-out';
+    return;
+  }
+  env[ENDPOINT_ACCOUNT] = account.id;
+  env[ENDPOINT_REVISION] = record.revision;
+  env[ENDPOINT_URL] = record.endpoint;
+  if (account.provider === 'claude') {
+    env.ANTHROPIC_BASE_URL = record.endpoint;
+    env.ANTHROPIC_API_KEY = record.auth === 'x-api-key' ? key : '';
+    env.ANTHROPIC_AUTH_TOKEN = record.auth === 'bearer' ? key : '';
+    env.CLAUDE_CODE_USE_BEDROCK = '';
+    env.CLAUDE_CODE_USE_VERTEX = '';
+    env.CLAUDE_CODE_USE_FOUNDRY = '';
+  } else {
+    env[ENDPOINT_KEY] = key;
+  }
 }
 
 export async function apiKeyProviderStatus(provider: import('../core/provider-auth.ts').ProviderId, id: string, knownState?: ApiKeyAccountState): Promise<import('../core/provider-auth.ts').ProviderStatus> {
