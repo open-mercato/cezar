@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 
 import { useQueryClient } from '@tanstack/react-query'
 
-import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager } from '@/api/managers'
+import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager, updateManagerReviewReceipt } from '@/api/managers'
 import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
@@ -23,12 +23,16 @@ import {
 } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
+import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
+import { normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 import {
   questionKey,
+  reviewPublishChoice,
+  type ReviewPublishReceipt,
   type QuestionClosed,
   type QuestionStale,
   type ManagerAsk,
@@ -102,6 +106,8 @@ function ManagerQuestions({
   closed: closedOnServer,
   stale,
   superseded = false,
+  receipt,
+  advanced,
 }: {
   origin: ManagerOrigin
   messageId: string
@@ -116,12 +122,15 @@ function ManagerQuestions({
   answerOnCard: boolean
   /** Re-asked in full by a later card, in history written before the server closed it (#2307). */
   superseded?: boolean
+  receipt?: ReviewPublishReceipt | undefined
+  advanced?: boolean | undefined
 }) {
   const managerId = origin.id
   const chatActions = useContext(ManagerChatActionsContext)
   const closed = closedOnServer ?? (superseded ? { reason: 'replaced' as const, at: '' } : undefined)
   const [isPending, setPending] = useState(false)
   const [error, setError] = useState<string>()
+  const [editing, setEditing] = useState<string>()
   const [localAnswer, setLocalAnswer] = useState<string | undefined>()
   const effectiveAnswer = answer ?? localAnswer
   const effectiveAnswerOnCard = answerOnCard || localAnswer !== undefined
@@ -130,13 +139,13 @@ function ManagerQuestions({
   // Answered from this card: its chips unmount, so focus lands on what replaced them.
   const sentHere = useRef(false)
   useEffect(() => {
-    if (effectiveAnswer === undefined) return
+    if (effectiveAnswer === undefined || receipt) return
     forgetAskSelections(managerId, card)
     if (!sentHere.current) return
     sentHere.current = false
     const active = document.activeElement
     if (!active || active === document.body || !active.isConnected) answered.current?.focus({ preventScroll: true })
-  }, [effectiveAnswer, card, managerId])
+  }, [effectiveAnswer, card, managerId, receipt])
   const queryClient = useQueryClient()
   const key = questionKey({ kind: 'manager', managerId, messageId })
   const dismissing = usePendingDismissals().find((entry) => entry.key === key && !entry.error)
@@ -158,7 +167,7 @@ function ManagerQuestions({
     )
   }
   if (effectiveAnswer === undefined && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
-  if (lines) {
+  if (!receipt && lines) {
     return (
       <div
         ref={answered}
@@ -178,7 +187,7 @@ function ManagerQuestions({
       </div>
     )
   }
-  if (effectiveAnswer !== undefined) {
+  if (!receipt && effectiveAnswer !== undefined) {
     return (
       <div
         ref={answered}
@@ -198,6 +207,23 @@ function ManagerQuestions({
     )
   }
   const send = async (text: string) => {
+    if (normalizeReviewPreview(ask.preview)?.kind === 'review' && reviewPublishChoice(text)) {
+      setPending(true)
+      setError(undefined)
+      try {
+        const replaceAttemptId = receipt?.status === 'failed' && receipt.retryable ? receipt.attemptId : undefined
+        await updateManagerReviewReceipt(queryClient, managerId, messageId, {
+          operation: 'submit', answer: text, ...(ask.preview ? { preview: ask.preview } : {}), ...(replaceAttemptId ? { replaceAttemptId } : {}),
+        })
+        return undefined
+      } catch (failure) {
+        const message = failure instanceof Error ? failure.message : 'The review choice could not be saved.'
+        setError(message)
+        return message
+      } finally {
+        setPending(false)
+      }
+    }
     const reactivate = chatActions.confirmReactivate
     if (reactivate && !(await reactivate(text))) {
       const message = `Not sent: ${origin.name} is still inactive. Dismiss closes the question without waking it.`
@@ -221,6 +247,29 @@ function ManagerQuestions({
     } finally {
       setPending(false)
     }
+  }
+  if (receipt) {
+    const editActive = receipt.status === 'failed' && receipt.retryable && editing === receipt.attemptId
+    const next = () => {
+      const row = document.getElementById(`decision-${messageId}`)
+      const questions = [...(row?.closest('[data-slot="manager-transcript"]') ?? document).querySelectorAll<HTMLElement>('[data-slot="manager-ask"][data-resolved="false"]')]
+      const target = questions.find((card) => row && (row.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING))
+        ?? questions[0]
+      target?.scrollIntoView({ block: 'center' })
+      target?.focus({ preventScroll: true })
+    }
+    return (
+      <div className="flex flex-col gap-2">
+        <ReviewPublishReceiptLine id={messageId} managerId={managerId} receipt={receipt} showNext={!advanced} onNext={next}
+          onEdit={receipt.status === 'failed' ? () => setEditing(receipt.attemptId) : undefined} />
+        {editActive || (!advanced && receipt.status === 'posting') ? (
+          <fieldset disabled={!editActive} className="min-w-0">
+            <AskForm key={editActive ? 'edit' : 'posting'} ask={card} ownerId={managerId} delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }}
+              initialReviewAnswer={answer} asker="Review choices" framed={false} />
+          </fieldset>
+        ) : null}
+      </div>
+    )
   }
   return (
     <ManagerCard
@@ -312,7 +361,7 @@ function AssistantMessage({
       ))}
       {message.ask ? (
         <div className="mt-3 max-w-2xl">
-          <ManagerQuestions source={<DecisionSources message={message} origin={origin} />} origin={origin} messageId={message.id} ask={message.ask} answer={message.askAnswer} answerOnCard={answerOnCard} closed={message.askClosed} stale={message.askStale} superseded={superseded} />
+          <ManagerQuestions source={<DecisionSources message={message} origin={origin} />} origin={origin} messageId={message.id} ask={message.ask} answer={message.askAnswer} answerOnCard={answerOnCard} closed={message.askClosed} stale={message.askStale} superseded={superseded} receipt={message.reviewPublishReceipt} advanced={message.reviewPublishAdvanced} />
         </div>
       ) : null}
       {message.stopped ? <p className="mt-1 text-sm text-muted-foreground italic">Response stopped.</p> : null}

@@ -8,6 +8,7 @@ import {
   workspaceNotifyModeSchema,
 } from './managers.ts';
 import { referenceStatusSchema } from './github.ts';
+import { questionPreviewSchema } from './questions.ts';
 import { attachmentListSchema, runStatusSchema } from './runs.ts';
 import { taskStateSchema } from './task-state.ts';
 
@@ -297,7 +298,8 @@ export const goalParamSchema = z.object({
   goalId: goalIdSchema,
 });
 
-export const goalReviewReceiptParamSchema = goalParamSchema.extend({ messageId: boundedId });
+export const managerReviewReceiptParamSchema = z.object({ id: managerIdParam, messageId: boundedId });
+export const goalReviewReceiptParamSchema = managerReviewReceiptParamSchema.extend({ goalId: goalIdSchema });
 export const goalCompletionDecisionParamSchema = goalParamSchema.extend({ actionId: boundedId });
 export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
   z.strictObject({
@@ -305,9 +307,12 @@ export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
     // Keep the entire approved answer, including its recovered ID mapping and any edit line.
     answer: z.string().min(1).max(100_000),
     taskQuestionKey: z.string().min(3).max(400).optional(),
+    replaceAttemptId: z.uuid().optional(),
+    preview: questionPreviewSchema.optional(),
   }),
   z.strictObject({ operation: z.literal('retry'), attemptId: z.uuid() }),
   z.strictObject({ operation: z.literal('check'), attemptId: z.uuid() }),
+  z.strictObject({ operation: z.literal('next') }),
 ]);
 export type GoalReviewReceiptInput = z.infer<typeof goalReviewReceiptInputSchema>;
 export const goalReviewReceiptResponseSchema = z.object({ message: managerMessageSchema });

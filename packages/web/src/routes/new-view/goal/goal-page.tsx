@@ -55,13 +55,12 @@ import { AllTasksView, GoalListView, GoalPanel, GoalScopeContext, type AllTasksF
 import { GoalRoutines } from './goal-routines'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
-import { AskedLine, GoalReplyLine } from './goal-reply-line'
+import { AskedLine, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
 import { GoalChecklistSection } from './goal-checklist-section'
 import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask, useGoalTasks } from './goal-tasks'
 import { deriveWhatsLeftItems, GoalWhatsLeftControl } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
-import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 
 const safeDecode = (value: string) => {
@@ -174,7 +173,7 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
             return (
               <div key={message.id} className="flex flex-col gap-2">
                 {said.text.trim() || said.commands.length ? <ManagerMessageRow message={said} origin={origin} onDecide={decide} /> : null}
-                <ReviewPublishReceiptLine id={message.id} managerId={manager.id} goalId={goal.id} receipt={message.reviewPublishReceipt} />
+                {message.id !== inReplyBox ? <GoalReviewReceipt decision={message} /> : null}
               </div>
             )
           }

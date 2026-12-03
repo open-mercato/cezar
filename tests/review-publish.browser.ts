@@ -1,0 +1,339 @@
+/**
+ * Isolated headless QA. Run with node --import tsx tests/review-publish.browser.ts.
+ * REVIEW_QA_ORIGIN points at an optional compiled cockpit. Every API request is intercepted
+ * before it leaves Chromium and is served by this process's disposable Hono instance.
+ * REVIEW_QA_CHROMIUM can select a locally installed Chromium executable.
+ */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { serve } from '@hono/node-server';
+import { chromium } from 'playwright-core';
+import { build, preview as servePreview } from 'vite';
+import { MANAGER_TURN_TOKEN_HEADER, questionKey, type Manager, type ManagerMessage, type QuestionPreview } from '@open-mercato/cezar-contract';
+import { GoalsStore } from '../packages/cezar/src/managers/goals-store.ts';
+import { ManagerStore } from '../packages/cezar/src/managers/store.ts';
+import { artifactsDir, RunStore } from '../packages/cezar/src/runs/store.ts';
+import { createReviewPublishTask } from '../packages/cezar/src/server/forge/review-publish-task.ts';
+import { connectedProviderAuth } from '../packages/cezar/src/server/provider-auth.testkit.ts';
+import { createApp } from '../packages/cezar/src/server/server.ts';
+import { registerProject } from '../packages/cezar/src/workspace/projects.ts';
+import type { RunManager } from '../packages/cezar/src/workflows/run.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'cez-review-browser-'));
+const disposers: Array<() => void | Promise<void>> = [];
+const host = '127.0.0.1';
+const pr = 'https://github.com/fixture-owner/review-fixture/pull/42';
+const reviewUrl = `${pr}#pullrequestreview-88`;
+const head = 'a'.repeat(40);
+const approveText = 'Publish: Post selected\nPost items: one, two, three, four · state: request-changes · body: keep';
+const initial = 'Request changes with summary and 4 comments';
+const matchesPosting = `Posting: ${initial}…`;
+const confirmed = 'Posted ✓ Requested changes on PR 42 · summary + 4 comments';
+const endpoint = 'repos/fixture-owner/review-fixture/pulls/42';
+const questions = [{ header: 'Publish', question: 'Post the review on PR 42?', options: [{ label: 'Post' }, { label: 'Discard' }] }];
+const quiet = { logLevel: 'error' as const, configFile: resolve('packages/web/vite.config.ts') };
+
+type Gate = 'ready' | 'refused' | 'ambiguous' | 'wrong-head';
+function gate() {
+  let open!: (value: Gate) => void;
+  const waiting = new Promise<Gate>((done) => { open = done; });
+  return { waiting, open };
+}
+
+async function main() {
+  const isolated = join(dir, 'cezar-home');
+  const bin = join(dir, 'bin');
+  mkdirSync(isolated);
+  mkdirSync(bin);
+  // A new route inadvertently calling GitHub or starting a backend must stay offline.
+  for (const command of ['gh', 'codex', 'claude', 'opencode', 'cursor-agent', 'gemini', 'npx']) {
+    writeFileSync(join(bin, command), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  }
+  Object.assign(process.env, {
+    CEZ_HOME: isolated, CEZ_TELEMETRY: '0', CEZ_SKILLS_AUTO_UPDATE: '0', CEZ_NO_BANNER: '1',
+    CEZ_RELAY: '0', CEZ_MANAGERS: '1', CEZ_AUTOMATIONS: '0',
+    GH_CONFIG_DIR: join(dir, 'empty-gh'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    PATH: `${bin}:${process.env.PATH ?? ''}`,
+    E2E_TELEMETRY_DISABLED: '1', E2E_UPDATE_CHECK_DISABLED: '1',
+  });
+  const boot = join(dir, 'boot-fixture');
+  const other = join(dir, 'review-fixture');
+  for (const root of [boot, other]) {
+    mkdirSync(root);
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, timeout: 5000 });
+    mkdirSync(join(root, '.ai', 'cezar'), { recursive: true });
+  }
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/fixture-owner/review-fixture.git'], { cwd: other, timeout: 5000 });
+  const bootProject = await registerProject(boot);
+  const reviewProject = await registerProject(other);
+  const bootData = join(boot, '.ai', 'cezar');
+  const otherData = join(other, '.ai', 'cezar');
+  const managerStore = new ManagerStore(() => {});
+  const goalStore = new GoalsStore(() => {});
+  const reviewStore = RunStore.open(otherData);
+  const bootStore = RunStore.open(bootData);
+  const cases: Array<{
+    surface: 'goal' | 'manager'; size: { width: number; height: number };
+    mode: 'retry' | 'edit'; workspace: string; path: string; messages: string; receipts: string; report: string; draft: QuestionPreview;
+  }> = [];
+
+  const at = new Date(Date.now() - 10_000).toISOString();
+  const assistant = (id: string, seq: number, ask: Extract<ManagerMessage, { kind: 'assistant' }>['ask']): ManagerMessage => ({
+    id, seq, at: new Date(Date.parse(at) + seq).toISOString(), kind: 'assistant', streaming: false,
+    turn: 'chat', text: '', commands: [], ...(ask ? { ask } : {}),
+  });
+  for (const [index, [surface, size]] of ([
+    ['goal', { width: 1440, height: 900 }], ['manager', { width: 1440, height: 900 }],
+    ['goal', { width: 390, height: 844 }], ['manager', { width: 390, height: 844 }],
+  ] as const).entries()) {
+    const workspace = `fixture-${index}`;
+    const manager: Manager = {
+      id: workspace, name: `Review workspace ${index}`, projects: [reviewProject.id],
+      instructions: '', avatar: 0, cronMinutes: 0, jobs: [], followUp: false, createdAt: at, updatedAt: at,
+    };
+    managerStore.mutate((all) => [...all, manager]);
+    const goal = goalStore.create(workspace, { title: 'Review receipt fixture' }, at);
+    const persist = (message: ManagerMessage) => surface === 'goal'
+      ? goalStore.persistMessage(workspace, goal.id, message) : managerStore.persistMessage(workspace, message);
+    const run = reviewStore.createRun({ title: 'Read-only review fixture', workflow: 'review-pr', task: `Review ${pr}`, steps: [] });
+    const report = `${reviewProject.id}/${run.id}`;
+    const linked = surface === 'goal';
+    reviewStore.updateRun(run.id, {
+      status: linked ? 'waiting' : 'done', enforceReadOnly: true,
+      graphState: { loops: {}, taken: [], outputs: { checkout: { number: 42, head } } },
+    });
+    if (linked) reviewStore.updateRun(run.id, { idleClosedAt: at });
+    const draft: QuestionPreview = {
+      kind: 'review', prUrl: pr, report, body: 'Exact synthetic summary.',
+      recommendation: { state: 'request-changes', reason: 'Four synthetic findings.' },
+      items: ['one', 'two', 'three', 'four'].map((id, i) => ({ id, file: 'sample.ts', side: 'RIGHT', line: 2 + i, body: `Exact finding ${i + 1}.` })),
+    };
+    if (linked) {
+      reviewStore.recordTaskAsk(run.id, { cardId: 'draft', requestId: 'ask', askedAt: at, questions, preview: draft });
+    } else {
+      const artifact = artifactsDir(otherData, run.id);
+      mkdirSync(artifact, { recursive: true });
+      // Exercise cold decoration from a report with no open task question.
+      writeFileSync(join(artifact, 'review.json'), JSON.stringify({ preview: draft }));
+    }
+    const card = assistant('publish', 1, {
+      about: [{ pr: 42 }, { task: report, ...(linked ? { ask: 'draft' } : {}) }],
+      questions, ...(linked ? { preview: draft } : {}),
+    });
+    persist(index === 3 && card.kind === 'assistant'
+      ? { ...card, askClosed: { reason: 'expired', at, detail: 'Task finished' } } : card);
+    persist(assistant('next', 2, { questions: [{ header: 'Next', question: 'Which fixture comes next?', options: [{ label: 'First' }, { label: 'Second' }] }] }));
+    const discardRun = reviewStore.createRun({ title: 'Discard fixture', workflow: 'review-pr', task: `Review ${pr}`, steps: [] });
+    reviewStore.updateRun(discardRun.id, { status: 'waiting' });
+    reviewStore.updateRun(discardRun.id, { idleClosedAt: at });
+    persist(assistant('discard', 3, {
+      about: [{ pr: 42 }, { task: `${reviewProject.id}/${discardRun.id}` }],
+      questions: [{ ...questions[0]!, header: 'Discard fixture', question: 'Discard fixture review?' }],
+      preview: { ...draft, report: `${reviewProject.id}/${discardRun.id}` },
+    }));
+    goalStore.linkTask(workspace, goal.id, { projectId: reviewProject.id, runId: run.id }, at);
+    const base = `/api/v1/workspace/managers/${workspace}${surface === 'goal' ? `/goals/${goal.id}` : ''}`;
+    cases.push({
+      surface, size, mode: index < 2 ? 'retry' : 'edit', workspace, report, draft,
+      path: surface === 'goal' ? `/ws/${workspace}/goals/${goal.id}` : `/manager/${workspace}`,
+      messages: `${base}/messages`, receipts: `${base}/review-receipts/publish`,
+    });
+  }
+  reviewStore.flush({ throwOnError: true });
+
+  let next = gate();
+  let active: Gate;
+  let postedState = 'CHANGES_REQUESTED';
+  let readbackAt = '';
+  const delivery: Array<{ report: string | undefined; answer: string; attempt: string }> = [];
+  const writes: unknown[] = [];
+  let liveTurns = 0;
+  const task = createReviewPublishTask(async (forge, method, path, body) => {
+    assert.equal(forge, 'github.com');
+    if (method === 'GET' && path === endpoint) {
+      if (active === 'refused') throw new Error('Synthetic preflight refusal');
+      return JSON.stringify({ html_url: pr, state: 'open', head: { sha: active === 'wrong-head' ? 'b'.repeat(40) : head } });
+    }
+    if (method === 'POST' && path === `${endpoint}/reviews`) {
+      writes.push(body);
+      if (active === 'ambiguous') throw new Error('Synthetic connection loss after write');
+      postedState = (body as { event: string }).event === 'APPROVE' ? 'APPROVED' : 'CHANGES_REQUESTED';
+      readbackAt = new Date().toISOString();
+      return JSON.stringify({ id: 88, html_url: reviewUrl });
+    }
+    assert.equal(method, 'GET');
+    assert.equal(path, `${endpoint}/reviews/88`);
+    return JSON.stringify({ id: 88, state: postedState, submitted_at: readbackAt, commit_id: head, html_url: reviewUrl });
+  });
+  const app = createApp({
+    repoRoot: boot, bootProjectId: bootProject.id, store: bootStore,
+    manager: { isActive: () => false } as unknown as RunManager, version: 'test',
+    providerAuth: connectedProviderAuth(),
+    onDispose: (fn) => disposers.push(fn),
+    managerRunnerFor: () => { liveTurns += 1; throw new Error('A publish must not start a manager turn'); },
+    reviewPublishTask: {
+      ...task,
+      run: async (target, approval, authorized) => {
+        assert.equal(target.root, reviewProject.root);
+        assert.equal(approval.receipt.report, `${reviewProject.id}/${target.run.id}`);
+        assert.equal(target.run.enforceReadOnly, true);
+        delivery.push({ report: approval.receipt.report, answer: approval.answer, attempt: approval.receipt.attemptId });
+        const current = next;
+        next = gate();
+        active = await current.waiting;
+        return task.run(target, approval, authorized);
+      },
+    },
+  });
+  const api = serve({ fetch: app.fetch, hostname: host, port: 0 });
+  if (!api.listening) await once(api, 'listening');
+  disposers.push(() => { api.closeAllConnections(); api.close(); });
+  const backend = `http://${host}:${(api.address() as AddressInfo).port}`;
+  function request(path: string, body?: unknown, headers: Record<string, string> = {}) {
+    return fetch(`${backend}${path}`, {
+      signal: AbortSignal.timeout(10_000), headers,
+      ...(body === undefined ? {} : { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    });
+  }
+
+  let origin = process.env.REVIEW_QA_ORIGIN;
+  if (!origin) {
+    const buildDir = join(dir, 'preview');
+    await build({ ...quiet, build: { outDir: buildDir, emptyOutDir: true } });
+    const preview = await servePreview({ ...quiet, build: { outDir: buildDir }, preview: { host, port: 0 } });
+    disposers.push(() => { preview.httpServer.closeAllConnections(); preview.httpServer.close(); });
+    origin = `http://${host}:${(preview.httpServer.address() as AddressInfo).port}`;
+  }
+  const front = new URL(origin).origin;
+  const executablePath = process.env.REVIEW_QA_CHROMIUM;
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  disposers.push(() => browser.close());
+
+  for (const sample of cases) {
+    const context = await browser.newContext({ viewport: sample.size, isMobile: sample.size.width === 390, hasTouch: sample.size.width === 390, serviceWorkers: 'block' });
+    context.setDefaultTimeout(12_000);
+    const clickedAnswers: string[] = [];
+    await context.routeWebSocket('**/*', (socket) => socket.close());
+    await context.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== front) return route.abort();
+      if (!url.pathname.startsWith('/api/')) return route.continue();
+      if (route.request().headers().accept?.includes('text/event-stream') || /\/events$/.test(url.pathname)) return route.abort();
+      if (url.pathname === sample.receipts && route.request().method() === 'POST') {
+        const input = route.request().postDataJSON() as { operation?: string; answer?: string };
+        if (input.operation === 'submit' && input.answer) clickedAnswers.push(input.answer);
+      }
+      const headers = { ...route.request().headers(), host: new URL(backend).host, origin: backend };
+      const response = await route.fetch({ url: `${backend}${url.pathname}${url.search}`, headers, maxRedirects: 0, timeout: 12_000 });
+      await route.fulfill({ response });
+    });
+    const view = sample.surface === 'goal' ? 'new' : 'classic';
+    assert.equal((await fetch(`${backend}/api/v1/workspace/ui-state`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ view }),
+    })).status, 200);
+    await context.addInitScript((value) => localStorage.setItem('cez-view', value), view);
+    const page = await context.newPage();
+    await page.goto(`${front}${sample.path}`);
+    const box = sample.surface === 'goal' ? page.locator('[data-slot="goal-reply"][data-decision="publish"]') : page.locator('[data-message-id="publish"]').first();
+    const status = () => box.getByText(matchesPosting, { exact: true });
+    const sign = { operation: 'submit', preview: sample.draft, answer: approveText };
+    assert.equal((await request(sample.receipts, sign, { [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' })).status, 403);
+    assert.equal((await request(sample.receipts, { ...sign, preview: { ...sample.draft, prUrl: pr.replace('review-fixture', 'different-fixture') } })).status, 409);
+    assert.equal((await request(sample.receipts, { ...sign, taskQuestionKey: questionKey({ kind: 'task', projectId: bootProject.id, runId: 'wrong', requestId: 'ask' }) })).status, 409);
+
+    const before = delivery.length;
+    const failFirst = next;
+    try {
+      await box.getByRole('button', { name: initial, exact: true }).click();
+    } catch (error) {
+      console.error('Fixture page:', new URL(page.url()).pathname, (await page.locator('body').innerText()).slice(0, 2500));
+      console.error('Fixture chat:', await (await request(sample.messages)).text());
+      throw error;
+    }
+    await status().waitFor();
+    assert.equal(await box.getByRole('button', { name: initial, exact: true }).isDisabled(), true);
+    assert.equal(delivery.length, before + 1);
+    const clicked = clickedAnswers[0]!;
+    if (sample.surface === 'goal') assert.equal(clicked, approveText);
+    else {
+      assert.ok(clicked.startsWith('Publish: Post selected\nMatch these selected IDs to the exact recovered drafts'));
+      assert.ok(clicked.endsWith(approveText.split('\n')[1]!));
+      for (const [index, id] of ['one', 'two', 'three', 'four'].entries()) {
+        assert.ok(clicked.includes(`- ${id} → "sample.ts:${index + 2}" (RIGHT), body "Exact finding ${index + 1}."`));
+      }
+    }
+    assert.equal(delivery.at(-1)?.answer, clicked);
+    assert.equal(delivery.at(-1)?.report, sample.report);
+    await page.reload();
+    await status().waitFor();
+    assert.equal(delivery.length, before + 1);
+    const attempt = delivery.at(-1)!.attempt;
+    assert.equal((await request(sample.receipts, { ...sign, answer: clicked })).status, 200);
+    assert.equal(delivery.length, before + 1);
+
+    if (sample.mode === 'retry') {
+      await box.getByRole('button', { name: 'Next question →' }).click();
+      if (sample.surface === 'goal') await page.locator('[data-slot="goal-reply"][data-decision="next"]').waitFor();
+    }
+    failFirst.open(sample.mode === 'edit' ? 'wrong-head' : 'refused');
+    const receipt = page.locator('[data-slot="goal-review-receipt"][data-message-id="publish"]');
+    await receipt.getByText(sample.mode === 'edit' ? /head changed/ : 'Synthetic preflight refusal').waitFor();
+    const succeed = next;
+    const priorWrites = writes.length;
+    if (sample.mode === 'retry') {
+      await receipt.getByRole('button', { name: 'Retry', exact: true }).click();
+      await receipt.getByText(matchesPosting, { exact: true }).waitFor();
+      await request(sample.receipts, { operation: 'retry', attemptId: attempt });
+      assert.equal(delivery.at(-1)?.answer, clicked);
+    } else {
+      await receipt.getByRole('button', { name: 'Edit choices', exact: true }).click();
+      await box.getByRole('radio', { name: 'Approve', exact: true }).click();
+      assert.equal(delivery.length, before + 1);
+      await box.getByRole('button', { name: 'Approve with summary and 4 comments', exact: true }).click();
+      await receipt.getByText('Posting: Approve with summary and 4 comments…', { exact: true }).waitFor();
+      assert.equal(clickedAnswers[1], clicked.replace('state: request-changes', 'state: approve'));
+      assert.equal(delivery.at(-1)?.answer, clickedAnswers[1]);
+    }
+    assert.equal(delivery.length, before + 2);
+    succeed.open('ready');
+    try {
+      await receipt.getByText(sample.mode === 'edit' ? confirmed.replace('Requested changes', 'Approved') : confirmed, { exact: true }).waitFor();
+    } catch (error) {
+      console.error('Fixture receipt:', await receipt.allTextContents(), 'writes:', writes.length);
+      console.error('Fixture chat:', await (await request(sample.messages)).text());
+      throw error;
+    }
+    assert.equal(await receipt.getByRole('link', { name: 'View on GitHub' }).getAttribute('href'), reviewUrl);
+    assert.equal(writes.length, priorWrites + 1);
+    assert.deepEqual(writes.at(-1), {
+      event: sample.mode === 'edit' ? 'APPROVE' : 'REQUEST_CHANGES',
+      commit_id: head, body: sample.draft.body,
+      comments: sample.draft.items!.map(({ file, line, side, body }) => ({ path: file, line, side, body })),
+    });
+
+    if (sample.mode === 'edit') {
+      await receipt.getByRole('button', { name: 'Next question →' }).waitFor();
+      await receipt.getByRole('button', { name: 'Next question →' }).click();
+    }
+    if (sample.surface === 'goal') await page.locator('[data-slot="goal-reply"][data-decision="next"]').getByRole('button', { name: 'Next question', exact: true }).click();
+    const discard = sample.surface === 'goal' ? page.locator('[data-slot="goal-reply"][data-decision="discard"]') : page.locator('[data-message-id="discard"]').first();
+    await discard.getByRole('button', { name: /Don.t post|Discard review/i }).click();
+    await discard.getByText('Discarded, nothing posted.', { exact: true }).waitFor();
+    assert.equal(writes.length, priorWrites + 1);
+    assert.equal(liveTurns, 0);
+    console.log(`Pass ${sample.surface} ${sample.size.width}x${sample.size.height}: exact delivery, reload, ${sample.mode}, verified link, Next and discard`);
+    await context.close();
+  }
+}
+
+try {
+  await main();
+} finally {
+  for (const dispose of disposers.reverse()) await dispose();
+  rmSync(dir, { recursive: true, force: true });
+}

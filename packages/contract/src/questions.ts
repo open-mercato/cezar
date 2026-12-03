@@ -91,6 +91,9 @@ const reviewPublishBase = {
   prNumber: z.number().int().positive(),
   prUrl: previewUrlSchema.optional(),
   commentCount: z.number().int().min(0).max(QUESTION_PREVIEW_ITEMS_MAX),
+  includesBody: z.boolean().optional(),
+  report: z.string().max(300).optional(),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
   /** One identifier per delivery attempt. Stale Retry clicks and late results use this same fence. */
   attemptId: z.uuid(),
   startedAt: z.string(),
@@ -98,21 +101,45 @@ const reviewPublishBase = {
   workspace: z.literal(true).optional(),
 };
 
+const reviewThreadResultIds = z.array(z.string().max(128)).max(60);
+export const reviewPublishThreadsSchema = z.object({
+  resolved: reviewThreadResultIds,
+  unconfirmed: reviewThreadResultIds,
+});
+export type ReviewPublishThreads = z.infer<typeof reviewPublishThreadsSchema>;
+
 export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('discarded'), prNumber: z.number().int().positive().optional() }),
+  z.object({ status: z.literal('discarded'), prNumber: z.number().int().positive().optional(), workspace: z.literal(true).optional() }),
   z.object({ ...reviewPublishBase, status: z.literal('posting') }),
-  z.object({ ...reviewPublishBase, status: z.literal('posted'), reviewUrl: previewUrlSchema }),
+  z.object({ ...reviewPublishBase, status: z.literal('posted'), reviewUrl: previewUrlSchema, threads: reviewPublishThreadsSchema.optional() }),
   z.object({
     ...reviewPublishBase,
     status: z.literal('failed'),
     error: z.string().max(600),
-    /** True only when the delivery layer positively refused the answer before dispatch. */
+    /** True only when the posting action establishes that no review was created. */
     retryable: z.boolean(),
   }),
 ]);
 export type ReviewPublishReceipt = z.infer<typeof reviewPublishReceiptSchema>;
 
 export const REVIEW_DISCARD_ANSWER = 'Don’t post. Publish nothing; keep the drafts local.';
+export const REVIEW_DRAFT_EDITS_PREFIX = 'Review draft edits: ';
+const reviewDraftEditsSchema = z.array(z.strictObject({
+  id: questionPreviewItemIdSchema,
+  body: z.string().max(8000).refine((body) => Boolean(body.trim())),
+})).max(QUESTION_PREVIEW_ITEMS_MAX);
+
+export function parseReviewDraftEdits(answer: string) {
+  const lines = answer.split('\n').filter((line) => line.startsWith(REVIEW_DRAFT_EDITS_PREFIX));
+  if (lines.length === 0) return [];
+  if (lines.length !== 1) return null;
+  try {
+    return reviewDraftEditsSchema.parse(JSON.parse(lines[0]!.slice(REVIEW_DRAFT_EDITS_PREFIX.length)));
+  } catch {
+    return null;
+  }
+}
+
 
 /** Match the explicit review controls. Revisions and free-form replies keep their normal path. */
 export function reviewPublishChoice(answer: string) {
@@ -120,7 +147,7 @@ export function reviewPublishChoice(answer: string) {
   if (first.endsWith(`: ${REVIEW_DISCARD_ANSWER}`)) {
     return answer === first ? { action: 'discard' as const } : undefined;
   }
-  if (!first.endsWith(': Post selected')) return undefined;
+  if (!first.endsWith(': Post selected') || answer.split('\n').filter((line) => line.startsWith(PREVIEW_KEPT_PREFIX)).length !== 1) return undefined;
   const selection = parsePreviewKept(answer);
   return selection?.state ? { action: selection.state, selection } : undefined;
 }

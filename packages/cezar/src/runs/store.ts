@@ -689,6 +689,10 @@ export function artifactsDir(dataDir: string, runId: string): string {
   return join(dataDir, 'artifacts', runId);
 }
 
+export function reviewPublishDir(dataDir: string, runId: string): string {
+  return join(dataDir, 'runs', `${encodeURIComponent(runId)}.review-publish`);
+}
+
 /** Where an agent records the command that runs the tests related to its change, for the built-in
  *  `Run tests` check (`workflows/templates.ts`). A dotfile, so the Assets listing never shows it, in
  *  a directory every backend's sandbox already grants. */
@@ -2628,6 +2632,7 @@ export class RunStore extends EventEmitter {
         rmSync(join(this.dataDir, 'dispatch', tree), { recursive: true, force: true });
       }
       rmSync(this.eventsPath(id), { force: true });
+      rmSync(reviewPublishDir(this.dataDir, id), { recursive: true, force: true });
       rmSync(this.handoffPath(id), { force: true }); // spec 007: the journal goes with the task
       rmSync(this.imagesDir(id), { recursive: true, force: true }); // agent screenshots
       rmSync(artifactsDir(this.dataDir, id), { recursive: true, force: true });

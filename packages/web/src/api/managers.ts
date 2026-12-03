@@ -5,6 +5,8 @@ import {
   apiPath,
   type AttachmentEntry,
   type CreateManagerInput,
+  type GoalReviewReceiptInput,
+  type GoalReviewReceiptResponse,
   type ManagerDeltaEvent,
   type ManagerActionDecisionInput,
   type ManagerConnectorsResponse,
@@ -45,6 +47,32 @@ import { cachedAt } from './query-persist'
 const managerParam = (id: string) => ({ id: encodeURIComponent(id) })
 const managers = () => cez.api.v1.workspace.managers
 const managerPath = (id: string, rest = '') => `/workspace/managers/${encodeURIComponent(id)}${rest}`
+
+export async function updateManagerReviewReceipt(
+  client: QueryClient, managerId: string, messageId: string, input: GoalReviewReceiptInput,
+): Promise<GoalReviewReceiptResponse> {
+  const result = await unwrap(
+    await managers()[':id']['review-receipts'][':messageId'].$post({
+      param: { ...managerParam(managerId), messageId }, json: input,
+    }),
+    managerPath(managerId, `/review-receipts/${encodeURIComponent(messageId)}`),
+  )
+  if (input.operation === 'check') {
+    const message = result.message
+    if (message.kind === 'assistant' && message.reviewPublishReceipt?.status !== 'posting') {
+      client.setQueryData<MessagePages>(managerKeys.messages(managerId), (pages) => {
+        const previous = managerChat(pages).find((row) => row.id === messageId)
+        const receipt = previous?.kind === 'assistant' ? previous.reviewPublishReceipt : undefined
+        if (!receipt || receipt.status === 'discarded' || receipt.attemptId !== input.attemptId) return pages
+        return applyManagerMessage(pages, previous?.kind === 'assistant' && previous.reviewPublishAdvanced
+          ? { ...message, reviewPublishAdvanced: true } : message)
+      })
+    }
+  } else {
+    await refreshManagerChat(client, managerId)
+  }
+  return result
+}
 
 export async function getManagers(opts?: { signal?: AbortSignal }): Promise<ManagerListResponse> {
   return unwrap(await managers().$get({}, { init: { signal: opts?.signal } }), '/workspace/managers')

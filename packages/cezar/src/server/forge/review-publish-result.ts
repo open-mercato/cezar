@@ -9,6 +9,7 @@ const exec = promisify(execFile);
 const review = z.object({
   id: z.number().int().positive(),
   state: z.string(),
+  commit_id: z.string().optional(),
   submitted_at: z.iso.datetime({ offset: true }),
   html_url: z.string(),
 });
@@ -27,6 +28,7 @@ export async function verifyPublishedReview(
     });
     return stdout;
   },
+  expectedCommit?: string,
 ): Promise<string | undefined> {
   if (process.env.CEZ_DRY_RUN === '1') return undefined;
   const match = REVIEW_LINK.exec(url);
@@ -39,6 +41,7 @@ export async function verifyPublishedReview(
   // GitHub timestamps have second precision. A stale link must never acknowledge a new approval.
   const earliest = Math.floor(Date.parse(receipt.startedAt) / 1000) * 1000;
   if (!result.success || String(result.data.id) !== reviewId || result.data.state !== STATES[receipt.action]
+    || (expectedCommit !== undefined && result.data.commit_id?.toLowerCase() !== expectedCommit.toLowerCase())
     || Date.parse(result.data.submitted_at) < earliest || result.data.html_url.toLowerCase() !== url.toLowerCase()) return undefined;
   return result.data.html_url;
 }

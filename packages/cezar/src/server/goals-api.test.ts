@@ -27,8 +27,8 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   let app: ReturnType<typeof goalsRoutinesRoutes>;
   const goalWriteRefusal = vi.fn<GoalsRoutesDeps['goalWriteRefusal']>();
   const projectSources = vi.fn<GoalsRoutesDeps['projectSources']>();
-  const deliverReview = vi.fn<ReviewPublishDeps['deliver']>();
-  const reviewEvidence = vi.fn<ReviewPublishDeps['evidence']>();
+  const deliverReview = vi.fn<NonNullable<ReviewPublishDeps['deliver']>>();
+  const reviewEvidence = vi.fn<NonNullable<ReviewPublishDeps['evidence']>>();
 
   const jsonReq = async (path: string, init?: { method?: string; body?: unknown; token?: string }) => {
     const headers: Record<string, string> = {
@@ -112,7 +112,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         decorate: async (_id, message) => message,
         taskQuestions: async () => [],
         nextSeq: ({ managerId, goalId }) => goalsStore.nextSeq(managerId, goalId),
-        persist: ({ managerId, goalId }, message) => goalsStore.persistMessage(managerId, goalId, message),
+        persist: ({ managerId, goalId }, message) => goalsStore.persistMessage(managerId, goalId!, message),
         closeWorkspace: () => undefined,
         closeTask: async () => undefined,
         deliver: deliverReview,

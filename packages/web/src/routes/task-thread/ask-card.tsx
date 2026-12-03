@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { hasReviewDraftBody, previewItemIds, questionKey, reviewPublishChoice, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { hasReviewDraftBody, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -217,6 +217,7 @@ type AskFormProps = {
   revise?: { askId: string; previousKey?: string | undefined; send: (text: string) => Promise<unknown> } | undefined
   /** Who revises, for the Revising… line ("the task", a task chip). */
   reviseTarget?: ReactNode
+  initialReviewAnswer?: string | undefined
 }
 
 /**
@@ -238,6 +239,7 @@ function AskFormBody({
   versionKey,
   revise,
   reviseTarget,
+  initialReviewAnswer,
 }: AskFormProps) {
   const blocked = delivery.blockedBy !== undefined
   const questions = ask.questions
@@ -266,9 +268,15 @@ function AskFormBody({
   const draftVersionKey = preview?.kind === 'review' ? versionKey : undefined
   const reviewBody = hasReviewDraftBody(preview)
   const itemIds = preview ? previewItemIds(preview) : []
-  const [skipped, setSkipped] = useState<readonly string[]>(() => readAskSkipped(ownerId, ask, preview, draftVersionKey))
-  const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined)
-  const earlier = useReviewThreads(review ? preview : undefined)
+  const prior = initialReviewAnswer ? parsePreviewKept(initialReviewAnswer) : undefined
+  const [skipped, setSkipped] = useState<readonly string[]>(() => prior
+    ? [...itemIds.filter((id) => !prior.kept.includes(id)), ...(prior.body === 'skip' ? [REVIEW_BODY_DRAFT] : [])]
+    : readAskSkipped(ownerId, ask, preview, draftVersionKey))
+  const initialEdits = initialReviewAnswer ? new Map((parseReviewDraftEdits(initialReviewAnswer) ?? []).map(({ id, body }) =>
+    [id, { status: prior?.kept.includes(id) ? 'accepted' as const : 'dismissed' as const, body }])) : undefined
+  const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined, initialEdits)
+  const priorThreads = initialReviewAnswer ? parseReviewThreadSelection(initialReviewAnswer) : undefined
+  const earlier = useReviewThreads(review ? preview : undefined, initialReviewAnswer ? { prior: priorThreads ?? undefined } : undefined)
   const kept = new Set(itemIds.filter((id) => {
     const decision = decisions.get(id)
     return decision ? decision.status === 'accepted' : !skipped.includes(id)
@@ -299,7 +307,7 @@ function AskFormBody({
   // drafts still get the existing fresh state.
   const stateFingerprint = reviewBody ? previewFingerprint({ ...ask.preview, body: undefined }) : fingerprint
   const [state, setStateRaw] = useState<QuestionReviewState>(
-    () => readAskState(ownerId, ask, stateFingerprint, draftVersionKey) ?? ask.preview?.recommendation?.state ?? 'comment',
+    () => prior?.state ?? readAskState(ownerId, ask, stateFingerprint, draftVersionKey) ?? ask.preview?.recommendation?.state ?? 'comment',
   )
   const setState = (next: QuestionReviewState) => {
     writeAskState(ownerId, ask, next, stateFingerprint, draftVersionKey)

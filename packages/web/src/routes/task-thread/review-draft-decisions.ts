@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 
 import { previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
 
@@ -22,8 +22,24 @@ function keys(preview: QuestionPreview | undefined): Map<string, string> {
   }))
 }
 
-export function useReviewDraftDecisions(preview: QuestionPreview | undefined) {
+export function useReviewDraftDecisions(preview: QuestionPreview | undefined, initial?: ReadonlyMap<string, ReviewDraftDecision>) {
+  const [local, setLocal] = useState(initial)
   useSyncExternalStore(subscribe, snapshot, snapshot)
+  if (local) {
+    return {
+      decisions: local,
+      update: (changes: ReadonlyMap<string, ReviewDraftDecision | undefined>) => {
+        setLocal((previous) => {
+          const next = new Map(previous)
+          for (const [id, decision] of changes) {
+            if (decision) next.set(id, decision)
+            else next.delete(id)
+          }
+          return next
+        })
+      },
+    }
+  }
   const itemKeys = keys(preview)
   const decisions = new Map<string, ReviewDraftDecision>()
   for (const [id, key] of itemKeys) {

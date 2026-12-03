@@ -73,6 +73,19 @@ describe('selectGoalDecisions', () => {
     expect(selectGoalDecisions(tasks, own, workspace, 'card').map((m) => m.id)).toEqual(['a2', 'a1', 'm7'])
   })
 
+  it('keeps the approved review current until the user chooses Next', () => {
+    const posting = {
+      status: 'posting' as const, action: 'request-changes' as const, attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e',
+      startedAt: '2026-11-30T10:01:00Z', prNumber: 12, commentCount: 4, includesBody: true,
+    }
+    const question = ask(1, [{ pr: 12 }], { askAnswer: 'Post selected', reviewPublishReceipt: posting })
+    const later = ask(2, undefined)
+    expect(selectGoalDecisions(tasks, [question, later], [], 'card').map((m) => m.id)).toEqual(['m1', 'm2'])
+    const posted = { ...question, reviewPublishReceipt: { ...posting, status: 'posted' as const, reviewUrl: 'https://github.com/acme/widget/pull/12#pullrequestreview-1' } }
+    expect(selectGoalDecisions(tasks, [posted, later], [], 'card').map((m) => m.id)).toEqual(['m1', 'm2'])
+    expect(selectGoalDecisions(tasks, [{ ...posted, reviewPublishAdvanced: true }, later], [], 'card').map((m) => m.id)).toEqual(['m2'])
+  })
+
   it('drops answered, closed and settled items', () => {
     const workspace = [
       actionMessage(1, { status: 'done' }),

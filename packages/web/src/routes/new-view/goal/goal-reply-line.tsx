@@ -16,7 +16,7 @@ import { actionTitle, handoffQuestion } from '@/lib/managers'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
-import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
+import { hasPublishDrafts, normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
 import { reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
@@ -27,6 +27,7 @@ import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDrafts
 import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
+import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
@@ -259,6 +260,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
             ownerId={ownerId}
             card={{ id: decision.id, questions: ask.questions, preview: known.preview }}
             task={known.task}
+            taskCard={known.taskCard}
             reviseAskId={known.cardId}
             onAnswerAsk={answerDecision}
             onAskManager={onAskManager}
@@ -347,11 +349,16 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
   const via = newer ?? taskCard
   const shown: ShownCard = newer ?? card
   const preview = shown.preview
+  const [pending, setPending] = useState(false)
   const send = async (text: string) => {
     try {
-      if (scope && preview?.kind === 'review' && reviewPublishChoice(text)) {
+      if (scope && normalizeReviewPreview(preview)?.kind === 'review' && reviewPublishChoice(text)) {
+        setPending(true)
+        const receipt = decision.reviewPublishReceipt
+        const replaceAttemptId = receipt?.status === 'failed' && receipt.retryable ? receipt.attemptId : undefined
         await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, {
-          operation: 'submit', answer: text, ...(via ? { taskQuestionKey: via.key } : {}),
+          operation: 'submit', answer: text, ...(preview ? { preview } : {}), ...(via ? { taskQuestionKey: via.key } : {}),
+          ...(replaceAttemptId ? { replaceAttemptId } : {}),
         })
       } else if (via && task) {
         settleQuestion(queryClient, await answerQuestion(via.key, text))
@@ -362,13 +369,15 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
       return undefined
     } catch (error) {
       return errorText(error)
+    } finally {
+      setPending(false)
     }
   }
   const linked = task && decision.ask?.about?.find((ref) => 'task' in ref && ref.task === `${task.projectId}/${task.runId}`)
   const linkedAskId = linked && 'task' in linked ? linked.ask : undefined
   const original = via ?? arrivedCard(open, task, undefined, reviseAskId ?? linkedAskId)
   const askId = original?.cardId ?? reviseAskId ?? linkedAskId ?? shown.cardId ?? shown.id ?? decision.ask?.id ?? decision.id
-  const revise = hasPublishDrafts(preview) ? {
+  const revise = !decision.reviewPublishReceipt && hasPublishDrafts(preview) ? {
     askId,
     previousKey: original?.key,
     send: (text: string) => (task ? continueExistingPrRun(task.projectId, task.runId, text) : onAskManager(text)),
@@ -378,14 +387,37 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, reviseAskId, onAn
       <AskForm
         ask={{ id: via ? via.cardId ?? via.key : shown.id ?? decision.id, questions: shown.questions, ...(preview ? { preview } : {}) }}
         ownerId={ownerId}
-        delivery={{ mode: 'live', isPending: false, send }}
+        delivery={{ mode: 'live', isPending: pending, send }}
         asker="Your decision"
         framed={false}
         versionKey={versionKey}
+        initialReviewAnswer={decision.reviewPublishReceipt ? decision.askAnswer : undefined}
         revise={revise}
         reviseTarget={task ? <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} /> : 'the manager'}
       />
     </ManagerAskText>
+  )
+}
+
+/** Receipts stay actionable in the transcript after Next, including failures that arrive later. */
+export function GoalReviewReceipt({ decision, showNext = false }: { decision: Assistant; showNext?: boolean }) {
+  const scope = useContext(GoalScopeContext)
+  const [editing, setEditing] = useState<string>()
+  const receipt = decision.reviewPublishReceipt
+  const ask = decision.ask
+  if (!scope || !receipt) return null
+  const editActive = receipt.status === 'failed' && receipt.retryable && editing === receipt.attemptId
+  const reviewOnly = async () => { throw new Error('Use the review card’s post or discard controls.') }
+  return (
+    <div className="flex flex-col gap-2">
+      <ReviewPublishReceiptLine id={decision.id} managerId={scope.workspaceId} goalId={scope.goalId} receipt={receipt} showNext={showNext}
+        onEdit={ask && receipt.status === 'failed' ? () => setEditing(receipt.attemptId) : undefined} />
+      {ask && (editActive || (showNext && receipt.status === 'posting')) ? (
+        <fieldset disabled={!editActive} className="min-w-0">
+          <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly} />
+        </fieldset>
+      ) : null}
+    </div>
   )
 }
 
@@ -417,6 +449,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   completion?: GoalCompletionReply
 }) {
   const scope = useContext(GoalScopeContext)
+  const receipt = decision.kind === 'assistant' ? decision.reviewPublishReceipt : undefined
   const label = `${replyLabel(decision)}${total > 1 ? ` · ${position} of ${total}` : ''}`
   const box = useRef<HTMLDivElement>(null)
   const canMove = Boolean(onPrev && onNext) && total > 1
@@ -435,7 +468,10 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
     const ask = decision.ask
     send = (text) => onAnswerAsk(decision, text)
     // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
-    if (publishesBlind(ask)) {
+    if (receipt && scope) {
+      buttons = <GoalReviewReceipt decision={decision} showNext />
+      input = null
+    } else if (publishesBlind(ask)) {
       buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} draftKey={draftKey} />
       input = null
     } else {
@@ -483,7 +519,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       buttons = <ApprovalButtons decision={decision} onDecide={onDecide} />
     }
   }
-  const publish = decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview)
+  const publish = Boolean(receipt) || (decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview))
   const body = (
     <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className="flex max-h-[60dvh] min-h-0 flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
       <div className="flex shrink-0 items-center justify-between gap-2.5 px-3.5 pt-[13px] pb-[3px]">

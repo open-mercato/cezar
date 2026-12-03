@@ -23,6 +23,7 @@ import {
   goalParamSchema,
   goalReviewReceiptParamSchema,
   goalReviewReceiptInputSchema,
+  reviewPublishChoice,
   goalRoutineLinkParamSchema,
   goalTaskLinkParamSchema,
   legacyGoalChecklistPrNumber,
@@ -876,7 +877,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (pending && !page.messages.some((message) => message.id === pending.id)) page.messages.unshift(pending);
         const messages = await Promise.all(page.messages.map(async (row) => {
           const message = read.get(row.id) ?? row;
-          if (message.kind !== 'assistant' || message.reviewPublishReceipt?.status !== 'posting' || !deps.reviewReceipts) return message;
+          if (message.kind !== 'assistant' || !message.reviewPublishReceipt || !deps.reviewReceipts) return message;
           const refreshed = await deps.reviewReceipts.refresh({ managerId: id, goalId, messageId: message.id });
           return 'message' in refreshed ? refreshed.message : message;
         }));
@@ -917,6 +918,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           // A card answered elsewhere takes no second answer (#2179).
           const card = askId === undefined ? undefined : deps.goalsStore.message(id, goalId, askId);
           if (card?.kind === 'assistant' && card.ask && !openAsk(card)) return c.json({ error: 'question already closed' }, 409);
+          if (card?.kind === 'assistant' && card.ask && reviewPublishChoice(text)) return c.json({ error: 'Use the review card’s post or discard controls.' }, 409);
           const attachments = images?.length ? deps.readAttachments?.(images) ?? 'this cezar cannot take attachments in a goal chat' : [];
           if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
           if (deps.sendGoalMessage) {

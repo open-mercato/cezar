@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 
 import { githubReviewPrRef, type GithubReviewThread, type QuestionPreview, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
 import { getReviewThreads } from '@/api/client'
@@ -14,7 +14,8 @@ const subscribe = (listener: () => void) => {
   return () => { listeners.delete(listener) }
 }
 
-export function useReviewThreads(preview: QuestionPreview | undefined) {
+export function useReviewThreads(preview: QuestionPreview | undefined, editing?: { prior?: ReviewThreadSelection | undefined }) {
+  const [localIds, setLocalIds] = useState<ReadonlySet<string> | undefined>(() => editing ? new Set(editing.prior?.ids) : undefined)
   const report = preview?.kind === 'review' ? preview.report : undefined
   const [projectId, runId] = report?.split('/') ?? []
   const prUrl = githubReviewPrRef(preview?.prUrl)?.url
@@ -33,9 +34,11 @@ export function useReviewThreads(preview: QuestionPreview | undefined) {
   const key = data?.available && !mismatched && report
     ? JSON.stringify([report, data.prUrl.toLowerCase(), data.headSha.toLowerCase()])
     : undefined
-  const selectedIds = useSyncExternalStore(subscribe, () => key ? choices.get(key) ?? emptyIds : emptyIds, () => emptyIds)
+  const rememberedIds = useSyncExternalStore(subscribe, () => key ? choices.get(key) ?? emptyIds : emptyIds, () => emptyIds)
+  const selectedIds = localIds ?? rememberedIds
   const set = (next: ReadonlySet<string>) => {
     if (!key) return
+    if (localIds) { setLocalIds(next); return }
     if (next.size) choices.set(key, next)
     else choices.delete(key)
     while (choices.size > 100) choices.delete(choices.keys().next().value!)
@@ -57,7 +60,7 @@ export function useReviewThreads(preview: QuestionPreview | undefined) {
     loading: enabled && query.isPending,
     toggle: (id: string) => {
       if (!threads.some((thread) => thread.id === id && thread.canResolve)) return
-      const next = new Set(key ? choices.get(key) : undefined)
+      const next = new Set(selectedIds)
       if (next.has(id)) next.delete(id)
       else next.add(id)
       set(next)

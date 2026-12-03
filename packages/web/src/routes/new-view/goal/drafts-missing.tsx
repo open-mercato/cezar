@@ -55,7 +55,7 @@ export function safeQuestions<Q extends ManagerAsk['questions'][number]>(questio
 // ---- drafts cezar already has ---------------------------------------------------------------
 
 /** A card that may carry the drafts: an earlier ask in the chat, or a task's stored ask. */
-export type DraftsCandidate = Pick<ManagerAsk, 'questions' | 'about' | 'preview'> & { cardId?: string | undefined; task?: TaskRef | undefined; open?: boolean | undefined }
+export type DraftsCandidate = Pick<ManagerAsk, 'questions' | 'about' | 'preview'> & { cardId?: string | undefined; taskCard?: QuestionItem; task?: TaskRef | undefined; open?: boolean | undefined }
 
 const sameTask = (a: TaskRef | undefined, b: TaskRef | undefined) => Boolean(a && b && a.projectId === b.projectId && a.runId === b.runId)
 
@@ -68,7 +68,7 @@ export function knownDrafts(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>,
 }
 
 /** The same, with who drafted them and on which card: a revise goes back to that task, on that card. */
-export function knownDraftsCard(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[]): { preview: QuestionPreview; task: TaskRef | undefined; cardId: string | undefined } | undefined {
+export function knownDraftsCard(ask: Pick<ManagerAsk, 'id' | 'questions' | 'about'>, candidates: readonly DraftsCandidate[]): { preview: QuestionPreview; task: TaskRef | undefined; cardId: string | undefined; taskCard: QuestionItem | undefined } | undefined {
   const task = draftingTask(ask)
   let best: { candidate: DraftsCandidate & { preview: QuestionPreview }; rank: number } | undefined
   candidates.forEach((candidate) => {
@@ -81,14 +81,14 @@ export function knownDraftsCard(ask: Pick<ManagerAsk, 'id' | 'questions' | 'abou
   })
   if (!best) return undefined
   const { candidate } = best
-  return { preview: candidate.preview, task: candidate.task ?? draftingTask(candidate) ?? task, cardId: candidate.cardId }
+  return { preview: candidate.preview, task: candidate.task ?? draftingTask(candidate) ?? task, cardId: candidate.cardId, taskCard: candidate.taskCard }
 }
 
 /** Every candidate cezar has in memory: the Questions list (open and closed) and the workspace chat. */
 export function draftsCandidates(items: readonly QuestionItem[], messages: readonly ManagerMessage[]): DraftsCandidate[] {
   return [
     ...items.map((item) => ({
-      questions: item.questions, about: item.about, preview: item.preview, cardId: item.cardId,
+      questions: item.questions, about: item.about, preview: item.preview, cardId: item.cardId, taskCard: item,
       task: item.source.kind === 'task' ? { projectId: item.source.projectId, runId: item.source.runId } : undefined,
       open: !item.closed,
     })),

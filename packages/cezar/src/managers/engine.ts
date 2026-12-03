@@ -2480,11 +2480,15 @@ export class ManagerEngine {
     }
   }
 
-  /** Decorate open cards on read, including cards stored before draft recovery was available. */
+  /** Decorate open cards on read, including approvals whose stored review task finished. */
   async withStoredDrafts<T extends ManagerMessage>(id: string, messages: readonly T[]): Promise<T[]> {
     const manager = this.deps.store.get(id);
+    const expiredReport = (message: ManagerMessage): message is AskMessage =>
+      message.kind === 'assistant' && !!message.ask && !message.streaming && message.askAnswer === undefined
+      && message.askClosed?.reason === 'expired' && /^Task finished(?:, ready for review)?$/.test(message.askClosed.detail ?? '')
+      && !message.ask.about?.some((ref) => 'task' in ref && ref.ask);
     const needsDrafts = (message: ManagerMessage): message is AskMessage =>
-      openAsk(message) && !message.streaming && taskDraftReference(message.ask) !== undefined;
+      (openAsk(message) && !message.streaming && taskDraftReference(message.ask) !== undefined) || expiredReport(message);
     if (!manager || !messages.some(needsDrafts)) return [...messages];
     try {
       const sources = draftsSources(await this.sources(manager));
@@ -2495,7 +2499,12 @@ export class ManagerEngine {
           continue;
         }
         const ask = await askWithTaskDrafts(message.ask, sources).catch(() => message.ask);
-        read.push(ask === message.ask ? message : { ...message, ask });
+        if (expiredReport(message) && ask.preview?.kind === 'review' && ask.preview.report) {
+          const { askClosed: _closed, ...reopened } = message;
+          read.push({ ...reopened, ask } as T);
+        } else {
+          read.push(ask === message.ask ? message : { ...message, ask });
+        }
       }
       return read;
     } catch {
@@ -2568,6 +2577,13 @@ export class ManagerEngine {
       for (const message of this.deps.store.messages(manager.id).filter(openAsk)) {
         if (replayed && endedAt !== undefined && msOf(endedAt) <= msOf(message.at)) continue;
         const named = namedWork(message);
+        // The completed report is still the draft source. A relayed task question, a cancelled
+        // or archived run, and a closed PR keep their normal expiry rules.
+        const reportApproval = run && !run.archived && !prEnd && (run.status === 'done' || run.status === 'review')
+          && !message.ask.about?.some((ref) => 'task' in ref && ref.ask)
+          && (message.ask.preview?.kind === 'review' && message.ask.preview.report === key
+            || (run.workflow === 'review-pr' && named.aboutTasks.has(key) && taskDraftReference(message.ask) !== undefined));
+        if (reportApproval) continue;
         if (named.aboutTasks.has(key)) this.closeCard(manager.id, message, { reason: 'expired', at: this.iso(), detail: `Task ${end}` });
         else if (named.mentionedTasks.has(key)) this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a task it mentions ${end}`, since: this.iso() });
       }

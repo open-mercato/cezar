@@ -38,9 +38,9 @@ const asked: ManagerMessage = {
 
 function fixture() {
   let disk = JSON.stringify(asked);
-  const deliver = vi.fn<ReviewPublishDeps['deliver']>(async () => undefined);
-  const evidence = vi.fn<ReviewPublishDeps['evidence']>(async () => ({}));
-  const verify = vi.fn<ReviewPublishDeps['verify']>(async () => undefined);
+  const deliver = vi.fn<NonNullable<ReviewPublishDeps['deliver']>>(async () => undefined);
+  const evidence = vi.fn<NonNullable<ReviewPublishDeps['evidence']>>(async () => ({}));
+  const verify = vi.fn<NonNullable<ReviewPublishDeps['verify']>>(async () => undefined);
   const closeTask = vi.fn<ReviewPublishDeps['closeTask']>(async () => undefined);
   const deps: ReviewPublishDeps = {
     goalMessage: () => managerMessageSchema.parse(JSON.parse(disk)),

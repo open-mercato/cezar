@@ -1,0 +1,129 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GithubReviewThreads } from '@open-mercato/cezar-contract';
+import type { ApprovedReview } from '../../managers/review-publish-receipts.ts';
+import { RunStore } from '../../runs/store.ts';
+import { createReviewPublishTask, resolveReviewPublishTarget } from './review-publish-task.ts';
+
+const prUrl = 'https://github.com/fixture-owner/review-fixture/pull/42';
+const reviewUrl = `${prUrl}#pullrequestreview-88`;
+const head = 'a'.repeat(40);
+const report = 'review-project/review-run';
+const endpoint = 'repos/fixture-owner/review-fixture/pulls/42';
+const threadId = 'PRRT_selected';
+const startedAt = '2026-12-03T10:00:00.000Z';
+const approval: ApprovedReview = {
+  receipt: {
+    status: 'posting', action: 'request-changes', attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e',
+    startedAt, prNumber: 42, prUrl, headSha: head, report, commentCount: 1, includesBody: false,
+  },
+  preview: {
+    kind: 'review', prUrl, report, body: 'Summary the user skipped.',
+    items: [{ id: 'one', file: 'sample.ts', line: 9, side: 'LEFT', body: 'Original draft.' }, { id: 'two', file: 'sample.ts', line: 15, body: 'Skipped draft.' }],
+  },
+  answer: [
+    'Publish: Post selected',
+    'Review draft edits: [{"id":"one","body":"Exact edited body."}]',
+    `Resolve review threads: ${JSON.stringify({ report, prUrl, headSha: head, ids: [threadId] })}`,
+    'Post items: one · skip: two · state: request-changes · body: skip',
+  ].join('\n'),
+};
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'cez-review-post-'));
+  vi.stubEnv('CEZ_DRY_RUN', '0');
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, timeout: 5000 });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/fixture-owner/review-fixture.git'], { cwd: dir, timeout: 5000 });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(dir, { force: true, recursive: true });
+});
+
+function fixture() {
+  const dataDir = join(dir, '.ai', 'cezar');
+  const store = RunStore.open(dataDir);
+  const run = store.createRun({ id: 'review-run', title: 'Review fixture', task: `Review ${prUrl}`, workflow: 'review-pr', steps: [] });
+  store.updateRun(run.id, { status: 'done', enforceReadOnly: true, graphState: { loops: {}, taken: [], outputs: { checkout: { number: 42, head } } } });
+  store.flush({ throwOnError: true });
+  const task = { root: dir, dataDir, run };
+  const authorized = vi.fn(async () => true);
+  let state = 'PENDING';
+  const request = vi.fn(async (_host: string, method: 'GET' | 'POST', path: string, body?: object): Promise<string> => {
+    if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+    if (method === 'GET' && path === `${endpoint}/reviews/88`) return JSON.stringify({ id: 88, state, submitted_at: startedAt, commit_id: head, html_url: reviewUrl });
+    if (method === 'POST' && path === `${endpoint}/reviews`) return JSON.stringify({ id: 88, html_url: reviewUrl });
+    if (method === 'POST' && path === `${endpoint}/reviews/88/events`) {
+      expect(body).toEqual({ event: 'REQUEST_CHANGES' });
+      state = 'CHANGES_REQUESTED';
+      return JSON.stringify({ id: 88, html_url: reviewUrl });
+    }
+    if (method === 'POST' && path === 'graphql') return JSON.stringify({ data: { resolveReviewThread: { thread: { id: threadId, isResolved: true } } } });
+    throw new Error('Unexpected forge request');
+  });
+  const threads = vi.fn(async (): Promise<GithubReviewThreads> => ({
+    available: true, prUrl, headSha: head, threads: [threadId, 'PRRT_unselected'].map((id) => ({
+      id, path: 'sample.ts', line: 9, originalLine: 9, side: 'LEFT', outdated: false, resolved: false,
+      canResolve: true, moreReplies: false, comments: [{ author: 'fixture', fromPrAuthor: false, body: 'Prior comment.' }],
+    })),
+  }));
+  return {
+    task, authorized, request, threads,
+    posting: createReviewPublishTask(request, threads),
+    posts: () => request.mock.calls.filter(([, method]) => method === 'POST'),
+    confirmed: () => { state = 'CHANGES_REQUESTED'; },
+  };
+}
+
+describe('user-approved review posting action', () => {
+  it('uses the exact edited draft, pending ID and approved thread, with independent readback', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    await expect(posting.run(task, approval, authorized)).resolves.toEqual({ reviewUrl, threads: { resolved: [threadId], unconfirmed: [] } });
+    expect(posts()).toEqual([
+      ['github.com', 'POST', `${endpoint}/reviews`, {
+        commit_id: head, comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact edited body.' }],
+      }],
+      ['github.com', 'POST', `${endpoint}/reviews/88/events`, { event: 'REQUEST_CHANGES' }],
+      ['github.com', 'POST', 'graphql', { query: expect.stringContaining('resolveReviewThread'), variables: { id: threadId } }],
+    ]);
+    expect(request.mock.calls.findIndex(([, method, path]) => method === 'GET' && path.endsWith('/reviews/88')))
+      .toBeLessThan(request.mock.calls.findIndex(([, , path]) => path === 'graphql'));
+    const restarted = createReviewPublishTask(request);
+    await expect(restarted.reconcile(task, approval.receipt)).resolves.toEqual({ reviewUrl, threads: { resolved: [threadId], unconfirmed: [] } });
+    await expect(posting.run(task, approval, authorized)).resolves.toEqual({ reviewUrl, threads: { resolved: [threadId], unconfirmed: [] } });
+    expect(posts()).toHaveLength(3);
+  });
+
+  it('never recreates a pending review after an ambiguous submit and checks only that review ID', async () => {
+    const { task, authorized, posting, posts, request, confirmed } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[2].endsWith('/events')) return Promise.reject(new Error('Synthetic connection loss'));
+      return fallback(...args);
+    });
+    await expect(posting.run(task, approval, authorized)).resolves.toEqual({
+      error: 'Pending review 88. Synthetic connection loss', retryable: false,
+    });
+    await expect(posting.reconcile(task, approval.receipt)).resolves.toBeUndefined();
+    const concurrent = { ...approval, receipt: { ...approval.receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' } };
+    await expect(posting.run(task, concurrent, authorized)).resolves.toMatchObject({ retryable: false });
+    expect(posts()).toHaveLength(2);
+    confirmed();
+    await expect(posting.reconcile(task, approval.receipt)).resolves.toEqual({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
+    await expect(posting.reconcile(task, concurrent.receipt)).resolves.toBeUndefined();
+  });
+
+  it('refuses another repository, reviewed head or thread ID before any write', async () => {
+    const { task, authorized, posting, posts } = fixture();
+    await expect(resolveReviewPublishTarget(task, 42, prUrl.replace('review-fixture', 'different-fixture'))).resolves.toHaveProperty('error');
+    await expect(posting.run(task, { ...approval, receipt: { ...approval.receipt, headSha: 'b'.repeat(40) } }, authorized))
+      .resolves.toMatchObject({ error: expect.stringContaining('commit changed'), retryable: true });
+    const anotherThread = { ...approval, answer: approval.answer.replace(threadId, 'PRRT_unknown') };
+    await expect(posting.run(task, anotherThread, authorized)).resolves.toMatchObject({ error: expect.stringContaining('threads') });
+    expect(posts()).toHaveLength(0);
+  });
+});
