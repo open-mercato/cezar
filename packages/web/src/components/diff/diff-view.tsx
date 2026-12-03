@@ -7,7 +7,7 @@ import { CommentCount } from '@/components/comment-count'
 import { DiffStatLabel } from '@/components/diff-stat'
 import { toast } from '@/components/ui/toaster'
 import { writeClipboard } from '@/lib/clipboard'
-import { ensureLang, highlightSync, langForPath, type SynToken } from '@/lib/highlighter'
+import { ensureLang, langForPath, lineHighlighter, type SynToken } from '@/lib/highlighter'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { cn } from '@/lib/utils'
 
@@ -20,7 +20,14 @@ import {
   isLargeDiff,
   widestLineChars,
 } from './diff-scroll'
-import { cachedDiffTokens, diffTokensKey, scheduleTokenize, storeDiffTokens, tokenizeDiffLines } from './diff-tokens'
+import {
+  cachedDiffTokens,
+  diffTokenizeJob,
+  diffTokensKey,
+  scheduleTokenize,
+  storeDiffTokens,
+  tokenizeDiffLines,
+} from './diff-tokens'
 import { ImagePreview, shouldPreviewImage } from './image-preview'
 import { canPreviewMarkdown } from './markdown'
 import { MarkdownPreview } from './markdown-preview'
@@ -78,6 +85,10 @@ import { overlaySegments } from './word-diff'
 
 /** Past this many patch lines a file skips syntax highlighting — plaintext beats jank. */
 const HIGHLIGHT_MAX_LINES = 1500
+/** Past this many lines or characters a changed, already-highlighted file re-highlights through
+ *  the queue rather than in render, where it cannot yield. */
+const SYNC_HIGHLIGHT_MAX_LINES = 200
+const SYNC_HIGHLIGHT_MAX_CHARS = 20_000
 
 /** Stable empty map, so a file with no expanded gaps keeps prop identity across renders. */
 const NO_GAPS: ExpandedGaps = new Map()
@@ -948,11 +959,13 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
     let cancelJob: (() => void) | undefined
     void ensureLang(lang).then(() => {
       if (cancelled) return
-      cancelJob = scheduleTokenize(() => {
-        const tokens = tokenizeDiffLines(lines, (text) => highlightSync(text, lang))
-        if (!tokens) return
-        storeDiffTokens(key, tokens)
-        setOwn({ key, tokens })
+      const job = diffTokenizeJob(lines, () => lineHighlighter(lang))
+      if (!job) return
+      cancelJob = scheduleTokenize((deadline) => {
+        if (!job.step(deadline)) return false
+        storeDiffTokens(key, job.tokens)
+        setOwn({ key, tokens: job.tokens })
+        return true
       })
     })
     return () => {
@@ -965,10 +978,10 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
   let tokens: SynToken[][] | null = null
   if (key !== null && lines !== null && lang !== null) {
     tokens = cachedDiffTokens(key) ?? (own?.key === key ? own.tokens : null)
-    if (tokens === null && highlighted.current) {
-      // Already highlighted, now changed (expanded context, a polled patch): one file, so highlight
-      // it here rather than flash it plain until the queue runs. Null while the grammar is not loaded.
-      tokens = tokenizeDiffLines(lines, (text) => highlightSync(text, lang))
+    if (tokens === null && highlighted.current && smallEnoughToHighlightInRender(lines)) {
+      // Already highlighted, now changed (expanded context, a polled patch): one SMALL file, so
+      // highlight it here rather than flash it plain until the queue runs; a bigger one queues.
+      tokens = tokenizeDiffLines(lines, () => lineHighlighter(lang))
       if (tokens) storeDiffTokens(key, tokens)
     }
   }
@@ -976,6 +989,13 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
     if (tokens !== null) highlighted.current = true
   })
   return tokens
+}
+
+function smallEnoughToHighlightInRender(lines: readonly HunkLine[]): boolean {
+  if (lines.length > SYNC_HIGHLIGHT_MAX_LINES) return false
+  let chars = 0
+  for (const line of lines) chars += line.text.length
+  return chars <= SYNC_HIGHLIGHT_MAX_CHARS
 }
 
 /** Rows per `content-visibility` block. */

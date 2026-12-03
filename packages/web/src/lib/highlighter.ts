@@ -274,6 +274,40 @@ export function highlightSync(code: string, lang: string, options: HighlightOpti
   }
 }
 
+/** Lines longer than this stay plain in {@link lineHighlighter}: the JS regex engine's cost grows
+ *  with line length, and a minified 2,000-char line alone took ~200 ms. */
+const LINE_MAX_CHARS = 500
+/** Per-line budget for {@link lineHighlighter} — a pathological line degrades, not the frame. */
+const LINE_TIME_LIMIT_MS = 50
+
+/**
+ * Highlight one line at a time, carrying the lexer state from call to call, so a caller can stop
+ * after any line and resume in a later task: a big file never needs one long task. Null while
+ * the core or grammar is not resident.
+ */
+export function lineHighlighter(lang: string, options: HighlightOptions = {}): ((text: string) => SynToken[]) | null {
+  const canonical = canonicalLang(lang)
+  if (isPlainLang(lang) || canonical === null) return (text) => [{ content: text }]
+  if (!core || !loadedLangs.has(canonical)) return null
+  const highlighter = core
+  let grammarState: ReturnType<HighlighterCore['codeToTokens']>['grammarState']
+  return (text) => {
+    try {
+      const result = highlighter.codeToTokens(text, {
+        lang: canonical as never,
+        theme: SYN_THEME.name,
+        tokenizeMaxLineLength: LINE_MAX_CHARS,
+        tokenizeTimeLimit: options.tokenizeTimeLimit ?? LINE_TIME_LIMIT_MS,
+        ...(grammarState ? { grammarState } : {}),
+      })
+      grammarState = result.grammarState ?? grammarState
+      return (result.tokens[0] ?? []).map(({ content, color }) => ({ content, color }))
+    } catch {
+      return [{ content: text }]
+    }
+  }
+}
+
 /** Highlight, loading the core and the grammar on the way when needed. Never rejects. */
 export async function highlight(code: string, lang: string, options: HighlightOptions = {}): Promise<SynHighlight> {
   const sync = highlightSync(code, lang, options)

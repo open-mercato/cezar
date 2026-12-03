@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
-import { ensureLang, highlightSync, type SynToken } from '@/lib/highlighter'
+import { ensureLang, lineHighlighter, type SynToken } from '@/lib/highlighter'
 
 import {
   cachedDiffTokens,
+  diffTokenizeJob,
   diffTokensKey,
   resetDiffTokenCache,
   scheduleTokenize,
@@ -13,7 +14,7 @@ import {
 import { contextLinesForGap, parsePatch } from './parse-patch'
 
 // Full tokenization of known-small input: no wall-clock budget (see highlighter.test.ts).
-const ts = (text: string) => highlightSync(text, 'typescript', { tokenizeTimeLimit: 0 })
+const ts = () => lineHighlighter('typescript', { tokenizeTimeLimit: 0 })
 
 function tokensOf(patch: string) {
   const lines = parsePatch(patch).hunks.flatMap((hunk) => hunk.lines)
@@ -70,6 +71,36 @@ describe('tokenizeDiffLines', () => {
   })
 })
 
+describe('diffTokenizeJob', () => {
+  beforeAll(() => ensureLang('typescript'))
+  const linesOf = (count: number) =>
+    parsePatch([`@@ -0,0 +1,${count} @@`, ...Array.from({ length: count }, (_, i) => `+const v${i} = ${i}`)].join('\n'))
+      .hunks[0]!.lines
+
+  it('stops at its deadline and resumes where it left off, with the same tokens as one pass', () => {
+    const lines = linesOf(40)
+    const job = diffTokenizeJob(lines, ts)!
+    // A deadline already past still does one line, so every step makes progress.
+    let steps = 0
+    while (!job.step(0)) steps++
+    expect(steps).toBe(39)
+    expect(job.tokens).toEqual(tokenizeDiffLines(lines, ts))
+  })
+
+  it('leaves the rest of a file plain once its CPU budget is spent', () => {
+    const lines = linesOf(5)
+    const slow = () => (text: string) => {
+      const until = performance.now() + 3
+      while (performance.now() < until);
+      return [{ content: text, color: 'var(--syn-key)' }]
+    }
+    const job = diffTokenizeJob(lines, slow, 1)!
+    expect(job.step(0)).toBe(true)
+    expect(job.tokens[0]![0]!.color).toBe('var(--syn-key)')
+    expect(job.tokens.slice(1).every((line) => line.length === 1 && line[0]!.color === undefined)).toBe(true)
+  })
+})
+
 describe('the diff token cache', () => {
   const lines = (patch: string) => parsePatch(patch).hunks.flatMap((hunk) => hunk.lines)
   const tokens: SynToken[][] = [[{ content: 'x' }]]
@@ -103,6 +134,18 @@ describe('the diff token cache', () => {
 })
 
 describe('scheduleTokenize', () => {
+  it('resumes an unfinished job after the others, until it reports done', async () => {
+    const ran: string[] = []
+    let left = 2
+    scheduleTokenize(() => {
+      ran.push('big')
+      return --left === 0
+    })
+    scheduleTokenize(() => ran.push('small'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(ran).toEqual(['big', 'small', 'big'])
+  })
+
   it('runs queued work after the current task, and skips a cancelled job', async () => {
     const ran: string[] = []
     scheduleTokenize(() => ran.push('a'))
