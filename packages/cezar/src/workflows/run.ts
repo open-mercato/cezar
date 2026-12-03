@@ -42,9 +42,9 @@ import {
   describeReaped,
   primeInstanceTag,
   reapTaskProcesses,
-  restartPredecessorPid,
   taskProcessReapEnabled,
   taskProcessTags,
+  type RestartPredecessor,
 } from '../core/task-processes.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
@@ -2338,6 +2338,7 @@ export class RunManager {
         attributionDisabled = true;
       }
     } : undefined;
+    await primeInstanceTag();
     return {
       env: { ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv },
       ...(trackerContext ? { trackerContext } : {}),
@@ -2947,8 +2948,8 @@ export class RunManager {
    *    session via the Continue path, pointing the agent at its handoff file.
    * Call once, before the server starts taking requests.
    */
-  async recover(): Promise<void> {
-    // Before any agent spawns: its CEZ_INSTANCE_START tag needs this process's start token.
+  async recover(restartPredecessor?: RestartPredecessor): Promise<void> {
+    // Recovery can also run outside the CLI, which primes this tag at startup.
     await primeInstanceTag();
     await this.lifecycle.reconcile();
     // A trial copy shows the real cockpit's live tasks as they were: resuming them would replay the
@@ -2968,7 +2969,7 @@ export class RunManager {
     // session crashed, never reached `dropActive`'s reap. A LIVE run's process is the previous
     // cezar's agent, orphaned mid-turn: it must be gone before the resume below starts a second
     // session in the same worktree, so this one is awaited.
-    await this.stopPreviousProcessSessions(new Set(live.map((r) => r.id)));
+    await this.stopPreviousProcessSessions(new Set(live.map((r) => r.id)), restartPredecessor);
     for (const run of live) {
       if (this.lifecycle.isBlocked(run.id)) {
         this.store.updateRun(run.id, {status: 'waiting', error: 'Worktree scripts need an explicit recovery action'});
@@ -3398,19 +3399,17 @@ export class RunManager {
   }
 
   /**
-   * Recovery only: stop every process carrying one of this store's run ids. This manager has started
-   * no session yet, and the store has no other manager in this process (the boot project is never
-   * built twice), so each one was left by the previous cezar process. Never throws.
+   * Recover owned processes carrying this store's run ids before any of its sessions start.
+   * Only the boot project can inherit a verified self-update handoff.
    */
-  private async stopPreviousProcessSessions(liveIds: Set<string>): Promise<void> {
+  private async stopPreviousProcessSessions(liveIds: Set<string>, predecessor?: RestartPredecessor): Promise<void> {
     if (!taskProcessReapEnabled()) return;
     const ids = new Set(this.store.listRuns().map((r) => r.id));
     if (ids.size === 0) return;
     const reaped = await reapTaskProcesses({
       match: (id) => ids.has(id),
       stillSettled: (id) => !this.active.has(id),
-      // The self-update predecessor is still exiting; an untagged orphan is an older cezar's agent.
-      ownership: { predecessorPid: restartPredecessorPid(), legacyTaskIds: liveIds },
+      ownership: { predecessor, legacyTaskIds: liveIds },
     }).catch(() => []);
     for (const runId of ids) {
       const mine = reaped.filter((p) => p.taskId === runId);
