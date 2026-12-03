@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
 
-import { plainLine, RoutineLine } from './routines-page'
+import { plainLine, RoutineLine, RowButtons } from './routines-page'
 import { routineFromReadModel, type RoutineActions } from './routines-source'
 
 const workspace = { id: 'm1', name: 'Personal', jobs: [], connectedProjectIds: ['notes'] } as unknown as ManagerSummary
@@ -56,5 +57,28 @@ describe('routine line (#uc=goal-routines)', () => {
     render(<RoutineLine routine={job} actions={actionsWith()} />)
     expect(screen.queryByRole('combobox')).toBeNull()
     expect(screen.getByText(/→ summary$/)).toBeTruthy()
+  })
+})
+
+describe('row Run now', () => {
+  afterEach(cleanup)
+  const row = (routine: ReturnType<typeof brief>, phone: boolean, runNow = vi.fn(async () => {})) => {
+    render(<MemoryRouter><RowButtons routine={routine} actions={{ runNow, busy: false } as unknown as RoutineActions} phone={phone} onOpen={() => {}} /></MemoryRouter>)
+    return runNow
+  }
+  const job = () => brief({ id: 'job:j1', source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' }, target: { kind: 'ask-manager', prompt: 'check' }, trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' } })
+
+  it('offers Run now on a manager job that never ran, on desktop and phone', async () => {
+    const runNow = row(job(), false)
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    await waitFor(() => expect(runNow).toHaveBeenCalledTimes(1))
+    cleanup()
+    row(job(), true)
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeTruthy()
+  })
+
+  it('shows Running, disabled, while the routine has a queued run', () => {
+    row(brief({ runs: [{ id: 'r1', at: '2026-12-01T10:00:00Z', outcome: 'queued', summary: '', destination: { kind: 'none', label: 'here' } }] }), false)
+    expect((screen.getByRole('button', { name: 'Running' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })

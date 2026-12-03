@@ -14,6 +14,7 @@ import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { goalPath } from './paths'
 import { RoutineSheet } from './routine-detail'
+import { RunNowButton } from './run-now-button'
 import { RowMenu, useRowMenu, type RowMenuItem } from './row-menu'
 import {
   achievedLine,
@@ -404,29 +405,25 @@ function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: R
 
 const ROW_BUTTON = 'inline-flex items-center gap-1 rounded-full border border-border bg-transparent px-2.5 py-0.5 text-xs text-foreground hover:bg-card disabled:opacity-50'
 
-/** Open failed run and Rerun after a failure; Run again on hover after a success (desktop only). Also the goal rail's. */
+/**
+ * Open failed run after a failure, and Run now for every routine (phone: always shown; desktop: on
+ * hover unless it failed or a run is in flight). Also the goal rail's.
+ */
 export function RowButtons({ routine, actions, phone, onOpen, hoverGroup = 'group-hover/row:opacity-100' }: { routine: Routine; actions: RoutineActions; phone: boolean; onOpen: () => void; hoverGroup?: string }) {
   const navigate = useNavigate()
+  if (routine.pending) return null
   const acts = rowActions(routine, phone)
-  if (!acts) return null
+  const failed = !!acts?.failed
   const label = (text: string) => <span className={phone ? 'sr-only' : undefined}>{text}</span>
-  const rerun = async () => {
-    try {
-      await actions.runNow(routine)
-      toast(`Running “${routine.title}” again. It reports as it is set to.`)
-    } catch (error) {
-      toast(error instanceof Error ? error.message : 'Could not start a run', { tone: 'danger' })
-    }
-  }
-  const open = acts.openRun
+  const open = acts?.openRun
   return (
     <span
       data-slot="routine-row-actions"
-      className={cn('mt-1.5 flex flex-wrap gap-1.5', !acts.failed && cn('opacity-0 transition-opacity focus-within:opacity-100', hoverGroup))}
+      className={cn('mt-1.5 flex flex-wrap items-center gap-1.5', !failed && !phone && cn('opacity-0 transition-opacity focus-within:opacity-100 has-[[data-slot=run-now]:not([data-phase=idle])]:opacity-100', hoverGroup))}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
     >
-      {acts.failed ? (
+      {failed ? (
         open?.href ? (
           <a className={cn(ROW_BUTTON, phone && 'px-2 py-1')} href={open.href} target="_blank" rel="noreferrer" aria-label="Open the failed run" title="Open the failed run">
             <ExternalLinkIcon className="size-3" aria-hidden="true" />{label('Open failed run')}
@@ -437,11 +434,7 @@ export function RowButtons({ routine, actions, phone, onOpen, hoverGroup = 'grou
           </button>
         )
       ) : null}
-      {acts.rerun ? (
-        <button type="button" className={cn(ROW_BUTTON, phone && 'px-2 py-1')} disabled={actions.busy} aria-label={acts.failed ? 'Rerun' : 'Run again'} title={acts.failed ? 'Rerun' : 'Run again'} onClick={() => void rerun()}>
-          <RotateCwIcon className="size-3" aria-hidden="true" />{label(acts.failed ? 'Rerun' : 'Run again')}
-        </button>
-      ) : null}
+      {routine.canRunNow ? <RunNowButton routine={routine} actions={actions} /> : null}
     </span>
   )
 }

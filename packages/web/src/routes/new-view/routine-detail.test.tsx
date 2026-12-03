@@ -242,6 +242,23 @@ describe('routine sheet: the Runs log', () => {
     expect(runs.textContent).not.toMatch(/durable receipt/i)
   })
 
+  it('labels a run started by hand as Manual, at the top of the log', () => {
+    const manual = { id: 'run:r2', at: at(0), outcome: 'done' as const, summary: 'Checked by hand', destination: { kind: 'none' as const, label: 'Here' }, manual: true }
+    open(brief({ runs: [manual, launched] as ReadModelRoutine['runs'], week: { ...WEEK, runs: 2, done: 2 } }))
+    expect(rows()[0]).toMatch(/· Manual · Checked by hand$/)
+    expect(rows()[1]).not.toContain('Manual')
+    expect(document.querySelectorAll('[data-slot="routine-run-manual"]')).toHaveLength(1)
+  })
+
+  it('offers Run now on a manager job and starts it', async () => {
+    const { actions } = open(job())
+    const button = document.querySelector('[data-slot="run-now-button"]') as HTMLButtonElement
+    expect(button.textContent).toBe('Run now')
+    fireEvent.click(button)
+    await waitFor(() => expect(actions.runNow).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(button.textContent).toBe('Started'))
+  })
+
   it('offers no toggle when every run did something', () => {
     open(brief({ runs: [launched], week: { ...WEEK, runs: 1, done: 1 } }))
     expect(screen.queryByRole('button', { name: /quiet checks/ })).toBeNull()

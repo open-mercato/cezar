@@ -368,3 +368,61 @@ export const REPORT_WORDS: Record<Routine['report'], string> = { every: 'summary
 export function reportWords(report: Routine['report']): string {
   return REPORT_WORDS[report]
 }
+
+// ---- Run now (one button in the sheet, the list row and the goal rail) --------------------------
+
+/** Where one Run now click stands; the routine's own runs say whether one is already live. */
+export type RunNowPhase =
+  | { k: 'idle' }
+  | { k: 'starting' }
+  | { k: 'started'; at: number }
+  | { k: 'busy'; reason?: string }
+  | { k: 'failed'; reason: string }
+  | { k: 'unavailable' }
+
+export interface RunNowView {
+  label: string
+  disabled: boolean
+  note?: { tone: 'muted' | 'bad'; text: string }
+}
+
+/** A run is queued or running: another click would only queue behind it. */
+export const hasLiveRun = (routine: Pick<Routine, 'runs'>): boolean => routine.runs.some((run) => run.state === 'running' || run.state === 'queued')
+
+export function runNowView(phase: RunNowPhase, live: boolean): RunNowView {
+  if (phase.k === 'starting') return { label: 'Running…', disabled: true }
+  if (phase.k === 'started') return { label: 'Started', disabled: true }
+  if (phase.k === 'unavailable') return { label: 'Run now', disabled: true, note: { tone: 'muted', text: 'Run now isn’t available yet' } }
+  const busy = phase.k === 'busy' ? { note: { tone: 'muted' as const, text: phase.reason ? `Already running · ${phase.reason}` : 'Already running' } } : {}
+  if (live) return { label: 'Running', disabled: true, ...busy }
+  if (phase.k === 'failed') return { label: 'Retry', disabled: false, note: { tone: 'bad', text: phase.reason } }
+  return { label: 'Run now', disabled: false, ...busy }
+}
+
+/** How long "Started" stays when the new run has not shown up yet. */
+export const STARTED_MS = 6000
+/** Server and browser clocks: a run stamped this much before the click still counts as its run. */
+const MANUAL_SLACK_MS = 5000
+
+/** A run appeared at or after the click: "Started" has done its job. */
+export const startedRunShown = (routine: Pick<Routine, 'runs'>, at: number): boolean =>
+  routine.runs.some((run) => Date.parse(run.at) >= at - MANUAL_SLACK_MS)
+
+/**
+ * Marks the run each by-hand start produced: the oldest run at or after each click.
+ * TODO(c04ccfd0): the read model does not say a run was started by hand yet; drop this
+ * guess once the engine's run record carries `manual`.
+ */
+export function markManual(runs: readonly RoutineRun[], starts: readonly number[]): RoutineRun[] {
+  if (!starts.length) return [...runs]
+  const marked = new Set<string>()
+  for (const start of starts) {
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const run = runs[i]!
+      if (marked.has(run.id) || Date.parse(run.at) < start - MANUAL_SLACK_MS) continue
+      marked.add(run.id)
+      break
+    }
+  }
+  return runs.map((run) => (marked.has(run.id) && !run.manual ? { ...run, manual: true } : run))
+}
