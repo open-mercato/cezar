@@ -31,7 +31,6 @@ import { promisify } from 'node:util';
 import type { PtyModule } from '../server/terminal/pty-module.ts';
 import { MANAGED_ANTHROPIC_MARKER, stripInheritedEndpointEnv } from './agent-env.ts';
 import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
-import { npmArgvCommand } from './windows-shim.ts';
 
 // The macOS shell recognizes these protocol identifiers in the compiled process-launch.js.
 export const PROVIDER_DISCLAIM_CAPABILITY = 'CEZAR_DISCLAIM_PROVIDER_EXEC';
@@ -167,43 +166,67 @@ export function readLoginShellPath(): string {
   });
 }
 
-function windowsSystemDirectory(): string {
+function windowsCmdPath(): string {
   const root = process.env.SystemRoot;
-  return win32.join(root && /^[a-z]:[\\/]/i.test(root) ? root : 'C:\\Windows', 'System32');
+  return win32.join(root && /^[a-z]:[\\/]/i.test(root) ? root : 'C:\\Windows', 'System32', 'cmd.exe');
 }
 
-/** A batch-only npm can still be probed for agent setup, whose recipes run in a terminal. */
+const CMD_FLAGS = ['/d', '/s', '/v:off', '/c'];
+// The executable path may contain spaces. Keep argv[0] simple when bypassing Node's quoting.
+const CMD_VERBATIM = { argv0: 'cmd.exe', windowsVerbatimArguments: true } as const;
+const UNSAFE_CMD_ARGUMENT = /["\u0000-\u001f]/;
+const CMD_PATH_LOOKUP = { NoDefaultCurrentDirectoryInExePath: '1' };
+
+function windowsCommandEnv(source: NodeJS.ProcessEnv, overrides: Record<string, string>): NodeJS.ProcessEnv {
+  const names = new Set(Object.keys(overrides).map((name) => name.toUpperCase()));
+  return {
+    ...Object.fromEntries(Object.entries(source).filter(([name]) => !names.has(name.toUpperCase()))),
+    ...overrides,
+  };
+}
+
+/** Match Windows terminal lookup for npm, including npm's stock batch wrapper. */
 export function execNpmGlobalPrefix(platform: NodeJS.Platform, timeout: number, done: ExecCallback<string>): ChildProcess {
-  const command = npmArgvCommand(['prefix', '-g'], { platform });
-  if (command) return execFile(command[0], command[1], { timeout, windowsHide: platform === 'win32' }, done);
-  // When npmArgvCommand has no direct target, cmd can still probe a batch-only npm.
-  return nodeExecFile(win32.join(windowsSystemDirectory(), 'cmd.exe'), ['/d', '/s', '/v:off', '/c', 'npm prefix -g'], {
-    timeout, windowsHide: true, env: safeEnv(undefined, { NoDefaultCurrentDirectoryInExePath: '1' }), shell: false,
+  if (platform !== 'win32') return execFile('npm', ['prefix', '-g'], { timeout }, done);
+  return execFile(windowsCmdPath(), [...CMD_FLAGS, 'npm prefix -g'], {
+    timeout, windowsHide: true, env: windowsCommandEnv(process.env, CMD_PATH_LOOKUP),
   }, done);
 }
 
-/** Open the cockpit's HTTP(S) URL via Windows file associations. The URL is data for the
- * fixed PowerShell script, including encoded preview links that cmd would expand. */
-export function spawnWindowsBrowser(url: string): ChildProcess {
+/** Build the Windows variant of the CLI's detached browser launch. */
+export function windowsStartCommand(url: string): [string, Argv, ArgvOptions<SpawnOptions>] {
   const target = new URL(url);
   if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new TypeError('Expected an HTTP(S) cockpit URL');
-  const env = safeEnv();
-  for (const name of Object.keys(env)) {
-    if (name.toUpperCase() === 'CEZAR_COCKPIT_BROWSER_URL') delete env[name];
+  if (UNSAFE_CMD_ARGUMENT.test(target.href)) throw new TypeError('Unsupported character in cockpit URL');
+  // cmd expands the quoted variable once. Encoded preview URLs can contain literal percent signs,
+  // and /v:off keeps exclamation marks literal as well.
+  return [windowsCmdPath(), [...CMD_FLAGS, 'start "" "%CEZAR_COCKPIT_BROWSER_URL%"'], {
+    ...CMD_VERBATIM, stdio: 'ignore', detached: true, windowsHide: true,
+    env: windowsCommandEnv(process.env, { CEZAR_COCKPIT_BROWSER_URL: target.href }),
+  }];
+}
+
+/** Run the updater through npm.cmd, as a Windows user would. The caller supplies npm's flags,
+ * package spec, and paths. Keep those values in quoted variables outside the command source. */
+export function spawnWindowsNpm(
+  args: Argv, options: ArgvOptions<SpawnOptionsWithStdioTuple<StdioNull, StdioPipe, StdioPipe>>,
+): ChildProcessByStdio<null, Readable, Readable> {
+  const vars: Record<string, string> = { ...CMD_PATH_LOOKUP };
+  const fields: string[] = [];
+  for (const [index, arg] of args.entries()) {
+    if (UNSAFE_CMD_ARGUMENT.test(arg)) throw new TypeError('Unsupported character in Windows npm argument');
+    if (arg === '') {
+      fields.push('""');
+    } else {
+      const name = `CEZAR_NPM_ARG_${index}`;
+      // npm.cmd forwards %* to node. Double trailing backslashes before the closing argv quote.
+      vars[name] = arg.replace(/(^|[^\\])(\\+)$/, '$1$2$2');
+      fields.push(`"%${name}%"`);
+    }
   }
-  const system = windowsSystemDirectory();
-  const options = { env, shell: false, stdio: 'ignore', detached: true, windowsHide: true } as const;
-  const child = nodeSpawn(win32.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
-    '-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:CEZAR_COCKPIT_BROWSER_URL -ErrorAction Stop',
-  ], { ...options, env: { ...env, CEZAR_COCKPIT_BROWSER_URL: target.href } });
-  child.on('error', () => {}); // Node emits close with a failure code after a spawn error.
-  child.once('close', (code) => {
-    if (!code) return;
-    const fallback = nodeSpawn(win32.join(system, 'rundll32.exe'), ['url.dll,FileProtocolHandler', target.href], options);
-    fallback.on('error', () => {});
-    fallback.unref();
+  return spawn(windowsCmdPath(), [...CMD_FLAGS, `npm.cmd ${fields.join(' ')}`], {
+    ...options, ...CMD_VERBATIM, env: windowsCommandEnv(options.env ?? process.env, vars),
   });
-  return child;
 }
 
 /** Keep the native PTY receiver private. Any alias of the public spawn still filters its env. */

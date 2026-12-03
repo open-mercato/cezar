@@ -1,5 +1,5 @@
 import { execFile as rawExecFile, spawn as rawSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { EventEmitter, once } from 'node:events';
+import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -9,8 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { probeInstallEnv } from '../server/agent-setup.ts';
 import type { PtyProcess } from '../server/terminal/pty-module.ts';
 import { buildChildEnv } from './agent-env.ts';
-import { execFile, execFileSync, managedClaudeLaunchAuth, PROVIDER_DISCLAIM_EXEC_FLAG, spawn, spawnProvider, spawnSync, spawnWindowsBrowser, wrapPtyModule } from './process-launch.ts';
-import { npmArgvCommand } from './windows-shim.ts';
+import { execFile, execFileSync, managedClaudeLaunchAuth, PROVIDER_DISCLAIM_EXEC_FLAG, spawn, spawnProvider, spawnSync, spawnWindowsNpm, windowsStartCommand, wrapPtyModule } from './process-launch.ts';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
@@ -20,11 +19,6 @@ vi.mock('node:child_process', async (importOriginal) => {
     spawn: vi.fn(original.spawn),
     execFile: Object.assign(vi.fn(original.execFile), { [promisify.custom]: promisify(original.execFile) }),
   };
-});
-
-vi.mock('./windows-shim.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('./windows-shim.ts')>();
-  return { ...original, npmArgvCommand: vi.fn(original.npmArgvCommand) };
 });
 
 const reportEnv = ['-e', `
@@ -111,75 +105,77 @@ describe('subprocess environment boundary', () => {
     expect(JSON.parse(execFileSync(process.execPath, args, { timeout: 5000, encoding: 'utf8' }))).toEqual(values);
   });
 
-  it('keeps the npm prefix probe direct except for batch-only npm', async () => {
+  it('uses Windows command lookup for the npm prefix probe', async () => {
     vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
     vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'synthetic-parent');
-    const node = 'D:\\Fixture Node\\node.exe';
-    const script = 'D:\\Fixture Node\\node_modules\\npm\\bin\\npm-cli.js';
-    const resolveNpm = vi.mocked(npmArgvCommand).mockClear()
-      .mockReturnValueOnce(null)
-      .mockReturnValueOnce([node, [script, 'prefix', '-g']]);
     const mock = vi.mocked(rawExecFile).mockClear();
     const child = {} as ChildProcessWithoutNullStreams;
     const probe = (...args: Parameters<typeof rawExecFile>) => {
       const [, , , done] = args;
-      done?.(null, '', '');
+      done?.(null, process.cwd(), '');
       return child;
     };
-    mock.mockImplementationOnce(probe).mockImplementationOnce(probe).mockImplementationOnce(probe);
-    await probeInstallEnv('win32');
-    await probeInstallEnv('win32');
-    await probeInstallEnv('linux');
-    expect(resolveNpm).toHaveBeenNthCalledWith(1, ['prefix', '-g'], { platform: 'win32' });
-    expect(resolveNpm).toHaveBeenNthCalledWith(2, ['prefix', '-g'], { platform: 'win32' });
+    mock.mockImplementationOnce(probe).mockImplementationOnce(probe);
+    expect(await probeInstallEnv('win32')).toMatchObject({ npm: true, npmGlobalWritable: true });
+    expect(await probeInstallEnv('linux')).toMatchObject({ npm: true, npmGlobalWritable: true });
     expect(mock).toHaveBeenNthCalledWith(1, 'D:\\Fixture Windows\\System32\\cmd.exe', [
       '/d', '/s', '/v:off', '/c', 'npm prefix -g',
-    ], expect.objectContaining({ shell: false, windowsHide: true }), expect.any(Function));
-    expect(mock).toHaveBeenNthCalledWith(2, node, [script, 'prefix', '-g'], expect.objectContaining({ shell: false }), expect.any(Function));
-    expect(mock).toHaveBeenNthCalledWith(3, 'npm', ['prefix', '-g'], expect.objectContaining({ shell: false }), expect.any(Function));
+    ], expect.objectContaining({
+      shell: false, windowsHide: true, env: expect.objectContaining({ NoDefaultCurrentDirectoryInExePath: '1' }),
+    }), expect.any(Function));
+    expect(mock).toHaveBeenNthCalledWith(2, 'npm', ['prefix', '-g'], expect.objectContaining({ shell: false }), expect.any(Function));
     for (const [, , options] of mock.mock.calls) {
       expect(options?.env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
     }
   });
 
-  it('keeps Windows browser URLs out of PowerShell source', () => {
-    vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
-    vi.stubEnv('cezar_cockpit_browser_url', 'fixture-stale-value');
-    const url = 'http://localhost:4321/preview?url=http%3A%2F%2F127.0.0.1%3A8080&mode=dev';
-    const child = new EventEmitter() as ChildProcessWithoutNullStreams;
-    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce(child);
-    expect(() => spawnWindowsBrowser('file:///fixture')).toThrow('Expected an HTTP(S) cockpit URL');
-    expect(mock).not.toHaveBeenCalled();
-    spawnWindowsBrowser(url);
-    expect(mock).toHaveBeenCalledExactlyOnceWith(
-      'D:\\Fixture Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:CEZAR_COCKPIT_BROWSER_URL -ErrorAction Stop'],
-      expect.objectContaining({ shell: false, env: expect.objectContaining({ CEZAR_COCKPIT_BROWSER_URL: url }) }),
-    );
-    expect(mock.mock.calls[0]?.[2].env).not.toHaveProperty('cezar_cockpit_browser_url');
-    child.emit('close', 0);
-    expect(mock).toHaveBeenCalledTimes(1);
-  });
-
-  it('opens the literal HTTP URL through rundll32 when PowerShell is unavailable', () => {
+  it('opens the Windows browser with cmd start and a literal HTTP URL', () => {
     vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
     vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-parent');
-    const url = 'http://localhost:4321/preview?a=%PATH%&b=%22literal%22&c=%3B%24';
-    const child = new EventEmitter() as ChildProcessWithoutNullStreams;
-    const fallback = Object.assign(new EventEmitter(), { unref: vi.fn() }) as unknown as ChildProcessWithoutNullStreams;
-    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce(child).mockReturnValueOnce(fallback);
-    spawnWindowsBrowser(url);
-    child.emit('error', Object.assign(new Error('PowerShell missing'), { code: 'ENOENT' }));
-    child.emit('close', -4058);
-    expect(mock).toHaveBeenCalledTimes(2);
-    expect(mock).toHaveBeenNthCalledWith(2,
-      'D:\\Fixture Windows\\System32\\rundll32.exe', ['url.dll,FileProtocolHandler', url],
-      expect.objectContaining({ shell: false, detached: true, stdio: 'ignore' }),
+    vi.stubEnv('cezar_cockpit_browser_url', 'fixture-stale-value');
+    const url = 'http://localhost:4321/preview?url=http%3A%2F%2F127.0.0.1%3A8080&mode=%PATH%!';
+    const child = {} as ChildProcessWithoutNullStreams;
+    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce(child);
+    expect(() => windowsStartCommand('file:///fixture')).toThrow('Expected an HTTP(S) cockpit URL');
+    expect(() => windowsStartCommand('http://a".fixture.invalid')).toThrow('Unsupported character in cockpit URL');
+    expect(mock).not.toHaveBeenCalled();
+    spawn(...windowsStartCommand(url));
+    expect(mock).toHaveBeenCalledExactlyOnceWith(
+      'D:\\Fixture Windows\\System32\\cmd.exe',
+      ['/d', '/s', '/v:off', '/c', 'start "" "%CEZAR_COCKPIT_BROWSER_URL%"'],
+      expect.objectContaining({
+        shell: false, argv0: 'cmd.exe', windowsVerbatimArguments: true, detached: true, stdio: 'ignore',
+        env: expect.objectContaining({ CEZAR_COCKPIT_BROWSER_URL: url }),
+      }),
     );
-    const env = mock.mock.calls[1]?.[2].env;
+    const env = mock.mock.calls[0]?.[2].env;
+    expect(env).not.toHaveProperty('cezar_cockpit_browser_url');
     expect(env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
-    expect(env).not.toHaveProperty('CEZAR_COCKPIT_BROWSER_URL');
-    expect(fallback.unref).toHaveBeenCalledOnce();
+  });
+
+  it('keeps Windows npm arguments and managed credentials out of the command source', () => {
+    vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
+    const options = {
+      stdio: ['ignore', 'pipe', 'pipe'] satisfies ['ignore', 'pipe', 'pipe'],
+      env: {
+        CEZAR_ENDPOINT_API_KEY: 'fixture-codex', CEZAR_MANAGED_ANTHROPIC_KEY: '1', ANTHROPIC_AUTH_TOKEN: 'fixture-claude',
+        cezar_npm_arg_2: 'fixture-stale-value', nodeFixture: 'preserved',
+      },
+    };
+    const child = {} as ChildProcessWithoutNullStreams;
+    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce(child);
+    expect(() => spawnWindowsNpm(['install', 'quoted "value"'], options)).toThrow('Unsupported character in Windows npm argument');
+    expect(mock).not.toHaveBeenCalled();
+    spawnWindowsNpm(['install', '--prefix', 'D:\\A & B %PATH%!\\', ''], options);
+    expect(mock).toHaveBeenCalledExactlyOnceWith('D:\\Fixture Windows\\System32\\cmd.exe', [
+      '/d', '/s', '/v:off', '/c', 'npm.cmd "%CEZAR_NPM_ARG_0%" "%CEZAR_NPM_ARG_1%" "%CEZAR_NPM_ARG_2%" ""',
+    ], expect.objectContaining({
+      shell: false, argv0: 'cmd.exe', windowsVerbatimArguments: true,
+      env: {
+        NoDefaultCurrentDirectoryInExePath: '1', nodeFixture: 'preserved',
+        CEZAR_NPM_ARG_0: 'install', CEZAR_NPM_ARG_1: '--prefix', CEZAR_NPM_ARG_2: 'D:\\A & B %PATH%!\\\\',
+      },
+    }));
   });
 
   it('filters merged PTY overrides even when only the options carry the managed marker', () => {

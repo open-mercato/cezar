@@ -9,7 +9,7 @@
  * beside it (what PowerShell's `Get-Command` names) is read the same way (telemetry 3626ac13), and
  * a `.js` override gets the same treatment.
  */
-import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 
 const SHIM_EXTENSIONS = new Set(['.cmd', '.bat', '.ps1']);
@@ -98,63 +98,13 @@ export function shimScript(shimPath: string): string | null {
  * so an npm-installed `%APPDATA%\\npm\\codex.cmd` was ENOENT (#1948). A native binary on PATH is left to
  * libuv; null when nothing is found, so the spawn fails with its own error.
  */
-function windowsPathDirectories(env: NodeJS.ProcessEnv): string[] {
-  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path');
-  return (pathKey ? env[pathKey] : undefined)?.split(';').map((dir) => dir.replace(/^"|"$/g, '')).filter(Boolean) ?? [];
-}
-
 function resolveBareShim(program: string, env: NodeJS.ProcessEnv): string | null {
   if (/[\\/]/.test(program) || extname(program) !== '') return null;
-  for (const dir of windowsPathDirectories(env)) {
+  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path');
+  const dirs = (pathKey ? env[pathKey] : undefined)?.split(';').map((dir) => dir.replace(/^"|"$/g, '')).filter(Boolean) ?? [];
+  for (const dir of dirs) {
     if ([...NATIVE_EXTENSIONS].some((ext) => existsSync(join(dir, program + ext)))) return null;
-    for (const ext of SHIM_EXTENSIONS) if (existsSync(join(dir, program + ext))) return join(dir, program + ext);
-  }
-  return null;
-}
-
-/** Stock npm.cmd computes its target at runtime. Confirm the installed npm package and its bin. */
-function installedNpm(directory: string): string | null {
-  const root = join(directory, 'node_modules', 'npm');
-  const manifest = readHead(join(root, 'package.json'), SHIM_MAX_BYTES);
-  if (!manifest) return null;
-  const script = join(root, 'bin', 'npm-cli.js');
-  try {
-    const pkg = JSON.parse(manifest);
-    if (pkg?.name === 'npm' && (pkg.bin?.npm === 'bin/npm-cli.js' || pkg.bin?.npm === './bin/npm-cli.js')
-      && statSync(script).isFile()) return script;
-  } catch {
-    // An incomplete or unrelated installation cannot replace a shim.
-  }
-  return null;
-}
-
-/**
- * Resolve npm without entering a shell. A batch-only wrapper may still support the fixed
- * execNpmGlobalPrefix probe, but cannot take arbitrary arguments through this adapter.
- */
-export function npmArgvCommand(args: readonly string[], opts: ShimOptions = {}): [string, string[]] | null {
-  if ((opts.platform ?? process.platform) !== 'win32') return ['npm', [...args]];
-  const node = opts.nodePath ?? process.execPath;
-  const nodeDir = isAbsolute(node) ? dirname(node) : undefined;
-  const directories = new Set(windowsPathDirectories(opts.env ?? process.env).map((directory) => resolve(directory)));
-  if (nodeDir) directories.add(nodeDir);
-  for (const directory of directories) {
-    for (const ext of NATIVE_EXTENSIONS) {
-      const binary = join(directory, `npm${ext}`);
-      if (existsSync(binary)) return [binary, [...args]];
-    }
-    let hasShim = false;
-    for (const ext of SHIM_EXTENSIONS) {
-      const shim = join(directory, `npm${ext}`);
-      if (!existsSync(shim)) continue;
-      hasShim = true;
-      const command = spawnableCommand(shim, args, opts);
-      if (command[0] !== shim) return command;
-    }
-    const script = (hasShim || directory === nodeDir) && installedNpm(directory);
-    if (!script) continue;
-    const bundledNode = join(directory, 'node.exe');
-    return [existsSync(bundledNode) ? bundledNode : node, [script, ...args]];
+    for (const ext of ['.cmd', '.bat', '.ps1']) if (existsSync(join(dir, program + ext))) return join(dir, program + ext);
   }
   return null;
 }
