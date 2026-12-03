@@ -15,7 +15,6 @@ describe('ChecklistSidebarItem', () => {
     const props = {
       item,
       onExpand,
-      onToggle: vi.fn(),
       onDismiss: vi.fn(),
       detail: 'Release notes status',
       startingGap: false,
@@ -46,12 +45,11 @@ describe('ChecklistSidebarItem', () => {
     expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe(item.href)
   })
 
-  it('places the reorder handle before the checkbox and title in reading order', () => {
+  it('places the reorder handle before the read-only status and its associated title', () => {
     render(<ChecklistSidebarItem
       item={item}
       expanded={false}
       onExpand={vi.fn()}
-      onToggle={vi.fn()}
       onDismiss={vi.fn()}
       detail={null}
       startingGap={false}
@@ -59,28 +57,30 @@ describe('ChecklistSidebarItem', () => {
     />, { wrapper: MemoryRouter })
 
     const handle = screen.getByRole('button', { name: `Reorder ${item.title}` })
-    const checkbox = screen.getByRole('checkbox', { name: `Mark ${item.title} done` })
-    const title = screen.getByRole('button', { name: item.title })
-    expect(handle.compareDocumentPosition(checkbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(checkbox.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const status = screen.getByRole('img', { name: 'Open' })
+    const title = screen.getByRole('button', { name: item.title, description: 'Open' })
+    expect(handle.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(status.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('preserves the checkbox, dismiss, and start-task actions', () => {
+  it('preserves dismiss and start-task actions around the read-only status', () => {
     const props = {
       item,
       expanded: true,
       onExpand: vi.fn(),
-      onToggle: vi.fn(),
       onDismiss: vi.fn(),
       detail: null,
       onStartGap: vi.fn(),
     }
     const { rerender } = render(<ChecklistSidebarItem {...props} startingGap={false} />, { wrapper: MemoryRouter })
 
-    fireEvent.click(screen.getByRole('checkbox', { name: `Mark ${item.title} done`, checked: false }))
+    const status = screen.getByRole('img', { name: 'Open' })
+    fireEvent.touchStart(status)
+    fireEvent.touchEnd(status)
+    fireEvent.click(status)
+    expect(props.onExpand).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: `Dismiss ${item.title}` }))
     fireEvent.click(screen.getByRole('button', { name: 'Start task' }))
-    expect(props.onToggle).toHaveBeenCalledOnce()
     expect(props.onDismiss).toHaveBeenCalledOnce()
     expect(props.onStartGap).toHaveBeenCalledOnce()
 
@@ -89,7 +89,7 @@ describe('ChecklistSidebarItem', () => {
     expect(starting.disabled).toBe(true)
 
     rerender(<ChecklistSidebarItem {...props} item={{ ...item, done: true }} startingGap={false} />)
-    expect(screen.getByRole('checkbox', { name: `Mark ${item.title} not done`, checked: true })).toBeTruthy()
+    expect(screen.getByRole('img', { name: 'Done' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Start task' })).toBeNull()
   })
 })

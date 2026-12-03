@@ -33,15 +33,16 @@ let goal: GoalSummary = {
   taskCount: tasks.length, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
   effectiveMergeProposals: 'card', createdAt: before, updatedAt: at,
   checklist: { mine: [
-    { id: 'legacy', title: 'Legacy checklist entry', done: true, addedAt: at },
+    { id: 'legacy', title: 'Legacy checklist entry', done: true, doneBy: 'user', addedAt: at },
     { id: 'notes', title: 'Write rollout notes', done: true, fixedIn: { at: before } },
-    { id: 'rollback', title: 'Verify rollback', done: true, doneAt: at, task: ref('fix') },
+    { id: 'rollback', title: 'Verify rollback', done: true, doneBy: 'landed', doneAt: at, task: ref('fix') },
     { id: 'open', title: reorder ? 'Read the onboarding guide' : 'Review onboarding', done: false, ...(reorder ? { task: ref('check') } : {}) },
     ...(reorder ? [
       { id: 'copy', title: 'Check the confirmation copy', done: false },
       { id: 'empty', title: 'Try the empty cart', done: false },
     ] : []),
   ] },
+  ...(reorder ? { itemWork: { copy: { state: 'working' }, empty: { state: 'waiting' } } } : {}),
 }
 
 const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
@@ -53,9 +54,13 @@ client.setQueryData(goalQueryKeys.messages(manager.id, goal.id), {
 client.setQueryData(workspaceQueryKeys.projects, { projects: [], bootProject: projectId })
 client.setQueryData(workspaceQueryKeys.runsIndex, { runs: [] })
 window.fetch = async (input, init) => {
+  const request = new Request(input, init)
+  const path = new URL(request.url).pathname
+  if (request.method !== 'GET' && path.includes('/goals/')) {
+    const data = document.documentElement.dataset
+    data.goalWrites = String(Number(data.goalWrites ?? 0) + 1)
+  }
   if (reorder) {
-    const request = new Request(input, init)
-    const path = new URL(request.url).pathname
     const goalsPath = '/api/v1/workspace/managers/fixture/goals'
     if (path === `${goalsPath}/checkout/checklist-order` && request.method === 'PATCH') {
       const { order } = await request.json() as { order: string[] }

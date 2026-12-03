@@ -135,15 +135,20 @@ describe('GoalChecklistSection', () => {
     expect(mocks.updateGoal).not.toHaveBeenCalled()
   })
 
-  it('lists only completed items in the Done view and can restore them', () => {
+  it('shows a read-only status for completed items in the Done view', () => {
     renderSection({
       mode: 'done',
       goal: baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false)] } }),
     })
     expect(screen.queryByText('Drafts card blocks the view')).toBeNull()
     expect(screen.queryByRole('textbox')).toBeNull()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Mark Phone rows too small not done' }))
-    expect(mocks.updateItem).toHaveBeenCalledWith({ itemId: 'a', done: false, by: 'user' }, expect.anything())
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('img', { name: 'Done' }))
+    expect(screen.getByText('Phone rows too small')).toBeTruthy()
+    expect(mocks.updateItem).not.toHaveBeenCalled()
+    expect(mocks.updateGoal).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Phone rows too small' }))
+    expect(mocks.removeItem).toHaveBeenCalledWith('a', expect.anything())
   })
 
   it('uses the task list day groups for actual ticks and keeps undated history at the end', () => {
@@ -219,8 +224,10 @@ describe('GoalChecklistSection', () => {
     expect(message.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
     expect(message.textContent).toBe('Raised in the chat')
 
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Mark Drafts card blocks the view done' }))
-    expect(mocks.updateItem).toHaveBeenCalledWith({ itemId: 'item-a', done: true, by: 'user' }, expect.anything())
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    fireEvent.click(within(row as HTMLElement).getByRole('img', { name: 'Working' }))
+    expect(expand.getAttribute('aria-expanded')).toBe('true')
+    expect(mocks.updateItem).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss Drafts card blocks the view' }))
     expect(mocks.removeItem).toHaveBeenCalledWith('item-a', expect.anything())
   })
@@ -235,6 +242,7 @@ describe('GoalChecklistSection', () => {
       }),
     })
     expect(screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Merged' }).getAttribute('href')).toBe(url)
+    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
     expect(document.querySelector('[data-slot="goal-checklist-preview-prs"]')?.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
   })
@@ -317,7 +325,7 @@ describe('GoalChecklistSection', () => {
       goal: baseGoal(),
       mode,
       tasks: [
-        task({ runId: 'review', title: 'Re-review PR #2641 after CI', prNumber: 2641, prUrl: url, prTitle: title, workflow: 'review' }),
+        task({ runId: 'review', title: 'Re-review PR #2641 after CI', prNumber: 2641, prUrl: url, prTitle: title, workflow: 'review', taskState: 'waiting_on_you' }),
         task({ runId: 'lead', title: 'Change checkout', prNumber: 2641 }),
       ],
       prStatuses: new Map([['shop#2641', status]]),
@@ -328,6 +336,7 @@ describe('GoalChecklistSection', () => {
     expect(pr.classList.contains(tone)).toBe(true)
     expect(screen.queryByRole('link', { name: 'Tasks in shop' })).toBeNull()
     expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
+    expect(screen.getByRole('img', { name: mode === 'done' ? 'Done' : 'Awaiting you' })).toBeTruthy()
     if (mode === 'done') {
       expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
       fireEvent.click(screen.getByRole('button', { name: '2 tasks' }))
@@ -363,15 +372,16 @@ describe('GoalChecklistSection', () => {
     expect(document.querySelector('[data-slot="whats-left-item-status-text"]')).toBeNull()
   })
 
-  it('ticks and dismisses a derived row as a goal patch without the stored items, and starts a gap task', () => {
+  it('shows derived task status and keeps dismissal and gap task actions separate', () => {
     renderSection({
       goal: baseGoal({ checklist: { gaps: [{ id: 'flag', title: 'Drop old feature flag' }] } }),
-      tasks: [task({ taskState: 'failed', title: 'Fix checkout crash' })],
+      tasks: [task({ taskState: 'waiting_on_you', title: 'Fix checkout crash' })],
     })
-    fireEvent.click(screen.getByRole('checkbox', { name: /Fix checkout crash/ }))
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('img', { name: 'Awaiting you' }))
+    expect(mocks.updateGoal).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss Drop old feature flag' }))
-    expect(mocks.updateGoal).toHaveBeenCalledTimes(2)
-    for (const [patch] of mocks.updateGoal.mock.calls) expect(patch.checklist).not.toHaveProperty('mine')
+    expect(mocks.updateGoal).toHaveBeenCalledExactlyOnceWith({ checklist: { dismissed: { 'gap:flag': true }, gaps: [{ id: 'flag', title: 'Drop old feature flag' }] } }, expect.anything())
     fireEvent.click(screen.getByRole('button', { name: 'Drop old feature flag' }))
     expect(document.querySelector('[data-slot="whats-left-start-flag"]')!.textContent).toBe('Start task')
   })

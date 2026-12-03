@@ -22,12 +22,10 @@ import {
   removeGoalChecklistItem,
   undoMoveGoal,
   updateGoal,
-  updateGoalChecklistItem,
   useGoalDetail as useGoalDetailQuery,
   useGoalMessages as useGoalMessagesQuery,
   useGoals,
   type AddGoalChecklistItemInput,
-  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 } from '@/api/goals'
 
@@ -103,13 +101,11 @@ function useGoalWrite<I, O = unknown>(managerId: string, goalId: string, fn: (in
   })
 }
 
-/** A goal's own checklist items: add, tick/relink and remove one at a time, so a manager's edit in between survives. */
+/** Add and remove a goal's checklist items one at a time, so a manager's edit in between survives. */
 export function useGoalChecklistItems(managerId: string, goalId: string) {
   const add = useGoalWrite<AddGoalChecklistItemInput>(managerId, goalId, (input) => addGoalChecklistItem(managerId, goalId, input))
-  const update = useGoalWrite<{ itemId: string } & UpdateGoalChecklistItemInput>(managerId, goalId, ({ itemId, ...input }) =>
-    updateGoalChecklistItem(managerId, goalId, itemId, input))
   const remove = useGoalWrite<string>(managerId, goalId, (itemId) => removeGoalChecklistItem(managerId, goalId, itemId))
-  return { add, update, remove }
+  return { add, remove }
 }
 
 export function useReorderGoalChecklist(managerId: string, goalId: string) {

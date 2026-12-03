@@ -101,16 +101,6 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   const failed = (cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not update checklist.', { tone: 'danger' })
   const persistChecklist = (next: GoalChecklist) => updateGoal.mutate({ checklist: next }, { onError: failed })
 
-  const toggleItem = (item: WhatsLeftItem) => {
-    if (item.mine) {
-      checklistItems.update.mutate({ itemId: item.id, done: !item.done, by: 'user' }, { onError: failed })
-      return
-    }
-    const next = emptyChecklist(goal.checklist)
-    next.ticked = { ...(next.ticked ?? {}), [item.id]: !item.done }
-    persistChecklist(next)
-  }
-
   const dismissItem = (item: WhatsLeftItem) => {
     if (item.mine) {
       checklistItems.remove.mutate(item.id, { onError: failed })
@@ -168,7 +158,6 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     doneItems: items.filter((item) => item.done),
     links,
     statusOfPr,
-    toggleItem,
     dismissItem,
     addItem,
     startGapTask,
@@ -260,14 +249,9 @@ function DoneChecklistList({ checklist, scope }: { checklist: ReturnType<typeof 
       actions: item.routine ? (
         isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null
       ) : (
-        <>
-          <Button type="button" variant="ghost" size="icon-sm" className="size-6" role="checkbox" aria-checked="true" aria-label={`Mark ${item.title} not done`} onClick={() => checklist.toggleItem(item)}>
-            <CheckIcon aria-hidden="true" />
-          </Button>
-          <Button type="button" variant="ghost" size="icon-sm" className="size-6" aria-label={`Dismiss ${item.title}`} onClick={() => checklist.dismissItem(item)}>
-            <XIcon aria-hidden="true" />
-          </Button>
-        </>
+        <Button type="button" variant="ghost" size="icon-sm" className="size-6" aria-label={`Dismiss ${item.title}`} onClick={() => checklist.dismissItem(item)}>
+          <XIcon aria-hidden="true" />
+        </Button>
       ),
     }
   })
@@ -366,7 +350,6 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         highlighted={highlighted?.key === checklistKey && highlighted.ids.has(item.id)}
         expanded={open}
         onExpand={() => toggleExpand(item.id)}
-        onToggle={() => checklist.toggleItem(item)}
         onDismiss={() => checklist.dismissItem(item)}
         chips={(detailId) => (
           <ChecklistQuickChips

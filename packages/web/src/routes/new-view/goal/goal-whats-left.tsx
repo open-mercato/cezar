@@ -25,6 +25,8 @@ export interface WhatsLeftItem {
   mine?: boolean
   /** A checklist item's linked task, a dispatched child included. */
   task?: { projectId: string; runId: string }
+  /** Task or PR group state for rows derived from goal work. */
+  linkedTaskState?: TaskState
   /** The PR group behind an automatically derived merge item. */
   pr?: ItemPr
   /** The goal-chat message that raised it. */
@@ -177,6 +179,7 @@ export function deriveWhatsLeftItems(
       finalRole: 'merge',
       href: group.mergeLink ?? taskHref(group.main, scope),
       task: { projectId: group.main.projectId, runId: group.main.runId },
+      linkedTaskState: group.state,
       pr: { projectId: group.projectId, number: group.prNumber, ...(group.prUrl ? { url: group.prUrl } : {}) },
     })
   }
@@ -203,6 +206,7 @@ export function deriveWhatsLeftItems(
       finalRole: goalChecklistFinalRole(task),
       href: taskHref(task, scope),
       task: { projectId: task.projectId, runId: task.runId },
+      linkedTaskState: task.taskState,
     })
   }
 
@@ -226,6 +230,7 @@ export function deriveWhatsLeftItems(
         finalRole: goalChecklistFinalRole({ title: gap.title }),
         href: taskHref(linked, scope),
         task: { projectId: linked.projectId, runId: linked.runId },
+        linkedTaskState: linked.taskState,
       })
     } else {
       items.push({
