@@ -5626,9 +5626,10 @@ export function createAppParts(deps: ServerDeps) {
     .post('/runs/:id/dispatch', jsonZodValidator(dispatchInputSchema), async (c) => {
       const { manager, store, automationStore } = c.get('project');
       const input = c.req.valid('json');
+      const parentId = c.req.param('id');
       // An explicit account is checked like POST /runs checks one (#1497): unknown = refusal.
       if (input.account !== undefined) {
-        const parent = store.getRun(c.req.param('id'));
+        const parent = store.getRun(parentId);
         const root = parent && store.getRun(parent.dispatch?.rootRunId ?? parent.id);
         const runner = input.runner ?? root?.dispatch?.intent?.runner ?? parent?.runner ?? 'claude';
         const account = await resolveWorkspaceProfile(runner, input.account);
@@ -5636,14 +5637,16 @@ export function createAppParts(deps: ServerDeps) {
       }
       let tags: RunTag[] = [];
       if (input.tags && input.tags.length > 0) {
-        if (!store.getRun(c.req.param('id'))) return c.json({ error: `no such run: ${c.req.param('id')}` }, 409);
+        if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
+        const refused = manager.dispatchAuthorizationRefusal(parentId);
+        if (refused) return c.json({ error: refused }, 409);
         try {
           tags = (await resolveTagRefs(input.tags, c.get('project').root)).tags;
         } catch (error) {
           return taskTagError(c, error);
         }
       }
-      const outcome = manager.dispatch(c.req.param('id'), input, {
+      const outcome = manager.dispatch(parentId, input, {
         automationPaused: (id) => pauseHoldsDispatch(automationStore.get(id)),
         ...(tags.length > 0 ? { tags } : {}),
       });
