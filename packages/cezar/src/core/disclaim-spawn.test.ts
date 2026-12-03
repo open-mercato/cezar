@@ -32,6 +32,13 @@ describe('disclaimedCommand', () => {
       .toEqual(['claude', []]);
   });
 
+  it('stays the app\'s own responsibility under CEZ_DISCLAIM_AGENTS=0 (#2619)', () => {
+    const optOut = { ...darwin, hostEnv: { CEZ_DISCLAIM_EXEC: trampoline, CEZ_DISCLAIM_AGENTS: '0' } };
+    expect(disclaimedCommand('claude', ['-p'], { PATH: dir }, optOut)).toEqual(['claude', ['-p']]);
+    const other = { ...darwin, hostEnv: { CEZ_DISCLAIM_EXEC: trampoline, CEZ_DISCLAIM_AGENTS: '1' } };
+    expect(disclaimedCommand('claude', ['-p'], { PATH: dir }, other)[0]).toBe(trampoline);
+  });
+
   it('keeps a missing program a plain spawn, so ENOENT and its install hint survive', () => {
     expect(disclaimedCommand('codex', ['app-server'], { PATH: dir }, darwin)).toEqual(['codex', ['app-server']]);
     expect(disclaimedCommand('./claude', [], { PATH: dir }, darwin)).toEqual(['./claude', []]);
