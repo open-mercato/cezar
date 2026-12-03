@@ -1,6 +1,8 @@
+import { StreamRedaction } from '../runs/stream-redaction.ts';
 import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE } from './api-key-endpoint.ts';
 import type { AgentBackend, AgentEvent, AgentRunResult, AgentRunSpec, SessionOptions } from './agent-runner.ts';
 import { redactDeep, redactSecrets } from './secret-redaction.ts';
+import type { UiEvent } from './ui-events.ts';
 
 const KEY_REJECTED = 'API key endpoint: authentication failed. Replace the API key.';
 const OUT_OF_CREDIT = 'API key endpoint: credit balance is too low. Check the endpoint balance.';
@@ -23,6 +25,12 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
   if (!id || !revision || !key) return;
   const provider = backend === 'claude-cli' ? 'claude' : backend;
   const values = [key];
+  const stream = options?.onUiEvent ? new StreamRedaction() : undefined;
+  const drain = (boundary: Pick<UiEvent, 'type'> | UiEvent) => {
+    for (const tail of stream?.drain(id, boundary) ?? []) {
+      options?.onUiEvent?.(redactDeep(tail, values));
+    }
+  };
   let pending: Promise<void> | undefined;
   let previousState: 'no-credit' | 'key-rejected' | undefined;
   const safeError = (text: string) => {
@@ -41,13 +49,20 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
   };
   return {
     onEvent(event: AgentEvent) {
+      // v1 text is emitted in complete blocks. The v1 lifecycle also backs up
+      // the v2 drain if the runner has no corresponding UI boundary.
+      if (event.type === 'turn-end') drain({ type: 'turn.completed' });
+      if (event.type === 'done') drain({ type: 'session.ended' });
       const safe = event.type === 'error' ? { ...event, message: safeError(event.message) } : redactDeep(event, values);
       if (safe.type === 'usage-status') delete safe.status.limits;
       onEvent?.(safe);
     },
-    options: options?.onUiEvent ? {
+    options: stream ? {
       ...options,
-      onUiEvent: (event: Parameters<NonNullable<SessionOptions['onUiEvent']>>[0]) => options.onUiEvent?.(redactDeep(event, values)),
+      onUiEvent: (event: UiEvent) => {
+        drain(event);
+        options?.onUiEvent?.(redactDeep(stream.transform(id, event, values), values));
+      },
     } : options,
     async settle(result: Promise<AgentRunResult>) {
       try {
@@ -55,6 +70,7 @@ export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent
       } catch (error) {
         throw new Error(safeError(error instanceof Error ? error.message : String(error)));
       } finally {
+        drain({ type: 'session.ended' });
         await pending;
       }
     },
