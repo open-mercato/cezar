@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { parseQuestionKey, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
-import { SendIcon } from 'lucide-react'
+import { PlusIcon, SendIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
@@ -11,6 +11,7 @@ import { createWorkspaceTask, getManagerMessages, getManagers, sendManagerMessag
 import { useProjects } from '@/api/queries'
 import { useChatDraft } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { readChatDraft } from '@/lib/chat-drafts'
@@ -45,9 +46,9 @@ type Response =
   | { kind: 'asked'; text: string; floor: number | null }
   | { kind: 'routine'; spec: Routine; goalId: string; createdGoal?: GoalSummary; armed?: boolean; adjusting?: boolean }
 
-export function WorkspaceBrief({ workspace }: { workspace: ManagerSummary }) {
+export function WorkspaceBrief({ workspace, inPhoneSheet = false }: { workspace: ManagerSummary; inPhoneSheet?: boolean }) {
   // A workspace switch retires its pending timer and restores that workspace's draft on return.
-  return <BriefComposer key={workspace.id} workspace={workspace} />
+  return <BriefComposer key={workspace.id} workspace={workspace} inPhoneSheet={inPhoneSheet} />
 }
 
 function WaitingCards({ workspaceId, goals, answeringId }: {
@@ -93,7 +94,7 @@ function WaitingCards({ workspaceId, goals, answeringId }: {
   ) : null
 }
 
-function BriefComposer({ workspace }: { workspace: ManagerSummary }) {
+function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary; inPhoneSheet: boolean }) {
   const queryClient = useQueryClient()
   const { data: projectList } = useProjects()
   const projects = useMemo<SayProject[]>(() => {
@@ -101,7 +102,9 @@ function BriefComposer({ workspace }: { workspace: ManagerSummary }) {
     return workspace.connectedProjectIds.map((id) => ({ id, name: names.get(id) ?? id }))
   }, [projectList, workspace.connectedProjectIds])
   const goals = useGoals(workspace.id).data?.goals ?? []
-  const compact = useNewViewPhone()
+  const phone = useNewViewPhone()
+  const compact = phone || inPhoneSheet
+  const [sheetOpen, setSheetOpen] = useState(inPhoneSheet)
   const draftKey = `workspace-brief:${workspace.id}`
   const [text, setText] = useChatDraft(draftKey)
   const [response, setResponse] = useState<Response | null>(null)
@@ -322,7 +325,7 @@ function BriefComposer({ workspace }: { workspace: ManagerSummary }) {
   const held = response?.kind === 'routine' || routedAsk !== undefined
   const sending = phase === 'sending' || firstMessage.busy
 
-  return (
+  const contents = (
     <div data-slot="workspace-brief" className={`flex flex-1 flex-col items-center ${compact ? '' : 'justify-center'}`}>
       <div className="flex w-full max-w-[640px] flex-col gap-2.5">
         {status ? <p className={LINE}>{status}</p> : null}
@@ -341,7 +344,7 @@ function BriefComposer({ workspace }: { workspace: ManagerSummary }) {
           }}>
             <textarea
               ref={input}
-              autoFocus={compact && !unavailable}
+              autoFocus={compact && !inPhoneSheet && !unavailable}
               rows={3}
               value={text}
               readOnly={phase !== null || held}
@@ -401,9 +404,29 @@ function BriefComposer({ workspace }: { workspace: ManagerSummary }) {
             onEdit={() => { setResponse(null); input.current?.focus({ preventScroll: true }) }}
           />
         ) : null}
-        <WaitingCards workspaceId={workspace.id} goals={goals} answeringId={routedAsk && response?.kind === 'routed' ? response.reply.id : undefined} />
+        {inPhoneSheet ? null : <WaitingCards workspaceId={workspace.id} goals={goals} answeringId={routedAsk && response?.kind === 'routed' ? response.reply.id : undefined} />}
       </div>
     </div>
+  )
+  if (!inPhoneSheet) return contents
+  return (
+    <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+      <SheetTrigger asChild>
+        <Button className="min-h-11 w-full max-w-64"><PlusIcon aria-hidden="true" /> Say something</Button>
+      </SheetTrigger>
+      <SheetContent side="bottom" aria-describedby={undefined} className="max-h-[85dvh] gap-0 rounded-t-2xl" onOpenAutoFocus={(event) => {
+        if (!input.current || unavailable) return
+        event.preventDefault()
+        input.current.focus()
+      }}>
+        <SheetHeader><SheetTitle>Tell {workspace.name} what you need</SheetTitle></SheetHeader>
+        <div className="min-h-0 overflow-y-auto px-4 pb-[max(1rem,env(safe-area-inset-bottom))]" onClick={(event) => {
+          if (event.target instanceof Element && event.target.closest('a[href^="/"]')) setSheetOpen(false)
+        }}>
+          {contents}
+        </div>
+      </SheetContent>
+    </Sheet>
   )
 }
 

@@ -97,20 +97,26 @@ try {
       const page = await context.newPage()
       page.setDefaultTimeout(10_000)
       await page.goto(origin + workspacePath)
+      if (phone) await page.getByRole('button', { name: 'Say something' }).click()
       const brief = page.locator('[data-slot="workspace-brief"]')
       const composer = brief.locator('[data-slot="ws-say"]')
       const input = composer.getByPlaceholder('What do you want done?', { exact: true })
       const waiting = brief.getByRole('link', { name: '1 question waiting · open', exact: true })
-      await waiting.waitFor()
-      assert.equal(await waiting.getAttribute('href'), `${workspacePath}/goals/paper-samples`)
+      await input.waitFor()
       assert.equal(await brief.getByRole('textbox').count(), 1)
-      assert.equal((await brief.textContent()).trim(), '1 question waiting · open')
-      await page.getByRole('link', { name: /^Chat/ }).waitFor()
-      await page.getByRole('link', { name: 'Settings for Paper Studio' }).waitFor()
+      if (phone) {
+        assert.equal(await waiting.count(), 0)
+      } else {
+        await waiting.waitFor()
+        assert.equal(await waiting.getAttribute('href'), `${workspacePath}/goals/paper-samples`)
+        assert.equal((await brief.textContent()).trim(), '1 question waiting · open')
+        await page.getByRole('link', { name: /^Chat/ }).waitFor()
+        await page.getByRole('link', { name: 'Settings for Paper Studio' }).waitFor()
+      }
 
       const dimensions = await composer.evaluate((element) => {
         const { top, bottom, left, right, width, height } = element.getBoundingClientRect()
-        const body = element.closest('[data-slot="new-view-body"]').getBoundingClientRect()
+        const body = element.closest('[data-slot="new-view-body"], [role=dialog]').getBoundingClientRect()
         return {
           top, bottom, left, right, width, height, viewportWidth: innerWidth, viewportHeight: innerHeight,
           bodyTop: body.top, bodyMidY: body.top + body.height / 2, bodyMidX: body.left + body.width / 2,
@@ -124,9 +130,9 @@ try {
       assert(Math.abs((dimensions.left + dimensions.right) / 2 - dimensions.bodyMidX) <= 2)
       if (phone) {
         assert(dimensions.focused)
-        assert(dimensions.top - dimensions.bodyTop <= 24)
+        assert(dimensions.top - dimensions.bodyTop <= 84)
         assert(dimensions.width >= 340)
-        await page.getByRole('navigation', { name: 'App' }).getByRole('link', { name: 'Workspaces' }).waitFor()
+        await page.getByRole('dialog', { name: 'Tell Paper Studio what you need' }).waitFor()
       } else {
         assert(Math.abs((dimensions.top + dimensions.bottom) / 2 - dimensions.bodyMidY) < 30)
         assert(dimensions.width >= 560)
@@ -162,7 +168,7 @@ try {
       assert.equal(await receipt.getByRole('link', { name: 'Open' }).getAttribute('href'), `${workspacePath}/goals/new-trays`)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals`).length, 1)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals/new-trays/messages`).length, 1)
-      console.log(`${width}x${height}: composer ${dimensions.width}×${dimensions.height}; ${phone ? 'top and focused' : 'centered'}; waiting card, Undo, Change, goal routing and new goal passed`)
+      console.log(`${width}x${height}: composer ${dimensions.width}×${dimensions.height}; ${phone ? 'focused in a sheet' : 'centered with waiting card'}; Undo, Change, goal routing and new goal passed`)
     } finally {
       await context.close()
     }

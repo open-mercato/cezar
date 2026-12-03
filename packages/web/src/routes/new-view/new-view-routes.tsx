@@ -16,7 +16,7 @@ import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shel
 import { useWorkspaces } from './new-view-sidebar'
 import { PhoneMore } from './phone-more'
 import { activePhoneWorkspace, phoneNowDestination } from './phone-navigation'
-import { PhoneWorkspaces } from './phone-workspaces'
+import { PhoneHome } from './phone-home'
 import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
@@ -95,7 +95,7 @@ function NowEntry() {
   const phone = useNewViewPhone()
   const { search, hash } = useLocation()
   if (!phone) return <NowPage />
-  return <Navigate to={phoneNowDestination(new URLSearchParams(search).get(NOW_SCOPE_PARAM), hash)} replace />
+  return <Navigate to={phoneNowDestination(new URLSearchParams(search).get(NOW_SCOPE_PARAM), hash, search)} replace />
 }
 
 function ActiveWorkspaceChat() {
@@ -105,7 +105,7 @@ function ActiveWorkspaceChat() {
   return <Navigate to={workspace ? workspaceChatPath(workspace.id) : NEW_VIEW_HOME} replace />
 }
 
-/** `/w`: a phone opens the active workspace's goals in the list; desktop opens its brief. */
+/** `/w` opens the active workspace. */
 function NewViewHome() {
   const phone = useNewViewPhone()
   const { workspaces, loading } = useWorkspaces()
@@ -136,7 +136,8 @@ function NewViewHome() {
     const target = workspaces.find((workspace) => workspace.id === remembered) ?? workspaces[0]!
     return <Navigate to={workspacePath(target.id)} replace />
   }
-  return <PhoneWorkspaces workspaces={workspaces} />
+  const active = activePhoneWorkspace(workspaces)
+  return <Navigate to={active ? workspacePath(active.id) : NEW_VIEW_WELCOME} replace />
 }
 
 type WorkspacePage = 'chat' | 'brief' | 'new-goal' | 'goal' | 'goal-settings' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
@@ -186,13 +187,14 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
     )
   }
   if (page === 'brief') {
+    if (phone) return <PhoneHome workspace={workspace} />
     return (
       <NewViewPage
         title={workspace.name}
-        leading={phone ? undefined : <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-[30px]" sizes="30px" />}
+        leading={<ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-[30px]" sizes="30px" />}
         actions={(
           <>
-            <WorkspaceChatButton workspace={workspace} phone={phone} />
+            <WorkspaceChatButton workspace={workspace} />
             <WorkspaceMoreMenu workspace={workspace} workspaces={workspaces} />
             {settings}
           </>
@@ -216,14 +218,13 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
 }
 
 /** The way into the workspace chat, left of ⋯ and settings, with a dot while it has unseen messages. */
-function WorkspaceChatButton({ workspace, phone }: { workspace: ManagerSummary; phone: boolean }) {
+function WorkspaceChatButton({ workspace }: { workspace: ManagerSummary }) {
   const unseen = workspace.unread > 0
-  // Phone: the icon alone, same dot (prototype 1e5fb8a0d).
   return (
-    <Button asChild variant="ghost" size={phone ? 'icon-sm' : 'sm'} className="relative gap-1.5">
-      <Link to={workspaceChatPath(workspace.id)} state={phone ? { from: workspacePath(workspace.id) } : undefined} data-slot="ws-chat-btn" aria-label={unseen ? 'Chat, new messages' : 'Chat'} title="Chat">
+    <Button asChild variant="ghost" size="sm" className="relative gap-1.5">
+      <Link to={workspaceChatPath(workspace.id)} data-slot="ws-chat-btn" aria-label={unseen ? 'Chat, new messages' : 'Chat'} title="Chat">
         <MessageSquareIcon aria-hidden="true" />
-        {phone ? null : 'Chat'}
+        Chat
         {unseen ? <span data-slot="ws-chat-unread" aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-violet" /> : null}
       </Link>
     </Button>

@@ -1,4 +1,4 @@
-import { ChevronLeftIcon, EllipsisIcon, LayersIcon, MessageSquareIcon } from 'lucide-react'
+import { ChevronLeftIcon } from 'lucide-react'
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
@@ -6,7 +6,6 @@ import { ScopedRunReferences } from '@/api/new-view-runs'
 import { useWorkspaceConfig } from '@/api/queries'
 import { BrandLockup } from '@/components/brand-mark'
 import { useDesktopShell, SidebarFrame, useSidebarWidth } from '@/components/sidebar-frame'
-import { useKeyboardOpen } from '@/lib/keyboard-inset'
 import { isCezarShell } from '@/lib/phone-app'
 import { isSettingsPathname } from '@/lib/settings-path'
 import { useCompactNavigation } from '@/lib/use-compact-navigation'
@@ -14,8 +13,10 @@ import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { NewViewSidebar, NewViewSidebarFooter, useWorkspaces } from './new-view-sidebar'
-import { NEW_VIEW_CHAT, NEW_VIEW_HOME, NEW_VIEW_MORE, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
-import { phoneTab } from './phone-navigation'
+import { NEW_VIEW_MORE, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
+import { PhoneHistory, usePhoneBack } from './phone-back'
+import { activePhoneWorkspace, questionStackWorkspace } from './phone-navigation'
+import { PhoneQuestionPager, PhoneSay, PhoneSetupMenu, PhoneWorkspaceMenu, PhoneWorkspacesContext } from './phone-workspace-chrome'
 
 /** True when mounted inside `NewViewShell` (including shared routes like settings or workflow graph). */
 const InNewViewShellContext = createContext(false)
@@ -33,7 +34,7 @@ export function useNewViewPhone(): boolean {
 }
 
 /**
- * The sidebar's modes (desktop; the phone keeps its tab bar in all three):
+ * The sidebar's modes (desktop):
  * - `full`: the sidebar column.
  * - `bare`: the prototype's onboarding chrome (`.app.nosidebar` + `.bare-top`/`.bare-foot`): no
  *   column, just the lockup top left and the footer's agents, phone and ⚙ bottom left. The ⚙ menu
@@ -63,7 +64,7 @@ export function resolveSidebarMode(requested: NewViewSidebarMode | null, workspa
 }
 
 /**
- * The new view's frame (prototype `.app`): its own sidebar on desktop, the tab bar on a phone, and
+ * The new view's frame (prototype `.app`): its own sidebar on desktop, workspace actions on a phone, and
  * one scrolling main region. It replaces Classic's `AppShell` on `/w` and `/ws` URLs only; the
  * banners, palettes and toasts above it are shared with Classic.
  */
@@ -73,7 +74,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
   const phone = compact || isCezarShell()
   const [width, setWidth] = useSidebarWidth()
   const desktop = useDesktopShell()
-  const { pathname, search } = useLocation()
+  const { pathname, search, state } = useLocation()
   useEffect(() => rememberNewViewPage(pathname, search), [pathname, search])
   const workspaceId = workspaceIdOf(pathname)
   const [requested, setRequested] = useState<NewViewSidebarMode | null>(null)
@@ -83,12 +84,18 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
   const chromeless = isSettingsPathname(pathname)
   const mode = chromeless ? 'hidden' : resolveSidebarMode(requested, { loading, count: workspaces.length })
   const bare = mode === 'bare'
+  const stackId = questionStackWorkspace(state)
+  const active = workspaces.find((workspace) => workspace.id === (stackId ?? workspaceId)) ?? activePhoneWorkspace(workspaces)
+  const setup = pathname === NEW_VIEW_WELCOME || pathname === NEW_VIEW_SETUP
+  const phoneChrome = phone && !chromeless
   useEffect(() => {
     if (workspaceId !== null) rememberWorkspace(workspaceId)
   }, [workspaceId])
   return (
     <ScopedRunReferences.Provider value={true}>
     <InNewViewShellContext.Provider value={true}>
+    <PhoneHistory>
+    <PhoneWorkspacesContext.Provider value={phoneChrome ? { active, all: workspaces } : null}>
       <div
         ref={shellRef}
         data-slot="new-view-shell"
@@ -107,6 +114,8 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
           <div data-slot="banner-slot" className="row-start-1">
             {banner}
             {bare && !phone ? <BareTop /> : null}
+            {phoneChrome && setup ? <PhoneSetupMenu /> : null}
+            {phoneChrome && stackId && active?.id === stackId ? <PhoneQuestionPager key={stackId} workspace={active} /> : null}
           </div>
           <SidebarModeContext.Provider value={setRequested}>
             <NewViewPhoneContext.Provider value={phone}>
@@ -120,10 +129,12 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
           ) : null}
           <div data-slot="composer" className="row-start-3 pb-[env(safe-area-inset-bottom)]">
             {footerBanner}
-            {phone && !chromeless ? <NewViewTabBar /> : null}
+            {phoneChrome && active && !setup ? <PhoneSay key={active.id} workspace={active} /> : null}
           </div>
         </div>
       </div>
+    </PhoneWorkspacesContext.Provider>
+    </PhoneHistory>
     </InNewViewShellContext.Provider>
     </ScopedRunReferences.Provider>
   )
@@ -204,17 +215,24 @@ export function NewViewPage({
   hideHeader?: boolean
 }) {
   const phone = useNewViewPhone()
+  const { pathname } = useLocation()
+  const phoneBack = usePhoneBack(back?.to)
+  const showBack = phone && (back || pathname === NEW_VIEW_MORE || slot === 'new-view-tasks-tab')
+  const backClass = '-ml-1 inline-flex h-11 shrink-0 items-center gap-0.5 rounded-md pr-1 text-ui font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
   return (
     <div data-slot={slot ?? 'new-view-page'} className={cn('flex flex-col', fill ? 'h-full' : 'min-h-full')}>
       {hideHeader ? null : <header
         data-slot="new-view-header"
         className={cn('sticky top-0 z-10 flex items-center border-b border-border bg-background', phone ? 'min-h-[58px] gap-2 px-3 pt-3 pb-2.5' : 'min-h-[62px] gap-3 px-[22px] py-3')}
       >
-        {phone && back ? (
-          <Link to={back.to} data-slot="new-view-back" className="-ml-1 flex h-11 shrink-0 items-center gap-0.5 rounded-md pr-1 text-ui font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-            <ChevronLeftIcon className="size-4" aria-hidden="true" />
-            {back.label}
-          </Link>
+        {showBack ? (
+          phoneBack.action
+            ? <button type="button" onClick={phoneBack.action} aria-label={phoneBack.label} data-slot="new-view-back" className={backClass}>
+                <ChevronLeftIcon className="size-4" aria-hidden="true" />Back
+              </button>
+            : <Link to={phoneBack.to} replace aria-label={phoneBack.label} data-slot="new-view-back" className={backClass}>
+                <ChevronLeftIcon className="size-4" aria-hidden="true" />Back
+              </Link>
         ) : null}
         {leading ? <span className="flex shrink-0 items-center">{leading}</span> : null}
         <div className="min-w-0 flex-1">
@@ -222,39 +240,11 @@ export function NewViewPage({
           {subtitle ? <p className={cn('truncate text-soft-foreground', phone ? 'text-label' : 'text-label')}>{subtitle}</p> : null}
         </div>
         {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
+        {phone ? <PhoneWorkspaceMenu /> : null}
       </header>}
       <div data-slot="new-view-body" className={cn('flex w-full flex-1 flex-col', fill ? 'min-h-0' : cn('mx-auto max-w-3xl', phone ? 'px-4 py-4' : 'px-[30px] py-[22px]'))}>
         {children}
       </div>
     </div>
-  )
-}
-
-const TAB =
-  'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-meta font-medium text-muted-foreground outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50'
-const TAB_CURRENT = 'font-semibold text-foreground'
-
-/** Workspaces opens the active workspace's goals. Chat opens its manager conversation. */
-export function NewViewTabBar() {
-  const { pathname } = useLocation()
-  const keyboardOpen = useKeyboardOpen()
-  if (keyboardOpen) return null
-  const tab = phoneTab(pathname)
-  const item = (id: ReturnType<typeof phoneTab>, to: string, label: string, Icon: typeof LayersIcon) => (
-    <Link
-      to={to}
-      aria-current={tab === id ? 'page' : undefined}
-      className={cn(TAB, tab === id && TAB_CURRENT)}
-    >
-      <Icon className="size-5" aria-hidden="true" />
-      {label}
-    </Link>
-  )
-  return (
-    <nav aria-label="App" data-slot="new-view-tab-bar" className="relative z-50 flex border-t border-border bg-background select-none [-webkit-touch-callout:none]">
-      {item('workspaces', NEW_VIEW_HOME, 'Workspaces', LayersIcon)}
-      {item('chat', NEW_VIEW_CHAT, 'Chat', MessageSquareIcon)}
-      {item('more', NEW_VIEW_MORE, 'More', EllipsisIcon)}
-    </nav>
   )
 }

@@ -26,6 +26,8 @@ import type { GoalTask, SplitAnswer } from './goal-data'
 import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDraftsCard, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
 import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
+import { useNewViewPhone } from '../new-view-shell'
+import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
@@ -345,6 +347,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   const scope = useContext(GoalScopeContext)
   // Keyed by the decision, never by the shown card: a revision from any source is its next version.
   const versionKey = `${ownerId}:${decision.ask?.id ?? decision.id}`
+  const phone = useNewViewPhone()
   const mark = useReviseMark(versionKey)
   const open = useQuestions(Boolean(task)).data?.open
   const newer = mark && task
@@ -366,6 +369,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
           ...(!via && draftMessageId ? { draftMessageId } : {}),
           ...(replaceAttemptId ? { replaceAttemptId } : {}),
         })
+        if (phone) refreshPhoneQuestions(queryClient, ownerId)
       } else if (via && task) {
         settleQuestion(queryClient, await answerQuestion(via.key, text))
         await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))

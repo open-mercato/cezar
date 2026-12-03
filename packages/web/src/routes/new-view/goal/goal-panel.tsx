@@ -459,7 +459,7 @@ export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode
   allOpen: boolean
   onToggleAll: () => void
   onShowAllCode?: () => void
-  onHide: () => void
+  onHide?: (() => void) | undefined
   className?: string
   inert?: boolean
 }) {
@@ -499,9 +499,11 @@ export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode
       {checklist ? (
         <div className="relative">
           {checklist}
-          <Button variant="ghost" size="icon-sm" aria-label="Hide the goal panel" title="Hide" onClick={onHide} className="absolute top-0 right-0">
-            <XIcon aria-hidden="true" />
-          </Button>
+          {onHide ? (
+            <Button variant="ghost" size="icon-sm" aria-label="Hide the goal panel" title="Hide" onClick={onHide} className="absolute top-0 right-0">
+              <XIcon aria-hidden="true" />
+            </Button>
+          ) : null}
         </div>
       ) : null}
       <div data-slot="goal-panel-tasks-head" className={cn('flex items-center gap-1 px-1', checklist && 'border-t border-border pt-3')}>
@@ -509,11 +511,11 @@ export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode
         <span className="text-meta text-muted-foreground tabular-nums">{tasks.length}</span>
         <TaskStateLegendButton />
         <span className="flex-1" />
-        {checklist ? null : (
+        {!checklist && onHide ? (
           <Button variant="ghost" size="icon-sm" aria-label="Hide the task panel" title="Hide tasks" onClick={onHide}>
             <XIcon aria-hidden="true" />
           </Button>
-        )}
+        ) : null}
       </div>
       {tasks.length > 3 ? (
         <label className="flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-meta focus-within:ring-[3px] focus-within:ring-ring/50">
