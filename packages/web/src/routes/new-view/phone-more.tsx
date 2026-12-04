@@ -1,6 +1,6 @@
-import { BotIcon, ChevronRightIcon, ListChecksIcon, PlusIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersHorizontalIcon, SmartphoneIcon } from 'lucide-react'
+import { BotIcon, ChevronRightIcon, CircleCheckIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersHorizontalIcon, SmartphoneIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 
 import { useHostTransport } from '@/api/host-usage'
 import { useSetupAvailability } from '@/api/new-view-setup'
@@ -14,8 +14,8 @@ import { ThemeToggle } from '@/components/theme-toggle'
 
 import { NewViewPage } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
-import { NEW_VIEW_SETUP, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, workspaceSettingsPath } from './paths'
-import { activePhoneWorkspace } from './phone-navigation'
+import { doneGoalsPath, NEW_VIEW_SETUP, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspaceIdOf, workspaceSettingsPath } from './paths'
+import { activePhoneWorkspace, phoneMoreOrigin } from './phone-navigation'
 import { useSwitchView } from './view-preference'
 
 // Prototype `.pmore`: one row per destination, a hairline under each, a chevron on the right
@@ -38,8 +38,9 @@ function Row({ icon, children, to, onClick, slot, chevron = true }: { icon: Reac
 }
 
 /**
- * The phone's More tab (prototype `phoneMore()`): the way back to Classic first, this machine's
- * meters, then everything the desktop sidebar's footer and ⚙ menu hold, and the theme.
+ * The phone's More page, opened by the ⋯ in every header (item-5cbbfd): the screen's own actions
+ * first when it belongs to a workspace, then the way back to Classic, this machine's meters,
+ * everything the desktop sidebar's footer and ⚙ menu hold, and the theme.
  */
 export function PhoneMore() {
   const switchView = useSwitchView()
@@ -53,9 +54,20 @@ export function PhoneMore() {
   const paired = (phones?.phones.length ?? 0) > 0
   const phoneState = phoneIconState(phones)
   const { workspaces } = useWorkspaces()
-  const workspace = activePhoneWorkspace(workspaces)
+  // The workspace whose page the ⋯ was tapped on, if any; cross-workspace pages have none.
+  const fromId = workspaceIdOf(phoneMoreOrigin(useLocation().state)?.split(/[?#]/)[0] ?? '')
+  const here = fromId ? workspaces.find((candidate) => candidate.id === fromId) : undefined
+  const workspace = here ?? activePhoneWorkspace(workspaces)
   return (
     <NewViewPage title="More" slot="new-view-more-tab">
+      {here ? (
+        <section aria-label="This workspace" data-slot="more-screen-actions" className="mb-4">
+          <p className="px-1 pb-1 text-label text-soft-foreground">This workspace · {here.name}</p>
+          <Row icon={<MessageSquareIcon aria-hidden="true" />} to={workspaceChatPath(here.id)}>Workspace chat</Row>
+          <Row icon={<CircleCheckIcon aria-hidden="true" />} to={doneGoalsPath(here.id)}>Done goals</Row>
+          <Row icon={<RepeatIcon aria-hidden="true" />} to={routinesPath(here.id)}>Routines</Row>
+        </section>
+      ) : null}
       <Row icon={<ListChecksIcon aria-hidden="true" />} onClick={() => switchView('classic')} slot="more-switch-classic" chevron={false}>
         <span className="block font-semibold">Switch to Classic view</span>
         <span className="block text-label text-muted-foreground">You can come back any time</span>

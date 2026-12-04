@@ -1,26 +1,21 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, LayoutGridIcon, ListChecksIcon, PlusIcon, SquareCheckIcon, TargetIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useMemo, useRef, type ContextType } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
-import { usePhones } from '@/api/phones'
-import { useHealth, useRunsIndex } from '@/api/queries'
-import { openCommandPalette } from '@/components/command-palette'
-import { CONNECT_PHONE_HREF } from '@/components/phones-summary'
+import { useRunsIndex } from '@/api/queries'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
 import { taskState } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { useQuestionCursor } from './goal/question-nav'
-import { doneGoalsPath, NEW_VIEW_MORE, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspaceIdOf, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_MORE } from './paths'
 import { usePhoneTabs, type PhoneTabTapState } from './phone-back'
-import { emptyPhoneTabs, phoneGoalContext, phoneTabHref, phoneWorkspaceContext, type PhoneTabId } from './phone-navigation'
+import { emptyPhoneTabs, phoneGoalContext, type PhoneMoreState, phoneTabHref, phoneWorkspaceContext, type PhoneTabId } from './phone-navigation'
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
 import { SAY_SOMETHING_LABEL } from './say-something'
 import { goalTodoItems, openTodoCount, openTodoGroups } from './todos-model'
-import { useSwitchView } from './view-preference'
 import type { WorkspaceIndex } from './workspace-index'
 
 export const PhoneWorkspacesContext = createContext<{
@@ -30,43 +25,23 @@ export const PhoneWorkspacesContext = createContext<{
 
 export function PhoneWorkspaceMenu() {
   const scope = useContext(PhoneWorkspacesContext)
-  return scope ? <WorkspaceMenu {...scope} /> : null
+  return scope ? <WorkspaceMenu /> : null
 }
 
 /**
- * The ⋯ in every phone header (prototype B `menu()`): what the More tab held, Classic first, plus
- * the workspace's own pages while one is open.
+ * The ⋯ in every phone header opens the full More page (item-5cbbfd), carrying the screen it was
+ * opened from so More can lead with that screen's own actions and Back returns there.
  */
-function WorkspaceMenu({ active: fallback }: NonNullable<ContextType<typeof PhoneWorkspacesContext>>) {
-  const switchView = useSwitchView()
-  // Only a workspace's own pages offer its chat, routines and settings; the tab roots span them all.
-  const active = workspaceIdOf(useLocation().pathname) === fallback?.id ? fallback : undefined
-  const phonePairing = useHealth().data?.capabilities.phonePairing === true
-  const paired = (usePhones(phonePairing).data?.phones.length ?? 0) > 0
+function WorkspaceMenu() {
+  const location = useLocation()
+  if (location.pathname === NEW_VIEW_MORE) return null
+  const from = `${location.pathname}${location.search}${location.hash}`
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground" aria-label="More" data-slot="phone-header-more">
-          <EllipsisIcon aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-[65dvh] w-60 overflow-y-auto [&_[role=menuitem]]:min-h-11">
-        <DropdownMenuItem onSelect={() => switchView('classic')} data-slot="phone-menu-classic">Switch to Classic view</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem asChild><Link to={NEW_VIEW_TASKS}>All tasks</Link></DropdownMenuItem>
-        {active ? <>
-          <DropdownMenuItem asChild><Link to={workspaceChatPath(active.id)}>Workspace chat</Link></DropdownMenuItem>
-          <DropdownMenuItem asChild><Link to={doneGoalsPath(active.id)}>Done goals</Link></DropdownMenuItem>
-          <DropdownMenuItem asChild><Link to={routinesPath(active.id)}>Routines</Link></DropdownMenuItem>
-        </> : null}
-        <DropdownMenuItem asChild><Link to="/settings/global/agents">Agents and accounts</Link></DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => openCommandPalette()}>Search everything</DropdownMenuItem>
-        <DropdownMenuItem asChild><Link to={active ? workspaceSettingsPath(active.id) : '/settings/global'}>Settings</Link></DropdownMenuItem>
-        <DropdownMenuItem asChild><Link to={NEW_VIEW_WELCOME}>New workspace</Link></DropdownMenuItem>
-        {phonePairing ? <DropdownMenuItem asChild><Link to={CONNECT_PHONE_HREF}>{paired ? 'Your phone' : 'Connect a phone'}</Link></DropdownMenuItem> : null}
-        <DropdownMenuItem asChild><Link to={NEW_VIEW_MORE}>Theme and this machine</Link></DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <Button asChild variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground">
+      <Link to={NEW_VIEW_MORE} state={{ phoneMoreFrom: from } satisfies PhoneMoreState} aria-label="More" data-slot="phone-header-more">
+        <EllipsisIcon aria-hidden="true" />
+      </Link>
+    </Button>
   )
 }
 
