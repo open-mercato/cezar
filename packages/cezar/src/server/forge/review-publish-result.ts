@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import type { ReviewPublishReceipt } from '@open-mercato/cezar-contract';
+import { githubReviewPrRef, type ReviewPublishReceipt } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
-import { parsePrUrl } from '../../workflows/pr-checkout.ts';
+import { isGithubHost } from '../../github-hosts.ts';
 
 const exec = promisify(execFile);
 const review = z.object({
@@ -14,7 +14,7 @@ const review = z.object({
   html_url: z.string(),
 });
 const STATES = { approve: 'APPROVED', comment: 'COMMENTED', 'request-changes': 'CHANGES_REQUESTED' };
-const REVIEW_LINK = /^https:\/\/[a-z\d.-]+\/[a-z\d_.-]+\/[a-z\d_.-]+\/pull\/[1-9]\d*#pullrequestreview-([1-9]\d*)$/i;
+const REVIEW_FRAGMENT = /^pullrequestreview-([1-9]\d*)$/i;
 
 /** Verify the exact review reported by the posting turn. Never search for an approximate match. */
 export async function readPublishedReview(
@@ -28,22 +28,24 @@ export async function readPublishedReview(
     });
     return stdout;
   },
-  expectedCommit?: string,
-  allowTrialReadback = false,
+  options: { expectedCommit?: string | undefined; allowTrialReadback?: boolean; createdReviewId?: number | undefined } = {},
 ): Promise<{ reviewUrl: string; submittedAt: string } | undefined> {
-  if (process.env.CEZ_DRY_RUN === '1' && !allowTrialReadback) return undefined;
-  const match = REVIEW_LINK.exec(url);
-  const target = match ? parsePrUrl(url) : undefined;
-  if (!target || target.number !== receipt.prNumber) return undefined;
+  if (process.env.CEZ_DRY_RUN === '1' && !options.allowTrialReadback) return undefined;
+  const [prUrl, fragment, extra] = url.split('#');
+  const target = githubReviewPrRef(prUrl);
+  const match = fragment && REVIEW_FRAGMENT.exec(fragment);
+  if (!target || !match || match[0] !== fragment || extra !== undefined || !isGithubHost(target.host) || target.number !== receipt.prNumber) return undefined;
+  const reviewId = match[1]!;
   if (!receipt.prUrl || target.url.toLowerCase() !== receipt.prUrl.toLowerCase()) return undefined;
-  const reviewId = match![1]!;
   const raw = await read(target.host, `repos/${target.owner}/${target.repo}/pulls/${target.number}/reviews/${reviewId}`);
   const result = review.safeParse(JSON.parse(raw));
-  // GitHub timestamps have second precision. A stale link must never acknowledge a new approval.
-  const earliest = Math.floor(Date.parse(receipt.startedAt) / 1000) * 1000;
   if (!result.success || String(result.data.id) !== reviewId || result.data.state !== STATES[receipt.action]
-    || (expectedCommit !== undefined && result.data.commit_id?.toLowerCase() !== expectedCommit.toLowerCase())
-    || Date.parse(result.data.submitted_at) < earliest || result.data.html_url.toLowerCase() !== url.toLowerCase()) return undefined;
+    || (options.expectedCommit !== undefined && result.data.commit_id?.toLowerCase() !== options.expectedCommit.toLowerCase())
+    || result.data.html_url.toLowerCase() !== url.toLowerCase()) return undefined;
+  // A journaled ID from this attempt's creation response is stronger evidence than
+  // comparing GitHub's clock with the cockpit's. An external link still needs freshness.
+  const earliest = Math.floor(Date.parse(receipt.startedAt) / 1000) * 1000;
+  if (result.data.id !== options.createdReviewId && Date.parse(result.data.submitted_at) < earliest) return undefined;
   return { reviewUrl: result.data.html_url, submittedAt: result.data.submitted_at };
 }
 

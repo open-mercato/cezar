@@ -64,7 +64,16 @@ function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof c
 }
 
 describe('review approval principal', () => {
-  it.each([localOrigin, hostedOrigin])('refuses spoofable browser metadata sent to %s', async (origin) => {
+  const localSocket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', localPort: 5050 };
+  const localHeaders = { ...browserHeaders(localOrigin), host: '127.0.0.1:5050' };
+
+  it('lets an ordinary same-origin browser use the local cockpit without launch proofs', async () => {
+    const { confirm, post } = fixture(localOrigin, {});
+    expect((await confirm(localHeaders, submit, localSocket)).status).toBe(200);
+    expect(post).toHaveBeenCalledExactlyOnceWith(approved);
+  });
+
+  it.each([localOrigin, hostedOrigin])('refuses browser metadata without an eligible transport at %s', async (origin) => {
     const { post, mutate, read, confirm } = fixture(origin);
     expect((await read()).headers.get('set-cookie')).toBeNull();
     const response = await confirm(browserHeaders(origin));
@@ -126,9 +135,6 @@ describe('review approval principal', () => {
     expect(mutate).not.toHaveBeenCalled();
   });
 
-  const localSocket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', localPort: 5050 };
-  const localHeaders = { ...browserHeaders(localOrigin), host: '127.0.0.1:5050' };
-
   it('requires the private launch proof for a cross-port preview and for the local trial', async () => {
     const { confirm, post } = fixture(localOrigin, { previewSecret, previewOnly: () => true });
     const proxied = { ...localHeaders, host: '127.0.0.1:5051' };
@@ -146,14 +152,15 @@ describe('review approval principal', () => {
     expect(post).toHaveBeenCalledExactlyOnceWith(approved);
   });
 
-  it('keeps hosted and native requirements on a loopback connection', async () => {
+  it('keeps hosted and forwarded requests from using loopback browser authority', async () => {
     const hosted = fixture(localOrigin, { hosted: () => true, previewSecret });
-    const desktop = fixture(localOrigin);
+    const local = fixture(localOrigin);
     expect((await hosted.confirm(localHeaders, submit, localSocket)).status).toBe(403);
     expect((await hosted.confirm({ ...localHeaders, 'x-cezar-dev-review': previewSecret }, submit, localSocket)).status).toBe(403);
-    expect((await desktop.confirm(localHeaders, submit, localSocket)).status).toBe(403);
+    expect((await local.confirm({ ...localHeaders, 'x-forwarded-host': localHeaders.host }, submit, localSocket)).status).toBe(403);
+    expect((await local.confirm(localHeaders, submit, { ...localSocket, remoteAddress: '192.0.2.1' })).status).toBe(403);
     expect(hosted.post).not.toHaveBeenCalled();
-    expect(desktop.post).not.toHaveBeenCalled();
+    expect(local.post).not.toHaveBeenCalled();
   });
 
   it('lets the authenticated paired relay approve without browser metadata', async () => {
