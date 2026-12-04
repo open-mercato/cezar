@@ -14,7 +14,7 @@
 import { execFile } from './process-launch.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, readlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { processStarts } from '../runtime/process-identity.ts';
@@ -543,7 +543,7 @@ export interface ReapOptions {
   /** Start tokens fencing a descendant's SIGKILL against a reused pid (`processStarts`). */
   starts?: (pids: number[]) => Promise<Map<number, string>>;
   /** Narrow the owned candidates further (the idle stop keeps the live agent session's own tree). */
-  select?: (owned: TaskProcess[], all: TaskProcess[], table: Map<number, ProcessRow>) => TaskProcess[];
+  select?: (owned: TaskProcess[], all: TaskProcess[], table: Map<number, ProcessRow>) => TaskProcess[] | Promise<TaskProcess[]>;
   /** Read each target's working directory before stopping it (`TaskProcess.cwd`). */
   withCwd?: boolean;
   cwdOf?: (pids: number[]) => Promise<Map<number, string>>;
@@ -579,7 +579,7 @@ export async function reapTaskProcesses(opts: ReapOptions): Promise<TaskProcess[
     // The whole listing, not just the candidates: a legacy task's tree is judged as a whole.
     const owns = await ownedByThisInstance(all, ownership).catch(() => () => false);
     const owned = candidates.filter(owns);
-    return first && opts.select && owned.length > 0 ? opts.select(owned, all, await tableOnce()) : owned;
+    return first && opts.select && owned.length > 0 ? await opts.select(owned, all, await tableOnce()) : owned;
   };
   // Read BEFORE the SIGTERM: once a parent dies its children re-parent and the link is gone.
   const descendantsOf = async (targets: TaskProcess[]): Promise<{ procs: TaskProcess[]; starts: Map<number, string> }> => {
@@ -735,6 +735,135 @@ export function selectIdleLeftovers(
     if (path.some(isIdleLeftoverCommand)) return true;
     return opts.orphans && session !== undefined && !inSession;
   });
+}
+
+export interface TaskTcp {
+  /** Loopback/any-address TCP ports each task pid listens on. */
+  listening: Map<number, number[]>;
+  /** Ports among those with an established client connection from OUTSIDE the task's tree. */
+  viewed: Set<number>;
+}
+
+/** One task tree's listening ports and who is connected to them. Never throws; unknown platform → nothing. */
+export async function taskTcp(pids: number[]): Promise<TaskTcp> {
+  const out: TaskTcp = { listening: new Map(), viewed: new Set() };
+  if (pids.length === 0) return out;
+  try {
+    if (process.platform === 'linux') return await taskTcpLinux(pids);
+    if (process.platform === 'darwin') return await taskTcpDarwin(pids);
+  } catch {
+    // degrade to "nothing is listening"
+  }
+  return out;
+}
+
+const lsof = (args: string[]): Promise<string> =>
+  new Promise((resolve) => {
+    execFile('/usr/sbin/lsof', args, { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 },
+      (_err, stdout) => resolve(typeof stdout === 'string' ? stdout : ''));
+  });
+
+/** `lsof -F pn` records: `[pid, name]` pairs. */
+function lsofNames(text: string): Array<[number, string]> {
+  const out: Array<[number, string]> = [];
+  let pid: number | undefined;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('n') && pid !== undefined) out.push([pid, line.slice(1)]);
+  }
+  return out;
+}
+
+const portAfterColon = (address: string): number => Number(address.slice(address.lastIndexOf(':') + 1));
+
+async function taskTcpDarwin(pids: number[]): Promise<TaskTcp> {
+  const out: TaskTcp = { listening: new Map(), viewed: new Set() };
+  for (const [pid, name] of lsofNames(await lsof(['-nP', '-a', '-iTCP', '-sTCP:LISTEN', '-p', pids.join(','), '-Fpn']))) {
+    const port = portAfterColon(name);
+    if (Number.isInteger(port) && port > 0) out.listening.set(pid, [...(out.listening.get(pid) ?? []), port]);
+  }
+  const ports = new Set([...out.listening.values()].flat());
+  if (ports.size === 0) return out;
+  const inTree = new Set(pids);
+  for (const [pid, name] of lsofNames(await lsof(['-nP', `-iTCP:${[...ports].join(',')}`, '-sTCP:ESTABLISHED', '-Fpn']))) {
+    const remote = name.split('->')[1];
+    const port = remote ? portAfterColon(remote) : NaN;
+    if (ports.has(port) && !inTree.has(pid)) out.viewed.add(port);
+  }
+  return out;
+}
+
+async function taskTcpLinux(pids: number[]): Promise<TaskTcp> {
+  const out: TaskTcp = { listening: new Map(), viewed: new Set() };
+  const owner = new Map<string, number>();
+  await Promise.all(pids.map(async (pid) => {
+    const fds = await readdir(`/proc/${pid}/fd`).catch(() => [] as string[]);
+    await Promise.all(fds.map(async (fd) => {
+      const m = /^socket:\[(\d+)\]$/.exec(await readlink(`/proc/${pid}/fd/${fd}`).catch(() => ''));
+      if (m) owner.set(m[1]!, pid);
+    }));
+  }));
+  if (owner.size === 0) return out;
+  const rows: Array<{ local: number; remote: number; state: string; inode: string }> = [];
+  for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    const text = await readFile(file, 'utf8').catch(() => '');
+    for (const line of text.split('\n').slice(1)) {
+      const f = line.trim().split(/\s+/);
+      if (f.length < 10) continue;
+      rows.push({ local: parseInt(f[1]!.split(':')[1]!, 16), remote: parseInt(f[2]!.split(':')[1]!, 16), state: f[3]!, inode: f[9]! });
+    }
+  }
+  for (const r of rows) {
+    const pid = owner.get(r.inode);
+    if (r.state === '0A' && pid !== undefined) out.listening.set(pid, [...(out.listening.get(pid) ?? []), r.local]);
+  }
+  const ports = new Set([...out.listening.values()].flat());
+  // A client end not owned by the task's tree: someone else is looking at the server.
+  for (const r of rows) if (r.state === '01' && ports.has(r.remote) && !owner.has(r.inode)) out.viewed.add(r.remote);
+  return out;
+}
+
+export interface PreviewedOptions {
+  /** Ports the cockpit mirrors or previews right now (Design Mode), beside live outside clients. */
+  ports?: Iterable<number>;
+  /** Injection seam for tests. */
+  tcp?: (pids: number[]) => Promise<TaskTcp>;
+}
+
+/**
+ * Pids of a task's tree that serve something being looked at — a port with a client from outside
+ * the tree (the cockpit's Preview, Design Mode's proxy) or a port Design Mode mirrors — plus their
+ * ancestors, so stopping a parent cannot take the server down with it. Never throws.
+ */
+export async function previewedProcesses(
+  taskId: string,
+  all: TaskProcess[],
+  table: Map<number, ProcessRow>,
+  opts: PreviewedOptions = {},
+): Promise<Set<number>> {
+  const own = all.filter((p) => p.taskId === taskId);
+  const tree = [...new Set([...own.map((p) => p.pid), ...untaggedDescendants(own, new Set(all.map((p) => p.pid)), table).map((p) => p.pid)])];
+  const tcp = await (opts.tcp ?? taskTcp)(tree).catch(() => ({ listening: new Map<number, number[]>(), viewed: new Set<number>() }));
+  const watched = new Set([...tcp.viewed, ...(opts.ports ?? [])]);
+  const spared = new Set<number>();
+  const parent = (pid: number): number | undefined => table.get(pid)?.ppid ?? all.find((p) => p.pid === pid)?.ppid;
+  const servers = new Set([...tcp.listening].filter(([, ports]) => ports.some((port) => watched.has(port))).map(([pid]) => pid));
+  if (servers.size === 0) return spared;
+  const inTree = new Set(tree);
+  for (const pid of servers) {
+    for (let up: number | undefined = pid, d = 0; up !== undefined && inTree.has(up) && d < 64 && !spared.has(up); d++) {
+      spared.add(up);
+      up = parent(up);
+    }
+  }
+  // The server's own children (a bundler service, a worker) go with it, so they stay with it too.
+  for (const pid of tree) {
+    for (let up: number | undefined = parent(pid), d = 0; up !== undefined && up > 1 && d < 64; d++) {
+      if (servers.has(up)) { spared.add(pid); break; }
+      up = parent(up);
+    }
+  }
+  return spared;
 }
 
 /** Working directories by pid: `/proc/<pid>/cwd` on Linux, one bounded `lsof` on macOS. Never throws. */
