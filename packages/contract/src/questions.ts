@@ -163,11 +163,12 @@ const reviewDraftEditsSchema = z.array(z.strictObject({
 })).max(QUESTION_PREVIEW_ITEMS_MAX);
 
 export function parseReviewDraftEdits(answer: string) {
-  const lines = answer.split('\n').filter((line) => line.startsWith(REVIEW_DRAFT_EDITS_PREFIX));
+  const lines = answer.split('\n').filter((line) => /^[\t ]*Review draft edits[\t ]*:/.test(line));
   if (lines.length === 0) return [];
-  if (lines.length !== 1) return null;
+  const [line] = lines;
+  if (lines.length !== 1 || !line?.startsWith(REVIEW_DRAFT_EDITS_PREFIX)) return null;
   try {
-    return reviewDraftEditsSchema.parse(JSON.parse(lines[0]!.slice(REVIEW_DRAFT_EDITS_PREFIX.length)));
+    return reviewDraftEditsSchema.parse(JSON.parse(line.slice(REVIEW_DRAFT_EDITS_PREFIX.length)));
   } catch {
     return null;
   }

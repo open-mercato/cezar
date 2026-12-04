@@ -1,6 +1,8 @@
-import { formatPreviewKept, githubReviewPrRef, hasReviewDraftBody, previewItemIds, REVIEW_DRAFT_EDITS_PREFIX, REVIEW_THREADS_INSTRUCTION, REVIEW_THREADS_PREFIX, type ApiRun, type QuestionPreview, type QuestionReviewBodyChoice, type QuestionReviewState, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
+import { formatPreviewKept, githubReviewPrRef, hasReviewDraftBody, previewItemIds, REVIEW_DRAFT_EDITS_PREFIX, REVIEW_THREADS_INSTRUCTION, REVIEW_THREADS_PREFIX, type QuestionPreview, type QuestionPreviewItem, type QuestionReviewBodyChoice, type QuestionReviewState, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
 
 import { previewFingerprint } from './publish-revise'
+
+export { previewWithTaskReport as withTaskReport } from '@open-mercato/cezar-api-client'
 
 /** Older cards used a recommended review state without setting the preview kind. */
 export function normalizeReviewPreview(preview: QuestionPreview | undefined): QuestionPreview | undefined {
@@ -20,14 +22,9 @@ export function reviewDraftVersion(preview: QuestionPreview): string {
   })
 }
 
-/** The asking task supplies the report and PR when the card didn't name its own. */
-export function withTaskReport(preview: QuestionPreview, projectId: string | null, run: ApiRun): QuestionPreview {
-  const prUrl = preview.prUrl ?? run.referencedPullRequestUrl ?? run.pullRequestUrl
-  return {
-    ...preview,
-    ...(preview.report || !projectId ? {} : { report: `${projectId}/${run.id}` }),
-    ...(prUrl && /^https?:\/\//.test(prUrl) ? { prUrl } : {}),
-  }
+/** Local choice identity, separate from the numbered ids older answers use on the wire. */
+export function draftItemIdentity({ id, file, line, side, body, hunk }: QuestionPreviewItem): string {
+  return JSON.stringify([id, file, line, side, body, hunk])
 }
 
 /** Match the answer to the drafts the user saw, even if the stored report has since changed. */
@@ -35,13 +32,7 @@ export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet
   const selection = formatPreviewKept(preview, kept, state, body)
   if (!selection) return undefined
 
-  const entries = preview.recoveredItems ? (preview.items ?? []).flatMap(({ id, file, line, side, body }) => {
-    if (id === undefined || !kept.has(id)) return []
-    const location = file === undefined ? '(no file)' : quote(line === undefined ? file : `${file}:${line}`)
-    const where = location.length > 900 ? location.slice(0, 900) + '…' : location
-    const excerpt = quote(body.slice(0, 120))
-    return [`- ${id} → ${where}${side ? ` (${side})` : ''}, ${body.length > 120 ? 'starts with' : 'body'} ${excerpt}`]
-  }) : []
+  const entries = preview.recoveredItems ? recoveredDraftEntries(preview.items ?? [], kept) : []
 
   const source = preview.report ? ` from task ${quote(preview.report)}` : ''
   const replacements = previewItemIds(preview).flatMap((id) => {
@@ -52,7 +43,7 @@ export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet
     ...(entries.length ? [
       `Match these selected IDs to the exact recovered drafts${source}. Use the original text for any excerpt.`,
       ...entries,
-      'Verify generated IDs against the stored drafts before posting. The ID is draft- followed by the first 32 hex characters of SHA-256 of UTF-8 JSON.stringify([file ?? null, line ?? null, body, hunk ?? null]). A trailing repeat number distinguishes identical copies. Other IDs name items in the stored draft. If an ID cannot be matched exactly, ask for a fresh preview before posting. Include this mapping and the Post items line if you hand off the posting.',
+      'Verify generated IDs against the stored drafts before posting. The ID is draft- followed by the first 32 hex characters of SHA-256 of UTF-8 JSON.stringify([file ?? null, line ?? null, body, hunk ?? null]). A trailing repeat number distinguishes identical copies. Other IDs name items in the stored draft. Draft numbers refer to the displayed order. If an ID cannot be matched exactly, ask for a fresh preview before posting. Include this mapping and the Post items line if you hand off the posting.',
     ] : []),
     ...(replacements.length ? [
       'The user edited these selected inline drafts. Match the ID against the original draft first, then use the exact decoded JSON body at the original location. Forward the edits verbatim if you hand off the posting.',
@@ -64,6 +55,43 @@ export function formatDraftSelection(preview: QuestionPreview, kept: ReadonlySet
     ] : []),
     selection,
   ].join('\n')
+}
+
+const EXCERPT_LENGTH = 120
+
+function recoveredDraftEntries(items: readonly QuestionPreviewItem[], kept: ReadonlySet<string>) {
+  const excerptKey = ({ file, line, side, body }: QuestionPreviewItem) => JSON.stringify([file, line, side, body.slice(0, EXCERPT_LENGTH)])
+  const byExcerpt = new Map<string, string[]>()
+  for (const item of items) {
+    const key = excerptKey(item)
+    const bodies = byExcerpt.get(key) ?? []
+    bodies.push(item.body)
+    byExcerpt.set(key, bodies)
+  }
+  return items.flatMap((item, index) => {
+    const { id, file, line, side, body } = item
+    if (id === undefined || !kept.has(id)) return []
+    const location = file === undefined ? '(no file)' : quote(line === undefined ? file : `${file}:${line}`)
+    const where = location.length > 900 ? location.slice(0, 900) + '…' : location
+    const matches = byExcerpt.get(excerptKey(item))!
+    const position = matches.length > 1 ? `, draft ${index + 1}` : ''
+    const excerpt = quote(body.slice(0, EXCERPT_LENGTH))
+    const detail = distinguishingExcerpt(body, matches)
+    return [`- ${id} → ${where}${side ? ` (${side})` : ''}${position}, ${body.length > EXCERPT_LENGTH ? 'starts with' : 'body'} ${excerpt}${detail}`]
+  })
+}
+
+function distinguishingExcerpt(body: string, matches: readonly string[]): string {
+  let divergence = -1
+  for (const other of matches) {
+    if (other === body) continue
+    let offset = EXCERPT_LENGTH
+    while (offset < body.length && offset < other.length && body[offset] === other[offset]) offset += 1
+    divergence = Math.max(divergence, offset)
+  }
+  if (divergence < 0) return ''
+  const start = Math.max(EXCERPT_LENGTH, divergence - 20)
+  return `, at character ${start + 1} ${quote(body.slice(start, divergence + 60))} (${body.length} characters total)`
 }
 
 // Keep task and PR markers in quoted draft text from becoming references in the answer.
