@@ -3561,6 +3561,65 @@ describe('ManagerEngine', () => {
     });
   });
 
+  describe('Say something options (item-7d3375)', () => {
+    const runBody = () => requests.find((request) => request.path.endsWith('/runs'))?.body;
+
+    it('stores them beside the message, never in its text, and applies them to a task the turn starts', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      backend.scripts.push({ hold: true });
+      await engine.sendUserMessage(id, 'Fix the totals', [], undefined, { taskDefaults: { runner: 'codex', workflow: 'bugfix' } });
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(store.messages(id).find((message) => message.kind === 'user')).toMatchObject({ text: 'Fix the totals', taskDefaults: { runner: 'codex', workflow: 'bugfix' } });
+      expect(backend.specs[0]?.userPrompt).toContain('runner codex, workflow bugfix');
+      const token = backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN;
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix it' }, undefined, true, undefined, token)).toMatchObject({ runId: 'new-run' });
+      expect(runBody()).toMatchObject({ runner: 'codex', workflow: 'bugfix' });
+      // Without the turn's token the task is not this message's: no options.
+      requests.length = 0;
+      await engine.createTask(id, { projectId: 'alpha', task: 'Other' });
+      expect(runBody()).toMatchObject({ workflow: 'quick-task' });
+      expect(runBody()).not.toMatchObject({ runner: 'codex' });
+      backend.open[0]?.finish();
+      await settled(engine);
+    });
+
+    it('carries them in a goal thread, and starts the task without them when they fail', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({
+        goalsStore: goals,
+        request: async (path, init) => {
+          const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+          requests.push({ path, method: init?.method ?? 'GET', ...(body ? { body } : {}) });
+          if (path.endsWith('/runs')) return body?.workflow === 'gone' ? Response.json({ error: 'unknown workflow: gone' }, { status: 400 }) : Response.json({ id: 'new-run' }, { status: 201 });
+          return Response.json({ ok: true, models: [] });
+        },
+      });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Totals' }, '2026-12-01T10:00:00.000Z');
+      backend.scripts.push({ hold: true });
+      expect(await engine.sendGoalUserMessage(id, goal.id, 'Fix the totals', undefined, [], false, false, { workflow: 'gone' })).toHaveProperty('message');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'user')).toMatchObject({ text: 'Fix the totals', taskDefaults: { workflow: 'gone' } });
+      const created = await engine.createTask(id, { projectId: 'alpha', task: 'Fix it' }, undefined, true, undefined, backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN);
+      expect(created).toMatchObject({ runId: 'new-run', notice: expect.stringContaining("started without the user's Options (workflow gone)") });
+      expect(requests.filter((request) => request.path.endsWith('/runs')).map((request) => (request.body as { workflow?: string }).workflow)).toEqual(['gone', 'quick-task']);
+      backend.open[0]?.finish();
+      await settled(engine);
+    });
+
+    it('ignores them on a message the manager sends itself', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      backend.scripts.push({ hold: true });
+      await engine.sendUserMessage(id, 'Note to self', [], undefined, { fromAgent: true, taskDefaults: { runner: 'codex' } });
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(store.messages(id).find((message) => message.kind === 'user')).not.toHaveProperty('taskDefaults');
+      backend.open[0]?.finish();
+      await settled(engine);
+    });
+  });
+
   describe('jobs', () => {
     it('runs a due job through the queue and never repeats it within its interval', async () => {
       let now = Date.parse('2026-10-31T12:00:00.000Z');

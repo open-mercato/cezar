@@ -1,5 +1,5 @@
 import { useQueries } from '@tanstack/react-query'
-import type { ManagerSummary, ProjectListEntry, ProviderId, SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
+import type { ManagerSummary, SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
 import { ArrowRightIcon, CheckIcon, ChevronDownIcon, FileIcon, PaperclipIcon, PlusIcon, XIcon } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
@@ -7,24 +7,23 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { getGoals, goalQueryKeys } from '@/api/goals'
 import { useSetManagerActive } from '@/api/managers'
-import { useProjects, useProviderStatus } from '@/api/queries'
+import { useProjects } from '@/api/queries'
 import { routeSay } from '@/api/say-route'
 import { releaseStaged, sendWithStaged, stageAttachment } from '@/components/composer/attachment-staging'
 import { attachedImageBytes, fileToPendingAttachment, screenFiles, type PendingAttachment } from '@/components/composer/composer-attachments'
 import { Kbd } from '@/components/kbd'
 import { toast } from '@/components/ui/toaster'
-import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { useWorkspaces } from './new-view-sidebar'
 import { workspaceIdOf } from './paths'
-import { deliverFirstSay, deliverSay, NO_SAY_OPTIONS, SayPausedError, withSayOptions, type SayOptions, type SayReceipt } from './say-send'
+import { SayOptionsRow, sayOptionsSummary } from './say-options'
+import { deliverFirstSay, deliverSay, NO_SAY_OPTIONS, SayPausedError, type SayOptions, type SayReceipt } from './say-send'
 import { SAY_SOMETHING_LABEL, SAY_SOMETHING_UNDO_MS } from './say-something'
 import { clearSayDraft, closeSaySomething, flashSayTarget, getSayDraft, setSayDraft, useSayDraft, useSaySomethingOpen } from './say-something-store'
 import { flatSayPicker, sayAtQuery, sayDestination, sayPickerGroups, sayTargetLabel, stripSayAt, type SayPickerEntry } from './say-target'
 import { sayPickerKey, SayTargetPicker } from './say-target-picker'
-import { resolveWorkspaceProjects, useWorkspaceWorkflows } from './use-workspace-workflows'
 
 const LINK = 'text-muted-foreground underline decoration-foreground/30 underline-offset-2 hover:text-foreground'
 const ROUTE_DEBOUNCE_MS = 250
@@ -58,7 +57,7 @@ function useRouted(text: string, pinned: boolean, firstRun: boolean, currentWork
   const [routed, setRouted] = useState<SayRouteResponse | null>(null)
   const said = text.trim()
   useEffect(() => {
-    if (firstRun) { setRouted({ target: null, sure: true, alternative: null }); return }
+    if (firstRun) { setRouted({ target: null, sure: true, alternative: null, reason: '' }); return }
     if (pinned || !said) { setRouted(null); return }
     let live = true
     const timer = setTimeout(() => {
@@ -75,7 +74,6 @@ function SayModalBody() {
   const currentWorkspaceId = workspaceIdOf(pathname) ?? undefined
   const { workspaces, loading } = useWorkspaces()
   const projects = useProjects().data
-  const providers = useProviderStatus().data
   const setActive = useSetManagerActive()
   const draft = useSayDraft()
   const firstRun = !loading && workspaces.length === 0
@@ -115,9 +113,7 @@ function SayModalBody() {
   const groups = picker ? sayPickerGroups(live.map((w) => ({ id: w.id, name: w.name, paused: Boolean(w.inactive), closed: Boolean(w.closed) })), goalsOf, picker.query) : []
   const entries = flatSayPicker(groups)
 
-  const runnerLabel = options.runner ? PROVIDER_LABELS[options.runner] : undefined
-  const connected = (providers?.providers ?? []).filter((row) => row.status === 'connected' && row.enabled !== false).map((row) => row.provider)
-  const custom = [runnerLabel, options.model.trim(), options.workflow].filter(Boolean)
+  const custom = sayOptionsSummary(options)
 
   const focusInput = () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
 
@@ -187,7 +183,7 @@ function SayModalBody() {
       target = pinned ?? (firstRun ? null : destination?.target ?? (await routeSay(text.trim(), currentWorkspaceId)).target)
       const to = target
       const delivered = await sendWithStaged(files, (wire) => to
-        ? deliverSay(to, withSayOptions(text.trim(), options, runnerLabel), wire)
+        ? deliverSay(to, text.trim(), wire, options)
         : deliverFirstSay(text, wire, projects?.projects ?? [], projects?.bootProject, options))
       releaseStaged(files)
       clearSayDraft()
@@ -339,6 +335,7 @@ function SayModalBody() {
                   {destination.target?.paused ? <span className="text-pending-strong">paused</span> : null}
                   {destination.pinned
                     ? <button type="button" className={LINK} onClick={() => { setSayDraft({ pinned: null }); focusInput() }}>Let cezar choose</button>
+                    : destination.reason ? <span data-slot="say-reason" className="text-soft-foreground">{destination.reason}</span>
                     : destination.guess ? <span className="text-soft-foreground">best guess</span>
                     : firstRun ? <span className="text-soft-foreground">a workspace for the repository cezar runs in</span> : null}
                   {alternative ? (
@@ -393,9 +390,7 @@ function SayModalBody() {
               <SayOptionsRow
                 options={options}
                 onChange={setOptions}
-                runners={connected}
                 workspace={destination?.target ? byId.get(destination.target.workspaceId) : undefined}
-                projects={projects?.projects ?? []}
               />
             ) : null}
             <div className="flex items-center gap-1.5 border-t border-border py-2 pr-2.5 pl-3">
@@ -419,39 +414,5 @@ function SayModalBody() {
         )}
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
-  )
-}
-
-/** Loads the target workspace's workflows only while the row is open. */
-function SayOptionsRow({ options, onChange, runners, workspace, projects }: {
-  options: SayOptions
-  onChange: (options: SayOptions) => void
-  runners: readonly ProviderId[]
-  workspace: ManagerSummary | undefined
-  projects: readonly ProjectListEntry[]
-}) {
-  const scoped = useMemo(() => (workspace ? resolveWorkspaceProjects(workspace, projects) : projects.filter((project) => project.status === 'ok')), [workspace, projects])
-  const { allItems } = useWorkspaceWorkflows(scoped)
-  const names = [...new Set(allItems.map((item) => item.workflow.name))]
-  const select = 'h-[26px] rounded-[8px] border border-border bg-card px-1.5 text-label'
-  return (
-    <div data-slot="say-options" className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5 border-t border-border px-4 py-2.5 text-label text-muted-foreground">
-      <span className="w-full text-soft-foreground">For tasks and new goals this starts. They reset next time.</span>
-      <label className="flex items-center gap-1.5">Runner
-        <select value={options.runner} onChange={(event) => onChange({ ...options, runner: event.target.value as ProviderId | '' })} className={select}>
-          <option value="">Workspace default</option>
-          {runners.map((provider) => <option key={provider} value={provider}>{PROVIDER_LABELS[provider] ?? provider}</option>)}
-        </select>
-      </label>
-      <label className="flex items-center gap-1.5">Model
-        <input value={options.model} onChange={(event) => onChange({ ...options, model: event.target.value })} placeholder="Default" className="h-[26px] w-28 rounded-[8px] border border-border bg-card px-1.5 text-label outline-none placeholder:text-soft-foreground" />
-      </label>
-      <label className="flex items-center gap-1.5">Workflow
-        <select value={options.workflow} onChange={(event) => onChange({ ...options, workflow: event.target.value })} className={select}>
-          <option value="">Workspace default</option>
-          {names.map((name) => <option key={name} value={name}>{name}</option>)}
-        </select>
-      </label>
-    </div>
   )
 }

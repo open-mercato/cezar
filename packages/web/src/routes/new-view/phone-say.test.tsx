@@ -21,6 +21,12 @@ vi.mock('@/api/goals', async (original) => ({
   sendGoalMessage: api.sendGoalMessage,
   getGoals: (id: string) => Promise.resolve({ goals: id === 'shop' ? [{ id: 'checkout', title: 'Checkout flow', status: 'active' }] : [] }),
 }))
+vi.mock('@/api/queries', async (original) => ({
+  ...await original<typeof import('@/api/queries')>(),
+  useProjects: () => ({ data: { bootProject: 'docs', projects: [] } }),
+  useProviderStatus: () => ({ data: { providers: [{ provider: 'codex', status: 'connected' }] } }),
+}))
+vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => [], useWorkspaceWorkflows: () => ({ allItems: [{ workflow: { name: 'bugfix' } }] }) }))
 vi.mock('@/api/managers', async (original) => ({
   ...await original<typeof import('@/api/managers')>(),
   sendManagerMessage: api.sendManagerMessage,
@@ -34,7 +40,7 @@ import { PhoneSay } from './phone-say'
 const docs = { id: 'docs', name: 'Docs', inactive: false } as unknown as ManagerSummary
 const shop = { id: 'shop', name: 'Storefront', inactive: false } as unknown as ManagerSummary
 const target = (fields: Partial<SayTarget> & { workspaceId: string; workspaceName: string }): SayTarget => ({ paused: false, ...fields })
-const routed = (response: SayRouteResponse) => api.routeSay.mockResolvedValue(response)
+const routed = (response: Omit<SayRouteResponse, 'reason'> & { reason?: string }) => api.routeSay.mockResolvedValue({ reason: '', ...response })
 
 function renderSay(workspace: ManagerSummary | undefined = docs) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -83,15 +89,17 @@ describe('PhoneSay', () => {
     await act(() => vi.advanceTimersByTimeAsync(4_000))
     expect(api.sendGoalMessage).toHaveBeenCalledExactlyOnceWith('shop', 'checkout', expect.objectContaining({ text: 'The checkout button is grey' }))
     expect(api.sendGoalMessage.mock.calls[0]![2]).not.toHaveProperty('reactivate')
+    expect(api.sendGoalMessage.mock.calls[0]![2]).not.toHaveProperty('taskDefaults')
     expect(screen.getByRole('status').textContent).toBe('Sent to Storefront › Checkout flow')
     expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/shop/goals/checkout')
   })
 
   it('offers the one alternative when guessing, pins it, and lets cezar choose again', async () => {
-    routed({ target: target({ workspaceId: 'docs', workspaceName: 'Docs' }), sure: false, alternative: target({ workspaceId: 'shop', workspaceName: 'Storefront' }) })
+    routed({ target: target({ workspaceId: 'docs', workspaceName: 'Docs' }), sure: false, alternative: target({ workspaceId: 'shop', workspaceName: 'Storefront' }), reason: 'the workspace decides · best guess: the workspace you are in' })
     renderSay()
     openSheet()
     await type('Tidy things up')
+    expect(document.querySelector('[data-slot="phone-say-reason"]')?.textContent).toBe('the workspace decides · best guess: the workspace you are in')
     expect(routeLine()).toContain('Docs›Workspace chat')
     expect(routeLine()).toContain('best guess')
     fireEvent.click(screen.getByRole('button', { name: 'Storefront' }))
@@ -192,5 +200,25 @@ describe('PhoneSay', () => {
     expect(box().value).toBe('Look at this')
     expect(routeLine()).not.toContain('Let cezar choose')
     expect(routeLine()).toContain('Docs›Workspace chat')
+  })
+
+  it('sends Options as task defaults and resets them when reopened', async () => {
+    routed({ target: target({ workspaceId: 'docs', workspaceName: 'Docs' }), sure: true, alternative: null, reason: 'the workspace decides · you wrote @docs' })
+    renderSay()
+    openSheet()
+    await type('Fix the search')
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Runner' }), { target: { value: 'codex' } })
+    fireEvent.change(screen.getByPlaceholderText('Default'), { target: { value: 'gpt-5' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: 'bugfix' } })
+    expect(screen.getByRole('button', { name: /Options/ }).textContent).toBe('Options · Codex · gpt-5 · bugfix')
+    await sendNow()
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('docs', 'Fix the search', [], undefined, {
+      propose: true, taskDefaults: { runner: 'codex', model: 'gpt-5', workflow: 'bugfix' },
+    })
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    openSheet()
+    expect(screen.getByRole('button', { name: 'Options' }).textContent).toBe('Options')
   })
 })

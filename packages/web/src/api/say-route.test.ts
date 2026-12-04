@@ -7,6 +7,7 @@ const answer: SayRouteResponse = {
   target: { workspaceId: 'shop', workspaceName: 'Storefront', goalId: 'checkout', goalTitle: 'Ship checkout', paused: false },
   sure: false,
   alternative: { workspaceId: 'notes', workspaceName: 'Notes', paused: true },
+  reason: 'as a message · best guess: matches “checkout”',
 }
 
 describe('routeSay', () => {
@@ -29,8 +30,8 @@ describe('routeSay', () => {
   })
 
   it('omits an absent workspace and surfaces a refusal', async () => {
-    const fetch = stub(200, { target: null, sure: true, alternative: null })
-    await expect(routeSay('hello')).resolves.toEqual({ target: null, sure: true, alternative: null })
+    const fetch = stub(200, { target: null, sure: true, alternative: null, reason: 'a new workspace for the repository cezar runs in' })
+    await expect(routeSay('hello')).resolves.toEqual({ target: null, sure: true, alternative: null, reason: 'a new workspace for the repository cezar runs in' })
     expect(sent(fetch).body).toEqual({ text: 'hello' })
     stub(409, { error: 'managers are off' })
     await expect(routeSay('hello')).rejects.toThrow()

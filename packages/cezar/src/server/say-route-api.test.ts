@@ -67,7 +67,7 @@ describe('POST /api/v1/workspace/say/route', () => {
   });
 
   it('answers no target before any workspace exists', async () => {
-    expect(await route({ text: 'Set up the release notes' })).toEqual({ target: null, sure: true, alternative: null });
+    expect(await route({ text: 'Set up the release notes' })).toEqual({ target: null, sure: true, alternative: null, reason: 'a new workspace for the repository cezar runs in' });
   });
 
   it('is sure of the workspace and goal whose title the text names', async () => {
@@ -79,6 +79,7 @@ describe('POST /api/v1/workspace/say/route', () => {
       target: { workspaceId: shop, workspaceName: 'Storefront', goalId: checkout, goalTitle: 'Ship checkout redesign', paused: false },
       sure: true,
       alternative: null,
+      reason: 'as a message · matches “checkout redesign”',
     });
   });
 
@@ -108,5 +109,19 @@ describe('POST /api/v1/workspace/say/route', () => {
     expect((await request(ROUTE, 'POST', { text: 'x', extra: 1 })).status).toBe(400);
     process.env.CEZ_MANAGERS = '0';
     expect((await request(ROUTE, 'POST', { text: 'x' })).status).toBe(409);
+  });
+
+  it('takes Options as task defaults on both send routes, beside the text, and refuses an unknown key', async () => {
+    const shop = await workspace('Storefront');
+    const checkout = await goal(shop, 'Ship checkout redesign');
+    const taskDefaults = { runner: 'codex', model: 'gpt-5', workflow: 'bugfix' };
+    expect((await request(`${MANAGERS}/${shop}/messages`, 'POST', { text: 'Tidy the header', taskDefaults })).status).toBe(200);
+    expect((await request(`${MANAGERS}/${shop}/goals/${checkout}/messages`, 'POST', { text: 'Add a coupon field', taskDefaults: { workflow: 'bugfix' } })).status).toBe(201);
+    const users = async (path: string) => ((await (await request(path, 'GET')).json()) as { messages: Array<{ kind: string; text: string; taskDefaults?: unknown }> })
+      .messages.filter((message) => message.kind === 'user');
+    expect(await users(`${MANAGERS}/${shop}/messages`)).toEqual([expect.objectContaining({ text: 'Tidy the header', taskDefaults })]);
+    expect(await users(`${MANAGERS}/${shop}/goals/${checkout}/messages`)).toEqual([expect.objectContaining({ text: 'Add a coupon field', taskDefaults: { workflow: 'bugfix' } })]);
+    expect((await request(`${MANAGERS}/${shop}/messages`, 'POST', { text: 'x', taskDefaults: { effort: 'high' } })).status).toBe(400);
+    expect((await request(`${MANAGERS}/${shop}/goals/${checkout}/messages`, 'POST', { text: 'x', taskDefaults: { runner: 'nope' } })).status).toBe(400);
   });
 });

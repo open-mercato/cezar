@@ -10477,7 +10477,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(body, 200);
     })
     .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), async (c) => {
-      const { text, images, askId, idempotencyKey, reactivate, propose, routeOnly, hold } = c.req.valid('json');
+      const { text, images, askId, idempotencyKey, reactivate, propose, routeOnly, hold, taskDefaults } = c.req.valid('json');
       const { id } = c.req.valid('param');
       // A message is a model turn: an inactive manager takes one only once the user confirmed reactivating it,
       // or holds it for Resume when sent with `hold` (item-7d3375).
@@ -10500,7 +10500,7 @@ export function createAppParts(deps: ServerDeps) {
         }
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
         const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
-        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent });
+        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}) });
         if (routed && 'status' in routed) return c.json({ error: routed.error }, routed.status);
         return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}) }));
       } finally {
@@ -10916,7 +10916,7 @@ export function createAppParts(deps: ServerDeps) {
     managerStore,
     goalsStore,
     reorg: workspaceReorg,
-    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold),
+    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults),
     readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
     projectSources: goalProjectSources,

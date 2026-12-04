@@ -28,6 +28,17 @@ const boundedId = z.string().min(1).max(200);
 const runnerInput = z.string().max(64);
 const modelInput = z.string().max(200);
 
+/**
+ * Say something's Options (item-7d3375): what any task the message's turn starts runs on. Each key
+ * absent = the workspace's own default; a choice the workspace cannot honor is dropped, never refused.
+ */
+export const sayTaskDefaultsSchema = z.strictObject({
+  runner: runnerSchema.optional(),
+  model: z.string().trim().min(1).max(200).optional(),
+  workflow: boundedId.optional(),
+});
+export type SayTaskDefaults = z.infer<typeof sayTaskDefaultsSchema>;
+
 export const managerTaskAgentSchema = z.object({
   runner: runnerSchema,
   /** Absent follows the task's account default; an id pins that exact account. */
@@ -699,6 +710,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     /** The approval is displayed on its receipt in the goal transcript. */
     reviewReceiptAnswer: z.literal(true).optional(),
     checklistRemoval: goalItemRemovalMailboxSchema.optional(),
+    /** Say something's Options: the runner, model and workflow for any task this message's turn starts. */
+    taskDefaults: sayTaskDefaultsSchema.optional(),
   }),
   z.object({
     ...managerMessageBase,
@@ -883,6 +896,7 @@ export const sendManagerMessageInputSchema = z
     routeOnly: z.literal(true).optional(),
     // Sent to a paused workspace from the global composer: stored and held for Resume, never resuming it (item-7d3375).
     hold: z.literal(true).optional(),
+    taskDefaults: sayTaskDefaultsSchema.optional(),
   })
   .refine((input) => input.text.trim() !== '' || (input.images?.length ?? 0) > 0, {
     message: 'write a message or attach a file',
@@ -1392,5 +1406,7 @@ export const sayRouteResponseSchema = z.object({
   target: sayTargetSchema.nullable(),
   sure: z.boolean(),
   alternative: sayTargetSchema.nullable(),
+  /** Why it goes there, one short line for the "Goes to" line: "as a message · matches “Checkout”". */
+  reason: z.string().max(200),
 });
 export type SayRouteResponse = z.infer<typeof sayRouteResponseSchema>;

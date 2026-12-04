@@ -1,4 +1,4 @@
-import type { AttachmentEntry, ProjectListEntry, ProviderId, SayTarget } from '@open-mercato/cezar-api-client'
+import type { AttachmentEntry, ProjectListEntry, ProviderId, SayTarget, SayTaskDefaults } from '@open-mercato/cezar-api-client'
 
 import { ApiError } from '@/api/client'
 import { createGoal, sendGoalMessage } from '@/api/goals'
@@ -31,17 +31,14 @@ export class SayPausedError extends Error {
   }
 }
 
-/**
- * A message to an existing workspace carries its options as one plain line: the send routes take no
- * runner, model or workflow, and only tasks and new goals the workspace starts use them.
- */
-export function withSayOptions(text: string, options: SayOptions, runnerLabel?: string): string {
-  const parts = [
-    options.runner ? `runner ${runnerLabel ?? options.runner}` : '',
-    options.model.trim() ? `model ${options.model.trim()}` : '',
-    options.workflow ? `workflow ${options.workflow}` : '',
-  ].filter(Boolean)
-  return parts.length ? `${text}\n\n(For any task this starts: ${parts.join(', ')}.)` : text
+/** The Options as the send routes take them: a task the message's turn starts runs on them. Undefined when all default. */
+export function sayTaskDefaults(options: SayOptions): SayTaskDefaults | undefined {
+  const defaults: SayTaskDefaults = {
+    ...(options.runner ? { runner: options.runner } : {}),
+    ...(options.model.trim() ? { model: options.model.trim() } : {}),
+    ...(options.workflow ? { workflow: options.workflow } : {}),
+  }
+  return Object.keys(defaults).length ? defaults : undefined
 }
 
 function pausedRefusal(failure: unknown): boolean {
@@ -49,16 +46,18 @@ function pausedRefusal(failure: unknown): boolean {
 }
 
 /** Sends to the chosen goal's chat or the workspace's chat, as their own pages do. */
-export async function deliverSay(target: SayTarget, text: string, images: AttachmentEntry[]): Promise<SayReceipt> {
+export async function deliverSay(target: SayTarget, text: string, images: AttachmentEntry[], options: SayOptions = NO_SAY_OPTIONS): Promise<SayReceipt> {
   try {
     // No `reactivate`: a paused workspace holds the message until Resume (user decision, item-7d3375).
     const hold = target.paused ? { hold: true as const } : {}
+    const taskDefaults = sayTaskDefaults(options)
+    const extra = { ...hold, ...(taskDefaults ? { taskDefaults } : {}) }
     if (target.goalId) {
-      await sendGoalMessage(target.workspaceId, target.goalId, { text, ...(images.length ? { images } : {}), ...hold })
+      await sendGoalMessage(target.workspaceId, target.goalId, { text, ...(images.length ? { images } : {}), idempotencyKey: crypto.randomUUID(), ...extra })
       return { text: `Added to “${target.goalTitle ?? 'the goal'}” in ${target.workspaceName}`, to: goalPath(target.workspaceId, target.goalId), workspaceId: target.workspaceId, goalId: target.goalId }
     }
     // The workspace chat's own send: work-like words come back as a goal proposal there.
-    await sendManagerMessage(target.workspaceId, text, images, undefined, { propose: true, ...hold })
+    await sendManagerMessage(target.workspaceId, text, images, undefined, { propose: true, ...extra })
     return { text: `Sent to ${target.workspaceName}`, to: workspaceChatPath(target.workspaceId), workspaceId: target.workspaceId }
   } catch (failure) {
     if (pausedRefusal(failure)) throw new SayPausedError(target.workspaceName)
@@ -99,6 +98,7 @@ export async function deliverFirstSay(
     projects: [project.id],
     ...(said.length > 120 || said.includes('\n') ? { purpose: said } : {}),
   })
-  await sendGoalMessage(manager.id, goal.id, { text: withSayOptions(text.trim(), { ...options, runner: '', model: '' }), ...(images.length ? { images } : {}) })
+  const taskDefaults = sayTaskDefaults(options)
+  await sendGoalMessage(manager.id, goal.id, { text: text.trim(), ...(images.length ? { images } : {}), ...(taskDefaults ? { taskDefaults } : {}) })
   return { text: `New workspace ${manager.name} › ${goal.title}`, to: goalPath(manager.id, goal.id), workspaceId: manager.id, goalId: goal.id }
 }

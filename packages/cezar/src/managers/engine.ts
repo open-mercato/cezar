@@ -28,6 +28,7 @@ import {
   type ManagerCommand,
   type ManagerConnectorsResponse,
   type ManagerCreateTaskInput,
+  type SayTaskDefaults,
   type ManagerFollowTaskInput,
   type ManagerFollowTaskResponse,
   type ManagerGoalTaskInput,
@@ -150,6 +151,7 @@ import {
   type ObservedConnectors,
 } from './connectors.ts';
 import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
+import { applyTaskDefaults, cleanTaskDefaults, messagesTaskDefaults, taskDefaultsNote } from './task-defaults.ts';
 import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
@@ -1451,7 +1453,7 @@ export class ManagerEngine {
   /** HTTP user intake. Internal goal forwards and agent tools do not enter the instruction router. */
   async sendUserMessage(
     id: string, text: string, attachments: AttachmentInput[] = [], askId?: string,
-    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean } = {},
+    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults } = {},
   ): Promise<AssistantMessage | null | undefined | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     const card = opts.fromAgent && askId ? this.deps.store.message(id, askId) : undefined;
@@ -1464,13 +1466,14 @@ export class ManagerEngine {
     }
     if (opts.routeOnly) return null;
     const goals = opts.propose ? await this.workspaceChatGoals(id) : undefined;
-    return this.send(id, text.trim(), attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}) })
+    const taskDefaults = opts.fromAgent ? undefined : cleanTaskDefaults(opts.taskDefaults);
+    return this.send(id, text.trim(), attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}) })
       ? undefined
       : { error: 'manager not found', status: 404 };
   }
 
   async sendGoalUserMessage(
-    id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false, hold = false,
+    id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false, hold = false, taskDefaults?: SayTaskDefaults,
   ): Promise<GoalMessageResponse | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     if (!this.deps.goalsStore?.get(id, goalId)) return { error: 'goal not found', status: 404 };
@@ -1479,7 +1482,7 @@ export class ManagerEngine {
     if (card?.kind === 'assistant' && card.workRouting) return { error: 'Only the user can choose where to send this work.', status: 403 };
     const routed = fromAgent ? undefined : await this.workChat.route({ workspaceId: id, goalId }, text, attachments, askId);
     if (routed) return routed;
-    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold);
+    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold, fromAgent ? undefined : cleanTaskDefaults(taskDefaults));
     return 'kind' in sent ? { message: sent } : sent;
   }
 
@@ -1495,7 +1498,7 @@ export class ManagerEngine {
    * `propose`: the new view's workspace chat. `goals` are the workspace's goals with their tasks
    * resolved (`workspaceChatGoals`); absent, the goals alone.
    */
-  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean } = {}): boolean {
+  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean; taskDefaults?: SayTaskDefaults } = {}): boolean {
     if (!this.deps.store.get(id)) return false;
     const messages = this.deps.store.messages(id);
     // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
@@ -1542,13 +1545,15 @@ export class ManagerEngine {
       text,
       ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
       ...(aboutGoalId ? { aboutGoalId } : {}),
+      ...(opts.taskDefaults ? { taskDefaults: opts.taskDefaults } : {}),
     }, true);
     for (const find of finds) this.replyFound(id, find);
     for (const proposal of proposals) this.proposeGoalMove(id, messageId, proposal.text, proposal.plan);
     const handled = proposals.length + finds.length;
     if (handled > 0 && asked.length === 0) return true;
     // Beside proposals and finds, the manager answers only the requests that were questions.
-    const turnText = handled > 0 ? asked.map((entry) => entry.text).join('\n\n') : text;
+    const said = handled > 0 ? asked.map((entry) => entry.text).join('\n\n') : text;
+    const turnText = [said, taskDefaultsNote(opts.taskDefaults)].filter(Boolean).join('\n\n');
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
@@ -1557,7 +1562,7 @@ export class ManagerEngine {
     const pending = this.deps.store.state(id).resume?.chat;
     if (pending) {
       this.clearResume(id, true);
-      item.text = [pending.text, opts.reviewResultInstruction ? item.text : text].filter(Boolean).join('\n\n');
+      item.text = [pending.text, opts.reviewResultInstruction ? item.text : turnText].filter(Boolean).join('\n\n');
       item.paths = [...pending.paths, ...item.paths];
       item.messageIds = [...pending.messageIds, ...item.messageIds];
     }
@@ -1570,7 +1575,7 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
@@ -1599,13 +1604,14 @@ export class ManagerEngine {
         text,
         ...(reviewResultInstruction ? { reviewReceiptAnswer: true as const } : {}),
         ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
+        ...(taskDefaults ? { taskDefaults } : {}),
       },
       true,
     );
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
-    const turnText = reviewResultInstruction ? `${reviewResultInstruction}\n\n${text}` : text;
+    const turnText = [reviewResultInstruction, text, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
     this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}) });
     return written;
   }
@@ -4429,7 +4435,32 @@ export class ManagerEngine {
   /** `retry` prefers its old account while allowed and uses the selected account's configured model.
    *  `fileInGoal: false` lets callers file their task themselves. `explicit` is a cockpit launch that
    *  uses only the goal the user named. Both still use an explicitly named goal for the brief. */
-  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; model?: string; allowed: boolean }, fileInGoal: boolean | 'explicit' = true, user?: { attachments: AttachmentInput[] }, turnToken?: string): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+  /**
+   * Starts a task. `defaults` (or, from a chat turn, the Options on the messages it answers) fill what
+   * the input left out; when they make the task fail, it starts without them and says so (item-7d3375).
+   */
+  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; model?: string; allowed: boolean }, fileInGoal: boolean | 'explicit' = true, user?: { attachments: AttachmentInput[] }, turnToken?: string, defaults?: SayTaskDefaults): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+    const manager = this.deps.store.get(id);
+    const chosen = defaults ?? (retry ? undefined : this.turnTaskDefaults(id, turnToken));
+    const { input: filled, applied } = manager ? applyTaskDefaults(input, chosen, manager, managerAccessOf(manager, input.projectId) === 'read') : { input, applied: [] };
+    if (!applied.length) return this.createTaskOnce(id, input, retry, fileInGoal, user, turnToken);
+    const first = await this.createTaskOnce(id, filled, retry, fileInGoal, user, turnToken);
+    if (!('error' in first)) return first;
+    const plain = await this.createTaskOnce(id, input, retry, fileInGoal, user, turnToken);
+    if ('error' in plain) return plain;
+    const left = `started without the user's Options (${applied.join(', ')}): ${first.error}`.slice(0, 500);
+    return { ...plain, notice: [plain.notice, left].filter(Boolean).join('; ') };
+  }
+
+  /** The Options on the user messages the running chat turn answers, when `token` is that turn's. */
+  private turnTaskDefaults(id: string, token: string | undefined): SayTaskDefaults | undefined {
+    const active = this.runtimes.get(id)?.active;
+    if (!token || !active || active.token !== token || active.kind !== 'chat' || !active.messageIds?.length) return undefined;
+    const goalId = active.goalId;
+    return messagesTaskDefaults(active.messageIds.map((messageId) => (goalId ? this.deps.goalsStore?.message(id, goalId, messageId) : undefined) ?? this.deps.store.message(id, messageId)));
+  }
+
+  private async createTaskOnce(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; model?: string; allowed: boolean }, fileInGoal: boolean | 'explicit' = true, user?: { attachments: AttachmentInput[] }, turnToken?: string): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
     const caller = this.callerTurn(id, turnToken);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
     const jobTurn = caller === 'job' ? this.runtimes.get(id)?.active : undefined;
@@ -5285,6 +5316,9 @@ export class ManagerEngine {
     const pick = choice ?? action.proposalKind;
     const at = this.iso();
     const said = action.text?.trim() || action.title;
+    // The Options the user sent the words with go with the work wherever it lands (item-7d3375).
+    const source = action.sourceMessageId === undefined ? undefined : this.deps.store.message(id, action.sourceMessageId);
+    const options = source?.kind === 'user' ? source.taskDefaults : undefined;
     const goal = action.goalId === undefined ? undefined : goals.get(id, action.goalId);
     const note = (goalId: string, text: string) => this.publishGoal(id, goalId, { id: randomUUID(), seq: goals.nextSeq(id, goalId), at, kind: 'notice', text }, true);
     const startIn = async (target: Goal, result: string): Promise<{ ok: boolean; result: string; action?: GoalProposalAction }> => {
@@ -5292,7 +5326,7 @@ export class ManagerEngine {
       if (!projectId) return { ok: false, result: 'This workspace has no project to run a task in.' };
       // A pasted failure is the task's evidence, not its instruction.
       const task = action.failure ? `Investigate this failure and fix it:\n\n${said}` : said;
-      const created = await this.createTask(id, { projectId, task, title: action.title, goalId: target.id }, undefined, false);
+      const created = await this.createTask(id, { projectId, task, title: action.title, goalId: target.id }, undefined, false, undefined, undefined, options);
       if ('error' in created) return { ok: false, result: created.error };
       const started = { ...action, projectId, runId: created.runId };
       const linked = goals.linkTask(id, target.id, { projectId, runId: created.runId }, at);
@@ -5310,7 +5344,7 @@ export class ManagerEngine {
     if (pick === 'new-goal') {
       const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
       // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
-      if (!manager.inactive) this.sendGoalMessage(id, made.id, said);
+      if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options);
       return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
     }
     if (pick === 'pass-to-workspace') {
@@ -5320,7 +5354,7 @@ export class ManagerEngine {
       if (!other || !target || target.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
       if (other.inactive) return { ok: false, result: `${other.name} is switched off; switch it on to pass work there.` };
       this.publishGoal(other.id, target.id, { id: randomUUID(), seq: goals.nextSeq(other.id, target.id), at, kind: 'notice', text: `Passed on from ${manager.name}’s workspace chat.` }, true);
-      const sent = this.sendGoalMessage(other.id, target.id, said);
+      const sent = this.sendGoalMessage(other.id, target.id, said, undefined, [], undefined, false, options);
       if (!('kind' in sent)) return { ok: false, result: sent.error };
       return { ok: true, result: `Passed to “${target.title}” in ${other.name}`, action: { ...action, resultGoalId: target.id, resultWorkspaceId: other.id } };
     }
@@ -5343,7 +5377,7 @@ export class ManagerEngine {
     if (pick === 'pass-to-goal') {
       // Into the goal's chat: its manager reads it with the goal's context and passes it to its running task (prototype `wcDo` `follow`).
       if (goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
-      const sent = this.sendGoalMessage(id, goal.id, said);
+      const sent = this.sendGoalMessage(id, goal.id, said, undefined, [], undefined, false, options);
       if (!('kind' in sent)) return { ok: false, result: sent.error };
       return { ok: true, result: `Passed to “${goal.title}”`, action: { ...action, resultGoalId: goal.id } };
     }

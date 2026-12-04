@@ -35,9 +35,9 @@ vi.mock('@/api/managers', async (original) => ({
 vi.mock('@/api/queries', async (original) => ({
   ...await original<typeof import('@/api/queries')>(),
   useProjects: () => ({ data: { bootProject: 'sample', projects: [{ id: 'sample', name: 'sample-repo', status: 'ok' }] } }),
-  useProviderStatus: () => ({ data: { providers: [] } }),
+  useProviderStatus: () => ({ data: { providers: [{ provider: 'codex', status: 'connected' }] } }),
 }))
-vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => [], useWorkspaceWorkflows: () => ({ allItems: [] }) }))
+vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => [], useWorkspaceWorkflows: () => ({ allItems: [{ workflow: { name: 'bugfix' } }] }) }))
 
 import { SaySomethingModal } from './say-something-modal'
 import { openSaySomething, resetSaySomething, useSayFlash } from './say-something-store'
@@ -45,7 +45,7 @@ import { openSaySomething, resetSaySomething, useSayFlash } from './say-somethin
 const ws = (id: string, name: string, fields: Partial<ManagerSummary> = {}) => ({ id, name, avatar: 1, createdAt: '2026-01-01T00:00:00.000Z', ...fields }) as ManagerSummary
 const alpha: SayTarget = { workspaceId: 'alpha', workspaceName: 'Alpha', goalId: 'login', goalTitle: 'Login flow', paused: false }
 const beta: SayTarget = { workspaceId: 'beta', workspaceName: 'Beta', paused: false }
-const routeTo = (answer: SayRouteResponse) => api.routeSay.mockResolvedValue(answer)
+const routeTo = (answer: Omit<SayRouteResponse, 'reason'> & { reason?: string }) => api.routeSay.mockResolvedValue({ reason: '', ...answer })
 
 function FlashProbe() {
   const flash = useSayFlash()
@@ -114,6 +114,18 @@ describe('SaySomethingModal', () => {
     expect(within(routeLine()).queryByText('best guess')).toBeNull()
   })
 
+  it('shows why cezar routed it there, and drops the reason once pinned', async () => {
+    routeTo({ target: alpha, sure: true, alternative: null, reason: 'as a message · matches “login”' })
+    renderModal()
+    await open()
+    await type('Fix the login redirect')
+    expect(document.querySelector('[data-slot="say-reason"]')?.textContent).toBe('as a message · matches “login”')
+    fireEvent.click(within(routeLine()).getByRole('button', { name: /Alpha/ }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    fireEvent.click(screen.getByRole('option', { name: /Search speed/ }))
+    expect(document.querySelector('[data-slot="say-reason"]')).toBeNull()
+  })
+
   it('changes the target from the picker, and Let cezar choose hands it back', async () => {
     renderModal()
     await open()
@@ -176,7 +188,7 @@ describe('SaySomethingModal', () => {
     await open()
     await type('Fix the login redirect')
     await sendAndWait()
-    expect(api.sendGoalMessage).toHaveBeenCalledWith('alpha', 'login', { text: 'Fix the login redirect' })
+    expect(api.sendGoalMessage).toHaveBeenCalledWith('alpha', 'login', { text: 'Fix the login redirect', idempotencyKey: expect.any(String) })
     expect(screen.getByRole('status').textContent).toBe('Added to “Login flow” in Alpha')
     expect(screen.getByTestId('flash').textContent).toBe('alpha:login')
     fireEvent.click(screen.getByRole('button', { name: 'Say something else' }))
@@ -223,6 +235,20 @@ describe('SaySomethingModal', () => {
     await open()
     expect(screen.getByRole('button', { name: 'Options' }).textContent).toBe('Options')
     expect(screen.queryByPlaceholderText('Default')).toBeNull()
+  })
+
+  it('sends Options as task defaults, never as text in the message', async () => {
+    renderModal()
+    await open()
+    await type('Fix the login redirect')
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Runner' }), { target: { value: 'codex' } })
+    fireEvent.change(screen.getByPlaceholderText('Default'), { target: { value: ' gpt-5 ' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: 'bugfix' } })
+    await sendAndWait()
+    expect(api.sendGoalMessage).toHaveBeenCalledWith('alpha', 'login', {
+      text: 'Fix the login redirect', idempotencyKey: expect.any(String), taskDefaults: { runner: 'codex', model: 'gpt-5', workflow: 'bugfix' },
+    })
   })
 
   it('first run: goes to a new workspace, and sending makes it', async () => {
