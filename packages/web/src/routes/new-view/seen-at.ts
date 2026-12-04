@@ -11,12 +11,13 @@ const fallback = new Map<string, string>()
 
 function read(workspaceId: string): string | null {
   const kept = fallback.get(workspaceId)
-  if (kept !== undefined) return kept
   try {
-    return localStorage.getItem(key(workspaceId))
+    const stored = Date.parse(localStorage.getItem(key(workspaceId)) ?? '')
+    if (Number.isFinite(stored) && (!kept || stored > Date.parse(kept))) return new Date(stored).toISOString()
   } catch {
-    return null
+    // The browser may refuse reads as well as writes.
   }
+  return kept ?? null
 }
 
 function subscribe(listener: () => void): () => void {
@@ -35,11 +36,15 @@ export function useSeenAt(workspaceId: string): [string | null, (at: string) => 
   const seenAt = useSyncExternalStore(subscribe, () => read(workspaceId), () => null)
   const markSeen = useCallback(
     (at: string) => {
+      const time = Date.parse(at)
+      const current = read(workspaceId)
+      if (!Number.isFinite(time) || (current && time <= Date.parse(current))) return
+      const iso = new Date(time).toISOString()
       try {
-        localStorage.setItem(key(workspaceId), at)
+        localStorage.setItem(key(workspaceId), iso)
         fallback.delete(workspaceId)
       } catch {
-        fallback.set(workspaceId, at)
+        fallback.set(workspaceId, iso)
       }
       for (const listener of listeners) listener()
     },

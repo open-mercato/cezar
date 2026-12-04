@@ -21,6 +21,9 @@ const api = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: api.attention } }) }))
+vi.mock('@/api/new-view-runs', () => ({
+  useBriefRuns: () => ({ data: { changes: [], changeCounts: { landed: 0, routine: 0, done: 0, waiting_on_you: 0, failed: 0, in_progress: 0 } } }),
+}))
 vi.mock('@/api/goals', async (original) => ({
   ...await original<typeof import('@/api/goals')>(),
   createGoal: api.createGoal,
@@ -97,7 +100,7 @@ afterEach(() => {
 })
 
 describe('workspace delegation', () => {
-  it('keeps only the composer when there is no exact open card', () => {
+  it('keeps the composer available and hides the questions link when there is no exact open card', () => {
     api.goals = [goal('paper', 'Paper samples', { attention: {
       ...attention({ questions: 0, approvals: 0 }),
       unread: true, pullRequests: [{ projectId: 'sample', number: 2 }],
@@ -112,7 +115,7 @@ describe('workspace delegation', () => {
     const { container } = renderBrief()
     expect(input().placeholder).toBe('What do you want done?')
     expect(container.querySelectorAll('textarea')).toHaveLength(1)
-    expect(container.querySelector('[data-slot="workspace-brief"]')?.textContent).toBe('')
+    expect(screen.getByText('Nothing new.')).toBeTruthy()
     expect(screen.queryByRole('link')).toBeNull()
   })
 

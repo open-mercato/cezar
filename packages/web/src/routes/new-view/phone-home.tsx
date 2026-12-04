@@ -9,6 +9,7 @@ import { NewViewPage } from './new-view-shell'
 import { goalPath, workspacePath } from './paths'
 import type { PhoneQuestionState } from './phone-navigation'
 import { phoneGoals, usePhoneQuestions } from './phone-questions'
+import { WorkspaceBriefActivity } from './workspace-brief-activity'
 
 export function PhoneHome({ workspace }: { workspace: ManagerSummary }) {
   const { goals, cards, loading } = usePhoneQuestions(workspace)
@@ -29,6 +30,7 @@ export function PhoneHome({ workspace }: { workspace: ManagerSummary }) {
           <ChevronRightIcon className="size-4 text-primary" aria-hidden="true" />
         </Link>
       ) : null}
+      {!all ? <div className="mb-5"><WorkspaceBriefActivity key={workspace.id} workspaceId={workspace.id} phone /></div> : null}
       {!loading && recent.length > 0 ? (
         <section aria-labelledby="phone-recent-goals">
           <h2 id="phone-recent-goals" className="mb-1 text-label font-medium text-muted-foreground">{all ? 'Open goals' : 'Active and recent goals'}</h2>

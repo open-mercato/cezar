@@ -23,6 +23,7 @@ import { useNewViewPhone } from './new-view-shell'
 import { nowItemHref } from './now-decision-target'
 import { goalPath, goalTaskPath, newViewTaskPath, routinesPath, workspaceChatPath } from './paths'
 import { INTERVALS, sayKind, saySpec, type SayProject, type SaySpec } from './say-route'
+import { WorkspaceBriefActivity } from './workspace-brief-activity'
 
 const LINK = 'text-muted-foreground underline decoration-foreground/30 underline-offset-2 hover:text-foreground'
 const LINE = 'flex flex-wrap items-baseline gap-x-2 gap-y-1 px-1 text-meta text-muted-foreground'
@@ -329,6 +330,7 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
     <div data-slot="workspace-brief" className={`flex flex-1 flex-col items-center ${compact ? '' : 'justify-center'}`}>
       <div className="flex w-full max-w-[640px] flex-col gap-2.5">
         {status ? <p className={LINE}>{status}</p> : null}
+        {inPhoneSheet ? null : <WorkspaceBriefActivity workspaceId={workspace.id} />}
         {firstMessage.pending ? (
           <GoalFirstMessageRecovery message={firstMessage.pending} busy={firstMessage.busy} onRetry={async () => {
             const delivered = await firstMessage.retry()
