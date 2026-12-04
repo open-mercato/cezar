@@ -40,18 +40,18 @@ describe('stored skipped drafts', () => {
   })
 
   it('remembers a target reset and carries only exact keeps into a new revision', () => {
-    rememberAskDraftTarget('run', ask, preview)
+    writeAskSkipped('run', ask, ['2'], preview)
     const changed = { ...preview, prUrl: 'https://github.com/fixture/widget/pull/43', body: 'Review summary' }
     rememberAskDraftTarget('run', ask, changed)
     expect(readAskDraftSelection('run', ask, changed)).toMatchObject({
-      skipped: ['1', '2', REVIEW_BODY_DRAFT], needsReview: true, reset: false,
+      skipped: ['1', '2', REVIEW_BODY_DRAFT], reason: 'target-changed',
     })
     writeAskSkipped('run', ask, ['1'], changed)
-    expect(readAskDraftSelection('run', ask, changed)).toMatchObject({ skipped: ['1'], needsReview: false })
+    expect(readAskDraftSelection('run', ask, changed)).toMatchObject({ skipped: ['1'], reason: undefined })
     const revised = { ...changed, body: 'New summary', items: [second, { body: 'New comment' }] }
     expect(readAskSkipped('run', ask, revised)).toEqual(['2', REVIEW_BODY_DRAFT])
     rememberAskDraftTarget('run', ask, preview)
-    expect(readAskSkipped('run', ask, preview)).toEqual(['1', '2', REVIEW_BODY_DRAFT])
+    expect(readAskSkipped('run', ask, preview)).toEqual(['2'])
   })
 
   it('keeps a skipped legacy draft out after recovery assigns a wire id', () => {
@@ -63,9 +63,27 @@ describe('stored skipped drafts', () => {
 
   it('requires a new keep for a rerun of the same PR at a different commit', () => {
     const reviewed = { ...preview, reviewHeadSha: 'a'.repeat(40) }
-    rememberAskDraftTarget('run', ask, reviewed)
-    expect(readAskSkipped('run', ask, { ...reviewed, reviewHeadSha: 'A'.repeat(40) })).toEqual([])
+    writeAskSkipped('run', ask, ['2'], reviewed)
+    expect(readAskSkipped('run', ask, { ...reviewed, reviewHeadSha: 'A'.repeat(40) })).toEqual(['2'])
     expect(readAskSkipped('run', ask, { ...reviewed, reviewHeadSha: 'b'.repeat(40) }))
       .toEqual(['1', '2', REVIEW_BODY_DRAFT])
+  })
+
+  it('does not count another preview’s unchanged defaults as a selection', () => {
+    rememberAskDraftTarget('run', ask, { ...preview, reviewHeadSha: 'a'.repeat(40) })
+    expect(readAskDraftSelection('run', ask, { ...preview, reviewHeadSha: 'b'.repeat(40) })).toMatchObject({
+      skipped: [], reason: undefined,
+    })
+  })
+
+  it('fails closed when a card’s saved skips are evicted and never evicts on observation alone', () => {
+    writeAskSkipped('run', ask, ['1', REVIEW_BODY_DRAFT], preview)
+    for (let index = 0; index < 101; index += 1) rememberAskDraftTarget(`observed-${index}`, ask, preview)
+    expect(readAskSkipped('run', ask, preview)).toEqual(['1', REVIEW_BODY_DRAFT])
+
+    writeAskSkipped('another-run', ask, ['1'], preview)
+    expect(readAskDraftSelection('run', ask, preview)).toMatchObject({
+      skipped: ['1', '2', REVIEW_BODY_DRAFT], reason: 'unavailable',
+    })
   })
 })

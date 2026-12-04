@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ import { AskForm } from './ask-card'
 import { hunkFile, severitySummary } from './ask-preview'
 import { resetAskSelections } from './ask-selections'
 import { resetPublishRevise } from './publish-revise'
+import { useReviewDraftDecisions } from './review-draft-decisions'
 import { reduceThread } from './thread-state'
 
 const PREVIEW: QuestionPreview = {
@@ -162,6 +163,24 @@ describe('a publishing question shows what it would post', () => {
     expect(screen.queryByText(hint)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Comment with 1 comment' }))
     expect(parsePreviewKept(send.mock.lastCall![0])).toEqual({ kept: ['1'], skipped: ['2'], body: 'skip', state: 'comment' })
+  })
+
+  it('starts a new card with normal defaults when another view has choices for a different commit', () => {
+    const original = {
+      kind: 'review', report: 'fixture/other-preview', prUrl: 'https://github.com/fixture/widget/pull/42',
+      reviewHeadSha: 'a'.repeat(40), body: 'Review summary', items: [{ body: 'Name the default.' }, { body: 'Cover the empty result.' }],
+    } satisfies QuestionPreview
+    const prior = renderHook(useReviewDraftDecisions, { initialProps: original })
+    act(() => prior.result.current.update(new Map([['1', { status: 'dismissed' }]])))
+    mount({ ...original, reviewHeadSha: 'b'.repeat(40) })
+
+    const controls = within(screen.getByRole('group', { name: 'What to include' })).getAllByRole<HTMLInputElement>('checkbox')
+    expect(controls.map((box) => box.checked)).toEqual([true, true, true])
+    expect(screen.queryByText(/your selections were cleared/)).toBeNull()
+    fireEvent.click(controls[2]!)
+    expect(prior.result.current.decisions.get('1')).toEqual({ status: 'dismissed' })
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with summary and 1 comment' }))
+    expect(parsePreviewKept(send.mock.lastCall![0])).toMatchObject({ kept: ['1'], skipped: ['2'], body: 'keep' })
   })
 
   it('keeps discard available after a target change and does not restore old keeps after recovery', () => {
