@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { parseQuestionKey, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { parseQuestionKey, type ManagerMessage, type ManagerSummary, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { PlusIcon, SendIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
@@ -7,7 +7,8 @@ import { Link } from 'react-router'
 import { useAttention } from '@/api/attention'
 import { ApiError } from '@/api/client'
 import { createGoal, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, useGoals, type GoalSummary } from '@/api/goals'
-import { createWorkspaceTask, getManagerMessages, getManagers, sendManagerMessage, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
+import { createWorkspaceTask, getManagerMessages, getManagers, sendManagerMessage, updateManagerReviewReceipt, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
+import { reviewReceiptError } from '@/api/review-receipts'
 import { useProjects } from '@/api/queries'
 import { useChatDraft } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
@@ -260,6 +261,25 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
     }
   }
 
+  const reviewSubmit = async (answer: string, preview: QuestionPreview) => {
+    if (response?.kind !== 'routed' || activeSends.has(workspace.id)) return 'This question is being answered.'
+    activeSends.add(workspace.id)
+    setPhase('sending')
+    try {
+      const result = await updateManagerReviewReceipt(queryClient, workspace.id, response.reply.id, {
+        operation: 'submit', answer, preview,
+      })
+      if (result.message.kind === 'assistant' && result.message.ask) showRouted(result.message)
+      else setResponse(null)
+      return undefined
+    } catch (failure) {
+      return reviewReceiptError(failure)
+    } finally {
+      activeSends.delete(workspace.id)
+      setPhase(null)
+    }
+  }
+
   const confirmRoutine = async () => {
     if (response?.kind !== 'routine' || activeSends.has(workspace.id) || unavailable) return
     if (!response.armed) {
@@ -392,6 +412,7 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
               delivery={{ mode: 'live', isPending: sending, send: answerRouting }}
               asker={workspace.name}
               composerBelow={false}
+              reviewSubmit={reviewSubmit}
             />
           ) : <p className={LINE} role="status">{response.reply.text}</p>
         ) : null}

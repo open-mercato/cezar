@@ -215,7 +215,7 @@ export const questionPreviewSchema = z.object({
 });
 export type QuestionPreview = z.infer<typeof questionPreviewSchema>;
 
-export const REVIEW_CHAT_REQUIRED = 'Use the review card’s post or discard controls.';
+export const REVIEW_CHAT_REQUIRED = 'A typed reply cannot publish this review. Use Post selected or Discard on the review card.';
 
 export function isReviewPreview(preview: QuestionPreview | undefined): boolean {
   return preview?.kind === 'review' || (preview?.kind === undefined && preview?.recommendation?.state !== undefined);

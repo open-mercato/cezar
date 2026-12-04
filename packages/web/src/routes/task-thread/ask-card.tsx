@@ -476,7 +476,7 @@ function AskFormBody({
   }
   // The mark goes only once the answer is delivered: a failed send keeps the card revising.
   const answer = async (text: string) => {
-    const failed = review && preview && reviewSubmit && reviewPublishChoice(text)
+    const failed = preview && reviewSubmit && reviewPublishChoice(text)
       ? await reviewSubmit(text, preview)
       : await delivery.send(text)
     if (publish && failed === undefined) {
@@ -567,10 +567,11 @@ function AskFormBody({
       return
     }
     setPublishError(undefined)
-    if (review) setPosting(true)
+    const viaReceipt = Boolean(reviewSubmit && reviewPublishChoice(text))
+    if (review || viaReceipt) setPosting(true)
     void answer(text)
       .then((error) => { if (error) setPublishError(error) })
-      .finally(() => { if (review) setPosting(false) })
+      .finally(() => { if (review || viaReceipt) setPosting(false) })
   }
   const reviewRefusal = review && !reviewSubmit ? reviewPublishRefusal : undefined
   const fixed = publish && preview && !reviewRefusal ? (
@@ -583,7 +584,7 @@ function AskFormBody({
       body={review ? reviewBody && bodyKept : Boolean(preview.body?.trim())}
       total={itemIds.length}
       threadCount={earlier.selected.length}
-      disabled={posting || (!(review && reviewSubmit) && (delivery.isPending || blocked)) || Boolean(older)}
+      disabled={posting || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older)}
       posting={posting}
       onPost={() => submitPublication(postText)}
       onDecline={() => submitPublication(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}

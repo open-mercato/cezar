@@ -11,6 +11,12 @@ const api = vi.hoisted(() => ({
   open: [] as unknown[],
   closed: [] as unknown[],
   answer: vi.fn(async (key: string) => ({ key, closed: { reason: 'answered' } })),
+  goalReceipt: vi.fn(async (_client: unknown, _workspaceId: string, _goalId: string, messageId: string) => ({
+    message: { id: messageId, seq: 1, at: '2026-12-04T00:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [] },
+  })),
+  managerReceipt: vi.fn(async (_client: unknown, _managerId: string, messageId: string) => ({
+    message: { id: messageId, seq: 1, at: '2026-12-04T00:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [] },
+  })),
 }))
 vi.mock('../pr-task-reuse', () => ({ continueExistingPrRun: api.continueRun }))
 vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
@@ -26,8 +32,17 @@ vi.mock('@/api/questions', async (load) => ({
   answerQuestion: api.answer,
   settleQuestion: vi.fn(),
 }))
+vi.mock('@/api/goals', async (load) => ({
+  ...(await load<object>()),
+  updateGoalReviewReceipt: api.goalReceipt,
+}))
+vi.mock('@/api/managers', async (load) => ({
+  ...(await load<object>()),
+  updateManagerReviewReceipt: api.managerReceipt,
+}))
 
 import { selectGoalDecisions, type Decision } from './goal-reply'
+import { GoalScopeContext } from './goal-panel'
 import { GoalReplyLine } from './goal-reply-line'
 
 beforeEach(() => {
@@ -38,6 +53,8 @@ beforeEach(() => {
   api.closed = []
   api.continueRun.mockClear()
   api.answer.mockClear()
+  api.goalReceipt.mockClear()
+  api.managerReceipt.mockClear()
 })
 afterEach(() => {
   cleanup()
@@ -77,7 +94,9 @@ function renderLine(decision: Decision = blind) {
       <MemoryRouter>
         {/* The rest of the view: a sidebar goal must stay reachable while the card waits. */}
         <button type="button" onClick={elsewhere}>Sidebar goal</button>
-        <GoalReplyLine decision={decision} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSkipAsk={onSkipAsk} onSend={onSend} />
+        <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+          <GoalReplyLine decision={decision} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSkipAsk={onSkipAsk} onSend={onSend} />
+        </GoalScopeContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>
   )
@@ -362,7 +381,14 @@ describe('revising a publish card in the reply box', () => {
     expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: 'v2' }))
     fireEvent.click(screen.getByRole('button', { name: 'Comment with 1 comment' }))
-    await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', '466 POST: Post selected\nPost items: 1 · state: comment · body: skip'))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(
+      expect.anything(), 'ws', 'g1', 'm466', expect.objectContaining({
+        operation: 'submit',
+        answer: '466 POST: Post selected\nPost items: 1 · state: comment · body: skip',
+        taskQuestionKey: 'r:p:r1:q2',
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
   })
 
   it('revises a body-only card through its drafting task and delivers the explicit choice to that card', async () => {
@@ -393,8 +419,15 @@ describe('revising a publish card in the reply box', () => {
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review summary' }).checked).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Approve, no comments' }))
     const answer = '466 POST: Post selected\nPost items: none · state: approve · body: skip'
-    await waitFor(() => expect(api.answer).toHaveBeenCalledExactlyOnceWith('r:p:r1:q2', answer))
-    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledExactlyOnceWith(decision, expect.stringContaining(answer)))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(), 'ws', 'g1', 'm466', expect.objectContaining({
+        operation: 'submit',
+        answer,
+        taskQuestionKey: 'r:p:r1:q2',
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
   })
 })
 
@@ -488,5 +521,90 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
     expect(runId).toBe('r1')
     expect(text).toContain('SAME card id "review-466"')
     expect(screen.getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
+  })
+})
+
+describe('Post selected on a stacked review card (#4009d7)', () => {
+  // Older cards carry a recommendation without `kind: review`. AskForm still shows Review
+  // state + Post selected + Don’t post, but send() used to skip the receipt path.
+  const review = {
+    ...blind,
+    id: 'm-review',
+    ask: {
+      id: 'review-card',
+      about: [{ pr: 2616 }],
+      preview: {
+        summary: 'Five findings remain.',
+        recommendation: { reason: 'Needs a comment.' },
+        prUrl: 'https://github.com/acme/shop/pull/2616',
+        items: [
+          { file: 'a.ts', line: 1, body: 'One' },
+          { file: 'b.ts', line: 2, body: 'Two' },
+          { file: 'c.ts', line: 3, body: 'Three' },
+          { file: 'd.ts', line: 4, body: 'Four' },
+          { file: 'e.ts', line: 5, body: 'Five' },
+          { file: 'f.ts', line: 6, body: 'Six' },
+        ],
+      },
+      questions: [{ header: 'Review', question: 'Post these drafts?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+    },
+  } as unknown as Decision
+
+  it('Post selected hits the goal review-receipt path, not questions or chat answer', async () => {
+    const { onAnswerAsk } = renderLine(review)
+    expect(screen.getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('checkbox', { name: 'Post' })[5]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(
+      expect.anything(), 'ws', 'g1', 'm-review', expect.objectContaining({
+        operation: 'submit',
+        answer: expect.stringMatching(/^Review: Post selected\nPost items: 1, 2, 3, 4, 5 · skip: 6 · state: comment/),
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+    expect(screen.queryByText(/typed reply cannot publish/i)).toBeNull()
+    expect(screen.queryByText(/Use the review card/)).toBeNull()
+  })
+
+  it('Don’t post hits the same receipt path', async () => {
+    const { onAnswerAsk } = renderLine(review)
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t post' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(
+      expect.anything(), 'ws', 'g1', 'm-review', expect.objectContaining({
+        operation: 'submit',
+        answer: 'Review: Don’t post. Publish nothing; keep the drafts local.',
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+  })
+
+  it('Discard on a merged PR hits the receipt path, not chat', async () => {
+    const ended = { ...review, ask: { ...review.ask!, prEnded: { state: 'merged' as const, number: 2616 } } } as unknown as Decision
+    const { onAnswerAsk } = renderLine(ended)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Discard review (post nothing)' })[0]!)
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(
+      expect.anything(), 'ws', 'g1', 'm-review', expect.objectContaining({
+        operation: 'submit',
+        answer: expect.stringContaining('Don’t post. Publish nothing; keep the drafts local.'),
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+  })
+
+  it('a typed Post selected in the reply box stays on chat, not the receipt path', async () => {
+    const { onAnswerAsk } = renderLine(review)
+    fireEvent.change(screen.getByPlaceholderText('Or answer in your own words…'), {
+      target: { value: 'Review: Post selected\nPost items: 1 · state: comment · body: skip' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(
+      review, 'Review: Post selected\nPost items: 1 · state: comment · body: skip',
+    ))
+    expect(api.goalReceipt).not.toHaveBeenCalled()
+    expect(api.answer).not.toHaveBeenCalled()
   })
 })

@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   getManagers: vi.fn(),
   updateManager: vi.fn(),
   sendManagerMessage: vi.fn(),
+  reviewReceipt: vi.fn(),
 }))
 
 vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: api.attention } }) }))
@@ -38,6 +39,7 @@ vi.mock('@/api/managers', async (original) => ({
   getManagerMessages: api.getManagerMessages,
   getManagers: api.getManagers,
   sendManagerMessage: api.sendManagerMessage,
+  updateManagerReviewReceipt: api.reviewReceipt,
   useManagerChat: () => ({ messages: [], isSuccess: true }),
   useSetManagerActive: () => ({ mutate: vi.fn() }),
   useUpdateManager: (id: string) => useMutation({ mutationFn: (patch: unknown) => api.updateManager(id, patch) }),
@@ -208,6 +210,37 @@ describe('workspace delegation', () => {
     await act(() => fireEvent.click(button('Start in Paper samples')))
     expect(api.sendManagerMessage).toHaveBeenLastCalledWith(workspace.id, 'Work: Start in Paper samples', undefined, 'route-card')
     expect(open()).toBe('/w/tasks/sample/run-12')
+  })
+
+  it('Post selected on a routed review card publishes through review-receipts, not chat', async () => {
+    api.sendManagerMessage.mockResolvedValueOnce({ routing: {
+      id: 'review-card', kind: 'assistant', text: 'Drafts ready.',
+      ask: {
+        questions: [{ header: 'Review', question: 'Post these?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+        preview: {
+          kind: 'review', summary: 'One note.',
+          recommendation: { state: 'comment', reason: 'Looks good.' },
+          items: [{ file: 'a.ts', line: 1, body: 'Check this.' }],
+        },
+      },
+    } })
+    api.reviewReceipt.mockResolvedValue({
+      message: {
+        id: 'review-card', kind: 'assistant', text: 'Drafts ready.', seq: 1, at: '2026-12-04T00:00:00.000Z',
+        turn: 'chat', streaming: false, commands: [],
+        reviewPublishReceipt: { status: 'posting', action: 'comment', attemptId: 'a', startedAt: '2026-12-04T00:00:00.000Z', prNumber: 1 },
+      },
+    })
+    renderBrief()
+    await send('Review the checkout PR')
+    await act(() => fireEvent.click(screen.getByRole('button', { name: /Comment with/ })))
+    expect(api.reviewReceipt).toHaveBeenCalledWith(
+      expect.anything(), workspace.id, 'review-card', expect.objectContaining({
+        operation: 'submit',
+        answer: expect.stringContaining('Post selected'),
+      }),
+    )
+    expect(api.sendManagerMessage.mock.calls.some((call) => call[3] === 'review-card')).toBe(false)
   })
 
   it('sends changes to running work through the existing proposal flow', async () => {

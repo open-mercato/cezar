@@ -8,6 +8,7 @@ import {
   parseReviewThreadSelection,
   previewItemIds,
   reviewDraftPrKey,
+  REVIEW_CHAT_REQUIRED,
   reviewPublishChoice,
   reviewPublishReceiptSchema,
   type GoalReviewReceiptInput,
@@ -248,7 +249,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const source = goalMessage ?? deps.workspaceMessage(scope);
     if (!source || source.kind !== 'assistant' || !source.ask) return { error: 'Review question not found.', status: 404 };
     const choice = reviewPublishChoice(answer);
-    if (!choice) return { error: 'Use the review card’s post or discard controls.', status: 409 };
+    if (!choice) return { error: REVIEW_CHAT_REQUIRED, status: 409 };
     const decorated = await deps.decorate(scope.managerId, source);
     const ask = decorated.ask ?? source.ask;
     const linkedRefs = (ask.about ?? []).flatMap((ref) => 'task' in ref && ref.ask ? [{ task: ref.task, ask: ref.ask }] : []);
