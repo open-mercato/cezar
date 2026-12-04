@@ -25,6 +25,7 @@ import {
   resolveRepoHandle,
   createGithubDriver,
   detectGithubCached,
+  evictGithubProjectCaches,
   fetchGithubComments,
   fetchTimelinePages,
   fetchCommentCounts,
@@ -530,6 +531,23 @@ describe('fetchGithub per-project list-cache isolation (step 2.6)', () => {
     expect(execFileMock.mock.calls.length).toBe(calls);
     // …and it is A's data, not B's (B's fetch didn't overwrite A's key).
     expect(a2.issues[0]?.title).toBe('a-issue');
+  });
+
+  it('evicts cached list pages and PR details for only the project whose merge state changed', async () => {
+    const root = '/repo/queue-exit/proj-a';
+    const other = '/repo/queue-exit/proj-b';
+    const cursors = { prsCursor: 'page-two' };
+    const page = await fetchGithub(root, false, 50, cursors);
+    const thread = await fetchGithubComments(root, 'pr', 42);
+    const otherPage = await fetchGithub(other, false, 50, cursors);
+    const otherThread = await fetchGithubComments(other, 'pr', 42);
+
+    evictGithubProjectCaches(root);
+
+    expect(await fetchGithub(root, false, 50, cursors)).not.toBe(page);
+    expect(await fetchGithubComments(root, 'pr', 42)).not.toBe(thread);
+    expect(await fetchGithub(other, false, 50, cursors)).toBe(otherPage);
+    expect(await fetchGithubComments(other, 'pr', 42)).toBe(otherThread);
   });
 });
 

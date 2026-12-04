@@ -94,6 +94,8 @@ import { readFollowupSelection, writeFollowupSelection } from './hand-to-agent-d
 
 /** The first cursor page size. Totals are supplied independently by GitHub's GraphQL connection. */
 const LIST_LIMIT = 50
+const MERGE_QUEUE_POLL_MS = 20_000
+const MERGE_QUEUE_WATCH_MS = 5 * 60_000
 
 /** How many on-screen PR rows one checks request covers (matches the server's `GH_CHECKS_MAX`).
  *  The visible window is hydrated first; without virtualization (Phase 2) rows past this stay
@@ -220,6 +222,13 @@ export function GithubRoute({
   // post-filter `items`. The URL-selected PR is pinned into the window so the detail badge
   // hydrates even when it sits past the row cap.
   const selectedNumber = n === undefined ? null : Number.parseInt(n, 10)
+  const projectScope = queryKeys.githubPages()[0]
+  const [mergeSelection, setMergeSelection] = useState<{
+    scope: typeof projectScope; number: number | null; item: GithubItem
+  }>()
+  const retainMergeSelection = useCallback((item: GithubItem) => {
+    setMergeSelection({ scope: projectScope, number: selectedNumber, item })
+  }, [projectScope, selectedNumber])
   const checkPrNumbers = useMemo(() => {
     if (!gh?.available) return []
     const nums = new Set<number>()
@@ -500,16 +509,24 @@ export function GithubRoute({
   // map, they only fill the gaps.
   const labelColors = { ...(searchPayload?.labelColors ?? {}), ...(gh.labelColors ?? {}) }
   const labelOptions = allLabels(allItems)
-  const number = n === undefined ? null : Number.parseInt(n, 10)
+  const number = selectedNumber
+  // The PR can leave the open list while GitHub is settling its queue entry. Keep the
+  // selected detail mounted so the merge box can show the confirmed result.
+  const retainedPr = view === 'prs' && mergeSelection?.scope === projectScope
+    && mergeSelection?.number === number ? mergeSelection.item : undefined
+  const retainedFirst = !filtering && retainedPr
+    ? items.find((item) => item.number === retainedPr.number) ?? retainedPr
+    : undefined
   // No URL selection → the first item, like the legacy tab (rendered, not navigated-to). The
   // selection may point at an item outside the current filter — keep resolving it from the full
   // list so a deep link to #N still opens even while a filter is active. Search hits are the last
   // resort so a found-on-GitHub row is openable in the detail pane like any other.
   const selected =
     number === null
-      ? (items[0] ?? searchHits[0] ?? null)
+      ? (retainedFirst ?? items[0] ?? searchHits[0] ?? null)
       : (allItems.find((item) => item.number === number) ??
         searchHits.find((item) => item.number === number) ??
+        retainedPr ??
         null)
   // Feed the refresh mutation the thread that is genuinely rendered — including the no-`:n`
   // fallback to items[0], which is what the bare /github and /github/prs routes show.
@@ -774,6 +791,7 @@ export function GithubRoute({
             colors={labelColors}
             changes={changes}
             checks={selected.kind === 'pr' ? checksMap?.[selected.number] ?? selected.checks : selected.checks}
+            retainMergeSelection={retainMergeSelection}
           >
             <HandToAgent
               key={selected.url}
@@ -1014,12 +1032,14 @@ function GithubDetail({
   children,
   changes,
   checks,
+  retainMergeSelection,
 }: {
   item: GithubItem
   listPath: string
   colors: Record<string, string>
   children: ReactNode
   changes: boolean
+  retainMergeSelection: (item: GithubItem) => void
   /** Resolved checks glyph — the lazily-hydrated value overrides the list's `null` (#664). */
   checks?: GithubItem['checks']
 }) {
@@ -1108,7 +1128,7 @@ function GithubDetail({
 
       {item.kind === 'pr' ? <PrImpactControl number={item.number} /> : null}
 
-      {item.kind === 'pr' ? <GithubMergeBox number={item.number} /> : null}
+      {item.kind === 'pr' ? <GithubMergeBox key={`merge:${item.url}`} item={item} retainSelection={retainMergeSelection} /> : null}
 
       {children}
       </>}
@@ -1149,18 +1169,49 @@ function PrImpactControl({ number }: { number: number }) {
   )
 }
 
-function GithubMergeBox({ number }: { number: number }) {
+function GithubMergeBox({ item, retainSelection }: { item: GithubItem; retainSelection: (item: GithubItem) => void }) {
+  const { number } = item
   const queryClient = useQueryClient()
+  const mergeKey = queryKeys.githubMergeState(number)
+  const [queueWatchUntil, setQueueWatchUntil] = useState(0)
+  const readMergeState = async (refresh: boolean, signal?: AbortSignal) => {
+    const result = await getGithubPrMergeState(number, { refresh }, { signal })
+    const last = queryClient.getQueryData<typeof result>(mergeKey)
+    if (!result.available && last?.available && last.mergeState.eligibility === 'queued') {
+      throw new Error(result.reason)
+    }
+    return result
+  }
   const mergeState = useQuery({
-    queryKey: queryKeys.githubMergeState(number),
-    queryFn: ({ signal }) => getGithubPrMergeState(number, {}, { signal }),
+    queryKey: mergeKey,
+    queryFn: ({ signal }) => readMergeState(false, signal),
+    refetchInterval: () => Date.now() + MERGE_QUEUE_POLL_MS <= queueWatchUntil ? MERGE_QUEUE_POLL_MS : false,
+    refetchOnWindowFocus: (query) => query.state.data?.available && query.state.data.mergeState.eligibility === 'queued'
+      ? 'always' : false,
     retry: false,
   })
   const state = mergeState.data?.available ? mergeState.data.mergeState : null
+  const startQueueWatch = useCallback(() => {
+    retainSelection(item)
+    setQueueWatchUntil(Date.now() + MERGE_QUEUE_WATCH_MS)
+  }, [item, retainSelection])
+  const refreshPrQueries = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.githubPages(LIST_LIMIT) })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.githubComments('pr', number) })
+  }, [queryClient, number])
+  useEffect(() => {
+    if (state?.eligibility === 'queued' && !queueWatchUntil) {
+      startQueueWatch()
+    } else if (state && state.eligibility !== 'queued' && queueWatchUntil) {
+      setQueueWatchUntil(0)
+      refreshPrQueries()
+    }
+  }, [state, queueWatchUntil, startQueueWatch, refreshPrQueries])
+
   const [method, setMethod] = useState<GithubMergeMethod | null>(null)
   const refreshMergeState = useMutation({
-    mutationFn: () => getGithubPrMergeState(number, { refresh: true }),
-    onSuccess: (data) => queryClient.setQueryData(queryKeys.githubMergeState(number), data),
+    mutationFn: () => readMergeState(true),
+    onSuccess: (data) => queryClient.setQueryData(mergeKey, data),
     onError: (error) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }),
   })
   const selectedMethod = method && state?.methods.includes(method)
@@ -1175,23 +1226,24 @@ function GithubMergeBox({ number }: { number: number }) {
         url: state.url,
       })
     },
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       if (result.outcome === 'queued') {
         toast(`Pull request #${number} is in GitHub’s merge queue`)
-        if (state) queryClient.setQueryData(queryKeys.githubMergeState(number), {
+        await queryClient.cancelQueries({ queryKey: mergeKey })
+        if (state) queryClient.setQueryData(mergeKey, {
           available: true, mergeState: { ...state, eligibility: 'queued', canMerge: false, blockers: [] },
         })
+        startQueueWatch()
+        void queryClient.invalidateQueries({ queryKey: mergeKey })
         return
       }
       toast(`Pull request #${number} ${result.outcome === 'already-merged' ? 'was already merged' : 'merged'}`)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.githubMergeState(number) })
-      // A merged PR drops out of the first page on the next paged fetch.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.githubPages(LIST_LIMIT) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.githubComments('pr', number) })
+      void queryClient.invalidateQueries({ queryKey: mergeKey })
+      refreshPrQueries()
     },
     onError: (error) => {
       toast(error instanceof Error ? error.message : String(error), { tone: 'danger' })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.githubMergeState(number) })
+      void queryClient.invalidateQueries({ queryKey: mergeKey })
     },
   })
 
@@ -1255,6 +1307,9 @@ function GithubMergeBox({ number }: { number: number }) {
           <p className="mt-1 font-mono text-meta text-soft-foreground">
             {state.headRef} ({state.headSha.slice(0, 7)}) → {state.baseRef}
           </p>
+          {queued && mergeState.isRefetchError ? (
+            <p className="mt-2 text-label text-muted-foreground">Couldn’t refresh the queue status. Showing the last known state.</p>
+          ) : null}
           <ul className="mt-3 space-y-2 text-xs">
             <li className="flex items-center gap-2">
               <MergeRequirementIcon state={reviewState} />
