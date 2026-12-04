@@ -3634,7 +3634,8 @@ export class RunManager {
    */
   private async restoreWorktreeDeps(runId: string, worktreePath: string | undefined): Promise<void> {
     if (!worktreePath || !existsSync(worktreePath)) return;
-    const deps = await cloneWorktreeDeps(worktreePath).catch(() => undefined);
+    const prHead = !!this.store.getRun(runId)?.prHead;
+    const deps = await cloneWorktreeDeps(worktreePath, prHead ? { allowInstall: false } : {}).catch(() => undefined);
     if (deps?.status === 'cloned') this.store.appendEvent(runId, { type: 'lifecycle', message: depsCloneNote(deps) });
   }
 

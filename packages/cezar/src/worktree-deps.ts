@@ -93,9 +93,11 @@ export interface CloneDepsOptions {
   heavySlotsDir?: string;
   heavyLimit?: number;
   installTimeoutMs?: number;
-  /** The task's base branch: a miss installs only inputs committed on it. Without one, the base
-   *  remote's default branch (or a local `main`/`master`). */
-  baseBranch?: string;
+  /** The PROJECT's configured base branch (never a run's fork point, a sha or a task branch): a
+   *  miss installs only inputs committed on it. Without one, the base remote's default branch. */
+  trustedBase?: string;
+  /** False for runs whose tree holds code nobody vetted (pull-request heads): clone, never install. */
+  allowInstall?: boolean;
 }
 
 /** Miss installs are armed by `serve` boot; headless runs and unrelated tests never spawn one. */
@@ -348,6 +350,8 @@ async function cloneDirsInto(
 ): Promise<{ cloned: string[] } | { failed: string }> {
   const staged: Array<{ rel: string; temp: string }> = [];
   const landed: string[] = [];
+  // Replaced incomplete trees wait in staging (same volume as the clones) until every rename landed.
+  const parked: Array<{ dest: string; aside: string }> = [];
   let current = '';
   try {
     for (const rel of rels) {
@@ -363,15 +367,20 @@ async function cloneDirsInto(
       const dest = join(worktree, rel, 'node_modules');
       if (exists(dest)) {
         if (!replace.has(rel)) throw new Error('appeared meanwhile');
-        await rm(dest, { recursive: true, force: true });
+        const aside = stagingPath(cacheDir, 'replaced');
+        renameSync(dest, aside);
+        parked.push({ dest, aside });
       }
       renameSync(temp, dest); // EXDEV (worktree on another volume) fails here
       landed.push(rel);
     }
+    for (const { aside } of parked) await rm(aside, { recursive: true, force: true });
     return { cloned: landed.map((rel) => rel || '.') };
   } catch (error) {
     for (const rel of landed) rmSync(join(worktree, rel, 'node_modules'), { recursive: true, force: true });
     for (const { temp } of staged) rmSync(temp, { recursive: true, force: true });
+    // A failed pass leaves the tree as it found it, partial trees included (PR #2657 re-review nit).
+    for (const { dest, aside } of parked) { try { renameSync(aside, dest); } catch { rmSync(aside, { recursive: true, force: true }); } }
     return { failed: error instanceof Error && error.message === 'time budget exhausted' ? '' : join(current, 'node_modules') };
   }
 }
@@ -401,7 +410,10 @@ export async function cloneWorktreeDeps(worktree: string, opts: CloneDepsOptions
     if (!readEntry(entry)) {
       const lacking = `no cached install for this ${inputs.lockfile} yet`;
       if (!installsArmed && !opts.install) return { status: 'skipped', reason: lacking };
-      const trusted = await baseCommitWithKey(worktree, project, key, opts);
+      if (opts.allowInstall === false) return { status: 'skipped', reason: `${lacking}; cezar installs none for a pull-request head` };
+      // Trust comes from the project's own config, never from what the caller forked from.
+      const trustedBase = opts.trustedBase ?? await import('./config.ts').then((m) => m.loadConfig(project)).then((c) => c.baseBranch, () => undefined);
+      const trusted = await baseCommitWithKey(worktree, project, key, { ...opts, trustedBase });
       if (!trusted) return { status: 'skipped', reason: `${lacking}, and its install inputs differ from the base branch, so cezar installs none` };
       const installing = startDepsInstall(worktree, trusted, key, project, opts);
       return { status: 'skipped', reason: `${lacking}${installing ? ' — cezar is installing one in the background' : ''}`, ...(installing ? { installing } : {}) };
@@ -436,22 +448,31 @@ function startDepsInstall(worktree: string, commit: string, key: string, project
   return true;
 }
 
-/** Base-branch refs to trust, freshest first: `<base remote>/<branch>`, then the local branch. */
-async function baseRefs(worktree: string, baseBranch: string | undefined): Promise<string[]> {
+/** A branch name that can stand for the project's base: not a sha, not a task branch, not `HEAD`. */
+function trustableBranch(name: string | undefined): boolean {
+  return !!name && name !== 'HEAD' && !/^[0-9a-f]{7,64}$/i.test(name) && !name.startsWith('cez/') && isSafeGitRef(name);
+}
+
+/**
+ * Fully qualified refs of the project's base branch, freshest first: `refs/remotes/<base remote>/<b>`,
+ * then `refs/heads/<b>`. Only the configured base or the base remote's default branch is trusted —
+ * never a run's fork point (a PR head sha, a parent task's branch; PR #2657 re-review).
+ */
+async function baseRefs(worktree: string, trustedBase: string | undefined): Promise<string[]> {
   const run = (args: string[]) => git(worktree, args).then((stdout) => ({ ok: true, stdout, stderr: '' }), () => ({ ok: false, stdout: '', stderr: '' }));
   const remotes = await resolveTaskRemotes(run);
   let remote = remotes.base;
-  let branch = baseBranch && baseBranch !== 'HEAD' ? baseBranch : '';
-  if (branch) {
-    const split = splitRemoteRef(branch, remotes.names);
+  let branch = '';
+  if (trustableBranch(trustedBase)) {
+    const split = splitRemoteRef(trustedBase!, remotes.names);
     if (split.remote) ({ remote, branch } = split);
+    else branch = trustedBase!;
   } else if (remote) {
-    // Resume passes no base: the base remote's default branch stands in for it.
     const head = await run(['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`]);
     branch = head.ok && head.stdout.trim().startsWith(`${remote}/`) ? head.stdout.trim().slice(remote.length + 1) : '';
   }
-  const refs = branch ? [...(remote ? [`${remote}/${branch}`] : []), branch] : ['main', 'master'];
-  return refs.filter(isSafeGitRef);
+  const names = trustableBranch(branch) ? [branch] : ['main', 'master'];
+  return names.flatMap((name) => [...(remote ? [`refs/remotes/${remote}/${name}`] : []), `refs/heads/${name}`]).filter(isSafeGitRef);
 }
 
 /**
@@ -461,7 +482,7 @@ async function baseRefs(worktree: string, baseBranch: string | undefined): Promi
  */
 async function baseCommitWithKey(worktree: string, project: string, key: string, opts: CloneDepsOptions): Promise<string | undefined> {
   const seen = new Set<string>();
-  for (const ref of await baseRefs(worktree, opts.baseBranch)) {
+  for (const ref of await baseRefs(worktree, opts.trustedBase)) {
     const tip = await git(worktree, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).then((out) => out.trim(), () => '');
     if (!tip) continue;
     const fork = await git(worktree, ['merge-base', tip, 'HEAD']).then((out) => out.trim(), () => '');

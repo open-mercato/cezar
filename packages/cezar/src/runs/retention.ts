@@ -118,7 +118,7 @@ export async function rematerializeReclaimedWorktree(
     // A directory removed outside cezar comes back the same way, but only onto its own surviving
     // branch: a fresh tree off the base would silently stand in for the task's work (27d2e432).
     if (!run.worktreeReclaimedAt && !await localBranchExists(repoRoot, run.branch ?? branchFor(runId))) return false;
-    await createWorktree(repoRoot, runId, run.baseBranch ?? 'HEAD', { branch: run.branch });
+    await createWorktree(repoRoot, runId, run.baseBranch ?? 'HEAD', { branch: run.branch, depsInstall: !run.prHead });
     store.updateRun(runId, { worktreeReclaimedAt: undefined });
     return true;
   } catch {

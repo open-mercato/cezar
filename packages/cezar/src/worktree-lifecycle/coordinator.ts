@@ -187,7 +187,8 @@ export class WorktreeLifecycleCoordinator {
       });
     }
     if (!prior && !configured.config.afterCreate.length && !configured.config.beforeRemove.length) {
-      const wt = await this.materialize(choice, branch => createWorktree(this.root, runId, base, {branch}));
+      const depsInstall = !this.runs.getRun(runId)?.prHead; // a PR head's lockfile is never cezar-installed
+      const wt = await this.materialize(choice, branch => createWorktree(this.root, runId, base, {branch, depsInstall}));
       const seeded = await seedAgentConfigLocalLayer(this.root, wt.path).catch(() => []);
       return {ready: true, ...wt, seeded};
     }
@@ -219,7 +220,7 @@ export class WorktreeLifecycleCoordinator {
         if (signal?.aborted) throw new Error('Preparation cancelled before materialization');
         {
           // Dry run mocks agents and script execution only; git and the store stay real (#1358 review).
-          const wt = await this.materialize({...choice, branch: record.branch ?? choice.branch}, branch => createWorktreeWithOutcome(this.root, runId, base, {branch}));
+          const wt = await this.materialize({...choice, branch: record.branch ?? choice.branch}, branch => createWorktreeWithOutcome(this.root, runId, base, {branch, depsInstall: !this.runs.getRun(runId)?.prHead}));
           record.worktreePath = wt.path; record.branch = wt.branch;
           this.runs.updateRun(runId, {worktreePath: wt.path, branch: wt.branch, baseBranch: wt.baseBranch, worktreeReclaimedAt: undefined});
           await seedAgentConfigLocalLayer(this.root, wt.path).catch(() => []);

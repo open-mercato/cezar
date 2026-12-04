@@ -114,7 +114,7 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
     const pr = worktree('pr-head');
     writeFileSync(join(pr, 'package-lock.json'), '{"lockfileVersion":3,"evil":true}');
     gitIn(pr, 'commit', '-qam', 'deps');
-    const refused = await cloneWorktreeDeps(pr, { ...opts, baseBranch: 'main' });
+    const refused = await cloneWorktreeDeps(pr, { ...opts, trustedBase: 'main' });
     expect(refused).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/differ from the base branch/) });
     expect(refused).not.toHaveProperty('installing');
     // An agent's uncommitted lockfile edit: a plain skip on every resume, never an install.
@@ -128,10 +128,60 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
     const b = worktree('b');
     writeFileSync(join(root, 'package-lock.json'), '{"lockfileVersion":3,"bumped":true}');
     gitIn(root, 'commit', '-qam', 'bump');
-    expect(await cloneWorktreeDeps(b, { ...opts, baseBranch: 'main' })).toMatchObject({ installing: true });
+    expect(await cloneWorktreeDeps(b, { ...opts, trustedBase: 'main' })).toMatchObject({ installing: true });
     expect(await waitForDepsInstalls()).toEqual([expect.objectContaining({ status: 'populated' })]);
     expect(await cloneWorktreeDeps(b, opts)).toMatchObject({ status: 'cloned' });
     expect(installs).toHaveLength(1);
+  });
+
+  it('trust never comes from a fork point: a PR head sha or a parent task branch with changed deps installs nothing', async () => {
+    const { worktree, installs, opts } = setup();
+    // A fork's PR head: its sha is the run's recorded fork point in production.
+    const pr = worktree('pr-head');
+    writeFileSync(join(pr, 'package-lock.json'), '{"lockfileVersion":3,"fork":true}');
+    gitIn(pr, 'commit', '-qam', 'fork deps');
+    const sha = gitIn(pr, 'rev-parse', 'HEAD').trim();
+    expect(await cloneWorktreeDeps(pr, { ...opts, trustedBase: sha })).not.toHaveProperty('installing');
+    // A dispatched child forks off its parent's branch, where the parent agent committed a lockfile.
+    const parent = worktree('cez/parent01');
+    writeFileSync(join(parent, 'package-lock.json'), '{"lockfileVersion":3,"parent":true}');
+    gitIn(parent, 'commit', '-qam', 'parent deps');
+    const child = join(parent, '..', 'child');
+    gitIn(parent, 'worktree', 'add', '-q', '-b', 'cez/child001', child, 'cez/parent01');
+    expect(await cloneWorktreeDeps(child, { ...opts, trustedBase: 'cez/parent01' })).not.toHaveProperty('installing');
+    expect(await waitForDepsInstalls()).toEqual([]);
+    expect(installs).toEqual([]);
+  });
+
+  it('a pull-request-head run never installs, even when its inputs match the base branch', async () => {
+    const { worktree, installs, opts } = setup();
+    const pr = worktree('pr-same-deps');
+    const refused = await cloneWorktreeDeps(pr, { ...opts, allowInstall: false });
+    expect(refused).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/pull-request head/) });
+    expect(refused).not.toHaveProperty('installing');
+    expect(await waitForDepsInstalls()).toEqual([]);
+    expect(installs).toEqual([]);
+    // The same tree, not a PR head, installs base's inputs.
+    expect(await cloneWorktreeDeps(worktree('plain'), opts)).toMatchObject({ installing: true });
+    await waitForDepsInstalls();
+  });
+
+  it('a failed pass puts back the partial node_modules it was replacing', async () => {
+    const { worktree, opts } = setup();
+    await populateDepsCache(worktree('seed'), 'HEAD', opts);
+    const a = worktree('a');
+    expect(await cloneWorktreeDeps(a, opts)).toMatchObject({ status: 'cloned' });
+    // Root tree left partial (a slim killed mid-rm); the workspace package's tree gone.
+    rmSync(join(a, 'node_modules/left-pad'), { recursive: true });
+    rmSync(join(a, 'packages/app/node_modules'), { recursive: true });
+    // Something writes packages/app/node_modules while the clones stage: the second rename refuses.
+    const clone = async (src: string, dest: string) => {
+      execFileSync('cp', ['-R', src, dest]);
+      if (src.includes('packages/app')) mkdirSync(join(a, 'packages/app/node_modules'));
+    };
+    expect(await cloneWorktreeDeps(a, { ...opts, clone })).toMatchObject({ status: 'skipped' });
+    expect(existsSync(join(a, 'node_modules/.package-lock.json'))).toBe(true);
+    expect(existsSync(join(a, 'node_modules/left-pad'))).toBe(false);
   });
 
   it('a clone failure in one package leaves no node_modules anywhere in the tree', async () => {

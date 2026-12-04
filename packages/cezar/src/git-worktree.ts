@@ -321,7 +321,7 @@ export async function createWorktree(
   repoRoot: string,
   runId: string,
   baseBranch: string,
-  opts: { branch?: string } = {},
+  opts: { branch?: string; depsInstall?: boolean } = {},
 ): Promise<WorktreeInfo> {
   const {materialized: _materialized, ...info} = await createWorktreeWithOutcome(repoRoot, runId, baseBranch, opts);
   return info;
@@ -332,11 +332,11 @@ export async function createWorktreeWithOutcome(
   repoRoot: string,
   runId: string,
   baseBranch: string,
-  opts: { branch?: string } = {},
+  opts: { branch?: string; depsInstall?: boolean } = {},
 ): Promise<WorktreeInfo & { materialized: boolean }> {
   const result = await materializeWorktree(repoRoot, runId, baseBranch, opts);
   await excludeWorktreeFromSpotlight(result.path, join(canonicalPath(repoRoot), WORKTREES_DIR));
-  const deps = result.materialized ? await cloneWorktreeDeps(result.path, { baseBranch }) : undefined;
+  const deps = result.materialized ? await cloneWorktreeDeps(result.path, opts.depsInstall === false ? { allowInstall: false } : {}) : undefined;
   if (deps?.status === 'cloned') result.deps = deps;
   return result;
 }

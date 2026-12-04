@@ -210,29 +210,35 @@ describe('runDiskGuard through the real removal verdict', () => {
   const exec = promisify(execFile);
   const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
 
-  it('removes recent trees whose commits are on their kept branch, keeps uncommitted work', async () => {
+  /** Two finished trees an hour old (inside the 24 h grace): one committed, one with uncommitted work. */
+  async function seedRepo() {
     const repo = mkdtempSync(join(tmpdir(), 'cez-guard-'));
+    await exec('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+    writeFileSync(join(repo, '.gitignore'), '.ai/cezar/\n');
+    writeFileSync(join(repo, 'base.txt'), 'base\n');
+    await exec('git', ['add', '-A'], { cwd: repo });
+    await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'base'], { cwd: repo });
+    mkdirSync(join(repo, '.ai/cezar'), { recursive: true });
+    const store = RunStore.open(join(repo, '.ai/cezar'));
+    const seed = async (file: string) => {
+      const created = store.createRun({ title: file, workflow: 'w', task: 't', steps: [] });
+      const wt = await createWorktree(repo, created.id, 'main');
+      writeFileSync(join(wt.path, file), 'x\n');
+      await exec('git', ['add', '-A'], { cwd: wt.path });
+      await exec('git', [...GIT_ID, 'commit', '-q', '-m', file], { cwd: wt.path });
+      const at = new Date(Date.now() - 60 * 60_000).toISOString(); // an hour ago: inside the 24 h grace
+      return store.updateRun(created.id, { status: 'done', createdAt: at, startedAt: at, finishedAt: at, worktreePath: wt.path, branch: wt.branch, baseBranch: 'main' })!;
+    };
+    const committed = await seed('committed.txt');
+    const dirty = await seed('dirty.txt');
+    writeFileSync(join(dirty.worktreePath!, 'base.txt'), 'edited\n');
+    const project: GuardProject = { id: 'p', root: repo, store, isLive: () => false };
+    return { repo, store, committed, dirty, project };
+  }
+
+  it('removes recent trees whose commits are on their kept branch, keeps uncommitted work', async () => {
+    const { repo, store, committed, dirty, project } = await seedRepo();
     try {
-      await exec('git', ['init', '-q', '-b', 'main'], { cwd: repo });
-      writeFileSync(join(repo, '.gitignore'), '.ai/cezar/\n');
-      writeFileSync(join(repo, 'base.txt'), 'base\n');
-      await exec('git', ['add', '-A'], { cwd: repo });
-      await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'base'], { cwd: repo });
-      mkdirSync(join(repo, '.ai/cezar'), { recursive: true });
-      const store = RunStore.open(join(repo, '.ai/cezar'));
-      const seed = async (file: string) => {
-        const created = store.createRun({ title: file, workflow: 'w', task: 't', steps: [] });
-        const wt = await createWorktree(repo, created.id, 'main');
-        writeFileSync(join(wt.path, file), 'x\n');
-        await exec('git', ['add', '-A'], { cwd: wt.path });
-        await exec('git', [...GIT_ID, 'commit', '-q', '-m', file], { cwd: wt.path });
-        const at = new Date(Date.now() - 60 * 60_000).toISOString(); // an hour ago: inside the 24 h grace
-        return store.updateRun(created.id, { status: 'done', createdAt: at, startedAt: at, finishedAt: at, worktreePath: wt.path, branch: wt.branch, baseBranch: 'main' })!;
-      };
-      const committed = await seed('committed.txt');
-      const dirty = await seed('dirty.txt');
-      writeFileSync(join(dirty.worktreePath!, 'base.txt'), 'edited\n');
-      const project: GuardProject = { id: 'p', root: repo, store, isLive: () => false };
       const pass = await runDiskGuard({
         roots: async () => [{ id: 'p', root: repo }],
         open: async () => project,
@@ -246,6 +252,25 @@ describe('runDiskGuard through the real removal verdict', () => {
       expect(existsSync(committed.worktreePath!)).toBe(false);
       expect(await localBranchExists(repo, committed.branch!)).toBe(true);
       expect(existsSync(join(dirty.worktreePath!, 'base.txt'))).toBe(true);
+      store.flush();
+    } finally {
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+  it('keeps the grace period when only the worktrees total is over and the disk has room', async () => {
+    const { repo, store, committed, project } = await seedRepo();
+    try {
+      const pass = await runDiskGuard({
+        roots: async () => [{ id: 'p', root: repo }],
+        open: async () => project,
+        thresholds: async () => DEFAULTS,
+        probe: () => ({ freeBytes: 90 * GIB, totalBytes: 100 * GIB }), // plenty free
+        volume: () => 'vol',
+        size: async () => 30 * GIB, // over maxWorktreesGb
+        reclaimed: () => {},
+      });
+      expect(pass.reclaimed).toEqual([]);
+      expect(existsSync(committed.worktreePath!)).toBe(true);
       store.flush();
     } finally {
       rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
