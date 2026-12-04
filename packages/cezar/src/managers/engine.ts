@@ -158,7 +158,7 @@ import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, goalItemR
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
-import { numberWord, planWorkspaceChat, QUICK_TASKS_TITLE, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
+import { numberWord, planWorkspaceChat, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { isReviewRun, type WorkPr } from './existing-work.ts';
 import { ExistingWorkChat } from './existing-work-chat.ts';
 import { forwardGoalItemCancellation, GoalItemRemovals } from './goal-item-removal.ts';
@@ -1233,6 +1233,7 @@ export class ManagerEngine {
       updatedAt: at,
     };
     this.deps.store.mutate((managers) => [...managers, manager]);
+    this.deps.goalsStore?.ensureQuickTasks(id, at);
     this.deps.telemetry?.track('manager_created', managerCreatedLabel(manager, first), ctx);
     this.reschedule();
     const generation = this.nextChange(id);
@@ -5242,9 +5243,7 @@ export class ManagerEngine {
       return startIn(goal, `Added to “${goal.title}”, a task started`);
     }
     if (pick === 'quick-task') {
-      const quick = goals.list(id).find((candidate) => candidate.title === QUICK_TASKS_TITLE && candidate.status !== 'done')
-        ?? goals.create(id, { title: QUICK_TASKS_TITLE, kind: 'ongoing', purpose: 'Small one-off tasks you asked for.' }, at);
-      return startIn(quick, 'Started as a quick task');
+      return startIn(goals.ensureQuickTasks(id, at), 'Started as a quick task');
     }
     if (pick === 'new-goal') {
       const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);

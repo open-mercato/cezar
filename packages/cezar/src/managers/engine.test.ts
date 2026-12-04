@@ -1803,7 +1803,8 @@ describe('ManagerEngine', () => {
         const before = requests.filter((request) => request.path.endsWith('/runs')).length;
         const refused = await engine.createTask(id, { projectId: 'alpha', task: 'x', goalId: 'nope' });
         expect(refused).toMatchObject({ status: 404 });
-        expect('error' in refused && refused.error).toContain(`no goal nope in this workspace. Its goals: ${goal.id} (Ship the new view)`);
+        expect('error' in refused && refused.error).toContain('no goal nope in this workspace. Its goals: ');
+        expect('error' in refused && refused.error).toContain(`${goal.id} (Ship the new view)`);
         expect(requests.filter((request) => request.path.endsWith('/runs'))).toHaveLength(before);
         expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: 'nope' })).toMatchObject({ status: 404 });
         const loose = await engine.createTask(id, { projectId: 'alpha', task: 'Unrelated', noGoal: true });
@@ -3886,6 +3887,8 @@ describe('ManagerEngine', () => {
     describe('handoff cards (#uc=handoff)', () => {
       const at = '2026-12-01T10:00:00.000Z';
       const startedRuns = () => requests.filter((request) => request.method === 'POST' && request.path.endsWith('/runs'));
+      /** Every new workspace starts with its pinned Quick tasks goal (item-3ce5f2). */
+      const ownGoals = (goals: GoalsStore, workspaceId: string) => goals.list(workspaceId).filter((goal) => goal.id !== 'quick-tasks');
       /** Triage reads alpha only; Delivery writes there. */
       const setup = async () => {
         const goals = new GoalsStore(() => {});
@@ -3905,7 +3908,7 @@ describe('ManagerEngine', () => {
         if ('error' in proposed) throw new Error(proposed.error);
         expect(store.message(triage, proposed.actionId)).toMatchObject({ kind: 'action', status: 'pending', action: { type: 'handoff', workspaceId: delivery, workspaceName: 'Delivery', goalTitle: login.title } });
         expect(startedRuns()).toHaveLength(0);
-        expect(goals.list(delivery)).toHaveLength(0);
+        expect(ownGoals(goals, delivery)).toHaveLength(0);
       });
 
       it('approval starts the task in the target workspace, in a new goal linked back to the asking goal', async () => {
@@ -3913,7 +3916,7 @@ describe('ManagerEngine', () => {
         const proposed = await engine.propose(triage, { action: handoff });
         if ('error' in proposed) throw new Error(proposed.error);
         await engine.decide(triage, proposed.actionId, 'approve');
-        const made = goals.list(delivery)[0]!;
+        const made = ownGoals(goals, delivery)[0]!;
         expect(made).toMatchObject({ title: handoff.title, projects: ['alpha'], taskRefs: [{ projectId: 'alpha', runId: 'new-run' }], handedFrom: { workspaceId: triage, workspaceName: 'Triage', goalId: login.id } });
         expect(startedRuns()).toHaveLength(1);
         expect(goals.get(triage, login.id)?.handoffs).toEqual([expect.objectContaining({ workspaceId: delivery, goalId: made.id, projectId: 'alpha', runId: 'new-run' })]);
@@ -3929,7 +3932,7 @@ describe('ManagerEngine', () => {
         await engine.decide(triage, proposed.actionId, 'reject');
         expect(store.message(triage, proposed.actionId)).toMatchObject({ status: 'rejected' });
         expect(startedRuns()).toHaveLength(0);
-        expect(goals.list(delivery)).toHaveLength(0);
+        expect(ownGoals(goals, delivery)).toHaveLength(0);
         expect(goals.get(triage, login.id)).toMatchObject({ status: 'active' });
         expect(goals.get(triage, login.id)?.handoffs).toBeUndefined();
         expect(goals.allMessages(triage, login.id).at(-1)).toMatchObject({ kind: 'notice', text: expect.stringContaining('carries on without the fix') });
@@ -3976,7 +3979,7 @@ describe('ManagerEngine', () => {
         const card = store.message(triage, proposed.actionId);
         expect(card?.kind === 'action' ? card.action : undefined).not.toHaveProperty('runId');
         expect(card?.kind === 'action' ? card.action : undefined).not.toHaveProperty('resultGoalId');
-        expect(goals.list(delivery)).toHaveLength(0);
+        expect(ownGoals(goals, delivery)).toHaveLength(0);
       });
     });
 

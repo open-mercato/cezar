@@ -169,3 +169,20 @@ describe('goal checklist items', () => {
     expect(prompt).toContain('item-a (done, work landed) Drafts card [[task:p1/r1]]; item-b (done) Phone row');
   });
 });
+
+describe('Quick tasks guidance (item-3ce5f2)', () => {
+  it('files a single small request in Quick tasks and keeps new goals for multi-part work', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('A single small, one-off request that is not part of a goal\'s work goes in Quick tasks (--goal quick-tasks)');
+    expect(prompt).toContain('a new goal is only for multi-part work');
+  });
+
+  it('never offers to complete the Quick tasks goal itself', () => {
+    const base: Goal = {
+      id: 'quick-tasks', managerId: 'm', title: 'Quick tasks', kind: 'ongoing', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    expect(goalChatPrompt(base, 'Fix the typo')).not.toContain('goal propose-completion');
+    expect(goalChatPrompt({ ...base, id: 'ship', title: 'Ship' }, 'Fix the typo')).toContain('goal propose-completion');
+  });
+});

@@ -38,6 +38,43 @@ describe('GoalsStore', () => {
     expect(changed).toHaveLength(5);
   });
 
+  describe('ensureQuickTasks (item-3ce5f2)', () => {
+    const at = '2026-12-04T10:00:00Z';
+
+    it('creates the pinned goal on an empty workspace, and a second ensure writes nothing', () => {
+      const changed: string[] = [];
+      const watched = new GoalsStore(() => {}, (managerId) => changed.push(managerId));
+      const quick = watched.ensureQuickTasks('m1', at);
+      expect(quick).toMatchObject({ id: 'quick-tasks', title: 'Quick tasks', kind: 'ongoing', status: 'active', purpose: 'Small one-off tasks you asked for.' });
+      expect(watched.list('m1')).toHaveLength(1);
+      expect(changed).toEqual(['m1']);
+      expect(watched.ensureQuickTasks('m1', '2026-12-04T11:00:00Z')).toEqual(quick);
+      expect(watched.list('m1')).toHaveLength(1);
+      expect(changed).toEqual(['m1']);
+    });
+
+    it('reuses a hand-made Quick tasks goal with a suffixed id instead of adding another', () => {
+      store.create('m1', { title: 'Quick tasks' }, at);
+      store.create('m1', { title: 'Quick tasks' }, at);
+      const existing = store.list('m1').find((goal) => goal.id !== 'quick-tasks')!;
+      store.remove('m1', 'quick-tasks');
+      expect(store.ensureQuickTasks('m1', at).id).toBe(existing.id);
+      expect(store.list('m1').filter((goal) => goal.title === 'Quick tasks')).toHaveLength(1);
+    });
+
+    it('reuses the pinned id whatever its title, and reopens a done or paused one', () => {
+      const made = store.create('m1', { title: 'Quick tasks', kind: 'ongoing' }, at);
+      expect(made.id).toBe('quick-tasks');
+      store.setLifecycle('m1', made.id, 'done', at);
+      const reopened = store.ensureQuickTasks('m1', '2026-12-04T12:00:00Z');
+      expect(reopened).toMatchObject({ id: 'quick-tasks', status: 'active', updatedAt: '2026-12-04T12:00:00Z' });
+      expect(reopened.doneAt).toBeUndefined();
+      store.setLifecycle('m1', made.id, 'paused', at);
+      expect(store.ensureQuickTasks('m1', at).status).toBe('active');
+      expect(store.list('m1')).toHaveLength(1);
+    });
+  });
+
   it('records saved ticks, unticks, verified landings and relinks without duplicate entries', () => {
     const at = '2026-12-01T10:00:00Z';
     const goal = store.create('m1', { title: 'Ship it' }, at);
