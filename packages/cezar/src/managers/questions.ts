@@ -184,13 +184,16 @@ const result = (outcome: ManagerAskResult): QuestionResult =>
 const notFound: QuestionResult = { ok: false, status: 404, error: 'question not found' };
 
 /** The manager engine's questions for the inbox: open cards plus those closed in the last 7 days. */
-export function createManagerQuestionProvider(engine: ManagerEngine): QuestionProvider {
+export function createManagerQuestionProvider(
+  engine: ManagerEngine,
+  reconcile?: (managerId: string, messages: readonly AskMessage[]) => Promise<Map<string, ManagerMessage>>,
+): QuestionProvider {
   const target = (key: string) => {
     const parsed = parseQuestionKey(key);
     return parsed?.kind === 'manager' ? parsed : undefined;
   };
   return {
-    list: async () => {
+    list: async (options) => {
       const cutoff = engine.clock() - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
       const byManager = new Map<string, ManagerAskCard[]>();
       for (const card of engine.askCards(cutoff)) {
@@ -200,9 +203,11 @@ export function createManagerQuestionProvider(engine: ManagerEngine): QuestionPr
       }
       const items: QuestionItem[] = [];
       for (const [id, cards] of byManager) {
+        const closed = options?.reconcileReviews ? await reconcile?.(id, cards.map((card) => card.message)) : undefined;
         const messages = await engine.withStoredDrafts(id, cards.map((card) => card.message));
         for (const [index, card] of cards.entries()) {
-          const item = questionItemOf({ ...card, message: messages[index]! });
+          const current = closed?.get(card.message.id);
+          const item = questionItemOf({ ...card, message: current?.kind === 'assistant' && current.ask ? current as AskMessage : messages[index]! });
           if (!item.closed || msOf(item.closed.at) >= cutoff) items.push(item);
         }
       }

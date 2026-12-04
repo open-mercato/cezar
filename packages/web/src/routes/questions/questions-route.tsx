@@ -159,6 +159,7 @@ const REASON_LABEL: Record<QuestionClosed['reason'], string> = {
   retracted: 'Withdrawn',
   expired: 'Expired',
   ended: 'Task ended',
+  'pr-ended': 'Pull request ended',
 }
 
 /** The Closed row's pill, as text (reasons are never colour alone, design § E). */

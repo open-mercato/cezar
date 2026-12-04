@@ -2637,6 +2637,7 @@ export async function fetchGithubRefStatus(
   repoRoot: string,
   input: { prs?: number[]; issues?: number[] },
   exactRepo?: GithubRepoRef,
+  checkedAfter?: number,
 ): Promise<GithubRefStatusData> {
   const asPrs = sanitizeRefNumbers(input.prs);
   const asIssues = sanitizeRefNumbers(input.issues);
@@ -2666,7 +2667,7 @@ export async function fetchGithubRefStatus(
   const now = Date.now();
   for (const n of wanted) {
     const hit = refStatusCache.get(key(n));
-    if (!hit || now - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince, now)) misses.push(n);
+    if (!hit || (checkedAfter !== undefined && hit.at < checkedAfter) || now - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince, now)) misses.push(n);
     else file(n, hit.resolved, hit.unknownSince);
   }
   if (misses.length === 0) {

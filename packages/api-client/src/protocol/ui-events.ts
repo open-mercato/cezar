@@ -295,7 +295,7 @@ export interface UiAskRequestedEvent {
 export interface UiAskClosedEvent {
   type: 'ask.closed'
   requestId: string
-  reason: 'answered' | 'dismissed' | 'replaced' | 'retracted' | 'expired' | 'ended'
+  reason: 'answered' | 'dismissed' | 'replaced' | 'retracted' | 'expired' | 'ended' | 'pr-ended'
   detail?: string
   replacedBy?: string
   answer?: string

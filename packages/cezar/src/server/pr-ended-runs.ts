@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { currentTaskPr } from '../attention/list.ts';
 import type { RunRecord, RunStore } from '../runs/store.ts';
 import { isOpenAsk } from '../runs/task-asks.ts';
+import { isReviewQuestion } from '../runs/task-drafts.ts';
 import type { ClosedPrState } from './forge/pr-closed.ts';
 
 /** Runs that are still working keep their asks: only a settled wait goes stale when its PR ends. */
@@ -32,7 +33,7 @@ export function stampEndedPr(
       const updated = project.store.updateRun(run.id, { prEnded: { number, state, at } });
       if (updated) stamped.push({ projectId: project.id, run: updated });
       if (WORKING.has(run.status)) continue;
-      project.store.closeTaskAsks(run.id, (ask) => isOpenAsk(ask) && Date.parse(ask.askedAt) <= Date.parse(at), {
+      project.store.closeTaskAsks(run.id, (ask) => isOpenAsk(ask) && !isReviewQuestion(ask) && Date.parse(ask.askedAt) <= Date.parse(at), {
         reason: 'expired',
         at,
         detail: `PR #${number} ${state}`,

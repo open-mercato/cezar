@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState, useSyncExternalStore } from 'react'
 
-import { githubReviewPrRef, type GithubReviewThread, type GithubReviewThreads, type QuestionPreview, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
+import { githubReviewPrRef, isReviewPreview, type GithubReviewThread, type GithubReviewThreads, type QuestionPreview, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
 import { getReviewThreads } from '@/api/client'
 
 import { ReviewDraftText } from './review-draft-presentation'
@@ -18,16 +18,17 @@ const hasReviewThreads = (response: GithubReviewThreads | undefined): response i
 
 export function useReviewThreads(preview: QuestionPreview | undefined, editing?: { prior?: ReviewThreadSelection | undefined }) {
   const [localIds, setLocalIds] = useState<ReadonlySet<string> | undefined>(() => editing ? new Set(editing.prior?.ids) : undefined)
-  const report = preview?.kind === 'review' ? preview.report : undefined
-  const [projectId, runId] = report?.split('/') ?? []
+  const report = isReviewPreview(preview) ? preview?.report : undefined
+  const [projectId, runId, extra] = report?.split('/') ?? []
   const prUrl = githubReviewPrRef(preview?.prUrl)?.url
   const badUrl = preview?.prUrl !== undefined && !prUrl
-  const enabled = Boolean(projectId && runId && !badUrl)
+  const enabled = Boolean(projectId && runId && extra === undefined && !badUrl)
   const query = useQuery({
-    queryKey: ['review-threads', report, prUrl],
+    queryKey: ['review-threads', report, prUrl?.toLowerCase()],
     queryFn: ({ signal }) => getReviewThreads(projectId!, runId!, prUrl, { signal }),
     enabled,
     staleTime: 30_000,
+    refetchOnWindowFocus: true,
     retry: false,
   })
   const data = enabled ? query.data : undefined
@@ -58,7 +59,8 @@ export function useReviewThreads(preview: QuestionPreview | undefined, editing?:
     selected: selection ? selected : [],
     selection,
     reason: badUrl || mismatched ? 'The review’s GitHub pull request could not be verified.'
-      : query.isError || data?.available === false ? 'Earlier review threads could not load.'
+      : query.isError ? 'Earlier review threads could not load.'
+        : data?.available === false ? data.reason
         : current?.reason,
     loading: enabled && query.isPending,
     toggle: (id: string) => {

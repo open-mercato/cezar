@@ -109,6 +109,7 @@ export interface GoalsRoutesDeps {
   settleGoalCompletion?: ManagerEngine['settleGoalCompletion'];
   /** Blind publish cards in a goal's thread take the drafts their task already stored (#2616). */
   withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
+  reconcileReviewAsks?: (managerId: string, goalId: string, messages: readonly ManagerMessage[]) => Promise<Map<string, ManagerMessage>>;
   reviewReceipts?: ReturnType<typeof createReviewPublishReceipts>;
   isManagerAgent?: (c: Context) => boolean;
   reviewApproval?: ReturnType<typeof createReviewApproval>;
@@ -995,6 +996,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const query = c.req.valid('query');
+        await deps.reconcileReviewAsks?.(id, goalId, deps.goalsStore.allMessages(id, goalId));
         const page = deps.goalsStore.messages(id, goalId, query);
         const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)).map((message) => [message.id, message]));
         // Keep the actionable card in the live thread even after its original row ages out of the page.

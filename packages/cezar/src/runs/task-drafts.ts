@@ -72,6 +72,11 @@ function publishes(card: Card): boolean {
   return PUBLISH.test(text) || (REVIEW_ACTION.test(text) && REVIEW_CONTENT.test(text));
 }
 
+/** Legacy review asks may link a report before their preview is available. */
+export function isReviewQuestion(card: Card): boolean {
+  return isReviewPreview(card.preview) || (!card.preview && publishes(card) && /\breviews?\b/i.test(cardText(card)));
+}
+
 function prUrl(value: string | undefined) {
   if (!value || !questionPreviewSchema.shape.prUrl.safeParse(value).success) return undefined;
   try {

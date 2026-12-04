@@ -21,6 +21,7 @@ import {
   type UpdateManagerInput,
 } from '@open-mercato/cezar-api-client'
 import { desktopForgeOptions, desktopReviewReceiptOptions } from './review-receipts'
+import { isOpenReviewProposal, REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { relayForgeOptions } from './queued-forge-actions'
 import { newViewRunKeys } from './new-view-runs'
 import {
@@ -671,7 +672,8 @@ export function useManagers(enabled = true) {
 }
 
 export function useManagerMessages(id: string, enabled = true) {
-  return useInfiniteQuery({
+  const client = useQueryClient()
+  const chat = useInfiniteQuery({
     queryKey: managerKeys.messages(id),
     enabled,
     queryFn: ({ pageParam, signal }) => getManagerMessages(id, pageParam, { signal }),
@@ -681,6 +683,20 @@ export function useManagerMessages(id: string, enabled = true) {
     // Catching up goes through `refreshManagerChat`, which reads only the newest.
     staleTime: Infinity,
   })
+  const watching = enabled && chat.data?.pages.some((page) => page.messages.some(isOpenReviewProposal))
+  // Recheck the latest page unless the user has paged back to an older proposal.
+  useQuery({
+    queryKey: [...managerKeys.messages(id), 'review-proposals'],
+    queryFn: async () => {
+      if (chat.data?.pages.slice(1).some((page) => page.messages.some(isOpenReviewProposal))) await chat.refetch()
+      else await refreshManagerChat(client, id)
+      return null
+    },
+    enabled: Boolean(watching),
+    staleTime: REVIEW_PROPOSAL_REFRESH_MS,
+    refetchInterval: REVIEW_PROPOSAL_REFRESH_MS,
+  })
+  return chat
 }
 
 /**

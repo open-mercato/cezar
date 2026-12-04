@@ -9,7 +9,7 @@ import type { QuestionClosed, QuestionItem } from '@open-mercato/cezar-contract'
 export interface QuestionProvider {
   /** Open questions plus those closed in the last `QUESTIONS_CLOSED_WINDOW_DAYS`. `older` is always
    *  false here; `linked` is left unset (the aggregator fills both). */
-  list(): Promise<QuestionItem[]>;
+  list(options?: { reconcileReviews?: boolean }): Promise<QuestionItem[]>;
   /** Owns `key` (its `m:`/`r:` prefix and source). */
   owns(key: string): boolean;
   /** Deliver an answer, as the card itself would. Closes the item as `answered`. `reactivate`: the

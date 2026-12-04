@@ -302,7 +302,7 @@ function providerId(value: unknown): ThreadProviderAuthRequired['provider'] | un
   return parsed.success ? parsed.data : undefined
 }
 
-const CLOSE_REASONS: ReadonlySet<string> = new Set<QuestionClosed['reason']>(['answered', 'dismissed', 'replaced', 'retracted', 'expired', 'ended'])
+const CLOSE_REASONS: ReadonlySet<string> = new Set<QuestionClosed['reason']>(['answered', 'dismissed', 'replaced', 'retracted', 'expired', 'ended', 'pr-ended'])
 const isCloseReason = (value: string | undefined): value is QuestionClosed['reason'] => value !== undefined && CLOSE_REASONS.has(value)
 
 const isAskQuestion = (value: unknown): value is UiAskQuestion =>
