@@ -930,7 +930,7 @@ export async function runManagerCommand(
           const itemPath = (goalId: string, itemId?: string) =>
             `/goals/${encodeURIComponent(goalId)}/items${itemId ? `/${encodeURIComponent(itemId)}` : ''}`;
           const describe = (item: GoalChecklistPriorityItem) =>
-            `${item.id}  ${item.done ? `done${item.doneBy === 'landed' ? ' (its task landed)' : item.doneBy ? ` (by the ${item.doneBy})` : ''}` : 'open'}  ${item.title}`
+            `${item.id}  ${item.done ? `done${item.doneBy === 'landed' ? ' (its task landed)' : item.doneBy === 'goal-pr' ? ' (in goal PR)' : item.doneBy ? ` (by the ${item.doneBy})` : ''}` : 'open'}  ${item.title}`
             + (item.task ? `  [[task:${item.task.projectId}/${item.task.runId}]]` : '')
             + (item.fromMessageId ? `  raised in message ${item.fromMessageId}` : '')
             + (item.kind ? '  (derived)' : '')

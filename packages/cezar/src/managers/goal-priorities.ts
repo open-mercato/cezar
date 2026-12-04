@@ -110,6 +110,6 @@ export function formatGoalChecklistContext(
   const items = priorities ?? goalChecklistPriorities(goal, new Map());
   if (items.length === 0) return undefined;
   const heading = goal.checklistOrder ? 'Checklist (open items in priority order, highest first)' : 'Checklist';
-  const describe = (item: GoalChecklistPriorityItem) => `${item.id} ${item.done ? (item.doneBy === 'landed' ? '(done, work landed)' : '(done)') : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}${item.finalRole ? ` (final: ${item.finalRole})` : ''}`;
+  const describe = (item: GoalChecklistPriorityItem) => `${item.id} ${item.done ? (item.doneBy === 'landed' ? '(done, work landed)' : item.doneBy === 'goal-pr' ? '(done, in goal PR)' : '(done)') : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}${item.finalRole ? ` (final: ${item.finalRole})` : ''}`;
   return `${heading}: ${items.map(describe).join('; ')}. For work the user requested, take the highest-priority open item first and work down the list. Follow the existing authorization rules for any action.`;
 }

@@ -12,6 +12,15 @@ const run = (id: string, title: string, changes: Partial<RunRecord> = {}): RunRe
 });
 
 describe('goal priority context', () => {
+  it('labels an in-goal-PR tick apart from landed work', () => {
+    const goal = { id: 'g', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [], createdAt: 'x', updatedAt: 'x' } satisfies Goal;
+    const context = formatGoalChecklistContext(goal, [
+      { id: 'in-pr', title: 'Pushed', done: true, doneBy: 'goal-pr' },
+      { id: 'landed', title: 'Merged', done: true, doneBy: 'landed' },
+    ]);
+    expect(context).toContain('in-pr (done, in goal PR) Pushed; landed (done, work landed) Merged');
+  });
+
   it('joins live rows by id and lists the open priorities in the order of the user’s checklist', () => {
     const runsByProject = new Map([['p', new Map([
       ['pr', run('pr', '#7: Implement checkout', { pullRequestUrl: 'https://github.com/o/r/pull/7' })],

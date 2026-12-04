@@ -37,7 +37,7 @@ export interface WhatsLeftItem {
   fromMessageId?: string
   /** A checklist item's own work, as the server derived it (`itemWork`). */
   work?: GoalItemWork
-  doneBy?: 'user' | 'manager' | 'landed'
+  doneBy?: 'user' | 'manager' | 'landed' | 'goal-pr'
   routine?: GoalRoutineItem
   decisionHref?: string
 }
@@ -93,7 +93,7 @@ export function itemStatusText(work: GoalItemWork, item: Pick<WhatsLeftItem, 'do
     case 'fixed':
       return work.sha ? `Fixed in ${work.sha.slice(0, 7)}` : 'Fixed'
     case 'done':
-      return item.doneBy === 'landed' ? 'Done · its work landed' : 'Done'
+      return item.doneBy === 'landed' ? 'Done · its work landed' : item.doneBy === 'goal-pr' ? 'Done · in goal PR' : 'Done'
     default:
       return item.done ? 'Done' : 'Not started'
   }

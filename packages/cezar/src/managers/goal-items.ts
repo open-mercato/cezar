@@ -3,14 +3,14 @@
  * dispatched child reads from that child, never from its parent: the child's work counts as landed
  * only once its implementation changes reach the parent's branch or its own PR merges.
  */
-import { deriveTaskState, goalChecklistOutcome, goalChecklistTitle, legacyGoalChecklistPrNumber, type Goal, type GoalChecklistUserItem, type GoalItemChildTask, type GoalItemWork } from '@open-mercato/cezar-contract';
+import { deriveTaskState, goalChecklistFinalRole, goalChecklistOutcome, goalChecklistTitle, legacyGoalChecklistPrNumber, type Goal, type GoalChecklistUserItem, type GoalItemChildTask, type GoalItemWork } from '@open-mercato/cezar-contract';
 import { execFile } from '../core/process-launch.ts';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { stepCanImplement } from '../dispatch/engine.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { stepKind } from '../workflows/types.ts';
-import { goalItemRunPrs, goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs, type GoalRunPr, type GoalRunsByProject } from './goal-prs.ts';
+import { goalItemRunPrs, goalPrOf, goalRunBranch, goalRunTaskState, goalTaskPr, itemFlowsIntoGoalPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs, type GoalRunPr, type GoalRunsByProject } from './goal-prs.ts';
 
 export function taskChecklistOutcome(run: RunRecord, number?: number): string | undefined {
   return goalChecklistOutcome([run.titleSummary, run.title], number)
@@ -143,7 +143,8 @@ export function itemWorkOf(
     const children = dispatchedChildren(item.task.projectId, run.id, childrenOf(item.task.projectId));
     if (children.length > 0) base.children = children;
   }
-  if (item.fixedIn) return { ...base, state: 'fixed', ...(item.fixedIn.sha ? { sha: item.fixedIn.sha } : {}) };
+  // A goal-PR tick reads by its label (`doneBy`), not as a bare fix.
+  if (item.fixedIn && !item.fixedIn.goalPr) return { ...base, state: 'fixed', ...(item.fixedIn.sha ? { sha: item.fixedIn.sha } : {}) };
   if (item.done) return { ...base, state: 'done' };
   if (!run) return base;
   switch (taskState) {
@@ -321,9 +322,19 @@ export function clearChildLandedCache(): void {
   checked.clear();
 }
 
+export interface FixedItem {
+  itemId: string;
+  runId: string;
+  sha?: string;
+  at?: string;
+  /** Set when the work was pushed into the goal PR rather than landed (#2616). */
+  goalPr?: { projectId: string; number: number };
+}
+
 /**
- * Items with proof of the dispatched child's own landed changes.
- * Read-only; the caller persists what it finds (`markItemFixed`).
+ * Items with proof of the dispatched child's own landed changes, or of work pushed onto the open
+ * goal PR's head (the lead's own commits, or a child its parent integrated). Review and merge gates
+ * never tick from the goal PR. Read-only; the caller persists what it finds (`markItemFixed`).
  */
 export async function detectFixedItems(
   goal: Goal,
@@ -331,14 +342,24 @@ export async function detectFixedItems(
   cwdOf: (projectId: string) => string | undefined,
   git: GitRunner = runGit,
   context?: GoalPrContext,
-): Promise<Array<{ itemId: string; runId: string; sha?: string; at?: string }>> {
-  const found: Array<{ itemId: string; runId: string; sha?: string; at?: string }> = [];
+): Promise<FixedItem[]> {
+  const found: FixedItem[] = [];
+  const goalPr = goalPrOf(goal, runsByProject, context);
+  const openGoalPr = goalPr && goalPr.status !== 'merged' && goalPr.status !== 'closed' ? goalPr : undefined;
   for (const item of goal.checklist?.mine ?? []) {
     if (!item.task || item.done || item.fixedIn || item.reopened) continue;
     const runs = runsByProject.get(item.task.projectId);
     const run = runs?.get(item.task.runId);
     const source = context?.get(item.task.projectId);
-    if (!run?.dispatch?.parentRunId || !canFixChecklistItem(run)) continue;
+    if (!run || !canFixChecklistItem(run)) continue;
+    if (openGoalPr && itemFlowsIntoGoalPr(item, openGoalPr, runsByProject, context)) {
+      const gate = goalChecklistFinalRole(item);
+      if (gate === 'review' || gate === 'merge') continue;
+      const fix = await pushedIntoGoalPr(item.id, run, runs, source, cwdOf(item.task.projectId), openGoalPr, git);
+      if (fix) found.push(fix);
+      continue;
+    }
+    if (!run.dispatch?.parentRunId) continue;
     const branch = goalRunBranch(run, source);
     const cwd = cwdOf(item.task.projectId);
     if (!branch || !cwd) continue;
@@ -359,4 +380,32 @@ export async function detectFixedItems(
     if (result.landed) found.push({ itemId: item.id, runId: run.id, ...(result.sha ? { sha: result.sha } : {}) });
   }
   return found;
+}
+
+/** The run's own commits (the lead's) or its integration commit (a child's) are on the pushed goal PR head. */
+async function pushedIntoGoalPr(
+  itemId: string,
+  run: RunRecord,
+  runs: ReadonlyMap<string, RunRecord> | undefined,
+  source: GoalProjectPrs | undefined,
+  cwd: string | undefined,
+  goalPr: { projectId: string; number: number; runId: string; pushedSha?: string },
+  git: GitRunner,
+): Promise<FixedItem | undefined> {
+  const pushed = goalPr.pushedSha;
+  const branch = goalRunBranch(run, source);
+  const ref = branch && headRef(branch);
+  if (!cwd || !ref || !pushed || !COMMIT_RE.test(pushed)) return;
+  const into = { projectId: goalPr.projectId, number: goalPr.number };
+  if (run.id === goalPr.runId) {
+    return await childFixingWork(cwd, ref, pushed, git, run.createdAt) ? { itemId, runId: run.id, sha: pushed, goalPr: into } : undefined;
+  }
+  const parentId = run.dispatch?.parentRunId;
+  if (!parentId || deriveTaskState(run) !== 'done') return;
+  const parentBranch = goalRunBranch(runs?.get(parentId) ?? run, source);
+  if (!parentBranch || parentBranch === branch) return;
+  const result = await childLandedInParent(cwd, branch, parentBranch, git, undefined, run.createdAt);
+  if (!result.landed || !result.sha) return;
+  if (!(await git(cwd, ['merge-base', '--is-ancestor', result.sha, pushed])).ok) return;
+  return { itemId, runId: run.id, sha: result.sha, goalPr: into };
 }

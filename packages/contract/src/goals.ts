@@ -104,10 +104,18 @@ export const goalChecklistItemSourceSchema = z.enum(['user', 'manager']);
 export const goalChecklistFinalRoleSchema = z.enum(['verify', 'review', 'merge']);
 export type GoalChecklistFinalRole = z.infer<typeof goalChecklistFinalRoleSchema>;
 
+/** Who ticked an item. `landed` and `goal-pr` are automatic: work landed, or work waits in the goal PR. */
+export const goalChecklistDoneBySchema = z.enum(['user', 'manager', 'landed', 'goal-pr']);
+export type GoalChecklistDoneBy = z.infer<typeof goalChecklistDoneBySchema>;
+export function isAutomaticDoneBy(doneBy: GoalChecklistDoneBy | undefined): doneBy is 'landed' | 'goal-pr' {
+  return doneBy === 'landed' || doneBy === 'goal-pr';
+}
+
 /**
  * An item the user or the manager added. `task` and `fromMessageId` link the work that fixes it
  * and the goal-chat message that raised it; `doneBy: 'landed'` is the tick its task's landed work
- * gave it, and `reopened` keeps a landed item open once the user unticks it.
+ * gave it, `doneBy: 'goal-pr'` the tick for work pushed into the goal's still-open PR, and
+ * `reopened` keeps an automatically ticked item open once the user unticks it.
  */
 export const goalChecklistUserItemSchema = z.object({
   id: z.string().min(1).max(80),
@@ -122,10 +130,17 @@ export const goalChecklistUserItemSchema = z.object({
   /** An exact retry of a positioned add returns the item it already created. */
   placementKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   doneAt: z.string().optional(),
-  doneBy: z.enum(['user', 'manager', 'landed']).optional(),
+  doneBy: goalChecklistDoneBySchema.optional(),
   reopened: z.literal(true).optional(),
-  /** A dispatched child's work reached its parent's branch: the commit that brought it in, when known. */
-  fixedIn: z.object({ sha: z.string().regex(/^[0-9a-f]{7,64}$/).optional(), at: z.string() }).optional(),
+  /**
+   * A dispatched child's work reached its parent's branch: the commit that brought it in, when known.
+   * `goalPr` is set when that commit was pushed onto the goal PR's head; the PR's state decides the tick.
+   */
+  fixedIn: z.object({
+    sha: z.string().regex(/^[0-9a-f]{7,64}$/).optional(),
+    at: z.string(),
+    goalPr: z.object({ projectId: boundedId, number: z.number().int().positive() }).optional(),
+  }).optional(),
 });
 export type GoalChecklistUserItem = z.infer<typeof goalChecklistUserItemSchema>;
 
