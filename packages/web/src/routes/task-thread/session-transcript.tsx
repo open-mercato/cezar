@@ -320,7 +320,7 @@ export function SessionTranscript({
           aria-label="Agent transcript"
           role="region"
           tabIndex={0}
-          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
         >
           <div data-slot="subagent-stream" className="flex flex-col px-5 py-4">
             {transcript}
@@ -380,7 +380,11 @@ function renderRowContent(
         />
       )
     case 'artifacts':
-      return <ThreadArtifactCards runId={runId} artifacts={row.content.artifacts} />
+      return (
+        <div className="min-w-0">
+          <ThreadArtifactCards runId={runId} artifacts={row.content.artifacts} />
+        </div>
+      )
     case 'block':
       return <ThreadBlockRenderer block={row.content.block} scope={row.scope} renderAsk={renderAsk} />
     default:

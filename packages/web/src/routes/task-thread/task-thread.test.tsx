@@ -296,6 +296,7 @@ describe('ThreadView', () => {
   it('waiting → the paused hint (pulsing dot) in the dock, right above an ENABLED composer', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
     const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
+    expect(document.querySelector('[data-slot="thread-dock"]')?.className).toContain('min-w-0')
     expect(hint?.textContent).toContain('The agent is paused, waiting for your reply')
     expect(hint?.querySelector('[data-slot="status-dot"]')).not.toBeNull()
     // A phone wraps the hint text in its own column; End session stays one line and finger-sized.

@@ -1,0 +1,38 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+const read = (relative: string) => readFileSync(resolve(__dirname, relative), 'utf8')
+
+// jsdom has no layout. The overflow bug was a flex child without min-w-0 plus overflow-y-auto
+// (CSS overflow pairing turns that into a page-wide horizontal scroller). Pin the containment.
+describe('new-view task page containment', () => {
+  it('the standalone task page fills and clips, so the shell main is not a horizontal scroller', () => {
+    const src = read('new-view-task-page.tsx')
+    const page = src.match(/data-slot="new-view-task-page"[^>]*className="[^"]*"/)?.[0]
+    expect(src).toContain('data-fill-page')
+    expect(page).toContain('min-w-0')
+    expect(page).toContain('overflow-clip')
+    expect(page).not.toContain('overflow-y-auto')
+  })
+
+  it('GoalTaskView shrinks and does not host a paired overflow-x scroller around the workspace', () => {
+    const src = read('goal/goal-task-view.tsx')
+    const root = src.match(/data-slot="goal-task-view"[^>]*className="[^"]*"/)?.[0]
+    expect(root).toContain('min-w-0')
+    expect(root).toContain('overflow-clip')
+    expect(src).not.toMatch(/className="min-h-0 flex-1 overflow-y-auto"/)
+    expect(src).toMatch(/className="min-h-0 min-w-0 flex-1 overflow-clip"/)
+  })
+
+  it('the session status line wraps, and the composer dock can shrink', () => {
+    const items = read('../task-thread/thread-items.tsx')
+    expect(items).toMatch(/data-slot="note-group-summary"[^>]*wrap-anywhere/)
+    expect(items).toMatch(/data-slot="note-line"[\s\S]*?wrap-anywhere/)
+    const dock = read('../task-thread/task-composer.tsx')
+    const dockTag = dock.match(/data-slot="thread-dock"[\s\S]*?className=\{cn\([\s\S]*?'[^']*'/ )?.[0]
+    expect(dock).toContain("'sticky bottom-[var(--kb,0px)] z-10 min-w-0")
+    expect(dock).toContain('[&>*]:min-w-0')
+    expect(dockTag).toBeDefined()
+  })
+})

@@ -171,6 +171,7 @@ const columnViews = () =>
 async function ready() {
   await waitFor(() => expect(document.querySelector('[data-route="task-workspace"]')).not.toBeNull())
   await waitFor(() => expect(activeCard()).toBeDefined())
+  expect(document.querySelector('[data-route="task-workspace"]')?.className).toContain('min-w-0')
 }
 
 async function pickTile(view: ViewId) {

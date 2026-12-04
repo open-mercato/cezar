@@ -408,7 +408,7 @@ export function ThreadView({
     <ChatOriginContext.Provider value={undefined}>
     <ManagerProjectsContext.Provider value={chatProjects}>
     <ReconnectSurfaceContext.Provider value={reconnectSurface}>
-    <div ref={replyScope} data-route="task-thread" data-run-id={run.id} className="flex min-h-full flex-col">
+    <div ref={replyScope} data-route="task-thread" data-run-id={run.id} className="flex min-h-full min-w-0 flex-col">
       <ReplySelection
         key={run.id}
         scope={{ within: replyScope }}
@@ -421,10 +421,10 @@ export function ThreadView({
 
       {/* Row spacing lives on each thread row (pb-2.5, both render modes measure alike);
           this gap only separates the sections — rows, empty state, footer, review panel. */}
-      <div className="mx-auto flex w-full max-w-[var(--measure)] flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5">
+      <div className="mx-auto flex w-full min-w-0 max-w-[var(--measure)] flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5">
         {run.worktreeLifecycle ? <TaskLifecycleCard worktreeId={run.worktreeLifecycle.worktreeId} operationId={run.worktreeLifecycle.activeOperationId} worktreePath={run.worktreePath} taskTitle={run.title ?? run.task} /> : null}
         {run.worktreeKeptReason ? (
-          <p data-testid="worktree-kept" className="text-meta text-muted-foreground">
+          <p data-testid="worktree-kept" className="min-w-0 text-meta text-muted-foreground wrap-anywhere">
             Worktree kept on disk: {run.worktreeKeptReason === 'uncommitted' ? 'it has uncommitted changes' : 'its branch has commits that are not pushed or merged'}. It is removed automatically once that work lands.
           </p>
         ) : null}
@@ -480,7 +480,7 @@ export function ThreadView({
             <div
               data-slot="thread-footer"
               data-state={footer.state}
-              className="mt-auto flex items-center gap-2 border-t border-border pt-3 text-label text-muted-foreground"
+              className="mt-auto flex min-w-0 flex-wrap items-center gap-2 border-t border-border pt-3 text-label text-muted-foreground"
             >
               {/* Same Continue wiring as main: the label decides whether it shows (`FooterLabel`). */}
               <FooterLabel
@@ -664,9 +664,9 @@ function ThreadComposer(props: Omit<ComponentProps<typeof TaskComposer>, 'draft'
   return <TaskComposer {...props} draft={draft} />
 }
 
-// On a phone the hint text wraps in its own column so End session stays one tappable line beside it.
+// Hint text wraps in its own column so End session stays one tappable line beside it.
 const HINT_ROW = 'flex items-center gap-2 px-1 text-xs text-muted-foreground'
-const HINT_TEXT = 'max-sm:min-w-0 max-sm:flex-1'
+const HINT_TEXT = 'min-w-0 flex-1 wrap-anywhere'
 
 /** Ends a waiting session (`POST /finish`): the run completes as done, or parks at review when
  *  the worktree holds changes. A text button, like the footer's Continue — part of the hint line

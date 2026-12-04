@@ -59,8 +59,10 @@ export function NewViewTaskRoute() {
     return <Navigate to={`${to}${location.search}${location.hash}`} replace state={from ? { from } : location.state} />
   }
   const back = from ?? (phone ? NEW_VIEW_HOME : NEW_VIEW_TASKS)
+  // `data-fill-page` makes the shell clip instead of scrolling; min-w-0 lets flex children
+  // shrink so long status lines and asset rows cannot widen the page.
   return (
-    <div data-slot="new-view-task-page" className="flex h-full min-h-0 flex-col">
+    <div data-slot="new-view-task-page" data-fill-page="" className="flex h-full min-h-0 min-w-0 flex-col overflow-clip">
       <GoalTaskView key={`${projectId}/${id}`} projectId={projectId} view={page ? VIEW_OF[page] : undefined} backTo={back} backText={backLabel(back)} />
     </div>
   )

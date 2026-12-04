@@ -30,9 +30,9 @@ export function TaskNotesRoute() {
   if (run.isPending) return <GitTabLoading tab="notes" />
   if (run.isError) return <GitTabLoadError tab="notes" error={run.error} />
   return (
-    <div data-route="task-notes" className="flex min-h-full flex-col">
+    <div data-route="task-notes" className="flex min-h-full min-w-0 flex-col">
       <NotesHeader run={run.data} />
-      <div className="mx-auto w-full max-w-[var(--measure)] px-3 py-3 md:px-6 md:py-5">
+      <div className="mx-auto w-full min-w-0 max-w-[var(--measure)] px-3 py-3 md:px-6 md:py-5">
         <NotesBody runId={run.data.id} />
       </div>
     </div>
