@@ -23,9 +23,11 @@ import { buildTranscriptRows, mainTranscriptSections } from './session-transcrip
 import { reduceThread, type ThreadTurn } from './thread-state'
 import quotaFailure from './__fixtures__/codex-usage-limit.json'
 import { clearThreadScrollCaches, saveThreadScroll } from './thread-scroll'
+import { resetPendingMessages } from './pending-messages'
 
 afterEach(() => {
   act(() => resetToasts())
+  act(() => resetPendingMessages())
   cleanup()
   vi.unstubAllGlobals()
 })
@@ -1090,6 +1092,52 @@ describe('ThreadView', () => {
       )
       // Landed, so the box is empty — not restored as a failed send would be.
       await waitFor(() => expect(composer.value).toBe(''))
+    })
+
+    /** #2668: the thread renders only server events, so a send used to show nothing until the
+     *  server wrote its `user-message`. It shows at once now, and a refusal takes it away again. */
+    it('shows a sent message at once as a pending bubble, and drops it when the send fails', async () => {
+      let answer!: (response: Response) => void
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const path = String(input)
+          const json = (body: unknown) =>
+            Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }))
+          if (path === '/api/v1/runs/r1/messages') return new Promise<Response>((resolve) => { answer = resolve })
+          if (path === '/api/v1/providers/status')
+            return json({ providers: [{ provider: 'claude', status: 'connected', enabled: true }] })
+          if (path === '/api/v1/runs/r1/drafts') return json({ surfaces: {} })
+          return json([])
+        }),
+      )
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter>
+            <ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />
+            <Toaster />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      const composer = (await screen.findByLabelText('Reply to the agent')) as HTMLTextAreaElement
+      const send = () =>
+        composer.closest('[data-slot="composer"]')!.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!
+      fireEvent.change(composer, { target: { value: 'please also update the docs' } })
+      await waitFor(() => expect(send().disabled).toBe(false))
+      fireEvent.click(send())
+
+      const pending = await waitFor(() => {
+        const bubble = document.querySelector('[data-slot="pending-user-message"]')
+        expect(bubble).not.toBeNull()
+        return bubble!
+      })
+      expect(pending.textContent).toContain('please also update the docs')
+      expect(pending.textContent).toContain('Sending…')
+
+      await act(async () => {
+        answer(new Response(JSON.stringify({ error: 'session closed' }), { status: 409, headers: { 'content-type': 'application/json' } }))
+      })
+      await waitFor(() => expect(document.querySelector('[data-slot="pending-user-message"]')).toBeNull())
     })
 
     // ---- diff comments (self-review) ------------------------------------------------------
