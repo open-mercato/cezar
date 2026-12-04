@@ -44,6 +44,7 @@ import {
   type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 } from '@open-mercato/cezar-api-client'
+import { desktopReviewReceiptOptions } from './review-receipts'
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 
 import { forgetGoalDrafts } from '@/lib/chat-drafts'
@@ -407,7 +408,7 @@ export async function updateGoalReviewReceipt(
   const result = await unwrap(
     await managers()[':id'].goals[':goalId']['review-receipts'][':messageId'].$post({
       param: { ...goalParam(managerId, goalId), messageId }, json: input,
-    }),
+    }, desktopReviewReceiptOptions(input)),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/review-receipts/${encodeURIComponent(messageId)}`),
   )
   const key = goalQueryKeys.messages(managerId, goalId)

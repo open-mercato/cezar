@@ -1,4 +1,5 @@
 import { BellRingIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ClockIcon, MessageCircleQuestionIcon, PlayIcon, PowerIcon } from 'lucide-react'
+import { reviewReceiptError } from '@/api/review-receipts'
 import { memo, useContext, createContext, useEffect, useRef, useState, useMemo, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -217,7 +218,7 @@ function ManagerQuestions({
         })
         return undefined
       } catch (failure) {
-        const message = failure instanceof Error ? failure.message : 'The review choice could not be saved.'
+        const message = reviewReceiptError(failure)
         setError(message)
         return message
       } finally {

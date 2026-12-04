@@ -54,7 +54,10 @@ export interface ReviewPublishDeps {
   persist(scope: Scope, message: Assistant): ManagerMessage;
   closeWorkspace(scope: Scope): void;
   closeTask(key: string): Promise<QuestionResult>;
-  pin?(scope: Scope, report: string, prNumber: number, prUrl?: string): Promise<{ prUrl: string; headSha: string } | { error: string }>;
+  pin?(scope: Scope, report: string, prNumber: number, prUrl?: string): Promise<{ prUrl: string; headSha: string; projectId?: string } | { error: string; missingTask?: true }>;
+  locate?(scope: Scope, preview: QuestionPreview, prNumber: number, projectHint?: string): Promise<{
+    prUrl: string; headSha: string; projectId: string; reviewer?: string;
+  } | { error: string }>;
   publish?(scope: Scope, approved: ApprovedReview, exactApproval: () => boolean): Promise<ReviewPostingOutcome>;
   reconcile?(scope: Scope, receipt: Attempt): Promise<ReviewPostingOutcome | undefined>;
   redo?(scope: Scope, receipt: Failed, exactApproval: () => boolean): Promise<{ headSha: string } | { error: string }>;
@@ -67,7 +70,7 @@ export interface ReviewPublishDeps {
 
 const RESULT_LIMIT_MS = 15 * 60_000;
 const UNCERTAIN = 'The posting result could not be confirmed. Check GitHub before posting again.';
-const QUESTION_CLOSED = { error: 'The review question is already closed.', status: 409 } as const;
+const QUESTION_CLOSED = { error: 'This review card is closed. Open the latest card.', status: 409 } as const;
 
 export function reviewResultInstruction(attemptId: string) {
   return [
@@ -140,7 +143,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const preview = current?.ask?.preview;
     if (current?.askAnswer !== answer || (expectedPreview && (!preview || !exactDraft(expectedPreview, preview)))) {
       return update(scope, receipt.attemptId, () => ({
-        ...receipt, status: 'failed', error: 'The exact approved review could not be stored.', retryable: false,
+        ...receipt, status: 'failed', error: 'The approved draft could not be saved. Open the latest card.', retryable: false,
       }));
     }
     if (deps.publish && current && preview) {
@@ -155,13 +158,13 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
           && JSON.stringify(saved?.askClosed) === askClosure && saved?.askAnswer === answer && !!saved.ask?.preview && exactDraft(saved.ask.preview, preview);
       };
       const attempt = Promise.resolve().then(async () => {
-        if (!exactApproval()) return { error: 'The exact review approval is no longer active.', retryable: false };
+        if (!exactApproval()) return { error: 'This review approval expired. Open the latest card.', retryable: false };
         const authorityFailure = receipt.publication === 'pr-comment' ? { failure: 'closed' as const, canPostComment: true as const }
           : { failure: 'refused' as const };
-        if (!authorize) return { error: 'The exact review requires user approval in the cockpit.', retryable: true, ...authorityFailure };
+        if (!authorize) return { error: 'Approve this review from the desktop app or a signed-in cockpit.', retryable: true, ...authorityFailure };
         const refusal = await authorize(approved);
         if (refusal) return { error: refusal, retryable: true, ...authorityFailure };
-        if (!exactApproval()) return { error: 'The exact review approval is no longer active.', retryable: false };
+        if (!exactApproval()) return { error: 'This review approval expired. Open the latest card.', retryable: false };
         return publish(scope, approved, exactApproval);
       })
         .then(async (outcome) => { await applyOutcome(scope, receipt, outcome); })
@@ -247,7 +250,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const ask = decorated.ask ?? source.ask;
     const linkedRefs = (ask.about ?? []).flatMap((ref) => 'task' in ref && ref.ask ? [{ task: ref.task, ask: ref.ask }] : []);
     if (new Set(linkedRefs.map(({ task, ask }) => JSON.stringify([task, ask]))).size > 1) {
-      return { error: 'The card names conflicting task questions.', status: 409 };
+      return { error: 'This card points to more than one review. Open the latest card.', status: 409 };
     }
     const linked = linkedRefs[0];
     const matchesLinked = (item: QuestionItem) => {
@@ -256,7 +259,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
         && (linked.ask === item.cardId || linked.ask === key.requestId);
     };
     if (taskQuestionKey && (draftMessageId || parseQuestionKey(taskQuestionKey)?.kind !== 'task')) {
-      return { error: 'The submitted review source is not a task question.', status: 409 };
+      return { error: 'This card points to an invalid review. Open the latest card.', status: 409 };
     }
     const candidates = taskQuestionKey || linked ? (await deps.taskQuestions(scope.managerId)).filter((item) =>
       !item.closed && taskRefMatches(ask, item) && (!taskQuestionKey || item.key === taskQuestionKey),
@@ -268,8 +271,8 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const candidate = linkedCandidates.length === 1 ? linkedCandidates[0] : undefined;
     if (!candidate && (taskQuestionKey || linked)) {
       return candidates.length && linked
-        ? { error: 'The selected task question is not the linked review or its confirmed replacement.', status: 409 }
-        : { error: 'The task’s review draft was replaced or closed.', status: 409 };
+        ? { error: 'This card points to a different review. Open the latest card.', status: 409 }
+        : { error: 'The review draft was replaced or closed. Open the latest card.', status: 409 };
     }
     const donorScope = draftMessageId ? { managerId: scope.managerId, messageId: draftMessageId } : undefined;
     const donor = donorScope && deps.workspaceMessage(donorScope);
@@ -284,10 +287,10 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       borrowed = (await deps.decorate(scope.managerId, donor)).ask?.preview;
       const report = `${draftTask.projectId}/${draftTask.runId}`;
       if (borrowed?.report !== report || !borrowed.prUrl || !borrowed.reviewHeadSha) {
-        return { error: 'The workspace review draft could not be verified against this task.', status: 409 };
+        return { error: 'The saved review draft changed. Open the latest card.', status: 409 };
       }
       if (linked && (!candidate?.preview || !exactDraft(candidate.preview, borrowed))) {
-        return { error: 'The workspace draft does not match the linked task question.', status: 409 };
+        return { error: 'The saved drafts differ. Open the latest review card.', status: 409 };
       }
     }
     const rawPreview = borrowed ?? (!input.replaceAttemptId && taskQuestionKey && candidate ? candidate.preview : ask.preview ?? candidate?.preview);
@@ -302,7 +305,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       return { error: 'The task’s review drafts changed. Open the latest card to approve them.', status: 409 };
     }
     const threads = choice.action === 'discard' ? undefined : parseReviewThreadSelection(answer);
-    if (threads === null) return { error: 'The selected review thread IDs are invalid.', status: 409 };
+    if (threads === null) return { error: 'The selected threads changed. Open the latest review card.', status: 409 };
     const verifiedThreadTarget = threads ? await deps.validateThreadTarget?.(threads) : undefined;
     const latest = stored(scope);
     const existing = receiptOf(latest);
@@ -315,6 +318,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       && (latest.askClosed?.reason === 'replaced' || latest.askClosed?.reason === 'expired');
     const recovered = source.askClosed !== undefined && decorated.askClosed === undefined && preview.report !== undefined;
     if (!latest || latest.id !== source.id || latest.kind !== 'assistant' || (!openAsk(latest) && !held && !editing && !recovered)) return QUESTION_CLOSED;
+    if (JSON.stringify(latest.ask) !== JSON.stringify(source.ask)) return QUESTION_CLOSED;
     if (recovered && JSON.stringify(latest) !== JSON.stringify(source)) return QUESTION_CLOSED;
 
     const subjects = (candidate?.questions ?? ask.questions).map((question) => question.question).join('\n');
@@ -330,6 +334,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     };
     if (choice.action === 'discard') {
       if (workspace && !(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
+      if (JSON.stringify(stored(scope)) !== JSON.stringify(latest)) return QUESTION_CLOSED;
       const task = candidate?.source.kind === 'task' ? candidate.source : undefined;
       const receipt = {
         status: 'discarded' as const,
@@ -361,15 +366,15 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       }
     }
     const receiptPr = prNumber ?? threadPr?.number;
-    if (!receiptPr) return { error: 'The review draft does not identify a pull request.', status: 409 };
+    if (!receiptPr) return { error: 'This draft is missing its pull request. Open the latest card.', status: 409 };
     const candidateRef = candidate?.source.kind === 'task' ? `${candidate.source.projectId}/${candidate.source.runId}` : undefined;
     const refs = new Set([
       preview.report, candidateRef,
       ...(ask.about ?? []).flatMap((ref) => 'task' in ref ? [ref.task] : []),
       ...[...subjects.matchAll(/\[\[task:([^/\]\s]+\/[^/\]\s]+)\]\]/g)].map((match) => match[1]),
     ].filter((ref): ref is string => ref !== undefined));
-    if (refs.size > 1 || (deps.publish && refs.size === 0)) {
-      return { error: 'The exact review task could not be identified. Open its latest draft to approve it.', status: 409 };
+    if (refs.size > 1) {
+      return { error: 'This card names more than one review. Open the latest card.', status: 409 };
     }
     const report = [...refs][0];
     const declaredPrs = [...(candidate?.about ?? []), ...(ask.about ?? [])].flatMap((ref) => 'pr' in ref ? [ref.pr] : []);
@@ -377,20 +382,29 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const projectId = report?.split('/')[0];
     if (declaredPrs.some((number) => number !== receiptPr)
       || prMarkers.some(([, project, number]) => Number(number) !== receiptPr || (projectId && project !== projectId))) {
-      return { error: 'The review draft names conflicting pull requests.', status: 409 };
+      return { error: 'This card names more than one pull request. Open the latest card.', status: 409 };
     }
     const proposedUrl = pr?.url ?? threadPr?.url;
-    const pinned = report ? await deps.pin?.(scope, report, receiptPr, proposedUrl) : undefined;
+    const hintedProjects = new Set(prMarkers.map(([, project]) => project!));
+    if (hintedProjects.size > 1) return { error: 'This card names more than one project. Open the latest card.', status: 409 };
+    const taskPin = report ? await deps.pin?.(scope, report, receiptPr, proposedUrl) : undefined;
+    const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads);
+    const pinned = fallback && deps.locate
+      ? await deps.locate(scope, preview, receiptPr, projectId ?? [...hintedProjects][0])
+      : taskPin;
+    if (deps.publish && !pinned && !report) {
+      return { error: 'This card has no verified pull request and commit. Open the latest review card.', status: 409 };
+    }
     if (pinned && 'error' in pinned) return { error: pinned.error, status: 409 };
     if (pinned && preview.reviewHeadSha?.toLowerCase() !== pinned.headSha.toLowerCase()) {
       return { error: 'The reviewed commit changed or was missing. Open the latest review card to approve it.', status: 409 };
     }
-    if (editing && pinned && pinned.headSha !== editing.headSha) return QUESTION_CLOSED;
-    if (deps.pin && JSON.stringify(stored(scope)) !== JSON.stringify(latest)) return QUESTION_CLOSED;
+    if (editing && pinned && (pinned.headSha !== editing.headSha || (editing.projectId && pinned.projectId !== editing.projectId))) return QUESTION_CLOSED;
+    if (workspace && !(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
+    if (JSON.stringify(stored(scope)) !== JSON.stringify(latest)) return QUESTION_CLOSED;
     if (donorScope && JSON.stringify(deps.workspaceMessage(donorScope)) !== JSON.stringify(donor)) {
       return { error: 'The workspace review draft changed. Open the latest card to approve it.', status: 409 };
     }
-    if (workspace && !(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
     const questionKey = editing?.taskQuestionKey ?? candidate?.key;
     const receipt = {
       status: 'posting' as const,
@@ -399,7 +413,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       ...(pinned ?? (proposedUrl ? { prUrl: proposedUrl } : {})),
       commentCount: kept.size,
       includesBody: choice.selection.body !== 'skip' && hasReviewDraftBody(preview),
-      ...(report ? { report } : {}),
+      ...(report && !fallback ? { report } : {}),
       attemptId: randomUUID(),
       startedAt: new Date(now()).toISOString(),
       ...(questionKey ? { taskQuestionKey: questionKey } : {}),
@@ -426,7 +440,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (input.operation === 'redo') {
       const preview = existing.ask?.preview;
       if (!authorize || !deps.redo || !receipt.redoHeadSha || !preview) {
-        return { error: 'A new head for the exact review task has not been verified.', status: 409 };
+        return { error: 'The new commit could not be verified. Open the pull request to check its status.', status: 409 };
       }
       const saved = JSON.stringify(existing);
       const exactApproval = () => JSON.stringify(receiptOf(stored(scope))) === saved;
@@ -439,7 +453,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     }
     if (input.operation === 'post-comment') {
       if (!authorize || !deps.publish || receipt.failure !== 'closed' || !receipt.canPostComment || !existing.ask?.preview) {
-        return { error: 'Posting the selected text as a pull request comment is unavailable.', status: 409 };
+        return { error: 'This selection cannot be posted as a comment. Open the pull request.', status: 409 };
       }
     } else if (deps.publish && (receipt.failure !== 'transient' || !existing.ask?.preview || !authorize)) {
       // Only a proved transient refusal can be retried after automatic backoff. Stored receipts

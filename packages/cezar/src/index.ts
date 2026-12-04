@@ -164,6 +164,8 @@ Skills live in .ai/skills/, .ai/cezar/skills/ and your team skills repo
 workflows in .ai/cezar/workflows/.`;
 
 async function main(): Promise<void> {
+  const reviewIngressSecret = process.env.CEZ_REVIEW_INGRESS_SECRET;
+  delete process.env.CEZ_REVIEW_INGRESS_SECRET;
   // A cezar started from an agent process is a new cockpit or CLI client.
   // Provider runners receive their own selected account through the launch spec.
   const inheritedEndpointVar = inheritedEndpointEnvFilter(process.env);
@@ -311,7 +313,7 @@ async function main(): Promise<void> {
         }
         previewUrl = parsed.url;
       }
-      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl, await restartPredecessor);
+      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl, await restartPredecessor, reviewIngressSecret);
       return;
     }
     case 'run':
@@ -381,6 +383,18 @@ async function main(): Promise<void> {
 
 // ---- serve -----------------------------------------------------------------
 
+/** The shell closes its private stdin pipe after sending this one per-process secret.
+ * Older shell versions send EOF. Leave stdin to CLI callers and headless workflows. */
+function readDesktopReviewSecret(): string | undefined {
+  if (process.env.CEZ_DESKTOP !== '1' || process.env.CEZ_SUPERVISED !== '1' || process.stdin.isTTY) return undefined;
+  try {
+    const secret = readFileSync(0, 'utf8');
+    return /^[a-f0-9]{64}$/.test(secret) ? secret : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function serveCommand(
   repoRoot: string,
   preferredPort: number,
@@ -388,8 +402,10 @@ async function serveCommand(
   bindHost?: string,
   previewUrl?: string,
   restartPredecessor?: RestartPredecessor,
+  reviewIngressSecret?: string,
 ): Promise<void> {
   bootMark('modules');
+  const desktopReviewSecret = readDesktopReviewSecret();
   // A failing request or task must not take the whole cockpit down, and must leave a trace.
   installCrashLogging({ report: (reason) => reportError(reason, { source: 'process', handler: 'unhandledRejection' }) });
   const runtimeId = newRuntimeId();
@@ -597,7 +613,10 @@ async function serveCommand(
         // The old process stops here, so it reports its own stop before handing over (bounded).
         track('app_stop', { label: 'restart' });
         void flushTelemetry(1_000).finally(() => void releaseRuntime().finally(() =>
-          restartProcess({ server: httpServer, args: process.argv.slice(2), port, supervised: isSupervised() }),
+          restartProcess({
+            server: httpServer, args: process.argv.slice(2), port, supervised: isSupervised(),
+            ...(reviewIngressSecret ? { env: { ...process.env, CEZ_REVIEW_INGRESS_SECRET: reviewIngressSecret } } : {}),
+          }),
         ));
       }).catch((error: unknown) => {
         console.error('cezar: lifecycle shutdown failed before restart', error);
@@ -658,6 +677,8 @@ async function serveCommand(
     version,
     runtimeId,
     runtimeHandoffToken: cockpitLease?.ownership.identity.token,
+    ...(desktopReviewSecret ? { desktopReviewSecret } : {}),
+    ...(reviewIngressSecret ? { reviewIngressSecret } : {}),
     update,
     bootProjectId,
     semaphore,

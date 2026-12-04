@@ -94,6 +94,42 @@ function fixture() {
 }
 
 describe('user-approved review posting action', () => {
+  it('shares one exact-body claim across standalone and task-backed approvals in a project', async () => {
+    const { task, authorized, request, posting, posts } = fixture();
+    const standalone = {
+      ...approval,
+      receipt: { ...approval.receipt, action: 'approve', projectId: 'review-project', commentCount: 0, report: undefined },
+      answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
+    } satisfies ApprovedReview;
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+      if (method === 'POST' && path === `${endpoint}/reviews`) return JSON.stringify({ id: 88 });
+      if (method === 'GET' && path === `${endpoint}/reviews/88`) return JSON.stringify({
+        id: 88, state: 'APPROVED', commit_id: head, body: null, submitted_at: startedAt, html_url: reviewUrl,
+      });
+      if (method === 'GET' && path === `${endpoint}/reviews/88/comments?per_page=100`) return '[]';
+      throw new Error('Unexpected forge request');
+    });
+    const project = { root: task.root, dataDir: task.dataDir, projectId: 'review-project' };
+    await expect(posting.run(project, standalone, authorized)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
+    await expect(posting.reconcile(project, standalone.receipt)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
+    await expect(posting.run({ ...task, projectId: project.projectId }, approval, authorized)).resolves.toMatchObject({ failure: 'ambiguous', retryable: false });
+    expect(posts()).toEqual([['github.com', 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' }]]);
+  });
+
+  it('preserves older claims even when the new card has no reviewer task', async () => {
+    const { task, authorized, posting, posts } = fixture();
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl });
+    const standalone = {
+      ...approval,
+      receipt: { ...approval.receipt, action: 'approve', projectId: 'review-project', commentCount: 0, report: undefined },
+      answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
+    } satisfies ApprovedReview;
+    await expect(posting.run({ root: task.root, dataDir: task.dataDir }, standalone, authorized))
+      .resolves.toMatchObject({ failure: 'ambiguous', retryable: false });
+    expect(posts()).toHaveLength(3);
+  });
+
   it('uses the exact edited draft, pending ID and approved thread, with independent readback', async () => {
     const { task, authorized, posting, posts, request } = fixture();
     await expect(posting.run(task, approval, authorized)).resolves.toEqual({ reviewUrl, submittedAt: startedAt, threads: { resolved: [threadId], unconfirmed: [] } });
@@ -120,7 +156,7 @@ describe('user-approved review posting action', () => {
       return fallback(...args);
     });
     await expect(posting.run(task, approval, authorized)).resolves.toEqual({
-      error: 'Pending review 88. Synthetic connection loss', failure: 'ambiguous', retryable: false, forgeReviewId: 88,
+      error: 'Pending review 88. GitHub could not complete the request.', failure: 'ambiguous', retryable: false, forgeReviewId: 88,
     });
     await expect(posting.reconcile(task, approval.receipt)).resolves.toBeUndefined();
     const concurrent = { ...approval, receipt: { ...approval.receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' } };
@@ -270,8 +306,8 @@ describe('user-approved review posting action', () => {
       });
       const direct = { ...approval, receipt: { ...approval.receipt, action: 'approve' as const }, answer: 'Publish: Post selected\nPost items: one · state: approve · body: skip' };
       const result = await posting.run(task, stage === 'direct create' ? direct : approval, authorized);
-      if (stage === 'direct create') expect(result).toMatchObject({ retryable: true, error: expect.stringContaining('no longer active') });
-      if (stage === 'pending submission') expect(result).toMatchObject({ retryable: false, forgeReviewId: 88, error: expect.stringContaining('no longer active') });
+      if (stage === 'direct create') expect(result).toMatchObject({ retryable: true, error: expect.stringContaining('approval expired') });
+      if (stage === 'pending submission') expect(result).toMatchObject({ retryable: false, forgeReviewId: 88, error: expect.stringContaining('approval expired') });
       if (stage === 'selected thread') expect(result).toMatchObject({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
       expect(posts()).toHaveLength(before);
     },

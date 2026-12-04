@@ -1,4 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
+import { reviewReceiptError } from '@/api/review-receipts'
 import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
 import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
@@ -358,8 +359,9 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   const preview = shown.preview
   const [pending, setPending] = useState(false)
   const send = async (text: string) => {
+    const publishingReview = scope && normalizeReviewPreview(preview)?.kind === 'review' && reviewPublishChoice(text)
     try {
-      if (scope && normalizeReviewPreview(preview)?.kind === 'review' && reviewPublishChoice(text)) {
+      if (publishingReview) {
         setPending(true)
         const receipt = decision.reviewPublishReceipt
         const replaceAttemptId = receipt?.status === 'failed' && receipt.retryable ? receipt.attemptId : undefined
@@ -378,7 +380,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
       }
       return undefined
     } catch (error) {
-      return errorText(error)
+      return publishingReview ? reviewReceiptError(error) : errorText(error)
     } finally {
       setPending(false)
     }
