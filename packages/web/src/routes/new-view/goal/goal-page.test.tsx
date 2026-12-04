@@ -164,6 +164,40 @@ describe('GoalPage layout (item-937413)', () => {
   })
 })
 
+describe('GoalPage overflow (item-e84064)', () => {
+  const renderGoal = () => {
+    const manager = managerFixture({ id: 'ws' })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it.each([false, true])('lets the chat column, transcript and composer shrink below their content (phone: %s)', (phone) => {
+    mocks.phone = phone
+    renderGoal()
+    const layout = document.querySelector('[data-slot="goal-page"]') as HTMLElement
+    const column = document.querySelector('[data-slot="goal-chat-column"]') as HTMLElement
+    const transcript = document.querySelector('[data-slot="goal-transcript"]') as HTMLElement
+    const composer = document.querySelector('[data-slot="goal-composer"]') as HTMLElement
+    // jsdom has no layout: min-w-0 is the shrink-below-content guarantee a 390px phone needs.
+    expect(layout.className).toContain('min-w-0')
+    expect(column.className).toContain('min-w-0')
+    expect(transcript.className).toContain('min-w-0')
+    expect(transcript.className).toContain('overflow-x-hidden')
+    expect(transcript.querySelector(':scope > div')?.className).toContain('min-w-0')
+    expect(composer.className).toContain('min-w-0')
+    expect(composer.className).toContain('w-full')
+    // Desktop keeps the 860px readable measure; the phone uses the same class and shrinks.
+    expect(composer.className).toContain('max-w-[860px]')
+  })
+})
+
 describe('GoalPage on a phone', () => {
   it('gives a list-opened task its own pane and restores the list on Back', () => {
     const manager = managerFixture({ id: 'ws' })

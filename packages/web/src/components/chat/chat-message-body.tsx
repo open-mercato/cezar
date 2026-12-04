@@ -70,7 +70,7 @@ export const ChatMessageBody = memo(function ChatMessageBody({
     }
   })
   return (
-    <div data-slot="chat-message-content" className="min-w-0">
+    <div data-slot="chat-message-content" className="min-w-0 wrap-anywhere">
       {hasQueryClient ? <ReferenceStatusProvider requests={references}>{body}</ReferenceStatusProvider> : body}
       {user && messageId ? <ChatTodoBacklinks messageId={messageId} queryable={hasQueryClient} /> : null}
     </div>

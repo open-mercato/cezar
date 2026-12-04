@@ -179,8 +179,8 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
   return (
     <section ref={box} onScroll={(event) => {
       if (visible) scrollPosition.current = { hash, top: event.currentTarget.scrollTop }
-    }} aria-label={`Conversation about ${goal.title}`} tabIndex={0} data-slot="goal-transcript" className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
-      <div className="mx-auto flex w-full max-w-[860px] flex-col gap-5 px-4 py-6 md:px-6">
+    }} aria-label={`Conversation about ${goal.title}`} tabIndex={0} data-slot="goal-transcript" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none">
+      <div className="mx-auto flex w-full min-w-0 max-w-[860px] flex-col gap-5 px-4 py-6 md:px-6">
         <HandedFromLine goal={goal} />
         {goal.purpose ? <p className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
         {stream.length === 0 && messages.length === 0 ? <p className="py-8 text-center text-ui text-muted-foreground">Ask how it is going, or say what to do next.</p> : null}
@@ -907,7 +907,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       <GoalPrStatusesContext.Provider value={taskView.prStatuses}>
       {/* The rail's PR chips read conflicts and the status card from here, as the tasks list's do. */}
       <ReferenceStatusProvider requests={taskView.tasks.flatMap((task) => (task.prNumber !== undefined ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : []))}>
-      <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 flex-1 overflow-hidden" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
+      <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {retainedList ? (
               <div hidden={Boolean(openTask)} className="flex min-h-0 flex-1 flex-col">
@@ -935,18 +935,18 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               />
             ) : null}
             {/* The chat keeps a readable strip under any card: a sliver would show half a line of the card above. */}
-            <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 flex-1 flex-col">
+            <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
               {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} /> : null}
               <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} />
             </div>
             {openMerge && compact ? (
-              <div className="mx-auto w-full max-w-[860px] px-3 pt-2 md:px-6">
+              <div className="mx-auto w-full min-w-0 max-w-[860px] px-3 pt-2 md:px-6">
                 <MergeWaitsNote merge={openMerge} task={taskOfMerge(tasks, openMerge)} href={decisionHref(manager.id, goalId, openMerge.id)} />
               </div>
             ) : null}
             {/* An open task has its own composer. A card takes what the chat leaves and scrolls inside (item-937413). */}
-            <div data-slot="goal-composer" className={cn('mx-auto flex min-h-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
+            <div data-slot="goal-composer" className={cn('mx-auto flex min-h-0 min-w-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
               <GoalHandoffs goal={goal} />
               {!done && replying && !held ? (
                 <GoalReplyLine
