@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,6 +7,8 @@ import { RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from './run.ts';
 import type { WorkflowDef } from './types.ts';
+// After run.ts: paths.ts first would load the workflow graph before its schemas exist.
+import { heavySlotsDir } from '../workspace/heavy-slots.ts';
 
 /**
  * Machine-wide caps (spec 2026-12-04-machine-resource-caps): live task worktrees and heavy runs
@@ -127,5 +129,18 @@ describe('machine-wide worktree and heavy-run caps', () => {
     // Both tasks run, one check at a time; the waiter's reason clears when it gets its slot.
     await waitFor(() => runs().every((run) => run?.status === 'done'), 'both checks to finish', 20_000);
     expect(runs().map((run) => run?.queueWaitReason)).toEqual([undefined, undefined]);
+  }, 30_000);
+
+  it('a check step marks its slot inheritable by its own child only (#2657 nit 4)', async () => {
+    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 4, maxActiveWorktrees: 8, maxHeavyRuns: 1 } });
+    const out = mkdtempSync(join(tmpdir(), 'cez-caps-out-'));
+    roots.push(out);
+    const PEEK: WorkflowDef = { name: 'peek', source: 'built-in', steps: [{ id: 'peek', command: `echo $$ > '${out}/pid'; cat '${heavySlotsDir()}/slot-0.lock' > '${out}/lock'` }] };
+    const { store, manager } = project(semaphore);
+    const run = manager.startRun(PEEK, { task: 'peek' });
+    await waitFor(() => settled.includes(store.getRun(run.id)?.status ?? ''), 'the check to finish');
+    const lock = JSON.parse(readFileSync(join(out, 'lock'), 'utf8')) as { pid: number; inheritRoot?: number };
+    expect(lock.pid).toBe(process.pid);
+    expect(lock.inheritRoot).toBe(Number(readFileSync(join(out, 'pid'), 'utf8').trim()));
   }, 30_000);
 });

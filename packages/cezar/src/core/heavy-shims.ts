@@ -336,7 +336,8 @@ export async function runHeavyCommand(argv: string[], deps: HeavyCommandDeps = {
       // A script that scrubbed the marker still runs under its ancestor's slot: never wait on it.
       const holders = inheritableHolderPids(limit, deps.slot?.dir);
       const ancestors = holders.length > 0 ? (deps.ancestors ?? ancestorPids)() : undefined;
-      if (!ancestors || !holders.some((pid) => ancestors.has(pid))) {
+      // Self too: `bash -lc 'env -i npm test'` execs down to this entry under the check child's own pid.
+      if (!ancestors || !holders.some((pid) => pid === process.pid || ancestors.has(pid))) {
         const maxWaitMs = deps.slot?.maxWaitMs ?? (tool ? SHIM_MAX_WAIT_MS : undefined);
         const slot = await acquireHeavySlot({
           ...deps.slot,

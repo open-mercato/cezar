@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { acquireHeavySlot } from '../workspace/heavy-slots.ts';
 import { HEAVY_LIMIT_DEFAULT, HEAVY_SHIM_TOOLS, SHIM_MARKER, SHIM_MAX_WAIT_MS, ancestorPids, configuredHeavyLimit, ensureHeavyShims, heavyShimEnv, pruneEnvFiles, runHeavyCommand } from './heavy-shims.ts';
 
 let root: string;
@@ -247,6 +248,49 @@ describe('runHeavyCommand (`cez heavy`)', () => {
     });
     expect(code).toBe(0);
     expect(lines[0]).toMatch(/^cezar: waiting for a heavy-run slot/);
+  });
+
+  it('a command under a check step\'s child with a fully scrubbed env passes through; an agent still waits (#2657 nit 4)', async () => {
+    const check = await acquireHeavySlot({ dir: slots, limit: 1, label: 'run check' });
+    const child = rawSpawn('/bin/sh', ['-c', 'sleep 5'], { stdio: 'ignore' });
+    try {
+      check.markInheritable(child.pid!);
+      await new Promise((r) => setTimeout(r, 50));
+      const lines: string[] = [];
+      const started = Date.now();
+      // A grandchild of the check child: its real ancestry, with no marker env at all.
+      expect(await runHeavyCommand(['--tool', 'npm', '--', ...node('process.exit(0)')], {
+        env: { PATH: process.env.PATH }, limit: 1, slot: { dir: slots, pollMs: 10, maxWaitMs: 5_000 }, stderr: (l) => lines.push(l),
+        ancestors: () => new Set([4242, ...ancestorPids(child.pid)]),
+      })).toBe(0);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(lines).toEqual([]);
+      // An agent descends from the server (the holder), not from the check child: it waits.
+      const agent: string[] = [];
+      expect(await runHeavyCommand(['--tool', 'npm', '--', ...node('process.exit(0)')], {
+        env: { PATH: process.env.PATH }, limit: 1, slot: { dir: slots, pollMs: 10, maxWaitMs: 50 }, stderr: (l) => agent.push(l),
+        ancestors: () => ancestorPids(),
+      })).toBe(0);
+      expect(agent[0]).toMatch(/^cezar: waiting for a heavy-run slot/);
+    } finally {
+      child.kill('SIGKILL');
+      check.release();
+    }
+  });
+
+  it('`bash -lc \'env -i npm test\'` execs down to the entry under the check child\'s own pid: that passes too', async () => {
+    const check = await acquireHeavySlot({ dir: slots, limit: 1, label: 'run check' });
+    try {
+      check.markInheritable(process.pid);
+      const started = Date.now();
+      expect(await runHeavyCommand(['--tool', 'npm', '--', ...node('process.exit(0)')], {
+        env: { PATH: process.env.PATH }, limit: 1, slot: { dir: slots, pollMs: 10, maxWaitMs: 5_000 }, stderr: () => undefined,
+        ancestors: () => new Set([4242]),
+      })).toBe(0);
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      check.release();
+    }
   });
 
   it('a shim gives up waiting after SHIM_MAX_WAIT_MS, saying so at once; an explicit `cez heavy` waits longer (finding 6)', async () => {
