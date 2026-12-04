@@ -473,9 +473,9 @@ describe('GoalChecklistSection', () => {
     expect(screen.getByRole('img', { name: mode === 'done' ? 'Done' : 'Awaiting you' })).toBeTruthy()
     if (mode === 'done') {
       expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
-      fireEvent.click(screen.getByRole('button', { name: '2 tasks' }))
-      expect(screen.getByRole('link', { name: 'Change checkout' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
-      expect(screen.getByRole('link', { name: 'Re-review PR #2641 after CI' })).toBeTruthy()
+      // Done rows carry no task fold (item-416b02): the row links its lead task only.
+      expect(screen.queryByRole('button', { name: /\d+ tasks/ })).toBeNull()
+      expect(screen.queryByRole('link', { name: 'Re-review PR #2641 after CI' })).toBeNull()
       return
     }
     fireEvent.click(primary)
