@@ -1,4 +1,4 @@
-import { apiKeyProblemResponseSchema, type ApiKeyConnectionInput, type CreateApiKeyAccountInput } from '@open-mercato/cezar-api-client'
+import { apiKeyProblemResponseSchema, type ApiKeyConnectionInput, type ApiKeyRecheckInput, type CreateApiKeyAccountInput, type SignOutApiKeyAccountResponse } from '@open-mercato/cezar-api-client'
 import type { GithubAssetResponse } from '@open-mercato/cezar-api-client'
 import type { z } from 'zod'
 import type {
@@ -2908,7 +2908,19 @@ export async function connectApiKeyAccount(input: CreateApiKeyAccountInput | { i
   return unwrap(response, '/workspace/agent-profiles/api-key')
 }
 
-export async function signOutApiKeyAccount(id: string): Promise<AgentProfileResponse> {
+export async function recheckApiKeyAccount(id: string, input: ApiKeyRecheckInput) {
+  const response = await cez.api.v1.workspace['agent-profiles'][':id']['api-key'].recheck.$post({
+    param: { id: encodeURIComponent(id) },
+    json: input,
+  })
+  if (response.status === 422) {
+    const problem = apiKeyProblemResponseSchema.safeParse(await response.clone().json().catch(() => undefined))
+    if (problem.success) return problem.data
+  }
+  return unwrap(response, '/workspace/agent-profiles/:id/api-key/recheck')
+}
+
+export async function signOutApiKeyAccount(id: string): Promise<SignOutApiKeyAccountResponse> {
   const response = await cez.api.v1.workspace['agent-profiles'][':id']['api-key'].$delete({ param: { id: encodeURIComponent(id) } })
   return unwrap(response, '/workspace/agent-profiles/:id/api-key')
 }

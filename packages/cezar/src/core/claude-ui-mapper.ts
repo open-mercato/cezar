@@ -40,6 +40,8 @@ import type {
   UiTurnCompletedEvent,
   UiUsageUpdatedEvent,
 } from './ui-events.ts';
+import { stringifyToolPayload } from './agent-runner.ts';
+import type { CredentialPublication } from './secret-redaction.ts';
 import { toolDisplay } from './tool-display.ts';
 
 export interface ClaudeUiMapperState {
@@ -124,17 +126,17 @@ export function claudeTurnStarted(state: ClaudeUiMapperState): ClaudeUiMapping {
 }
 
 /** Fold one parsed stream-json message into v2 events. Never throws. */
-export function mapClaudeMessage(msg: unknown, state: ClaudeUiMapperState): ClaudeUiMapping {
+export function mapClaudeMessage(msg: unknown, state: ClaudeUiMapperState, publication?: CredentialPublication): ClaudeUiMapping {
   if (!isRecord(msg)) return { events: [], state };
   switch (msg.type) {
     case 'system':
       return msg.subtype === 'init' ? mapInit(msg, state) : { events: [], state };
     case 'assistant':
-      return mapAssistant(msg, state);
+      return mapAssistant(msg, state, publication);
     case 'user':
-      return mapToolResults(msg, state);
+      return mapToolResults(msg, state, publication);
     case 'result':
-      return mapResult(msg, state);
+      return mapResult(msg, state, publication);
     case 'stream_event':
       return mapStreamEvent(msg, state);
     default:
@@ -228,7 +230,7 @@ function takeStreamed(
 
 // ---- assistant blocks → message/reasoning/tool items -----------------------
 
-function mapAssistant(msg: Record<string, unknown>, state: ClaudeUiMapperState): ClaudeUiMapping {
+function mapAssistant(msg: Record<string, unknown>, state: ClaudeUiMapperState, publication?: CredentialPublication): ClaudeUiMapping {
   const content = messageContent(msg);
   const parentItemId = str(msg.parent_tool_use_id);
   const events: UiEvent[] = [];
@@ -274,7 +276,7 @@ function mapAssistant(msg: Record<string, unknown>, state: ClaudeUiMapperState):
         events.push({ type: 'item.started', item }, { type: 'item.completed', item });
       }
     } else if (raw.type === 'tool_use' && typeof raw.id === 'string' && typeof raw.name === 'string') {
-      const display = toolDisplay(raw.name, raw.input);
+      const display = publication?.displayTool(raw.name, raw.input) ?? toolDisplay(raw.name, raw.input);
       const item: UiToolItem = {
         kind: 'tool',
         id: raw.id,
@@ -492,7 +494,11 @@ function planEntries(input: unknown): PlanEntry[] | undefined {
 
 // ---- user tool_result blocks → item.completed (+ image events) -------------
 
-function mapToolResults(msg: Record<string, unknown>, state: ClaudeUiMapperState): ClaudeUiMapping {
+function mapToolResults(
+  msg: Record<string, unknown>,
+  state: ClaudeUiMapperState,
+  publication?: CredentialPublication,
+): ClaudeUiMapping {
   const content = messageContent(msg);
   const parentItemId = str(msg.parent_tool_use_id);
   const events: UiEvent[] = [];
@@ -509,7 +515,7 @@ function mapToolResults(msg: Record<string, unknown>, state: ClaudeUiMapperState
       ? { ...open }
       : { kind: 'tool', id: raw.tool_use_id, name: 'unknown', toolKind: 'other', title: 'Tool', status: 'running' };
     if (!open && parentItemId !== undefined) item.parentItemId = parentItemId;
-    const text = stringifyToolResultContent(raw.content);
+    const text = stringifyToolResultContent(raw.content, publication);
     if (raw.is_error === true) {
       item.status = 'failed';
       item.error = text;
@@ -531,7 +537,7 @@ function mapToolResults(msg: Record<string, unknown>, state: ClaudeUiMapperState
       next.delete(raw.tool_use_id);
       pendingTaskCreates = next;
       if (raw.is_error !== true) {
-        const landed = applyTaskCreateResult(parked, text, tasks);
+        const landed = applyTaskCreateResult(parked, stringifyToolResultContent(raw.content), tasks);
         if (landed) {
           tasks = landed;
           events.push({ type: 'plan.updated', entries: [...tasks.values()] });
@@ -544,7 +550,7 @@ function mapToolResults(msg: Record<string, unknown>, state: ClaudeUiMapperState
       open.parentItemId === undefined &&
       raw.is_error !== true
     ) {
-      const resynced = applyTaskListResult(text, tasks);
+      const resynced = applyTaskListResult(stringifyToolResultContent(raw.content), tasks);
       if (resynced && !samePlan(resynced, tasks)) {
         tasks = resynced;
         events.push({ type: 'plan.updated', entries: [...tasks.values()] });
@@ -579,7 +585,7 @@ function samePlan(a: ReadonlyMap<string, PlanEntry>, b: ReadonlyMap<string, Plan
 
 // ---- result → declined tools + turn.completed + usage.updated --------------
 
-function mapResult(msg: Record<string, unknown>, state: ClaudeUiMapperState): ClaudeUiMapping {
+function mapResult(msg: Record<string, unknown>, state: ClaudeUiMapperState, publication?: CredentialPublication): ClaudeUiMapping {
   const events: UiEvent[] = [];
   let itemSeq = state.itemSeq;
   let turnSeq = state.turnSeq;
@@ -596,7 +602,7 @@ function mapResult(msg: Record<string, unknown>, state: ClaudeUiMapperState): Cl
         openTools ??= new Map(state.openTools);
         openTools.delete(id);
       } else {
-        const display = toolDisplay(raw.tool_name, raw.tool_input);
+        const display = publication?.displayTool(raw.tool_name, raw.tool_input) ?? toolDisplay(raw.tool_name, raw.tool_input);
         item = {
           kind: 'tool',
           id,
@@ -729,27 +735,21 @@ function rawTokenUsage(usage: unknown): TokenUsage | undefined {
 
 /** Flatten a `tool_result.content` (string or block array) to display text.
  *  Image blocks become a placeholder — they ride as their own events. */
-export function stringifyToolResultContent(content: unknown): string {
-  if (typeof content === 'string') return content;
+export function stringifyToolResultContent(content: unknown, publication?: CredentialPublication): string {
+  const format = (text: string): string => publication?.redactText(text) ?? text;
+  if (typeof content === 'string') return format(content);
   if (Array.isArray(content)) {
-    return content
+    const text = content
       .map((c) => {
         const b = c as { type?: string; text?: string };
         if (b.type === 'text' && typeof b.text === 'string') return b.text;
         if (b.type === 'image') return '[screenshot]'; // emitted as its own image event
-        try {
-          return JSON.stringify(b);
-        } catch {
-          return String(b);
-        }
+        return stringifyToolPayload(b, publication);
       })
       .join('\n');
+    return format(text);
   }
-  try {
-    return JSON.stringify(content);
-  } catch {
-    return String(content);
-  }
+  return stringifyToolPayload(content, publication);
 }
 
 /** base64 image blocks inside a tool_result's content, if any. */

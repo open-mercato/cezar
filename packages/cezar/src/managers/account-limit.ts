@@ -2,7 +2,7 @@
 import type { ApiKeyAccountState } from '@open-mercato/cezar-contract';
 import type { RunnerId } from '../core/agent-runner.ts';
 import { DEFAULT_AGENT_ACCOUNT_ID, loadAgentAccounts } from '../workspace/agent-accounts.ts';
-import { apiKeyAccountInfo } from '../workspace/agent-api-keys.ts';
+import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { selectProfile } from '../workspace/agent-profiles.ts';
 import type { AccountHolds } from '../workspace/semaphore.ts';
 import { runAccountKey } from '../workflows/run.ts';
@@ -32,6 +32,6 @@ export async function managerAccountLimit(
     account,
     label: named?.label || (account === DEFAULT_AGENT_ACCOUNT_ID ? 'default account' : account),
     ...(until !== undefined && until > Date.now() ? { until } : {}),
-    ...(named?.apiKeyAccount ? { endpointState: (await apiKeyAccountInfo(named)).state } : {}),
+    ...(named?.apiKeyAccount ? { endpointState: await apiKeyAccountState(named) } : {}),
   };
 }

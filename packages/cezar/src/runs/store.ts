@@ -23,8 +23,9 @@ import {
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { StreamRedaction } from './stream-redaction.ts';
+import { readHandoff } from '../handoff.ts';
 import { renameSyncWithRetry } from '../fs-rename.ts';
-import { collectSecretValues, redactDeep, redactSecrets } from '../core/secret-redaction.ts';
+import { collectSecretValues, CredentialPublication } from '../core/secret-redaction.ts';
 import type { AgentUsageStatus } from '../core/agent-runner.ts';
 // Sibling module, files only — a draft belongs to a run and is deleted with it (#939).
 import { sweepOrphanTaskFiles } from './task-files.ts';
@@ -41,7 +42,7 @@ import { askClosedEvent } from '../core/ui-events.ts';
 import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
 // `dispatch` object and its wire half are literally the same schema, so they cannot drift.
-import type { RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
+import type { DispatchReport, RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
 import { RUN_TAGS_MAX, runTagSchema } from '@open-mercato/cezar-contract';
 import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
@@ -121,6 +122,8 @@ const stepStateSchema = z.object({
   error: z.string().optional(),
   /** Latest backend-owned session id, used for same-backend Continue. */
   sessionId: z.string().optional(),
+  /** Safe alias persisted so the wire stays safe after the publication context is released. */
+  publicSessionId: z.string().optional(),
   /** Backend that owns `sessionId`. Optional so pre-affinity runs.json files still parse;
    *  `storedRunnerSchema` so a legacy `claude-cli` folds to `claude` instead of failing (#547). */
   backend: storedRunnerSchema.optional(),
@@ -132,6 +135,8 @@ const stepStateSchema = z.object({
    *  a PAIR. Without it, changing the project's account would silently make Continue resume
    *  against the wrong account's session store. Absent = the discovered default. */
   profileId: z.string().optional(),
+  /** A queued Continue that dropped the old session when the selected account was replaced. */
+  startNewSession: z.literal(true).optional().catch(undefined),
   /** A Continue opened with `freshContext` (#2513): a restart while it is queued must not resume. */
   freshContext: z.literal(true).optional().catch(undefined),
   /** A queued fresh Continue's instruction, so a restart opens it with that text; cleared on open
@@ -244,6 +249,11 @@ export const runRecordSchema = z.object({
    *  own selection — an override for Claude says nothing about which Codex account a mixed
    *  workflow's codex step should use. Absent = follow the project. */
   agentProfile: z.string().optional(),
+  /** Creation timestamp of the explicitly selected or admitted registry account. */
+  agentProfileAddedAt: z.string().optional(),
+  agentProfileIncarnation: z.uuid().optional(),
+  /** Older startup fallback records only bound the account ID. */
+  requireAgentProfile: z.literal(true).optional().catch(undefined),
   /** Task tags, id plus a display snapshot (spec 2026-11-23-task-tags). `.catch` so a hand-edited
    *  value drops only the tags, never the run. Omitted, never `[]`, when the run has none. */
   tags: z.array(runTagSchema).max(RUN_TAGS_MAX).optional().catch(undefined),
@@ -255,6 +265,7 @@ export const runRecordSchema = z.object({
     managerId: z.string().optional().catch(undefined),
     /** Placed by the manager's roles, not an explicit account (spec 2026-11-25-manager-task-routing). */
     routed: z.boolean().optional().catch(undefined),
+    modelExplicit: z.boolean().optional().catch(undefined),
   }).optional().catch(undefined),
   /** Echo of the extra system prompt this run actually used (R2): the
    *  `POST /api/runs` override, or the `config.json` default it fell back to.
@@ -616,6 +627,19 @@ export const runRecordSchema = z.object({
 export type StepState = z.infer<typeof stepStateSchema>;
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>;
 export type RunRecord = z.infer<typeof runRecordSchema>;
+
+type PublicStepState = Omit<RunRecord['steps'][number], 'publicSessionId'> & { sessionIdProjected?: true };
+
+/** Raw provider handles are for Continue and disk recovery; views only get their public projection. */
+export function publicRunRecord(run: RunRecord): Omit<RunRecord, 'steps'> & { steps: PublicStepState[] } {
+  if (!run.steps?.some((step) => step.publicSessionId !== undefined)) return run;
+  return {
+    ...run,
+    steps: run.steps.map(({ publicSessionId, ...step }) => publicSessionId === undefined
+      ? step
+      : { ...step, sessionId: publicSessionId, sessionIdProjected: true }),
+  };
+}
 
 /** One persisted event line; `type` mirrors AgentEvent plus engine lifecycle. */
 export interface RunEvent {
@@ -1551,6 +1575,8 @@ export class RunStore extends EventEmitter {
     runner?: RunnerId;
     /** Composer's per-task agent account (spec 2026-07-29-agent-profiles). */
     agentProfile?: string;
+    agentProfileAddedAt?: string;
+    agentProfileIncarnation?: string;
     /** Resolved task tags (spec 2026-11-23-task-tags); empty or absent stores nothing. */
     tags?: RunRecord['tags'];
     fallbackPolicy?: RunRecord['fallbackPolicy'];
@@ -1576,6 +1602,8 @@ export class RunStore extends EventEmitter {
       reasoningEffort: input.reasoningEffort,
       runner: input.runner,
       agentProfile: input.agentProfile,
+      ...(input.agentProfileAddedAt !== undefined ? { agentProfileAddedAt: input.agentProfileAddedAt } : {}),
+      ...(input.agentProfileIncarnation !== undefined ? { agentProfileIncarnation: input.agentProfileIncarnation } : {}),
       ...(input.tags && input.tags.length > 0 ? { tags: input.tags.map((tag) => ({ ...tag })) } : {}),
       fallbackPolicy: input.fallbackPolicy,
       generateFollowups: input.generateFollowups,
@@ -1697,9 +1725,8 @@ export class RunStore extends EventEmitter {
    * events left a hole: `titleSummary` is derived from the RAW first agent turn
    * and `error` from raw process output, so a token the agent echoed was
    * `[REDACTED]` in the NDJSON yet verbatim in `runs.json` — the file the "no
-   * secrets in state files" rule names explicitly. These three are the only
-   * patch fields carrying agent/process text; the rest are ids, enums, counters
-   * and URLs, and running the scrubber over them would only risk mangling them.
+   * secrets in state files" rule names explicitly. Protect the text fields
+   * without changing the IDs and protocol values needed to continue the run.
    *
    * `StepState.error` is the step-level counterpart and is scrubbed the same
    * way in `updateStep` — `run.ts` feeds the SAME `err.message` string to both
@@ -1711,7 +1738,7 @@ export class RunStore extends EventEmitter {
     patch: Partial<Omit<RunRecord, 'id' | 'steps'>>,
     runId: string,
   ): Partial<Omit<RunRecord, 'id' | 'steps'>> {
-    if (process.env.CEZ_REDACT_SECRETS === '0') return patch;
+    if (!this.publicationForRun(runId)) return patch;
     const out = { ...patch };
     for (const field of ['title', 'titleSummary', 'error'] as const) {
       const value = out[field];
@@ -1721,7 +1748,40 @@ export class RunStore extends EventEmitter {
     const input = out.agentSwitch?.continuationInput;
     if (input) out.agentSwitch = { ...out.agentSwitch!, continuationInput: { ...input, prompt: this.redactText(input.prompt, runId) } };
     if (out.attentionRequest) out.attentionRequest = { ...out.attentionRequest, questions: out.attentionRequest.questions.map(q => ({ ...q, question: this.redactText(q.question, runId), ...(q.options ? { options: q.options.map(o => ({ ...o, label: this.redactText(o.label, runId), ...(o.description ? { description: this.redactText(o.description, runId) } : {}) })) } : {}) })) };
+    if (out.dispatch) {
+      const { report, pendingReports, pendingAsk } = out.dispatch;
+      out.dispatch = {
+        ...out.dispatch,
+        ...(report ? { report: this.redactDispatchReport(runId, report) } : {}),
+        ...(pendingReports ? {
+          pendingReports: pendingReports.map((entry) => ({
+            ...entry, title: this.redactText(entry.title, runId),
+            report: this.redactDispatchReport(runId, entry.report),
+          })),
+        } : {}),
+        ...(pendingAsk ? {
+          pendingAsk: { ...pendingAsk, questions: pendingAsk.questions.map((text) => this.redactText(text, runId).slice(0, 400)) },
+        } : {}),
+      };
+    }
     return out;
+  }
+
+  /** Keep structured report fields valid after replacing text with a redaction marker. */
+  redactDispatchReport(runId: string, report: DispatchReport): DispatchReport {
+    const text = (value: string, limit: number) => this.redactText(value, runId).slice(0, limit);
+    const list = (values: string[]) => values.map((value) => text(value, 400));
+    return {
+      ...report,
+      result: text(report.result, 4000),
+      evidence: list(report.evidence),
+      errors: list(report.errors),
+      side_effects: list(report.side_effects),
+      suggestions: list(report.suggestions),
+      ...(report.recommended_next_action !== undefined
+        ? { recommended_next_action: text(report.recommended_next_action, 1000) }
+        : {}),
+    };
   }
 
   /**
@@ -1732,7 +1792,7 @@ export class RunStore extends EventEmitter {
    * The remaining fields are ids, enums, counters and timestamps.
    */
   private redactStepPatch(patch: Partial<Omit<StepState, 'id'>>, runId: string): Partial<Omit<StepState, 'id'>> {
-    if (process.env.CEZ_REDACT_SECRETS === '0') return patch;
+    if (!this.publicationForRun(runId)) return patch;
     return {
       ...patch,
       ...(typeof patch.error === 'string' ? { error: this.redactText(patch.error, runId) } : {}),
@@ -1741,7 +1801,7 @@ export class RunStore extends EventEmitter {
   }
 
   /** Append a step to an existing run (used by "Continue" — spec 003). */
-  addStep(runId: string, step: Pick<StepState, 'id' | 'name' | 'kind'> & Partial<Pick<StepState, 'model' | 'freshContext'>>): void {
+  addStep(runId: string, step: Pick<StepState, 'id' | 'name' | 'kind'> & Partial<Pick<StepState, 'model' | 'startNewSession' | 'freshContext'>>): void {
     const run = this.runs.get(runId);
     if (!run || run.steps.some((s) => s.id === step.id)) return;
     run.steps.push({ ...step, status: 'pending', iterations: 0, tokensUsed: 0 });
@@ -1766,6 +1826,13 @@ export class RunStore extends EventEmitter {
     const run = this.runs.get(runId);
     const step = run?.steps.find((s) => s.id === stepId);
     if (!run || !step) return;
+    if ('sessionId' in patch && step.sessionId !== patch.sessionId) {
+      const { sessionId } = patch;
+      const alias = sessionId === undefined ? undefined :
+        run.steps.find((candidate) => candidate.sessionId === sessionId)?.publicSessionId
+          ?? this.publicationForRun(runId)?.publicReference(sessionId);
+      step.publicSessionId = alias === sessionId ? undefined : alias;
+    }
     Object.assign(step, this.redactStepPatch(patch, runId));
     run.tokensUsed = run.steps.reduce((sum, s) => sum + s.tokensUsed, 0);
     const startedAgentSteps = run.steps.filter((candidate) => candidate.kind === 'agent' && candidate.iterations > 0);
@@ -2333,59 +2400,84 @@ export class RunStore extends EventEmitter {
   private readonly streamRedaction = new StreamRedaction();
 
   private drainStreamRedaction(runId: string, event: { type: string; stepId?: string; [key: string]: unknown }): void {
+    const publication = this.publicationForRun(runId);
+    if (!publication) return;
     for (const tail of this.streamRedaction.drain(runId, event)) {
       // Bypass transform: a terminal proper prefix must be released, not held again.
-      const safe = process.env.CEZ_REDACT_SECRETS === '0' ? tail : redactDeep(tail, this.secretsForRun(runId));
+      const safe = publication.redactEvent(tail);
       const full = { ...safe, seq: this.nextSeq(runId), ts: new Date().toISOString() };
       this.emit('event', { runId, event: full });
     }
   }
 
-  /** Lazily-collected concrete secret values from the host env (#427). */
-  private secretValues: readonly string[] | null = null;
+  private hostPublication: CredentialPublication | undefined;
 
   /**
    * Scrub known credential values / token shapes from an event before it is
    * persisted or fanned out. On by default; `CEZ_REDACT_SECRETS=0` opts out.
    */
   private redact(event: RunEvent, runId: string): RunEvent {
-    if (process.env.CEZ_REDACT_SECRETS === '0') return event;
-    const secrets = this.secretsForRun(runId);
-    return redactDeep(this.streamRedaction.transform(runId, event, secrets), secrets) as RunEvent;
+    const publication = this.publicationForRun(runId);
+    return publication ? publication.redactEvent(this.streamRedaction.transform(runId, event, publication)) : event;
   }
 
   /** Best-effort scrub of one free-text string bound for `runs.json`. Honors
    *  the `CEZ_REDACT_SECRETS=0` opt-out itself so every caller inherits it. */
   private redactText(text: string, runId?: string): string {
-    if (process.env.CEZ_REDACT_SECRETS === '0') return text;
-    return redactSecrets(text, this.secretsForRun(runId));
+    return this.publicationForRun(runId)?.redactText(text) ?? text;
   }
 
   /** Capture safe text before asynchronous derived work can outlive this run's registry. */
   redactRunText(runId: string, text: string): string { return this.redactText(text, runId); }
 
-  private readonly runSecrets = new Map<string, readonly string[]>();
+  readPublishedHandoff(runId: string): string {
+    const publication = this.publicationForRun(runId);
+    return readHandoff(this.dataDir, runId, publication && ((text) => publication.redactText(text)));
+  }
+
+  private readonly runPublications = new Map<string, CredentialPublication>();
 
   /** Memory only: register before spawn; retain through the final event drain. */
   registerRunSecrets(runId: string, values: readonly string[]): void {
-    if (values.length === 0) return;
-    this.runSecrets.set(runId, [...new Set([...(this.runSecrets.get(runId) ?? []), ...values.filter(Boolean)])]
-      .sort((a, b) => b.length - a.length));
+    if (values.length > 0) this.managedPublicationForRun(runId).registerAmbient(values);
+  }
+
+  registerManagedRunSecret(runId: string, key: string): void {
+    const publication = this.managedPublicationForRun(runId);
+    publication.register([key]);
+    const run = this.runs.get(runId);
+    if (!run) return;
+    let updated = false;
+    for (const step of run.steps) {
+      if (!step.sessionId || step.publicSessionId) continue;
+      const alias = publication.publicReference(step.sessionId);
+      if (alias !== step.sessionId) {
+        step.publicSessionId = alias;
+        updated = true;
+      }
+    }
+    if (updated) this.touch(run);
+  }
+
+  /** Shared with the runner. Managed credentials stay protected when ambient scrubbing is off. */
+  managedPublicationForRun(runId: string): CredentialPublication {
+    let publication = this.runPublications.get(runId);
+    if (!publication) {
+      publication = new CredentialPublication(collectSecretValues(), () => process.env.CEZ_REDACT_SECRETS !== '0');
+      this.runPublications.set(runId, publication);
+    }
+    return publication;
   }
 
   clearRunSecrets(runId: string): void {
-    this.runSecrets.delete(runId);
+    this.runPublications.delete(runId);
     this.streamRedaction.clear(runId);
   }
 
-  private secretsForRun(runId?: string): readonly string[] {
-    return [...this.hostSecrets(), ...(runId ? this.runSecrets.get(runId) ?? [] : [])]
-      .sort((a, b) => b.length - a.length);
-  }
-
-  private hostSecrets(): readonly string[] {
-    if (this.secretValues === null) this.secretValues = collectSecretValues();
-    return this.secretValues;
+  publicationForRun(runId?: string): CredentialPublication | undefined {
+    const run = runId === undefined ? undefined : this.runPublications.get(runId);
+    if (process.env.CEZ_REDACT_SECRETS === '0') return run?.hasManagedCredentials ? run : undefined;
+    return run ?? (this.hostPublication ??= new CredentialPublication(collectSecretValues()));
   }
 
   readEvents(runId: string): RunEvent[] {

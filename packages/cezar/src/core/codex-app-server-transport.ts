@@ -1,5 +1,6 @@
-import { codexEndpointConfig, ENDPOINT_URL } from './api-key-endpoint.ts';
-import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { CODEX_ENDPOINT_PROVIDER, codexEndpointConfig, ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
+import { spawnProvider } from './process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { installHintCommand } from './agent-install.ts';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,12 +48,21 @@ export function spawnCodexAppServer(
   try {
     const env = isolatedEnv ?? buildCodexAppServerEnv(extraEnv);
     const endpoint = extraEnv?.[ENDPOINT_URL];
-    const provider = endpoint && !isolatedEnv ? [
-      '-c', 'model_provider="cezar-endpoint"',
-      ...Object.entries(codexEndpointConfig(endpoint)).flatMap(([name, value]) => ['-c', `model_providers.cezar-endpoint.${name}=${JSON.stringify(value)}`]),
+    const key = endpoint ? extraEnv?.[ENDPOINT_KEY] : undefined;
+    // Codex reloads config for threads. Launch overrides keep the shared restricted
+    // home's provider definition pinned to the same snapshot as this child's key.
+    const provider = endpoint ? [
+      '-c', `model_provider=${JSON.stringify(CODEX_ENDPOINT_PROVIDER)}`,
+      ...Object.entries(codexEndpointConfig(endpoint)).flatMap(([name, value]) => ['-c', `model_providers.${CODEX_ENDPOINT_PROVIDER}.${name}=${JSON.stringify(value)}`]),
     ] : [];
-    const [file, argv] = disclaimedCommand(bin, [...provider, 'app-server', ...(isolatedEnv ? ['--strict-config'] : [])], env);
-    return nodeSpawn(file, argv, { cwd, env });
+    // Login-shell snapshots can inherit the app-server environment before thread shell
+    // exclusions apply. Restricted launches already gate snapshots through preflight.
+    const snapshotPolicy = key && !isolatedEnv
+      ? ['-c', 'features.shell_snapshot=false', '-c', 'features.shell_snapshot_v2=false']
+      : [];
+    const args = [...provider, ...snapshotPolicy, 'app-server', ...(isolatedEnv ? ['--strict-config'] : [])];
+    const [file, argv] = disclaimedCommand(bin, args, env, { managedProvider: Boolean(key) });
+    return spawnProvider(file, argv, { cwd, env }, key ? { provider: 'codex', key } : undefined);
   } catch (error) {
     throw codexSpawnError(error, bin);
   }
