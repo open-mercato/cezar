@@ -23,7 +23,7 @@ import { ensureDataGitignore } from './data-gitignore.ts';
 import { pruneOrphans } from './git-worktree.ts';
 import { getRepoInfo } from './server/git.ts';
 import { loadConfig } from './config.ts';
-import { enforceWorktreeRetention } from './runs/retention.ts';
+import { enforceWorktreeRetention, markWorktreesNeverIndex } from './runs/retention.ts';
 import { armRepoHandle } from './runs/arm-repo-handle.ts';
 import { isIdleParked, RunStore } from './runs/store.ts';
 import { RunManager } from './workflows/run.ts';
@@ -784,6 +784,11 @@ async function reconcileWorktrees(repoRoot: string, store: RunStore, manager: Ru
     .catch(() => [] as string[]);
   // Archived-task deletion may ask `gh` per task: queued off the boot path, with the rest of a pass.
   manager.scheduleRetention();
+  // Other registered projects are swept once their context is built; their existing trees leave
+  // Spotlight now (no run records needed for that).
+  for (const project of await listProjects().catch(() => [])) {
+    if (project.status === 'ok' && project.root !== repoRoot) await markWorktreesNeverIndex(project.root).catch(() => []);
+  }
   if (reclaimed.length > 0) {
     console.log(`  reclaimed ${reclaimed.length} old worktree(s), branch kept: ${reclaimed.map((id) => id.slice(0, 8)).join(', ')}`);
   }

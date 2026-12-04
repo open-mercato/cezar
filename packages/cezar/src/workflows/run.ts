@@ -168,7 +168,7 @@ import {
   withPendingReport,
 } from '../dispatch/engine.ts';
 import { enforceArchivedTaskRetention } from '../runs/archived-cleanup.ts';
-import { enforceWorktreeRetention, isReclaimable, reclaimSelectedWorktrees, rematerializeReclaimedWorktree, restoreReclaimedForPublish } from '../runs/retention.ts';
+import { isReclaimable, sweepWorktreeBacklog, reclaimSelectedWorktrees, rematerializeReclaimedWorktree, restoreReclaimedForPublish } from '../runs/retention.ts';
 import {
   AgentTempDirError,
   agentTmpEnv,
@@ -1022,8 +1022,10 @@ export const AUTO_RESUME_MISSED_WINDOW_MS = 24 * 60 * 60_000;
  * in-memory checks), unref'd, and it only ever acts when idling has no justification left.
  */
 export const QUEUE_WATCHDOG_MS = 60_000;
-/** How often age retention re-checks idle worktrees. */
-const RETENTION_SWEEP_MS = 60 * 60_000;
+/** How often the worktree sweep (orphans, retention, Spotlight markers, slimming) runs. Cheap. */
+const RETENTION_SWEEP_MS = 15 * 60_000;
+/** Archived-task deletion may ask `gh`: at most hourly, whatever the sweep cadence. */
+const ARCHIVED_RETENTION_MS = 60 * 60_000;
 /** Archive stops the task's terminals first; give them a moment to release the tree. */
 export let ARCHIVE_RECLAIM_DELAY_MS = 1_000;
 /** Test seam. */
@@ -2031,7 +2033,7 @@ export class RunManager {
     this.queueWatchdog = setInterval(() => void this.rescueStalledQueue(), QUEUE_WATCHDOG_MS);
     this.queueWatchdog.unref?.();
     // Age retention has no terminal transition to ride: an idle `review` run ages on its own.
-    this.retentionTimer = setInterval(() => this.scheduleRetention(), RETENTION_SWEEP_MS);
+    this.retentionTimer = setInterval(() => this.scheduleRetention(true), RETENTION_SWEEP_MS);
     this.retentionTimer.unref?.();
     // Preserve holds written by older versions before a source task can be deleted.
     for (const run of this.store.listRuns()) {
@@ -5498,9 +5500,12 @@ export class RunManager {
    *  lifecycle. `review`/live runs are excluded by the selector. */
   /** The latest terminal retention pass — tests await it before pinning refs it may sweep. */
   private retentionPass: Promise<void> = Promise.resolve();
+  private archivedRetentionAt = 0;
   private async enforceRetention(): Promise<void> {
     try {
-      await enforceWorktreeRetention(this.repoRoot, this.store, {lifecycle: this.lifecycle, isLive: (id) => this.isActive(id)});
+      await sweepWorktreeBacklog(this.repoRoot, this.store, {lifecycle: this.lifecycle, isLive: (id) => this.isActive(id)});
+      if (Date.now() - this.archivedRetentionAt < ARCHIVED_RETENTION_MS) return;
+      this.archivedRetentionAt = Date.now();
       const archived = await enforceArchivedTaskRetention(this.repoRoot, this.store, {lifecycle: this.lifecycle, isLive: (id) => this.isActive(id)});
       // A deleted pull-request head run's `refs/cezar/pr/<n>` goes with it, as on `DELETE /runs/:id`.
       if (archived.deleted.length > 0) await this.sweepPrHeadRefs();
@@ -5556,7 +5561,9 @@ export class RunManager {
 
   private retentionScheduled = false;
   /** One retention pass on the next tick, however many runs finished in this one (#2003). */
-  scheduleRetention(): void {
+  scheduleRetention(periodic = false): void {
+    // Only the quarter-hourly tick is throttled for the archived pass; any other trigger runs it.
+    if (!periodic) this.archivedRetentionAt = 0;
     if (this.retentionScheduled || this.disposed) return;
     this.retentionScheduled = true;
     setImmediate(() => {
