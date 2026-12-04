@@ -43,6 +43,21 @@ const TONE_TEXT: Record<ReferenceStatusTone, string> = {
   conflict: 'text-conflict',
 }
 
+type ChipReference = { kind: 'PR' | 'Issue'; number?: number; url?: string }
+
+/** Resolve the same destination for a chip and any menu that offers its link. */
+export function useReferenceLink(reference: ChipReference, projectId?: string, lookupStatus = true) {
+  const { number } = reference
+  const entry = useReferenceStatus(reference.kind, lookupStatus ? number : undefined, projectId)
+  // The forge can tell us that a reference was entered as the wrong kind.
+  const kind = entry.kind ?? reference.kind
+  const scopeProjectId = useProjectScope().projectId
+  const repoUrl = useRegisteredRepoUrl(reference.url || !number ? undefined : projectId ?? scopeProjectId ?? undefined)
+  const given = reference.url ?? (repoUrl && number ? `${repoUrl}/${reference.kind === 'PR' ? 'pull' : 'issues'}/${number}` : undefined)
+  const url = kind === reference.kind ? given : retargetReferenceUrl(given, kind)
+  return { entry, kind, url: url && isHttpUrl(url) ? url : undefined }
+}
+
 /** Border + text per status tone (see `REFERENCE_STATUS`). A reference with no status known is
  *  the NEUTRAL chip: nothing has been learned, so nothing is claimed. The accent violet is not here
  *  on purpose — `merged` is GitHub's redder purple, its own token. */
@@ -121,7 +136,7 @@ export function ReferenceChip({
   compact = false,
   statusIcons,
 }: {
-  reference: { kind: 'PR' | 'Issue'; number?: number; url?: string }
+  reference: ChipReference
   taskTitle: string
   /** Absent = nothing known (not fetched, forge unreachable, number not found) — NOT "fine".
    *  Normally left unset: the chip reads its own status from `ReferenceStatusProvider`. */
@@ -156,16 +171,7 @@ export function ReferenceChip({
   // An explicit `status` wins — it is what a test or a one-off caller passes — and otherwise the
   // surface's provider answers. Outside a provider neither exists and this is the chip the cockpit
   // has always painted.
-  const entry = useReferenceStatus(reference.kind, lookupStatus ? number : undefined, projectId)
-  // What the forge says the number IS wins over the caller's guess: `#2104` asked as an issue that
-  // is a pull request paints, links and acts as that pull request, the same as every other #2104.
-  const kind = entry.kind ?? reference.kind
-  // The surface's project when the caller named none (a task page's own chips); router-free on purpose.
-  const scopeProjectId = useProjectScope().projectId
-  // A caller that knows only the project (a `[[pr:project/12]]` marker) still links to GitHub.
-  const repoUrl = useRegisteredRepoUrl(reference.url || !number ? undefined : projectId ?? scopeProjectId ?? undefined)
-  const given = reference.url ?? (repoUrl && number ? `${repoUrl}/${reference.kind === 'PR' ? 'pull' : 'issues'}/${number}` : undefined)
-  const url = kind === reference.kind ? given : retargetReferenceUrl(given, kind)
+  const { entry, kind, url } = useReferenceLink(reference, projectId, lookupStatus)
   const status = explicitStatus ?? entry.status
   // A status this bundle has never heard of resolves to `undefined` here and is then treated
   // exactly like no status at all — the neutral chip, no glyph, no claim in the accessible name.
@@ -208,7 +214,7 @@ export function ReferenceChip({
   )
 
   // href protocol guard (#431): a transcript-scraped non-http URL degrades to inert text.
-  const chip = !url || !isHttpUrl(url) ? (
+  const chip = !url ? (
       <span
         data-slot={kind === 'PR' ? 'pr-chip' : 'issue-chip'}
         // The STATUS stays here even when the conflict has taken the paint: it is still what the
@@ -269,7 +275,7 @@ export function ReferenceChip({
       {/* The URL the native `title` used to carry. Worth keeping: a reference can name a
           DIFFERENT repository than the project on screen (#526), and the host is the only
           thing that says so. */}
-      {url && isHttpUrl(url) ? (
+      {url ? (
         // One line inside the card: a long repository path is cut in the middle, the whole URL in its title.
         <span data-slot="reference-card-url" title={url} className="block overflow-hidden whitespace-nowrap opacity-70">{middleEllipsis(url.replace(/^https?:\/\//, ''), URL_CHARS)}</span>
       ) : null}

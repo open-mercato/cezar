@@ -322,12 +322,12 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
       return next
     })
 
-  const row = (item: WhatsLeftItem, orderControl?: ReactNode) => {
+  const isRunning = (item: WhatsLeftItem) => item.routine?.state === 'working'
+    || checklist.links.get(item.id)!.tasks.some((task) => task.status === 'running' && task.taskState === 'in_progress')
+
+  const row = (item: WhatsLeftItem, orderControl: ReactNode, running: boolean) => {
     const open = expanded.has(item.id)
     const { prs, tasks } = checklist.links.get(item.id)!
-    const running = tasks.length
-      ? tasks.some((task) => task.status === 'running' && task.taskState === 'in_progress')
-      : item.routine?.state === 'working'
     const pr = prs.find((candidate) => {
       const status = checklist.statusOfPr(candidate)
       return status !== undefined && status !== 'merged' && status !== 'closed'
@@ -357,7 +357,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         orderControl={orderControl}
         running={running}
         reordering={touch && reordering}
-        onToggleReordering={touch && orderControl ? () => setReordering((value) => !value) : undefined}
+        onToggleReordering={touch && openItems.length > 1 ? () => setReordering((value) => !value) : undefined}
         detail={detail}
         onStartGap={item.gap && item.removal?.status !== 'pending' ? () => void checklist.startGapTask(item) : undefined}
         startingGap={checklist.startingGapId === item.gapId}
@@ -402,6 +402,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           items={openItems}
           savedOrder={goal.checklistOrder}
           touch={touch}
+          reordering={reordering}
+          isRunning={isRunning}
           className="flex flex-col gap-1"
           renderRow={row}
         />

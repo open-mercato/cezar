@@ -3,10 +3,12 @@ import { Link } from 'react-router'
 
 import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
+import { PRESSABLE_CLASS, useLongPress } from '@/lib/use-long-press'
 import { cn } from '@/lib/utils'
 import type { GoalRoutineItem, TaskState } from '@open-mercato/cezar-api-client'
 
 import { GoalChecklistRemovalControl } from './goal-checklist-removal'
+import { ChecklistGripIcon } from './goal-checklist-order'
 import { GoalTaskListOriginContext } from './goal-panel'
 import type { WhatsLeftItem } from './goal-whats-left'
 
@@ -70,10 +72,12 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const detailId = useId()
   const statusId = useId()
   const status = checklistStatus(item)
-  const workingGrip = Boolean(orderControl && running && !item.done)
-  const statusLabel = workingGrip && status.state === 'waiting_on_you' ? 'Awaiting you · work is running'
-    : workingGrip ? 'Working' : status.label
-  const gripVisibility = workingGrip || reordering
+  const working = Boolean(running && !item.done)
+  const awaitingDuringWork = working && status.state === 'waiting_on_you'
+  const statusLabel = awaitingDuringWork ? 'Awaiting you · work is running' : working ? 'Working' : status.label
+  const routineLabel = item.routine && routineChecklistStatusText(item.routine)
+  const press = useLongPress({ onLongPress: () => onToggleReordering?.(), onClick: onExpand, touchOnly: true, haptic: true })
+  const gripVisibility = working || reordering
     ? '[--checklist-grip-opacity:1] [--checklist-grip-events:auto]'
     : [
       '[--checklist-grip-opacity:0] [--checklist-grip-events:none]',
@@ -83,9 +87,9 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
       'has-[[data-slot=goal-checklist-order-handle]:focus-visible]:[--checklist-grip-events:auto]',
     ]
   return (
-    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} data-checklist-working={workingGrip || undefined} className={cn(
+    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} data-checklist-working={working || undefined} className={cn(
       'group/checklist-row rounded-lg transition-colors duration-500 motion-reduce:transition-none [--checklist-title-indent:calc(var(--checklist-status-size)+--spacing(1.5))]',
-      orderControl
+      orderControl || onToggleReordering
         ? '[--checklist-status-size:30px] max-md:[--checklist-status-size:--spacing(9)] pointer-coarse:[--checklist-status-size:--spacing(9)]'
         : '[--checklist-status-size:--spacing(6)]',
       orderControl && gripVisibility,
@@ -95,11 +99,16 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
           <span data-slot="checklist-item-status" className="relative z-10 flex size-(--checklist-status-size) shrink-0 items-center justify-center">
             {orderControl}
-            {workingGrip ? null : (
+            {working && !orderControl ? (
+              <span role="img" aria-label="Working" title="Work is running" data-slot="goal-checklist-working-indicator" className="text-violet">
+                <ChecklistGripIcon />
+              </span>
+            ) : null}
+            {!working ? (
               <span className={orderControl ? 'pointer-events-none absolute grid place-items-center opacity-[calc(1_-_var(--checklist-grip-opacity))]' : 'flex'}>
                 <TaskStateDot state={status.state} label={status.label} className="size-3 animate-none" />
               </span>
-            )}
+            ) : null}
             <span id={statusId} hidden>{statusLabel}</span>
           </span>
           <button
@@ -108,10 +117,11 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             aria-controls={expanded ? detailId : undefined}
             aria-describedby={statusId}
             data-slot="checklist-item-expand"
-            onClick={onExpand}
+            {...(onToggleReordering ? press : { onClick: onExpand })}
             title={item.title}
             className={cn(
               'min-w-0 flex-1 text-left text-ui leading-5 text-foreground outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
+              onToggleReordering && PRESSABLE_CLASS,
               item.done && 'text-muted-foreground line-through',
             )}
           >
@@ -121,9 +131,10 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
           </div>
         </div>
-        {item.routine ? (
-          <div className="relative z-10 ml-(--checklist-title-indent) flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot="goal-routine-item-state">
-            <span>{routineChecklistStatusText(item.routine)}</span>
+        {routineLabel || awaitingDuringWork ? (
+          <div className="relative z-10 ml-(--checklist-title-indent) flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot={routineLabel ? 'goal-routine-item-state' : 'checklist-item-attention'}>
+            {awaitingDuringWork ? <span className="font-medium text-pending-strong">Awaiting you</span> : null}
+            {routineLabel && (!awaitingDuringWork || routineLabel !== status.label) ? <span>{routineLabel}</span> : null}
             {item.decisionHref ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
           </div>
         ) : null}

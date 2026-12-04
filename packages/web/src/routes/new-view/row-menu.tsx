@@ -30,9 +30,9 @@ type PressProps = Pick<LongPressHandlers, 'onPointerDown' | 'onPointerMove' | 'o
  * (450 ms, cancelled by an 8 px move or a scroll) or a right-click opens it; a plain tap still
  * reaches the row's link, and the click a hold leaves behind never does.
  */
-export function useRowMenu(): { open: boolean; setOpen: (open: boolean) => void; press: PressProps } {
+export function useRowMenu({ nativeLinkMenu = false } = {}): { open: boolean; setOpen: (open: boolean) => void; press: PressProps } {
   const [open, setOpen] = useState(false)
-  const handlers = useLongPress({ onLongPress: () => setOpen(true), touchOnly: true, haptic: true })
+  const handlers = useLongPress({ onLongPress: () => setOpen(true), touchOnly: true, haptic: true, nativeLinkMenu })
   const { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture } = handlers
   const press = useMemo(
     () => ({ onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture, className: PRESSABLE_CLASS }),

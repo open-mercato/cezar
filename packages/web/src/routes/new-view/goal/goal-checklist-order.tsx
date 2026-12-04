@@ -47,15 +47,21 @@ export function useGoalChecklistOrder<T extends OpenRow>(
   return { items, ids, move, pending: write.isPending, announcement, error: write.error }
 }
 
+export function ChecklistGripIcon() {
+  return <GripVerticalIcon aria-hidden="true" className="size-4 [--animate-pulse:pulse_3s_ease-in-out_infinite] motion-safe:group-data-[checklist-working]/checklist-row:animate-pulse" />
+}
+
 /** The open list puts the reorder control in the row's status slot. */
-export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, items, savedOrder, className, touch = false, renderRow }: {
+export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, items, savedOrder, className, touch = false, reordering = false, isRunning, renderRow }: {
   managerId: string
   goalId: string
   items: readonly T[]
   savedOrder?: readonly string[] | undefined
   className?: string | undefined
   touch?: boolean
-  renderRow: (item: T, control?: ReactNode) => ReactNode
+  reordering?: boolean
+  isRunning: (item: T) => boolean
+  renderRow: (item: T, control: ReactNode, running: boolean) => ReactNode
 }) {
   const order = useGoalChecklistOrder(managerId, goalId, items, savedOrder)
   const id = useId()
@@ -63,6 +69,7 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
+  const canReorder = order.ids.length > 1 && (!touch || reordering)
 
   return (
     <DndContext
@@ -76,7 +83,7 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
       <SortableContext items={order.ids} strategy={verticalListSortingStrategy}>
         <div className={className} data-slot="whats-left-open">
           {order.items.map((item, index) => (
-            <SortableChecklistRow key={item.id} item={item} index={index} count={order.ids.length} pending={order.pending} touch={touch} move={order.move} renderRow={renderRow} />
+            <SortableChecklistRow key={item.id} item={item} index={index} count={order.ids.length} pending={order.pending} touch={touch} canReorder={canReorder} running={isRunning(item)} move={order.move} renderRow={renderRow} />
           ))}
         </div>
       </SortableContext>
@@ -87,20 +94,23 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
   )
 }
 
-function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, touch, move, renderRow }: {
+function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, touch, canReorder, running, move, renderRow }: {
   item: T
   index: number
   count: number
   pending: boolean
   touch: boolean
+  canReorder: boolean
+  running: boolean
   move: (id: string, index: number) => Promise<void>
-  renderRow: (item: T, control?: ReactNode) => ReactNode
+  renderRow: (item: T, control: ReactNode, running: boolean) => ReactNode
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const { active, attributes, listeners, setActivatorNodeRef, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
-    disabled: pending || count < 2,
+    disabled: pending || !canReorder,
   })
+  const reorderHint = touch ? 'Drag to reorder or tap for options' : 'Drag to reorder or press ↑ / ↓'
   const handle = (
     <Button
       ref={setActivatorNodeRef}
@@ -109,9 +119,9 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
       type="button"
       variant="ghost"
       size="icon-sm"
-      aria-label={`Reorder ${item.title}`}
+      aria-label={`Reorder ${item.title}${running ? ', work is running' : ''}`}
       aria-keyshortcuts={touch ? 'Space Enter' : 'Space ArrowUp ArrowDown'}
-      title={touch ? 'Drag to reorder or tap for options' : 'Drag to reorder or press ↑ / ↓'}
+      title={running ? `Work is running · ${reorderHint}` : reorderHint}
       className="size-full cursor-grab touch-none text-muted-foreground opacity-[var(--checklist-grip-opacity,1)] [pointer-events:var(--checklist-grip-events,auto)] active:cursor-grabbing group-data-[checklist-working]/checklist-row:text-violet"
       data-slot="goal-checklist-order-handle"
       onClick={touch ? () => setMenuOpen((open) => !open) : undefined}
@@ -132,10 +142,10 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
         void move(item.id, index + (event.key === 'ArrowUp' ? -1 : 1))
       }}
     >
-      <GripVerticalIcon aria-hidden="true" className="motion-safe:group-data-[checklist-working]/checklist-row:animate-pulse motion-safe:[animation-duration:3s]" />
+      <ChecklistGripIcon />
     </Button>
   )
-  const control = count < 2 ? undefined : touch ? (
+  const control = !canReorder ? undefined : touch ? (
     <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
       <DropdownMenuTrigger asChild onPointerDown={(event) => {
         // A tap opens the menu on click, leaving pointerdown available to start a drag.
@@ -161,7 +171,7 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
       style={{ transform: CSS.Transform.toString(transform), transition }}
       className={isDragging ? 'relative z-10 rounded-lg bg-background shadow-md' : undefined}
     >
-      {renderRow(item, control)}
+      {renderRow(item, control, running)}
     </div>
   )
 }

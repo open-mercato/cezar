@@ -125,6 +125,35 @@ function removalAction(title: string) {
 }
 
 describe('GoalChecklistSection', () => {
+  it('shows a working indicator for a single running item, without a reorder button', () => {
+    const worker = task({ status: 'running', taskState: 'in_progress' })
+    renderSection({
+      goal: baseGoal({ checklist: { mine: [mine('confirm', 'Confirm the release', false, { task: worker })] } }),
+      tasks: [worker],
+    })
+    const indicator = screen.getByRole('img', { name: 'Working' })
+    expect(indicator.getAttribute('data-slot')).toBe('goal-checklist-working-indicator')
+    expect(screen.queryByRole('button', { name: /^Reorder/ })).toBeNull()
+  })
+
+  it('shows active routine work after its linked task is done and keeps decisions visible during other work', () => {
+    const settled = task({ runId: 'settled' })
+    const worker = task({ status: 'running', taskState: 'in_progress' })
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('confirm', 'Confirm the release', false, { task: worker })] },
+        itemWork: { confirm: { state: 'waiting' } },
+        routineItems: [{ id: 'check-links', title: 'Check the links', state: 'working', task: settled }],
+      }),
+      tasks: [settled, worker],
+    })
+    expect(screen.getByRole('button', { name: 'Reorder Check the links, work is running' }).getAttribute('title')).toContain('Work is running')
+    const confirmation = within(document.querySelector('[data-slot="whats-left-item-confirm"]')!)
+    expect(confirmation.getByText('Awaiting you').hidden).toBe(false)
+    expect(confirmation.getByRole('button', { name: 'Confirm the release', description: 'Awaiting you · work is running' })).toBeTruthy()
+    expect(confirmation.queryByRole('checkbox')).toBeNull()
+  })
+
   it('lists open items and the Done shortcut without add-item controls', () => {
     const onShowDone = vi.fn()
     renderSection({

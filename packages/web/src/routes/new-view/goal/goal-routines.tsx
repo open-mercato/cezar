@@ -42,7 +42,7 @@ export function GoalRoutines({ manager, goalId }: { manager: ManagerSummary; goa
 }
 
 function RailRoutine({ routine, actions, phone, to, onOpen, navigate }: { routine: Routine; actions: RoutineActions; phone: boolean; to: string; onOpen: () => void; navigate: (to: string) => void }) {
-  const menu = useRowMenu()
+  const menu = useRowMenu({ nativeLinkMenu: true })
   return (
     <div {...menu.press} data-slot="goal-panel-routine" className={cn('group/rail relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted', menu.press.className)}>
       <RoutineDot tone={stateDot(routine, attentionOf(routine, []))} />
