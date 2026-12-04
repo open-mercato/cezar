@@ -63,6 +63,33 @@ describe('isBenignError', () => {
   })
 })
 
+describe('isForeignError, WebKit and inline-script signatures', () => {
+  const plain = document.createElement('html')
+  const withStack = (name: string, message: string, stack: string) =>
+    Object.assign(new Error(message), { name, stack })
+
+  it('drops WebKit losing a DOM node, by its native top frame (598e7390, 44b19e24)', () => {
+    const error = withStack('NotFoundError', 'The object can not be found here.',
+      'insertBefore@[native code]\nnl@/assets/react-runtime-X.js:8:93995')
+    expect(isForeignError({ message: error.message, error }, plain)).toBe(true)
+  })
+
+  it('keeps the same message when it did not come from a native DOM call', () => {
+    const error = withStack('NotFoundError', 'The object can not be found here.',
+      'doThing@/assets/index-X.js:1:2')
+    expect(isForeignError({ message: error.message, error }, plain)).toBe(false)
+  })
+
+  it('drops a stack that lives entirely in the HTML document, keeps one touching the bundle (604fe9c6, c5d4be31)', () => {
+    const inline = withStack('RangeError', 'Maximum call stack size exceeded.',
+      'Ck@/p/x/:235:401\nAk@/p/x/:235:70\nCk@/p/x/:235:427')
+    expect(isForeignError({ message: inline.message, error: inline }, plain)).toBe(true)
+    const own = withStack('RangeError', 'Maximum call stack size exceeded.',
+      'Ck@/assets/git-tab-loading-X.js:1:401\nAk@/p/x/:235:70')
+    expect(isForeignError({ message: own.message, error: own }, plain)).toBe(false)
+  })
+})
+
 describe('isForeignError', () => {
   const plain = document.createElement('html')
   const translated = document.createElement('html')
