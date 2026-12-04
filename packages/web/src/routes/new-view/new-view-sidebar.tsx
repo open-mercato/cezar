@@ -1,8 +1,6 @@
 import {
   BotIcon,
   CheckIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
   ListChecksIcon,
   MonitorIcon,
   MoonIcon,
@@ -93,7 +91,7 @@ export function useWorkspaces(): { workspaces: ManagerSummary[]; loading: boolea
 // Prototype goals.css (`.mrow`, `.grow-btn`, `.lab`, `.search`): the sidebar is blended into the page.
 const ROW = 'flex w-full items-center text-left outline-none transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50'
 // The whole row is the target: icon, label and count sit inside the one link; hover lifts the icon too.
-const SUB_ROW = cn(ROW, 'group/sub gap-2.5 rounded-[8px] px-2.5 text-ui leading-normal hover:text-foreground')
+const SUB_ROW = cn(ROW, 'group/sub gap-2 rounded-[8px] px-2 text-ui leading-normal hover:text-foreground')
 const SUB_ICON = 'flex size-3.5 shrink-0 items-center justify-center text-soft-foreground transition-colors group-hover/sub:text-foreground'
 
 /** The new view's sidebar (prototype `sidebar()`): brand and pill, search, workspaces, and the open one's goals. */
@@ -125,7 +123,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
           type="button"
           onClick={() => openCommandPalette()}
           data-slot="new-view-search"
-          className="flex h-8 w-full items-center gap-2 rounded-[9px] bg-foreground/5 px-2.5 text-label text-soft-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="flex h-8 w-full items-center gap-2 rounded-[9px] bg-foreground/5 px-2.5 text-[12.5px] text-soft-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <SearchIcon className="size-3.5" aria-hidden="true" />
           <span className="flex-1 text-left">Search everything</span>
@@ -134,7 +132,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
       </div>
       <nav aria-label="Workspaces" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2.5">
         <div className="flex items-center pt-2.5 pr-0.5 pb-1.5 pl-2">
-          <h2 className="flex-1 text-meta font-normal text-soft-foreground">Workspaces</h2>
+          <h2 className="flex-1 text-[11.5px] font-normal text-soft-foreground">Workspaces</h2>
           <IconTooltip label="New workspace" side="right">
             <Link to={NEW_VIEW_WELCOME} aria-label="New workspace" onClick={onNavigate} className="flex size-[22px] items-center justify-center rounded-md text-soft-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
               <PlusIcon className="size-3" aria-hidden="true" />
@@ -146,25 +144,22 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
         ))}
         {!loading && activeWorkspaces.length === 0 && closedWorkspaces.length === 0 ? <p className="px-2 py-1 text-ui text-soft-foreground">No workspaces yet.</p> : null}
         {closedWorkspaces.length > 0 ? (
-          <div className="mt-2.5 border-t border-border/60 pt-2" data-slot="closed-workspaces">
+          // Prototype `closedFold()`: one more row (✓ Closed workspaces n), no divider.
+          <div className={cn('mt-0.5 flex flex-col', subRowSize(false).list)} data-slot="closed-workspaces">
             <button
               type="button"
               aria-expanded={closedOpen}
               onClick={() => setClosedOpen((open) => !open)}
               data-slot="closed-workspaces-toggle"
-              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-meta text-soft-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              className={cn(SUB_ROW, subRowSize(false).row, 'text-muted-foreground')}
             >
-              {closedOpen ? <ChevronDownIcon className="size-3 shrink-0" aria-hidden="true" /> : <ChevronRightIcon className="size-3 shrink-0" aria-hidden="true" />}
+              <span className={SUB_ICON}><CheckIcon className="size-3" aria-hidden="true" /></span>
               <span className="flex-1">Closed workspaces</span>
-              <span className="font-mono text-label tabular-nums">{closedWorkspaces.length}</span>
+              <span className="font-mono text-label text-soft-foreground tabular-nums">{closedWorkspaces.length}</span>
             </button>
-            {closedOpen ? (
-              <div className="mt-1 flex flex-col gap-0.5 opacity-80">
-                {closedWorkspaces.map((workspace) => (
-                  <WorkspaceRow key={workspace.id} workspace={workspace} workspaces={workspaces} current={workspace.id === current} pathname={pathname} dense={denseWorkspaces(closedWorkspaces.length)} onNavigate={onNavigate} />
-                ))}
-              </div>
-            ) : null}
+            {closedOpen ? closedWorkspaces.map((workspace) => (
+              <WorkspaceRow key={workspace.id} workspace={workspace} workspaces={workspaces} current={workspace.id === current} pathname={pathname} dense={denseWorkspaces(closedWorkspaces.length)} onNavigate={onNavigate} />
+            )) : null}
           </div>
         ) : null}
       </nav>
@@ -201,7 +196,7 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
         )}
       >
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className="size-[22px]" sizes="22px" />
-        <span className={cn('min-w-0 flex-1 truncate text-ui leading-[1.25]', needsYou ? 'font-bold text-foreground' : cn('font-medium', current ? 'text-foreground' : 'text-muted-foreground'))}>
+        <span className={cn('min-w-0 flex-1 truncate text-[13.5px] leading-[1.25]', needsYou ? 'font-bold text-foreground' : cn('font-medium', current ? 'text-foreground' : 'text-muted-foreground'))}>
           {workspace.name}
           {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
         </span>
@@ -229,7 +224,7 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
   const done = goals.length - open.length
   const dense = denseRows(open.length + (done > 0 ? 1 : 0) + 1)
   return (
-    <div data-slot="new-view-goals" data-dense={dense || undefined} className={cn('mt-1 mb-2 ml-3.5 flex flex-col border-l border-border pl-2', subRowSize(dense).list)}>
+    <div data-slot="new-view-goals" data-dense={dense || undefined} className={cn('mt-0.5 mb-2 ml-3.5 flex flex-col border-l border-border pl-2', subRowSize(dense).list)}>
       {open.map((goal) => (
         <GoalRow key={goal.id} goal={goal} workspaceId={workspaceId} to={goalPath(workspaceId, goal.id)} current={goal.id === currentGoal} dense={dense} onNavigate={onNavigate} />
       ))}

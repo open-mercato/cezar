@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import { managerFixture } from '@/routes/manager/manager-fixtures'
+import { DEFAULT_SIDEBAR_WIDTH } from '@/lib/sidebar-width'
 
+import { NEW_VIEW_SIDEBAR_WIDTH, newViewSidebarWidth } from './new-view-shell'
 import { orderWorkspaces } from './new-view-sidebar'
 
 describe('orderWorkspaces', () => {
@@ -13,5 +15,13 @@ describe('orderWorkspaces', () => {
     ]
     expect(orderWorkspaces(input).map((workspace) => workspace.id)).toEqual(['early', 'late', 'off'])
     expect(input.map((workspace) => workspace.id)).toEqual(['late', 'off', 'early'])
+  })
+})
+
+describe('newViewSidebarWidth', () => {
+  it('shows the prototype 268px column for the shared default and keeps a dragged width', () => {
+    expect(newViewSidebarWidth(DEFAULT_SIDEBAR_WIDTH)).toBe(NEW_VIEW_SIDEBAR_WIDTH)
+    expect(NEW_VIEW_SIDEBAR_WIDTH).toBe(268)
+    expect(newViewSidebarWidth(320)).toBe(320)
   })
 })
