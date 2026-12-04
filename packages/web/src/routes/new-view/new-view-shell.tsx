@@ -1,5 +1,5 @@
 import { ChevronLeftIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { ScopedRunReferences } from '@/api/new-view-runs'
@@ -15,10 +15,11 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { NewViewSidebar, NewViewSidebarFooter, useWorkspaces } from './new-view-sidebar'
 import { NEW_VIEW_MORE, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
-import { PhoneHistory, usePhoneBack } from './phone-back'
-import { activePhoneWorkspace, questionStackWorkspace, showPhoneSay } from './phone-navigation'
+import { PhoneHistory, PhoneNamesContext, usePhoneBack, type PhoneNames } from './phone-back'
+import { activePhoneWorkspace, questionStackWorkspace } from './phone-navigation'
 import { NewViewTabBar, PhoneQuestionPager, PhoneSay, PhoneSetupMenu, PhoneWorkspaceMenu, PhoneWorkspacesContext } from './phone-workspace-chrome'
 import { SaySomethingHost } from './say-something-button'
+import { useWorkspaceIndex } from './workspace-index'
 
 /** True when mounted inside `NewViewShell` (including shared routes like settings or workflow graph). */
 const InNewViewShellContext = createContext(false)
@@ -99,6 +100,13 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
   const active = workspaces.find((workspace) => workspace.id === (stackId ?? workspaceId)) ?? activePhoneWorkspace(workspaces)
   const setup = pathname === NEW_VIEW_WELCOME || pathname === NEW_VIEW_SETUP
   const phoneChrome = phone && !chromeless
+  // The bar's counts and labels and the stack's Back names (spec 2026-12-04-phone-bottom-nav).
+  const index = useWorkspaceIndex()
+  const names = useMemo<PhoneNames>(() => ({
+    workspace: (id) => index.workspaces.find((workspace) => workspace.id === id)?.name,
+    goal: (workspaceId, goalId) => index.goals.get(workspaceId)?.find((goal) => goal.id === goalId)?.title,
+  }), [index])
+  const [sayOpen, setSayOpen] = useState(false)
   useEffect(() => {
     if (workspaceId !== null) rememberWorkspace(workspaceId)
   }, [workspaceId])
@@ -106,6 +114,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
     <ScopedRunReferences.Provider value={true}>
     <InNewViewShellContext.Provider value={true}>
     <PhoneHistory>
+    <PhoneNamesContext.Provider value={phoneChrome ? names : null}>
     <PhoneWorkspacesContext.Provider value={phoneChrome ? { active, all: workspaces } : null}>
       <div
         ref={shellRef}
@@ -143,13 +152,15 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
           ) : null}
           <div data-slot="composer" className="row-start-3 pb-[env(safe-area-inset-bottom)]">
             {footerBanner}
-            {phoneChrome && showPhoneSay(pathname) ? <PhoneSay key={active?.id ?? 'none'} workspace={active} /> : null}
-            {phoneChrome ? <NewViewTabBar /> : null}
+            {/* + is on every phone screen, first run included: the sheet works without a workspace. */}
+            {phoneChrome ? <PhoneSay workspace={active} open={sayOpen} onOpenChange={setSayOpen} /> : null}
+            {phoneChrome ? <NewViewTabBar index={index} onSay={() => setSayOpen(true)} /> : null}
           </div>
         </div>
         {phone ? null : <SaySomethingHost />}
       </div>
     </PhoneWorkspacesContext.Provider>
+    </PhoneNamesContext.Provider>
     </PhoneHistory>
     </InNewViewShellContext.Provider>
     </ScopedRunReferences.Provider>
@@ -233,8 +244,10 @@ export function NewViewPage({
   const phone = useNewViewPhone()
   const { pathname } = useLocation()
   const phoneBack = usePhoneBack(back?.to)
-  const showBack = phone && (back || pathname === NEW_VIEW_MORE || slot === 'new-view-tasks-tab')
-  const backClass = '-ml-1 inline-flex h-11 shrink-0 items-center gap-0.5 rounded-md pr-1 text-ui font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
+  const stacked = phoneBack.fromStack === true
+  // A tab's root has no Back; any page deeper in a tab's stack names the page it returns to (prototype `.back`).
+  const showBack = phone && (back || stacked || pathname === NEW_VIEW_MORE)
+  const backClass = cn('-ml-1 inline-flex h-11 min-w-0 shrink-0 items-center gap-0.5 rounded-md pr-1.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', stacked ? 'max-w-[150px] text-base text-muted-foreground' : 'text-ui font-semibold')
   return (
     <div data-slot={slot ?? 'new-view-page'} data-fill-page={fill || undefined} className={cn('flex min-w-0 flex-col', fill ? 'h-full' : 'min-h-full')}>
       {hideHeader ? null : <header
@@ -244,10 +257,10 @@ export function NewViewPage({
         {showBack ? (
           phoneBack.action
             ? <button type="button" onClick={phoneBack.action} aria-label={phoneBack.label} data-slot="new-view-back" className={backClass}>
-                <ChevronLeftIcon className="size-4" aria-hidden="true" />Back
+                <ChevronLeftIcon className={stacked ? 'size-5 shrink-0' : 'size-4'} aria-hidden="true" /><span className="truncate">{phoneBack.text}</span>
               </button>
             : <Link to={phoneBack.to} replace aria-label={phoneBack.label} data-slot="new-view-back" className={backClass}>
-                <ChevronLeftIcon className="size-4" aria-hidden="true" />Back
+                <ChevronLeftIcon className={stacked ? 'size-5 shrink-0' : 'size-4'} aria-hidden="true" /><span className="truncate">{phoneBack.text}</span>
               </Link>
         ) : null}
         {leading ? <span className="flex shrink-0 items-center">{leading}</span> : null}

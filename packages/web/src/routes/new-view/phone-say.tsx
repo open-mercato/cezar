@@ -32,10 +32,26 @@ type Phase = 'queued' | 'sending' | null
  * The phone's global composer (item-7d3375): what you write goes to any workspace, as on desktop.
  * The sheet unmounts on close, so the chosen destination resets each time; draft and files stay.
  */
-export function PhoneSay({ workspace }: { workspace?: ManagerSummary | undefined }) {
+export function PhoneSay({ workspace, open, onOpenChange }: {
+  workspace?: ManagerSummary | undefined
+  /** Controlled by the bottom bar's + (spec 2026-12-04-phone-bottom-nav): no button of its own then. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+}) {
   const keyboardOpen = useKeyboardOpen()
   const [activated, setActivated] = useState(false)
+  const controlled = open !== undefined
+  useEffect(() => {
+    if (open) setActivated(true)
+  }, [open])
   // Nothing loads until the first tap; afterwards it stays mounted so a queued send survives closing.
+  if (controlled) {
+    return activated ? (
+      <div hidden={keyboardOpen && !open} className="bg-background px-4 text-center empty:hidden" data-slot="new-view-phone-say">
+        <PhoneSayComposer workspace={workspace} open={open} onOpenChange={onOpenChange} />
+      </div>
+    ) : null
+  }
   return (
     <div hidden={keyboardOpen} className="border-t border-border bg-background px-4 py-2 text-center" data-slot="new-view-phone-say">
       {activated ? <PhoneSayComposer workspace={workspace} /> : (
@@ -47,10 +63,15 @@ export function PhoneSay({ workspace }: { workspace?: ManagerSummary | undefined
   )
 }
 
-function PhoneSayComposer({ workspace }: { workspace: ManagerSummary | undefined }) {
+function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { workspace: ManagerSummary | undefined; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const queryClient = useQueryClient()
   const createManager = useCreateManager()
-  const [open, setOpen] = useState(true)
+  const [ownOpen, setOwnOpen] = useState(true)
+  const open = controlledOpen ?? ownOpen
+  const setOpen = (next: boolean) => {
+    setOwnOpen(next)
+    onOpenChange?.(next)
+  }
   const [text, setText] = useChatDraft(DRAFT_KEY)
   const [images, setImages] = useState<PendingAttachment[]>([])
   const imagesRef = useRef(images)
@@ -138,9 +159,11 @@ function PhoneSayComposer({ workspace }: { workspace: ManagerSummary | undefined
         setOpen(next)
         if (!next) setReceipt(null)
       }}>
-        <SheetTrigger asChild>
-          <Button className="min-h-11 w-full max-w-64"><PlusIcon aria-hidden="true" /> {SAY_SOMETHING_LABEL}</Button>
-        </SheetTrigger>
+        {controlledOpen === undefined ? (
+          <SheetTrigger asChild>
+            <Button className="min-h-11 w-full max-w-64"><PlusIcon aria-hidden="true" /> {SAY_SOMETHING_LABEL}</Button>
+          </SheetTrigger>
+        ) : null}
         <SheetContent side="bottom" aria-describedby={undefined} className="max-h-[85dvh] gap-0 rounded-t-2xl" data-slot="phone-say-sheet">
           <SheetHeader><SheetTitle>{SAY_SOMETHING_LABEL}</SheetTitle></SheetHeader>
           <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-left" onClick={(event) => {
