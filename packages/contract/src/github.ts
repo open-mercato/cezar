@@ -425,14 +425,14 @@ export const githubPrChangesDataSchema = z.discriminatedUnion('available', [
 ]);
 export type GithubPrChangesData = z.infer<typeof githubPrChangesDataSchema>;
 
-const reviewPrUrlPattern = /^https:\/\/([a-z\d.-]+)\/([a-z\d_.-]+)\/([a-z\d_.-]+)\/pull\/([1-9]\d*)\/?$/i;
-const reviewThreadPrUrlSchema = z.string().max(512).regex(reviewPrUrlPattern);
+const reviewPrUrlPattern = /^https:\/\/([a-z\d.-]+)\/((?!\.{1,2}\/)[a-z\d_.-]+)\/((?!\.{1,2}\/)[a-z\d_.-]+)\/pull\/([1-9]\d*)\/?$/i;
+const reviewThreadPrUrlSchema = z.string().max(512).refine((url) => githubReviewPrRef(url) !== undefined);
 const reviewThreadHeadSchema = z.string().regex(/^[a-f\d]{40}$/i);
 const reviewThreadIdSchema = z.string().min(1).max(128).regex(/^[\w+/=-]+$/);
 
 export function githubReviewPrRef(url: string | undefined) {
-  const match = url && reviewPrUrlPattern.exec(url);
-  if (!match) return undefined;
+  const match = url && url.length <= 512 && reviewPrUrlPattern.exec(url);
+  if (!match || match[0] !== url) return undefined;
   const [, host, owner, repo, rawNumber] = match;
   const number = Number(rawNumber);
   return Number.isSafeInteger(number) ? { host: host!.toLowerCase(), owner: owner!, repo: repo!, number, url: url!.replace(/\/$/, '') } : undefined;

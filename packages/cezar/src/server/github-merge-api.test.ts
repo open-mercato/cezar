@@ -51,11 +51,14 @@ describe('the GitHub merge API', () => {
     };
     expect(state.mergeState).toMatchObject({ canMerge: true, canOverride: false, methods: ['squash', 'merge', 'rebase'] });
 
-    const mergeResponse = await runInRelayScope({ deviceId: 'fixture' }, () => apiRequest(app, '/api/v1/github/prs/128/merge', {
+    const mergeResponse = await app.request('/api/v1/github/prs/128/merge', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:4321' },
+      headers: {
+        'content-type': 'application/json', host: '127.0.0.1:4321', origin: 'http://127.0.0.1:4321',
+        'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors',
+      },
       body: JSON.stringify({ method: 'squash', expectedHeadSha: state.mergeState.headSha }),
-    }));
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
     expect(mergeResponse.status).toBe(200);
     expect(await mergeResponse.json()).toMatchObject({ merged: true, number: 128, method: 'squash' });
   });

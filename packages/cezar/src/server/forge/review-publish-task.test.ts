@@ -117,6 +117,50 @@ describe('user-approved review posting action', () => {
     expect(posts()).toEqual([['github.com', 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' }]]);
   });
 
+  it('verifies its own journaled review across clock skew and paginated comments, with retries per request', async () => {
+    const { task, authorized, request } = fixture();
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const posting = createReviewPublishTask(request, undefined, sleep);
+    const items = Array.from({ length: 101 }, (_, index) => ({
+      id: `note-${index}`, file: 'sample.ts', line: index + 1, side: 'RIGHT' as const, body: `Synthetic note ${index}`,
+    }));
+    const comments = items.map(({ file, line, side, body }) => ({ path: file, original_line: line, side, body }));
+    const preview = { ...approval.preview, items };
+    const chosen: ApprovedReview = {
+      preview,
+      answer: `Publish: Post selected\n${formatPreviewKept(preview, items.map(({ id }) => id), 'approve', 'skip')}`,
+      receipt: { ...approval.receipt, action: 'approve', projectId: 'review-project', commentCount: items.length, report: undefined },
+    };
+    const submittedAt = '2026-12-03T09:30:00Z';
+    const counts = new Map<string, number>();
+    const review = `${endpoint}/reviews/88`;
+    const commentsPage = `${review}/comments?per_page=100`;
+    request.mockImplementation(async (host, method, path, body) => {
+      expect(host).toBe('github.com');
+      const count = (counts.get(path) ?? 0) + 1;
+      counts.set(path, count);
+      if (count < 3) {
+        if (method === 'POST') throw new ReviewForgeHttpError('Rate limited', 429, 300);
+        throw new ReviewForgeNetworkError('Read timed out');
+      }
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+      if (method === 'POST' && path === `${endpoint}/reviews`) {
+        expect(body).toEqual({ commit_id: head, event: 'APPROVE', comments: comments.map(({ original_line, ...entry }) => ({ ...entry, line: original_line })) });
+        return JSON.stringify({ id: 88 });
+      }
+      if (method === 'GET' && path === review) return JSON.stringify({ id: 88, commit_id: head, state: 'APPROVED', submitted_at: submittedAt, html_url: reviewUrl });
+      if (method === 'GET' && path === commentsPage) return JSON.stringify(comments.slice(0, 100));
+      if (method === 'GET' && path === `${commentsPage}&page=2`) return JSON.stringify(comments.slice(100));
+      throw new Error('Unexpected forge request');
+    });
+    const project = { root: task.root, dataDir: task.dataDir, projectId: 'review-project' };
+    await expect(posting.run(project, chosen, authorized)).resolves.toEqual({ reviewUrl, submittedAt });
+    expect(counts).toEqual(new Map([[endpoint, 5], [`${endpoint}/reviews`, 3], [review, 3], [commentsPage, 3], [`${commentsPage}&page=2`, 3]]));
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([250, 500, 300, 500, 250, 500, 250, 500, 250, 500]);
+    await expect(posting.reconcile(project, chosen.receipt)).resolves.toEqual({ reviewUrl, submittedAt });
+    expect(counts.get(`${endpoint}/reviews`)).toBe(3);
+  });
+
   it('preserves older claims even when the new card has no reviewer task', async () => {
     const { task, authorized, posting, posts } = fixture();
     await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl });

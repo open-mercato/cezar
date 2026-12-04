@@ -23,16 +23,15 @@ export function proveDesktopReviewListener(challenge: string | undefined, secret
   return createHmac('sha256', secret).update(challenge).digest('hex');
 }
 
-function localPreviewAuthority(c: Context, previewSecret?: string) {
-  if (!matchesSecret(c.req.header('x-cezar-dev-review'), previewSecret)) return false;
+function directLoopback(c: Context) {
   const socket = (c.env as Partial<HttpBindings> | undefined)?.incoming?.socket;
   if (!isLoopbackHostHeader(socket?.localAddress) || !isLoopbackHostHeader(socket?.remoteAddress)) return false;
   return !Object.keys(c.req.header()).some((name) =>
     name === 'forwarded' || name === 'via' || name === 'x-real-ip' || name.startsWith('x-forwarded-'));
 }
 
-/** Browser metadata is a CSRF check. Publishing also needs the private preview launch
- * proof on a loopback connection, native IPC or encrypted relay to the user's computer. */
+/** Same-origin browser writes on the local listener use the local GitHub CLI.
+ * The read-only trial permits the synthetic preview path through its launch proof. */
 export function createReviewApproval(
   isManager: (c: Context) => boolean,
   sameCockpitOrigin: (c: Context, url: string) => boolean,
@@ -67,13 +66,11 @@ export function createReviewApproval(
       }
       if (c.req.header('sec-fetch-site') !== 'same-origin'
         || !['cors', 'same-origin'].includes(c.req.header('sec-fetch-mode') ?? '')) return undefined;
-      if (!hosted) {
-        return !sessions.desktopSecret && localPreviewAuthority(c, sessions.previewSecret)
-          ? approved : statusOnly;
-      }
       // The ingress authenticates access to the hosted cockpit. It has no binding
       // to the user's computer, so the hosted process cannot become the executor.
-      return statusOnly;
+      if (hosted || !directLoopback(c)) return statusOnly;
+      if (previewOnly && (sessions.desktopSecret || !matchesSecret(c.req.header('x-cezar-dev-review'), sessions.previewSecret))) return statusOnly;
+      return approved;
     },
   };
   return { ...approval, canWrite: async (c: Context) => {

@@ -32,7 +32,7 @@ import { trackerTaskContext, executeTrackerOperation } from './tracker/task-acce
 import { TrackerAgentBindingError } from './tracker/agent-credentials.ts';
 import { TrackerWatches } from './tracker/watch.ts';
 import { readTrackerAssociation, writeTrackerAssociation, clearTrackerAssociation } from '../tracker-association.ts';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import {
   detectedUrlsSchema, discoveredCommandsSchema, projectTerminalSessionParamsSchema,
   startAppSetSchema, startAppStateSchema, terminalCreateSchema, terminalInputSchema, terminalOutputQuerySchema, terminalOutputSchema,
@@ -426,6 +426,7 @@ import {
   effectiveSkillsAutoUpdate,
   loadWorkspaceConfig,
   workspaceConfigBackupPath,
+  workspaceConfigSchema,
   mergeWriteWorkspaceConfig,
   effectiveComposerDefault,
   type WorkspaceConfig,
@@ -2006,7 +2007,7 @@ export function createAppParts(deps: ServerDeps) {
   const reviewApproval = createReviewApproval(isManagerRequest, (c, url) => {
     const host = c.req.header('host');
     return Boolean(authorityOfHost(host)) && authorityOfOrigin(url) === authorityOfHost(host)
-      || (!isHostedMode() && c.req.header('sec-fetch-site') === 'same-origin'
+      || (!isHostedMode() && !!deps.devReviewSecret && c.req.header('sec-fetch-site') === 'same-origin'
         && isLoopbackHostHeader(hostnameOfOrigin(url) ?? '') && isLoopbackHostHeader(hostnameOfHost(host)));
   }, {
     desktopSecret: deps.desktopReviewSecret,
@@ -2014,6 +2015,24 @@ export function createAppParts(deps: ServerDeps) {
     previewOnly: isLocalReviewTrial,
     hosted: () => !isLocallyDeployed(),
   });
+
+  // Recheck the approved project's mapping just before dispatch. Workspace preferences
+  // and registrations for other projects can change while GitHub answers the preflight.
+  const forgeProjectStillMatches = (id: string, root: string) => {
+    const bootId = bootProjectCache ?? bootProjectFallback;
+    if (!existsSync(root) || (capabilities().singleProject && id !== bootId)) return false;
+    const configPath = workspaceConfigPath();
+    const projectsAt = (path: string) => {
+      try {
+        return workspaceConfigSchema.parse(JSON.parse(readFileSync(path, 'utf8'))).projects;
+      } catch {
+        return undefined;
+      }
+    };
+    const projects = projectsAt(configPath) ?? projectsAt(workspaceConfigBackupPath(configPath));
+    const registered = projects?.find((project) => project.id === id);
+    return registered ? registered.root === root : id === bootId && root === bootRoot;
+  };
 
   app.use('/api/*', async (c, next) => {
     const hostName = hostnameOfHost(c.req.header('host'));
@@ -8588,13 +8607,15 @@ export function createAppParts(deps: ServerDeps) {
       async (c) => {
         if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
         if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
-        const { root: repoRoot } = c.get('project');
+        const project = c.get('project');
+        const repoRoot = project.root;
         const parsedNumber = { data: c.req.valid('param') };
         const body = { data: c.req.valid('json') };
         const forge = await mergeForge(repoRoot);
         if (!forge?.mergePR) return c.json({ error: 'GitHub merge is unavailable' }, 409);
-        const registry = reviewRegistryStamp();
-        const result = await forge.mergePR(parsedNumber.data.number, body.data, () => relayApprovalCurrent() && reviewRegistryStamp() === registry);
+        const projectId = project === bootContext ? await resolveBootProject() : project.id;
+        const result = await forge.mergePR(parsedNumber.data.number, body.data,
+          () => relayApprovalCurrent() && forgeProjectStillMatches(projectId, repoRoot));
         if (result.merged) {
           // We just changed this pull request, so what the ref-status cache holds about it is now
           // known-stale — and its TTL would keep every chip showing the PRE-merge status for up to
@@ -9917,14 +9938,14 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(contexts.onContextBuilt((ctx) => watchGoalRuns(ctx.id, ctx.store)));
   const managerEngine = new ManagerEngine({
     merge: async (projectId, number, input, stillApproved) => {
-      const registry = reviewRegistryStamp();
       const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);
       if (!project || (capabilities().singleProject && projectId !== await resolveBootProject())) {
         return { merged: false, status: 404, error: 'The pull request’s project is unavailable.' };
       }
       const forge = await mergeForge(project.root);
       if (!forge?.mergePR) return { merged: false, status: 409, error: 'GitHub merge is unavailable.' };
-      const result = await forge.mergePR(number, input, () => stillApproved() && relayApprovalCurrent() && registry === reviewRegistryStamp() && existsSync(project.root));
+      const result = await forge.mergePR(number, input,
+        () => stillApproved() && relayApprovalCurrent() && forgeProjectStillMatches(projectId, project.root));
       if (result.merged) forgetRefStatus(project.root, number);
       return result;
     },
@@ -10516,10 +10537,6 @@ export function createAppParts(deps: ServerDeps) {
     };
     return { projectId, root: project.root, dataDir, run, currentRuns };
   };
-  const reviewRegistryStamp = () => [workspaceConfigPath(), workspaceConfigBackupPath()].map((path) => {
-    const stat = statSync(path, { throwIfNoEntry: false });
-    return stat ? `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeMs}/${stat.ctimeMs}` : '-';
-  }).join(':');
   const prepareReviewWrite = (
     scope: ReviewReceiptScope,
     task: NonNullable<Awaited<ReturnType<typeof reviewTask>>>,
@@ -10533,16 +10550,14 @@ export function createAppParts(deps: ServerDeps) {
     const requestId = key?.kind === 'task' ? key.requestId : undefined;
     return { ...(requestId ? { requestId } : {}), prepareWrite: async () => {
       if (!exactApproval()) return undefined;
-      const registry = reviewRegistryStamp();
       const current = await reviewTask(scope.managerId, receipt.report ?? receipt.reviewer);
       if (!current || current.root !== task.root || current.dataDir !== task.dataDir
         || current.run.createdAt !== task.run.createdAt) return undefined;
       const resolved = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
       if ('error' in resolved || resolved.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return undefined;
       return () => {
-        if (!exactApproval() || registry !== reviewRegistryStamp() || !existsSync(current.root)
-          || !reviewScopeAccess(scope, current.projectId)
-          || (capabilities().singleProject && current.projectId !== (bootProjectCache ?? bootProjectFallback))) return false;
+        if (!exactApproval() || !forgeProjectStillMatches(current.projectId, current.root)
+          || !reviewScopeAccess(scope, current.projectId)) return false;
         return matchesReviewPublishState(current.currentRuns(), task.run, resolved.target, resolved.headSha, requestId);
       };
     } };
@@ -10645,13 +10660,11 @@ export function createAppParts(deps: ServerDeps) {
       }
       return reviewPostingTask.run(project, approval, async () => {
         if (!exactApproval()) return undefined;
-        const registry = reviewRegistryStamp();
         const current = await reviewProject(scope, projectId);
         if (!current || current.root !== project.root || current.dataDir !== project.dataDir
           || !await hasReviewPublishRemote(current.root, target)) return undefined;
-        return () => exactApproval() && registry === reviewRegistryStamp() && existsSync(current.root)
-          && reviewScopeAccess(scope, projectId)
-          && (!capabilities().singleProject || projectId === (bootProjectCache ?? bootProjectFallback));
+        return () => exactApproval() && forgeProjectStillMatches(projectId, current.root)
+          && reviewScopeAccess(scope, projectId);
       });
     },
     redo: async (scope, receipt, exactApproval) => {

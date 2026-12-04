@@ -1,4 +1,6 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +17,7 @@ vi.mock('../git.ts', () => ({ getRepoInfo: async () => null }));
 import { createGithubDriver } from './github.ts';
 
 const head = 'a'.repeat(40);
+const nextHead = 'c'.repeat(40);
 const target = 'https://github.com/fixture-owner/fixture-repo/pull/42';
 const mergeCommit = 'b'.repeat(40);
 const input = { method: 'squash', expectedHeadSha: head, url: target } as const;
@@ -24,8 +27,9 @@ const core = {
   headRefName: 'example', baseRefName: 'main', headRefOid: head,
   mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
 };
+const claimPath = (root: string) => join(root, '.ai', 'cezar', 'runs', '.forge-merges', createHash('sha256').update(target).digest('hex'));
 
-function stub(options: { queue?: boolean; required?: boolean; failure?: string; timeout?: boolean; moved?: boolean } = {}) {
+function stub(options: { queue?: boolean; required?: boolean; failure?: string; timeout?: 'before-request' | 'unknown' | 'after-merge'; moved?: boolean } = {}) {
   let merged = false;
   command.mockImplementation((args: string[]) => {
     const [mode, verb, subject] = args;
@@ -36,14 +40,20 @@ function stub(options: { queue?: boolean; required?: boolean; failure?: string; 
       return { allow_squash_merge: true };
     }
     if (mode === 'pr' && verb === 'merge') {
-      if (options.failure) throw Object.assign(new Error('refused'), { stderr: options.failure });
-      if (options.timeout) throw Object.assign(new Error('timed out'), { killed: true });
+      if (options.failure) throw Object.assign(new Error('Command failed: gh pr merge'), { stderr: options.failure, code: 1 });
+      if (options.timeout) {
+        merged = options.timeout === 'after-merge';
+        const stderr = options.timeout === 'before-request'
+          ? 'Post "https://api.github.com/graphql": dial tcp 192.0.2.1:443: i/o timeout' : '';
+        throw Object.assign(new Error('Command failed: gh pr merge'), { stderr, killed: !stderr });
+      }
       merged = true;
       return '';
     }
-    if (subject === target) return { ...core, state: merged ? 'MERGED' : 'OPEN', mergeCommit: merged ? { oid: mergeCommit } : null };
+    const headRefOid = options.moved ? nextHead : head;
+    if (subject === target) return { ...core, headRefOid, state: merged ? 'MERGED' : 'OPEN', mergeCommit: merged ? { oid: mergeCommit } : null };
     if (args.at(-1) === 'statusCheckRollup') return { statusCheckRollup: [] };
-    return { ...core, headRefOid: options.moved ? 'c'.repeat(40) : head };
+    return { ...core, headRefOid };
   });
 }
 
@@ -80,18 +90,80 @@ describe('human GitHub merge executor', () => {
     expect(writes()).toEqual([]);
   });
 
-  it('shows a real 403 without turning it into a retry', async () => {
-    stub({ failure: 'gh: Protected branch cannot be merged (HTTP 403)' });
+  it.each([
+    ['GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)', 409, 'stale-head', 'Head branch was modified.'],
+    ['GraphQL: Required status check "build" is expected. (mergePullRequest)', 409, 'github-blocked', 'Required status check "build" is expected.'],
+    ['X Pull request fixture-owner/fixture-repo#42 is not mergeable: the base branch policy prohibits the merge.\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.', 409, 'github-blocked', 'the base branch policy prohibits the merge.'],
+    ['! Pull request fixture-owner/fixture-repo#42 is already queued to merge', 409, 'merge-queue', 'is already queued to merge'],
+    ['GraphQL: Resource not accessible by integration (mergePullRequest)', 403, undefined, 'Resource not accessible by integration'],
+    ['HTTP 403: Resource not accessible by integration (https://api.github.com/graphql)', 403, undefined, 'Resource not accessible by integration'],
+  ] as const)('reports and releases a definitive gh pr merge refusal (%s)', async (failure, status, code, message) => {
+    stub({ failure });
     await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({
-      status: 403, error: 'GitHub permission denied: Protected branch cannot be merged.',
+      status, ...(code ? { code } : {}), error: expect.stringContaining(message),
     });
+    expect(writes()).toHaveLength(1);
+    stub();
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ merged: true });
+    expect(writes()).toHaveLength(2);
+  });
+
+  it('keeps an uncertain merge fenced until GitHub confirms the result or a new head', async () => {
+    stub({ timeout: 'unknown' });
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ code: 'merge-unconfirmed' });
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ code: 'merge-unconfirmed' });
+    expect(writes()).toHaveLength(1);
+
+    stub({ moved: true });
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ code: 'stale-head' });
+    expect(writes()).toHaveLength(1);
+    await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, expectedHeadSha: nextHead })).resolves.toMatchObject({ merged: true });
+    expect(writes()).toHaveLength(2);
+  });
+
+  it('uses the verified merged result after a lost response without submitting again', async () => {
+    stub({ timeout: 'after-merge' });
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ merged: true, mergeCommitSha: mergeCommit });
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ merged: true, mergeCommitSha: mergeCommit });
     expect(writes()).toHaveLength(1);
   });
 
-  it('keeps an uncertain merge fenced after restarting the executor', async () => {
-    stub({ timeout: true });
-    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ code: 'merge-unconfirmed' });
-    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ code: 'merge-unconfirmed' });
+  it('recovers the lease when the previous executor died before recording a dispatch', async () => {
+    stub();
+    const lock = `${claimPath(root)}.lock`;
+    await mkdir(lock, { recursive: true });
+    await writeFile(join(lock, `${process.pid}-99111111-2222-4333-8444-555555555555`), '');
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ merged: true });
+    expect(writes()).toHaveLength(1);
+  });
+
+  it('fences an internal GraphQL error while preserving the reason', async () => {
+    stub({ failure: 'GraphQL: Something went wrong while executing your query (mergePullRequest)' });
+    const forge = createGithubDriver(root, ref);
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ code: 'merge-unconfirmed', error: expect.stringContaining('Something went wrong') });
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ code: 'merge-unconfirmed' });
+    expect(writes()).toHaveLength(1);
+  });
+
+  it('releases a connection timeout that occurred before the HTTP request', async () => {
+    stub({ timeout: 'before-request' });
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 502, error: expect.stringContaining('i/o timeout') });
+    stub();
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ merged: true });
+    expect(writes()).toHaveLength(2);
+  });
+
+  it('reports an expired approval even if its claim is already gone', async () => {
+    stub();
+    const expire = () => {
+      rmSync(claimPath(root));
+      return false;
+    };
+    await expect(createGithubDriver(root, ref).mergePR!(42, input, expire)).resolves.toEqual({
+      merged: false, status: 409, error: 'Merge approval expired.',
+    });
+    expect(writes()).toEqual([]);
+    await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ merged: true });
     expect(writes()).toHaveLength(1);
   });
 });

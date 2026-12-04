@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { githubReviewPrRef, githubReviewThreadsSchema } from '@open-mercato/cezar-contract';
+import { githubReviewPrRef, githubReviewThreadsQuerySchema, githubReviewThreadsSchema } from '@open-mercato/cezar-contract';
 import { readGithubReviewThreads } from './github-review-threads.ts';
 
 const url = 'https://github.com/acme/widget/pull/42';
@@ -20,6 +20,29 @@ function payload(nodes: unknown[], options: { url?: string; headSha?: string; mo
 }
 
 describe('earlier review threads', () => {
+  it.each([
+    'https://github.com/./widget/pull/42',
+    'https://github.com/../widget/pull/42',
+    'https://github.com/acme/./pull/42',
+    'https://github.com/acme/../pull/42',
+    'https://github.com/acme/%2e%2e/pull/42',
+    'https://github.com/acme/feature%2fother/pull/42',
+    'https://github.com/acme/widget/pull/9007199254740992',
+    'https://github.com/acme/widget/pull/42\n',
+  ])('refuses an invalid review PR URL %j at both parser and query boundary', (prUrl) => {
+    expect(githubReviewPrRef(prUrl)).toBeUndefined();
+    expect(githubReviewThreadsQuerySchema.safeParse({ prUrl }).success).toBe(false);
+  });
+
+  it.each([
+    ['https://github.com/Acme-Tools/.github/pull/42/', 'github.com', 'Acme-Tools', '.github'],
+    ['https://Fixture.GHE.Com/Org/service.v2_beta/pull/42', 'fixture.ghe.com', 'Org', 'service.v2_beta'],
+    ['https://git.fixture.invalid/Org/host-tools/pull/42', 'git.fixture.invalid', 'Org', 'host-tools'],
+  ])('accepts a pinned review PR URL %s', (prUrl, host, owner, repo) => {
+    expect(githubReviewPrRef(prUrl)).toEqual({ host, owner, repo, number: 42, url: prUrl.replace(/\/$/, '') });
+    expect(githubReviewThreadsQuerySchema.safeParse({ prUrl }).success).toBe(true);
+  });
+
   it('returns exact IDs and positions, author replies and permission, excluding pending review content', async () => {
     const read = vi.fn(async () => payload([
       thread,

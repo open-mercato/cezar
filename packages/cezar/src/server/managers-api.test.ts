@@ -555,7 +555,11 @@ describe('the managers routes', () => {
 
     const approve = () => request(`${BASE}/${id}/actions/${actionId}/decision`, { method: 'POST', body: { decision: 'approve', mergeMethod: 'rebase' } });
     expect((await approve()).status).toBe(403);
-    const decided = await runInRelayScope({ deviceId: 'fixture' }, approve);
+    const decided = await app.request(`${BASE}/${id}/actions/${actionId}/decision`, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify({ decision: 'approve', mergeMethod: 'rebase' }),
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
     expect(await decided.json()).toEqual({ ok: true });
     const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; result?: string }> };
     expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128' });

@@ -29,7 +29,11 @@ const desktopSecret = randomBytes(32).toString('hex');
 const ingressSecret = randomBytes(32).toString('hex');
 const devReviewSecret = randomBytes(32).toString('hex');
 const fixtureCookie = randomBytes(16).toString('hex');
+const githubTabPr = 91;
+const actionPr = 92;
 const scenarios = [
+  { managerId: 'goal-local-browser', goal: true, width: 1440, height: 900, authority: 'local', empty: true },
+  { managerId: 'manager-local-browser', goal: false, width: 390, height: 844, authority: 'local', empty: true },
   { managerId: 'goal-local-preview', goal: true, width: 1440, height: 900, authority: 'preview', empty: true },
   { managerId: 'manager-local-preview', goal: false, width: 390, height: 844, authority: 'preview', empty: true },
   { managerId: 'goal-local-comment', goal: true, width: 1440, height: 900, authority: 'preview', empty: false, six: true, linked: true },
@@ -128,13 +132,44 @@ try {
   // invocation fails locally, including unrelated GitHub reads from the SPA.
   writeFileSync(join(tools, 'gh'), `#!/usr/bin/env node
 const args = process.argv.slice(2)
+const repo = ${JSON.stringify(forgeRepo)}
+const head = ${JSON.stringify(headSha)}
+const mergeNumbers = ${JSON.stringify([githubTabPr, actionPr])}
+const forge = process.env.REVIEW_QA_FORGE_ORIGIN
+if (args[0] === 'pr') {
+  const [, operation, subject] = args
+  const pr = mergeNumbers.find((number) => subject === String(number) || subject === 'https://github.com/' + repo + '/pull/' + number)
+  if (!pr) process.exit(1)
+  const endpoint = forge + '/merge-fixture/' + pr
+  if (operation === 'merge') {
+    if (subject !== 'https://github.com/' + repo + '/pull/' + pr ||
+        args[3] !== '--squash' || args[4] !== '--match-head-commit' || args[5] !== head || args.length !== 6) process.exit(1)
+    fetch(endpoint, { method: 'POST', signal: AbortSignal.timeout(3000) })
+      .then((response) => { if (!response.ok) process.exitCode = 1 })
+      .catch(() => { process.exitCode = 1 })
+  } else if (operation === 'view') {
+    if (args.at(-1) === 'statusCheckRollup') console.log(JSON.stringify({ statusCheckRollup: [] }))
+    else fetch(endpoint, { signal: AbortSignal.timeout(3000) })
+      .then((response) => response.text()).then(console.log).catch(() => { process.exitCode = 1 })
+  } else process.exitCode = 1
+  return
+}
+if (args[0] === 'api' && args[2] === '--hostname' && args[3] === 'github.com') {
+  const slug = 'repos/' + repo
+  if (args[1] === slug) console.log(JSON.stringify({ allow_squash_merge: true }))
+  else if (args[1] === slug + '/branches/main/protection/required_status_checks') console.log(JSON.stringify({ contexts: [] }))
+  else if (args[1] === slug + '/branches/main/protection/required_pull_request_reviews') console.log(JSON.stringify({ required_approving_review_count: 0 }))
+  else if (args[1] === slug + '/rules/branches/main?per_page=100') console.log('[]')
+  else process.exitCode = 1
+  return
+}
 if (args[0] !== 'api' || args[1] !== '--include' || args[2] !== '--method'
   || !['GET', 'POST'].includes(args[3]) || args[4] !== '--hostname' || args[5] !== 'github.com'
   || !args[6]?.startsWith('repos/fixture-owner/review-fixture/pulls/')) process.exit(1)
 async function request() {
   const chunks = []
   for await (const chunk of process.stdin) chunks.push(chunk)
-  const response = await fetch(process.env.REVIEW_QA_FORGE_ORIGIN + '/' + args[6], {
+  const response = await fetch(forge + '/' + args[6], {
     method: args[3], body: args[7] === '--input' ? Buffer.concat(chunks) : undefined,
     signal: AbortSignal.timeout(3000),
   })
@@ -149,9 +184,11 @@ request().catch(() => { process.exitCode = 1 })
   Object.assign(process.env, {
     CEZ_HOME: home, CEZ_DRY_RUN: '0', CEZ_REMOTE: '0', CEZ_MANAGERS: '1', CEZ_RELAY: '0',
     CEZ_NO_BANNER: '1', CEZ_SKILLS_AUTO_UPDATE: '0', CEZ_TELEMETRY: '0', VITE_CEZ_API_BASE: '',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   });
 
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, timeout: 5000 });
+  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'Fixture'], { cwd: root, timeout: 5000 });
   execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${forgeRepo}.git`], { cwd: root, timeout: 5000 });
   const store = RunStore.open(join(root, '.ai/cezar'));
   const managers = new ManagerStore(() => {});
@@ -180,7 +217,15 @@ request().catch(() => { process.exitCode = 1 })
       : `/${sample.managerId}${goal ? `/${goal.id}` : ''}`;
     return { ...sample, path, receiptPath: `/api/v1${workspacePath}${goalPath}/review-receipts/publish` };
   });
+  managers.persistMessage('manager-local-browser', {
+    id: 'merge-fixture', kind: 'action', seq: 2, at: '2026-12-03T10:00:00Z', status: 'pending', reason: 'Synthetic merge',
+    action: { type: 'merge-pr', projectId, number: actionPr, headSha, prUrl: prUrl(actionPr) },
+  });
   store.flush({ throwOnError: true });
+  const workspaceConfig = (instanceName: string) => {
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ projects: [{ id: projectId, root, name: 'Fixture' }], branding: { name: instanceName } }));
+  };
+  workspaceConfig('Before preflight');
 
   type Payload = { commit_id: string; event: string; body?: string; comments?: Array<{ path: string; line: number; side: string; body: string }> };
   const writes = new Map<number, Payload[]>();
@@ -189,13 +234,36 @@ request().catch(() => { process.exitCode = 1 })
   const readbacks = new Set<number>();
   const commentReadbacks = new Set<number>();
   const forge = new Hono();
+  const merged = new Set<number>();
+  const mergeCalls = new Map<number, number>();
+  forge.get('/merge-fixture/:pr', (c) => {
+    const number = Number(c.req.param('pr'));
+    const landed = merged.has(number);
+    workspaceConfig(`Merge preflight ${number}`);
+    return c.json({
+      number, title: 'Synthetic merge', url: prUrl(number), state: landed ? 'MERGED' : 'OPEN',
+      headRefName: 'fixture-branch', baseRefName: 'main', headRefOid: headSha,
+      mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
+      mergeCommit: landed ? { oid: 'b'.repeat(40) } : null,
+    });
+  });
+  forge.post('/merge-fixture/:pr', (c) => {
+    const number = Number(c.req.param('pr'));
+    mergeCalls.set(number, (mergeCalls.get(number) ?? 0) + 1);
+    merged.add(number);
+    return c.json({ merged: true });
+  });
   const pulls = `/repos/${forgeRepo}/pulls/:pr`;
-  forge.get(pulls, (c) => c.json({ state: 'open', html_url: prUrl(Number(c.req.param('pr'))), head: { sha: headSha } }));
+  forge.get(pulls, (c) => {
+    const pr = Number(c.req.param('pr'));
+    if (scenarios.some((sample) => pr === sample.pr && sample.authority === 'local')) workspaceConfig(`Review preflight ${pr}`);
+    return c.json({ state: 'open', html_url: prUrl(pr), head: { sha: headSha } });
+  });
   forge.post(`${pulls}/reviews`, async (c) => {
     const pr = Number(c.req.param('pr'));
     const payload = await c.req.json<Payload>();
     writes.set(pr, [...(writes.get(pr) ?? []), payload]);
-    if (denied.has(pr)) return c.json({ message: 'Resource not accessible' }, 403);
+    if (denied.has(pr)) return c.json({ message: 'Validation Failed', errors: [{ message: 'Can not approve your own pull request' }] }, 422);
     return c.json({ id: 88 });
   });
   forge.post(`${pulls}/reviews/88/events`, async (c) => {
@@ -228,6 +296,7 @@ request().catch(() => { process.exitCode = 1 })
     onDispose: (dispose) => disposers.push(dispose),
   });
   const local = appFor({ desktopReviewSecret: desktopSecret });
+  const localBrowser = appFor({});
   const hosted = appFor({ bindHost: '0.0.0.0' });
   const defaultTrial = appFor({});
   const previewApi = await listen(appFor({ devReviewSecret }));
@@ -239,14 +308,21 @@ request().catch(() => { process.exitCode = 1 })
   });
   delete process.env.CEZ_DEV_REVIEW_SECRET;
   disposers.push(() => vite.close());
-  await vite.listen();
-  const previewOrigin = `http://127.0.0.1:${(vite.httpServer?.address() as AddressInfo).port}`;
+  // Vite's listen(0) selects its default port. Bind the underlying test listener
+  // to a true ephemeral port and keep the preview plugin's socket proof active.
+  const previewServer = vite.httpServer;
+  assert.ok(previewServer);
+  const previewListening = once(previewServer, 'listening');
+  previewServer.listen(0, '127.0.0.1');
+  await previewListening;
+  const previewOrigin = `http://127.0.0.1:${(previewServer.address() as AddressInfo).port}`;
   const app = new Hono();
   let desktopOnline = false;
   const queueRequests: string[] = [];
   app.all('/api/v1/*', async (c) => {
     const id = /\/managers\/([^/]+)/.exec(c.req.path)?.[1];
     const sample = samples.find(({ managerId }) => id === managerId);
+    if (sample?.authority === 'local' || c.req.path.startsWith('/api/v1/github/prs/')) return localBrowser.fetch(c.req.raw, c.env);
     if (sample?.authority === 'relay-queued' && c.req.path === sample.receiptPath) {
       if (!desktopOnline) return c.body(null, 502, { 'x-cezar-forge-not-delivered': '1' });
       const queuedAt = c.req.header('x-cezar-forge-queued-at');
@@ -379,7 +455,7 @@ request().catch(() => { process.exitCode = 1 })
       }
 
       if (sample.denied) {
-        await page.getByText('GitHub refused access. Check the cockpit’s GitHub permissions.', { exact: true }).waitFor();
+        await page.getByText('Validation Failed Can not approve your own pull request', { exact: true }).waitFor();
         assert.deepEqual(writes.get(sample.pr), [{ commit_id: headSha, event: 'APPROVE' }]);
         assert.equal(readbacks.has(sample.pr), false);
       } else if (['none', 'trial-default', 'hosted'].includes(sample.authority) || sample.wrongProject) {
@@ -422,6 +498,20 @@ request().catch(() => { process.exitCode = 1 })
       assert.deepEqual(dialogs, []);
       assert.equal(await page.getByRole('alertdialog').count(), 0);
       assert.equal(await page.getByRole('dialog').count(), 0);
+      if (sample.authority === 'local') {
+        const mergePath = sample.goal ? `/api/v1/github/prs/${githubTabPr}/merge`
+          : `/api/v1/workspace/managers/${sample.managerId}/actions/merge-fixture/decision`;
+        const result = await page.evaluate(async ({ path, body }) => {
+          const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+          return { status: response.status, body: await response.json() };
+        }, { path: mergePath, body: sample.goal
+          ? { method: 'squash', expectedHeadSha: headSha, url: prUrl(githubTabPr) }
+          : { decision: 'approve', mergeMethod: 'squash', mergeHeadSha: headSha, mergePrUrl: prUrl(actionPr) } });
+        if (sample.goal) assert.deepEqual(result, { status: 200, body: { merged: true, method: 'squash', number: githubTabPr, url: prUrl(githubTabPr), mergeCommitSha: 'b'.repeat(40) } });
+        else assert.deepEqual(result, { status: 200, body: { ok: true } });
+        assert.equal(mergeCalls.get(sample.goal ? githubTabPr : actionPr), 1);
+        console.log(`Pass ${sample.goal ? 'GitHub tab' : 'manager action'} merge API through the local browser at ${sample.width}x${sample.height}`);
+      }
 
       const invalid = await fetch(`${origin}${sample.receiptPath}`, {
         method: 'POST', body: JSON.stringify({ operation: 'next' }),

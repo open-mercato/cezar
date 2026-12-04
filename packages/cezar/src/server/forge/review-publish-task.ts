@@ -29,7 +29,7 @@ const EVENTS = { approve: 'APPROVE', comment: 'COMMENT', 'request-changes': 'REQ
 const forgeReview = z.object({ id: z.number().int().positive() });
 const forgeErrorBody = z.object({
   message: z.string(),
-  errors: z.array(z.object({ message: z.string().optional() })).optional(),
+  errors: z.array(z.union([z.string(), z.object({ message: z.string().optional() })])).optional().catch(undefined),
 });
 const sha = z.string().regex(/^[a-f0-9]{40}$/i);
 const pullRequest = z.object({
@@ -91,8 +91,8 @@ function forgeReason(error: unknown) {
   if (rateLimit(error)) return 'GitHub is rate limiting requests. Try again shortly.';
   if (error instanceof ReviewForgeNetworkError) return 'GitHub did not answer. Check your connection.';
   if (error instanceof ReviewForgeHttpError) {
-    if (error.selfApproval) return 'GitHub does not allow approving your own pull request.';
     if (error.status === 401) return 'Sign in to GitHub CLI on this cockpit, then try again.';
+    if (error.forgeReason) return error.forgeReason;
     if (error.status === 403) return 'GitHub refused access. Check the cockpit’s GitHub permissions.';
     if (error.status === 404 || error.status === 410) return 'GitHub could not find this pull request or review. Check access on GitHub.';
     if (error.status === 422) return 'GitHub rejected this review. Check the pull request and the selected comments.';
@@ -106,7 +106,7 @@ const fail = (error: string, failure: ReviewPublishFailure = 'refused', retryabl
 export class ReviewForgeHttpError extends Error {
   constructor(
     message: string, readonly status: number, readonly retryAfterMs?: number,
-    readonly secondaryLimit = false, readonly selfApproval = false,
+    readonly secondaryLimit = false, readonly forgeReason?: string,
   ) { super(message); }
 }
 export class ReviewForgeNetworkError extends Error {}
@@ -123,10 +123,9 @@ function refusedWrite(error: unknown) {
   return error instanceof ReviewForgeHttpError && [400, 401, 403, 404, 405, 410, 422, 429].includes(error.status);
 }
 
-function retryBudget(sleep: (ms: number) => Promise<unknown>) {
-  let retries = 0;
+function withForgeRetry(sleep: (ms: number) => Promise<unknown>) {
   return async <T>(run: () => Promise<T>, read = false): Promise<T> => {
-    for (;;) {
+    for (let retries = 0; ; retries++) {
       try {
         return await run();
       } catch (error) {
@@ -136,7 +135,6 @@ function retryBudget(sleep: (ms: number) => Promise<unknown>) {
         const backoff = 250 * 2 ** retries;
         const wait = limited ? Math.max(error.retryAfterMs ?? 60_000 * 2 ** retries, backoff) : backoff;
         if (!transient || retries >= 2 || wait > 120_000) throw error;
-        retries++;
         await sleep(wait);
       }
     }
@@ -165,20 +163,19 @@ function forgeRequest(host: string, method: 'GET' | 'POST', endpoint: string, bo
         if (response && Number(response[1]) >= 400) {
           const status = Number(response[1]);
           const body = stdout.slice(response[0].length);
-          let selfApproval = false;
-          if (status === 403 || status === 422) {
-            try {
-              const parsed = forgeErrorBody.safeParse(JSON.parse(body));
-              if (parsed.success) {
-                const reasons = [parsed.data.message, ...(parsed.data.errors ?? []).flatMap(({ message }) => message ? [message] : [])];
-                selfApproval = reasons.some((reason) => /can\s?not approve your own pull request/i.test(reason));
-              }
-            } catch {
-              // A non-JSON proxy response still has a useful status.
+          let reason: string | undefined;
+          try {
+            const parsed = forgeErrorBody.safeParse(JSON.parse(body));
+            if (parsed.success) {
+              const { message, errors } = parsed.data;
+              const details = [message, ...(errors ?? []).map((item) => typeof item === 'string' ? item : item.message)];
+              reason = [...new Set(details.filter(Boolean))].join(' ').replace(/\s+/g, ' ').trim().slice(0, 500) || undefined;
             }
+          } catch {
+            // A non-JSON proxy response still has a useful status.
           }
           reject(new ReviewForgeHttpError(detail, status, retryAfter(response[0]),
-            status === 403 && /secondary rate limit/i.test(body), selfApproval));
+            status === 403 && /secondary rate limit/i.test(body), reason));
         } else if (/gh auth login|authentication required|set the GH_TOKEN environment variable/i.test(detail)) {
           reject(new ReviewForgeHttpError('GitHub sign-in is required.', 401));
         } else if (error.killed || /dial tcp|connection (?:reset|refused)|(?:unexpected )?EOF|timeout|no such host|network is unreachable/i.test(detail)) {
@@ -345,11 +342,12 @@ export function createReviewPublishTask(
   // The local trial permits an explicit publication and its readback. A dry-run
   // fixture still stays offline, and redoing a review still follows dry-run mode.
   const publishingDisabled = () => process.env.CEZ_DRY_RUN === '1' && !allowTrialPublish();
+  const retry = withForgeRetry(sleep);
   function pullEndpoint(target: Target) {
     return `repos/${target.owner}/${target.repo}/pulls/${target.number}`;
   }
 
-  async function livePullRequest(target: Target, retry: ReturnType<typeof retryBudget>) {
+  async function livePullRequest(target: Target) {
     const live = pullRequest.safeParse(JSON.parse(await retry(() => request(target.host, 'GET', pullEndpoint(target)), true)));
     if (!live.success || githubReviewPrRef(live.data.html_url)?.url.toLowerCase() !== target.url.toLowerCase()) {
       throw new ReviewPreflightRefusal('GitHub did not verify the exact pull request.');
@@ -357,7 +355,7 @@ export function createReviewPublishTask(
     return live.data;
   }
 
-  async function verify(receipt: Receipt, journal: Journal, retry: ReturnType<typeof retryBudget> = retryBudget(sleep)) {
+  async function verify(receipt: Receipt, journal: Journal) {
     const target = githubReviewPrRef(receipt.prUrl);
     if (!target || publishingDisabled()) return undefined;
     const read = (host: string, endpoint: string) => retry(() => request(host, 'GET', endpoint), true);
@@ -368,23 +366,30 @@ export function createReviewPublishTask(
       const earliest = Math.floor(Date.parse(receipt.startedAt) / 1000) * 1000;
       const link = `${target.url}#issuecomment-${id}`;
       if (result.id !== id || result.html_url.toLowerCase() !== link.toLowerCase()
-        || Date.parse(result.created_at) < earliest || digest(result.body) !== journal.content) return undefined;
+        || (id !== journal.commentId && Date.parse(result.created_at) < earliest) || digest(result.body) !== journal.content) return undefined;
       return { reviewUrl: result.html_url, submittedAt: result.created_at };
     }
     if (journal.kind || receipt.publication) return undefined;
     const url = reviewLink(receipt, journal);
     if (!url) return undefined;
     let body: string | undefined;
+    const createdReviewId = journal.reviewId ?? journal.pendingId;
     const verified = await readPublishedReview(receipt, url, async (host, endpoint) => {
       const raw = await read(host, endpoint);
       if (journal.content) body = z.object({ body: z.string().nullish() }).parse(JSON.parse(raw)).body ?? undefined;
       return raw;
-    }, receipt.headSha, allowTrialPublish());
+    }, { expectedCommit: receipt.headSha, allowTrialReadback: allowTrialPublish(), createdReviewId });
     if (!verified || !journal.content) return verified;
-    const id = journal.reviewId ?? journal.pendingId ?? (receipt.status === 'failed' ? receipt.forgeReviewId : undefined);
-    const comments = publishedComments.parse(JSON.parse(await read(target.host, `${pullEndpoint(target)}/reviews/${id}/comments?per_page=100`)));
-    if (reviewDigest(body, comments.map(({ original_line, ...comment }) => ({ ...comment, line: original_line }))) !== journal.content) return undefined;
-    return verified;
+    const id = createdReviewId ?? (receipt.status === 'failed' ? receipt.forgeReviewId : undefined);
+    if (!id) return undefined;
+    const comments: Draft['comments'] = [];
+    const endpoint = `${pullEndpoint(target)}/reviews/${id}/comments?per_page=100`;
+    for (let page = 1; page <= 10; page++) {
+      const entries = publishedComments.parse(JSON.parse(await read(target.host, page === 1 ? endpoint : `${endpoint}&page=${page}`)));
+      comments.push(...entries.map(({ original_line, ...entry }) => ({ ...entry, line: original_line })));
+      if (entries.length < 100) return reviewDigest(body, comments) === journal.content ? verified : undefined;
+    }
+    return undefined;
   }
 
   async function resolvedThreads(receipt: Receipt, ids: string[]): Promise<string[]> {
@@ -392,7 +397,7 @@ export function createReviewPublishTask(
     const head = receipt.headSha?.toLowerCase();
     if (!target || !head) return [];
     // GraphQL carries this query in an HTTP POST. It reads only the approved node IDs.
-    const raw = await request(target.host, 'POST', 'graphql', { query: threadReadbackQuery, variables: { ids } });
+    const raw = await retry(() => request(target.host, 'POST', 'graphql', { query: threadReadbackQuery, variables: { ids } }), true);
     const parsed = threadReadbackSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return [];
     return ids.filter((id) => parsed.data.data.nodes.some((node) =>
@@ -443,7 +448,7 @@ export function createReviewPublishTask(
         await mkdir(directory, { recursive: true, mode: 0o700 });
         await writeJournal(path, journal, true);
         claimed = true;
-        const live = await livePullRequest(target, retryBudget(sleep));
+        const live = await livePullRequest(target);
         if (prState(live) !== 'open' || live.head.sha.toLowerCase() === headSha.toLowerCase()) {
           return { error: 'GitHub did not verify an open pull request with a new head.' };
         }
@@ -517,7 +522,6 @@ export function createReviewPublishTask(
         return fail('The cockpit could not save a posting receipt. Check disk access and try again.');
       }
       const save = () => writeJournal(path, journal);
-      const retry = retryBudget(sleep);
       let live: LivePullRequest | undefined;
       const moved = (pr: LivePullRequest) => pr.head.sha.toLowerCase() !== headSha.toLowerCase();
 
@@ -526,7 +530,7 @@ export function createReviewPublishTask(
           live = undefined;
           const stillApproved = await prepareWrite();
           if (!stillApproved) throw new ReviewPreflightRefusal('This review approval expired. Open the latest card.', 'refused');
-          const pr = await livePullRequest(target, retry);
+          const pr = await livePullRequest(target);
           live = pr;
           const state = prState(pr);
           if (state === 'merged') throw new ReviewPreflightRefusal('The pull request was merged.', 'merged');
@@ -575,7 +579,7 @@ export function createReviewPublishTask(
               await save();
             }
             if (moved(pr) || selection) {
-              live = await livePullRequest(target, retry);
+              live = await livePullRequest(target);
               const state = prState(live);
               if (state === 'closed') throw new ReviewPreflightRefusal('The pull request is closed.', 'closed');
               if (state === 'merged') throw new ReviewPreflightRefusal('The pull request was merged.', 'merged');
@@ -612,7 +616,7 @@ export function createReviewPublishTask(
           if (!released) return fail(detail, 'ambiguous', false);
           let failure = error instanceof ReviewPreflightRefusal ? error.failure : rateLimit(error) ? 'transient' : 'refused';
           if (error instanceof ReviewForgeHttpError && [404, 410, 422].includes(error.status)) {
-            live = await livePullRequest(target, retry).catch(() => undefined);
+            live = await livePullRequest(target).catch(() => undefined);
             if (live) {
               if (live.merged === true) failure = 'merged';
               else if (!asComment && live.state === 'closed' && live.merged === false) failure = 'closed';
@@ -637,7 +641,7 @@ export function createReviewPublishTask(
       // A failure saving an already-created result cannot justify another write. The returned
       // ID can still be checked in this attempt, even if persisting it failed.
       const saved = await save().then(() => true, () => false);
-      const verified = await verify(receipt, journal, retry).catch(() => undefined);
+      const verified = await verify(receipt, journal).catch(() => undefined);
       if (!verified) {
         const id = journal.commentId ?? journal.reviewId ?? journal.pendingId;
         return {
@@ -662,7 +666,7 @@ export function createReviewPublishTask(
                 alreadyResolved = true;
                 throw new ReviewPreflightRefusal('The selected thread is already resolved.');
               }
-              const current = await livePullRequest(target, retry);
+              const current = await livePullRequest(target);
               if (prState(current) !== 'open' || moved(current)) throw new ReviewPreflightRefusal('The selected thread changed.');
               return { path: 'graphql', body: {
                 query: 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id isResolved } } }',
