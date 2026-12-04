@@ -32,6 +32,7 @@ import {
   type BrowserState,
 } from '../task-workspace/layout-state'
 import { parseDesignPick, type NewDesignPick } from './design-picks'
+import { usePreviewHeartbeat } from './use-preview-heartbeat'
 
 /**
  * The task's Preview tab (spec `.ai/specs/2026-10-09-design-mode.md`): its own tabs,
@@ -186,6 +187,8 @@ export function BrowserView({
    *  task's host. Session-only: a tunnel does not outlive the shell that opened it. */
   const [tunneled, setTunneled] = useState<ReadonlySet<string>>(() => new Set())
   const refused = target !== '' && !canPreview && isLoopback(target) && !tunneled.has(originOf(target) ?? '')
+  // Plain Preview frames the dev server directly; this keeps the idle process stop off it.
+  usePreviewHeartbeat(canPreview && target !== '' && isLoopback(target) ? target : null)
 
   /**
    * Design Mode.

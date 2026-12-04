@@ -8,6 +8,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { listTaskProcesses, ownHomeId, takeRestartPredecessor } from '../core/task-processes.ts';
 import { processStarts } from '../runtime/process-identity.ts';
 import { RunStore } from '../runs/store.ts';
+import { mirroredPorts } from '../server/preview/design-proxy.ts';
+import { recordPreviewHeartbeat, resetPreviewHeartbeats } from '../server/preview/heartbeat.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from './run.ts';
 
@@ -263,7 +265,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     }
   };
   type Fake = { manager: RunManager; id: string; session: number; server: number; plain: number; sent: string[][] };
-  type Preview = { port: number; mirrored: () => number[] };
+  type Preview = { port: number; mirrored: () => Iterable<number> };
   const liveSession = async (preview?: Preview): Promise<Fake> => {
     const id = makeRun('running');
     // The "agent session" and two leftovers, all started by this cezar process.
@@ -394,6 +396,26 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     expect(alive(run.server)).toBe(true);
 
     mirrored = [];
+    expect(await until(async () => !alive(run.server))).toBe(true);
+    expect(alive(run.session)).toBe(true);
+    run.manager.dispose();
+  }, 30_000);
+
+  // Plain Preview frames a server that may hold no socket open (no keep-alive): the cockpit's
+  // heartbeat is what keeps it, through the same `mirroredPorts()` run.ts asks by default.
+  it.runIf(process.platform === 'darwin' || process.platform === 'linux')('keeps the server plain Preview heartbeats, and stops it once the heartbeats stop', async () => {
+    const port = await freePort();
+    resetPreviewHeartbeats();
+    recordPreviewHeartbeat(`http://localhost:${port}/`);
+    const run = await liveSession({ port, mirrored: () => mirroredPorts() });
+    await connected(port).then((s) => s.destroy());
+    store.updateRun(run.id, { status: 'waiting' });
+
+    expect(await until(async () => !alive(run.plain))).toBe(true);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(alive(run.server)).toBe(true);
+
+    resetPreviewHeartbeats();
     expect(await until(async () => !alive(run.server))).toBe(true);
     expect(alive(run.session)).toBe(true);
     run.manager.dispose();

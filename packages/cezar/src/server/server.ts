@@ -141,6 +141,7 @@ import {
   type StarCountPayload,
   designProxyRequestSchema,
   pickerScriptQuerySchema,
+  previewHeartbeatRequestSchema,
   type WorkspaceConfigResponse,
   workspaceBrandingLogoResponseSchema,
   githubAssetInputSchema,
@@ -263,6 +264,7 @@ import { SelfUpdateBusyError, SelfUpdateService } from '../self-update/service.t
 import { BUILD_HEADER, readWebBuildId } from './build-identity.ts';
 import { StarCountReader } from './star-count.ts';
 import { DesignProxies } from './preview/design-proxy.ts';
+import { heartbeatPort, recordPreviewHeartbeat } from './preview/heartbeat.ts';
 import { getTeamSkillsCached, isSafeRef, refreshTeamSkills, safeRemoteFor, waitForTeamSkills } from '../skills-remote.ts';
 import { appendHandoffHeartbeat, handoffProgressExcerpt } from '../handoff.ts';
 import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type TodoItem } from '../todos.ts';
@@ -4237,6 +4239,14 @@ export function createAppParts(deps: ServerDeps) {
   })
     // Hosted cockpit (spec 2026-11-28-hosted-design-mode): nothing is proxied here. The host's
     // ingress fetches this script and serves it on the app's own origin; it only prints text.
+    // Plain Preview's "still on screen" signal for the idle process stop (PR #2657 review, finding 2).
+    // A hosted or phone cockpit's loopback is the viewer's machine, so it is acknowledged, not recorded.
+    .post('/preview/heartbeat', jsonZodValidator(previewHeartbeatRequestSchema), (c) => {
+      const { url } = c.req.valid('json');
+      if (heartbeatPort(url) === null) return c.json({ error: 'expected a local http:// address' }, 400);
+      if (capabilities().localHandoff) recordPreviewHeartbeat(url);
+      return c.json({ ok: true as const });
+    })
     .get('/preview/picker.js', queryZodValidator(pickerScriptQuerySchema), (c) => {
       if (capabilities().designPicker !== 'host') {
         return c.json({ error: 'Design Mode is not hosted on this cockpit' }, 409);
