@@ -35,6 +35,7 @@ import {
   fetchPrMergeState,
   fetchRefStatuses,
   fetchGithubRefStatus,
+  readExactPrStatus,
   whyLine,
   derivePrReferenceStatus,
   deriveIssueReferenceStatus,
@@ -2514,6 +2515,26 @@ describe('fetchRefStatuses', () => {
   });
   const reply = (repository: Record<string, unknown>) => JSON.stringify({ data: { repository } });
 
+  it('uses only a current, exact forge duplicate relationship on a closed PR as supersession', async () => {
+    const source = 'https://github.com/example/Rome/pull/16';
+    const target = 'https://github.com/example/rome/pull/28';
+    const mark = { __typename: 'MarkedAsDuplicateEvent', canonical: { url: target }, duplicate: { url: source } };
+    const closed = { url: source, state: 'CLOSED', title: 'Closed in favor of work elsewhere' };
+    const resolve = async (over: Record<string, unknown>, nodes: unknown[]) => {
+      const result = await fetchRefStatuses(async (query) => {
+        expect(query).toContain('MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT');
+        return reply({ r0: prNode({ ...closed, ...over, duplicates: { nodes } }) });
+      }, 'example', 'Rome', [16]);
+      return result.resolved[16];
+    };
+    expect(await resolve({}, [mark])).toMatchObject({ status: 'closed', supersededBy: target });
+    expect((await resolve({}, [mark, { __typename: 'UnmarkedAsDuplicateEvent' }]))?.supersededBy).toBeUndefined();
+    expect((await resolve({}, [{ ...mark, duplicate: { url: 'https://github.com/example/rome/pull/15' } }]))?.supersededBy).toBeUndefined();
+    expect((await resolve({}, [{ ...mark, canonical: { url: 'https://github.com/example/other/pull/28' } }]))?.supersededBy).toBeUndefined();
+    expect((await resolve({ state: 'OPEN' }, [mark]))?.supersededBy).toBeUndefined();
+    expect((await resolve({ title: 'Folded into #17' }, []))?.supersededBy).toBeUndefined();
+  });
+
   it('distinguishes a writable, clean PR from positive-looking chip statuses', async () => {
     const clean = { mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED' };
     const { resolved } = await fetchRefStatuses(async () => reply({
@@ -2905,6 +2926,24 @@ describe('fetchGithubRefStatus', () => {
     const second = await fetchGithubRefStatus('/repo/ref-status-cache', { prs: [7] });
     expect(second.available && second.prs[7]).toBe('merged');
     expect(execFileMock.mock.calls.length).toBe(calls); // nothing spawned the second time
+  });
+
+  it('shares an exact PR batch with the default repo only if the remote and number match', async () => {
+    const root = '/repo/ref-status-exact';
+    const rome = { host: 'github.com', owner: 'owner', repo: 'Rome', number: 16 };
+    const defaultPr = { ...rome, repo: 'n' };
+    const graphqlCalls = () => execFileMock.mock.calls.filter(([bin, argv]) => bin === 'gh' && (argv as string[])[1] === 'graphql');
+    stubGh(JSON.stringify({ data: { repository: {
+      r0: { __typename: 'PullRequest', state: 'MERGED', url: 'https://github.com/owner/n/pull/16' },
+    } } }));
+    await Promise.all([fetchGithubRefStatus(root, { prs: [16] }, defaultPr), fetchGithubRefStatus(root, { prs: [16] })]);
+    expect(graphqlCalls()).toHaveLength(1);
+    expect(readExactPrStatus(root, defaultPr)?.status).toBe('merged');
+
+    await fetchGithubRefStatus(root, { prs: [16] }, rome);
+    expect(readExactPrStatus(root, rome)).toBeUndefined();
+    expect(graphqlCalls()).toHaveLength(2);
+    expect(graphqlCalls()[1]?.[1]).toEqual(expect.arrayContaining(['--hostname', 'github.com', 'owner=owner', 'name=Rome']));
   });
 
   it('reports a fresh merged or closed PR to the closed-PR bus, never an open one or a cached read', async () => {

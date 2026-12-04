@@ -10,13 +10,14 @@ const goalPath = `/ws/${managerId}/goals/${goalId}`
 const managerApi = `/workspace/managers/${managerId}`
 const goalApi = `${managerApi}/goals/${goalId}`
 const sample = { id: projectId, name: 'Sample' }
+const rome = { id: 'rome', name: 'Rome' }
 const prUrl = 'https://github.com/example/sample/pull/42'
 const reviewTitle = 'Review PR 42: Agent sign-in'
 const manualTitle = 'Read the release notes'
 const manager = {
-  id: managerId, name: 'Sample workspace', instructions: '', avatar: 0, projects: [projectId],
+  id: managerId, name: 'Sample workspace', instructions: '', avatar: 0, projects: [projectId, rome.id],
   cronMinutes: 0, jobs: [], createdAt: at, updatedAt: at, status: 'idle',
-  connectedProjectIds: [projectId], unread: 0, important: 0, pendingActions: 0,
+  connectedProjectIds: [projectId, rome.id], unread: 0, important: 0, pendingActions: 0,
   pendingQuestions: 0, costUsd: 0, followedTasks: [],
 } satisfies ManagerSummary
 const health = {
@@ -24,7 +25,7 @@ const health = {
   runtimeId: '00000000-0000-4000-8000-000000000001',
   repoRoot: '/tmp/sample',
   repo: null, checks: [], defaultRunner: 'codex', forge: null,
-  projects: [sample], bootProject: projectId,
+  projects: [sample, rome], bootProject: projectId,
   capabilities: {
     localHandoff: false, terminal: false, designMode: false, followups: false, phonePairing: false,
     singleProject: false, automations: true, managers: true, webhooks: false, dispatch: true,
@@ -32,7 +33,10 @@ const health = {
   },
 } satisfies HealthResponse
 const projects = {
-  projects: [{ ...sample, root: '/tmp/sample', addedAt: at, lastOpenedAt: at, source: 'local', status: 'ok', repoUrl: 'https://github.com/example/sample' }],
+  projects: [sample, rome].map((project) => ({
+    ...project, root: `/tmp/${project.id}`, addedAt: at, lastOpenedAt: at, source: 'local',
+    status: 'ok', repoUrl: `https://github.com/example/${project.id}`,
+  })),
   bootProject: projectId, projectsDir: '/tmp',
 } satisfies ProjectsResponse
 const baseGoal = {
@@ -57,17 +61,40 @@ const question = {
     preview: { kind: 'review', prUrl, body: 'The current change is ready for another look.' },
   },
 } satisfies ManagerMessage
-type Phase = 'empty' | 'draft' | 'posting' | 'unconfirmed' | 'posted'
+type Phase = 'empty' | 'draft' | 'posting' | 'unconfirmed' | 'posted' | 'forge-unavailable' | 'forge-recovered'
+
+const romePr = 'https://github.com/example/rome/pull/16'
+const closedPr = 'https://github.com/example/rome/pull/19'
+const openPr = 'https://github.com/example/rome/pull/20'
+const endedAt = '2026-12-01T10:07:00.000Z'
+const checklistItem = (number: number, url: string): GoalRoutineItem => ({
+  id: `routine:rome/pr:${number}`, title: `Work on PR ${number}`,
+  task: { projectId: 'rome', runId: `rome-${number}` }, subject: { kind: 'pr', number, url },
+  state: 'unconfirmed',
+})
+const romeItems = [checklistItem(16, romePr), checklistItem(19, closedPr), checklistItem(20, openPr)]
+const reconciledItems: GoalRoutineItem[] = [
+  { ...romeItems[0]!, title: 'Handle agent sign-in', prOutcome: 'merged', state: 'done', doneAt: endedAt, resultUrl: romePr },
+  { ...romeItems[1]!, title: 'Clarify the launch guide', prOutcome: 'closed', state: 'done', doneAt: endedAt, resultUrl: closedPr },
+  { ...romeItems[2]!, title: 'Review PR 20: Preserve session redirects', prOutcome: 'ci-failing' },
+]
 
 function fixture(phase: Phase): GoalDetailResponse {
   if (phase === 'empty') return { goal: baseGoal, tasks: [], routines: [], checklistPriorities: [] }
+  if (phase === 'forge-unavailable' || phase === 'forge-recovered') return {
+    goal: {
+      ...baseGoal, taskCount: 3, routineCount: 1,
+      routineItems: phase === 'forge-recovered' ? reconciledItems : romeItems,
+    },
+    tasks: [], routines: [], checklistPriorities: [],
+  }
   const { decision, ...item } = draft
   const phaseItems = {
     draft,
     posting: { ...item, state: 'working' },
     unconfirmed: { ...item, state: 'unconfirmed' },
     posted: { ...item, state: 'done', resultUrl: `${prUrl}#pullrequestreview-17` },
-  } satisfies Record<Exclude<Phase, 'empty'>, GoalRoutineItem>
+  } satisfies Record<Exclude<Phase, 'empty' | 'forge-unavailable' | 'forge-recovered'>, GoalRoutineItem>
   return {
     goal: {
       ...baseGoal, taskCount: 2, waitingTaskCount: phase === 'draft' ? 1 : 0,
@@ -85,6 +112,8 @@ function fixture(phase: Phase): GoalDetailResponse {
 
 test('recurring goals show the checklist, the prior task, and the verified review result', async ({ app, browser, screen }) => {
   let phase: Phase = 'empty'
+  let recover!: () => void
+  const recovered = new Promise<void>((resolve) => { recover = resolve })
   const origin = new URL(app.baseUrl!).origin
   await browser.route(/^https?:\/\//, async (route) => {
     const url = new URL(route.request.url)
@@ -93,6 +122,13 @@ test('recurring goals show the checklist, the prior task, and the verified revie
     const detail = fixture(phase)
     const path = url.pathname.replace(/^\/api\/v1(?:\/p\/[^/]+)?/, '')
     if (route.request.headers.accept?.includes('text/event-stream')) {
+      if (path === '/workspace/events' && phase === 'forge-unavailable') {
+        await recovered
+        return route.fulfill({
+          contentType: 'text/event-stream',
+          body: `retry: 60000\nevent: goal-change\ndata: ${JSON.stringify({ managerId })}\n\n`,
+        })
+      }
       return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\n: fixture\n\n' })
     }
     const responses: Record<string, unknown> = {
@@ -115,7 +151,7 @@ test('recurring goals show the checklist, the prior task, and the verified revie
     await app.open(goalPath)
     const tasks = browser.locator('[data-slot="goal-panel-toggle"]')
     await expect(tasks).toBeVisible()
-    if (await tasks.getAttribute('aria-pressed') === 'false') await tasks.tap()
+    if (await tasks.getAttribute('aria-pressed') === 'false' || await tasks.getAttribute('aria-expanded') === 'false') await tasks.tap()
     await expect(screen.getByRole('heading', /TODO Checklist/)).toBeVisible()
   }
   await openChecklist()
@@ -123,7 +159,7 @@ test('recurring goals show the checklist, the prior task, and the verified revie
 
   phase = 'draft'
   await openChecklist()
-  await expect(browser.locator('[data-slot="goal-panel-toggle"]')).toContainText('2')
+  await expect(browser.locator('[data-slot="goal-checklist-count"]')).toHaveText('2 left')
   await expect(screen.getByRole('button', manualTitle, { exact: true })).toBeVisible()
   const row = browser.locator(`[data-slot="whats-left-item-${draft.id}"]`)
   const phaseText = browser.locator(`[data-slot="whats-left-item-${draft.id}"] [data-slot="goal-routine-item-state"]`)
@@ -155,4 +191,28 @@ test('recurring goals show the checklist, the prior task, and the verified revie
   await expect(row.getByRole('checkbox')).toHaveCount(0)
   await expect(row.getByRole('link', 'View result')).toHaveAttribute('href', `${prUrl}#pullrequestreview-17`)
   await app.screenshot('routine-checklist-posted')
+
+  phase = 'forge-unavailable'
+  await openChecklist()
+  const romeRow = browser.locator(`[data-slot="whats-left-item-${romeItems[0]!.id}"]`)
+  await expect(romeRow.getByText('Outcome unconfirmed')).toBeVisible()
+  await expect(screen.getByText('Outcome unconfirmed')).toHaveCount(3)
+  await expect(screen.getByRole('button', /Done \(\d+\)/)).toHaveCount(0)
+  await app.screenshot('routine-forge-unavailable')
+
+  // Deliver the existing workspace invalidation while the same checklist remains visible.
+  phase = 'forge-recovered'
+  recover()
+  await expect(screen.getByText('CI failing', { exact: true })).toBeVisible()
+  await expect(screen.getByText('Outcome unconfirmed')).toHaveCount(0)
+  await screen.getByRole('button', /Done \(2\)/).tap()
+  await expect(romeRow.getByRole('image', 'Done')).toBeVisible()
+  await expect(romeRow.getByText('Handle agent sign-in', { exact: true })).toBeVisible()
+  await expect(romeRow.getByText(/^Merged · /)).toBeVisible()
+  await expect(romeRow.getByRole('link', /Open the pull request/)).toBeVisible()
+  const closedRow = browser.locator(`[data-slot="whats-left-item-${romeItems[1]!.id}"]`)
+  await expect(closedRow.getByText('Clarify the launch guide', { exact: true })).toBeVisible()
+  await expect(closedRow.getByText(/^Closed, not merged · /)).toBeVisible()
+  await expect(screen.getByText(/Folded into/)).toHaveCount(0)
+  await app.screenshot('routine-forge-recovered')
 })

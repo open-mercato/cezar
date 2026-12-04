@@ -158,6 +158,7 @@ interface GoalPrReference {
   number: number
   url?: string | undefined
   status?: GoalTask['prStatus']
+  lookupStatus?: boolean
 }
 
 function taskPrReference(task: GoalTask): GoalPrReference | undefined {
@@ -167,8 +168,9 @@ function taskPrReference(task: GoalTask): GoalPrReference | undefined {
 
 function GoalPrChip({ pr, title }: { pr: GoalPrReference; title: string }) {
   const statuses = useContext(GoalPrStatusesContext)
-  const status = pr.status ?? statuses.get(goalPrKey({ projectId: pr.projectId, prNumber: pr.number }))
-  return <ReferenceChip reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }} taskTitle={title} projectId={pr.projectId} {...(status ? { status } : {})} />
+  const lookupStatus = pr.lookupStatus !== false
+  const status = pr.status ?? (lookupStatus ? statuses.get(goalPrKey({ projectId: pr.projectId, prNumber: pr.number })) : undefined)
+  return <ReferenceChip reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }} taskTitle={title} projectId={pr.projectId} lookupStatus={lookupStatus} {...(status ? { status } : {})} />
 }
 
 function PrChip({ task }: { task: GoalTask }) {

@@ -16,7 +16,7 @@ export interface GoalRunWatchDeps {
 /** What a goal reads from a run: its task state (counts, dots) and its landing (checklist auto-tick). */
 function runGoalKey(run: RunRecord): string {
   return JSON.stringify([
-    deriveTaskState(run), taskWorkLandedAt(run), run.prEnded,
+    deriveTaskState(run), taskWorkLandedAt(run), run.prEnded, run.finishedAt,
     run.automation ?? run.automationTracker ?? run.automationTrigger,
     run.markerRefs, run.prNumber, reviewRunPrPin(run), run.titleSummary, run.title,
     run.referencedPullRequestUrl, run.pullRequestUrl, run.referencedIssueUrl,
@@ -58,8 +58,8 @@ export function createGoalRunWatch(deps: GoalRunWatchDeps) {
       const before = seen.get(id);
       seen.set(id, key);
       const automationId = (run.automation ?? run.automationTracker ?? run.automationTrigger)?.automationId;
-      // Explicit links announce themselves on write; automation provenance arrives on the run.
-      if (before === key || (before === undefined && !automationId)) return;
+      // A linked routine can settle before its project store has announced any earlier run state.
+      if (before === key || (before === undefined && !automationId && !run.finishedAt)) return;
       let routine = false;
       let requestedAt: string | undefined;
       for (const managerId of deps.managerIds(projectId)) {

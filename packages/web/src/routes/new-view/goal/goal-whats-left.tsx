@@ -40,7 +40,20 @@ export interface WhatsLeftItem {
 }
 
 export type ItemWorker = NonNullable<GoalItemWork['worker']>
-export type ItemPr = NonNullable<GoalItemWork['prs']>[number]
+export type ItemPr = NonNullable<GoalItemWork['prs']>[number] & { routineStatus?: ReferenceStatus | null }
+
+const routinePrChipStatus: Record<NonNullable<GoalRoutineItem['prOutcome']>, ReferenceStatus> = {
+  merged: 'merged',
+  closed: 'closed',
+  folded: 'closed',
+  'review-pending': 'review-required',
+  'changes-requested': 'changes-requested',
+  approved: 'ready',
+  'ci-failing': 'checks-failing',
+  'ci-pending': 'checks-pending',
+  draft: 'draft',
+  open: 'open',
+}
 
 const LIVE_WORK = new Set<GoalItemWork['state']>(['queued', 'working', 'waiting', 'failed', 'finished'])
 
@@ -267,7 +280,8 @@ export function deriveWhatsLeftItems(
   }
 
   for (const routine of goal.routineItems ?? []) {
-    const { task, decision, subject } = routine
+    if (dismissed[routine.id]) continue
+    const { task, decision, subject, prOutcome } = routine
     const taskPath = scope && goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId)
     const decisionHref = !scope || !decision ? undefined
       : decision.kind === 'goal-message' ? goalDecisionPath(scope.workspaceId, scope.goalId, decision.messageId)
@@ -280,7 +294,10 @@ export function deriveWhatsLeftItems(
       ...(routine.state === 'done' && routine.doneAt ? { doneAt: routine.doneAt } : {}),
       routine,
       ...(decisionHref ? { decisionHref } : {}),
-      ...(subject?.kind === 'pr' ? { pr: { projectId: task.projectId, number: subject.number, ...(subject.url ? { url: subject.url } : {}) } } : {}),
+      ...(subject?.kind === 'pr' ? { pr: {
+        projectId: task.projectId, number: subject.number, ...(subject.url ? { url: subject.url } : {}),
+        routineStatus: prOutcome ? routinePrChipStatus[prOutcome] : null,
+      } } : {}),
     })
   }
 
