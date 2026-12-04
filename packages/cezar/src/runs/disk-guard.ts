@@ -115,8 +115,9 @@ export interface DiskGuardDeps {
   volume?: (path: string) => string | undefined;
   /** Cached size of a directory, awaiting one `du` only when nothing is cached. */
   size?: (dir: string) => Promise<number | undefined>;
-  /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`. */
-  reclaim?: (project: GuardProject, ids: readonly string[]) => Promise<string[]>;
+  /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`.
+   *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
+  reclaim?: (project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }) => Promise<string[]>;
   /** Tell the cached sizes a tree of `bytes` under `worktreesDir` is gone. */
   reclaimed?: (worktreesDir: string, worktreePath: string, bytes: number | undefined) => void;
   now?: () => number;
@@ -146,9 +147,11 @@ function defaultReclaimed(worktreesDir: string, worktreePath: string, bytes: num
   if (bytes !== undefined) adjustCachedDirSize(worktreesDir, -bytes);
 }
 
-function defaultReclaim(project: GuardProject, ids: readonly string[]): Promise<string[]> {
+function defaultReclaim(project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }): Promise<string[]> {
+  // A short disk skips the grace period; the size cap alone keeps it. Content and in-use checks always hold.
   return reclaimSelectedWorktrees(project.root, project.store, ids, {
     isLive: project.isLive,
+    ...(opts.diskShort ? { graceMs: 0 } : {}),
     activity: storeActivity(project.store),
     ...(project.lifecycle ? { lifecycle: project.lifecycle } : {}),
   });
@@ -214,7 +217,8 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       const project = opened.get(picked.projectId)!;
       const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
       const bytes = path ? await size(path).catch(() => undefined) : undefined;
-      const done = await reclaim(project, [picked.runId]).catch(() => [] as string[]);
+      const diskShort = picked.volume !== undefined && guardTriggers(state(), thresholds).shortVolumes.has(picked.volume);
+      const done = await reclaim(project, [picked.runId], { diskShort }).catch(() => [] as string[]);
       if (!done.includes(picked.runId)) continue;
       reclaimed.push({ projectId: picked.projectId, runId: picked.runId });
       const dir = dirOfProject.get(picked.projectId)!;

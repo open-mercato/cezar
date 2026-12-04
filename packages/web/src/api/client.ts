@@ -163,6 +163,8 @@ import type {
   StarCountPayload,
   DesignProxyRequest,
   DesignProxyResponse,
+  PreviewHeartbeatRequest,
+  PreviewHeartbeatResponse,
   SetTelemetryConsentInput,
   TelemetryConsentPayload,
   WorktreeEntry,
@@ -557,6 +559,12 @@ export async function getStarCount(opts?: ReadOptions): Promise<StarCountPayload
  */
 export async function openDesignProxy(input: DesignProxyRequest): Promise<DesignProxyResponse> {
   return unwrap(await cez.api.v1.preview['design-proxy'].$post({ json: input }), '/preview/design-proxy')
+}
+
+/** The Preview tab still shows this loopback address (`POST /api/v1/preview/heartbeat`), so the
+ *  idle process stop spares its dev server. Workspace-level, like the design proxy. */
+export async function sendPreviewHeartbeat(input: PreviewHeartbeatRequest): Promise<PreviewHeartbeatResponse> {
+  return unwrap(await cez.api.v1.preview.heartbeat.$post({ json: input }), '/preview/heartbeat')
 }
 
 /** The opt-in telemetry answer (`~/.cezar/config.json`), behind the consent bar and
