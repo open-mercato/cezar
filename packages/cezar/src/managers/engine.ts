@@ -2972,11 +2972,18 @@ export class ManagerEngine {
     const followers = this.deps.store.list().flatMap((manager) => {
       if ((only !== undefined && manager.id !== only) || !connectedTo(manager, projectId)) return [];
       const { follows } = this.deps.store.state(manager.id);
-      return Object.keys(follows).some((key) => key.startsWith(`${projectId}/`)) ? [{ manager, follows }] : [];
+      const linked = this.itemLinkedRuns(manager.id, projectId);
+      return linked.size > 0 || Object.keys(follows).some((key) => key.startsWith(`${projectId}/`)) ? [{ manager, follows, linked }] : [];
     });
     if (followers.length === 0) return;
     for (const run of runs) {
       const event = taskEventOf(projectId, run);
+      // A checklist item's task nobody followed is followed from its next change on: its history stays unreported.
+      for (const entry of followers) {
+        if (!entry.linked.has(run.id) || entry.follows[followKey(projectId, run.id)] || event) continue;
+        this.recordFollow(entry.manager.id, projectId, run.id, this.iso(), false);
+        entry.follows = this.deps.store.state(entry.manager.id).follows;
+      }
       if (!event) continue;
       const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
       for (const { manager, follows } of followers) {
@@ -2999,7 +3006,9 @@ export class ManagerEngine {
     const { store } = this.deps;
     const id = manager.id;
     const messageId = `task-report:${event.ledger}`;
-    if (store.message(id, messageId)) return false;
+    const goalId = this.goalOfTask(id, projectId, [run.id, run.dispatch?.parentRunId, root?.id].filter((runId): runId is string => runId !== undefined));
+    const goal = goalId ? this.deps.goalsStore?.get(id, goalId) : undefined;
+    if (store.message(id, messageId) || (goal && this.deps.goalsStore?.message(id, goal.id, messageId))) return false;
     const title = run.titleSummary ?? run.title;
     const card = `[[task:${projectId}/${run.id}]]`;
     const detail = firstLine(event.detail, REPORT_REASON_LIMIT);
@@ -3012,14 +3021,31 @@ export class ManagerEngine {
     const clipped = final && final.length > TASK_REPORT_TEXT_LIMIT ? `${final.slice(0, TASK_REPORT_TEXT_LIMIT)}…` : final;
     const important = event.state === 'failed' || event.state === 'needs-you';
     const switched = run.agentSwitch?.summary;
-    this.postDirect(id, {
-      messageId,
-      turn: 'watch',
-      text: `${card}\n\n**${state}**${switched ? `\n\n${switched}` : ''}${clipped ? `\n\n${clipped}` : ''}`,
-      ...(important ? { headline: `${title}: ${TASK_STATE_LINE[event.state].toLowerCase()}${detail ? ` (${detail})` : ''}`.slice(0, HEADLINE_LIMIT) } : {}),
-      fields: { taskReport: { projectId, runId: run.id, state: event.state, ...(root ? { rootRunId: root.id } : {}) } },
-      attentionKeys: event.attentionKeys,
-    });
+    const text = `${card}\n\n**${state}**${switched ? `\n\n${switched}` : ''}${clipped ? `\n\n${clipped}` : ''}`;
+    const headline = important ? `${title}: ${TASK_STATE_LINE[event.state].toLowerCase()}${detail ? ` (${detail})` : ''}`.slice(0, HEADLINE_LIMIT) : undefined;
+    const taskReport = { projectId, runId: run.id, state: event.state, ...(root ? { rootRunId: root.id } : {}), ...(goal && title ? { title: title.slice(0, 200) } : {}) };
+    if (goal && this.deps.goalsStore) {
+      // A goal's task reports in that goal's chat; the main chat gets a pointer only when it needs the user (item-f3b833).
+      this.publishGoal(id, goal.id, {
+        id: messageId, seq: this.deps.goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'assistant', turn: 'watch', text,
+        streaming: false, commands: [], taskReport, ...(headline ? { important: true, headline } : {}),
+      }, true);
+      if (headline) {
+        this.postDirect(id, {
+          messageId,
+          turn: 'watch',
+          text: `${card} ${TASK_STATE_LINE[event.state].toLowerCase()}: the update is in the goal chat "${goal.title}".`,
+          headline,
+          fields: { taskReport: { ...taskReport, goal: { id: goal.id, title: goal.title } } },
+          attentionKeys: event.attentionKeys,
+        });
+      } else {
+        this.markReported(id, event.attentionKeys);
+        this.emitChange(id);
+      }
+    } else {
+      this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskReport }, attentionKeys: event.attentionKeys });
+    }
     const askId = event.state === 'needs-you' ? openTaskAskId(run) : undefined;
     // The id a relayed card names, so the inbox shows one question, not two (Questions inbox spec).
     const relay = askId ? ` Its open question's id is "${askId}": a card that asks it for the task declares "about":[{"task":"${projectId}/${run.id}","ask":"${askId}"}].` : '';
@@ -3036,7 +3062,6 @@ export class ManagerEngine {
     // A manager and a task answering each other is one turn per round: past the bound, the user decides.
     const now = this.now();
     const recent = (store.state(id).follows[follow]?.turns ?? []).filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
-    const goalId = this.goalOfTask(id, projectId, root ? [run.id, root.id] : [run.id]);
     if (recent.length >= FOLLOWUP_TURNS_PER_TASK) {
       this.addNote(id, `Task update, posted to the chat by cezar (no follow-up turn: this task already had ${FOLLOWUP_TURNS_PER_TASK} follow-ups within the hour): ${line}`);
       return true;
@@ -3044,7 +3069,7 @@ export class ManagerEngine {
     store.updateState(id, (current) => ({
       ...current,
       follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], turns: [...recent, this.iso()] } } : current.follows,
-      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goalId ? { goalId } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
     return true;
@@ -3088,10 +3113,17 @@ export class ManagerEngine {
       && goal.routineRefs.some((ref) => ref.kind === 'manager-job' && ref.jobId === jobId))?.id;
   }
 
-  /** The open goal that tracks this task (or the dispatch root it runs under), if any. */
+  /** The open goal that tracks this task, its dispatch parent or root, or links one of them from a checklist item. */
   private goalOfTask(id: string, projectId: string, runIds: string[]): string | undefined {
-    const tracks = (goal: Goal) => goal.status !== 'done' && goal.taskRefs.some((ref) => ref.projectId === projectId && runIds.includes(ref.runId));
-    return this.deps.goalsStore?.list(id).find(tracks)?.id;
+    const named = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && runIds.includes(ref.runId);
+    const open = this.deps.goalsStore?.list(id).filter((goal) => goal.status !== 'done') ?? [];
+    return (open.find((goal) => goal.taskRefs.some(named)) ?? open.find((goal) => goal.checklist?.mine?.some((item) => named(item.task))))?.id;
+  }
+
+  /** Runs a checklist item of an open goal links, in this project: they report like followed tasks. */
+  private itemLinkedRuns(id: string, projectId: string): Set<string> {
+    return new Set((this.deps.goalsStore?.list(id) ?? []).filter((goal) => goal.status !== 'done')
+      .flatMap((goal) => goal.checklist?.mine ?? []).flatMap((item) => item.task?.projectId === projectId ? [item.task.runId] : []));
   }
 
   /** Delayed, then skipped if the chat was read meanwhile: an open tab needs no interruption. */

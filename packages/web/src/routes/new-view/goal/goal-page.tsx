@@ -8,6 +8,7 @@ import { goalQueryKeys } from '@/api/goals'
 import { managerKeys, sendManagerMessage } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
+import { isTaskReport, TaskUpdateChips, taskUpdateChips, type TaskReportMessage } from '@/components/chat/chat-task-chips'
 import { TodoBacklinksContext, todoBacklinkIndex } from '@/components/chat/chat-todo-backlinks'
 import { CenteredState } from '@/components/centered-state'
 import type { ComposerHandle } from '@/components/composer/composer'
@@ -149,6 +150,8 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
     const shown = new Set([...open, ...visibleHistory.map((message) => message.id)])
     return [...visibleHistory.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
   }, [history, decisions, merges, open, tasks])
+  // A run of goal task updates reads as one row of quiet chips, as the TODO backlinks do (item-f3b833).
+  const rows = useMemo(() => groupTaskUpdates(stream, open), [stream, open])
   const pendingMerges = useMemo(() => visible ? merges.filter((merge) => merge.status === 'pending') : [], [merges, visible])
   useDismissStaleMerges(pendingMerges, decide)
   const wasVisible = useRef(false)
@@ -184,7 +187,10 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
         <HandedFromLine goal={goal} />
         {goal.purpose ? <p className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
         {stream.length === 0 && messages.length === 0 ? <p className="py-8 text-center text-ui text-muted-foreground">Ask how it is going, or say what to do next.</p> : null}
-        {stream.map((message) => {
+        {rows.map((message) => {
+          if ('reports' in message) {
+            return <TaskUpdateChips key={message.id} chips={taskUpdateChips(message.reports, { workspaceId: manager.id, goalId: goal.id, tasks, checklist: goal.checklist })} />
+          }
           if (message.kind === 'user' && message.reviewReceiptAnswer) return null
           if (message.kind === 'assistant' && message.reviewPublishReceipt) {
             const { ask: _ask, ...said } = message
@@ -220,6 +226,20 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
       </div>
     </section>
   )
+}
+
+type TaskUpdateRow = { id: string; reports: TaskReportMessage[] }
+
+/** Consecutive task updates (not an open question) collapse into one chip row; everything else passes through. */
+export function groupTaskUpdates<T extends ManagerMessage>(stream: readonly T[], open: ReadonlySet<string>): Array<T | TaskUpdateRow> {
+  const rows: Array<T | TaskUpdateRow> = []
+  for (const message of stream) {
+    const report = !open.has(message.id) && isTaskReport(message) ? message : undefined
+    const last = rows.at(-1)
+    if (report && last && 'reports' in last) last.reports.push(report)
+    else rows.push(report ? { id: `task-updates-${report.id}`, reports: [report] } : message)
+  }
+  return rows
 }
 
 /** Under an open task or the full list, where the chat is out of view: its open merge question waits there. */
