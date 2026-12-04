@@ -93,6 +93,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedBody<'/api/v1/runs/:id/continue', '$post'>>,
     Assert<HasTypedBody<'/api/v1/todos/:id/start', '$post'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id/messages', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/runs/:id/review-receipts/:requestId', '$post'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id/open-in', '$post'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id/git/commit', '$post'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id/queued-messages/:msgId', '$patch'>>,
@@ -145,6 +146,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedInput<'/api/v1/automation-log', '$get', 'query'>>,
     // The draft surface reaches the filesystem as a path segment, so its validation must be
     // middleware — a handler-side check would leave the route typed as taking any string (#939).
+    Assert<HasTypedInput<'/api/v1/runs/:id/review-receipts/:requestId', '$post', 'param'>>,
     Assert<HasTypedInput<'/api/v1/runs/:id/drafts/:surface', '$put', 'param'>>,
     Assert<HasTypedInput<'/api/v1/runs/:id/drafts/:surface', '$delete', 'param'>>,
     Assert<HasTypedInput<'/api/v1/runs/:id/drafts/:surface/images', '$post', 'param'>>,

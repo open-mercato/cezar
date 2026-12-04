@@ -10662,7 +10662,7 @@ export function createAppParts(deps: ServerDeps) {
       const projectStillMatches = forgeProjectApproval(current.projectId, current.root);
       const resolved = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
       if ('error' in resolved || !receipt.headSha
-        || (resolved.headSha && (receipt.liveHead || resolved.headSha.toLowerCase() !== receipt.headSha.toLowerCase()))) return undefined;
+        || (resolved.headSha && resolved.headSha.toLowerCase() !== receipt.headSha.toLowerCase())) return undefined;
       return () => {
         if (!exactApproval() || !projectStillMatches()
           || !reviewScopeAccess(scope, current.projectId)) return false;

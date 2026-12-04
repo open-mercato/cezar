@@ -513,7 +513,7 @@ function AskFormBody({
       .then((error) => { if (error) setPublishError(error) })
       .finally(() => { if (review) setPosting(false) })
   }
-  const reviewRefusal = review ? reviewPublishRefusal : undefined
+  const reviewRefusal = review && !reviewSubmit ? reviewPublishRefusal : undefined
   const fixed = publish && preview && !reviewRefusal ? (
     <PublishActions
       review={review}

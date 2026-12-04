@@ -554,7 +554,7 @@ export function createReviewPublishTask(
       if (run) {
         const resolved = await resolveReviewPublishTarget({ ...project, run }, receipt.prNumber, target.url);
         if ('error' in resolved) return fail(resolved.error);
-        if (resolved.headSha && (receipt.liveHead || resolved.headSha.toLowerCase() !== headSha.toLowerCase())) {
+        if (resolved.headSha && resolved.headSha.toLowerCase() !== headSha.toLowerCase()) {
           return fail('The reviewed commit changed.');
         }
       } else if (!receipt.projectId || !await hasReviewPublishRemote(project.root, target)) {

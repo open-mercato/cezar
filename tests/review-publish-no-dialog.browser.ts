@@ -472,6 +472,16 @@ request().catch(() => { process.exitCode = 1 })
         const receipt = page.locator('[data-slot="goal-review-receipt"][data-status="posted"]');
         await receipt.waitFor();
         assert.equal(await receipt.getByRole('link', { name: 'View on GitHub' }).getAttribute('href'), reviewUrl(sample.pr));
+        if (sample.unpinned && sample.authority === 'local') {
+          const artifacts = process.env.CEZ_ARTIFACTS_DIR;
+          if (artifacts) {
+            mkdirSync(artifacts, { recursive: true });
+            await page.screenshot({
+              path: join(artifacts, `unpinned-approve-${sample.width}x${sample.height}.png`),
+              fullPage: true,
+            });
+          }
+        }
         const body = await fetch(`${origin}${sample.receiptPath.replace('/review-receipts/publish', '/messages')}`).then((res) => res.json()) as {
           messages: Array<Extract<ManagerMessage, { kind: 'assistant' }>>,
         };

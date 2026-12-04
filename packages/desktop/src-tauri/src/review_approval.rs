@@ -257,6 +257,12 @@ mod tests {
         assert!(review_receipt_path(
             "/api/v1/workspace/managers/m/actions/a/decision"
         ));
+        assert!(review_receipt_path(
+            "/api/v1/runs/run-1/review-receipts/draft"
+        ));
+        assert!(review_receipt_path(
+            "/api/v1/p/project/runs/run-1/review-receipts/draft"
+        ));
         for path in [
             "https://example.invalid/api/v1/workspace/managers/m/review-receipts/msg",
             "/api/v1/workspace/managers/m/goals/../review-receipts/msg",
@@ -266,6 +272,8 @@ mod tests {
             "/api/v1/p/../github/prs/42/merge",
             "/api/v1/p/project/github/prs/+42/merge",
             "/api/v1/p/project/github/prs/42/merge-state",
+            "/api/v1/runs/../review-receipts/draft",
+            "/api/v1/p/../runs/run/review-receipts/draft",
         ] {
             assert!(!review_receipt_path(path));
         }
