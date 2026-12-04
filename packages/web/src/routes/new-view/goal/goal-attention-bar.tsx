@@ -4,14 +4,18 @@ import { Link } from 'react-router'
 import { useGoals } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { inlineReferenceText } from '@/lib/managers'
+import { ManagerReferenceText } from '@/routes/manager/manager-reference'
 
 import { useWorkspaceGoalActions, type GoalAction } from '../goal-attention'
 
 const ACTION_TEXT = { question: 'Open question', approval: 'Open approval', failure: 'Open failed task', merge: 'Open pull request' }
 
 function actionLink(action: GoalAction, concise: boolean) {
-  const label = `${ACTION_TEXT[action.kind]} ${action.title}`
-  const text = concise ? ACTION_TEXT[action.kind] : action.title
+  // A link can't hold the chips' own links, so labels and menu rows read the markers as `#12`.
+  const title = inlineReferenceText(action.title)
+  const label = `${ACTION_TEXT[action.kind]} ${title}`
+  const text = concise ? ACTION_TEXT[action.kind] : title
   const props = { 'aria-label': label }
   return action.kind === 'merge'
     ? <a {...props} href={action.href} target="_blank" rel="noreferrer">{text}<ArrowUpRightIcon aria-hidden="true" className="size-3" /></a>
@@ -26,7 +30,7 @@ export function GoalAttentionBar({ workspaceId, goalId }: { workspaceId: string;
   return (
     <section aria-label="Goal attention" data-slot="goal-attention" className="shrink-0 border-b border-border bg-muted/40">
       <div className="mx-auto flex min-h-11 w-full max-w-[860px] items-center gap-2 px-3 text-ui md:px-6">
-        <p className="min-w-0 flex-1 truncate font-medium">{first.title}</p>
+        <p data-slot="goal-attention-title" className="min-w-0 flex-1 truncate font-medium"><ManagerReferenceText text={first.title} /></p>
         <Button asChild size="sm" variant="outline" className="shrink-0 pointer-coarse:min-h-11">{actionLink(first, true)}</Button>
         {more.length > 0 ? (
           <DropdownMenu>
