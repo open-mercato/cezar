@@ -965,15 +965,43 @@ export async function worktreeShortstat(
   return { ...parseShortstat(res.stdout), ...(repointedHead ? { repointed: true } : {}) };
 }
 
+/** Why an orphaned worktree stays: removing it (and its branch) would lose work. */
+export type OrphanKeptReason = 'uncommitted' | 'unpushed';
+
+/**
+ * Would removing this orphan and deleting `branch` lose anything? Uncommitted content, or a HEAD
+ * or branch tip no other local branch or remote-tracking ref contains. Unreadable = keep.
+ */
+async function orphanKeptReason(repoRoot: string, path: string, branch: string): Promise<OrphanKeptReason | undefined> {
+  if (await worktreeHasUnpreservedWork(path)) return 'uncommitted';
+  const tips = new Set<string>();
+  const head = await git(path, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+  if (!head.ok || !head.stdout.trim()) return 'unpushed';
+  tips.add(head.stdout.trim());
+  if (isSafeGitRef(branch)) {
+    const tip = await git(repoRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
+    if (tip.ok && tip.stdout.trim()) tips.add(tip.stdout.trim());
+  }
+  for (const tip of tips) {
+    const refs = await git(repoRoot, ['for-each-ref', '--contains', tip, '--format=%(refname)', 'refs/heads', 'refs/remotes']);
+    if (!refs.ok) return 'unpushed';
+    const elsewhere = refs.stdout.split('\n').map((l) => l.trim()).filter((ref) => ref && ref !== `refs/heads/${branch}`);
+    if (elsewhere.length === 0) return 'unpushed';
+  }
+  return undefined;
+}
+
 /**
  * Startup reconcile: `git worktree prune` + remove every directory under
  * `.ai/cezar/worktrees/` whose run id is no longer in the store (and its
- * branch). Returns the removed run ids for the boot log. Never throws.
+ * branch). An orphan holding uncommitted or unpushed work stays (`onKept`).
+ * Returns the removed run ids for the boot log. Never throws.
  */
 export async function pruneOrphans(
   repoRoot: string,
   validIds: ReadonlySet<string>,
   canRemove?: (runId: string) => Promise<boolean>,
+  opts: { onKept?: (runId: string, reason: OrphanKeptReason) => void } = {},
 ): Promise<string[]> {
   await git(repoRoot, ['worktree', 'prune']);
   let entries: Dirent[];
@@ -992,6 +1020,11 @@ export async function pruneOrphans(
     // named branch (spec 2026-10-11-branch-naming-instructions) is not derivable from the id.
     const checkedOut = registered.find((item) => canonicalPath(item.path) === canonicalPath(path))?.branch;
     const branch = checkedOut?.startsWith('refs/heads/') ? checkedOut.slice('refs/heads/'.length) : branchFor(entry.name);
+    // A directory with no `.git` is no longer a checkout (a half-removed tree): nothing to lose.
+    if (existsSync(join(path, '.git'))) {
+      const kept = await orphanKeptReason(repoRoot, path, branch).catch(() => 'unpushed' as const);
+      if (kept) { opts.onKept?.(entry.name, kept); continue; }
+    }
     await removeWorktree(repoRoot, path, branch);
     if (!existsSync(path)) removed.push(entry.name); // a worktree in use stays (worktree-in-use.ts)
   }

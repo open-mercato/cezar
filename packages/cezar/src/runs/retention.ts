@@ -5,10 +5,12 @@
 // recoverable) and the thin I/O enforcer that performs the reclaim. The selector
 // is pure and unit-testable; the enforcer never throws (helper discipline).
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { branchFor, createWorktree, localBranchExists, removeWorktree, worktreeHasUnpreservedWork } from '../git-worktree.ts';
+import { branchFor, createWorktree, localBranchExists, pruneOrphans, removeWorktree, worktreeHasUnpreservedWork, WORKTREES_DIR, type OrphanKeptReason } from '../git-worktree.ts';
+import { excludeWorktreeFromSpotlight, SPOTLIGHT_MARKER } from '../spotlight-exclusion.ts';
+import { slimWorktree, type CanRecloneNodeModules } from './worktree-slim.ts';
 import { prunePrHeadRefs } from '../automations/pr-head.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from '../worktree-in-use.ts';
 import type { RunRecord, RunStatus } from './store.ts';
@@ -146,7 +148,7 @@ export async function restoreReclaimedForPublish(repoRoot: string, store: Remate
 export interface ReclaimOptions {
   /** Timestamp source for the stamp — injectable for deterministic tests. */
   now?: () => string;
-  lifecycle?: { requiresGate(runId: string): Promise<boolean>; reclaim(runId: string): Promise<boolean> };
+  lifecycle?: { requiresGate(runId: string): Promise<boolean>; reclaim(runId: string): Promise<boolean>; allowOrphanPrune?(runId: string): Promise<boolean> };
   /** Directory reclaimer — defaults to the real `removeWorktree` (branch kept).
    *  Injectable so tests can exercise the "removal failed" branch without brittle
    *  filesystem-permission tricks. */
@@ -617,4 +619,142 @@ export async function configuredReclaimCandidates(
   const byCount = selectReclaimableWorktrees(runs, keep);
   const byAge = selectIdleWorktrees(runs.filter((run) => !isLive(run.id)), days, now, storeActivity(store));
   return [...new Set([...byCount, ...byAge])];
+}
+
+/** Inputs of the periodic backlog sweep. */
+export interface BacklogSweepOptions extends ReclaimOptions {
+  isLive: (runId: string) => boolean;
+  /** Spotlight markers are macOS-only; injectable for tests. */
+  platform?: NodeJS.Platform;
+  /** May a slimmed tree lose `node_modules` too (`worktree-slim.ts`)? Default: the process hook. */
+  canRecloneNodeModules?: CanRecloneNodeModules;
+  /** Slimmer — injectable for tests. */
+  slim?: (worktreePath: string, opts: { canRecloneNodeModules?: CanRecloneNodeModules }) => Promise<string[]>;
+  /** An orphan younger than this stays (default 1 h): another process's run may own it (`cezar run`). */
+  orphanMinAgeMs?: number;
+  /** A settled tree is slimmed once idle this long (default 15 min): a review just reached may be previewed. */
+  slimIdleMs?: number;
+  nowMs?: () => number;
+  log?: (line: string) => void;
+}
+
+export interface BacklogSweepResult {
+  /** True when another pass on this repo was still running, so this one did nothing. */
+  skipped: boolean;
+  orphans: string[];
+  keptOrphans: { runId: string; reason: OrphanKeptReason }[];
+  reclaimed: string[];
+  /** Worktree directories that got their Spotlight marker in this pass. */
+  marked: string[];
+  slimmed: { runId: string; removed: string[] }[];
+}
+
+const SLIM_IDLE_MS = 15 * 60_000;
+const ORPHAN_MIN_AGE_MS = 60 * 60_000;
+
+/** An orphan directory untouched for `minAgeMs`. Unreadable = not settled (kept). */
+function orphanSettled(repoRoot: string, runId: string, now: number, minAgeMs: number): boolean {
+  try {
+    return now - statSync(join(repoRoot, WORKTREES_DIR, runId)).mtimeMs >= minAgeMs;
+  } catch {
+    return false;
+  }
+}
+const sweepsInFlight = new Set<string>();
+/** Last activity stamp each run was slimmed at — an unchanged tree is not walked again. */
+const slimmedAt = new Map<string, string>();
+/** Orphans already logged as kept, so a quarter-hourly pass does not repeat itself. */
+const keptLogged = new Set<string>();
+
+/**
+ * Sweep EVERY worktree of this repo (resource-caution goal): remove orphans with nothing to lose,
+ * run the configured retention (landed, count, age, archived), mark every existing tree and the
+ * worktrees folder never-index, and slim settled trees that must stay. Cheap — no `du`, no
+ * network — so it runs at boot and every quarter hour; a pass still running skips the next.
+ * Never throws.
+ */
+export async function sweepWorktreeBacklog(
+  repoRoot: string,
+  store: RetentionStore,
+  opts: BacklogSweepOptions,
+): Promise<BacklogSweepResult> {
+  const result: BacklogSweepResult = { skipped: false, orphans: [], keptOrphans: [], reclaimed: [], marked: [], slimmed: [] };
+  if (sweepsInFlight.has(repoRoot)) return { ...result, skipped: true };
+  sweepsInFlight.add(repoRoot);
+  const log = opts.log ?? ((line: string) => console.log(line));
+  const now = (opts.nowMs ?? Date.now)();
+  try {
+    const known = () => new Set(store.listRuns().map((run) => run.id));
+    result.orphans = await pruneOrphans(
+      repoRoot,
+      known(),
+      async (id) => !known().has(id) && orphanSettled(repoRoot, id, now, opts.orphanMinAgeMs ?? ORPHAN_MIN_AGE_MS)
+        && (await opts.lifecycle?.allowOrphanPrune?.(id) ?? true),
+      { onKept: (runId, reason) => result.keptOrphans.push({ runId, reason }) },
+    ).catch(() => [] as string[]);
+    if (result.orphans.length > 0) log(`  cleaned ${result.orphans.length} orphaned worktree(s): ${result.orphans.map((id) => id.slice(0, 8)).join(', ')}`);
+    for (const { runId, reason } of result.keptOrphans) {
+      if (keptLogged.has(runId)) continue;
+      keptLogged.add(runId);
+      log(`  kept orphaned worktree ${runId.slice(0, 8)}: it has ${reason === 'uncommitted' ? 'uncommitted changes' : 'commits not pushed or merged'}`);
+    }
+    result.reclaimed = await enforceWorktreeRetention(repoRoot, store, opts).catch(() => [] as string[]);
+    result.marked = await markWorktreesNeverIndex(repoRoot, opts.platform);
+    result.slimmed = await slimSettledWorktrees(store, opts);
+  } catch {
+    // best effort: the next pass retries
+  } finally {
+    sweepsInFlight.delete(repoRoot);
+  }
+  return result;
+}
+
+/** Retroactive Spotlight exclusion: every directory under the worktrees folder, and the folder. */
+export async function markWorktreesNeverIndex(repoRoot: string, platform: NodeJS.Platform = process.platform): Promise<string[]> {
+  if (platform !== 'darwin') return [];
+  const parent = join(repoRoot, WORKTREES_DIR);
+  let names: string[];
+  try {
+    names = readdirSync(parent, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+  const marked: string[] = [];
+  for (const name of names) {
+    const dir = join(parent, name);
+    if (existsSync(join(dir, SPOTLIGHT_MARKER)) && existsSync(join(parent, SPOTLIGHT_MARKER))) continue;
+    await excludeWorktreeFromSpotlight(dir, parent, platform);
+    if (existsSync(join(dir, SPOTLIGHT_MARKER))) marked.push(dir);
+  }
+  return marked;
+}
+
+/** A settled run whose tree stays may be slimmed: not live, not pinned, nothing about to wake it. */
+function slimmable(run: RunRecord, isLive: (runId: string) => boolean): boolean {
+  return isIdleReclaimable(run) && !isLive(run.id) && !claimedForResume(run.id) && !reclaimsInFlight.has(run.id);
+}
+
+async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOptions): Promise<{ runId: string; removed: string[] }[]> {
+  const now = (opts.nowMs ?? Date.now)();
+  const idleMs = opts.slimIdleMs ?? SLIM_IDLE_MS;
+  const activity = storeActivity(store);
+  const candidates = store.listRuns().filter((run) => slimmable(run, opts.isLive) && existsSync(run.worktreePath!)
+    && now - Date.parse(activity(run)) >= idleMs && slimmedAt.get(run.id) !== activity(run));
+  if (candidates.length === 0) return [];
+  const inUse = await worktreesInUse(candidates, opts.holders);
+  const slim = opts.slim ?? slimWorktree;
+  const out: { runId: string; removed: string[] }[] = [];
+  for (const candidate of candidates) {
+    if (inUse.has(candidate.id)) continue;
+    // Re-read: a Continue since the snapshot owns the tree again.
+    const run = store.listRuns().find((r) => r.id === candidate.id);
+    if (!run || !slimmable(run, opts.isLive) || !run.worktreePath) continue;
+    const removed = await slim(run.worktreePath, { canRecloneNodeModules: opts.canRecloneNodeModules }).catch(() => [] as string[]);
+    if (removed.length > 0) {
+      out.push({ runId: run.id, removed });
+      store.appendEvent?.(run.id, { type: 'note', message: `worktree slimmed: removed regenerable ignored output (${removed.join(', ')}) — a rebuild restores it` });
+    }
+    slimmedAt.set(run.id, activity(run));
+  }
+  return out;
 }
