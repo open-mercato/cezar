@@ -20,10 +20,12 @@ import {
 } from './core/provider-auth.ts';
 import { applyProviderEnablement } from './core/provider-availability.ts';
 import { ensureDataGitignore } from './data-gitignore.ts';
-import { pruneOrphans } from './git-worktree.ts';
+import { pruneOrphans, WORKTREES_DIR } from './git-worktree.ts';
 import { getRepoInfo } from './server/git.ts';
 import { loadConfig } from './config.ts';
 import { enforceWorktreeRetention, markWorktreesNeverIndex } from './runs/retention.ts';
+import { setDefaultCanRecloneNodeModules } from './runs/worktree-slim.ts';
+import { enableDepsCacheInstalls, hasCachedDeps, sweepStaleDepsStaging } from './worktree-deps.ts';
 import { armRepoHandle } from './runs/arm-repo-handle.ts';
 import { isIdleParked, RunStore } from './runs/store.ts';
 import { RunManager } from './workflows/run.ts';
@@ -678,6 +680,11 @@ async function serveCommand(
     console.log(`  ${bootTimingLine()}`);
     // Off the boot path: the cockpit answers first, the disk sweeps follow (they read git per worktree).
     if (repo) setImmediate(() => void reconcileWorktrees(repoRoot, store, manager));
+    // Dependency cache (worktree-deps.ts): misses install in the background, kept trees drop
+    // node_modules only when it re-clones, and a killed clone/install's staging goes.
+    enableDepsCacheInstalls({ heavyLimit: () => semaphore.maxHeavyRuns() });
+    setDefaultCanRecloneNodeModules((path) => hasCachedDeps(path));
+    setImmediate(() => void sweepStaleDepsStaging(repo ? { worktreesParent: join(repoRoot, WORKTREES_DIR) } : {}).catch(() => []));
     const publication = cockpitLease
       ? publishCockpitRuntime(cockpitLease, { runtimeId, port, bindHost, version })
       : Promise.resolve();
