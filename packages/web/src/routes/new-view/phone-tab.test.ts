@@ -5,6 +5,7 @@ import {
   emptyPhoneTabs,
   NEW_VIEW_PHONE_TASKS,
   NEW_VIEW_WORKSPACES,
+  newViewHomeTarget,
   phoneGoalContext,
   phoneGoalTodoPath,
   phoneStackBack,
@@ -19,6 +20,28 @@ import {
 const walk = (steps: [string, PhoneVisit?][], from: PhoneTabState = emptyPhoneTabs()) =>
   steps.reduce((state, [url, how]) => visitPhoneTab(state, url, how ?? 'push'), from)
 
+describe('newViewHomeTarget', () => {
+  const workspaces = [{ id: 'm1' }, { id: 'm2' }] as unknown as Parameters<typeof newViewHomeTarget>[1]
+
+  it('opens To-dos on a phone, the remembered workspace on desktop', () => {
+    expect(newViewHomeTarget(true, workspaces, 'm2')).toBe('/w/todos')
+    expect(newViewHomeTarget(false, workspaces, 'm2')).toBe('/ws/m2')
+    expect(newViewHomeTarget(false, workspaces, 'gone')).toBe('/ws/m1')
+  })
+})
+
+describe('the /w redirect', () => {
+  it('leaves no trace in a stack, so Workspaces never bounces back to To-dos', () => {
+    const state = walk([['/w'], ['/w/todos', 'replace']])
+    expect(phoneTabHref('workspaces', state, '/w/todos')).toBe(NEW_VIEW_WORKSPACES)
+  })
+
+  it('opens a legacy deep link with its workspace under it, not the Workspaces list', () => {
+    const state = walk([['/manager/m1', 'pop'], ['/ws/m1/goals/g1', 'replace']])
+    expect(phoneStackBack(state)).toBe('/ws/m1')
+  })
+})
+
 describe('currentTab', () => {
   it.each([
     ['/w/todos', 'todos'],
@@ -27,12 +50,14 @@ describe('currentTab', () => {
     ['/w/tasks/p1/run', 'tasks'],
     ['/ws/m1/goals/g1/todo', 'tasks'],
     ['/w/workspaces', 'workspaces'],
-    ['/w', 'workspaces'],
+    ['/w', null],
     ['/ws/m1', 'workspaces'],
     ['/ws/m1/goals/g1', 'workspaces'],
     ['/ws/m1/goals/g1/tasks/p1/r1', 'workspaces'],
     ['/ws/m1/chat', 'workspaces'],
     ['/w/more', null],
+    ['/manager/m1', null],
+    ['/now', null],
   ])('%s is the %s tab', (pathname, tab) => {
     expect(currentTab(pathname)).toBe(tab)
   })

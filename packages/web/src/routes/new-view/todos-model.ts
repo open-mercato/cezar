@@ -2,11 +2,12 @@
  * The phone's To-dos tab (spec 2026-12-04-phone-bottom-nav, Variant B): every goal's checklist
  * across workspaces, grouped by workspace then goal, with Done as the last 7 days by day.
  */
-import { sortGoalChecklistItems, type GoalSummary, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { sortGoalChecklistItems, type GoalSummary, type GoalTaskEntry, type ManagerSummary, type ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { dueFirst } from './goal/goal-checklist-order'
 import { deriveWhatsLeftItems, type WhatsLeftItem } from './goal/goal-whats-left'
 import { goalPath } from './paths'
+import type { WorkspaceIndex } from './workspace-index'
 
 /** The tab's URL; the bottom bar points its To-dos tab here. */
 export const NEW_VIEW_TODOS = '/w/todos'
@@ -44,17 +45,24 @@ export interface TodoDay {
   rows: TodoRow[]
 }
 
-interface TodoIndex {
+interface TodoIndex extends Pick<WorkspaceIndex, 'checklistTasks'> {
   workspaces: readonly ManagerSummary[]
   goals: ReadonlyMap<string, readonly GoalSummary[]>
 }
 
 /**
- * A goal's checklist rows from its summary alone: its own items, gaps and routine rows. Rows the
- * goal page derives from its task list (PRs, live tasks) need the goal detail and are left out.
+ * A goal's checklist rows, as its page derives them: its own items, gaps, routine rows, and the PR
+ * and live-task rows of `tasks` (the goal list's `checklistTasks`, read with their own PR states).
  */
-export function goalTodoItems(workspace: Pick<ManagerSummary, 'id'>, goal: GoalSummary): WhatsLeftItem[] {
-  return deriveWhatsLeftItems(goal, [], undefined, { workspaceId: workspace.id, goalId: goal.id })
+export function goalTodoItems(workspace: Pick<ManagerSummary, 'id'>, goal: GoalSummary, tasks: readonly GoalTaskEntry[] = []): WhatsLeftItem[] {
+  const prStatuses = new Map<string, ReferenceStatus>()
+  for (const task of tasks) if (task.prNumber !== undefined && task.prStatus) prStatuses.set(`${task.projectId}#${task.prNumber}`, task.prStatus) // `goalPrKey`
+  return deriveWhatsLeftItems(goal, tasks, undefined, { workspaceId: workspace.id, goalId: goal.id }, prStatuses)
+}
+
+/** One goal's checklist tasks from the index (the goal list's `checklistTasks`); none on an older server. */
+export function checklistTasksOf(index: Pick<WorkspaceIndex, 'checklistTasks'>, workspaceId: string, goalId: string): readonly GoalTaskEntry[] {
+  return index.checklistTasks?.get(workspaceId)?.[goalId] ?? []
 }
 
 /** Bold rule: an open item waiting on the user's answer, approval or reply. */
@@ -82,7 +90,7 @@ function rowsOf(index: TodoIndex) {
   return index.workspaces.map((workspace) => ({
     workspace,
     goals: (index.goals.get(workspace.id) ?? []).map((goal) => {
-      const rows = goalTodoItems(workspace, goal).map((item): TodoRow => ({
+      const rows = goalTodoItems(workspace, goal, checklistTasksOf(index, workspace.id, goal.id)).map((item): TodoRow => ({
         key: `${workspace.id}/${goal.id}/${item.id}`,
         item,
         workspace,

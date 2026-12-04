@@ -24,7 +24,8 @@ const pathOf = (url: string) => url.split(/[?#]/)[0] ?? url
 export function currentTab(pathname: string): PhoneTabId | null {
   if (pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
   if (under(pathname, NEW_VIEW_PHONE_TASKS) || under(pathname, NEW_VIEW_TASKS) || GOAL_TODO.test(pathname)) return 'tasks'
-  if (pathname === NEW_VIEW_MORE) return null
+  // `/w` and legacy URLs (`/manager/…`) only redirect; a stack holding one would bounce its tab there.
+  if (pathname === NEW_VIEW_MORE || pathname === NEW_VIEW_HOME || !/^\/ws?\//.test(pathname)) return null
   return 'workspaces'
 }
 
@@ -182,6 +183,16 @@ export function savePhoneTabs(state: PhoneTabState): void {
 /** Before the shell measures its width, use the same initial viewport rule. */
 export function isNewViewPhoneViewport(): boolean {
   return isCezarShell() || window.innerWidth < DESKTOP_NAV_MIN_WIDTH
+}
+
+/**
+ * Where `/w` lands once there is a workspace: To-dos on a phone (spec 2026-12-04-phone-bottom-nav,
+ * the bar's first tab), the remembered workspace on desktop.
+ */
+export function newViewHomeTarget(phone: boolean, workspaces: readonly ManagerSummary[], remembered = rememberedWorkspace()): string {
+  if (phone) return NEW_VIEW_TODOS
+  const target = workspaces.find((workspace) => workspace.id === remembered) ?? workspaces[0]
+  return target ? workspacePath(target.id) : NEW_VIEW_HOME
 }
 
 export function activePhoneWorkspace(workspaces: readonly ManagerSummary[]) {

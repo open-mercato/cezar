@@ -349,6 +349,34 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((detail.body.goal as { waitingTaskCount: number }).waitingTaskCount).toBe(1);
   });
 
+  it('lists each open goal’s checklist tasks — PRs and live tasks, the detail’s own rows — without a detail read', async () => {
+    const base = { workflow: 'quick-task', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-11-30T09:00:00.000Z', task: 't' };
+    const runs = [
+      { ...base, id: 'pr', title: 'Tab bar', status: 'done', pullRequestUrl: 'https://github.com/o/r/pull/21' },
+      { ...base, id: 'live', title: 'Paging', status: 'running' },
+      { ...base, id: 'quiet', title: 'Finished without a PR', status: 'done', finishedAt: '2026-11-30T10:00:00.000Z' },
+      { ...base, id: 'other', title: 'Other goal', status: 'running' },
+    ] as RunRecord[];
+    projectSources.mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }]);
+    const goal = goalsStore.create('m1', { title: 'Phones' }, '2026-12-01T09:00:00.000Z');
+    const done = goalsStore.create('m1', { title: 'Shipped' }, '2026-12-01T09:00:00.000Z');
+    for (const runId of ['pr', 'live', 'quiet']) {
+      expect((await jsonReq(`/workspace/managers/m1/goals/${goal.id}/tasks`, { method: 'POST', body: { projectId: 'p1', runId } })).status).toBe(200);
+    }
+    expect((await jsonReq(`/workspace/managers/m1/goals/${done.id}/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'other' } })).status).toBe(200);
+    expect((await jsonReq(`/workspace/managers/m1/goals/${done.id}/done`, { method: 'POST', body: {} })).status).toBe(200);
+
+    const list = await jsonReq('/workspace/managers/m1/goals');
+    const tasks = list.body.checklistTasks as Record<string, Array<{ runId: string; prNumber?: number; taskState: string }>>;
+    expect(Object.keys(tasks)).toEqual([goal.id]);
+    expect(tasks[goal.id]!.map((task) => task.runId).sort()).toEqual(['live', 'pr']);
+    expect(tasks[goal.id]!.find((task) => task.runId === 'pr')?.prNumber).toBe(21);
+    // The same entries the goal page reads from its detail.
+    const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
+    const detailTasks = (detail.body.tasks as Array<{ runId: string }>).filter((task) => task.runId !== 'quiet')
+    expect(tasks[goal.id]).toEqual(expect.arrayContaining(detailTasks))
+  });
+
   it('a goal message carries pictures and files to the engine, read like the workspace chat’s', async () => {
     const goal = goalsStore.create('m1', { title: 'Fix checkout' }, '2026-12-01T09:00:00.000Z');
     const handed: unknown[] = [];

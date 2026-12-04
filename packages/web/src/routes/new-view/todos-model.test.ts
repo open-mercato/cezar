@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { GoalChecklistUserItem, GoalRoutineItem, GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { GoalChecklistUserItem, GoalRoutineItem, GoalSummary, GoalTaskEntry, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { doneTodoDays, openTodoCount, openTodoGroups, todoHref, todoNeedsYou } from './todos-model'
 import type { WhatsLeftItem } from './goal/goal-whats-left'
@@ -51,6 +51,37 @@ describe('openTodoGroups', () => {
   it('follows the goal\'s saved checklist order', () => {
     const ordered = { workspaces: [cezar], goals: new Map([['cezar', [goal('g', [mine('x'), mine('y'), mine('z')], { checklistOrder: ['z', 'x', 'y'] })]]]) }
     expect(openTodoGroups(ordered)[0]!.goals[0]!.rows.map((row) => row.item.id)).toEqual(['z', 'x', 'y'])
+  })
+})
+
+describe('PR and live-task rows (the goal page’s own derivation)', () => {
+  const cezar = ws('cezar')
+  const task = (runId: string, extra: Partial<GoalTaskEntry> = {}): GoalTaskEntry => ({
+    projectId: 'p', runId, linkedAt: daysAgo(1), title: runId, status: 'running', taskState: 'in_progress', workflow: 'quick-task',
+    lastActivityAt: daysAgo(0), createdAt: daysAgo(1), ...extra,
+  })
+  const phones = goal('phones', [mine('a')])
+
+  it('lists a goal’s open PR and running task from the goal list’s checklist tasks', () => {
+    const index = {
+      workspaces: [cezar],
+      goals: new Map([['cezar', [phones]]]),
+      checklistTasks: new Map([['cezar', { phones: [
+        task('pr', { status: 'done', taskState: 'done', prNumber: 21, prStatus: 'ready', prTitle: 'Tab bar' }),
+        task('live'),
+        task('merged', { status: 'done', taskState: 'done', prNumber: 20, prStatus: 'merged', prEndedAt: daysAgo(0, 9) }),
+      ] }]]),
+    }
+    const rows = openTodoGroups(index)[0]!.goals[0]!.rows
+    expect(rows.map((row) => row.item.id).sort()).toEqual(['a', 'pr:p#21', 'task:p/live'])
+    expect(rows.find((row) => row.item.id === 'task:p/live')?.href).toBe('/ws/cezar/goals/phones/tasks/p/live')
+    expect(openTodoCount(openTodoGroups(index))).toBe(3)
+    // The merged PR reads done that day, as on the goal page.
+    expect(doneTodoDays(index, NOW)[0]!.rows.map((row) => row.item.id)).toEqual(['pr:p#20'])
+  })
+
+  it('stays the summary-only list on an older server without checklist tasks', () => {
+    expect(openTodoGroups({ workspaces: [cezar], goals: new Map([['cezar', [phones]]]) })[0]!.goals[0]!.rows.map((row) => row.item.id)).toEqual(['a'])
   })
 })
 

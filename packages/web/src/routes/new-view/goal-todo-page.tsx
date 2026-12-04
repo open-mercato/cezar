@@ -13,6 +13,7 @@ import { NewViewPage } from './new-view-shell'
 import { workspacePath } from './paths'
 import { goalTaskCounts, goalTodoRows, NEW_VIEW_PHONE_TASKS } from './phone-tasks-model'
 import { TodoRowLink } from './todos-page'
+import { checklistTasksOf } from './todos-model'
 import { useWorkspaceIndex } from './workspace-index'
 
 /**
@@ -25,7 +26,8 @@ export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary;
   const runs = useRunsIndex().data?.runs
   const [doneOpen, setDoneOpen] = React.useState(false)
   const goal = index.goals.get(workspace.id)?.find((candidate) => candidate.id === goalId)
-  const rows = React.useMemo(() => (goal ? goalTodoRows(workspace, goal) : { open: [], done: [] }), [workspace, goal])
+  const tasks = checklistTasksOf(index, workspace.id, goalId)
+  const rows = React.useMemo(() => (goal ? goalTodoRows(workspace, goal, tasks) : { open: [], done: [] }), [workspace, goal, tasks])
   const counts = React.useMemo(() => goalTaskCounts(runs ?? [], index, workspace.id, goalId), [runs, index, workspace.id, goalId])
 
   if (index.loading) return <ScreenLoading label="Loading to-dos…" />

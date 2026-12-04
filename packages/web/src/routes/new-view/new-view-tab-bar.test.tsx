@@ -118,6 +118,15 @@ describe('NewViewTabBar', () => {
     expect(tab('todos').getAttribute('aria-label')).toBe('To-dos, 8 open')
   })
 
+  it('paints the current tab’s pill prototype B’s neutral grey, never the primary tint', () => {
+    renderShell('/w/todos')
+    const pill = tab('todos').querySelector('svg')!.getAttribute('class')!
+    expect(pill).toContain('bg-[#2a2d3d]')
+    expect(pill).toContain('text-[#c9d2ff]')
+    expect(pill).not.toMatch(/\bbg-primary|\btext-primary/)
+    expect(tab('tasks').querySelector('svg')!.getAttribute('class')).not.toContain('#2a2d3d')
+  })
+
   it.each([
     ['/w/todos', 'todos'],
     ['/w/now', 'todos'],

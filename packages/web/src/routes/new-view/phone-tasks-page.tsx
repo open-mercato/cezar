@@ -1,3 +1,4 @@
+import type { RunsIndexResponse } from '@open-mercato/cezar-api-client'
 import { ChevronRightIcon, ListChecksIcon } from 'lucide-react'
 import * as React from 'react'
 import { Link, useSearchParams } from 'react-router'
@@ -15,7 +16,7 @@ import { cn } from '@/lib/utils'
 
 import { NewViewPage } from './new-view-shell'
 import { NEW_VIEW_TASKS, newViewTaskPath } from './paths'
-import { liveTasks, PHONE_TASKS_SHOW_PARAM, type LiveTaskRow, type PhoneTasksShow } from './phone-tasks-model'
+import { liveTaskNote, liveTasks, PHONE_TASKS_SHOW_PARAM, type LiveTaskRow, type PhoneTasksShow } from './phone-tasks-model'
 import { useWorkspaceIndex } from './workspace-index'
 
 export { NEW_VIEW_PHONE_TASKS } from './phone-tasks-model'
@@ -80,7 +81,7 @@ export function PhoneTasksPage() {
         <LiveNowProvider intervalMs={30_000}>
           {list.length ? (
             <div data-slot="phone-tasks-list">
-              {list.map((row) => <LiveTaskLink key={`${row.run.projectId}/${row.run.id}`} row={row} projectName={projectNames.get(row.run.projectId) ?? row.run.projectId} />)}
+              {list.map((row) => <LiveTaskLink key={`${row.run.projectId}/${row.run.id}`} row={row} slots={runsIndex.data?.slots} projectName={projectNames.get(row.run.projectId) ?? row.run.projectId} />)}
             </div>
           ) : show === 'running' ? (
             <Empty title="Nothing running" slot="phone-tasks-empty-running">
@@ -113,7 +114,7 @@ function Empty({ title, slot, children }: { title: string; slot: string; childre
 }
 
 /** One task (prototype `taskRow`): title, what it does now, where it lives, PR chip, chevron. */
-function LiveTaskLink({ row, projectName }: { row: LiveTaskRow; projectName: string }) {
+function LiveTaskLink({ row, slots, projectName }: { row: LiveTaskRow; slots: RunsIndexResponse['slots']; projectName: string }) {
   const { run, state, place } = row
   const reference = taskReference(run)
   const where = place.workspace
@@ -133,8 +134,8 @@ function LiveTaskLink({ row, projectName }: { row: LiveTaskRow; projectName: str
         </span>
         <span data-slot="phone-task-status" className="block truncate text-label text-muted-foreground">
           {state === 'in_progress'
-            ? <>{run.activity === 'monitoring' ? 'Watching checks' : 'Working'} · <RelativeAge at={run.startedAt ?? run.createdAt} /></>
-            : 'Waits for a free slot'}
+            ? <>{liveTaskNote(row)} · <RelativeAge at={run.startedAt ?? run.createdAt} /></>
+            : liveTaskNote(row, slots)}
         </span>
         <span className="block truncate text-label text-muted-foreground">{where}</span>
       </span>

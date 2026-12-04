@@ -623,6 +623,10 @@ export type SendGoalMessageInput = z.infer<typeof sendGoalMessageInputSchema>;
 
 export const goalListResponseSchema = z.object({
   goals: z.array(goalSummarySchema),
+  /** Per open goal id, the tasks its checklist derives PR and live-task rows from (the goal
+   *  detail's `tasks`, trimmed to those), so the phone To-dos need no detail read per goal
+   *  (spec 2026-12-04-phone-bottom-nav). Absent on older servers. */
+  checklistTasks: z.record(z.string(), z.array(goalTaskEntrySchema)).optional(),
 });
 export type GoalListResponse = z.infer<typeof goalListResponseSchema>;
 
