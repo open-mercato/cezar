@@ -70,7 +70,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
 import { CHECKLIST_FIXER_REQUIRED } from '../dispatch/engine.ts';
-import { automaticChecklistItemTitle, canFixChecklistItem, detectFixedItems } from '../managers/goal-items.ts';
+import { automaticChecklistItemTitle, applyDetectedFixes, canFixChecklistItem } from '../managers/goal-items.ts';
 import { openGoalDecisions } from '../managers/goal-attention.ts';
 import { goalRoutineReads, type GoalRoutineMatch } from '../managers/goal-routine-reads.ts';
 import { hasExactRoutinePr, projectGoalRoutineWork } from '../managers/goal-routine-checklist.ts';
@@ -172,8 +172,8 @@ function loadChecklistPrContext(goal: Goal, match: GoalRoutineMatch | undefined,
 }
 
 /**
- * Stamps `fixedIn` on items whose dispatched child's commits reached its parent's branch, then
- * answers the goal as stored. Read paths only: a git check per finished child, cached 30s.
+ * Stamps `fixedIn` on items with item-specific proof (trailer or child merge) and drops in-goal-PR
+ * stamps that lost it. Read paths only: a git check per finished child, cached 30s.
  */
 async function withFixedItems(
   goalsStore: GoalsStore,
@@ -184,12 +184,7 @@ async function withFixedItems(
   at: string,
   prContext: GoalPrContext,
 ): Promise<Goal> {
-  const found = await detectFixedItems(goal, runsByProject, (projectId) => roots.get(projectId), undefined, prContext);
-  let marked = false;
-  for (const fix of found) {
-    marked = goalsStore.markItemFixed(managerId, goal.id, fix.itemId, { ...(fix.sha ? { sha: fix.sha } : {}), at: fix.at ?? at, ...(fix.goalPr ? { goalPr: fix.goalPr } : {}) }, fix.runId, at) || marked;
-  }
-  return marked ? goalsStore.get(managerId, goal.id) ?? goal : goal;
+  return applyDetectedFixes(goalsStore, managerId, goal, runsByProject, (projectId) => roots.get(projectId), at, prContext);
 }
 
 export type RoutineToggleDeps = Pick<GoalsRoutesDeps, 'managerStore' | 'setAutomationEnabled' | 'onManagerJobsChanged'>;
