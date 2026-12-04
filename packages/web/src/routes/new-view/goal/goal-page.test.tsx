@@ -139,6 +139,31 @@ describe('useAnswered', () => {
   })
 })
 
+describe('GoalPage layout (item-937413)', () => {
+  it.each([false, true])('fills the column: no cap on the card area, a chat strip that never collapses (phone: %s)', (phone) => {
+    mocks.phone = phone
+    const manager = managerFixture({ id: 'ws' })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const composer = document.querySelector('[data-slot="goal-composer"]') as HTMLElement
+    // The 65% cap stopped a publish card (and the page around it) short of a tall window.
+    expect(composer.className).not.toMatch(/max-h-/)
+    expect(composer.className).toContain('min-h-0')
+    expect((document.querySelector('[data-slot="goal-chat-column"]') as HTMLElement).className).toContain('min-h-28')
+    const layout = document.querySelector('[data-slot="goal-page"]') as HTMLElement
+    // Its own stacking context: the rail's z-10 chips can never paint over the header.
+    expect(layout.className).toContain('isolate')
+    expect(layout.className).toContain('overflow-hidden')
+  })
+})
+
 describe('GoalPage on a phone', () => {
   it('gives a list-opened task its own pane and restores the rail on Back', () => {
     const manager = managerFixture({ id: 'ws' })

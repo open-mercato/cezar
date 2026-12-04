@@ -536,7 +536,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   }
   const publish = Boolean(receipt) || (decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview))
   const body = (
-    <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className="flex max-h-[60dvh] min-h-0 flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
+    <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className="flex min-h-0 flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
       <div className="flex shrink-0 items-center justify-between gap-2.5 px-3.5 pt-[13px] pb-[3px]">
         <div className="flex min-w-0 items-center gap-1">
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
@@ -550,7 +550,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
           </Link>
         ) : null}
       </div>
-      {/* In this bounded pane, the publish footer scrolls with the drafts so it cannot cover a focused control. */}
+      {/* The card's one scroll owner; the publish footer scrolls with the drafts so it cannot cover a focused control. */}
       <section
         data-slot="goal-reply-content"
         aria-label="Decision details"
