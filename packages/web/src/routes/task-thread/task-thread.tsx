@@ -545,10 +545,11 @@ export function ThreadView({
           `bottom: var(--kb)` is the iOS keyboard lift — 0 until the visualViewport watcher
           publishes an inset. */}
       <TaskDock
-        // The jump pill floats over the thread, just above the dock, centered.
+        // The jump pill floats over the thread, just above the dock, centered. On a phone it would
+        // land on a full-width card button, so it rides in the dock instead (item 7f84e6).
         overlay={
           scroll.pillVisible ? (
-            <div className="pointer-events-none absolute inset-x-0 -top-12 flex justify-center">
+            <div data-slot="thread-jump-row" className="pointer-events-none absolute inset-x-0 -top-12 flex justify-center max-md:static max-md:pb-1.5">
               {myMessages.items.length > 0
                 ? <MyMessagesPill nav={myMessages} onLatest={scroll.jumpToLatest} />
                 : <JumpToLatestPill onJump={scroll.jumpToLatest} />}

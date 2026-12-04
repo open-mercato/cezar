@@ -9,7 +9,7 @@
  * Run: node --import tsx tests/publish-merge-walkthrough.browser.ts
  *   WALK_PHASE=before|after (default after) — shots go to <artifacts>/<phase>/, walkthrough.html
  *   pairs the phases. WALK_ONLY=<flow,flow> and WALK_SURFACES / WALK_SIZES narrow a run;
- *   WALK_RESUME=1 skips the walks the phase already finished.
+ *   WALK_RESUME=1 skips the walks the phase already finished; WALK_VIEW=classic keeps phones on the classic manager chat.
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -259,7 +259,9 @@ execFileSync('git', ['init', '-q', '-b', 'trunk'], { cwd: root, timeout: 5000 })
 execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${OWNER}/${OWNER}.git`], { cwd: root, timeout: 5000 });
 // The forge needs a born branch to resolve its driver.
 execFileSync('git', ['-c', 'user.name=walk', '-c', 'user.email=walk@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: root, timeout: 5000 });
-writeFileSync(join(home, 'config.json'), JSON.stringify({ projects: [{ id: OWNER, root, name: OWNER }], ui: { view: 'new' } }));
+const view = process.env.WALK_VIEW === 'classic' ? 'classic' : 'new';
+writeFileSync(join(home, 'config.json'), JSON.stringify({ projects: [{ id: OWNER, root, name: OWNER }], ui: { view } }));
+writeFileSync(join(home, 'ui-state.json'), JSON.stringify({ view }));
 writeFileSync(join(home, 'managers.json'), JSON.stringify({ managers: [fixture.manager] }));
 
 type Seed = { goalChat: ManagerMessage[]; managerChat: ManagerMessage[]; prRuns: number[] };
@@ -301,6 +303,9 @@ function cardPrs(seed: Seed): number[] {
   });
 }
 
+/** Text lines the next server start gives the review task's thread (the task-page sweep). */
+let threadLines = 0;
+
 async function startServer() {
   rmSync(join(root, '.ai/cezar/runs.json'), { force: true });
   const store = RunStore.open(join(root, '.ai/cezar'));
@@ -308,6 +313,7 @@ async function startServer() {
   const reviewRun = store.createRun({ ...run, steps: [] } as Parameters<RunStore['createRun']>[0]);
   store.updateRun(reviewRun.id, { ...run, status: 'waiting' } as Parameters<RunStore['updateRun']>[1]);
   for (const ask of asks as Parameters<RunStore['recordTaskAsk']>[1][]) store.recordTaskAsk(reviewRun.id, ask);
+  for (let line = 1; line <= threadLines; line++) store.appendEvent(reviewRun.id, { type: 'text', stepId: 'task', text: `Synthetic progress note ${line}: checked one more schema file.` });
   // Every card's PR has its task: a fix task (merges) or the review task that drafted the card.
   for (const pr of new Set([...seeded.prRuns, ...cardPrs(seeded)])) {
     const url = `https://github.com/${OWNER}/${OWNER}/pull/${pr}`;
@@ -375,7 +381,57 @@ class Walk {
   async click(locator: Locator, what: string) {
     const target = await this.need(locator, what);
     if (!(await target.isEnabled())) throw new Error(`disabled: ${what}`);
+    // A control a floating overlay sits on is one a reader cannot press (item 7f84e6).
+    const cover = await target.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (!hit || element === hit || element.contains(hit)) return null;
+      return hit.closest('[data-slot]')?.getAttribute('data-slot') ?? hit.tagName.toLowerCase();
+    });
+    if (cover) {
+      await this.shot(`covered ${what}`);
+      throw new Error(`covered: ${what} by ${cover}`);
+    }
     await target.click();
+  }
+  /**
+   * Scroll the reader up from the tail in small steps; at every stop, no control in view may sit
+   * under something else (the floating scroll-to-bottom arrow, item 7f84e6).
+   */
+  async sweep(locator: Locator, what: string) {
+    const target = await this.need(locator, what);
+    for (let up = 0; up <= 480; up += 12) {
+      await target.evaluate((element, up) => {
+        let box: HTMLElement | null = element.parentElement;
+        while (box && !(/(auto|scroll)/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement;
+        const scroller = box ?? (document.scrollingElement as HTMLElement);
+        scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - up;
+      }, up);
+      await this.page.waitForTimeout(80);
+      const cover = await target.evaluate((element) => {
+        let box: HTMLElement | null = element.parentElement;
+        while (box && !(/(auto|scroll)/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement;
+        const scroller = box ?? (document.scrollingElement as HTMLElement);
+        const view = scroller.getBoundingClientRect();
+        const bottom = Math.min(view.bottom, window.innerHeight);
+        for (const control of scroller.querySelectorAll<HTMLElement>('button, a[href], [role="button"]')) {
+          const rect = control.getBoundingClientRect();
+          if (rect.width === 0 || rect.top < view.top || rect.bottom > bottom) continue;
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          if (!hit || control === hit || control.contains(hit) || hit.contains(control)) continue;
+          // Something of the page's own chrome (a sticky dock) is not an overlay on the control.
+          if (!hit.closest('[data-slot="manager-floating"], [data-slot="jump-to-latest"], [data-slot="manager-scroll-bottom"], [data-slot="thread-jump-row"], [data-slot="my-messages"]')) continue;
+          return `${control.innerText.trim().slice(0, 40) || control.getAttribute('aria-label') || control.tagName} under ${hit.closest('[data-slot]')?.getAttribute('data-slot')}`;
+        }
+        return null;
+      });
+      if (cover) {
+        await this.shot(`covered while scrolling`);
+        throw new Error(`covered at ${up}px above the tail: ${cover}`);
+      }
+      if (up === 96) await this.shot('scrolled 96px up');
+    }
+    await this.shot('scrolled up, nothing covered');
   }
   async text(locator: Locator, expected: RegExp, what: string) {
     const target = await this.need(locator, what);
@@ -488,6 +544,22 @@ async function postReview(walk: Walk, pr: number, setup: (card: Locator) => Prom
 }
 
 const flows: Flow[] = [
+  {
+    name: 'task-page-sweep', title: 'The task page: its jump pill never sits on a control', surfaces: ['manager'],
+    run: async (walk) => {
+      writeSeed({ goalChat: [], managerChat: [], prRuns: [] });
+      threadLines = 40;
+      try {
+        await startServer();
+      } finally {
+        threadLines = 0;
+      }
+      await walk.page.goto(`${front.origin}/p/${OWNER}/tasks/${fixture.run.id}`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await walk.page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => undefined);
+      await walk.shot('task page');
+      await walk.sweep(walk.page.locator('[data-slot="thread-row"]').last(), 'the last thread row');
+    },
+  },
   {
     name: 'post-comment-all', title: 'Post selected as Comment, every item and the summary',
     run: (walk, pr) => postReview(walk, pr, async (card) => {
@@ -706,7 +778,7 @@ const flows: Flow[] = [
       const card = await cardOf(walk, id);
       await walk.need(card.locator('[data-slot="ask-review-stale-head"]'), 'the “head moved” line in the footer');
       await walk.shot('head moved line');
-      await walk.need(card.locator('[data-slot="ask-rereview"]'), 'Re-review next to Post');
+      await walk.sweep(card.locator('[data-slot="ask-rereview"]'), 'Re-review next to Post');
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button');
       await walk.need(receiptOf(walk, id), 'the receipt');
       await walk.shot('after post at old head');
@@ -909,7 +981,7 @@ async function main() {
             if (!current && url.pathname.startsWith('/api/')) return route.abort('connectionrefused');
             return route.continue();
           });
-          await context.addInitScript(() => localStorage.setItem('cez-view', 'new'));
+          await context.addInitScript((value) => localStorage.setItem('cez-view', value), view);
           const page = await context.newPage();
           const walk = new Walk(page, flow.name, surface, size);
           try {

@@ -1671,7 +1671,8 @@ describe('/manager/:id', () => {
     await waitFor(() => expect(announcer()).toBe('Global Manager replied: Work is done'))
   })
 
-  it('keeps the floating jump button off the last lines by exactly its measured height', async () => {
+  /** Scroll the reader off the tail with the floating row laid out as `position` (md+ overlays it). */
+  async function leaveTailWithFloatingRow(position: 'absolute' | 'static') {
     const observed: Array<{ target: Element; options: ResizeObserverOptions | undefined; fire: () => void }> = []
     vi.stubGlobal('ResizeObserver', class {
       constructor(private callback: () => void) {}
@@ -1683,23 +1684,43 @@ describe('/manager/:id', () => {
       const height = this.dataset.slot === 'manager-floating' && this.childElementCount > 0 ? 52 : 0
       return { height, width: 0, top: 0, bottom: height, left: 0, right: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
     })
-    onTestFinished(() => rect.mockRestore())
+    const real = window.getComputedStyle.bind(window)
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const computed = real(element, pseudo)
+      return (element as HTMLElement).dataset?.slot === 'manager-floating'
+        ? new Proxy(computed, { get: (target, key) => (key === 'position' ? position : Reflect.get(target, key)) })
+        : computed
+    })
+    onTestFinished(() => {
+      rect.mockRestore()
+      style.mockRestore()
+    })
     seedChat()
     renderAt('/manager/global')
     await screen.findByText('jak progres prac')
     const body = document.querySelector<HTMLElement>('[data-slot="manager-transcript-body"]')!
     expect(body.style.paddingBottom).toBe('')
-    // The reader scrolls up: the jump button appears over the tail.
     const box = document.querySelector<HTMLElement>('[data-slot="manager-transcript"]')!
     Object.defineProperty(box, 'scrollHeight', { value: 900, configurable: true })
     Object.defineProperty(box, 'clientHeight', { value: 300, configurable: true })
-    // Once at the tail, then up: only a scroll that moved up counts as the reader leaving.
     box.scrollTop = 600
     fireEvent.scroll(box)
     box.scrollTop = 0
     fireEvent.scroll(box)
     await waitFor(() => expect(document.querySelector('[data-slot="manager-scroll-bottom"]')).not.toBeNull())
     act(() => observed.filter(({ target }) => target.getAttribute('data-slot') === 'manager-floating').forEach(({ fire }) => fire()))
+    return { body, observed, row: document.querySelector<HTMLElement>('[data-slot="manager-floating"]')! }
+  }
+
+  it('lays the jump button out in flow on a phone, so it never sits on a card button', async () => {
+    const { body, row } = await leaveTailWithFloatingRow('static')
+    // Below md the row is its own strip above the composer (item 7f84e6) and reserves nothing.
+    expect(row.className).toMatch(/(^|\s)max-md:static(\s|$)/)
+    expect(body.style.paddingBottom).toBe('')
+  })
+
+  it('keeps the floating jump button off the last lines by exactly its measured height', async () => {
+    const { body, observed } = await leaveTailWithFloatingRow('absolute')
     expect(body.style.paddingBottom).toMatch(/^calc\((1\.5rem \+ 52px|52px \+ 1\.5rem)\)$/)
     // The padding grows under a pinned reader: the box watches the border box so it re-pins.
     expect(observed.find(({ target }) => target === body)?.options).toEqual({ box: 'border-box' })
