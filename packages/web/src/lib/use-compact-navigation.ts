@@ -13,14 +13,15 @@ export function useCompactNavigation(ref: RefObject<HTMLElement | null>): boolea
     }
     const measure = () => update(element.getBoundingClientRect().width)
     if (typeof ResizeObserver !== 'undefined') {
-      // The initial observation arrives with layout. Reading the rect in the mount effect
-      // would force layout of the whole new shell before the browser can paint it.
-      const observer = new ResizeObserver(([entry]) => {
-        const width = entry?.borderBoxSize?.[0]?.inlineSize
+      const observer = new ResizeObserver((entries = []) => {
+        const width = entries[0]?.borderBoxSize?.[0]?.inlineSize
         if (width === undefined) measure()
         else update(width)
       })
       observer.observe(element, { box: 'border-box' })
+      // First paint from the box (0 falls back to innerWidth) so an embedded shell is
+      // compact before ResizeObserver delivers. The observer owns later sizes.
+      measure()
       return () => observer.disconnect()
     }
     measure()
