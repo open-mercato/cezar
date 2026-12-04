@@ -509,6 +509,8 @@ export const runRecordSchema = z.object({
   /** Set when count-based retention (#483) reclaimed the worktree DIRECTORY (the branch is
    *  kept): the dir is gone but recoverable. */
   worktreeReclaimedAt: z.string().optional(),
+  /** Why an ended task's worktree was kept rather than auto-removed (uncommitted or unpushed work). */
+  worktreeKeptReason: z.enum(['uncommitted', 'unpushed']).optional(),
   /** Parallel variants (spec 010): runs sharing a groupId are one group. */
   groupId: z.string().optional(),
   /** Variant letter within the group — 'A' | 'B' | 'C'. */

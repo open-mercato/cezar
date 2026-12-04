@@ -410,6 +410,11 @@ export function ThreadView({
           this gap only separates the sections — rows, empty state, footer, review panel. */}
       <div className="mx-auto flex w-full max-w-[var(--measure)] flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5">
         {run.worktreeLifecycle ? <TaskLifecycleCard worktreeId={run.worktreeLifecycle.worktreeId} operationId={run.worktreeLifecycle.activeOperationId} worktreePath={run.worktreePath} taskTitle={run.title ?? run.task} /> : null}
+        {run.worktreeKeptReason ? (
+          <p data-testid="worktree-kept" className="text-meta text-muted-foreground">
+            Worktree kept on disk: {run.worktreeKeptReason === 'uncommitted' ? 'it has uncommitted changes' : 'its branch has commits that are not pushed or merged'}. It is removed automatically once that work lands.
+          </p>
+        ) : null}
         {history ? (
           <HistoryBoundary
             hasOlder={history.hasOlder}

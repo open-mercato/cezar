@@ -4,8 +4,10 @@
 // to reclaim (directory only — the `cez/<id8>` branch is kept, so the work stays
 // recoverable) and the thin I/O enforcer that performs the reclaim. The selector
 // is pure and unit-testable; the enforcer never throws (helper discipline).
+import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { branchFor, createWorktree, localBranchExists, removeWorktree, worktreeHasUnpreservedWork } from '../git-worktree.ts';
 import { prunePrHeadRefs } from '../automations/pr-head.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from '../worktree-in-use.ts';
@@ -52,7 +54,9 @@ export function selectReclaimableWorktrees(runs: readonly RunRecord[], keep: num
  *  enforcer stays easy to test and never imports the concrete store. */
 export interface RetentionStore {
   listRuns(): RunRecord[];
-  updateRun(id: string, patch: { worktreeReclaimedAt?: string }): unknown;
+  updateRun(id: string, patch: { worktreeReclaimedAt?: string; worktreeKeptReason?: WorktreeKeptReason }): unknown;
+  /** A lifecycle note on the run (why its tree was kept). Optional for test fakes. */
+  appendEvent?(runId: string, event: { type: string; message: string }): unknown;
   /** The run's event-log mtime (ms) — its truest "last activity". Optional for test fakes. */
   eventsMtimeMs?(id: string): number | undefined;
   /** Where a run's PR review export lives (`prCheckoutDir`). Optional for test fakes. */
@@ -318,7 +322,7 @@ export async function reclaimRunWorktrees(
       }
       await remove(repoRoot, run.worktreePath);
       if (existsSync(run.worktreePath)) continue; // reclaim failed; retry next pass
-      store.updateRun(id, { worktreeReclaimedAt: now() });
+      store.updateRun(id, { worktreeReclaimedAt: now(), ...(run.worktreeKeptReason ? { worktreeKeptReason: undefined } : {}) });
       reclaimed.push(id);
     } catch {
       // best-effort: never let retention crash a terminal transition or startup.
@@ -420,6 +424,126 @@ export function storeActivity(store: RetentionStore): (run: RunRecord) => string
   return (run) => lastActivityAt(run, store.eventsMtimeMs?.(run.id));
 }
 
+/** Why an ended task's tree stays on disk (spec 2026-11-19-worktree-disk-usage, landed reclaim). */
+export type WorktreeKeptReason = 'uncommitted' | 'unpushed';
+
+const KEPT_NOTE: Record<WorktreeKeptReason, string> = {
+  uncommitted: 'worktree kept: it has uncommitted changes — commit or discard them and it is removed automatically',
+  unpushed: 'worktree kept: its branch has commits that are not pushed or merged — push or land them and it is removed automatically',
+};
+
+/** What the landed pass found about one tree: `safe` = removing the directory loses nothing that
+ *  is not already pushed or merged; otherwise the reason it stays. */
+export interface WorktreeLanding { safe: boolean; reason?: WorktreeKeptReason }
+
+const runGit = promisify(execFile);
+async function gitOk(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string }> {
+  try {
+    const { stdout } = await runGit('git', args, { cwd, timeout: 15_000, maxBuffer: 1 << 20 });
+    return { ok: true, stdout: String(stdout) };
+  } catch {
+    return { ok: false, stdout: '' };
+  }
+}
+
+async function resolveSha(cwd: string, ref: string): Promise<string | undefined> {
+  if (!ref || ref.startsWith('-')) return undefined;
+  const res = await gitOk(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+  return res.ok ? res.stdout.trim() || undefined : undefined;
+}
+
+/**
+ * Is everything this tree holds already somewhere else? Its HEAD and its branch tip must each be
+ * contained in one of `into` (the parent's branch, the base branch) or — when `remotes` — any
+ * remote-tracking ref (pushed). Uncommitted content is never safe. Never throws: an unreadable
+ * repository answers "unpushed", which keeps the tree.
+ */
+export async function worktreeLanding(
+  repoRoot: string,
+  run: RunRecord,
+  into: readonly (string | undefined)[],
+  opts: { remotes: boolean; hasUnpreservedWork?: (path: string) => Promise<boolean> },
+): Promise<WorktreeLanding> {
+  const path = run.worktreePath;
+  if (!path) return { safe: false, reason: 'unpushed' };
+  if (await (opts.hasUnpreservedWork ?? worktreeHasUnpreservedWork)(path)) return { safe: false, reason: 'uncommitted' };
+  const tips = new Set<string>();
+  for (const ref of ['HEAD', ...(run.branch ? [`refs/heads/${run.branch}`] : [])]) {
+    const sha = await resolveSha(ref === 'HEAD' ? path : repoRoot, ref);
+    if (sha) tips.add(sha);
+  }
+  if (tips.size === 0) return { safe: false, reason: 'unpushed' };
+  const targets: string[] = [];
+  for (const ref of into) {
+    const sha = ref ? await resolveSha(repoRoot, ref) : undefined;
+    if (sha) targets.push(sha);
+  }
+  for (const tip of tips) {
+    let contained = false;
+    for (const target of targets) {
+      if ((await gitOk(repoRoot, ['merge-base', '--is-ancestor', tip, target])).ok) { contained = true; break; }
+    }
+    if (!contained && opts.remotes) {
+      const res = await gitOk(repoRoot, ['for-each-ref', '--count=1', '--contains', tip, '--format=%(refname)', 'refs/remotes']);
+      contained = res.ok && res.stdout.trim().length > 0;
+    }
+    if (!contained) return { safe: false, reason: 'unpushed' };
+  }
+  return { safe: true };
+}
+
+/** Settled runs the landed pass looks at: `review` too (decision: a review tree whose work has
+ *  LANDED in its base or parent goes — the diff renders from the branch and a PR restores it), but
+ *  only the ended statuses are reclaimed on "pushed" alone and only they are flagged when kept. */
+function landedCandidate(run: RunRecord, isLive: (runId: string) => boolean): boolean {
+  return (FINISHED.has(run.status) || run.status === 'review') && isIdleReclaimable(run) && !isLive(run.id);
+}
+
+/**
+ * Reclaim a tree the moment it is no longer needed (brief item 1): a dispatched child whose work
+ * landed in its parent's branch, and any ended (done/failed/cancelled) task whose work is pushed
+ * or merged. An ended tree with uncommitted or unpushed work stays and is FLAGGED
+ * (`worktreeKeptReason` plus one note). Branch kept, Continue restores it. Never throws.
+ */
+export async function reclaimLandedWorktrees(
+  repoRoot: string,
+  store: RetentionStore,
+  opts: IdleReclaimOptions & { landing?: typeof worktreeLanding },
+): Promise<string[]> {
+  try {
+    const runs = store.listRuns();
+    // A flag outlives nothing it describes: cleared once the run is active again or has no tree.
+    for (const run of runs) {
+      if (run.worktreeKeptReason && (!FINISHED.has(run.status) || run.worktreeReclaimedAt || !run.worktreePath || !existsSync(run.worktreePath))) {
+        store.updateRun(run.id, { worktreeKeptReason: undefined });
+      }
+    }
+    const byId = new Map(runs.map((run) => [run.id, run]));
+    const candidates = runs.filter((run) => landedCandidate(run, opts.isLive) && existsSync(run.worktreePath!));
+    if (candidates.length === 0) return [];
+    const inUse = await worktreesInUse(candidates, opts.holders);
+    const landing = opts.landing ?? worktreeLanding;
+    const ids: string[] = [];
+    for (const run of candidates) {
+      if (inUse.has(run.id)) continue;
+      const parent = run.dispatch?.parentRunId ? byId.get(run.dispatch.parentRunId) : undefined;
+      const ended = FINISHED.has(run.status);
+      const into = ended ? [parent?.branch, run.baseBranch] : [parent?.branch ?? run.baseBranch];
+      const verdict = await landing(repoRoot, run, into, { remotes: ended, hasUnpreservedWork: opts.hasUnpreservedWork });
+      if (verdict.safe) { ids.push(run.id); continue; }
+      if (!ended || !verdict.reason || run.worktreeKeptReason === verdict.reason) continue;
+      store.updateRun(run.id, { worktreeKeptReason: verdict.reason });
+      store.appendEvent?.(run.id, { type: 'note', message: KEPT_NOTE[verdict.reason] });
+    }
+    if (ids.length === 0) return [];
+    const reclaimed = await reclaimRunWorktrees(repoRoot, store, ids, (run) => landedCandidate(run, opts.isLive), opts);
+    if (reclaimed.length > 0) await sweepPrHeadRefs(repoRoot, store);
+    return reclaimed;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Every retention pass this repo is configured for — count (#483) then age — through the same
  * resolvers Settings writes. Called at boot, after terminal transitions, hourly, and by "Reclaim
@@ -430,6 +554,8 @@ export async function enforceWorktreeRetention(
   store: RetentionStore,
   opts: ReclaimOptions & { isLive: (runId: string) => boolean },
 ): Promise<string[]> {
+  // Landed/ended trees first: they go whatever the keep-count, so they never count toward it.
+  const byLanding = await reclaimLandedWorktrees(repoRoot, store, opts);
   const keep = await resolveWorktreeRetention(repoRoot).catch(() => DEFAULT_WORKTREE_RETENTION);
   const byCount = await reclaimWorktrees(repoRoot, store, keep, opts).catch(() => [] as string[]);
   const days = await resolveWorktreeIdleDays(repoRoot).catch(() => 0);
@@ -441,7 +567,7 @@ export async function enforceWorktreeRetention(
   freePrCheckoutsOf(store, store.listRuns().filter((run) => run.archived).map((run) => run.id), opts.isLive);
   const archived = store.listRuns().filter((run) => run.archived && isIdleReclaimable(run) && !opts.isLive(run.id));
   const byArchive = await reclaimSelectedWorktrees(repoRoot, store, archived.map((run) => run.id), opts);
-  return [...byCount, ...byAge, ...byArchive];
+  return [...byLanding, ...byCount, ...byAge, ...byArchive];
 }
 
 /** What a manual reclaim (`POST /worktrees/reclaim`, `cez worktrees reclaim`) asks for. */
