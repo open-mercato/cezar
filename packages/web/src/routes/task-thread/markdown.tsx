@@ -157,6 +157,10 @@ export function isLocalFilesystemDestination(destination: string): boolean {
   )
 }
 
+/** #1923: ignored files are missing from the Files tab, so never point there as if it always worked. */
+const LOCAL_FILE_HINT =
+  "File links are not clickable. Ask the agent to put the content in the message or in a tracked file; gitignored files are not in the Files tab."
+
 interface LinkTreeNode {
   type: string
   tagName?: string
@@ -181,7 +185,7 @@ function rehypeLocalFileLinks() {
       node.tagName = 'span'
       node.properties = {
         'data-local-only-link': '',
-        title: `Local file: ${href}. Open it from the task's Files tab.`,
+        title: `Local file: ${href}. ${LOCAL_FILE_HINT}`,
       }
     }
     node.children?.forEach(walk)
@@ -206,7 +210,7 @@ export function TranscriptLink({ href, children, className, ...props }: Transcri
         data-local-only-link={isLocalFilesystemDestination(href ?? '') ? '' : undefined}
         title={
           isLocalFilesystemDestination(href ?? '')
-            ? 'This is a local filesystem path and cannot be opened here.'
+            ? `This is a local filesystem path and cannot be opened here. ${LOCAL_FILE_HINT}`
             : undefined
         }
         className={className}
