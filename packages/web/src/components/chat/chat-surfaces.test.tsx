@@ -150,6 +150,8 @@ describe('shared chat message body on the four surfaces', () => {
       })
     })
     for (const body of bodies) {
+      expect(body.className).toContain('min-w-0')
+      expect(body.className).toContain('wrap-anywhere')
       expect(inspect(body).sessionCards).toEqual(['/p/alpha/tasks/compile'])
       expect(inspect(body).titles).toEqual(['Build report'])
     }
