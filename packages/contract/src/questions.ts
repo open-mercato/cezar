@@ -295,6 +295,11 @@ export type QuestionSource = z.infer<typeof questionSourceSchema>;
 
 export const questionTaskRefSchema = z.object({ projectId: z.string(), runId: z.string() });
 
+/** A read-time note that the reviewed PR was confirmed merged or closed. The card stays open
+ *  (it is never persisted as closed): the user discards it (#2616). */
+export const questionPrEndedSchema = z.object({ state: z.enum(['merged', 'closed']) });
+export type QuestionPrEnded = z.infer<typeof questionPrEndedSchema>;
+
 export const questionItemSchema = z.object({
   /** `m:<managerId>:<messageId>` or `r:<projectId>:<runId>:<requestId>` (`questionKey`). */
   key: z.string(),
@@ -308,6 +313,7 @@ export const questionItemSchema = z.object({
   /** Tasks the card names (`[[task:…]]`), for the Source task block. */
   sourceTasks: z.array(questionTaskRefSchema).optional(),
   stale: questionStaleSchema.optional(),
+  prEnded: questionPrEndedSchema.optional(),
   /** Open longer than the Older threshold: still answerable, not counted. */
   older: z.boolean(),
   /** The other copy of the same question (a manager relaying a task's question). */

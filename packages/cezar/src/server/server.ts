@@ -99,7 +99,7 @@ import {
 } from './forge/review-publish-task.ts';
 import { createTaskReviewReceipts } from './forge/task-review-receipts.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
-import { createReviewQuestionLifecycle } from './review-question-lifecycle.ts';
+import { createReviewQuestionLifecycle, overlayPrEnded } from './review-question-lifecycle.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
@@ -10124,8 +10124,8 @@ export function createAppParts(deps: ServerDeps) {
     context: async (projectId) =>
       projectId === 'default' || projectId === (await resolveBootProject()) ? bootContext : contexts.context(projectId),
     projectScope: async () => capabilities().singleProject ? resolveBootProject() : undefined,
-    reconcileReview: reviewQuestions.task,
-    reconcileColdReview: reviewQuestions.coldTask,
+    reconcileReview: reviewQuestions.tasks,
+    reconcileColdReview: reviewQuestions.coldTasks,
     // The gate the messages and Continue routes meet before an answer reaches the agent.
     providerBlocked: (ctx, run) => {
       const live = ['running', 'waiting'].includes(run.status) && run.idleClosedAt === undefined && run.awaitingAnswerSince === undefined;
@@ -10416,11 +10416,12 @@ export function createAppParts(deps: ServerDeps) {
       const { id } = c.req.valid('param');
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
       const query = c.req.valid('query');
+      let reviewed: Awaited<ReturnType<typeof reviewQuestions.messages>> | undefined;
       if (query.kind === undefined && query.pending === undefined) {
-        await reviewQuestions.messages({ managerId: id }, managerStore.messages(id));
+        reviewed = await reviewQuestions.messages({ managerId: id }, managerStore.messages(id));
       }
       const page = managerEngine.messages(id, query);
-      const messages = await Promise.all(page.messages.map(async (message) => {
+      const messages = await Promise.all(overlayPrEnded(page.messages, reviewed).map(async (message) => {
         if (message.kind !== 'assistant' || !message.reviewPublishReceipt) return message;
         const refreshed = await reviewReceipts.refresh({ managerId: id, messageId: message.id });
         return 'message' in refreshed ? refreshed.message : message;

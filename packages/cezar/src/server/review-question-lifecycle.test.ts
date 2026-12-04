@@ -33,8 +33,8 @@ describe('review proposals on normal reads', () => {
   let manager: RunManager;
   let disposals: Array<() => void>;
 
-  function answer(state: string, url = pr) {
-    writeFileSync(join(root, 'forge.json'), JSON.stringify({ state, url }));
+  function answer(state: string, url: string | null = pr, extra: { fail?: string; states?: Record<number, string> } = {}) {
+    writeFileSync(join(root, 'forge.json'), JSON.stringify({ state, ...(url ? { url } : {}), ...extra }));
   }
 
   beforeEach(() => {
@@ -55,9 +55,14 @@ if (query.includes('reviewThreads(')) {
   console.error('gh: Resource not accessible by integration');
   process.exit(1);
 }
-process.stdout.write(JSON.stringify({ data: { repository: {
-  r0: { __typename: 'PullRequest', url: reply.url, state: reply.state },
-} } }));
+const vars = Object.fromEntries(args.filter(arg => /^(owner|name)=/.test(arg)).map(arg => arg.split('=')));
+if (reply.fail && vars.name === reply.fail) process.exit(1);
+const repository = {};
+for (const [, alias, number] of query.matchAll(/(r\\d+): issueOrPullRequest\\(number: (\\d+)\\)/g)) {
+  repository[alias] = { __typename: 'PullRequest', state: reply.states?.[number] ?? reply.state,
+    url: reply.url ?? \`https://github.com/\${vars.owner}/\${vars.name}/pull/\${number}\` };
+}
+process.stdout.write(JSON.stringify({ data: { repository } }));
 `, { mode: 0o755 });
     vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
     vi.stubEnv('CEZ_HOME', join(root, 'home'));
@@ -188,27 +193,93 @@ process.stdout.write(JSON.stringify({ data: { repository: {
     assertReadOnly();
   });
 
-  it('withdraws a cold project proposal in the inbox without changing its run files', async () => {
-    const coldRoot = join(root, 'secondary');
+  async function coldProject(name: string, remote = 'https://github.com/acme/widget.git') {
+    const coldRoot = join(root, name);
     mkdirSync(coldRoot);
     execFileSync('git', ['init', '-q'], { cwd: coldRoot });
-    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/widget.git'], { cwd: coldRoot });
+    execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: coldRoot });
     const project = await registerProject(coldRoot);
     const dataDir = join(coldRoot, '.ai/cezar');
     const coldStore = RunStore.open(dataDir);
-    const run = coldStore.createRun({ title: 'Review PR', task: 'Review PR', workflow: 'review-pr', steps: [] });
-    coldStore.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: pr });
-    coldStore.recordTaskAsk(run.id, { requestId: 'draft', askedAt: at, questions, preview });
-    coldStore.flush();
-    const runIndex = join(dataDir, 'runs.json');
-    const indexBefore = readFileSync(runIndex, 'utf8');
-    const key = `r:${project.id}:${run.id}:draft`;
+    const review = (url = pr) => {
+      const run = coldStore.createRun({ title: 'Review PR', task: 'Review PR', workflow: 'review-pr', steps: [] });
+      coldStore.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: url });
+      coldStore.recordTaskAsk(run.id, { requestId: 'draft', askedAt: at, questions, preview: { ...preview, prUrl: url } });
+      coldStore.flush();
+      return { runId: run.id, key: `r:${project.id}:${run.id}:draft` };
+    };
+    return { project, dataDir, review, index: () => readFileSync(join(dataDir, 'runs.json'), 'utf8') };
+  }
 
-    answer('MERGED');
+  function graphqlCalls() {
+    return readFileSync(join(root, 'gh.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[])
+      .filter((args) => args.some((arg) => arg.includes('issueOrPullRequest(')));
+  }
+
+  it.each([['MERGED', 'merged'], ['CLOSED', 'closed']] as const)('keeps an unopened project’s %s review open, marked prEnded, without writing', async (state, ended) => {
+    const cold = await coldProject('secondary');
+    const { key } = cold.review();
+    const before = cold.index();
+    answer(state, null);
     const inbox = await get('/workspace/questions', questionsResponseSchema);
-    expect(inbox.open).not.toContainEqual(expect.objectContaining({ key }));
-    expect(inbox.closed).toContainEqual(expect.objectContaining({ key, closed: { ...closed, at: expect.any(String) } }));
-    expect(readFileSync(runIndex, 'utf8')).toBe(indexBefore);
+    expect(inbox.open).toContainEqual(expect.objectContaining({ key, prEnded: { state: ended }, preview: expect.objectContaining({ body: preview.body }) }));
+    expect(inbox.closed).not.toContainEqual(expect.objectContaining({ key }));
+    expect(cold.index()).toBe(before);
+    assertReadOnly();
+  });
+
+  it('leaves an open PR unmarked and isolates a failed repo lookup from its siblings', async () => {
+    const good = await coldProject('secondary');
+    const failing = await coldProject('other', 'https://github.com/acme/broken.git');
+    const merged = good.review();
+    const open = good.review('https://github.com/acme/widget/pull/43');
+    const failed = failing.review('https://github.com/acme/broken/pull/42');
+    answer('OPEN', null, { fail: 'broken', states: { 42: 'MERGED' } });
+    const inbox = await get('/workspace/questions', questionsResponseSchema);
+    const byKey = new Map(inbox.open.map((item) => [item.key, item]));
+    expect(byKey.get(merged.key)).toMatchObject({ prEnded: { state: 'merged' } });
+    expect(byKey.get(open.key)).toBeDefined();
+    expect(byKey.get(open.key)).not.toHaveProperty('prEnded');
+    expect(byKey.get(failed.key)).toBeDefined();
+    expect(byKey.get(failed.key)).not.toHaveProperty('prEnded');
+    // One batched read per repo: widget #42 and #43 share a call.
+    const widget = graphqlCalls().filter((args) => args.includes('name=widget'));
+    expect(widget).toHaveLength(1);
+    expect(widget[0]!.join(' ')).toMatch(/number: 42\)[\s\S]*number: 43\)|number: 43\)[\s\S]*number: 42\)/);
+    assertReadOnly();
+  });
+
+  it('annotates through an SSH host alias remote', async () => {
+    const cold = await coldProject('aliased', 'git@github-work:acme/widget.git');
+    const { key } = cold.review();
+    answer('MERGED', null);
+    const inbox = await get('/workspace/questions', questionsResponseSchema);
+    expect(inbox.open).toContainEqual(expect.objectContaining({ key, prEnded: { state: 'merged' } }));
+    assertReadOnly();
+  });
+
+  it('keeps a goal and chat card about an unopened project’s merged task open with ask.prEnded', async () => {
+    managerStore.mutate((list) => list.map((entry) => ({ ...entry, projects: 'all' as const })));
+    const cold = await coldProject('secondary');
+    const { runId } = cold.review();
+    const card = message('review', { ask: { about: [{ task: `${cold.project.id}/${runId}` }], questions,
+      preview: { ...preview, report: `${cold.project.id}/${runId}` } } });
+    const goal = goalsStore.create('manager', { title: 'Review work', projects: [cold.project.id] }, at);
+    goalsStore.persistMessage('manager', goal.id, card);
+    managerStore.persistMessage('manager', card);
+    answer('MERGED', null);
+    const goalRow = (await get(`/workspace/managers/manager/goals/${goal.id}/messages`, managerMessagesResponseSchema)).messages[0];
+    expect(goalRow).toMatchObject({ ask: { prEnded: { state: 'merged' } } });
+    expect(goalRow).not.toHaveProperty('askClosed');
+    const chatRow = (await get('/workspace/managers/manager/messages', managerMessagesResponseSchema)).messages[0];
+    expect(chatRow).toMatchObject({ ask: { prEnded: { state: 'merged' } } });
+    expect(chatRow).not.toHaveProperty('askClosed');
+    const inbox = await get('/workspace/questions', questionsResponseSchema);
+    expect(inbox.open).toContainEqual(expect.objectContaining({ key: 'm:manager:review', prEnded: { state: 'merged' } }));
+    // Read-time only: nothing stored.
+    expect(goalsStore.message('manager', goal.id, 'review')).not.toHaveProperty('askClosed');
+    expect(JSON.stringify(goalsStore.message('manager', goal.id, 'review'))).not.toContain('prEnded');
+    expect(JSON.stringify(managerStore.message('manager', 'review'))).not.toContain('prEnded');
     assertReadOnly();
   });
 });

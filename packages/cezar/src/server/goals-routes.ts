@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { Hono, type Context, type Next } from 'hono';
 import { withStackedAsksAll } from '../managers/stacked-asks.ts';
+import { overlayPrEnded } from './review-question-lifecycle.ts';
 import {
   isAutomaticDoneBy,
   type AttachmentEntry,
@@ -1001,9 +1002,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const query = c.req.valid('query');
-        await deps.reconcileReviewAsks?.(id, goalId, deps.goalsStore.allMessages(id, goalId));
+        const reviewed = await deps.reconcileReviewAsks?.(id, goalId, deps.goalsStore.allMessages(id, goalId));
         const page = deps.goalsStore.messages(id, goalId, query);
-        const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)).map((message) => [message.id, message]));
+        const read = new Map(overlayPrEnded(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)), reviewed)
+          .map((message) => [message.id, message]));
         // Keep the actionable card in the live thread even after its original row ages out of the page.
         const pending = query.before === undefined ? [...read.values()].filter((message) =>
           message.kind === 'action' && message.action.type === 'complete-goal' && message.status === 'pending').at(-1) : undefined;
