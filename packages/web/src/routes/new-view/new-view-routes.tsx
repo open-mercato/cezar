@@ -27,6 +27,8 @@ const GoalPage = goalRoute.Route
 const NewGoalPage = lazyRoute('new-view/new-goal-page', () => import('./new-goal-page').then((module) => ({ default: module.NewGoalPage })))
 const NowPage = nowRoute.Route
 const NewViewTaskRoute = lazyRoute('new-view/new-view-task-page', () => import('./new-view-task-page').then((module) => ({ default: module.NewViewTaskRoute })))
+const PhoneTasksPage = lazyRoute('new-view/phone-tasks-page', () => import('./phone-tasks-page').then((module) => ({ default: module.PhoneTasksPage })))
+const GoalTodoPage = lazyRoute('new-view/goal-todo-page', () => import('./goal-todo-page').then((module) => ({ default: module.GoalTodoPage })))
 const TodosPage = lazyRoute('new-view/todos-page', () => import('./todos-page').then((module) => ({ default: module.TodosPage })))
 const NewViewTasksTab = lazyRoute('new-view/new-view-tasks-tab', () => import('./new-view-tasks-tab').then((module) => ({ default: module.NewViewTasksTab })))
 const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
@@ -42,6 +44,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route index element={<NewViewHome />} />
       <Route path="now" element={<NowEntry />} />
       <Route path="todos" element={<TodosPage />} />
+      <Route path="running" element={<PhoneTasksPage />} />
       <Route path="chat" element={<ActiveWorkspaceChat />} />
       <Route path="tasks" element={<NewViewTasksTab />} />
       <Route path="tasks/:projectId/:id" element={<NewViewTaskRoute />} />
@@ -60,6 +63,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route path=":workspaceId/goals/new" element={<WorkspaceScope page="new-goal" />} />
       <Route path=":workspaceId/goals/:goalId" element={<WorkspaceScope page="goal" />} />
       <Route path=":workspaceId/goals/:goalId/settings" element={<WorkspaceScope page="goal-settings" />} />
+      <Route path=":workspaceId/goals/:goalId/todo" element={<WorkspaceScope page="goal-todo" />} />
       <Route path=":workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={<WorkspaceScope page="goal" />} />
       <Route path=":workspaceId/routines" element={<WorkspaceScope page="routines" />} />
       <Route path=":workspaceId/chat" element={<WorkspaceScope page="chat" />} />
@@ -145,7 +149,7 @@ function NewViewHome() {
   return <Navigate to={active ? workspacePath(active.id) : NEW_VIEW_WELCOME} replace />
 }
 
-type WorkspacePage = 'chat' | 'brief' | 'new-goal' | 'goal' | 'goal-settings' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
+type WorkspacePage = 'chat' | 'brief' | 'new-goal' | 'goal' | 'goal-settings' | 'goal-todo' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
 
 /** Resolves `:workspaceId` to its manager once, for every workspace page. */
 function WorkspaceScope({ page }: { page: WorkspacePage }) {
@@ -217,6 +221,7 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
     const fromOverview = (location.state as { from?: string } | null)?.from === home
     return <WorkspaceChatRoute workspace={workspace} back={phone && !fromOverview ? { to: NEW_VIEW_HOME, label: 'Workspaces' } : upToWorkspace} />
   }
+  if (page === 'goal-todo') return <GoalTodoPage workspace={workspace} goalId={goalId} />
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
   if (page === 'new-goal') return <NewGoalRoute workspace={workspace} back={upToWorkspace} />
   return <RoutinesRoute workspace={workspace} back={upToWorkspace} />
