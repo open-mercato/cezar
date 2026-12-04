@@ -191,7 +191,7 @@ describe('SaySomethingModal', () => {
     await type('Check the search index')
     expect(within(routeLine()).getByText('paused')).toBeTruthy()
     await sendAndWait()
-    expect(api.sendManagerMessage).toHaveBeenCalledWith('beta', 'Check the search index', [], undefined, { propose: true })
+    expect(api.sendManagerMessage).toHaveBeenCalledWith('beta', 'Check the search index', [], undefined, { propose: true, hold: true })
     expect(api.setActive).not.toHaveBeenCalled()
     const paused = document.querySelector<HTMLElement>('[data-slot="say-paused"]')!
     expect(paused.textContent).toContain('Beta is paused')
