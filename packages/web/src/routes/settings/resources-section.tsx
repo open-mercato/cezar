@@ -60,6 +60,9 @@ const IDLE_DAYS_DEFAULT = 7
 /** Archived-task lifetime bounds and default in days — 0 = never, matching the config schema. */
 const ARCHIVED_DELETE_DAYS_MAX = 3650
 const ARCHIVED_DELETE_DAYS_DEFAULT = 90
+/** Worktree removal grace bounds and default in hours — 0 = immediate, matching the config schema. */
+const REMOVE_GRACE_HOURS_MAX = 720
+const REMOVE_GRACE_HOURS_DEFAULT = 24
 
 export function ResourcesCards() {
   const config = useWorkspaceConfig()
@@ -119,6 +122,7 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const triState = (value: boolean | null) => (value === null ? 'inherit' : value ? 'on' : 'off')
   const idleDaysDefault = config.resources.worktreeIdleDaysDefault ?? IDLE_DAYS_DEFAULT
   const archivedDeleteDaysDefault = config.resources.archivedTaskDeleteDaysDefault ?? ARCHIVED_DELETE_DAYS_DEFAULT
+  const removeGraceHours = config.resources.worktreeRemoveGraceHours ?? REMOVE_GRACE_HOURS_DEFAULT
   const diskGuard = config.resources.diskGuard ?? DISK_GUARD_DEFAULTS
   const saveGuard = (key: keyof typeof DISK_GUARD_DEFAULTS, value: number | null) =>
     save.mutateAsync({ resources: { diskGuard: { [key]: value ?? 0 } } })
@@ -304,6 +308,21 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             onCommit={(days) => save.mutateAsync({ resources: { worktreeIdleDaysDefault: days ?? 0 } })}
           />
           <span className="text-label text-muted-foreground">days</span>
+        </FormRow>
+        <FormRow
+          saved={savedFor('worktreeRemoveGraceHours')}
+          label="Keep a finished task's worktree for"
+          description={`No automatic cleanup removes a task's worktree until this long after the task last did anything, and never while it holds uncommitted, unpushed or other unsaved work. Build output may still be slimmed sooner. 0 = remove as soon as it is safe. ${removeGraceHours === 0 ? 'Immediate.' : `Currently ${removeGraceHours} hour${removeGraceHours === 1 ? '' : 's'}.`}`}
+        >
+          <IntegerStepper
+            aria-label="Keep a finished task's worktree for hours"
+            data-slot="resources-worktree-remove-grace-hours"
+            value={removeGraceHours}
+            min={0}
+            max={REMOVE_GRACE_HOURS_MAX}
+            onCommit={(hours) => save.mutateAsync({ resources: { worktreeRemoveGraceHours: hours ?? 0 } })}
+          />
+          <span className="text-label text-muted-foreground">hours</span>
         </FormRow>
         <FormRow
           saved={savedFor('archivedTaskDeleteDaysDefault')}

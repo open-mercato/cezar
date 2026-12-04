@@ -48,7 +48,7 @@ async function seed(status: RunRecord['status'], opts: { commit?: boolean; extra
   })!;
 }
 
-const base = { isLive: () => false, holders: async () => [], log: () => undefined, slimIdleMs: 0, orphanMinAgeMs: 0, platform: 'linux' as NodeJS.Platform };
+const base = { isLive: () => false, holders: async () => [], graceMs: 0, log: () => undefined, slimIdleMs: 0, orphanMinAgeMs: 0, platform: 'linux' as NodeJS.Platform };
 
 describe('sweepWorktreeBacklog', () => {
   it('reclaims a pre-existing finished tree with no commits of its own, keeping its branch', async () => {
@@ -128,7 +128,7 @@ describe('never-reclaim opt-out (worktreeRetention: 0)', () => {
   it('the default reclaims a finished task with no commits right after it settles', async () => {
     // Settled seconds ago: well inside the default age (7 days) and keep-count (10).
     const done = await seed('done');
-    expect(await enforceWorktreeRetention(repo, store, { isLive: () => false, holders: async () => [] })).toEqual([done.id]);
+    expect(await enforceWorktreeRetention(repo, store, { isLive: () => false, holders: async () => [], graceMs: 0 })).toEqual([done.id]);
     expect(existsSync(done.worktreePath!)).toBe(false);
   });
 
@@ -139,13 +139,13 @@ describe('never-reclaim opt-out (worktreeRetention: 0)', () => {
     const flagged = await seed('failed', { commit: true, extra: { worktreeKeptReason: 'unpushed' } });
     mkdirSync(join(review.worktreePath!, 'dist'), { recursive: true });
     writeFileSync(join(review.worktreePath!, 'dist/app.js'), 'x');
-    expect(await enforceWorktreeRetention(repo, store, { isLive: () => false, holders: async () => [] })).toEqual([]);
+    expect(await enforceWorktreeRetention(repo, store, { isLive: () => false, holders: async () => [], graceMs: 0 })).toEqual([]);
     expect(existsSync(done.worktreePath!)).toBe(true);
     expect(store.getRun(flagged.id)?.worktreeKeptReason).toBeUndefined();
     expect(existsSync(join(review.worktreePath!, 'dist/app.js'))).toBe(true);
   });
 
-  it('the sweep honours it: no landed reclaim, no slimming; orphans still go', async () => {
+  it('the sweep honours it: no landed reclaim, no slimming; orphans only reported', async () => {
     optOut();
     const done = await seed('done');
     const review = await seed('review', { commit: true });
@@ -159,7 +159,9 @@ describe('never-reclaim opt-out (worktreeRetention: 0)', () => {
     expect(result.slimmed).toEqual([]);
     expect(existsSync(done.worktreePath!)).toBe(true);
     expect(existsSync(join(review.worktreePath!, 'dist/app.js'))).toBe(true);
-    expect(result.orphans).toEqual([orphan]);
+    expect(result.orphans).toEqual([]);
+    expect(result.keptOrphans).toEqual([{ runId: orphan, reason: 'never-reclaim' }]);
+    expect(existsSync(join(repo, '.ai/cezar/worktrees', orphan))).toBe(true);
   });
 
   it('worktreeIdleDays: 0 turns off only age reclaim: a landed tree still goes', async () => {
@@ -179,8 +181,8 @@ describe('pruneOrphans guards', () => {
     const aheadWt = await createWorktree(repo, ahead, 'main');
     await commit(aheadWt.path, 'ahead.txt');
     const kept: string[] = [];
-    expect(await pruneOrphans(repo, new Set(), undefined, { onKept: (id, reason) => kept.push(`${id}:${reason}`) })).toEqual([]);
-    expect(kept.sort()).toEqual([`${dirty}:uncommitted`, `${ahead}:unpushed`]);
+    expect(await pruneOrphans(repo, new Set(), undefined, { graceMs: 0, onKept: (id, reason) => kept.push(`${id}:${reason}`) })).toEqual([]);
+    expect(kept.sort()).toEqual([`${dirty}:untracked`, `${ahead}:unpushed`]);
     expect(existsSync(join(dirtyWt.path, 'wip.txt'))).toBe(true);
     expect(await localBranchExists(repo, aheadWt.branch)).toBe(true);
   });
@@ -190,7 +192,7 @@ describe('pruneOrphans guards', () => {
     const wt = await createWorktree(repo, id, 'main');
     await commit(wt.path, 'merged.txt');
     await exec('git', [...GIT_ID, 'merge', '-q', '--ff-only', wt.branch], { cwd: repo });
-    expect(await pruneOrphans(repo, new Set())).toEqual([id]);
+    expect(await pruneOrphans(repo, new Set(), undefined, { graceMs: 0 })).toEqual([id]);
     expect(existsSync(wt.path)).toBe(false);
   });
 });

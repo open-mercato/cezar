@@ -112,7 +112,7 @@ describe('runDiskGuard', () => {
       runs: [
         run('newest', 'review', '2026-11-18T00:00:00Z'),
         run('oldest', 'done', '2026-09-01T00:00:00Z'),
-        run('middle', 'waiting', '2026-10-01T00:00:00Z'),
+        run('middle', 'failed', '2026-10-01T00:00:00Z'),
       ],
       sizes: { newest: 2 * GIB, oldest: 2 * GIB, middle: 2 * GIB },
       freeBytes: 2 * GIB, // floor is 5 GB: two reclaims (→ 6 GB) are enough

@@ -26,12 +26,13 @@ import {
   type WorktreesResponse,
 } from '@open-mercato/cezar-contract';
 import { resolveWorktreeIdleDays, resolveWorktreeRetention } from './config.ts';
-import { pruneOrphans, worktreeHasUnpreservedWork, worktreeSizeBytes } from './git-worktree.ts';
+import { pruneOrphans, worktreeSizeBytes } from './git-worktree.ts';
 import { deleteExpiredArchivedTasks } from './runs/archived-cleanup.ts';
 import {
   configuredReclaimCandidates,
   enforceWorktreeRetention,
   isIdleReclaimable,
+  previewReclaim,
   reclaimSelectedWorktrees,
   selectManualReclaim,
   storeActivity,
@@ -364,17 +365,13 @@ function offlineBackend(root: string, io: WorktreesCliIo): Backend {
       const targets = selectManualReclaim(store.listRuns(), request, liveById, storeActivity(store), now());
       if (request.dryRun) {
         const candidates = targets ?? await configuredReclaimCandidates(root, store, liveById, now());
-        const runs = store.listRuns().filter((r) => candidates.includes(r.id));
-        const inUse = await worktreesInUse(runs, io.holders);
-        // As the server's preview: the real pass keeps a tree with uncommitted work (#2215).
-        const dirty = new Set<string>();
-        for (const run of runs) if (run.worktreePath && await worktreeHasUnpreservedWork(run.worktreePath)) dirty.add(run.id);
-        return candidates.filter((id) => !inUse.has(id) && !dirty.has(id));
+        // As the server's preview: the real pass's removal verdict (worktree-removal.ts).
+        return previewReclaim(root, store, candidates, { explicit: targets !== null, ...(io.holders ? { holders: io.holders } : {}) });
       }
       const writeStore = await writable();
       const reclaimed = targets === null
         ? await enforceWorktreeRetention(root, writeStore, opts())
-        : await reclaimSelectedWorktrees(root, writeStore, targets, opts());
+        : await reclaimSelectedWorktrees(root, writeStore, targets, { ...opts(), explicit: true });
       dirty ||= reclaimed.length > 0;
       return reclaimed;
     },
