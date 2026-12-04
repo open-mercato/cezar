@@ -295,11 +295,16 @@ function useFloatingOverlap() {
     const row = ref.current
     if (!row) return undefined
     // `empty:hidden` makes an empty row 0 tall, so its size alone says whether anything floats.
-    const read = () => setOverlap(Math.ceil(row.getBoundingClientRect().height))
+    // A phone lays the row out in flow: it covers nothing, so it reserves nothing.
+    const read = () => setOverlap(getComputedStyle(row).position === 'absolute' ? Math.ceil(row.getBoundingClientRect().height) : 0)
     read()
     const observer = new ResizeObserver(read)
     observer.observe(row)
-    return () => observer.disconnect()
+    window.addEventListener('resize', read)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', read)
+    }
   }, [])
   return { ref, overlap }
 }
@@ -893,7 +898,9 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
       <ReplyAnnouncer messages={chat.messages} name={manager.name} />
 
       <div className="relative mx-auto w-full max-w-[860px] px-3 pb-2 md:px-6">
-        <div ref={floating.ref} data-slot="manager-floating" className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center gap-2 pb-2 *:pointer-events-auto empty:hidden">
+        {/* A phone's card buttons span the column, so an overlay always lands on one (item 7f84e6):
+            there the row takes its own strip above the composer and the transcript shrinks instead. */}
+        <div ref={floating.ref} data-slot="manager-floating" className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center gap-2 pb-2 *:pointer-events-auto empty:hidden max-md:static max-md:pt-2 max-md:pb-1">
           {scroll.away && myMessages.items.length > 0 ? <MyMessagesPill nav={myMessages} onLatest={scroll.jump} latestLabel="Scroll to bottom" latestSlot="manager-scroll-bottom" /> : null}
           {scroll.away && myMessages.items.length === 0 ? (
             <button
