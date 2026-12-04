@@ -68,6 +68,21 @@ function removeStaged(temp: string): void {
   }
 }
 
+/** Is `name` a crashed `.cez-deps-<worktree>-<pid>-<hex>` clone stage whose owner is gone? */
+export function isStaleDepsStage(name: string, alive: (pid: number) => boolean = pidAlive): boolean {
+  const match = /^\.cez-deps-.+-(\d+)-[0-9a-f]{8}$/.exec(name);
+  return !!match && !alive(Number(match[1]));
+}
+
+/** Remove a stale clone stage beside the worktrees (`pruneOrphans`). Never throws. */
+export function removeStaleDepsStage(path: string): void {
+  removeStaged(path);
+}
+
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
 /** The worktree's lockfile and the marker that proves a source finished installing. */
 function detectLockfile(worktree: string): { lockfile: string; bytes: Buffer; marker: string | null } | undefined {
   for (const [lockfile, marker] of LOCKFILES) {

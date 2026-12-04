@@ -8,7 +8,7 @@ import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef, type TaskRemotes } from './git-remotes.ts';
 import { excludeWorktreeFromSpotlight } from './spotlight-exclusion.ts';
-import { cloneWorktreeDeps, type DepsCloneOutcome } from './worktree-deps.ts';
+import { cloneWorktreeDeps, isStaleDepsStage, removeStaleDepsStage, type DepsCloneOutcome } from './worktree-deps.ts';
 import { worktreeInUse } from './worktree-in-use.ts';
 
 /**
@@ -985,7 +985,10 @@ export async function pruneOrphans(
   const removed: string[] = [];
   const registered = await registeredWorktrees(repoRoot);
   for (const entry of entries) {
-    if (!entry.isDirectory() || validIds.has(entry.name)) continue;
+    // Dot-prefixed entries are cezar's own, never a run id: a crashed `.cez-deps-*` clone stage goes
+    // quietly once its owner is gone, and nothing else there is ever reported as a removed task.
+    if (entry.isDirectory() && isStaleDepsStage(entry.name)) removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
+    if (!entry.isDirectory() || entry.name.startsWith('.') || validIds.has(entry.name)) continue;
     if (canRemove && !await canRemove(entry.name).catch(() => false)) continue;
     const path = worktreePathFor(repoRoot, entry.name);
     // An orphan has no record, so its branch is whatever the worktree has checked out — a
