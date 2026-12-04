@@ -281,9 +281,9 @@ describe('user-approved review posting action', () => {
       request.mockImplementation((...args) => args[1] === 'GET' && args[2] === endpoint
         ? Promise.resolve(JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: liveHead } }))
         : fallback(...args));
-      const direct = { ...approval, receipt: { ...approval.receipt, action: 'approve' as const }, answer: 'Publish: Post selected\nPost items: one · state: approve · body: skip' };
+      const direct = { ...approval, requireCurrentHead: true as const, receipt: { ...approval.receipt, action: 'approve' as const }, answer: 'Publish: Post selected\nPost items: one · state: approve · body: skip' };
       const result = await posting.run(task, stage === 'direct create' ? direct : approval, authorized);
-      if (stage === 'direct create') expect(result).toMatchObject({ retryable: true, redoHeadSha: 'b'.repeat(40), error: expect.stringContaining('base commit') });
+      if (stage === 'direct create') expect(result).toMatchObject({ retryable: true, redoHeadSha: 'b'.repeat(40), error: expect.stringContaining('while your computer was offline') });
       if (stage === 'pending submission') expect(result).toMatchObject({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
       if (stage === 'selected thread') expect(result).toMatchObject({ reviewUrl, threads: { resolved: [], unconfirmed: [threadId] } });
       expect(posts()).toHaveLength(stage === 'pending submission' ? 2 : before);
@@ -366,7 +366,6 @@ describe('user-approved review posting action', () => {
 
 const newHead = 'b'.repeat(40);
 const base = 'c'.repeat(40);
-const compareEndpoint = `repos/fixture-owner/review-fixture/compare/${base}...${head}`;
 const commentEndpoint = 'repos/fixture-owner/review-fixture/issues/42/comments';
 const commentRead = 'repos/fixture-owner/review-fixture/issues/comments/72';
 const commentUrl = `${prUrl}#issuecomment-72`;
@@ -375,23 +374,25 @@ const movedApproval: ApprovedReview = {
   receipt: { ...approval.receipt, commentCount: 2, includesBody: true },
   answer: 'Publish: Post selected\nReview draft edits: [{"id":"one","body":"Exact edited body."}]\nPost items: one, two · state: request-changes · body: keep',
 };
-const movedBody = 'Summary the user skipped.\n\nOn sample.ts:15 (outdated)\n\nSkipped draft.';
+const movedBody = 'Summary the user skipped.';
 const movedRead = { html_url: reviewUrl, id: 88, state: 'CHANGES_REQUESTED', submitted_at: startedAt, commit_id: head, body: movedBody };
-const proof = { files: [{ filename: 'sample.ts', patch: '@@ -9,1 +9,1 @@\n-old\n+new', changes: 2 }] };
+const movedComments = [
+  { path: 'sample.ts', original_line: 9, side: 'LEFT', body: 'Exact edited body.' },
+  { path: 'sample.ts', original_line: 15, side: 'RIGHT', body: 'Skipped draft.' },
+];
 
 describe('moved and closed pull requests', () => {
-  it.each([true, false])('uses the pinned commit and verifies exact inline and folded text (inline returned: %s)', async (readbackComplete) => {
+  it.each([true, false])('uses the pinned commit and verifies the unchanged inline selection (inline returned: %s)', async (readbackComplete) => {
     const { task, authorized, request, posting, posts } = fixture();
     request.mockImplementation(async (_host, method, path, body) => {
       if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', merged: false, head: { sha: newHead }, base: { sha: base } });
-      if (method === 'GET' && path === compareEndpoint) return JSON.stringify(proof);
       if (method === 'GET' && path.endsWith('/reviews/88')) return JSON.stringify(movedRead);
       if (method === 'GET' && path.endsWith('/reviews/88/comments?per_page=100')) {
-        return JSON.stringify(readbackComplete ? [{ path: 'sample.ts', original_line: 9, side: 'LEFT', body: 'Exact edited body.' }] : []);
+        return JSON.stringify(readbackComplete ? movedComments : []);
       }
       expect(path).toBe(`${endpoint}/reviews`);
       expect(body).toEqual({ commit_id: head, event: 'REQUEST_CHANGES',
-        comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact edited body.' }], body: movedBody });
+        comments: movedComments.map(({ original_line, ...entry }) => ({ ...entry, line: original_line })), body: movedBody });
       return JSON.stringify({ id: 88 });
     });
     const result = await posting.run(task, movedApproval, authorized);
@@ -406,38 +407,24 @@ describe('moved and closed pull requests', () => {
     expect(posts()).toHaveLength(1);
   });
 
-  it('folds the selected text into the same old-commit review after a definite inline location refusal', async () => {
+  it('surfaces an inline refusal without moving selected comments into the body', async () => {
     const { task, authorized, request, posting, posts } = fixture();
-    const body = 'Summary the user skipped.\n\nOn sample.ts:9 (outdated)\n\nExact edited body.\n\nOn sample.ts:15 (outdated)\n\nSkipped draft.';
-    let attempts = 0;
     request.mockImplementation(async (_host, method, path, value) => {
-      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: newHead }, base: { sha: base } });
-      if (method === 'GET' && path === compareEndpoint) return JSON.stringify(proof);
-      if (method === 'GET' && path.endsWith('/reviews/88')) return JSON.stringify({ ...movedRead, body });
-      if (method === 'GET' && path.endsWith('/reviews/88/comments?per_page=100')) return '[]';
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', merged: false, head: { sha: newHead } });
       expect(path).toBe(`${endpoint}/reviews`);
-      attempts++;
-      if (attempts === 1) {
-        expect(value).toHaveProperty('comments');
-        throw new ReviewForgeHttpError('The inline line could not be resolved.', 422, undefined, false, true);
-      }
-      expect(value).toEqual({ commit_id: head, event: 'REQUEST_CHANGES', body });
-      return JSON.stringify({ id: 88 });
+      expect(value).toHaveProperty('comments');
+      throw new ReviewForgeHttpError('The inline line could not be resolved.', 422);
     });
-    await expect(posting.run(task, movedApproval, authorized)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
-    expect(posts()).toHaveLength(2);
-    await expect(posting.reconcile(task, movedApproval.receipt)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
-    expect(posts()).toHaveLength(2);
+    await expect(posting.run(task, movedApproval, authorized)).resolves.toMatchObject({ failure: 'moved', redoHeadSha: newHead, retryable: true });
+    expect(posts()).toHaveLength(1);
   });
 
   it('only offers redo for the verified moved PR and fences continuation of the same task', async () => {
     const { task, authorized, request, posting, posts } = fixture();
     let liveUrl = prUrl;
-    request.mockImplementation(async (_host, _method, path) => path === compareEndpoint
-      ? JSON.stringify({ files: [{ filename: 'sample.ts', changes: 12, patch: '@@ -9,2 +9,2 @@\n-old\n+new' }] })
-      : JSON.stringify({ html_url: liveUrl, state: 'open', head: { sha: newHead }, base: { sha: base } }));
-    const failed = await posting.run(task, movedApproval, authorized);
-    expect(failed).toMatchObject({ failure: 'unverified', redoHeadSha: newHead, retryable: true });
+    request.mockImplementation(async () => JSON.stringify({ html_url: liveUrl, state: 'open', head: { sha: newHead }, base: { sha: base } }));
+    const failed = await posting.run(task, { ...movedApproval, requireCurrentHead: true }, authorized);
+    expect(failed).toMatchObject({ failure: 'moved', redoHeadSha: newHead, retryable: true });
     const receipt = { ...movedApproval.receipt, status: 'failed' as const, error: 'Synthetic refusal', retryable: true, redoHeadSha: newHead };
     const resume = vi.fn(() => undefined);
     liveUrl = prUrl.replace('review-fixture', 'different-fixture');

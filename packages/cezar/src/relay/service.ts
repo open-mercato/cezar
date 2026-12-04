@@ -451,7 +451,12 @@ export class RelayService {
   private dispatch(deviceId: string, request: Request): Promise<Response> {
     if (!this.fetcher) return Promise.reject(new Error('the cockpit is not ready'));
     const fetcher = this.fetcher;
-    return runInRelayScope({ deviceId }, () => fetcher(request));
+    const device = this.devices.get(deviceId);
+    const identity = this.identity;
+    return runInRelayScope({
+      deviceId,
+      stillAuthorized: () => !!device && this.identity === identity && this.devices.get(deviceId)?.noiseKey === device.noiseKey,
+    }, () => fetcher(request));
   }
 
   private onSessionEnd(deviceId: string, reason: 'closed' | 'goodbye'): void {

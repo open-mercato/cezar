@@ -39,10 +39,10 @@ export type ReviewPostingOutcome = { reviewUrl: string; submittedAt?: string; th
   redoHeadSha?: string;
   canPostComment?: true;
 };
-export type ApprovedReview = { receipt: Attempt; answer: string; preview: QuestionPreview };
+export type ApprovedReview = { receipt: Attempt; answer: string; preview: QuestionPreview; requireCurrentHead?: true };
 /** Approves just this saved draft and answer. A string is a refusal shown on the receipt. */
-export type AuthorizeReview = (approved: ApprovedReview) => Promise<string | undefined>;
-export const REVIEW_SESSION_UNAVAILABLE = 'Publishing is unavailable in this session. Your selection is still on this card.';
+export type AuthorizeReview = ((approved: ApprovedReview) => Promise<string | undefined>) & { queued?: true };
+export const REVIEW_SESSION_UNAVAILABLE = 'Your computer is unavailable to publish this review. Your selection is still on this card.';
 
 export interface ReviewPublishDeps {
   goalMessage(scope: Scope & { goalId: string }): ManagerMessage | undefined;
@@ -149,7 +149,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     }
     if (deps.publish && current && preview) {
       const publish = deps.publish;
-      const approved = { receipt, answer, preview };
+      const approved: ApprovedReview = { receipt, answer, preview, ...(authorize?.queued ? { requireCurrentHead: true } : {}) };
       const receiptIdentity = JSON.stringify(reviewPublishReceiptSchema.parse(receipt));
       const askClosure = JSON.stringify(current.askClosed);
       const exactApproval = () => {
@@ -388,8 +388,10 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const proposedUrl = pr?.url ?? threadPr?.url;
     const hintedProjects = new Set(prMarkers.map(([, project]) => project!));
     if (hintedProjects.size > 1) return { error: 'This card names more than one project. Open the latest card.', status: 409 };
+    // The task may provide evidence of the exact reviewed commit. When it no
+    // longer exists, an independent saved draft can still pin its own commit.
     const taskPin = report ? await deps.pin?.(scope, report, receiptPr, proposedUrl) : undefined;
-    const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads);
+    const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads && !authorize?.queued);
     const pinned = fallback && deps.locate
       ? await deps.locate(scope, preview, receiptPr, projectId ?? [...hintedProjects][0])
       : taskPin;

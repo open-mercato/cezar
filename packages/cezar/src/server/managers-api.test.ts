@@ -1,3 +1,4 @@
+import { runInRelayScope } from '../relay/scope.ts';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -552,12 +553,14 @@ describe('the managers routes', () => {
     expect(proposed.status).toBe(201);
     const { actionId } = (await proposed.json()) as { actionId: string };
 
-    const decided = await request(`${BASE}/${id}/actions/${actionId}/decision`, { method: 'POST', body: { decision: 'approve' } });
+    const approve = () => request(`${BASE}/${id}/actions/${actionId}/decision`, { method: 'POST', body: { decision: 'approve', mergeMethod: 'rebase' } });
+    expect((await approve()).status).toBe(403);
+    const decided = await runInRelayScope({ deviceId: 'fixture' }, approve);
     expect(await decided.json()).toEqual({ ok: true });
     const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; result?: string }> };
     expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128' });
 
-    const again = await request(`${BASE}/${id}/actions/${actionId}/decision`, { method: 'POST', body: { decision: 'approve' } });
+    const again = await runInRelayScope({ deviceId: 'fixture' }, approve);
     expect(again.status).toBe(409);
   });
 

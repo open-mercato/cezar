@@ -88,18 +88,8 @@ or track a branch with `npx cezar-run@develop server-deploy --platform <id>`.
 
 Guides: **[Ubuntu / Debian VPS](./ubuntu-vps.md)** · **[macOS + ngrok](./macosx-ngrok.md)**
 
-## Review approvals through an authenticated proxy
+## Review and merge actions
 
-The desktop sidecar and encrypted phone relay verify review approval on their own.
-For a hosted HTTP cockpit, the proxy can attest the caller's existing sign-in, including a
-phone using that hosted cockpit. Set `CEZ_REVIEW_INGRESS_SECRET` on the cockpit service to a
-random 32-byte value encoded as lowercase hex. Keep the upstream private. Configure the
-trusted ingress to discard any incoming `X-Cezar-Ingress-Review` and set that header to the
-same secret only after it has authenticated the current request. Never return the value to
-a browser. Restrict it to the workspace manager and goal `review-receipts` POST routes.
-
-With nginx, apply the header on the authenticated proxy location for those routes using
-`proxy_set_header X-Cezar-Ingress-Review "<private secret>";`. Keep that file readable only by
-the nginx operator. With a tunnel or external proxy, apply the equivalent header transform
-after its auth policy. Deployments that forward requests without a verified assertion can
-read the card and its receipts. [nginx header directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header), [ngrok request header actions](https://ngrok.com/docs/gateway/traffic-policy/actions/add-headers).
+The desktop cockpit and phones connected to that computer can publish reviews and merge
+from their action cards. An authenticated hosted cockpit has no connection to a user's
+desktop executor, so its cards keep the selection and decline the write.

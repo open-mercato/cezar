@@ -109,6 +109,10 @@ fn review_receipt_path(path: &str) -> bool {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
     };
+    let number = |value: &str| {
+        value.bytes().all(|c| c.is_ascii_digit())
+            && value.parse::<u64>().is_ok_and(|value| value > 0)
+    };
     match parts.as_slice() {
         ["", "api", "v1", "workspace", "managers", manager, "review-receipts", message] => {
             safe_id(manager) && safe_id(message)
@@ -116,6 +120,13 @@ fn review_receipt_path(path: &str) -> bool {
         ["", "api", "v1", "workspace", "managers", manager, "goals", goal, "review-receipts", message] => {
             safe_id(manager) && safe_id(goal) && safe_id(message)
         }
+        ["", "api", "v1", "workspace", "managers", manager, "actions", action, "decision"] => {
+            safe_id(manager) && safe_id(action)
+        }
+        ["", "api", "v1", "p", project, "github", "prs", pr, "merge"] => {
+            safe_id(project) && number(pr)
+        }
+        ["", "api", "v1", "github", "prs", pr, "merge"] => number(pr),
         _ => false,
     }
 }
@@ -127,7 +138,7 @@ pub(super) struct Reply {
 }
 
 /// A capability on the cockpit webview, scoped to this shell's own live sidecar
-/// and the two receipt routes. The authority never crosses IPC back into JavaScript.
+/// and the forge action routes. The authority never crosses IPC back into JavaScript.
 #[tauri::command]
 pub(super) async fn review_receipt(
     window: WebviewWindow,
@@ -166,7 +177,7 @@ pub(super) async fn review_receipt(
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(75))
         .build()
         .map_err(unavailable)?
         .post(format!("{origin}{path}"))
@@ -229,12 +240,16 @@ mod tests {
     }
 
     #[test]
-    fn native_post_is_scoped_to_workspace_receipts() {
+    fn native_post_is_scoped_to_forge_actions() {
         assert!(review_receipt_path(
             "/api/v1/workspace/managers/manager-1/review-receipts/msg-1"
         ));
         assert!(review_receipt_path(
             "/api/v1/workspace/managers/m/goals/g/review-receipts/msg"
+        ));
+        assert!(review_receipt_path("/api/v1/p/project/github/prs/42/merge"));
+        assert!(review_receipt_path(
+            "/api/v1/workspace/managers/m/actions/a/decision"
         ));
         for path in [
             "https://example.invalid/api/v1/workspace/managers/m/review-receipts/msg",
@@ -242,6 +257,9 @@ mod tests {
             "/api/v1/workspace/managers/m/review-receipts/%2e%2e",
             "/api/v1/workspace/managers/m/review-receipts/msg?redirect=1",
             "/api/v1/workspace/managers/m/messages",
+            "/api/v1/p/../github/prs/42/merge",
+            "/api/v1/p/project/github/prs/+42/merge",
+            "/api/v1/p/project/github/prs/42/merge-state",
         ] {
             assert!(!review_receipt_path(path));
         }

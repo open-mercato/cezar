@@ -49,7 +49,6 @@ import {
   ghCheckRunSchema,
   ghTimelineEventSchema,
   mergeThread,
-  mergePreflightAllowed,
   normalizeComments,
   normalizeEvents,
   normalizeReviews,
@@ -224,14 +223,14 @@ describe('normalizeMergeState', () => {
       allow_rebase_merge: true,
     }, { readable: true, requiredChecks: [] });
     expect(unknown.eligibility).toBe('unknown');
-    expect(unknown.canOverride).toBe(true);
+    expect(unknown.canOverride).toBe(false);
     const changesRequested = normalizeMergeState({ ...ready, reviewDecision: 'CHANGES_REQUESTED' }, {
       allow_merge_commit: true,
       allow_squash_merge: true,
       allow_rebase_merge: true,
     }, { readable: true, requiredChecks: [] });
     expect(changesRequested.eligibility).toBe('blocked');
-    expect(changesRequested.canOverride).toBe(true);
+    expect(changesRequested.canOverride).toBe(false);
     expect(normalizeMergeState(ready, {
       allow_merge_commit: true,
       allow_squash_merge: true,
@@ -250,16 +249,7 @@ describe('normalizeMergeState', () => {
     expect(normalizeMergeState({ ...ready, mergeable: 'CONFLICTING' }, policy).canOverride).toBe(false);
   });
 
-  it('requires explicit override intent before attempting an overridable merge', () => {
-    const state = normalizeMergeState({ ...ready, reviewDecision: 'REVIEW_REQUIRED' }, {
-      allow_merge_commit: true,
-      allow_squash_merge: true,
-      allow_rebase_merge: true,
-    }, { readable: true, requiredChecks: [] });
-    expect(mergePreflightAllowed(state)).toBe(false);
-    expect(mergePreflightAllowed(state, true)).toBe(true);
-    expect(mergePreflightAllowed({ ...state, canOverride: false }, true)).toBe(false);
-  });
+
 });
 
 /** Comment counts (#499 Phase 1): the GraphQL seam that replaces the hard-coded `comments: 0`.
@@ -3463,7 +3453,7 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
     const coreCall = calls.find((c) => c.includes(CORE_FIELDS));
     expect(coreCall).toBeDefined();
     expect(coreCall).not.toContain('statusCheckRollup');
-    expect(calls).toContain('pr view 353 --json statusCheckRollup');
+    expect(calls).toContain('pr view 353 --repo github.com/acme/demo --json statusCheckRollup');
   });
 
   it('keeps mergeable, mergeStateStatus and reviewDecision when the rollup detail is unreadable', async () => {
@@ -3519,7 +3509,7 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
     expect(out.mergeState.eligibility).toBe('unknown');
     expect(out.mergeState.blockers.map((b) => b.code)).toContain('checks-unknown');
     expect(out.mergeState.canMerge).toBe(false);
-    expect(out.mergeState.canOverride).toBe(true); // a human may still merge deliberately
+    expect(out.mergeState.canOverride).toBe(false);
   });
 
   it('reports a head with no CI as no CI, not as an unreadable tier', async () => {
@@ -3669,7 +3659,7 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
         const out = await fetchPrMergeState('/repo/free-private', repoRef, 353);
 
         if (!out.available) throw new Error('expected the merge state to survive');
-        expect(calls).toContain('api repos/acme/demo/branches/main');
+        expect(calls).toContain('api repos/acme/demo/branches/main --hostname github.com');
         expect(out.mergeState.reviewDecision).toBe('not-required');
         expect(out.mergeState.checks).toEqual([{ name: 'ci', state: 'passing', required: false }]);
         expect(out.mergeState.blockers).toEqual([]);
@@ -3802,7 +3792,7 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
       expect(out.mergeState.checks[0]?.required).toBeNull();
       expect(out.mergeState.blockers.map((b) => b.code)).toEqual(['rules-unknown']);
       expect(out.mergeState.canMerge).toBe(false);
-      expect(out.mergeState.canOverride).toBe(true);
+      expect(out.mergeState.canOverride).toBe(false);
     });
 
     it('fails closed on a 404 that is not "not configured", or unreadable rulesets', async () => {

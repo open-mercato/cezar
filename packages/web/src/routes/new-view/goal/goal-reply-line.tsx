@@ -14,7 +14,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { actionTitle, handoffQuestion } from '@/lib/managers'
-import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
+import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { hasPublishDrafts, normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
@@ -124,17 +124,20 @@ function ReplyInput({ placeholder, label, onSend, draftKey, locked = false }: {
 }
 
 function MergeButtons({ decision, task, onDecide }: { decision: Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }; task: GoalTask | undefined; onDecide: DecideAction }) {
-  const [armed, setArmed] = useState(false)
+  const [method, setMethod] = useState<NonNullable<typeof decision.action.method>>()
+  const selectedMethod = method ?? decision.action.method
   const [busy, setBusy] = useState(false)
   const decide = (verdict: 'approve' | 'reject') => {
     setBusy(true)
-    void onDecide(decision.id, verdict).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+    void onDecide(decision.id, verdict, verdict === 'approve' && selectedMethod ? mergeChoice(decision.action, selectedMethod) : undefined)
+      .catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
   }
   return (
     <>
-      <Button size="sm" disabled={busy} data-slot="goal-merge-approve" aria-live="polite" onClick={() => (armed ? decide('approve') : setArmed(true))} onBlur={() => setArmed(false)}>
+      <MergeMethodSelect method={selectedMethod} onChange={setMethod} disabled={busy} />
+      <Button size="sm" disabled={busy || !selectedMethod} data-slot="goal-merge-approve" onClick={() => decide('approve')}>
         <GitMergeIcon aria-hidden="true" />
-        {armed ? 'Press again to merge' : 'Merge'}
+        Merge
       </Button>
       <Button size="sm" variant="outline" disabled={busy} data-slot="goal-merge-reject" onClick={() => decide('reject')}>Don’t merge</Button>
       {task?.prUrl ? (

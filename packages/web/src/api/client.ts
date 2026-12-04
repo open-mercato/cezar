@@ -1,5 +1,6 @@
 import { apiKeyProblemResponseSchema, type ApiKeyConnectionInput, type ApiKeyRecheckInput, type CreateApiKeyAccountInput, type SignOutApiKeyAccountResponse } from '@open-mercato/cezar-api-client'
-import type { GithubAssetResponse } from '@open-mercato/cezar-api-client'
+import type { GithubAssetResponse, GithubMergeInput } from '@open-mercato/cezar-api-client'
+import { desktopForgeOptions } from './review-receipts'
 import type { z } from 'zod'
 import type {
   lifecycleListResponseSchema, lifecycleDetailResponseSchema, lifecycleOperationResponseSchema,
@@ -108,7 +109,6 @@ import type {
   GithubRefStatusData,
   GithubCommentsData,
   GithubData,
-  GithubMergeMethod,
   GithubMergeResponse,
   GithubPrMergeStateResponse,
   GithubPrChangesData,
@@ -1377,13 +1377,13 @@ export async function getGithubPrMergeState(
 
 export async function mergeGithubPr(
   number: number,
-  input: { method: GithubMergeMethod; expectedHeadSha: string; overrideRules?: boolean },
+  input: GithubMergeInput,
 ): Promise<GithubMergeResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number'].merge.$post({
       param: { projectId: queryScope(), number: String(number) },
       json: input,
-    }),
+    }, desktopForgeOptions()),
     '/github/prs/:number/merge',
   )
 }

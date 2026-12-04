@@ -44,7 +44,8 @@ Useful flags:
 | Manager follow-ups, watch ticks, scheduled jobs | **Off** — mock task state changes never wake managers or spend AI calls |
 | Project automations & timers | **Off** — all automations paused in the copy and the automation scheduler never starts |
 | Publishing from a review card | Off by default. With `npm run new-view:try-my-data -- --publish-reviews`, clicking Publish in the local preview publishes the selected review and verifies the result on GitHub. |
-| Other GitHub writes (merges, PR creation, labels) | **Mocked** (`CEZ_DRY_RUN=1`) |
+| Merges | Off by default. Launch with `--forge-actions` to publish reviews and merge only after choosing a method and clicking Merge. GitHub checks the expected head and its protections. |
+| Other GitHub writes (PR creation, labels) | **Mocked** (`CEZ_DRY_RUN=1`) |
 | `git push` | **Blocked** — every copied repo's remote push URL is rewritten to `trial-copy-cannot-push` |
 | Phone relay, push notifications, OS notifications, telemetry, webhooks, connectors | **Off** — relay/push/telemetry/webhooks/connectors are stripped or disabled |
 | Task process reaper & disk retention sweeps | **Off** — never signals real tasks' processes (even though task IDs are copied) and never runs deletion sweeps |

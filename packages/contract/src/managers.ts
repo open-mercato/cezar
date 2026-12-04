@@ -4,6 +4,7 @@ import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
 import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
+import { githubMergeMethodSchema } from './github.ts';
 
 /**
  * Managers (spec `.ai/specs/2026-10-31-managers.md`): global, long-lived agents the user talks to
@@ -502,9 +503,10 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     projectId: boundedId,
     number: z.number().int().positive(),
     title: z.string().max(1000).optional(),
-    method: z.enum(['merge', 'squash', 'rebase']).optional(),
+    method: githubMergeMethodSchema.optional(),
     /** Stamped by the server at proposal: a push after it makes the approval refuse, not merge. */
     headSha: z.string().max(200).optional(),
+    prUrl: z.string().max(2048).optional(),
   }),
   z.object({
     type: z.literal('enable-automation'),
@@ -874,6 +876,9 @@ export type ManagerGoalProposalChoice = z.infer<typeof managerGoalProposalChoice
 
 export const managerActionDecisionInputSchema = z.object({
   decision: z.enum(['approve', 'reject', 'dismiss']),
+  mergeMethod: githubMergeMethodSchema.optional(),
+  mergeHeadSha: z.string().regex(/^[0-9a-f]{40}$/i).optional(),
+  mergePrUrl: z.string().max(2048).optional(),
   /** A `split` card's answer with `approve`: its own goal, or move to its target. Absent: move when it has a target. */
   choice: managerSplitChoiceSchema.optional(),
   /** A `goal-proposal` card's pick with `approve`; absent, its recommended `proposalKind`. */

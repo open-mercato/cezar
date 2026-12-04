@@ -20,7 +20,8 @@ import {
   type UndoMergeWorkspaceResponse,
   type UpdateManagerInput,
 } from '@open-mercato/cezar-api-client'
-import { desktopReviewReceiptOptions } from './review-receipts'
+import { desktopForgeOptions, desktopReviewReceiptOptions } from './review-receipts'
+import { relayForgeOptions } from './queued-forge-actions'
 import { newViewRunKeys } from './new-view-runs'
 import {
   useInfiniteQuery,
@@ -265,12 +266,13 @@ export async function markManagerRead(id: string) {
   return unwrap(await managers()[':id'].read.$post({ param: managerParam(id) }), managerPath(id, '/read'))
 }
 
-export async function decideManagerAction(id: string, actionId: string, decision: ManagerActionDecisionInput['decision'], opts?: { onlyIfStale?: boolean; choice?: ManagerActionDecisionInput['choice']; proposalChoice?: ManagerActionDecisionInput['proposalChoice'] }) {
+export async function decideManagerAction(id: string, actionId: string, decision: ManagerActionDecisionInput['decision'], opts?: Omit<ManagerActionDecisionInput, 'decision'>) {
   return unwrap(
     await managers()[':id'].actions[':actionId'].decision.$post({
       param: { ...managerParam(id), actionId: encodeURIComponent(actionId) },
-      json: { decision, ...(opts?.onlyIfStale ? { onlyIfStale: true } : {}), ...(opts?.choice ? { choice: opts.choice } : {}), ...(opts?.proposalChoice ? { proposalChoice: opts.proposalChoice } : {}) },
-    }),
+      json: { decision, ...opts },
+    }, decision === 'approve' && opts?.mergeMethod ? desktopForgeOptions()
+      : decision !== 'approve' && !opts?.onlyIfStale ? relayForgeOptions() : undefined),
     managerPath(id, `/actions/${encodeURIComponent(actionId)}/decision`),
   )
 }

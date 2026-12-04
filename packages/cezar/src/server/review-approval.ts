@@ -2,13 +2,15 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { HttpBindings } from '@hono/node-server';
 import type { Context } from 'hono';
 import { reviewPublishChoice, type GoalReviewReceiptInput } from '@open-mercato/cezar-contract';
-import { relayDeviceId } from '../relay/scope.ts';
+import { relayApprovalCurrent, relayDeviceId } from '../relay/scope.ts';
 import { REVIEW_SESSION_UNAVAILABLE, type AuthorizeReview } from '../managers/review-publish-receipts.ts';
 import { isLoopbackHostHeader } from './capabilities.ts';
 
 const approved: AuthorizeReview = async () => undefined;
+const queuedApproval: AuthorizeReview = Object.assign(async () => undefined, { queued: true as const });
 const statusOnly: AuthorizeReview = async () => REVIEW_SESSION_UNAVAILABLE;
 export const REVIEW_COCKPIT_ERROR = 'Open this review in the cockpit to use its publish controls.';
+export const FORGE_QUEUED_AT_HEADER = 'x-cezar-forge-queued-at';
 
 function matchesSecret(received: string | undefined, expected: string | undefined) {
   if (!received || !expected || !/^[a-f0-9]{64}$/.test(received) || !/^[a-f0-9]{64}$/.test(expected)) return false;
@@ -30,26 +32,33 @@ function localPreviewAuthority(c: Context, previewSecret?: string) {
 }
 
 /** Browser metadata is a CSRF check. Publishing also needs the private preview launch
- * proof on a loopback connection, native IPC, authenticated ingress or encrypted relay. */
+ * proof on a loopback connection, native IPC or encrypted relay to the user's computer. */
 export function createReviewApproval(
   isManager: (c: Context) => boolean,
   sameCockpitOrigin: (c: Context, url: string) => boolean,
   sessions: {
     desktopSecret?: string | undefined;
-    ingressSecret?: string | undefined;
     previewSecret?: string | undefined;
     previewOnly?: () => boolean;
     hosted?: () => boolean;
   } = {},
 ) {
-  return {
+  const approval = {
     async authority(c: Context): Promise<AuthorizeReview | undefined> {
       if (isManager(c)) return undefined;
       const previewOnly = sessions.previewOnly?.() === true;
-      if (relayDeviceId()) return previewOnly ? statusOnly : approved;
+      const hosted = sessions.hosted?.() === true;
+      const queuedAt = c.req.header(FORGE_QUEUED_AT_HEADER);
+      if (relayDeviceId()) {
+        if (!relayApprovalCurrent()) return undefined;
+        if (hosted || previewOnly) return statusOnly;
+        if (queuedAt === undefined) return approved;
+        const age = Date.now() - Number(queuedAt);
+        return /^\d{13}$/.test(queuedAt) && age >= -60_000 && age <= 15 * 60_000 ? queuedApproval : undefined;
+      }
+      if (queuedAt !== undefined) return undefined;
       const origin = c.req.header('origin');
       if (!origin || !sameCockpitOrigin(c, origin)) return undefined;
-      const hosted = sessions.hosted?.() === true;
       const signature = c.req.header('x-cezar-desktop-review');
       if (!hosted && c.req.header('sec-fetch-site') === undefined && sessions.desktopSecret && signature) {
         const signed = createHmac('sha256', sessions.desktopSecret)
@@ -62,9 +71,15 @@ export function createReviewApproval(
         return !sessions.desktopSecret && localPreviewAuthority(c, sessions.previewSecret)
           ? approved : statusOnly;
       }
-      return matchesSecret(c.req.header('x-cezar-ingress-review'), sessions.ingressSecret) ? approved : statusOnly;
+      // The ingress authenticates access to the hosted cockpit. It has no binding
+      // to the user's computer, so the hosted process cannot become the executor.
+      return statusOnly;
     },
   };
+  return { ...approval, canWrite: async (c: Context) => {
+    const lease = await approval.authority(c);
+    return lease === approved || lease === queuedApproval;
+  } };
 }
 
 /** Keep an unverified click on the original card, with its exact selection available to retry. */
